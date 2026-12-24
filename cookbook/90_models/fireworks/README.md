@@ -1,43 +1,39 @@
-# Fireworks AI Cookbook
+# Fireworks
 
-> Note: Fork and clone this repository if needed
+Run these examples from the Agno repository root in an active virtual environment. Set `FIREWORKS_API_KEY` for an account with access to [GPT-OSS 120B](https://fireworks.ai/models/fireworks/gpt-oss-120b). Hosted requests can incur charges.
 
-### 1. Create and activate a virtual environment
+## Read a response
 
-```shell
-python3 -m venv ~/.venvs/aienv
-source ~/.venvs/aienv/bin/activate
+[Basic](basic.py) asks for a two-sentence mystery. Change the setting and see how the story changes.
+
+```sh
+uv pip install -U agno openai
+python cookbook/90_models/fireworks/basic.py --stream
 ```
 
-### 2. Export your `FIREWORKS_API_KEY`
+Remove `--stream` for a complete answer. Add `--async` to either mode to use the asynchronous client.
 
-```shell
-export FIREWORKS_API_KEY=***
-```
+## Search for news
 
-### 3. Install libraries
+[Web search](tool_use.py) streams one answer about current events in France. Choose a route with tool calling enabled. The search service receives the query and the model can receive the results in another paid request. Check the publication date against the source.
 
-```shell
-uv pip install -U openai ddgs duckdb yfinance agno
-```
-
-### 4. Run basic Agent
-
-```shell
-python cookbook/90_models/fireworks/basic.py
-```
-
-### 5. Run Agent with Tools
-
-- DuckDuckGo Search
-
-```shell
+```sh
+uv pip install ddgs
 python cookbook/90_models/fireworks/tool_use.py
 ```
 
-### 6. Run Agent that returns structured output
+Add `--async` to stream the answer asynchronously.
 
-```shell
+## Validate a movie pitch
+
+[Structured output](structured_output.py) requires JSON Schema support. Check the characters and ending in the printed JSON. Change the location and repeat.
+
+```sh
 python cookbook/90_models/fireworks/structured_output.py
 ```
 
+[Retry](retry.py) takes the model ID as an argument. A retryable error can trigger three additional attempts. Add `--no-retries` to disable Agno retries.
+
+```sh
+python cookbook/90_models/fireworks/retry.py accounts/fireworks/models/gpt-oss-120b
+```
