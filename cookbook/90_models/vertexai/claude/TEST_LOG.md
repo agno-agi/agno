@@ -59,3 +59,13 @@ Each script imported without side effects and ran twice in isolated development 
 
 Retrieval ran in the development environment. The demo environment lacks LanceDB, so it only imported the retrieval examples.
 Session examples ran in both environments.
+
+## 2026-12-24 · Offline provider checks
+
+All listed scripts imported without credentials in both the development and demo environments. Each ran twice using real Agno adapters and simulated SDK responses in both environments. No external requests were made. Live availability and responses remain unverified.
+
+| Script | Status | Observed |
+| --- | --- | --- |
+| [basic_with_timeout.py](basic_with_timeout.py) | PASS offline | The Claude client received a five-second timeout, test region and project ID. |
+| [image_input_url.py](image_input_url.py) | PASS offline | Checked the bridge URL, substituted placeholder image bytes and consumed a streamed text event. |
+| [prompt_caching.py](prompt_caching.py) | PASS offline | Two requests shared an identical system prompt with ephemeral caching. Simulated cache write and read counters printed. Failures on either request propagated. |

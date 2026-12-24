@@ -2,7 +2,7 @@
 
 [Models overview](https://cloud.google.com/vertex-ai/generative-ai/docs/partner-models/claude)
 
-> Note: Fork and clone this repository if needed
+Run from the repository root with access to Claude on Vertex AI. Choose a project and a supported region. Requests, including cache writes and reads, can incur charges.
 
 ### 1. Create and activate a virtual environment
 
@@ -34,6 +34,15 @@ uv pip install -U "anthropic[vertex]" ddgs duckdb agno
 
 ```shell
 python cookbook/90_models/vertexai/claude/basic.py
+```
+
+### Compare timeouts and prompt caching
+
+These examples use Claude Sonnet 4.6. The timeout script sets a five-second SDK timeout. Retries can increase total elapsed time. Try a larger value and compare. The cache script sends the cookbook README and style guide as a shared system prompt in two calls. Review both files for local edits before sharing. Compare the reported cache write and read tokens. A cache hit depends on the exact prefix, its length and the lifetime of the entry.
+
+```shell
+python cookbook/90_models/vertexai/claude/basic_with_timeout.py
+python cookbook/90_models/vertexai/claude/prompt_caching.py
 ```
 
 ### 6. Run Agent with Tools
@@ -77,7 +86,9 @@ uv pip install sqlalchemy
 python cookbook/90_models/vertexai/claude/memory.py
 ```
 
-### 11. Run Agent that analyzes an image
+### 11. Identify a bridge
+
+The script downloads a public Wikimedia Commons photo and sends the image to Claude Sonnet 4.6. Check the two visual clues. To compare landmarks, use another public image you can share.
 
 ```shell
 python cookbook/90_models/vertexai/claude/image_input_url.py

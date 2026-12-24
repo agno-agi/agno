@@ -5,7 +5,7 @@ from agno.media import Image
 from agno.models.vertexai.claude import Claude
 
 if __name__ == "__main__":
-    agent = Agent(model=Claude(id="claude-sonnet-4@20250514"))
+    agent = Agent(model=Claude(id="claude-sonnet-4-6"))
 
     agent.print_response(
         "Which bridge is this? Point out two visible clues that support your answer.",
