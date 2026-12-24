@@ -36,3 +36,23 @@ the upload. Search returned two results and matched the unique marker
 returned `404`.
 
 ---
+
+### basic.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/05_agent_os/10_knowledge/basic.py` as an app factory in both environments and on loopback with temporary SQLite and Chroma.
+
+**Result:** Import did not create the stores. The knowledge and search endpoints shared one collection. OpenAI embedding transport was simulated. No model or embedding provider was contacted.
+
+---
+
+### rest_api_knowledge.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/05_agent_os/10_knowledge/rest_api_knowledge.py` twice against the local app and once through its HTTP entry point in each environment.
+
+**Result:** The sample note finished processing, the returned passage named the Cedar room and the client removed the sample. A different server ID stopped the upload. Vector values were fixtures, so relevance was not measured.
+
+---

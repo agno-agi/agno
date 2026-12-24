@@ -1,48 +1,20 @@
-# Knowledge
+# Search an uploaded note
 
-AgentOS turns a `Knowledge` instance into an operational HTTP surface for
-content management and semantic search. This lesson serves one local knowledge
-base, shares it with an agent, and closes the full REST lifecycle rather than
-stopping at application construction.
+The [server](basic.py) gives an agent and the knowledge API access to the same SQLite and Chroma stores. The [client](rest_api_knowledge.py) uploads one workshop note and asks where the class meets. It uses the search API directly.
 
-## Files
-
-| File | What it teaches |
-|---|---|
-| `basic.py` | Serve one SQLite- and Chroma-backed knowledge base shared with an agent. |
-| `rest_api_knowledge.py` | Upload, poll, list, search, delete, and verify knowledge content over HTTP. |
-
-## Prerequisites
-
-Set `OPENAI_API_KEY`. The server uses `text-embedding-3-small` when it seeds and
-uploads content, and its served agent uses OpenAI Responses `gpt-5.5`.
-SQLite stores content metadata in `tmp/knowledge.db`; Chroma stores vectors
-under `tmp/knowledge_chroma`.
-
-## Run
-
-Start the server:
+Run from the repository root. Use a disposable directory for the local stores if you already have data in `tmp/knowledge.db` or `tmp/knowledge_chroma`. Set `OPENAI_API_KEY` in the server terminal. Indexing and search send the sample text to OpenAI for paid embeddings. Startup creates the stores and leaves them available between runs.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/10_knowledge/basic.py
+uv pip install -e 'libs/agno[os,sqlite,chromadb]' openai httpx
+python cookbook/05_agent_os/10_knowledge/basic.py
 ```
 
-In another terminal, run the lifecycle client:
+In another terminal with the same environment, run the client. Leave `AGENT_OS_BASE_URL` unset to use the local server on port 7777.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/10_knowledge/rest_api_knowledge.py
+python cookbook/05_agent_os/10_knowledge/rest_api_knowledge.py
 ```
 
-The client first verifies `/health` and `/config`, then uses only concrete
-knowledge routes:
+Look for the uploaded ID and a passage with **10 am in the Cedar room**. Try changing the class time. The client polls until the note is searchable and reports partial indexing. It requests deletion of its own upload when it finishes, including after a failed search. If interrupted, check the printed ID. Stop the server with Ctrl+C.
 
-1. `POST /knowledge/content` accepts form data and returns `202`.
-2. `GET /knowledge/content/{content_id}/status` reports background processing.
-3. `GET /knowledge/content` lists the stored item in a `{data, meta}` envelope.
-4. `POST /knowledge/search` searches the vector store with a JSON body.
-5. `DELETE /knowledge/content/{content_id}` removes the item, and a final
-   `GET /knowledge/content/{content_id}` returns `404`.
-
-Because this AgentOS exposes exactly one knowledge base, `db_id` and
-`knowledge_id` are optional on these calls. Applications serving multiple
-knowledge bases must select one with those identifiers.
+For [multiple knowledge bases](https://docs.agno.com/agent-os/knowledge/manage-knowledge), select the destination by `knowledge_id`.
