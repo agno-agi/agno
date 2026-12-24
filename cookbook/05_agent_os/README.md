@@ -122,7 +122,7 @@ For Goals, Projects, Tasks, Sources and Routines, start with [Company OS](../08_
 | `23_skills` | `OPENAI_API_KEY` | Local sample-skill files with executable Python scripts |
 | `24_showcase` | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `OS_SECURITY_KEY` | `./cookbook/scripts/run_pgvector.sh`, internet access, and tracing |
 | `25_agentos_tools` | `OPENAI_API_KEY` | Local SQLite with tracing enabled |
-| `26_authorization` | None for the local examples | Throwaway SQLite; `agno[os]`, and `agno[fga]` only to swap in a real OpenFGA |
+| `26_authorization` | None for the terminal examples, a temporary JWT key for the API exercises | Disposable SQLite and local issuers. See the [server commands](./26_authorization/README.md). |
 | `28_compaction` | `OPENAI_API_KEY` | `./cookbook/scripts/run_pgvector.sh`; AgentOS on 7777 for the REST script |
 | `32_github` | `GITHUB_WEBHOOK_SECRET`, `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY_PATH`, `GITHUB_REPOSITORY` for serving; none for `--check` | A GitHub App installed on the repository and ngrok; `--check` needs neither |
 | `33_msteams` | Microsoft app IDs, passwords, and tenant IDs; provider keys used by each served entity | `agno[msteams]`, a Teams bot (Azure Bot or Teams Developer Portal), and a public HTTPS callback; live checks need a Teams tenant |

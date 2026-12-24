@@ -1,15 +1,7 @@
 <!doctype html>
 <!--
-  agno /authz console — a single-file test client for the /authz management API.
-
-  Use it against the cookbook server:
-    1. python 07_manage_users_and_roles.py        (prints a dev admin bearer token)
-    2. open this file in your browser          (double-click / open console.html)
-    3. paste the printed token, hit "let's go"
-
-  No build, no dependencies, nothing to install. Works from file:// — the
-  cookbook server's CORS allows it. Everything it does is plain fetch() against
-  the endpoints, so it doubles as living documentation of the API:
+  Run 07_manage_users_and_roles.py --console, open http://127.0.0.1:7777/dev/console
+  and paste the temporary token printed by that server.
 
     GET/POST/PATCH/DELETE /users        directory (search, sort, paginate)
     POST   /authz/subjects/{id}/roles            set THE role (one per user, replaces)
@@ -115,10 +107,10 @@
 <header>
   <span class="wordmark"><em>agno</em> /authz console</span>
   <span class="tagline">who can do what, with buttons</span>
-  <input id="base" class="mono" value="http://localhost:7777" size="20" title="AgentOS base URL" />
-  <input id="token" placeholder="paste the token the server printed at startup ✨" />
+  <input id="base" class="mono" value="http://127.0.0.1:7777" size="20" title="AgentOS base URL" />
+  <input id="token" type="password" autocomplete="off" placeholder="paste the token the server printed at startup ✨" />
   <button class="primary" onclick="connect()">let's go →</button>
-  <span id="status">not connected yet — run 07_manage_users_and_roles.py first</span>
+  <span id="status">not connected yet — run 07_manage_users_and_roles.py --console first</span>
 </header>
 
 <nav>
@@ -693,16 +685,9 @@ function show(tab) {
   loaders[tab]().catch(() => {});
 }
 async function connect() {
-  localStorage.setItem("authz-console", JSON.stringify({ base: $("base").value, token: $("token").value }));
   await loadRoles();  // roles first: feeds the user-row selects
   show(document.querySelector("nav button.active").dataset.tab);
 }
-// restore last session
-try {
-  const saved = JSON.parse(localStorage.getItem("authz-console") ?? "{}");
-  if (saved.base) $("base").value = saved.base;
-  if (saved.token) { $("token").value = saved.token; connect(); }
-} catch { /* fresh start */ }
 </script>
 </body>
 </html>

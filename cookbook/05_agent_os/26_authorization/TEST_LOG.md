@@ -1,5 +1,121 @@
 # Test Log: 26_authorization
 
+## 24 December 2026
+
+From the repository root, run `.venvs/demo/bin/python cookbook/05_agent_os/26_authorization/<filename>`.
+Use the [local setup and request examples](README.md) for server commands and
+flags. The checks used this worktree's Agno code, temporary SQLite files and
+synthetic identities. All 17 modules imported without writing files or building
+apps. The four terminal examples ran twice. Server checks intercepted the
+entry point to bind Uvicorn on individual loopback ports. The demo run made
+103 HTTP checks plus a console page load. External sockets were blocked.
+Successful model runs used scripted responses. Browser interactions, external
+issuers, remote FGA and paid models remain untested.
+
+### 01_managed_roles.py
+
+**Status:** PASS offline
+
+**Result:** Bob could read as viewer, could run as member and lost both grants after removal.
+
+### 02_managed_users.py
+
+**Status:** PASS offline
+
+**Result:** Bob read the agent, got 403 after disabling and read it again with the same token after reactivation. Dave was provisioned as viewer. A missing token and wrong audience returned 401.
+
+### 03_directory_without_auth.py
+
+**Status:** PASS offline
+
+**Result:** Three anonymous workflow runs produced the expected echo and two distinct directory users.
+
+### 04_managed_roles_sessions.py
+
+**Status:** PASS offline
+
+**Result:** Bob could list two sessions. His update and deletion returned 403. Val deleted one with 204 and the count fell to one.
+
+### 05_managed_roles_audit.py
+
+**Status:** PASS offline
+
+**Result:** Alice saw both role changes and allow and deny decisions. Bob received 403 on both audit routes.
+
+### 06_complete_setup.py
+
+**Status:** PASS offline
+
+**Result:** Bob could inspect both agents and could not run the research agent. Carol got the scripted reply. Both an assigned admin and scoped operator could list users.
+
+### 07_manage_users_and_roles.py
+
+**Status:** PASS offline
+
+**Result:** The API had no persona endpoint. In console mode the HTML loaded, an unrelated token failed and Bob could not mint a token. The same persona token went from blocked to a successful scripted run after promotion and was denied after disabling. A configured key prevented console startup.
+
+### 08_manage_users.py
+
+**Status:** PASS offline
+
+**Result:** Admin scope listed users. The seeded subject alone had no admin grant. The roles endpoint returned 404 even with admin scope.
+
+### 09_user_management_metrics.py
+
+**Status:** PASS offline
+
+**Result:** Metrics showed six users, five active, one disabled and two without a role. Daily counts were two, one and three. Bob received 403.
+
+### 10_idp_roles_claim.py
+
+**Status:** PASS offline
+
+**Result:** Checked seven combinations of single, list, missing and unknown role claims. Erin's local assignment supplied the fallback.
+
+### 11_custom_audit_sink.py
+
+**Status:** PASS offline
+
+**Result:** The temporary JSON Lines file recorded a role edit plus successful and denied reads.
+
+### 12_custom_authorization_provider.py
+
+**Status:** PASS offline
+
+**Result:** Checked five tiers, missing and malformed claims, visible resources and rejection of unrelated route scopes.
+
+### 13_idp_workos_auth0.py
+
+**Status:** PASS offline
+
+**Result:** Both the built-in demo issuer and a separate local JWKS fixture worked. Member read access and admin config access succeeded. Wrong issuer or audience returned 401. Unknown and malformed roles returned 403.
+
+### 14_custom_policy_engine.py
+
+**Status:** PASS offline
+
+**Result:** Carol could run after a scope update. Denied reads disappeared from both the detail and collection endpoints. Replacing the role with only sessions access removed the agent grant.
+
+### 15_fga_relationship_based.py
+
+**Status:** PASS offline
+
+**Result:** Alice ran with a relationship, Bob could only read, and Carol needed a matching scope to read.
+
+### 16_roles_and_default_role.py
+
+**Status:** PASS offline
+
+**Result:** Dana's config request changed from 403 to 200 after promotion. Erin remained a member and the operator could use a token scope.
+
+### 17_built_ins_need_their_own_scope.py
+
+**Status:** PASS offline
+
+**Result:** Member and wildcard team reads excluded Super Agent. Platform, admin and the named scope included it.
+
+## Earlier checks
+
 Last updated: 2026-12-04 (the `PLATFORM` list now holds `filesystem:read`, so a platform user
 reads files through Super Agent. Ran 16 and 17 with the branch's `libs/agno` and with `main`'s,
 each from a clean `tmp/` database: both exit 0 with no traceback and print the same ALLOWED and
