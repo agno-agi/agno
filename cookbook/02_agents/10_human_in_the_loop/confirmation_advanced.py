@@ -1,96 +1,50 @@
-"""
-Confirmation Advanced
-=============================
+"""Review two different tool calls independently."""
 
-Human-in-the-Loop: Adding User Confirmation to Tool Calls.
-"""
-
-import json
-
-import httpx
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
 from agno.tools import tool
-from agno.tools.wikipedia import WikipediaTools
-from agno.utils import pprint
-from rich.console import Console
-from rich.prompt import Prompt
-
-console = Console()
+from agno.tools.websearch import WebSearchTools
 
 
 @tool(requires_confirmation=True)
-def get_top_hackernews_stories(num_stories: int) -> str:
-    """Fetch top stories from Hacker News.
-
-    Args:
-        num_stories (int): Number of stories to retrieve
-
-    Returns:
-        str: JSON string containing story details
-    """
-    # Fetch top story IDs
-    response = httpx.get("https://hacker-news.firebaseio.com/v0/topstories.json")
-    story_ids = response.json()
-
-    # Yield story details
-    all_stories = []
-    for story_id in story_ids[:num_stories]:
-        story_response = httpx.get(
-            f"https://hacker-news.firebaseio.com/v0/item/{story_id}.json"
-        )
-        story = story_response.json()
-        if "text" in story:
-            story.pop("text", None)
-        all_stories.append(story)
-    return json.dumps(all_stories)
+def read_club_notes() -> str:
+    """Read the local astronomy club’s notes about Jupiter."""
+    return "On Friday we saw four of Jupiter’s moons through the club telescope."
 
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-agent = Agent(
-    model=OpenAIResponses(id="gpt-5-mini"),
-    tools=[
-        get_top_hackernews_stories,
-        WikipediaTools(requires_confirmation_tools=["search_wikipedia"]),
-    ],
-    markdown=True,
-    db=SqliteDb(db_file="tmp/confirmation_required_multiple_tools.db"),
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    run_response = agent.run(
-        "Fetch 2 articles about the topic 'python'. You can choose which source to use, but only use one source."
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        db=SqliteDb(db_url="sqlite:///:memory:"),
+        tools=[
+            read_club_notes,
+            WebSearchTools(
+                enable_news=False,
+                fixed_max_results=2,
+                requires_confirmation_tools=["web_search"],
+            ),
+        ],
+        instructions="""\
+Request read_club_notes and web_search once each.
+Summarize only approved results. Skip any source the reader declines.
+""",
     )
-    while run_response.is_paused:
-        for requirement in run_response.active_requirements:
-            if requirement.needs_confirmation:
-                # Ask for confirmation
-                console.print(
-                    f"Tool name [bold blue]{requirement.tool_execution.tool_name}({requirement.tool_execution.tool_args})[/] requires confirmation."
-                )
-                message = (
-                    Prompt.ask(
-                        "Do you want to continue?", choices=["y", "n"], default="y"
-                    )
-                    .strip()
-                    .lower()
-                )
-
-                if message == "n":
-                    requirement.reject(
-                        "This is not the right tool to use. Use the other tool!"
-                    )
+    run = agent.run(
+        "Compare the astronomy club notes with a web search for Jupiter’s moons."
+    )
+    while run.is_paused:
+        for request in run.active_requirements:
+            if request.needs_confirmation and request.tool_execution:
+                call = request.tool_execution
+                print(call.tool_name, call.tool_args)
+                if input("Allow this call? [y/N] ").strip().lower() == "y":
+                    request.confirm()
                 else:
-                    requirement.confirm()
+                    request.reject("The user declined this call. Do not retry it.")
 
-        run_response = agent.continue_run(
-            run_id=run_response.run_id,
-            requirements=run_response.requirements,
+        run = agent.continue_run(
+            run_id=run.run_id, session_id=run.session_id, requirements=run.requirements
         )
-        pprint.pprint_run_response(run_response)
+
+    run.raise_for_status()
+    print(run.content)

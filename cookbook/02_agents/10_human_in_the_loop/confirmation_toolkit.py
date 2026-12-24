@@ -1,57 +1,36 @@
-"""
-Confirmation Toolkit
-=============================
-
-Human-in-the-Loop: Adding User Confirmation to Tool Calls.
-"""
+"""Review a web search before the toolkit sends it."""
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
 from agno.tools.websearch import WebSearchTools
-from agno.utils import pprint
-from rich.console import Console
-from rich.prompt import Prompt
 
-console = Console()
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-agent = Agent(
-    model=OpenAIResponses(id="gpt-5-mini"),
-    tools=[WebSearchTools(requires_confirmation_tools=["web_search"])],
-    markdown=True,
-    db=SqliteDb(db_file="tmp/confirmation_required_toolkit.db"),
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    run_response = agent.run("What is the current stock price of Apple?")
-    if run_response.is_paused:  # Or agent.run_response.is_paused
-        for requirement in run_response.active_requirements:
-            if requirement.needs_confirmation:
-                # Ask for confirmation
-                console.print(
-                    f"Tool name [bold blue]{requirement.tool_execution.tool_name}({requirement.tool_execution.tool_args})[/] requires confirmation."
-                )
-                message = (
-                    Prompt.ask(
-                        "Do you want to continue?", choices=["y", "n"], default="y"
-                    )
-                    .strip()
-                    .lower()
-                )
-
-                if message == "n":
-                    requirement.reject()
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        db=SqliteDb(db_url="sqlite:///:memory:"),
+        tools=[
+            WebSearchTools(
+                enable_news=False,
+                fixed_max_results=3,
+                requires_confirmation_tools=["web_search"],
+            )
+        ],
+        instructions="Use web_search once. If declined, skip the search.",
+    )
+    run = agent.run("Look up the latest photos from the James Webb Space Telescope.")
+    while run.is_paused:
+        for request in run.active_requirements:
+            if request.needs_confirmation and request.tool_execution:
+                call = request.tool_execution
+                print(call.tool_name, call.tool_args)
+                if input("Allow this call? [y/N] ").strip().lower() == "y":
+                    request.confirm()
                 else:
-                    requirement.confirm()
+                    request.reject("The user declined this call. Do not retry it.")
 
-        run_response = agent.continue_run(
-            run_id=run_response.run_id,
-            requirements=run_response.requirements,
+        run = agent.continue_run(
+            run_id=run.run_id, session_id=run.session_id, requirements=run.requirements
         )
-        pprint.pprint_run_response(run_response)
+
+    run.raise_for_status()
+    print(run.content)

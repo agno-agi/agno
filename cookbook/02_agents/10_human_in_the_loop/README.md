@@ -1,23 +1,36 @@
-# 10_human_in_the_loop
+# Human review and input
 
-Examples for confirmation flows, user input prompts, and external tool handling.
+Start with [the local approval example](side_effecting_tool_approval.py). Its fixed model requests the same action twice. The first request is rejected and the second adds one item to an in-memory list. No credentials are needed.
 
-## Files
-- `agentic_user_input.py` - Agent requests user input during execution.
-- `confirmation_advanced.py` - Advanced confirmation patterns.
-- `confirmation_required.py` - Require confirmation before tool execution.
-- `confirmation_required_mcp_toolkit.py` - Confirmation with MCP toolkit.
-- `confirmation_toolkit.py` - Confirmation using a toolkit.
-- `external_tool_execution.py` - External tool execution flow.
-- `mixed_external_and_regular_tools.py` - Mixed external and regular tools in a single agent.
-- `user_input_required.py` - Tools that require user input.
-- `confirmation_with_session_state.py` - Confirmation flow where the tool modifies session_state before pausing. Verifies that state changes survive the pause/continue round-trip.
-- `side_effecting_tool_approval.py` - Deterministic no-credentials example showing rejected calls skip the side effect and approved calls resume exactly once.
+```bash
+.venvs/demo/bin/python cookbook/02_agents/10_human_in_the_loop/side_effecting_tool_approval.py
+```
 
-## Prerequisites
-- Load environment variables with `direnv allow` (including `OPENAI_API_KEY`).
-- Create the demo environment with `./scripts/demo_setup.sh`, then run cookbooks with `.venvs/demo/bin/python`.
-- Some examples require optional local services (for example pgvector) or provider-specific API keys.
+## Try a decision
 
-## Run
-- `.venvs/demo/bin/python cookbook/02_agents/10_human_in_the_loop/<file>.py`
+Run the examples from the repository root in the demo environment. For the remaining scripts set `OPENAI_API_KEY`. Model calls can incur charges. Use sample answers because the model can see the values you provide. Each run starts a new in-memory SQLite database.
+
+Confirmation defaults to **no**. Enter `y` to allow one call. The Hacker News and web search examples contact their services only after approval. The MCP example connects to the Agno documentation server at startup to discover tools and asks before searching.
+
+```bash
+.venvs/demo/bin/python cookbook/02_agents/10_human_in_the_loop/confirmation_required.py
+```
+
+Use the same command with a filename below. Install `httpx` for Hacker News, `ddgs` for web search and `mcp` and `fastmcp` for MCP.
+
+| Example | What to try |
+| --- | --- |
+| [Review a Hacker News lookup](confirmation_required.py) | Enter `y` to fetch the headlines or press Enter to decline. Try both decisions and compare the results. |
+| [Review two sources independently](confirmation_advanced.py) | Approve the club notes and decline the web search. Reverse the decisions on a second run. Only approved material should appear in the summary. |
+| [Confirm a documentation search through MCP](confirmation_required_mcp_toolkit.py) | Connecting lists the tools. Only `search_agno` is available to the model. Approve a search or press Enter to decline it. |
+| [Require confirmation for a toolkit](confirmation_toolkit.py) | Review the proposed search terms. Press Enter to decline. News search is disabled so the model has no second search tool. |
+| [Review changes to a watchlist](confirmation_with_session_state.py) | Compare the empty list before the decision with the list after resuming. Approve once and decline once in separate runs. |
+| [Provide a tool result from the application](external_tool_execution.py) | Look for `receipts.csv` in the names supplied by the application. The tool takes no path or command from the model. |
+| [Mix automatic and external tools](mixed_external_and_regular_tools.py) | Watch the local UTC clock run automatically. The application supplies a sample time zone during a pause. Change it to `Europe/London` and compare the date and time. |
+| [Collect a missing recipient](user_input_required.py) | Enter `casey@example.com`. The subject and body come from the agent. The application supplies the recipient. |
+| [Let an agent ask for missing fields](user_input.py) | Use `Workshop` and `casey@example.com` for the missing fields. Try adding the subject to the prompt so only the recipient is missing. |
+| [Collect a choice and multiple selections](user_feedback.py) | Enter a number for the destination and a comma-separated list for activities. Try a number outside the displayed range first. |
+
+The draft tools return previews without sending mail. The external file example uses the [bundled sample folder](../../99_docs/sample_files/). It shares filenames with the model.
+
+See [approvals](../11_approvals/) to store a decision for a separate reviewer.

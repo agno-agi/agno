@@ -1,4 +1,116 @@
-# Test Log -- 10_human_in_the_loop
+# Human review and input tests
+
+### confirmation_required.py · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Review a Hacker News lookup. Run `python cookbook/02_agents/10_human_in_the_loop/confirmation_required.py`.
+
+**Result:** The approved request fetched two sample titles. Declining made no HTTP request to Hacker News. Verified twice in development and demo with synthetic model and service responses.
+
+---
+
+### confirmation_advanced.py · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Review two sources independently. Run `python cookbook/02_agents/10_human_in_the_loop/confirmation_advanced.py`.
+
+**Result:** Both decision orders passed. Only the approved source provided data to the agent. Verified twice in development and demo with synthetic model and service responses.
+
+---
+
+### confirmation_required_mcp_toolkit.py · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Confirm a documentation search through MCP. Run `python cookbook/02_agents/10_human_in_the_loop/confirmation_required_mcp_toolkit.py`.
+
+**Result:** An in-memory MCP server exposed search and feedback. Only search reached the model. The approved query ran once and the declined query never ran. Verified twice in development and demo with synthetic model and service responses.
+
+---
+
+### confirmation_toolkit.py · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Require confirmation for a toolkit. Run `python cookbook/02_agents/10_human_in_the_loop/confirmation_toolkit.py`.
+
+**Result:** Only an approved call reached the simulated search service. Verified twice in development and demo with synthetic model and service responses.
+
+---
+
+### confirmation_with_session_state.py · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Review changes to a watchlist. Run `python cookbook/02_agents/10_human_in_the_loop/confirmation_with_session_state.py`.
+
+**Result:** The initial list was empty. Approval added AAPL and declining left the list empty. Verified twice in development and demo with synthetic model and service responses.
+
+---
+
+### external_tool_execution.py · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Provide a tool result from the application. Run `python cookbook/02_agents/10_human_in_the_loop/external_tool_execution.py`.
+
+**Result:** Returned names from the bundled sample folder and handled a reply that needed no tool. No shell or subprocess was invoked by the example. Verified twice in development and demo with synthetic model and service responses.
+
+---
+
+### mixed_external_and_regular_tools.py · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Mix automatic and external tools. Run `python cookbook/02_agents/10_human_in_the_loop/mixed_external_and_regular_tools.py`.
+
+**Result:** Both orders of the two calls passed. The clock ran locally and the application supplied Tokyo’s time zone. Verified twice in development and demo with synthetic model and service responses.
+
+---
+
+### user_input_required.py · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Collect a missing recipient. Run `python cookbook/02_agents/10_human_in_the_loop/user_input_required.py`.
+
+**Result:** The agent received the completed local preview with the entered recipient. No email was sent. Verified twice in development and demo with synthetic model and service responses.
+
+---
+
+### user_input.py · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Let an agent ask for missing fields. Run `python cookbook/02_agents/10_human_in_the_loop/user_input.py`.
+
+**Result:** Two dynamically requested fields were filled before a local draft was prepared. No email was sent. Verified twice in development and demo with synthetic model and service responses.
+
+---
+
+### user_feedback.py · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Collect a choice and multiple selections. Run `python cookbook/02_agents/10_human_in_the_loop/user_feedback.py`.
+
+**Result:** Invalid answers prompted another choice. The selected destination reached the model and both requested activities were accepted. Verified twice in development and demo with synthetic model and service responses.
+
+---
+
+### side_effecting_tool_approval.py · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** See what changes after approval. Run `python cookbook/02_agents/10_human_in_the_loop/side_effecting_tool_approval.py`.
+
+**Result:** The list was empty before both reviews. Only the approved run added Weekly status. No model credentials or external service were used. Ran twice per environment.
+
+---
+
+## Earlier scripts
 
 **Tested:** 2026-02-13
 **Environment:** .venvs/demo/bin/python, pgvector: running

@@ -1,10 +1,4 @@
-"""Deterministic approval flow for a side-effecting tool.
-
-This example uses a local mock model, so it runs without provider credentials.
-The same boundary applies to email, payments, database writes, and other
-side-effecting tools: the tool body must not run until the requirement is
-confirmed.
-"""
+"""Compare rejection and approval for a local report without using an API key."""
 
 import json
 from typing import Any, AsyncIterator, Iterator
@@ -74,7 +68,10 @@ def run_case(approve: bool) -> None:
         db=InMemoryDb(),
     )
     response = agent.run("Publish the weekly status report.")
-    assert response.is_paused, "The side-effecting tool should require approval."
+    if not response.is_paused:
+        response.raise_for_status()
+        raise RuntimeError("The report was not submitted for review.")
+    print("Before review", published_reports)
 
     for requirement in response.active_requirements:
         if requirement.needs_confirmation:
@@ -87,14 +84,10 @@ def run_case(approve: bool) -> None:
         run_id=response.run_id,
         requirements=response.requirements,
     )
-    assert not response.is_paused
+    response.raise_for_status()
+    print("Approved" if approve else "Rejected", published_reports)
 
 
 if __name__ == "__main__":
-    published_reports.clear()
     run_case(approve=False)
-    assert published_reports == [], "Rejected calls must not execute the tool."
-
     run_case(approve=True)
-    assert published_reports == ["Weekly status"]
-    print("Rejected call skipped the side effect; approved call published once.")

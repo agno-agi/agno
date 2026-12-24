@@ -1,82 +1,56 @@
-"""
-User Feedback (Structured Questions)
-=====================================
-
-Human-in-the-Loop: Presenting structured questions with predefined options.
-Uses UserFeedbackTools to pause the agent and collect user selections.
-"""
+"""Plan a day trip from a set of reader selections."""
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
+from agno.tools.function import UserFeedbackQuestion
 from agno.tools.user_feedback import UserFeedbackTools
-from agno.utils import pprint
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-agent = Agent(
-    model=OpenAIResponses(id="gpt-5.2"),
-    tools=[UserFeedbackTools()],
-    instructions=[
-        "You are a helpful travel assistant.",
-        "When the user asks you to plan a trip, use the ask_user tool to clarify their preferences.",
-    ],
-    markdown=True,
-    db=SqliteDb(db_file="tmp/user_feedback.db"),
-)
 
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
+def choose(question: UserFeedbackQuestion) -> list[str]:
+    options = question.options or []
+    if not options:
+        raise ValueError("The question needs at least one option.")
+    print(question.question)
+    labels = {str(i): option.label for i, option in enumerate(options, 1)}
+    for number, option in enumerate(options, 1):
+        print(number, option.label, option.description or "")
+    prompt = (
+        "Choose numbers separated by commas: "
+        if question.multi_select
+        else "Choose one number: "
+    )
+    while True:
+        choices = [item.strip() for item in input(prompt).split(",")]
+        if (question.multi_select or len(choices) == 1) and all(
+            item in labels for item in choices
+        ):
+            return [labels[item] for item in dict.fromkeys(choices)]
+        print("Choose from the numbered options above.")
+
+
 if __name__ == "__main__":
-    run_response = agent.run("Help me plan a vacation")
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        db=SqliteDb(db_url="sqlite:///:memory:"),
+        tools=[UserFeedbackTools()],
+        instructions="""\
+Use ask_user to offer one choice of destination and several activities.
+Plan a day trip based on the selections.
+""",
+    )
+    run = agent.run("Help me plan a day trip.")
+    while run.is_paused:
+        for request in run.active_requirements:
+            if request.needs_user_feedback:
+                selections = {
+                    question.question: choose(question)
+                    for question in request.user_feedback_schema or []
+                }
+                request.provide_user_feedback(selections)
 
-    while run_response.is_paused:
-        for requirement in run_response.active_requirements:
-            if requirement.needs_user_feedback:
-                feedback_schema = requirement.user_feedback_schema
-                if not feedback_schema:
-                    continue
-
-                selections = {}
-                for question in feedback_schema:
-                    print(f"\n{question.header or 'Question'}: {question.question}")
-                    if question.options:
-                        for i, opt in enumerate(question.options, 1):
-                            desc = f" - {opt.description}" if opt.description else ""
-                            print(f"  {i}. {opt.label}{desc}")
-
-                    if question.multi_select:
-                        raw = input("Select options (comma-separated numbers): ")
-                        indices = [
-                            int(x.strip()) - 1
-                            for x in raw.split(",")
-                            if x.strip().isdigit()
-                        ]
-                        selected = [
-                            question.options[i].label
-                            for i in indices
-                            if question.options and 0 <= i < len(question.options)
-                        ]
-                    else:
-                        raw = input("Select an option (number): ")
-                        idx = int(raw.strip()) - 1 if raw.strip().isdigit() else -1
-                        selected = (
-                            [question.options[idx].label]
-                            if question.options and 0 <= idx < len(question.options)
-                            else []
-                        )
-
-                    selections[question.question] = selected
-                    print(f"  -> Selected: {selected}")
-
-                requirement.provide_user_feedback(selections)
-
-        run_response = agent.continue_run(
-            run_id=run_response.run_id,
-            requirements=run_response.requirements,
+        run = agent.continue_run(
+            run_id=run.run_id, session_id=run.session_id, requirements=run.requirements
         )
 
-        if not run_response.is_paused:
-            pprint.pprint_run_response(run_response)
+    run.raise_for_status()
+    print(run.content)

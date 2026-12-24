@@ -1,78 +1,44 @@
-"""
-Confirmation Required MCP Toolkit
-=============================
-
-Human-in-the-Loop: Adding User Confirmation to Tool Calls with MCP Servers.
-"""
+"""Ask before searching Agno documentation through MCP."""
 
 import asyncio
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
 from agno.tools.mcp import MCPTools
-from rich.console import Console
-from rich.prompt import Prompt
-
-console = Console()
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-mcp_tools = MCPTools(
-    transport="streamable-http",
-    url="https://docs.agno.com/mcp",
-    requires_confirmation_tools=["SearchAgno"],  # Note: Tool names are case-sensitive
-)
-
-agent = Agent(
-    model=OpenAIResponses(id="gpt-5.2"),
-    tools=[mcp_tools],
-    markdown=True,
-    db=SqliteDb(db_file="tmp/confirmation_required_toolkit.db"),
-)
 
 
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
-async def main():
-    async for run_event in agent.arun("What is Agno?", stream=True):
-        if run_event.is_paused:
-            # Handle confirmation requirements
-            for requirement in run_event.active_requirements:
-                if requirement.needs_confirmation:
-                    # Ask for confirmation
-                    console.print(
-                        f"Tool name [bold blue]{requirement.tool_execution.tool_name}({requirement.tool_execution.tool_args})[/] requires confirmation."
-                    )
-                    message = (
-                        Prompt.ask(
-                            "Do you want to continue?", choices=["y", "n"], default="y"
-                        )
-                        .strip()
-                        .lower()
-                    )
-
-                    if message == "n":
-                        requirement.reject()
+async def main() -> None:
+    async with MCPTools(
+        transport="streamable-http",
+        url="https://docs.agno.com/mcp",
+        include_tools=["search_agno"],
+        requires_confirmation_tools=["search_agno"],
+    ) as docs:
+        agent = Agent(
+            model="openai:gpt-6.1-terra",
+            db=SqliteDb(db_url="sqlite:///:memory:"),
+            tools=[docs],
+            instructions="Use search_agno once. If declined, skip the search.",
+        )
+        run = await agent.arun("How do I create a team in Agno?")
+        while run.is_paused:
+            for request in run.active_requirements:
+                if request.needs_confirmation and request.tool_execution:
+                    call = request.tool_execution
+                    print(call.tool_name, call.tool_args)
+                    if input("Allow this call? [y/N] ").strip().lower() == "y":
+                        request.confirm()
                     else:
-                        requirement.confirm()
+                        request.reject("The user declined this call. Do not retry it.")
 
-            # Continue the run after handling all confirmations
-            async for resp in agent.acontinue_run(
-                run_id=run_event.run_id,
-                requirements=run_event.requirements,
-                stream=True,
-            ):
-                if resp.content:
-                    print(resp.content, end="")
-        else:
-            # Not paused - print the streaming content
-            if run_event.content:
-                print(run_event.content, end="")
+            run = await agent.acontinue_run(
+                run_id=run.run_id,
+                session_id=run.session_id,
+                requirements=run.requirements,
+            )
 
-    print()  # Final newline
+        run.raise_for_status()
+        print(run.content)
 
 
 if __name__ == "__main__":
