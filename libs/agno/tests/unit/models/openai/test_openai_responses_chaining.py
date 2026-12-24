@@ -53,16 +53,18 @@ def response_client():
     return requests, httpx.MockTransport(handle)
 
 
-async def _invoke(model, mode, messages):
+async def _invoke(model, mode, messages, response_format=None):
     assistant = Message(role="assistant")
     if mode == "sync":
-        results = [model.invoke(messages, assistant)]
+        results = [model.invoke(messages, assistant, response_format=response_format)]
     elif mode == "async":
-        results = [await model.ainvoke(messages, assistant)]
+        results = [await model.ainvoke(messages, assistant, response_format=response_format)]
     elif mode == "sync_stream":
-        results = list(model.invoke_stream(messages, assistant))
+        results = list(model.invoke_stream(messages, assistant, response_format=response_format))
     else:
-        results = [result async for result in model.ainvoke_stream(messages, assistant)]
+        results = [
+            result async for result in model.ainvoke_stream(messages, assistant, response_format=response_format)
+        ]
 
     # Collect the provider state and tool calls that the next model iteration receives.
     provider_data = {}
@@ -496,19 +498,11 @@ async def test_the_system_message_stays_in_the_input_in_json_mode(response_clien
     """JSON mode is rejected unless the input says "json", and it is the system message that says it."""
     requests, transport = response_client
     messages = [Message(role="system", content="Reply in JSON"), Message(role="user", content="Hello")]
-    assistant = Message(role="assistant")
     json_mode = {"type": "json_object"}
     with OpenAI(api_key="test", http_client=httpx.Client(transport=transport)) as client:
         async with AsyncOpenAI(api_key="test", http_client=httpx.AsyncClient(transport=transport)) as async_client:
             model = OpenAIResponses(id="gpt-5.6-luna", client=client, async_client=async_client)
-            if mode == "sync":
-                model.invoke(messages, assistant, response_format=json_mode)
-            elif mode == "async":
-                await model.ainvoke(messages, assistant, response_format=json_mode)
-            elif mode == "sync_stream":
-                list(model.invoke_stream(messages, assistant, response_format=json_mode))
-            else:
-                [_ async for _ in model.ainvoke_stream(messages, assistant, response_format=json_mode)]
+            await _invoke(model, mode, messages, response_format=json_mode)
 
     assert requests[0]["text"]["format"] == json_mode
     assert requests[0]["input"] == [
@@ -516,3 +510,34 @@ async def test_the_system_message_stays_in_the_input_in_json_mode(response_clien
         {"role": "user", "content": "Hello"},
     ]
     assert "instructions" not in requests[0]
+
+
+@pytest.mark.parametrize("mode", ["sync", "async", "sync_stream", "async_stream"])
+@pytest.mark.parametrize("first_json", [True, False])
+async def test_chained_json_mode_keeps_the_current_system_message(response_client, mode, first_json):
+    """A follow-up needs its own JSON cue even if the previous turn used plain text."""
+    requests, transport = response_client
+    json_mode = {"type": "json_object"}
+    first = [
+        Message(role="system", content="Reply in JSON" if first_json else "Reply in text"),
+        Message(role="user", content="First"),
+    ]
+    followup = [
+        Message(role="system", content="Reply in JSON using GBP"),
+        Message(role="user", content="First", from_history=True),
+        Message(role="assistant", content="Reply", provider_data={"response_id": "resp_first"}, from_history=True),
+        Message(role="user", content="Second"),
+    ]
+    with OpenAI(api_key="test", http_client=httpx.Client(transport=transport)) as client:
+        async with AsyncOpenAI(api_key="test", http_client=httpx.AsyncClient(transport=transport)) as async_client:
+            model = OpenAIResponses(id="gpt-5.6-luna", client=client, async_client=async_client)
+            await _invoke(model, mode, first, response_format=json_mode if first_json else None)
+            await _invoke(model, mode, followup, response_format=json_mode)
+
+    assert requests[1]["previous_response_id"] == "resp_first"
+    assert requests[1]["text"]["format"] == json_mode
+    assert requests[1]["input"] == [
+        {"role": "developer", "content": "Reply in JSON using GBP"},
+        {"role": "user", "content": "Second"},
+    ]
+    assert "instructions" not in requests[1]

@@ -777,8 +777,11 @@ class OpenAIResponses(Model):
                     previous_response_id = msg.provider_data["response_id"]
                     msg_index = messages.index(msg)
 
-                    # Include messages after this assistant message
                     messages_to_format = messages[msg_index + 1 :]
+                    # Keep the current system message through history slicing. JSON mode needs
+                    # it in input. The loop below skips it when sent as instructions instead.
+                    if messages[0].role == "system" and not messages[0].from_history:
+                        messages_to_format.insert(0, messages[0])
 
                     break
 
