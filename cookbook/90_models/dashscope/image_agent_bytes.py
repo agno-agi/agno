@@ -4,9 +4,10 @@ from pathlib import Path
 
 from agno.agent import Agent
 from agno.media import Image
-from agno.models.dashscope import DashScope
 
 if __name__ == "__main__":
+    from agno.models.dashscope import DashScope
+
     cookbook = Path(__file__).resolve().parents[2]
     image_path = cookbook / "11_knowledge/testing_resources/restaurant_invoice.jpeg"
 

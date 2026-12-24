@@ -67,3 +67,18 @@ Each script imported without side effects and ran twice in isolated development 
 - `python cookbook/90_models/dashscope/knowledge_tools.py` — With fixed embeddings and a simulated tool call, hybrid LanceDB search returned both the capacity and projector notes.
 
 Retrieval ran in the development environment. The demo environment lacks LanceDB, so it only imported the retrieval examples.
+
+## 2026-12-24 · Hosted model examples
+
+**PASS offline** in the development and demo environments. Each script imported in a fresh process without credentials or optional SDKs. All available `--help` commands ran. Real Agno and OpenAI clients used local fixtures for provider responses, web searches and embeddings. Network access was blocked. SDK retries were disabled during the error simulations. No live model or availability checks. The demo interpreter used development packages for LanceDB. Temporary stores were checked across two runs.
+
+| Script | Status | Observation |
+| --- | --- | --- |
+| `basic.py` | PASS | Checked the model, endpoint and one request in each of the four modes. Verified the thinking budget in both streaming modes. Combining it with `--no-stream` stopped before the request. |
+| `tool_use.py` | PASS | Checked all four modes. The agent requested up to three web results and received the fixture result. |
+| `structured_output.py` | PASS | Parsed the fixture response into a movie script and checked the printed JSON. Verified JSON object mode. |
+| `image_agent.py` | PASS | Checked URL and JPEG requests, both clients and web search. Missing and invalid JPEG files stopped before sending. |
+| `image_agent_bytes.py` | PASS | Checked the JPEG bytes and the vision model in the streamed request. |
+| `thinking_agent.py` | PASS | Verified the receipt bytes and enabled thinking flag in the streamed request. |
+| `knowledge_tools.py` | PASS | A real hybrid search with fixed embeddings returned the capacity and projector notes to the agent. |
+| `retry.py` | PASS | Both settings passed. Simulated 400 and 404 stopped immediately. A 429 followed by 503 recovered on the third attempt. Four 503s exhausted retries after simulated 1, 2 and 4 second waits. With retries disabled the first 503 stopped the run. |

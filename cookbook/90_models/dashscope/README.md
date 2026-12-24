@@ -1,72 +1,25 @@
-# DashScope Cookbook
+# DashScope
 
-### 1. Create and activate a virtual environment
+Set `DASHSCOPE_API_KEY` for the Singapore endpoint and check that the [Model Studio console](https://modelstudio.console.alibabacloud.com/) lists the model you want to run. For another service region, set `base_url` on `DashScope` to the endpoint that matches your key. Text examples use `qwen-plus`. Image examples send the public photo URL, a JPEG you choose, or the bundled receipt. Use only files you can share.
 
-```shell
-python3 -m venv ~/.venvs/aienv
-source ~/.venvs/aienv/bin/activate
-```
+Activate a Python environment at the repository root. Hosted requests can incur charges. Install the client and any extra packages listed for your example.
 
-### 2. Export your `DASHSCOPE_API_KEY` or `QWEN_API_KEY`
-
-Get your API key from: https://modelstudio.console.alibabacloud.com/?tab=model#/api-key
-
-```shell
-export DASHSCOPE_API_KEY=***
-```
-
-### 3. Install libraries
-
-```shell
-uv pip install -U openai ddgs agno
-```
-
-### 4. Write a two-sentence story
-
-Run [basic.py](basic.py) from the repository root. Each launch requests one story from Qwen Plus and can incur charges. The default streams the story. Append `--async` to run the asynchronous client or `--no-stream` to wait for a complete response. Combine both flags for a non-streaming async request. Change the setting in the prompt and compare the next story.
-
-```shell
+```bash
+uv pip install -e libs/agno openai
 python cookbook/90_models/dashscope/basic.py
 ```
 
-### 5. Run Agent with Tools
+`basic.py` and `tool_use.py` stream one reply by default. Add `--async` to use the asynchronous client, `--no-stream` to wait for the full response, or both. Web search uses DDGS from your application and can require a second model call.
 
-- DuckDuckGo Search
+## Examples
 
-```shell
-python cookbook/90_models/dashscope/tool_use.py
-```
-
-### 6. Run Agent that returns structured output
-
-```shell
-python cookbook/90_models/dashscope/structured_output.py
-```
-
-### 7. Run Agent that analyzes images
-
-- Basic image analysis
-
-```shell
-python cookbook/90_models/dashscope/image_agent.py
-```
-
-- Image analysis with bytes
-
-```shell
-python cookbook/90_models/dashscope/image_agent_bytes.py
-```
-
-For more information about Qwen models and capabilities, visit:
-- [Model Studio Console](https://modelstudio.console.alibabacloud.com/)
-
-## Search workshop notes
-
-Set `OPENAI_API_KEY` for embeddings and `DASHSCOPE_API_KEY` for the model. Both services can incur charges. The agent searches two short notes in a temporary LanceDB index that is removed on exit.
-
-```shell
-uv pip install lancedb tantivy
-python cookbook/90_models/dashscope/knowledge_tools.py
-```
-
-Look for Birch Studio and a portable projector. Change the group size to 15 and ask which room has a projector installed.
+| Command | Extra packages | What to try |
+| --- | --- | --- |
+| `python cookbook/90_models/dashscope/basic.py` | — | Write a two-sentence ghost story at a train station. Add `--thinking` to set a 5,000-token thinking budget while streaming. |
+| `python cookbook/90_models/dashscope/tool_use.py` | `ddgs` | Find a recent AI model release and check the date against the original announcement. |
+| `python cookbook/90_models/dashscope/structured_output.py` | — | Generate a mystery set in New York and print the validated movie pitch. Check the characters and ending. The model uses JSON mode and Agno validates the fields locally. |
+| `python cookbook/90_models/dashscope/image_agent.py` | `ddgs` | Send a bridge URL to `qwen3-vl-plus`. Compare the visual clues and check the source it found online. Add `--jpeg path/to/landmark.jpg` for your own photo or `--async` for the async client. |
+| `python cookbook/90_models/dashscope/image_agent_bytes.py` | — | Read the bundled receipt as bytes with `qwen-vl-plus`. Check the items and total against the receipt. |
+| `python cookbook/90_models/dashscope/thinking_agent.py` | — | Ask `qvq-max` to reconcile the line items with the total on the bundled receipt. Look for taxes or other charges. |
+| `python cookbook/90_models/dashscope/knowledge_tools.py` | `lancedb tantivy` | Set `OPENAI_API_KEY` for embeddings. Search two notes in a temporary hybrid index. Look for Birch Studio and a portable projector, then try a group of 15. |
+| `python cookbook/90_models/dashscope/retry.py MODEL_ID` | — | Replace `MODEL_ID` with a model available to your account. Add `--no-retries` to turn off Agno retries. SDK retry settings can still apply. |
