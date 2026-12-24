@@ -12,13 +12,13 @@ source ~/.venvs/aienv/bin/activate
 For OpenAI models, set `OPENAI_API_KEY` and leave `LITELLM_API_KEY` unset. Agno passes `LITELLM_API_KEY` to every provider when set. Calls can incur charges.
 
 ```shell
-export OPENAI_API_KEY=***
+export OPENAI_API_KEY="your-api-key"
 ```
 
 ### 3. Install libraries
 
 ```shell
-uv pip install -U litellm agno
+uv pip install -U litellm openai agno
 ```
 
 ### 4. Run an agent
@@ -29,7 +29,7 @@ Stream a short story. The `openai/` prefix tells LiteLLM which provider to use.
 python cookbook/90_models/litellm/basic_gpt.py
 ```
 
-To try the Hugging Face model in `basic.py`, set `HUGGINGFACE_API_KEY` and run the following command.
+For `basic.py`, set `HUGGINGFACE_API_KEY` to a token with inference access to GPT-OSS and leave `LITELLM_API_KEY` unset. Compare the same book prompt across four requests with and without streaming, first synchronously and then asynchronously.
 
 ```shell
 python cookbook/90_models/litellm/basic.py
@@ -105,7 +105,7 @@ python cookbook/90_models/litellm/audio_input_agent.py
 python cookbook/90_models/litellm/pdf_input_local.py
 ```
 
-- The URL example downloads a public recipe PDF and sends its contents to the model.
+- The URL example downloads a public recipe PDF once and sends it to the model. The second request can send the PDF again in the history. Check the ingredients against the shopping list.
 
 ```shell
 python cookbook/90_models/litellm/pdf_input_url.py
@@ -129,4 +129,12 @@ The second script uses a local tool to check available seats. Compare the tokens
 
 ```shell
 python cookbook/90_models/litellm/metrics.py
+```
+
+### 14. Compare decimals with DeepSeek
+
+Set `DEEPSEEK_API_KEY` and leave `LITELLM_API_KEY` unset. The SDK routes this request directly to DeepSeek V4 Flash. Look for an explanation of why 9.90 is greater than 9.11. Reasoning events appear if the provider returns them.
+
+```shell
+python cookbook/90_models/litellm/reasoning_agent.py
 ```

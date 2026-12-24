@@ -1,35 +1,22 @@
-# Huggingface Cookbook
+# GPT-OSS on Hugging Face
 
-> Note: Fork and clone this repository if needed
-
-### 1. Create and activate a virtual environment
+Set `HF_TOKEN` to a token with inference-provider permission and access to a provider serving `openai/gpt-oss-120b`. Requests can incur charges. Run from the repository root in an activated environment.
 
 ```shell
-python3 -m venv ~/.venvs/aienv
-source ~/.venvs/aienv/bin/activate
+uv pip install agno huggingface_hub
 ```
 
-### 2. Export `HF_TOKEN`
+## Compare four response modes
 
-```shell
-export HF_TOKEN=***
-```
-
-### 3. Install libraries
-
-```shell
-uv pip install -U huggingface_hub agno
-```
-
-### 4. Run basic Agent
+Send the same book question four times. Compare when text first appears with and without streaming, then check the two async calls.
 
 ```shell
 python cookbook/90_models/huggingface/basic.py
 ```
 
-### 5. Run agent with tools
+## Write a short essay
 
-- An essay writer using Llama model
+The historical filename mentions Llama. The example uses GPT-OSS. Change the 300-word instruction and compare the result with the separate 4,096-token generation limit.
 
 ```shell
 python cookbook/90_models/huggingface/llama_essay_writer.py

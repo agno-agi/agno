@@ -1,5 +1,13 @@
 # TEST_LOG
 
+## 2026-12-24 · Offline provider examples
+
+Imported each script without credentials and ran it twice with fixtures in both Python environments. No live requests. The OpenAI client serialized requests and received simulated HTTP responses. Development checks supplied stand-ins for the missing LiteLLM SDK imports. No proxy was started.
+
+| Script | Status | Observed offline |
+| --- | --- | --- |
+| [tool_use.py](tool_use.py) | PASS | The OpenAI client sent the search request and tool output to the loopback proxy address. |
+
 ## 2026-12-24 · Offline script checks
 
 [Import and execution checks](../TEST_LOG.md) intercepted the calls before any external request. The optional SDK was unavailable, so a substitute model class captured the options. Live behavior remains unverified.

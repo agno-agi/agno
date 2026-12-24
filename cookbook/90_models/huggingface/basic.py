@@ -1,49 +1,29 @@
-"""
-Huggingface Basic
-=================
-
-Cookbook example for `huggingface/basic.py`.
-"""
+"""Compare synchronous and asynchronous GPT-OSS replies through Hugging Face."""
 
 import asyncio
 
 from agno.agent import Agent
-from agno.models.huggingface import HuggingFace
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
 
-agent = Agent(
-    model=HuggingFace(id="openai/gpt-oss-120b", max_tokens=4096, temperature=0),
-)
+async def compare_async(agent: Agent, question: str) -> None:
+    print("Async")
+    await agent.aprint_response(question)
+    print("Async streaming")
+    await agent.aprint_response(question, stream=True)
 
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
+
 if __name__ == "__main__":
-    # --- Sync ---
-    agent.print_response(
-        "What is meaning of life and then recommend 5 best books to read about it"
+    from agno.models.huggingface import HuggingFace
+
+    agent = Agent(
+        model=HuggingFace(id="openai/gpt-oss-120b", max_tokens=4096, temperature=0)
+    )
+    question = (
+        "Recommend two books about the meaning of life. Give one reason for each."
     )
 
-    # --- Sync + Streaming ---
-    agent.print_response(
-        "What is meaning of life and then recommend 5 best books to read about it",
-        stream=True,
-    )
-
-    # --- Async ---
-    asyncio.run(
-        agent.aprint_response(
-            "What is meaning of life and then recommend 5 best books to read about it"
-        )
-    )
-
-    # --- Async + Streaming ---
-    asyncio.run(
-        agent.aprint_response(
-            "What is meaning of life and then recommend 5 best books to read about it",
-            stream=True,
-        )
-    )
+    print("Sync")
+    agent.print_response(question)
+    print("Streaming")
+    agent.print_response(question, stream=True)
+    asyncio.run(compare_async(agent, question))

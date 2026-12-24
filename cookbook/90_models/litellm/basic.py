@@ -1,41 +1,27 @@
-"""
-Litellm Basic
-=============
-
-Cookbook example for `litellm/basic.py`.
-"""
+"""Compare synchronous and asynchronous GPT-OSS replies through LiteLLM."""
 
 import asyncio
 
 from agno.agent import Agent
-from agno.models.litellm import LiteLLM
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
 
-openai_agent = Agent(
-    model=LiteLLM(
-        id="huggingface/openai/gpt-oss-120b",
-        top_p=0.95,
-    ),
-    markdown=True,
-)
+async def compare_async(agent: Agent, question: str) -> None:
+    print("Async")
+    await agent.aprint_response(question)
+    print("Async streaming")
+    await agent.aprint_response(question, stream=True)
 
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
+
 if __name__ == "__main__":
-    # --- Sync ---
-    openai_agent.print_response("Whats happening in France?")
+    from agno.models.litellm import LiteLLM
 
-    # --- Sync + Streaming ---
-    openai_agent.print_response("Share a 2 sentence horror story", stream=True)
-
-    # --- Async ---
-    asyncio.run(openai_agent.aprint_response("Share a 2 sentence horror story"))
-
-    # --- Async + Streaming ---
-    asyncio.run(
-        openai_agent.aprint_response("Share a 2 sentence horror story", stream=True)
+    agent = Agent(model=LiteLLM(id="huggingface/openai/gpt-oss-120b", top_p=0.95))
+    question = (
+        "Recommend two books about the meaning of life. Give one reason for each."
     )
+
+    print("Sync")
+    agent.print_response(question)
+    print("Streaming")
+    agent.print_response(question, stream=True)
+    asyncio.run(compare_async(agent, question))

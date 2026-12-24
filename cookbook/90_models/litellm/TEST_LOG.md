@@ -1,5 +1,18 @@
 # TEST_LOG
 
+## 2026-12-24 · Offline provider examples
+
+Imported each script without credentials and ran it twice with fixtures in both Python environments. No live requests. The demo environment exercised the LiteLLM SDK against simulated HTTP responses. Development checks used stand-ins for the missing SDK imports.
+
+| Script | Status | Observed offline |
+| --- | --- | --- |
+| [basic.py](basic.py) | PASS | Verified sync and async replies with and without streaming. |
+| [basic_gpt.py](basic_gpt.py) | PASS | Streamed a story fixture without sending sampling overrides. |
+| [metrics.py](metrics.py) | PASS | Two 10-token assistant messages gave a 20-token run. Provider errors surfaced. |
+| [pdf_input_url.py](pdf_input_url.py) | PASS | Reused a single fixture download across two requests. Empty input and both turn failures stopped execution. |
+| [reasoning_agent.py](reasoning_agent.py) | PASS | Verified the DeepSeek route and streaming configuration. |
+| [tool_use.py](tool_use.py) | PASS | All three modes passed the local ticket price of 24 to the model. |
+
 ### 2026-12-24 · `retry.py`
 
 **PASS** for [offline retry checks](../TEST_LOG.md). Import made no request. HTTP 400 and 404 stopped immediately, transient failures recovered, and repeated 503s exhausted three retries. The optional SDK was unavailable, so a substitute model class used the same Agno retry loop. No live calls.

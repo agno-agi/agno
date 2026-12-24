@@ -14,7 +14,7 @@ if __name__ == "__main__":
     from agno.models.litellm import LiteLLM
 
     agent = Agent(
-        model=LiteLLM(id="openai/gpt-5.6-luna"),
+        model=LiteLLM(id="openai/gpt-6.1-terra", temperature=None, top_p=None),
         tools=[ticket_price],
     )
     question = "Look up the workshop ticket price. How much do three tickets cost?"

@@ -12,7 +12,7 @@ if __name__ == "__main__":
     from agno.models.litellm import LiteLLM
 
     agent = Agent(
-        model=LiteLLM(id="openai/gpt-5.6-luna"),
+        model=LiteLLM(id="openai/gpt-6.1-terra", temperature=None, top_p=None),
         tools=[seats_left],
     )
     question = "Check the seats left at the workshop. How many remain if I book six?"
