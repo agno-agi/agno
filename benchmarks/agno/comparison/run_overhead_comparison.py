@@ -20,6 +20,7 @@ model boundary, so numbers are per-framework floors):
 import itertools
 
 from _compare import MockModel, ensure_completed, iterations, run_benchmarks
+
 from agno.agent import Agent as AgnoAgent
 from agno.eval.performance import PerformanceEval
 

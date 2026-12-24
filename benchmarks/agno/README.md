@@ -82,7 +82,7 @@ without rebuilding; re-run the script only when dependencies change.
 ## 2. Agno benchmarks
 
 ```bash
-.venvs/perfenv/bin/python cookbook/performance/run_all.py
+.venvs/perfenv/bin/python benchmarks/agno/run_all.py
 ```
 
 Runs every Agno benchmark sequentially, each in a fresh Python process, and
@@ -93,13 +93,13 @@ otherwise idle machine; CPU contention skews timings.
 `--quick` runs a five-iteration smoke in about thirty seconds; its output
 is isolated in `results/quick/` so it can never be mistaken for a baseline.
 Any benchmark file also runs standalone
-(`.venvs/perfenv/bin/python cookbook/performance/run_agent.py`) with
+(`.venvs/perfenv/bin/python benchmarks/agno/run_agent.py`) with
 detailed per-run tables.
 
 ## 3. Cross-framework comparison
 
 ```bash
-.venvs/perfenv/bin/python cookbook/performance/comparison/run_all.py
+.venvs/perfenv/bin/python benchmarks/agno/comparison/run_all.py
 ```
 
 Runs the comparison benchmarks — cold import, one-tool agent construction,
@@ -111,7 +111,7 @@ versions recorded.
 ## 4. Report
 
 ```bash
-.venvs/perfenv/bin/python cookbook/performance/report.py
+.venvs/perfenv/bin/python benchmarks/agno/report.py
 ```
 
 Renders `results/` into a self-contained HTML report at
@@ -119,7 +119,16 @@ Renders `results/` into a self-contained HTML report at
 per-metric charts and full statistics for every benchmark. The comparison
 sections appear whenever `results/comparison/summary.json` exists. Any
 committed baseline renders the same way via
-`report.py --results baselines/<file>`.
+`python benchmarks/agno/report.py --results benchmarks/agno/baselines/<file>`.
+
+For a report from the two `--quick` runs, point the renderer at their separate output directories.
+
+```bash
+.venvs/perfenv/bin/python benchmarks/agno/report.py \
+  --results benchmarks/agno/results/quick/summary.json \
+  --comparison benchmarks/agno/results/comparison/quick/summary.json \
+  --out benchmarks/agno/report/quick.html
+```
 
 ## Measurement definitions
 

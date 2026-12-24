@@ -1,40 +1,44 @@
 """
-Agno Instantiation Comparison Benchmark
-=======================================
+Workflow Instantiation Benchmark
+================================
 
-Creates an Agno Agent with an OpenAI model reference and one function tool:
-the same shape every framework in this folder is measured with.
+Measures the cost of creating a two-step Workflow whose steps wrap a
+shared Agent. The agent is created once outside the loop; the
+measurement is the workflow and step construction itself.
 """
 
-from _compare import iterations, run_benchmarks
+from _bench import iterations, run_benchmarks
+
 from agno.agent import Agent
 from agno.eval.performance import PerformanceEval
-from agno.models.openai import OpenAIResponses
-
+from agno.workflow import Step, Workflow
 
 # ---------------------------------------------------------------------------
-# Benchmark Tool
+# Setup
 # ---------------------------------------------------------------------------
-def get_weather(city: str) -> str:
-    """Return the weather for a city."""
-    return "sunny in " + city
+step_agent = Agent(name="step-agent", telemetry=False)
 
 
 # ---------------------------------------------------------------------------
 # Benchmark Function
 # ---------------------------------------------------------------------------
-def agno_instantiation():
-    return Agent(
-        model=OpenAIResponses(id="gpt-5.5"), tools=[get_weather], telemetry=False
+def instantiate_workflow():
+    return Workflow(
+        name="benchmark-workflow",
+        steps=[
+            Step(name="research", agent=step_agent),
+            Step(name="write", agent=step_agent),
+        ],
+        telemetry=False,
     )
 
 
 # ---------------------------------------------------------------------------
 # Create Evaluation
 # ---------------------------------------------------------------------------
-agno_instantiation_perf = PerformanceEval(
-    name="agno_instantiation",
-    func=agno_instantiation,
+instantiate_workflow_perf = PerformanceEval(
+    name="instantiate_workflow",
+    func=instantiate_workflow,
     num_iterations=iterations(1000),
     telemetry=False,
 )
@@ -43,4 +47,4 @@ agno_instantiation_perf = PerformanceEval(
 # Run Evaluation
 # ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    run_benchmarks([agno_instantiation_perf], group="comparison")
+    run_benchmarks([instantiate_workflow_perf], group="instantiation")

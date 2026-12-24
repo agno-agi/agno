@@ -9,6 +9,7 @@ output construction and session bookkeeping. No network calls are made.
 """
 
 from _bench import MockModel, ensure_completed, iterations, run_benchmarks
+
 from agno.agent import Agent
 from agno.eval.performance import PerformanceEval
 

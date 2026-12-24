@@ -6,8 +6,8 @@ Renders results/summary.json into a self-contained HTML report:
 no external scripts, all styling inline, Google Fonts with real fallbacks.
 
 Usage:
-    python cookbook/performance/report.py
-    python cookbook/performance/report.py --results path/summary.json --out path/report.html
+    python benchmarks/agno/report.py
+    python benchmarks/agno/report.py --results path/summary.json --out path/report.html
 """
 
 import argparse
@@ -820,7 +820,7 @@ def render_page(
         comparison_footer = (
             "<p>Cross-framework sections build the identical agent shape per framework "
             "(one OpenAI model reference, one function tool, telemetry off, no network). "
-            "Reproduce with <code>python cookbook/performance/comparison/run_all.py</code> "
+            "Reproduce with <code>python benchmarks/agno/comparison/run_all.py</code> "
             "in an environment holding all four frameworks.</p>"
         )
 
@@ -851,7 +851,7 @@ def render_page(
         "sub-millisecond differences are spawn noise. Memory footprint holds 1000 agents alive and reports "
         "the per-agent net allocation delta.</p>",
         comparison_footer,
-        "<p>Reproduce with <code>python cookbook/performance/run_all.py</code></p>",
+        "<p>Reproduce with <code>python benchmarks/agno/run_all.py</code></p>",
         "</footer>",
         "</div>",
     ]

@@ -1,19 +1,22 @@
 """
-PydanticAI Instantiation Comparison Benchmark
-=============================================
+CrewAI Instantiation Comparison Benchmark
+=========================================
 
-Creates a PydanticAI Agent with an OpenAI model reference and one tool,
+Creates a CrewAI Agent with an OpenAI model reference and one tool,
 the same shape every framework in this folder is measured with.
 """
 
 from _compare import iterations, run_benchmarks
+from crewai import Agent
+from crewai.tools import tool
+
 from agno.eval.performance import PerformanceEval
-from pydantic_ai import Agent
 
 
 # ---------------------------------------------------------------------------
 # Benchmark Tool
 # ---------------------------------------------------------------------------
+@tool("get_weather")
 def get_weather(city: str) -> str:
     """Return the weather for a city."""
     return "sunny in " + city
@@ -22,16 +25,22 @@ def get_weather(city: str) -> str:
 # ---------------------------------------------------------------------------
 # Benchmark Function
 # ---------------------------------------------------------------------------
-def pydantic_ai_instantiation():
-    return Agent("openai:gpt-5.5", tools=[get_weather])
+def crewai_instantiation():
+    return Agent(
+        role="Assistant",
+        goal="Answer questions",
+        backstory="A helpful assistant",
+        tools=[get_weather],
+        llm="gpt-5.5",
+    )
 
 
 # ---------------------------------------------------------------------------
 # Create Evaluation
 # ---------------------------------------------------------------------------
-pydantic_ai_instantiation_perf = PerformanceEval(
-    name="pydantic_ai_instantiation",
-    func=pydantic_ai_instantiation,
+crewai_instantiation_perf = PerformanceEval(
+    name="crewai_instantiation",
+    func=crewai_instantiation,
     num_iterations=iterations(100),
     telemetry=False,
 )
@@ -40,4 +49,4 @@ pydantic_ai_instantiation_perf = PerformanceEval(
 # Run Evaluation
 # ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    run_benchmarks([pydantic_ai_instantiation_perf], group="comparison")
+    run_benchmarks([crewai_instantiation_perf], group="comparison")

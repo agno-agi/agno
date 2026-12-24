@@ -17,6 +17,7 @@ import sys
 from time import perf_counter
 
 from _bench import iterations, save_result
+
 from agno.eval.performance import PerformanceResult
 
 # ---------------------------------------------------------------------------

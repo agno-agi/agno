@@ -29,6 +29,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from _compare import MockModel, ensure_completed, iterations, run_benchmarks
+
 from agno.agent import Agent as AgnoAgent
 from agno.db.sqlite import SqliteDb
 from agno.eval.performance import PerformanceEval

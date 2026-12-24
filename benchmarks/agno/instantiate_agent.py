@@ -1,39 +1,31 @@
 """
-Team Instantiation Benchmark
-============================
+Agent Instantiation Benchmark
+=============================
 
-Measures the cost of creating a Team wrapping three member Agents.
-Members are created inside the benchmark function on purpose: the
-measurement is the full cost of standing up a fresh team.
+Measures the time and memory cost of creating a bare Agent.
+This is the floor for any Agno application: it should stay in the
+microsecond / few-KiB range.
 """
 
 from _bench import iterations, run_benchmarks
+
 from agno.agent import Agent
 from agno.eval.performance import PerformanceEval
-from agno.team import Team
 
 
 # ---------------------------------------------------------------------------
 # Benchmark Function
 # ---------------------------------------------------------------------------
-def instantiate_team():
-    return Team(
-        name="benchmark-team",
-        members=[
-            Agent(name="researcher", telemetry=False),
-            Agent(name="writer", telemetry=False),
-            Agent(name="reviewer", telemetry=False),
-        ],
-        telemetry=False,
-    )
+def instantiate_agent():
+    return Agent(system_message="Be concise, reply with one sentence.", telemetry=False)
 
 
 # ---------------------------------------------------------------------------
 # Create Evaluation
 # ---------------------------------------------------------------------------
-instantiate_team_perf = PerformanceEval(
-    name="instantiate_team",
-    func=instantiate_team,
+instantiate_agent_perf = PerformanceEval(
+    name="instantiate_agent",
+    func=instantiate_agent,
     num_iterations=iterations(1000),
     telemetry=False,
 )
@@ -42,4 +34,4 @@ instantiate_team_perf = PerformanceEval(
 # Run Evaluation
 # ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    run_benchmarks([instantiate_team_perf], group="instantiation")
+    run_benchmarks([instantiate_agent_perf], group="instantiation")

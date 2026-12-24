@@ -11,7 +11,7 @@ Run these benchmarks with the performance environment, which installs agno
 editable from this checkout next to the comparison frameworks:
 
     ./scripts/perf_setup.sh
-    .venvs/perfenv/bin/python cookbook/performance/comparison/run_all.py
+    .venvs/perfenv/bin/python benchmarks/agno/comparison/run_all.py
 """
 
 import os
@@ -29,6 +29,8 @@ os.environ.setdefault("OPENAI_API_KEY", "placeholder-not-used")
 os.environ.setdefault("OTEL_SDK_DISABLED", "true")
 os.environ.setdefault("CREWAI_TELEMETRY_OPT_OUT", "true")
 os.environ.setdefault("CREWAI_DISABLE_TELEMETRY", "true")
+# Suppress the separate first-run trace prompt in noninteractive benchmarks.
+os.environ.setdefault("CREWAI_TESTING", "true")
 os.environ.setdefault("AGNO_TELEMETRY", "false")
 
 from _bench import (  # noqa: E402,F401

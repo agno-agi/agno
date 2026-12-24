@@ -100,7 +100,7 @@ Try the [metrics desk](./01_examples/metrics_desk), give an agent
 [24_observability](./24_observability) — Trace and monitor agents, teams, and workflows: Langfuse, Arize Phoenix, AgentOps, LangSmith, MLflow, Weave, Logfire, and more (via OpenInference, OpenLIT, and autolog).
 
 ### Performance
-[performance](./performance) — The canonical framework-overhead benchmark suite: instantiation, run loop, cold imports and memory footprint, measured with in-process mock models (no network, no keys), plus cross-framework comparisons (LangGraph, PydanticAI, CrewAI) and an HTML report generator. For `PerformanceEval` API examples see [09_evals](./09_evals).
+Use [PerformanceEval](./09_evals/performance/) to measure an agent. The [framework benchmarks](../benchmarks/agno/) track import time, construction, run overhead and memory with local models that return fixed responses.
 
 ## Quality Standard
 

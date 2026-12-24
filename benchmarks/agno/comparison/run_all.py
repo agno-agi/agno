@@ -8,8 +8,8 @@ results/comparison/summary.json (relative to the parent suite).
 
 Run with the performance environment (created by ./scripts/perf_setup.sh):
 
-    .venvs/perfenv/bin/python cookbook/performance/comparison/run_all.py
-    .venvs/perfenv/bin/python cookbook/performance/comparison/run_all.py --quick
+    .venvs/perfenv/bin/python benchmarks/agno/comparison/run_all.py
+    .venvs/perfenv/bin/python benchmarks/agno/comparison/run_all.py --quick
 """
 
 import json

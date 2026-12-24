@@ -20,10 +20,10 @@ frameworks next to an editable install of this checkout's agno:
 ## Running
 
 ```bash
-.venvs/perfenv/bin/python cookbook/performance/comparison/run_all.py
+.venvs/perfenv/bin/python benchmarks/agno/comparison/run_all.py
 ```
 
-Results land in `cookbook/performance/results/comparison/summary.json`
+Results land in `benchmarks/agno/results/comparison/summary.json`
 (with framework versions recorded) and are picked up automatically by
 `report.py`.
 

@@ -1,5 +1,11 @@
 # Test Log
 
+## 2026-12-24
+
+**PASS local** — Ran `.venvs/perfenv/bin/python benchmarks/agno/run_all.py --quick` and `.venvs/perfenv/bin/python benchmarks/agno/comparison/run_all.py --quick` in an isolated copy with the local Agno library and outbound sockets blocked. All 16 framework measurements and 25 comparison measurements completed. Rendered the quick summary and each of the three committed baselines with `report.py`, including comparison results. The pages contained the new command paths. These runs check execution only. The historical baselines are unchanged.
+
+## Earlier checks
+
 Environment: `.venv` (Python 3.12.8, agno 3.0.0a2, editable install), Apple M4 Max, macOS 15.
 All benchmarks run with `AGNO_TELEMETRY=false` via `run_all.py` (fresh process per benchmark file).
 

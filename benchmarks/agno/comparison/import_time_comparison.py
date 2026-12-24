@@ -11,8 +11,9 @@ cold starts.
 import statistics
 
 from _compare import iterations, save_result
-from agno.eval.performance import PerformanceResult
 from import_time import measure
+
+from agno.eval.performance import PerformanceResult
 
 # ---------------------------------------------------------------------------
 # Configuration

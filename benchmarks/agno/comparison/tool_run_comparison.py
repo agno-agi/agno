@@ -25,6 +25,7 @@ from _compare import (
     iterations,
     run_benchmarks,
 )
+
 from agno.agent import Agent as AgnoAgent
 from agno.eval.performance import PerformanceEval
 

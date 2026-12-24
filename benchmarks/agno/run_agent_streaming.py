@@ -8,6 +8,7 @@ of the streaming event machinery against the plain run loop.
 """
 
 from _bench import MockModel, iterations, run_benchmarks
+
 from agno.agent import Agent
 from agno.eval.performance import PerformanceEval
 

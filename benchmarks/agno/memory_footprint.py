@@ -12,6 +12,7 @@ import gc
 import tracemalloc
 
 from _bench import add_numbers, get_weather, iterations, save_result
+
 from agno.agent import Agent
 from agno.eval.performance import PerformanceResult
 

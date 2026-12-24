@@ -5,7 +5,7 @@
 #    Agno Performance Environment Setup
 #
 #    Usage: ./scripts/perf_setup.sh
-#    Run:   python cookbook/performance/run_all.py
+#    Run:   python benchmarks/agno/run_all.py
 #
 ############################################################################
 
@@ -60,7 +60,7 @@ uv venv "${VENV_DIR}" --python 3.12 --quiet
 # agno installs editable from this checkout so benchmarks measure the local
 # tree, not the last release. The os extra is required because agno.workflow
 # imports fastapi. The other frameworks are the comparison set for
-# cookbook/performance/comparison and cookbook/09_evals/performance/comparison.
+# benchmarks/agno/comparison and cookbook/09_evals/performance/comparison.
 # pydantic-ai is installed as pydantic-ai-slim: the full pydantic-ai bundle
 # hard-requires the logfire SDK, whose pydantic plugin loads at the first
 # BaseModel definition and inflates the measured cold import of every
@@ -86,9 +86,9 @@ echo ""
 echo -e "    ${BOLD}Done.${NC}"
 echo ""
 echo -e "    ${DIM}Activate:${NC}            ${ACTIVATE_CMD}"
-echo -e "    ${DIM}Agno benchmarks:${NC}     python cookbook/performance/run_all.py"
-echo -e "    ${DIM}Framework comparison:${NC} python cookbook/performance/comparison/run_all.py"
-echo -e "    ${DIM}HTML report:${NC}         python cookbook/performance/report.py"
+echo -e "    ${DIM}Agno benchmarks:${NC}     python benchmarks/agno/run_all.py"
+echo -e "    ${DIM}Framework comparison:${NC} python benchmarks/agno/comparison/run_all.py"
+echo -e "    ${DIM}HTML report:${NC}         python benchmarks/agno/report.py"
 echo ""
 if [[ -n "$CLIPBOARD_MSG" ]]; then
     echo -e "    ${DIM}${CLIPBOARD_MSG}${NC}"

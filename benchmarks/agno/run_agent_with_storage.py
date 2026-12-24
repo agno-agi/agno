@@ -15,6 +15,7 @@ empty InMemoryDb costs about 2.5 us, under 1 percent of the measured run.
 """
 
 from _bench import MockModel, ensure_completed, iterations, run_benchmarks
+
 from agno.agent import Agent
 from agno.db.in_memory import InMemoryDb
 from agno.eval.performance import PerformanceEval
