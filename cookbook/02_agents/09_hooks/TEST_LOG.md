@@ -63,3 +63,13 @@ Each command below identifies an entry point replayed twice in both the developm
 **Result:** Completed successfully in 6s.
 
 ---
+
+### session_state_hooks.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/02_agents/09_hooks/session_state_hooks.py` twice in development and demo with simulated model responses.
+
+**Result:** Each question triggered one analysis and one answer. The second topic list contained both turns and no repeated topic. A fresh run started empty. No database file or live calls.
+
+---

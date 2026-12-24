@@ -30,3 +30,7 @@ uv pip install -e libs/agno openai
 ```bash
 python cookbook/02_agents/09_hooks/pre_hook_input.py
 ```
+
+## Track topics with a pre-hook
+
+Run `python cookbook/02_agents/09_hooks/session_state_hooks.py` with `agno`, `openai` and `OPENAI_API_KEY`. Before each answer a second agent extracts topics from the new question. The hook adds new topics to the same in-memory session. Compare the list after each answer, then change the second question. Starting the script again clears the list. Each question makes two model requests and can incur charges.
