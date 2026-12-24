@@ -136,7 +136,7 @@ The docs declare a source for each example unless marked *related*.
 - [JWT claims into request state and agent dependencies](https://docs.agno.com/examples/agent-os/security/jwt-claims) · [`jwt_claims.py`](../05_agent_os/07_security/jwt_claims.py)
 - [Per-resource and wildcard scopes](https://docs.agno.com/examples/agent-os/security/per-resource-scopes) · [`per_resource_scopes.py`](../05_agent_os/07_security/per_resource_scopes.py)
 - [Service accounts for machine-to-machine authentication](https://docs.agno.com/examples/agent-os/security/service-accounts) · [`service_accounts.py`](../05_agent_os/07_security/service_accounts.py)
-- [Executable and pytest RBAC enforcement test](https://docs.agno.com/examples/agent-os/security/test-scopes) · [`test_scopes.py`](../05_agent_os/07_security/test_scopes.py)
+- [Executable and pytest RBAC enforcement test](https://docs.agno.com/examples/agent-os/security/test-scopes) · [`workflow_scopes.py`](../05_agent_os/07_security/workflow_scopes.py)
 - [JWT RBAC with per-user data isolation](https://docs.agno.com/examples/agent-os/security/user-isolation) · [`user_isolation.py`](../05_agent_os/07_security/user_isolation.py)
 - [Per-user knowledge ownership](https://docs.agno.com/examples/agent-os/security/user-isolation-knowledge) · [`user_isolation_knowledge.py`](../05_agent_os/07_security/user_isolation_knowledge.py)
 - [Bring your own WorkOS token issuer](https://docs.agno.com/examples/agent-os/security/workos-byot) · [`workos_byot.py`](../05_agent_os/07_security/workos_byot.py)

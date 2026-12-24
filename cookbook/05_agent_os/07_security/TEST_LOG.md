@@ -1,5 +1,11 @@
 # Test Log: 07_security
 
+### workflow_scopes.py (2026-12-24)
+
+**PASS local** — Ran `.venv/bin/pytest -q libs/agno/tests/integration/os/test_rbac_enforcement.py` against the actual app in a temporary directory. The 11 original route checks passed. The documented curl requests ran twice against an isolated loopback server. Both attempts returned 200 for listing, 403 for the reader and the formatted release note for the runner. No model calls.
+
+## Earlier checks
+
 Last updated: 2026-11-24
 
 Added `multiple_verification_keys.py` for several comma-separated keys in

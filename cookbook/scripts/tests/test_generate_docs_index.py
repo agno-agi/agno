@@ -269,3 +269,19 @@ def test_metrics_moves_only_match_explicit_files(
         },
     )
     assert index.main() == 1
+
+
+def test_scope_matrix_points_to_runnable_workflow(
+    cookbook: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    directory = cookbook / "05_agent_os/07_security"
+    directory.mkdir(parents=True)
+    (directory / "workflow_scopes.py").touch()
+    stub_archive(
+        monkeypatch,
+        {
+            "examples/agent-os/security/test-scopes": "---\nsource: cookbook/05_agent_os/07_security/test_scopes.py\n---\n"
+        },
+    )
+    assert index.main() == 0
+    assert "](../05_agent_os/07_security/workflow_scopes.py)" in index.INDEX.read_text()

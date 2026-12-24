@@ -31,19 +31,44 @@ the documented construction smoke.
 | [`declared_service_accounts_server.py`](declared_service_accounts_server.py) | Manage named credentials from the AgentOS UI on a persistent local server |
 | `service_accounts.py` | Mint, use, list, and revoke opaque `agno_pat_` machine credentials |
 | `workos_byot.py` | Verify WorkOS JWKS tokens and read scopes from `permissions` |
-| `test_scopes.py` | Executable and pytest enforcement matrix |
+| [workflow_scopes.py](workflow_scopes.py) | Compare read and run permissions on a local workflow |
 
-## Start Here
+## Give one caller permission to run a workflow
 
-Run the enforcement test first. It does not call a model or require external
-credentials:
+[workflow_scopes.py](workflow_scopes.py) lists an agent, a team and a local release note workflow. A reader can discover the workflow. A runner can execute it too. These requests use no model and need no external credentials. AgentOS stores the results in `tmp/workflow_scopes.db`.
+
+From the repository root, start the server in a fresh terminal with an ephemeral development key.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/07_security/test_scopes.py
-.venv/bin/pytest -q cookbook/05_agent_os/07_security/test_scopes.py
+export JWT_VERIFICATION_KEY="$(.venvs/demo/bin/python -c 'import secrets; print(secrets.token_hex(32))')"
+.venvs/demo/bin/python cookbook/05_agent_os/07_security/workflow_scopes.py &
 ```
 
-Then run the basic server:
+When the server is ready, create two local tokens in the same shell and compare the responses.
+
+```bash
+workflow_token() {
+  .venvs/demo/bin/python -c '
+import os, sys
+from agno.os import create_dev_token
+print(create_dev_token(sys.argv[1], secret=os.environ["JWT_VERIFICATION_KEY"], audience="release-os", scopes=sys.argv[2:]))
+' "$@"
+}
+reader="$(workflow_token reader workflows:read)"
+runner="$(workflow_token runner workflows:read workflows:run)"
+base=http://127.0.0.1:7777/workflows
+curl -i "$base" -H "Authorization: Bearer $reader"
+curl -i "$base/release-note/runs" -H "Authorization: Bearer $reader" \
+  -F 'message=Exports now include the timezone.' -F 'stream=false'
+curl -i "$base/release-note/runs" -H "Authorization: Bearer $runner" \
+  -F 'message=Exports now include the timezone.' -F 'stream=false'
+```
+
+The reader gets HTTP 200 for the list and HTTP 403 for the run. The runner receives `Release note: Exports now include the timezone.` in `content`. Try changing the audience in the token helper and issuing a new token. The server should reject it with HTTP 401.
+
+Use `fg` and Ctrl+C to stop the server. Clear the development key and tokens with `unset JWT_VERIFICATION_KEY reader runner` before starting another server.
+
+## Try the basic server
 
 ```bash
 .venvs/demo/bin/python cookbook/05_agent_os/07_security/basic_scopes.py
@@ -216,7 +241,7 @@ Run the folder checks with:
 .venv/bin/python cookbook/scripts/check_cookbook_pattern.py \
   --base-dir cookbook/05_agent_os/07_security \
   --recursive
-.venv/bin/pytest -q cookbook/05_agent_os/07_security/test_scopes.py
+.venv/bin/pytest -q libs/agno/tests/integration/os/test_rbac_enforcement.py
 ```
 
 See `TEST_LOG.md` for the observed live and construction-smoke results.

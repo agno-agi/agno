@@ -24,8 +24,9 @@ DOCS_REF = "d523a641af575dcff4f785085b50a51c4e4aa2ac"
 
 # Remove each one-way mapping when the pinned docs use the new paths.
 MOVED_FILES = {
-    f"cookbook/90_models/openai/chat/{name}": f"cookbook/90_models/openai/responses/{name}"
-    for name in ("metrics.py", "basic_stream_metrics.py")
+    "cookbook/05_agent_os/07_security/test_scopes.py": "cookbook/05_agent_os/07_security/workflow_scopes.py",
+    "cookbook/90_models/openai/chat/metrics.py": "cookbook/90_models/openai/responses/metrics.py",
+    "cookbook/90_models/openai/chat/basic_stream_metrics.py": "cookbook/90_models/openai/responses/basic_stream_metrics.py",
 }
 # List nested folder moves before their parent.
 MOVED_PREFIXES = {
