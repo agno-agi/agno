@@ -28,10 +28,12 @@ If the output is structured (entities, fields), use
 
 ## Run
 
+Install `agno openai` and set `OPENAI_API_KEY`. Run from the repository root. Each script sends one to three example inputs to OpenAI and can incur charges.
+
+Look for a sentiment label beside each review. Compare the verdict on a sarcastic review with and without a confidence field.
+
 ```bash
 python cookbook/23_data_labeling/_01_text_classification/basic.py
 python cookbook/23_data_labeling/_01_text_classification/with_confidence.py
 python cookbook/23_data_labeling/_01_text_classification/with_rationale.py
 ```
-
-Requires `GOOGLE_API_KEY`.

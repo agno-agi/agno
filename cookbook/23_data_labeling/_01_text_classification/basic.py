@@ -1,48 +1,34 @@
-"""
-Text Classification - Basic
-===========================
-
-Assign one of a fixed set of labels to a piece of text. The simplest data
-labeling primitive: input is a string, output is a label from a closed set.
-
-This example classifies short product reviews into sentiment classes.
-"""
+"""Label each product review as positive, negative or neutral."""
 
 from typing import Literal
 
-from agno.agent import Agent, RunOutput
+from agno.agent import Agent
 from pydantic import BaseModel, Field
-from rich.pretty import pprint
 
 
-# ---------------------------------------------------------------------------
-# Schema
-# ---------------------------------------------------------------------------
 class Classification(BaseModel):
     label: Literal["positive", "negative", "neutral"] = Field(
         ..., description="The assigned sentiment label"
     )
 
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-agent = Agent(
-    model="google:gemini-3.5-flash",
-    instructions="You classify product reviews by sentiment.",
-    output_schema=Classification,
-)
-
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        instructions="""\
+Classify each product review by its overall sentiment.
+""",
+        output_schema=Classification,
+    )
     samples = [
         "I love this product, fantastic quality and fast shipping.",
         "Broken on arrival, total waste of money.",
         "It works as described, nothing special.",
     ]
     for text in samples:
-        run: RunOutput = agent.run(text)
-        pprint({"input": text, "result": run.content})
+        run = agent.run(text)
+        run.raise_for_status()
+        if not isinstance(run.content, Classification):
+            raise ValueError("Expected a Classification result.")
+        print(text)
+        print(run.content.model_dump_json(indent=2))

@@ -1,21 +1,11 @@
-"""
-Text Classification - With Rationale
-====================================
-
-Adds a short rationale explaining the label. Useful for auditability and
-for training datasets where the reasoning trace is itself an artifact.
-"""
+"""Explain a sentiment label with evidence from the review."""
 
 from typing import Literal
 
-from agno.agent import Agent, RunOutput
+from agno.agent import Agent
 from pydantic import BaseModel, Field
-from rich.pretty import pprint
 
 
-# ---------------------------------------------------------------------------
-# Schema
-# ---------------------------------------------------------------------------
 class Classification(BaseModel):
     label: Literal["positive", "negative", "neutral"] = Field(
         ..., description="The assigned sentiment label"
@@ -25,33 +15,25 @@ class Classification(BaseModel):
     )
 
 
-# ---------------------------------------------------------------------------
-# Agent Instructions
-# ---------------------------------------------------------------------------
 instructions = """\
-Classify the sentiment of the input text. Quote or paraphrase the specific
-words that drove your decision in the rationale.
+Classify the sentiment and explain the label in one sentence.
+Use specific words from the review as evidence.
 """
 
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-agent = Agent(
-    model="google:gemini-3.5-flash",
-    instructions=instructions,
-    output_schema=Classification,
-)
-
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        instructions=instructions,
+        output_schema=Classification,
+    )
     samples = [
         "Shipping was fast but the product itself fell apart in a week.",
         "Better than expected, will buy again.",
     ]
     for text in samples:
-        run: RunOutput = agent.run(text)
-        pprint({"input": text, "result": run.content})
+        run = agent.run(text)
+        run.raise_for_status()
+        if not isinstance(run.content, Classification):
+            raise ValueError("Expected a Classification result.")
+        print(text)
+        print(run.content.model_dump_json(indent=2))

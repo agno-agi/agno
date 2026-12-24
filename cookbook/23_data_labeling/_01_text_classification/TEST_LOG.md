@@ -41,3 +41,33 @@ Tested 2026-07-18 against `gemini-3.5-flash`, agno 2.7.4.
 **Result:** Both labels correct with rationales citing the deciding phrases: "Shipping was fast but the product itself fell apart in a week." -> negative ("...the product quickly fell apart within a week"); "Better than expected, will buy again." -> positive (quotes 'Better than expected' and 'will buy again').
 
 ---
+
+### basic.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/23_data_labeling/_01_text_classification/basic.py` twice in development and demo with scripted Responses API outputs.
+
+**Result:** All three reviews produced a typed sentiment label. A simulated provider rejection also propagated.
+
+---
+
+### with_confidence.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/23_data_labeling/_01_text_classification/with_confidence.py` twice in development and demo with scripted Responses API outputs.
+
+**Result:** Three labels included a confidence value.
+
+---
+
+### with_rationale.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/23_data_labeling/_01_text_classification/with_rationale.py` twice in development and demo with scripted Responses API outputs.
+
+**Result:** Both responses included a rationale.
+
+---
