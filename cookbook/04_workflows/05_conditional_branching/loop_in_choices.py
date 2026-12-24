@@ -1,85 +1,57 @@
-"""
-Loop In Choices
-===============
+"""Route a writing request to a quick reply, a first draft or two editing passes."""
 
-Demonstrates using a `Loop` component as one of the router choices.
-"""
+from agno.agent import Agent
+from agno.workflow import Loop, Router, Step, StepInput, StepOutput, Workflow
 
-from typing import List, Union
 
-from agno.agent.agent import Agent
-from agno.models.openai import OpenAIChat
-from agno.workflow.loop import Loop
-from agno.workflow.router import Router
-from agno.workflow.step import Step
-from agno.workflow.types import StepInput, StepOutput
-from agno.workflow.workflow import Workflow
+def quick_reply(step_input: StepInput) -> StepOutput:
+    return StepOutput(content="The library reopens on Saturday at 10 am.")
 
-# ---------------------------------------------------------------------------
-# Create Agents
-# ---------------------------------------------------------------------------
-draft_writer = Agent(
-    name="draft_writer",
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    instructions="Write a draft on the given topic. Keep it concise.",
+
+writer = Agent(
+    name="Writer",
+    model="openai:gpt-6.1-terra",
+    instructions="Draft a notice for library visitors using the supplied details.",
 )
-
-refiner = Agent(
-    name="refiner",
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    instructions="Refine and improve the given draft. Make it more polished.",
+editor = Agent(
+    name="Editor",
+    model="openai:gpt-6.1-terra",
+    instructions="""\
+Shorten the previous notice while keeping the time and date.
+Lead with the reopening. Return only the revised text.
+""",
 )
-
-# ---------------------------------------------------------------------------
-# Define Steps
-# ---------------------------------------------------------------------------
-quick_response = Step(
-    name="quick_response",
-    executor=lambda x: StepOutput(content=f"Quick answer: {x.input}"),
-)
-
-refinement_loop = Loop(
-    name="refinement_loop",
-    steps=[Step(name="refine_step", agent=refiner)],
+edits = Loop(
+    name="Edit the notice",
+    steps=[Step(name="Shorten", agent=editor)],
     max_iterations=2,
+    forward_iteration_output=True,
 )
 
 
-# ---------------------------------------------------------------------------
-# Define Router Selector
-# ---------------------------------------------------------------------------
-def loop_selector(
-    step_input: StepInput,
-    step_choices: list,
-) -> Union[str, Step, List[Step]]:
-    user_input = step_input.input.lower()
-
-    if "quick" in user_input:
-        return step_choices[0]
-    if "refine" in user_input or "polish" in user_input:
-        return [step_choices[1], step_choices[2]]
-    return step_choices[1]
+def choose_passes(step_input: StepInput, step_choices: list) -> list[Step | Loop]:
+    quick, draft, revise = step_choices
+    request = str(step_input.input)
+    if request.startswith("Quick"):
+        return [quick]
+    if request.startswith("Polish"):
+        return [draft, revise]
+    return [draft]
 
 
-# ---------------------------------------------------------------------------
-# Create Workflow
-# ---------------------------------------------------------------------------
 workflow = Workflow(
-    name="Loop Choice Routing",
+    name="Library notices",
     steps=[
         Router(
-            name="Content Router",
-            selector=loop_selector,
-            choices=[quick_response, draft_writer, refinement_loop],
-        ),
+            name="Choose writing steps",
+            selector=choose_passes,
+            choices=[quick_reply, writer, edits],
+        )
     ],
 )
 
-# ---------------------------------------------------------------------------
-# Run Workflow
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
     workflow.print_response(
-        "Please refine and polish a blog post about Python",
+        "Polish a notice. The library reopens on Saturday at 10 am after renovations.",
         stream=True,
     )

@@ -1,4 +1,78 @@
-# TEST_LOG for cookbook/04_workflows/05_conditional_branching
+# Workflow router checks
+
+## 24 December 2026
+
+Imported all seven scripts with credentials cleared. Ran every case twice in both development and demo. The first three scripts ran directly. For the others, the real workflow and tool execution used scripted model responses, Hacker News fixtures and a local substitute for the search backend. Live search, provider availability and answer quality were untested.
+
+### string_selector.py
+
+**Status:** PASS (offline)
+
+**Description:** Route a support ticket by name. Run `.venvs/demo/bin/python cookbook/04_workflows/05_conditional_branching/string_selector.py`.
+
+**Result:** Billing, account access and general support each returned the expected reply.
+
+---
+
+### nested_choices.py
+
+**Status:** PASS (offline)
+
+**Description:** Choose a single step or a sequence. Run `.venvs/demo/bin/python cookbook/04_workflows/05_conditional_branching/nested_choices.py`.
+
+**Result:** Pickup skipped the estimate. Standard and express delivery printed three days and one day with the right units.
+
+---
+
+### selector_types.py
+
+**Status:** PASS (offline)
+
+**Description:** Compare four selector results. Run `.venvs/demo/bin/python cookbook/04_workflows/05_conditional_branching/selector_types.py`.
+
+**Result:** The separate title and price matched the combined label from both paths.
+
+---
+
+### step_choices_parameter.py
+
+**Status:** PASS (offline)
+
+**Description:** Select editors from the available steps. Run `.venvs/demo/bin/python cookbook/04_workflows/05_conditional_branching/step_choices_parameter.py`.
+
+**Result:** The writer received the facts and the reviewer received the draft. Each shorter request called only the selected editor.
+
+---
+
+### loop_in_choices.py
+
+**Status:** PASS (offline)
+
+**Description:** Choose a draft and a loop together. Run `.venvs/demo/bin/python cookbook/04_workflows/05_conditional_branching/loop_in_choices.py`.
+
+**Result:** The first editor saw the draft and the second saw its revision. The draft route made one request and the quick reply made none.
+
+---
+
+### router_basic.py
+
+**Status:** PASS (offline)
+
+**Description:** Choose a research source. Run `.venvs/demo/bin/python cookbook/04_workflows/05_conditional_branching/router_basic.py`.
+
+**Result:** A software topic used Hacker News. A train query used web search with a three-result limit. Both supplied the findings to the writer.
+
+---
+
+### router_with_loop.py
+
+**Status:** PASS (offline)
+
+**Description:** Stop researching after two links. Run `.venvs/demo/bin/python cookbook/04_workflows/05_conditional_branching/router_with_loop.py`.
+
+**Result:** Two links ended the loop immediately. A repeated link led to another pass with the first result. A shortage stopped at the limit. A train query ran only the web search step before writing.
+
+---
 
 ### selector_media_pipeline.py
 

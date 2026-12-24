@@ -1,138 +1,53 @@
-"""
-Router Basic
-============
+"""Choose a research source for a topic, then write a brief from the findings."""
 
-Demonstrates topic-based routing between specialized research steps before content publishing.
-"""
+import re
 
-import asyncio
-from typing import List
-
-from agno.agent.agent import Agent
+from agno.agent import Agent
 from agno.tools.hackernews import HackerNewsTools
 from agno.tools.websearch import WebSearchTools
-from agno.workflow.router import Router
-from agno.workflow.step import Step
-from agno.workflow.types import StepInput
-from agno.workflow.workflow import Workflow
+from agno.workflow import Router, Step, StepInput, Workflow
 
-# ---------------------------------------------------------------------------
-# Create Agents
-# ---------------------------------------------------------------------------
-hackernews_agent = Agent(
-    name="HackerNews Researcher",
-    instructions="You are a researcher specializing in finding the latest tech news and discussions from Hacker News. Focus on startup trends, programming topics, and tech industry insights.",
-    tools=[HackerNewsTools()],
+tech = Agent(
+    name="Hacker News",
+    model="openai:gpt-6.1-terra",
+    tools=[HackerNewsTools(enable_get_user_details=False)],
+    instructions="""\
+Check the top five Hacker News stories. Pick one relevant to the topic.
+Give the title and link, or say if none match.
+""",
 )
-
-web_agent = Agent(
-    name="Web Researcher",
-    instructions="You are a comprehensive web researcher. Search across multiple sources including news sites, blogs, and official documentation to gather detailed information.",
-    tools=[WebSearchTools()],
+web = Agent(
+    name="Web search",
+    model="openai:gpt-6.1-terra",
+    tools=[WebSearchTools(enable_news=False, fixed_max_results=3)],
+    instructions="Search the web for one relevant source and give its title and link.",
 )
-
-content_agent = Agent(
-    name="Content Publisher",
-    instructions="You are a content creator who takes research data and creates engaging, well-structured articles. Format the content with proper headings, bullet points, and clear conclusions.",
-)
-
-# ---------------------------------------------------------------------------
-# Define Steps
-# ---------------------------------------------------------------------------
-research_hackernews = Step(
-    name="research_hackernews",
-    agent=hackernews_agent,
-    description="Research latest tech trends from Hacker News",
-)
-
-research_web = Step(
-    name="research_web",
-    agent=web_agent,
-    description="Comprehensive web research on the topic",
-)
-
-publish_content = Step(
-    name="publish_content",
-    agent=content_agent,
-    description="Create and format final content for publication",
+writer = Agent(
+    model="openai:gpt-6.1-terra",
+    instructions="""\
+Write a short brief from the research, including the source link.
+If the search found no matching stories, say so.
+""",
 )
 
 
-# ---------------------------------------------------------------------------
-# Define Router Selector
-# ---------------------------------------------------------------------------
-def research_router(step_input: StepInput) -> List[Step]:
-    topic = step_input.previous_step_content or step_input.input or ""
-    topic = topic.lower()
-
-    tech_keywords = [
-        "startup",
-        "programming",
-        "ai",
-        "machine learning",
-        "software",
-        "developer",
-        "coding",
-        "tech",
-        "silicon valley",
-        "venture capital",
-        "cryptocurrency",
-        "blockchain",
-        "open source",
-        "github",
-    ]
-
-    if any(keyword in topic for keyword in tech_keywords):
-        print(f"Tech topic detected: Using HackerNews research for '{topic}'")
-        return [research_hackernews]
-
-    print(f"General topic detected: Using web research for '{topic}'")
-    return [research_web]
+def choose_source(step_input: StepInput) -> str:
+    topic = str(step_input.input).lower()
+    words = set(re.findall(r"\w+", topic))
+    if words & {"ai", "programming", "software", "github", "startups", "tech"}:
+        print("Searching Hacker News")
+        return "Hacker News"
+    print("Searching the web")
+    return "Web search"
 
 
-# ---------------------------------------------------------------------------
-# Create Workflow
-# ---------------------------------------------------------------------------
 workflow = Workflow(
-    name="Intelligent Research Workflow",
-    description="Automatically selects the best research method based on topic, then publishes content",
+    name="News brief",
     steps=[
-        Router(
-            name="research_strategy_router",
-            selector=research_router,
-            choices=[research_hackernews, research_web],
-            description="Intelligently selects research method based on topic",
-        ),
-        publish_content,
+        Router(name="Choose a source", selector=choose_source, choices=[tech, web]),
+        Step(name="Write a brief", agent=writer),
     ],
 )
 
-# ---------------------------------------------------------------------------
-# Run Workflow
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    input_text = "Latest developments in artificial intelligence and machine learning"
-
-    # Sync
-    workflow.print_response(input_text)
-
-    # Sync Streaming
-    workflow.print_response(
-        input_text,
-        stream=True,
-    )
-
-    # Async
-    asyncio.run(
-        workflow.aprint_response(
-            input_text,
-        )
-    )
-
-    # Async Streaming
-    asyncio.run(
-        workflow.aprint_response(
-            input_text,
-            stream=True,
-        )
-    )
+    workflow.print_response("Find a story about software development.", stream=True)

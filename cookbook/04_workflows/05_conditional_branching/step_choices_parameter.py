@@ -1,78 +1,58 @@
-"""
-Step Choices Parameter
-======================
+"""Use step_choices to choose the editors for a release announcement."""
 
-Demonstrates using `step_choices` in a router selector for dynamic step selection.
-"""
+from agno.agent import Agent
+from agno.workflow import Router, Step, StepInput, Workflow
 
-from typing import List, Union
-
-from agno.agent.agent import Agent
-from agno.models.openai import OpenAIChat
-from agno.workflow.router import Router
-from agno.workflow.step import Step
-from agno.workflow.types import StepInput
-from agno.workflow.workflow import Workflow
-
-# ---------------------------------------------------------------------------
-# Create Agents
-# ---------------------------------------------------------------------------
 researcher = Agent(
-    name="researcher",
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    instructions="You are a researcher.",
+    name="Researcher",
+    model="openai:gpt-6.1-terra",
+    instructions="""\
+Extract the change and its limitations from the release notes.
+Use only the facts in the notes.
+""",
 )
-
 writer = Agent(
-    name="writer",
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    instructions="You are a writer.",
+    name="Writer",
+    model="openai:gpt-6.1-terra",
+    instructions="Write a two-sentence announcement from the supplied facts.",
 )
-
 reviewer = Agent(
-    name="reviewer",
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    instructions="You are a reviewer.",
+    name="Reviewer",
+    model="openai:gpt-6.1-terra",
+    instructions="""\
+Check that the announcement mentions CSV imports for contacts and the 5 MB limit.
+Return just the corrected announcement.
+""",
 )
 
 
-# ---------------------------------------------------------------------------
-# Define Router Selector
-# ---------------------------------------------------------------------------
-def dynamic_selector(
-    step_input: StepInput,
-    step_choices: list,
-) -> Union[str, Step, List[Step]]:
-    user_input = step_input.input.lower()
-    step_map = {s.name: s for s in step_choices if hasattr(s, "name") and s.name}
-
-    print(f"Available steps: {list(step_map.keys())}")
-
-    if "research" in user_input:
-        return "researcher"
-    if "write" in user_input:
-        return step_map.get("writer", step_choices[0])
-    if "full" in user_input:
-        return [step_map["researcher"], step_map["writer"], step_map["reviewer"]]
-    return step_choices[0]
+def choose_editors(step_input: StepInput, step_choices: list[Step]) -> list[Step]:
+    # Agno has wrapped each agent in a named Step.
+    editors = {step.name: step for step in step_choices}
+    request = str(step_input.input)
+    if request.startswith("Facts only"):
+        selected = [editors["Researcher"]]
+    elif request.startswith("Draft only"):
+        selected = [editors["Writer"]]
+    else:
+        selected = step_choices
+    print("Selected editors", [step.name for step in selected])
+    return selected
 
 
-# ---------------------------------------------------------------------------
-# Create Workflow
-# ---------------------------------------------------------------------------
 workflow = Workflow(
-    name="Dynamic Routing (step_choices)",
+    name="Release announcements",
     steps=[
         Router(
-            name="Dynamic Router",
-            selector=dynamic_selector,
+            name="Choose editors",
+            selector=choose_editors,
             choices=[researcher, writer, reviewer],
-        ),
+        )
     ],
 )
 
-# ---------------------------------------------------------------------------
-# Run Workflow
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    workflow.print_response("I need to research something", stream=True)
+    workflow.print_response(
+        "Full review. You can now import contacts from a CSV file up to 5 MB.",
+        stream=True,
+    )
