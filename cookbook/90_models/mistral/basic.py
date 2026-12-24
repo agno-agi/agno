@@ -1,34 +1,26 @@
-"""
-Mistral Basic
-=============
+"""Write one two-sentence story with Mistral and choose how to receive it."""
 
-Cookbook example for `mistral/basic.py`.
-"""
+import asyncio
+from argparse import ArgumentParser
 
-from agno.agent import Agent, RunOutput  # noqa
+from agno.agent import Agent
 from agno.models.mistral import MistralChat
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
+prompt = "Write a two-sentence horror story about a clock that stops at noon."
 
-agent = Agent(
-    model=MistralChat(id="mistral-small-latest"),
-    markdown=True,
-)
-
-# Get the response in a variable
-# run: RunOutput = agent.run("Share a 2 sentence horror story")
-# print(run.content)
-
-# Print the response in the terminal
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Sync ---
-    agent.print_response("Share a 2 sentence horror story")
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("--async", dest="use_async", action="store_true")
+    parser.add_argument(
+        "--stream", action="store_true", help="Print the story as it arrives."
+    )
+    parser.add_argument(
+        "--model", default="mistral-small-latest", help="Mistral model ID"
+    )
+    args = parser.parse_args()
 
-    # --- Sync + Streaming ---
-    agent.print_response("Share a 2 sentence horror story", stream=True)
+    agent = Agent(model=MistralChat(id=args.model))
+    if args.use_async:
+        asyncio.run(agent.aprint_response(prompt, stream=args.stream))
+    else:
+        agent.print_response(prompt, stream=args.stream)

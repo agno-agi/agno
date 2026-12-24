@@ -78,3 +78,22 @@ Each script imported without side effects and ran twice in isolated development 
 - `python cookbook/90_models/mistral/memory.py` — Simulated memory extraction and summaries. The dinner session received the preference stored in SQLite without the lunch transcript.
 
 Session examples ran in both environments.
+
+## 2026-12-24 · Provider guides
+
+Development and demo environments both passed the imports and commands below with local responses, a temporary working directory and network access blocked. The command format is `python cookbook/90_models/mistral/FILE.py` with one option combination per run. Direct runs can incur charges. Both used a local cached copy of Mistral 3.14.0. Web results, memory updates and summaries used fixtures. The memory example used two fresh SQLite databases per environment. Credentials, live data, provider access and response quality remain unverified.
+
+| Script | Modes checked | Status | Observed offline |
+| --- | --- | --- | --- |
+| [basic.py](basic.py) | default, `--stream`, `--async`, `--async --stream`, `--model mistral-large-latest`, `--stream --model mistral-large-latest`, `--async --model mistral-large-latest`, `--async --stream --model mistral-large-latest` | PASS | All four call modes sent one request each on both model IDs. |
+| [tool_use.py](tool_use.py) | default, `--async` | PASS | Both sync and async calls passed the Paris and Tokyo forecasts back to the model. |
+| [async_tool_use.py](async_tool_use.py) | default | PASS | The async stream requested a search and the second call included its result. |
+| [structured_output.py](structured_output.py) | default, `--async`, `--async --model mistral-small-latest` | PASS | Synchronous and asynchronous Large and asynchronous Small returned a typed MovieScript after web search. |
+| [structured_output_with_tool_use.py](structured_output_with_tool_use.py) | default | PASS | The search fixture reached the next request and the result parsed into a Person. |
+| [memory.py](memory.py) | default | PASS | Two fresh databases preserved the sample memory and summary within each run. The dinner request included the stored preference. |
+| [mistral_small.py](mistral_small.py) | default | PASS | The tool result was included in the next streaming request. |
+| [image_bytes_input_agent.py](image_bytes_input_agent.py) | default | PASS | The request contained the bundled JPEG and the answer appeared in the terminal. |
+| [image_file_input_agent.py](image_file_input_agent.py) | default | PASS | The request contained the bundled JPEG and the answer appeared in the terminal. |
+| [image_ocr_with_structured_output.py](image_ocr_with_structured_output.py) | default | PASS | The bundled JPEG reached the request and the response parsed as a Receipt. |
+| [image_transcribe_document_agent.py](image_transcribe_document_agent.py) | default | PASS | The request contained the bundled JPEG and the answer appeared in the terminal. |
+| [image_compare_agent.py](image_compare_agent.py) | default | PASS | The request included two PNG data URLs. |

@@ -1,50 +1,32 @@
-"""Mistral tool use example with a custom function tool."""
+"""Use a local weather table to pack for a trip to two cities."""
 
 import asyncio
-import json
+from argparse import ArgumentParser
 
 from agno.agent import Agent
 from agno.models.mistral import MistralChat
 from agno.tools import tool
 
-# ---------------------------------------------------------------------------
-# Define a tool
-# ---------------------------------------------------------------------------
-
 
 @tool
 def get_weather(city: str) -> str:
-    """Get the current weather for a city.
-
-    Args:
-        city: The city name to get weather for.
-    """
-    weather_data = {
-        "Paris": {"temp": 18, "condition": "cloudy", "humidity": 65},
-        "London": {"temp": 14, "condition": "rainy", "humidity": 80},
-        "Tokyo": {"temp": 22, "condition": "sunny", "humidity": 50},
-        "New York": {"temp": 20, "condition": "partly cloudy", "humidity": 55},
+    """Look up a city in the sample forecast."""
+    forecasts = {
+        "Paris": "18 C, cloudy",
+        "London": "14 C, rainy",
+        "Tokyo": "22 C, sunny",
+        "New York": "20 C, partly cloudy",
     }
-    data = weather_data.get(city, {"temp": 20, "condition": "unknown", "humidity": 50})
-    return json.dumps(data)
+    return forecasts.get(city, "No forecast available.")
 
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
+agent = Agent(model=MistralChat(id="mistral-large-latest"), tools=[get_weather])
+prompt = "Check the sample forecasts for Paris and Tokyo. What should I pack?"
 
-agent = Agent(
-    model=MistralChat(id="mistral-large-latest"),
-    tools=[get_weather],
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Sync ---
-    agent.print_response("What is the weather in Paris and Tokyo?")
-
-    # --- Async ---
-    asyncio.run(agent.aprint_response("What is the weather in London and New York?"))
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("--async", dest="use_async", action="store_true")
+    if parser.parse_args().use_async:
+        asyncio.run(agent.aprint_response(prompt))
+    else:
+        agent.print_response(prompt)

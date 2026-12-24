@@ -1,47 +1,44 @@
 # Mistral Cookbook
 
-Run these examples from the repository root. Replace the API key placeholder with your own value.
+Run from the Agno repository root in an activated environment. Set `MISTRAL_API_KEY` for an account with access to the model you choose. Model requests and hosted tools can incur charges.
 
-### 1. Create and activate a virtual environment
+## Ask for one story
 
-```shell
-python3 -m venv ~/.venvs/aienv
-source ~/.venvs/aienv/bin/activate
-```
-
-### 2. Export your `MISTRAL_API_KEY`
-
-```shell
-export MISTRAL_API_KEY="your-api-key"
-```
-
-### 3. Install libraries
-
-```shell
-uv pip install -U "mistralai>=2.0.0" "httpx2!=2.16.1" ddgs duckdb yfinance agno
-```
-
-### 4. Run basic Agent
-
-```shell
+```bash
+uv pip install -e libs/agno "mistralai>=2.0.0" "httpx2!=2.16.1"
 python cookbook/90_models/mistral/basic.py
 ```
 
-### 5. Run Agent with Tools
+Add `--stream` to print the answer as it arrives or `--async` to use the async client. Combine the flags to stream asynchronously. Each invocation asks for one story. The default is Mistral Small. Use `--model mistral-large-latest` to try Mistral Large.
 
-- Custom tool
+## Choose a tool
 
-```shell
+[Custom forecasts](tool_use.py) uses local sample data for Paris and Tokyo. Change the cities or try `--async`. [Async web search](async_tool_use.py) streams the result of a query to a web search service. Check the date and link.
+
+```bash
 python cookbook/90_models/mistral/tool_use.py
+uv pip install ddgs
+python cookbook/90_models/mistral/async_tool_use.py
 ```
 
-### 6. Run Agent that returns structured output
+## Get a typed movie pitch
 
-```shell
+The [structured output example](structured_output.py) uses web search to find a landmark. Look for it in the setting field. The default uses Mistral Large. Try `--async --model mistral-small-latest` for an asynchronous request with Mistral Small.
+
+```bash
+uv pip install ddgs
 python cookbook/90_models/mistral/structured_output.py
 ```
 
-### 7. Run Agent that uses memory
+## Read a local receipt
+
+These examples send a bundled JPEG to Ministral 14B. Compare the result with the receipt. [Send raw bytes](image_bytes_input_agent.py), [transcribe the document](image_transcribe_document_agent.py) or [extract a typed receipt](image_ocr_with_structured_output.py).
+
+```bash
+python cookbook/90_models/mistral/image_file_input_agent.py
+```
+
+## Remember preferences across sessions
 
 The agent uses saved preferences from one session in another. Memories and summaries can trigger extra model calls. The temporary SQLite database is removed when the script exits.
 
@@ -50,16 +47,17 @@ uv pip install sqlalchemy
 python cookbook/90_models/mistral/memory.py
 ```
 
-### 8. Check sources and validate a profile
+## Check sources and validate a profile
 
 Both examples send queries to a web search service. Model requests may incur charges. Check the dates in the Mistral Small news summary. The second example validates a name and description with Pydantic. Verify the facts against the company website.
 
 ```shell
+uv pip install ddgs
 python cookbook/90_models/mistral/mistral_small.py
 python cookbook/90_models/mistral/structured_output_with_tool_use.py
 ```
 
-### 9. Compare workflow diagrams
+## Compare workflow diagrams
 
 Run from the repository root. The example sends two PNGs from `cookbook/04_workflows/assets` to Ministral 14B. Compare the answer with the arrows in each diagram.
 
