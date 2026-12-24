@@ -1,20 +1,22 @@
+"""Ask an agent to suggest a folder structure for three sample files."""
+
 from pathlib import Path
 
 from agno.agent import Agent
 from agno.tools.workspace import Workspace
 
-folder = Path(__file__).parent
+folder = Path(__file__).parent / "sample_files"
 
 sorting_hat = Agent(
     name="Sorting Hat",
-    model="openai:gpt-5.5",
-    tools=[Workspace(root=str(folder), allowed=["read", "list", "search", "shell"])],
-    instructions=(
-        "Walk the folder, figure out what's there, and propose a clean organization. "
-        "Decide the categories yourself. Use shell commands when they help (e.g. `file`, "
-        "`pdftotext`). Return a tidy summary, a category breakdown, and a folder tree."
-    ),
-    markdown=True,
+    model="openai:gpt-6.1-terra",
+    tools=[Workspace(root=folder, allowed=["list", "read", "search"])],
+    instructions="""\
+Inspect the files and group them by what they are about.
+Show a proposed folder tree with each file in exactly one place.
+Briefly explain why you chose those folders.
+""",
 )
 
-sorting_hat.print_response(f"Inventory and organize {folder}", stream=True)
+if __name__ == "__main__":
+    sorting_hat.print_response("How would you organize these files?", stream=True)
