@@ -6,7 +6,6 @@ from agno.db.postgres import PostgresDb
 from agno.knowledge import DocsKnowledge
 from agno.knowledge.embedder.openai import OpenAIEmbedder
 
-
 if __name__ == "__main__":
     docs = DocsKnowledge(
         db=PostgresDb(db_url=environ["DB_URL"]),

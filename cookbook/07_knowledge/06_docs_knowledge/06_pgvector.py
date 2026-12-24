@@ -6,7 +6,6 @@ from agno.db.postgres import PostgresDb
 from agno.knowledge import DocsKnowledge
 from agno.vectordb.pgvector import HNSW, PgVector, SearchType
 
-
 if __name__ == "__main__":
     db = PostgresDb(db_url=environ["DB_URL"])
     docs = DocsKnowledge(

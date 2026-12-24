@@ -6,7 +6,6 @@ from os import environ
 from agno.knowledge.knowledge import Knowledge
 from agno.knowledge.remote_content import SharePointConfig
 
-
 if __name__ == "__main__":
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("path", help="File path relative to the drive")
