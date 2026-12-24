@@ -1,5 +1,20 @@
 # TEST_LOG
 
+## 2026-12-24 · Offline request checks
+
+**Status:** PASS in development and demo environments.
+
+**Description:** Imported each script without credentials. Imports wrote no files and printed nothing. Intercepted SDK requests before transmission and returned simulated responses.
+
+**Result:** Checked the Cloudflare compatibility endpoint, model IDs and response handling. Live access, pricing, model availability and answer quality remain unverified.
+
+- [basic.py](basic.py) sent one request per invocation with all four combinations of sync, async and streaming.
+- [tool_use.py](tool_use.py) handled a tool call in all four modes and returned simulated search results to the model.
+- [switch_model.py](switch_model.py) sent one request for each route on the default and a custom gateway. All three Gemma forms selected the same model.
+- [structured_output.py](structured_output.py) parsed valid movie data and surfaced invalid responses.
+
+## Earlier live runs
+
 Tests were run against the Cloudflare AI Gateway OpenAI-compatible `/compat`
 endpoint with `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID`. Several Workers AI
 models were tried per example; the cookbooks ship with the best
