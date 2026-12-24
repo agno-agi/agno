@@ -13,3 +13,11 @@
 | `finance_agent.py` | PASS | Captured one prompt with the configured model. |
 | `structured_output.py` | PASS | Validated a sample movie script for both output modes. |
 | `web_search.py` | PASS | Captured one prompt with the configured model. |
+
+## 2026-12-24 · Import and provider checks
+
+[Offline checks](../TEST_LOG.md) used simulated responses and blocked network access. Both normal execution and a request failure were exercised. Live behavior remains unverified.
+
+| Script | Status | Observed offline |
+| --- | --- | --- |
+| `data_analyst.py` | PASS | The agent ran SQL on three local rows. The average was 8.0 and Cloud Station scored above it. The connection closed after success and failure. |

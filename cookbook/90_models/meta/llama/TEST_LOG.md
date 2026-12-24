@@ -30,3 +30,11 @@
 ### 2026-12-24 · `async_knowledge.py`
 
 **PASS** for [offline execution checks](../../TEST_LOG.md#2026-12-24--import-safety-and-reruns). No requests on import. Async indexing added one recipe to LanceDB. The model input included the simmer time and lime zest. The check used a stand-in for the unavailable Llama SDK and substitute embeddings. The initial run, rerun and one failure left no temporary index. Live requests remain unverified.
+
+## 2026-12-24 · Import and provider checks
+
+[Offline checks](../../TEST_LOG.md) used simulated responses and blocked network access. Both normal execution and a request failure were exercised. A substitute model stood in for the unavailable Llama SDK. Live behavior remains unverified.
+
+| Script | Status | Observed offline |
+| --- | --- | --- |
+| `metrics.py` | PASS | The tool request and answer each reported 18 synthetic tokens. The run reported 36. |

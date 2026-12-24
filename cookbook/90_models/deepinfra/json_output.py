@@ -1,57 +1,27 @@
-"""
-Deepinfra Json Output
-=====================
+"""Ask DeepInfra for a movie pitch in JSON and validate it with Pydantic."""
 
-Cookbook example for `deepinfra/json_output.py`.
-"""
-
-from typing import List
-
-from agno.agent import Agent, RunOutput  # noqa
-from agno.models.deepinfra import DeepInfra  # noqa
+from agno.agent import Agent
+from agno.models.deepinfra import DeepInfra
 from pydantic import BaseModel, Field
-from rich.pretty import pprint  # noqa
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
 
 
 class MovieScript(BaseModel):
-    setting: str = Field(
-        ..., description="Provide a nice setting for a blockbuster movie."
-    )
-    ending: str = Field(
-        ...,
-        description="Ending of the movie. If not available, provide a happy ending.",
-    )
-    genre: str = Field(
-        ...,
-        description="Genre of the movie. If not available, select action, thriller or romantic comedy.",
-    )
-    name: str = Field(..., description="Give a name to this movie")
-    characters: List[str] = Field(..., description="Name of characters for this movie.")
-    storyline: str = Field(
-        ..., description="3 sentence storyline for the movie. Make it exciting!"
-    )
+    name: str
+    setting: str
+    genre: str
+    characters: list[str]
+    storyline: str = Field(description="A three-sentence plot summary.")
+    ending: str
 
-
-# Agent that uses JSON mode
-agent = Agent(
-    model=DeepInfra(id="microsoft/phi-4"),
-    description="You write movie scripts.",
-    output_schema=MovieScript,
-)
-
-# Get the response in a variable
-# response: RunOutput = agent.run("New York")
-# pprint(response.content)
-
-agent.print_response("New York")
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    pass
+    agent = Agent(
+        model=DeepInfra(id="microsoft/phi-4"),
+        output_schema=MovieScript,
+        use_json_mode=True,
+    )
+    response = agent.run("Pitch an original mystery set in a New York subway station.")
+    response.raise_for_status()
+    if not isinstance(response.content, MovieScript):
+        raise ValueError("The response did not match MovieScript.")
+    print(response.content.model_dump_json(indent=2))

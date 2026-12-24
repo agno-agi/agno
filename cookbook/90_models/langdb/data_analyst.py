@@ -1,35 +1,27 @@
-"""Run `uv pip install duckdb` to install dependencies."""
+"""Have LangDB calculate a movie rating from a small DuckDB table."""
 
-from textwrap import dedent
-
+import duckdb
 from agno.agent import Agent
 from agno.models.langdb import LangDB
 from agno.tools.duckdb import DuckDbTools
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-duckdb_tools = DuckDbTools()
-duckdb_tools.create_table_from_path(
-    path="https://agno-public.s3.amazonaws.com/demo_data/IMDB-Movie-Data.csv",
-    table="movies",
-)
-
-agent = Agent(
-    model=LangDB(id="llama3-1-70b-instruct-v1.0"),
-    tools=[duckdb_tools],
-    markdown=True,
-    additional_context=dedent("""\
-    You have access to the following tables:
-    - movies: contains information about movies from IMDB.
-    """),
-)
-agent.print_response("What is the average rating of movies?", stream=False)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
-    pass
+    # Keep queries in memory and disable access to external files and URLs.
+    with duckdb.connect(
+        config={"enable_external_access": "false", "lock_configuration": "true"}
+    ) as connection:
+        connection.execute("""
+            CREATE TABLE movies AS
+            SELECT * FROM (VALUES
+                ('Rain Taxi', 7), ('After the Bell', 8), ('Cloud Station', 9)
+            ) AS sample(title, rating)
+        """)
+        agent = Agent(
+            model=LangDB(id="llama3-1-70b-instruct-v1.0"),
+            tools=[DuckDbTools(connection=connection, include_tools=["run_query"])],
+        )
+        agent.print_response(
+            "Query movies(title, rating). What is the average rating, "
+            "and which movie scored above it?",
+            stream=True,
+        )

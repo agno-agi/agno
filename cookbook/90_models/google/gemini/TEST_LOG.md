@@ -59,3 +59,14 @@
 ### 2026-12-24 · `file_upload_with_cache.py`
 
 **PASS** for [offline execution checks](../../TEST_LOG.md#2026-12-24--import-safety-and-reruns). No requests on import. Both questions used the same simulated cache. The request used the Knowledge index section, and the example printed cache metrics. Tested upload failure, processing failure and timeout, cache creation and deletion failures, a request exception and an error result. A failed first request prevented the second. File cleanup ran even when cache deletion failed. Live requests remain unverified.
+
+## 2026-12-24 · Import and provider checks
+
+[Offline checks](../../TEST_LOG.md) used simulated responses and blocked network access. Both normal execution and a request failure were exercised. Live behavior remains unverified.
+
+| Script | Status | Observed offline |
+| --- | --- | --- |
+| `gemini_3_pro_thinking_level.py` | PASS | The async stream used a low thinking level. |
+| `image_generation.py` | PASS | Checked image and text modalities, intercepted the output write and rejected an empty image result. |
+| `parallel_grounding.py` | PASS | Vertex AI request configuration included the Parallel search tool. |
+| `text_to_speech.py` | PASS | Checked audio modality and Kore voice. Intercepted conversion and output and rejected an empty response. |

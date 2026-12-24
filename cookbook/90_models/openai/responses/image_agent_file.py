@@ -1,35 +1,25 @@
+"""Compare file extension detection and an explicit image MIME type.
+
+Each example sends the same sample receipt to OpenAI.
+"""
+
 from pathlib import Path
 
-import httpx
 from agno.agent import Agent
 from agno.media import Image
 from agno.models.openai import OpenAIResponses
 
-agent = Agent(
-    model=OpenAIResponses(id="gpt-5.6-luna"),
-    markdown=True,
-)
+if __name__ == "__main__":
+    cookbook = Path(__file__).resolve().parents[3]
+    receipt = cookbook / "07_knowledge/testing_resources/restaurant_invoice.jpeg"
+    agent = Agent(model=OpenAIResponses(id="gpt-5.6-luna"))
+    question = "List the receipt items and the total price."
 
-image_path = Path(__file__).parent.joinpath("sample.jpg")
-
-if not image_path.exists():
-    resp = httpx.get(
-        "https://picsum.photos/id/1/640/480",
-        headers={"User-Agent": "agno-cookbook/1.0"},
-        follow_redirects=True,
-    )
-    image_path.write_bytes(resp.content)
-
-# Auto-detect MIME from file extension (.jpg -> image/jpeg)
-agent.print_response(
-    "Tell me about this image.",
-    images=[Image(filepath=image_path)],
-    stream=True,
-)
-
-# Explicit MIME type override
-agent.print_response(
-    "What do you see?",
-    images=[Image(filepath=image_path, mime_type="image/jpeg")],
-    stream=True,
-)
+    for label, image in (
+        ("From the filename", Image(filepath=receipt)),
+        ("Explicit MIME type", Image(filepath=receipt, mime_type="image/jpeg")),
+    ):
+        response = agent.run(question, images=[image])
+        response.raise_for_status()
+        print(label)
+        print(response.content)

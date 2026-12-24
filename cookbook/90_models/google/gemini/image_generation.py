@@ -1,44 +1,27 @@
-"""
-Google Image Generation
-=======================
+"""Request text and an image, then save the illustration to a new file."""
 
-Cookbook example for `google/gemini/image_generation.py`.
-"""
+from mimetypes import guess_extension
+from tempfile import NamedTemporaryFile
 
-from io import BytesIO
-
-from agno.agent import Agent, RunOutput  # noqa
+from agno.agent import Agent
 from agno.models.google import Gemini
-from PIL import Image
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-# No system message should be provided
-agent = Agent(
-    model=Gemini(
-        id="gemini-3.7-flash",
-        response_modalities=["Text", "Image"],
-    )
-)
-
-# Print the response in the terminal
-run_response = agent.run("Make me an image of a cat in a tree.")
-
-if run_response and isinstance(run_response, RunOutput) and run_response.images:
-    for image_response in run_response.images:
-        image_bytes = image_response.content
-        if image_bytes:
-            image = Image.open(BytesIO(image_bytes))
-            image.show()
-            # Save the image to a file
-            # image.save("generated_image.png")
-else:
-    print("No images found in run response")
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    pass
+    agent = Agent(
+        model=Gemini(id="gemini-3.7-flash", response_modalities=["Text", "Image"])
+    )
+    response = agent.run(
+        "Draw a watercolor illustration of a cat in a willow tree "
+        "and write a one-sentence caption."
+    )
+    response.raise_for_status()
+    if response.content:
+        print(response.content)
+    image = response.images[0] if response.images else None
+    if not image or not image.content:
+        raise RuntimeError("The model returned no image.")
+
+    suffix = guess_extension(image.mime_type or "image/png") or ".bin"
+    with NamedTemporaryFile(prefix="willow-", suffix=suffix, delete=False) as output:
+        output.write(image.content)
+    print("Saved to", output.name)

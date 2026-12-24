@@ -26,3 +26,11 @@
 | --- | --- | --- |
 | `image_input_bytes.py` | PASS | Checked image bytes in the agent input. |
 | `image_input_file.py` | PASS | Checked image path in the agent input. |
+
+## 2026-12-24 · Import and provider checks
+
+[Offline checks](../../TEST_LOG.md) used simulated responses and blocked network access. Both normal execution and a request failure were exercised. A substitute model stood in for the unavailable Llama SDK. Live behavior remains unverified.
+
+| Script | Status | Observed offline |
+| --- | --- | --- |
+| `metrics.py` | PASS | The tool request and answer each reported 18 synthetic tokens. The run reported 36. The streaming session reported 36 tokens too. |

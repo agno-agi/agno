@@ -64,7 +64,7 @@ python cookbook/90_models/deepseek/structured_output.py
 # Reasoning agent (thinking mode)
 python cookbook/90_models/deepseek/reasoning_agent.py
 
-# Thinking + tool calls
+# Thinking with two local tools. Check for a 12-seat shortfall. Model requests can incur charges.
 python cookbook/90_models/deepseek/thinking_tool_calls.py
 
 # Controlling reasoning effort

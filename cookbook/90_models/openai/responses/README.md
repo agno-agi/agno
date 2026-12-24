@@ -79,3 +79,14 @@ Set `OPENAI_API_KEY`. Both examples send paid requests. The first sends a sample
 python cookbook/90_models/openai/responses/image_agent_with_memory.py
 python cookbook/90_models/openai/responses/image_generation_agent.py
 ```
+
+## Compare image inputs and conversation storage
+
+Set `OPENAI_API_KEY`. These examples send paid requests. The first sends the same sample receipt twice. Compare the totals when Agno infers the image type and when the script sets `image/jpeg` explicitly.
+
+```shell
+python cookbook/90_models/openai/responses/image_agent_file.py
+python cookbook/90_models/openai/responses/zdr_reasoning_agent.py
+```
+
+The second uses three turns to plan seating. Agno replays the conversation from memory with `store=False`. That setting alone does not establish Zero Data Retention for an account. Change the initial guest count and check the final calculation.

@@ -1,28 +1,16 @@
-"""Run `uv pip install duckduckgo-search` to install dependencies."""
+"""Use a web search tool with SiliconFlow to find a Python release."""
 
 from agno.agent import Agent
 from agno.models.siliconflow import Siliconflow
 from agno.tools.websearch import WebSearchTools
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-"""
-The current version of the siliconflow-chat model's Function Calling capability is stable and supports tool integration effectively.
-"""
-
-agent = Agent(
-    model=Siliconflow(id="openai/gpt-oss-120b"),
-    tools=[WebSearchTools()],
-    markdown=True,
-)
-
-agent.print_response("What happing in America?")
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
-    pass
+    agent = Agent(
+        model=Siliconflow(id="openai/gpt-oss-120b"),
+        tools=[WebSearchTools()],
+    )
+    agent.print_response(
+        "Search python.org for the release date of Python 3.12.0. "
+        "Include a link to the release page.",
+        stream=True,
+    )

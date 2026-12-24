@@ -110,7 +110,15 @@ python cookbook/90_models/litellm/pdf_input_url.py
 python cookbook/90_models/litellm/pdf_input_bytes.py
 ```
 
-### 13. Run Agent with metrics
+### 13. Compare history and metrics
+
+Use `OPENAI_API_KEY` for both examples. Each can make multiple paid requests. The first script prints the messages saved in memory across two turns. Change the missing object in the story and check the continuation.
+
+```shell
+python cookbook/90_models/litellm/memory.py
+```
+
+The second script uses a local tool to check available seats. Compare the tokens for the tool request and the answer with the run total.
 
 ```shell
 python cookbook/90_models/litellm/metrics.py

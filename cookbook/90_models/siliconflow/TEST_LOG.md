@@ -11,3 +11,11 @@
 | Script | Status | Observed offline |
 | --- | --- | --- |
 | `structured_output.py` | PASS | Validated a sample movie script against the output schema. |
+
+## 2026-12-24 · Import and provider checks
+
+[Offline checks](../TEST_LOG.md) used simulated responses and blocked network access. Both normal execution and a request failure were exercised. Live behavior remains unverified.
+
+| Script | Status | Observed offline |
+| --- | --- | --- |
+| `tool_use.py` | PASS | Checked the web search tool registration. No search ran. |

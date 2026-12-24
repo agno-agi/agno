@@ -31,6 +31,8 @@ uv pip install -U agno openai
 
 ## 4. Run the example
 
+This request can incur charges. Look for suggestions to investigate a usage spike. Try a different enabled model alias and compare the responses.
+
 ```shell
 python cookbook/90_models/tuning_engines/basic.py
 ```

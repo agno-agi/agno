@@ -122,3 +122,19 @@ With `ANTHROPIC_API_KEY` set, this paid request sends the [workshop itinerary](.
 ```shell
 python cookbook/90_models/anthropic/markdown_input.py
 ```
+
+## Inspect context, caching and search
+
+These examples use `ANTHROPIC_API_KEY` and can incur charges. The cache examples send the cookbook README and style guide to Claude. The last script also uses Anthropic web search.
+
+```shell
+python cookbook/90_models/anthropic/context_management.py
+python cookbook/90_models/anthropic/prompt_caching_multi_block.py
+python cookbook/90_models/anthropic/prompt_caching_with_dynamic_block.py
+python cookbook/90_models/anthropic/web_search.py
+```
+
+- The studio lookup runs local tools. Look for the number of results Claude clears, which can vary with the tool calls.
+- The multi-block example uses a five-minute tool cache. Set `cache_tools = False` to try one-hour system blocks. A one-hour block must precede any five-minute block.
+- The dynamic example refreshes a UTC timestamp on every request. Compare cache reads and writes. A request may report zero cached tokens.
+- The search example asks about a Python release and prints the reported search count when available.

@@ -1,50 +1,28 @@
-"""
-Litellm Metrics
-===============
+"""Compare assistant message and run token counts during a tool call."""
 
-Cookbook example for `litellm/metrics.py`.
-"""
+from agno.agent import Agent
 
-from agno.agent import Agent, RunOutput
-from agno.models.litellm import LiteLLM
-from agno.tools.yfinance import YFinanceTools
-from agno.utils.pprint import pprint_run_response
-from rich.pretty import pprint
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
+def seats_left() -> int:
+    """Return the number of seats still available at the workshop."""
+    return 14
 
-agent = Agent(
-    model=LiteLLM(
-        id="gpt-5.6-luna",
-    ),
-    tools=[YFinanceTools()],
-    markdown=True,
-)
-
-run_output: RunOutput = agent.run("What is the stock price of NVDA")
-pprint_run_response(run_output, markdown=True)
-
-# Print metrics per message
-if run_output.messages:
-    for message in run_output.messages:
-        if message.role == "assistant":
-            if message.content:
-                print(f"Message: {message.content}")
-            elif message.tool_calls:
-                print(f"Tool calls: {message.tool_calls}")
-            print("---" * 5, "Metrics", "---" * 5)
-            pprint(message.metrics)
-            print("---" * 20)
-
-# Print the metrics
-print("---" * 5, "Collected Metrics", "---" * 5)
-pprint(run_output.metrics)  # type: ignore
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    pass
+    from agno.models.litellm import LiteLLM
+
+    agent = Agent(
+        model=LiteLLM(id="openai/gpt-5.6-luna"),
+        tools=[seats_left],
+    )
+    question = "Check the seats left at the workshop. How many remain if I book six?"
+    response = agent.run(question)
+    response.raise_for_status()
+    print(response.content)
+
+    for message in response.messages or []:
+        if message.role == "assistant" and message.metrics:
+            label = "Tool request" if message.tool_calls else "Answer"
+            print(label, "tokens", message.metrics.total_tokens)
+    if response.metrics:
+        print("Run tokens", response.metrics.total_tokens)

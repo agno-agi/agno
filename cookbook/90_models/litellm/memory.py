@@ -1,44 +1,24 @@
-"""
-Litellm Memory
-==============
-
-Cookbook example for `litellm/memory.py`.
-"""
+"""Continue a story with LiteLLM and inspect the messages kept in memory."""
 
 from agno.agent import Agent
-from agno.models.litellm import LiteLLM
-from rich.pretty import pprint
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=LiteLLM(id="gpt-5.6-luna"),
-    # Set add_history_to_context=true to add the previous chat history to the context sent to the Model.
-    add_history_to_context=True,
-    # Number of historical responses to add to the messages.
-    num_history_runs=3,
-    description="You are a helpful assistant that always responds in a polite, upbeat and positive manner.",
-)
-
-# -*- Create a run
-agent.print_response("Share a 2 sentence horror story", stream=True)
-# -*- Print the messages in the memory
-pprint(
-    [m.model_dump(include={"role", "content"}) for m in agent.get_session_messages()]
-)
-
-# -*- Ask a follow up question that continues the conversation
-agent.print_response("What was my first message?", stream=True)
-# -*- Print the messages in the memory
-pprint(
-    [m.model_dump(include={"role", "content"}) for m in agent.get_session_messages()]
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
+from agno.db.in_memory import InMemoryDb
 
 if __name__ == "__main__":
-    pass
+    from agno.models.litellm import LiteLLM
+
+    agent = Agent(
+        model=LiteLLM(id="openai/gpt-5.6-luna"),
+        db=InMemoryDb(),
+        add_history_to_context=True,
+        num_history_runs=3,
+    )
+    for prompt in (
+        "Start a mystery about a missing train ticket in two sentences.",
+        "Add a third sentence that explains where the ticket went.",
+    ):
+        response = agent.run(prompt)
+        response.raise_for_status()
+        print("Saved conversation")
+        for message in agent.get_session_messages():
+            if message.role in {"user", "assistant"}:
+                print(message.role, message.content)

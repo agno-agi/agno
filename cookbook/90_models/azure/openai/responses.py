@@ -1,21 +1,19 @@
-"""Run an Agno agent through Azure OpenAI's Responses API.
+"""Send a prompt through Azure OpenAI Responses.
 
-Required environment variables:
-    AZURE_OPENAI_API_KEY
-    AZURE_OPENAI_ENDPOINT
-
-Optional environment variables:
-    OPENAI_API_VERSION (defaults to 2025-04-01-preview)
+Set AZURE_OPENAI_API_KEY and AZURE_OPENAI_ENDPOINT. Set AZURE_DEPLOYMENT
+to the name of your deployment. OPENAI_API_VERSION is optional.
 """
+
+from os import getenv
 
 from agno.agent import Agent
 from agno.models.azure.openai_responses import AzureOpenAIResponses
 
-agent = Agent(
-    model=AzureOpenAIResponses(
-        id="gpt-5.6-luna"
-    ),  # Set to your Azure deployment name (deployments are often named after the model)
-    markdown=True,
-)
-
-agent.print_response("Explain why regression tests matter in one paragraph.")
+if __name__ == "__main__":
+    agent = Agent(
+        model=AzureOpenAIResponses(id=getenv("AZURE_DEPLOYMENT", "gpt-5.6-luna")),
+    )
+    agent.print_response(
+        "Explain why regression tests matter using one example of a bug that could return.",
+        stream=True,
+    )

@@ -1,38 +1,27 @@
-"""
-Google Text To Speech
-=====================
+"""Save a short greeting in Gemini's Kore voice to a new WAV file."""
 
-Cookbook example for `google/gemini/text_to_speech.py`.
-"""
+from tempfile import NamedTemporaryFile
 
 from agno.agent import Agent
 from agno.models.google import Gemini
-from agno.utils.audio import write_wav_audio_to_file
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=Gemini(
-        id="gemini-2.5-flash-preview-tts",
-        response_modalities=["AUDIO"],
-        speech_config={
-            "voice_config": {"prebuilt_voice_config": {"voice_name": "Kore"}}
-        },
-    )
-)
-
-run_output = agent.run("Say cheerfully: Have a wonderful day!")
-
-if run_output.response_audio is not None:
-    audio_data = run_output.response_audio.content
-    output_file = "tmp/cheerful_greeting.wav"
-    write_wav_audio_to_file(output_file, audio_data)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
+from agno.utils.audio import pcm_to_wav_bytes
 
 if __name__ == "__main__":
-    pass
+    agent = Agent(
+        model=Gemini(
+            id="gemini-2.5-flash-preview-tts",
+            response_modalities=["AUDIO"],
+            speech_config={
+                "voice_config": {"prebuilt_voice_config": {"voice_name": "Kore"}}
+            },
+        )
+    )
+    response = agent.run('Say cheerfully, "Have a wonderful day!"')
+    response.raise_for_status()
+    if not response.response_audio or not response.response_audio.content:
+        raise RuntimeError("Gemini returned no audio.")
+
+    wav = pcm_to_wav_bytes(response.response_audio.content)
+    with NamedTemporaryFile(prefix="greeting-", suffix=".wav", delete=False) as output:
+        output.write(wav)
+    print("Saved to", output.name)

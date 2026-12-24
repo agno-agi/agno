@@ -217,3 +217,21 @@ python cookbook/90_models/google/gemini/file_upload_with_cache.py
 ```
 
 Look for the script paths for custom chunking and retrieval, followed by the number of tokens read from the cache. Try a question about per-user isolation.
+
+## Compare model settings and output types
+
+Use `GOOGLE_API_KEY` with models that support the requested output. These requests can incur charges. The image and speech examples print a new file path in the system temporary directory. They leave the files there for inspection.
+
+```shell
+python cookbook/90_models/google/gemini/gemini_3_pro_thinking_level.py
+python cookbook/90_models/google/gemini/image_generation.py
+python cookbook/90_models/google/gemini/text_to_speech.py
+```
+
+Compare the workshop calculation at low and high thinking levels. For media, try changing the illustration style or greeting.
+
+For Parallel web search, configure Google Cloud application default credentials, `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION` and either `PARALLEL_API_KEY` or a Marketplace subscription. Vertex AI and search charges can apply. Check the dates and source links in the reply.
+
+```shell
+python cookbook/90_models/google/gemini/parallel_grounding.py
+```

@@ -66,11 +66,12 @@ python cookbook/90_models/azure/openai/knowledge.py
 
 ### 9. Run Agent using the Responses API
 
-The Responses API example uses `AzureOpenAIResponses` and reads these environment variables:
+The Responses API example uses `AzureOpenAIResponses`. Set the resource endpoint and use your own deployment name. This paid request should explain a regression test. Try asking for a Python example.
 
 ```shell
 export AZURE_OPENAI_API_KEY=***
 export AZURE_OPENAI_ENDPOINT="https://<your-resource-name>.openai.azure.com"  # resource root, no path
+export AZURE_DEPLOYMENT="your-deployment-name"
 export OPENAI_API_VERSION="2025-04-01-preview"  # Optional, this is the default
 ```
 

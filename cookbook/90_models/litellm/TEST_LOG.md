@@ -35,3 +35,12 @@
 | `pdf_input_bytes.py` | PASS | Checked PDF bytes in the agent input. |
 | `pdf_input_local.py` | PASS | Checked PDF path in the agent input. The follow-up included the first answer. |
 | `pdf_input_url.py` | PASS | Checked PDF URL in the agent input. The follow-up included the first answer. |
+
+## 2026-12-24 · Import and provider checks
+
+[Offline checks](../TEST_LOG.md) used simulated responses and blocked network access. Both normal execution and a request failure were exercised. LiteLLM 1.83.0 resolved both qualified model IDs to OpenAI. Live behavior remains unverified.
+
+| Script | Status | Observed offline |
+| --- | --- | --- |
+| `memory.py` | PASS | The first answer reached the second request and the saved conversation was printed. |
+| `metrics.py` | PASS | The tool request and answer each reported 18 synthetic tokens. The run reported 36. |

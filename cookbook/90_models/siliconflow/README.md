@@ -18,7 +18,7 @@ export SILICONFLOW_API_KEY=***
 ### 3. Install libraries
 
 ```shell
-uv pip install -U openai duckduckgo-search duckdb agno
+uv pip install -U openai ddgs duckdb agno
 ```
 
 ### 4. Run basic Agent
@@ -29,7 +29,7 @@ python cookbook/90_models/siliconflow/basic.py
 
 ### 5. Run Agent with Tools
 
-- DuckDuckGo Search
+The agent sends a search query through DDGS. Model requests can incur charges. Check the release date against the linked Python page, then try another version.
 
 ```shell
 python cookbook/90_models/siliconflow/tool_use.py

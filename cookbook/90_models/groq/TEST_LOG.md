@@ -57,3 +57,11 @@ raw API calls, two full cookbook runs).
 | `image_agent.py` | PASS | Checked image path in the agent input. |
 | `research_agent_exa.py` | PASS | Used a search stand-in and verified Agno saved a simulated report. |
 | `research_agent_seltz.py` | PASS | Used a search stand-in and verified Agno saved a simulated report. |
+
+## 2026-12-24 · Import and provider checks
+
+[Offline checks](../TEST_LOG.md) used simulated responses and blocked network access. Both normal execution and a request failure were exercised. Live behavior remains unverified.
+
+| Script | Status | Observed offline |
+| --- | --- | --- |
+| `metrics.py` | PASS | The tool request and answer each reported 18 synthetic tokens. The run reported 36. |

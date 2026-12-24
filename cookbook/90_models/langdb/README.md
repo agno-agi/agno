@@ -42,7 +42,7 @@ python cookbook/90_models/langdb/agent.py
 python cookbook/90_models/langdb/web_search.py
 ```
 
-- Data Analyst
+The data analyst uses a temporary DuckDB connection with external file access disabled. LangDB receives the query and sample results. Requests can incur charges. Look for an average rating of 8 and one film above it. Change a rating and compare the answer.
 
 ```shell
 python cookbook/90_models/langdb/data_analyst.py

@@ -78,3 +78,14 @@
 ### 2026-12-24 · `markdown_input.py`
 
 **PASS** for [offline execution checks](../TEST_LOG.md#2026-12-24--import-safety-and-reruns). No requests on import. Claude’s message formatter received both meeting and train times from a Markdown attachment. The example read the existing itinerary and wrote no notes file. A simulated model failure left no output. Live requests remain unverified.
+
+## 2026-12-24 · Import and provider checks
+
+[Offline checks](../TEST_LOG.md) used simulated responses and blocked network access. Both normal execution and a request failure were exercised. Live behavior remains unverified.
+
+| Script | Status | Observed offline |
+| --- | --- | --- |
+| `context_management.py` | PASS | Three local seat lookups ran. Checked both simulated edit counts and the no-edits message. |
+| `prompt_caching_multi_block.py` | PASS | Verified the default five-minute tool and system blocks and the alternate one-hour system blocks. Ran the local calculator. |
+| `prompt_caching_with_dynamic_block.py` | PASS | The cached prefix stayed identical while the uncached timestamp changed. |
+| `web_search.py` | PASS | Checked the built-in search request, simulated usage count and missing metrics fallback. |

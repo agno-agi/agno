@@ -98,3 +98,11 @@ database - one token file cannot hold a session each. Same two keys as above:
 ```shell
 python cookbook/90_models/xai/oauth_multi_user.py
 ```
+
+## Inspect a market briefing
+
+The example sends requests to xAI and Yahoo Finance. Model calls can incur charges. Check the dates, prices and analyst views against the returned data. Try a different ticker.
+
+```shell
+python cookbook/90_models/xai/finance_agent.py
+```

@@ -94,3 +94,12 @@ encrypted reasoning plus tool-call replay.
 | `image_agent_with_memory.py` | PASS | Checked image path in the agent input. The follow-up included the first answer. |
 | `image_generation_agent.py` | PASS | Intercepted a file write with sample bytes. Empty responses raised an error. |
 | `pdf_input_local.py` | PASS | Checked PDF path in the agent input. The follow-up included the first answer. |
+
+## 2026-12-24 · Import and provider checks
+
+[Offline checks](../../TEST_LOG.md) used simulated responses and blocked network access. Both normal execution and a request failure were exercised. Live behavior remains unverified.
+
+| Script | Status | Observed offline |
+| --- | --- | --- |
+| `image_agent_file.py` | PASS | Both MIME settings produced identical JPEG data in the two requests. No file was downloaded or saved. |
+| `zdr_reasoning_agent.py` | PASS | All three requests used store=False and requested encrypted reasoning. The last request included conversation history and omitted the previous response ID. |

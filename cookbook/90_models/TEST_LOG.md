@@ -67,3 +67,25 @@ python -m pytest -q -p no:cacheprovider \
 ```
 
 No uploads, downloads, paid requests or external writes took place. Live model quality, indexing, cache availability, background behavior and remote deletion remain unverified.
+
+## 2026-12-24 · Import and provider checks
+
+**PASS** for offline checks on 23 scripts in 15 provider folders. The per-folder logs identify each example. No live model responses, network access, web searches, downloads, media generation or playback were involved.
+
+- Python 3.9 syntax, Ruff lint, import sorting, formatting, mypy and the cookbook pattern checker passed.
+- A Python 3.12 check used `runpy.run_path` from temporary working directories. Imports made no requests and wrote no files. A successful run of each script exercised 40 simulated model invocations, including calls after local tool results. Real provider classes were available for 21 scripts. Both Meta examples used a substitute.
+- The checks injected 23 request failures, three missing media results and an invalid JSON object. Five other checks covered two alias overrides, the one-hour cache configuration, absent context edits and absent search metrics.
+- Real local tools covered seat lookups, room capacity, multiplication and SQL on an in-memory DuckDB connection. Media checks used sentinel bytes and intercepted conversion and writes. Both LiteLLM model IDs resolved to OpenAI with the installed SDK's local routing data.
+- All 110 selected unit tests passed with the network blocked.
+
+```shell
+python -m pytest -q -p no:cacheprovider \
+  libs/agno/tests/unit/models/azure/test_openai_responses.py \
+  libs/agno/tests/unit/models/openai/test_openai_responses_chaining.py::test_storage_and_chaining_on_wire \
+  libs/agno/tests/unit/models/openrouter_model/test_openrouter_image_generation.py \
+  libs/agno/tests/unit/models/tuning_engines/test_tuning_engines.py \
+  libs/agno/tests/unit/models/google/test_gemini.py \
+  -k "not test_gemini or test_parallel_search"
+```
+
+Model access, output modalities, provider caching and context edits, real token usage and external tool results remain unverified.

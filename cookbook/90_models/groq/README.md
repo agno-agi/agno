@@ -80,3 +80,11 @@ python cookbook/90_models/groq/knowledge.py
 ```shell
 python cookbook/90_models/groq/image_agent.py
 ```
+
+## Inspect tool call metrics
+
+Model requests can incur charges. A local tool returns 14 available seats. Compare the token counts for the tool request and the answer with the run total. Change the booking size and rerun.
+
+```shell
+python cookbook/90_models/groq/metrics.py
+```

@@ -12,3 +12,11 @@
 | --- | --- | --- |
 | `dynamic_model_router.py` | PASS | Captured one prompt with the configured model. |
 | `structured_output.py` | PASS | Validated a sample movie script for both output modes. |
+
+## 2026-12-24 · Import and provider checks
+
+[Offline checks](../../TEST_LOG.md) used simulated responses and blocked network access. Both normal execution and a request failure were exercised. Live behavior remains unverified.
+
+| Script | Status | Observed offline |
+| --- | --- | --- |
+| `image_generation.py` | PASS | Checked image and text modalities, intercepted the output write and rejected an empty image result. |

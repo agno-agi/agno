@@ -96,3 +96,11 @@ for the process and says so.
 | `image_agent.py` | PASS | Checked image path in the agent input. |
 | `image_agent_bytes.py` | PASS | Checked image bytes in the agent input. |
 | `image_agent_with_memory.py` | PASS | Checked image path in the agent input. The follow-up included the first answer. |
+
+## 2026-12-24 · Import and provider checks
+
+[Offline checks](../TEST_LOG.md) used simulated responses and blocked network access. Both normal execution and a request failure were exercised. Live behavior remains unverified.
+
+| Script | Status | Observed offline |
+| --- | --- | --- |
+| `finance_agent.py` | PASS | The price, fundamentals, analyst and news tools were registered. No external data was fetched. |

@@ -2,8 +2,6 @@
 
 > Note: Fork and clone this repository if needed
 
-> Note: DeepInfra does not appear to include models that support structured outputs.
-
 ### 1. Create and activate a virtual environment
 
 ```shell
@@ -37,7 +35,9 @@ python cookbook/90_models/deepinfra/basic.py
 python cookbook/90_models/deepinfra/tool_use.py
 ```
 
-### 6. Run Agent that returns JSON output defined by the response model
+### 6. Validate a JSON movie pitch
+
+The agent asks for JSON. Pydantic checks the result against `MovieScript`. Look for a list of characters and a short plot. Change the setting and try again. Each request can incur charges.
 
 ```shell
 python cookbook/90_models/deepinfra/json_output.py

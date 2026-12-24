@@ -1,26 +1,29 @@
-from io import BytesIO
+"""Request text and an image, then save the illustration to a new file."""
 
-from agno.agent import Agent, RunOutput  # noqa
+from mimetypes import guess_extension
+from tempfile import NamedTemporaryFile
+
+from agno.agent import Agent
 from agno.models.openrouter import OpenRouter
-from PIL import Image
 
-# Request both image and text modalities so OpenRouter returns generated images
-agent = Agent(
-    model=OpenRouter(
-        id="google/gemini-2.5-flash-image",
-        modalities=["image", "text"],
+if __name__ == "__main__":
+    agent = Agent(
+        model=OpenRouter(
+            id="google/gemini-2.5-flash-image", modalities=["image", "text"]
+        )
     )
-)
+    response = agent.run(
+        "Draw a watercolor illustration of a cat in a willow tree "
+        "and write a one-sentence caption."
+    )
+    response.raise_for_status()
+    if response.content:
+        print(response.content)
+    image = response.images[0] if response.images else None
+    if not image or not image.content:
+        raise RuntimeError("The model returned no image.")
 
-run_response = agent.run("Make me an image of a cat in a tree.")
-
-if run_response and isinstance(run_response, RunOutput) and run_response.images:
-    for image_response in run_response.images:
-        image_bytes = image_response.content
-        if image_bytes:
-            image = Image.open(BytesIO(image_bytes))
-            image.show()
-            # Save the image to a file
-            # image.save("generated_image.png")
-else:
-    print("No images found in run response")
+    suffix = guess_extension(image.mime_type or "image/png") or ".bin"
+    with NamedTemporaryFile(prefix="willow-", suffix=suffix, delete=False) as output:
+        output.write(image.content)
+    print("Saved to", output.name)

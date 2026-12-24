@@ -69,3 +69,11 @@ Tested against the DeepSeek V4 API (`DEEPSEEK_API_KEY` set) on 2026-05-29.
 | Script | Status | Observed offline |
 | --- | --- | --- |
 | `reasoning_agent.py` | PASS | Captured one prompt with the configured model. |
+
+## 2026-12-24 · Import and provider checks
+
+[Offline checks](../TEST_LOG.md) used simulated responses and blocked network access. Both normal execution and a request failure were exercised. Live behavior remains unverified.
+
+| Script | Status | Observed offline |
+| --- | --- | --- |
+| `thinking_tool_calls.py` | PASS | Thinking was enabled. The room lookup returned Birch and the capacity tool used that result. |

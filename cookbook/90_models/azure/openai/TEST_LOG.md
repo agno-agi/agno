@@ -27,3 +27,11 @@
 | --- | --- | --- |
 | `db.py` | PASS | SQLite held two turns. The follow-up included the first answer. |
 | `knowledge.py` | PASS | One recipe was indexed. The retrieved 11-minute simmer time reached the model prompt. |
+
+## 2026-12-24 · Import and provider checks
+
+[Offline checks](../../TEST_LOG.md) used simulated responses and blocked network access. Both normal execution and a request failure were exercised. Live behavior remains unverified.
+
+| Script | Status | Observed offline |
+| --- | --- | --- |
+| `responses.py` | PASS | Checked Azure endpoint selection with the default name and a deployment override. |
