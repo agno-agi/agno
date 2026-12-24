@@ -1,106 +1,101 @@
-"""
-Example demonstrating cross-process streaming resume with RedisEventStream.
-
-With the default in-memory event stream, a background streaming run can only be
-resumed from the process that is executing it. Backed by Redis Streams, the
-events become location-independent: ANY process (e.g. another AgentOS replica
-behind a load balancer) can replay missed events and tail live ones.
-
-This example simulates two containers in one script:
-1. The "producer" process starts a background streaming run with a Redis-backed
-   event stream, consumes a few events, then disconnects.
-2. An "observer" - a separate RedisEventStream instance with its own Redis
-   client, sharing nothing with the producer except Redis - resumes the run:
-   replays what was missed and tails live events to completion.
-
-Requirements:
-- Redis running (./cookbook/scripts/run_redis.sh)
-- OPENAI_API_KEY set
-- pip install redis
-
-Usage:
-    .venvs/demo/bin/python cookbook/02_agents/14_advanced/redis_event_stream_resume.py
-"""
+"""Resume a background stream through a second Redis connection."""
 
 import asyncio
 import json
+from collections.abc import AsyncGenerator
+from contextlib import aclosing
+from typing import cast
 
 from agno.agent import Agent
 from agno.db.in_memory import InMemoryDb
-from agno.models.openai import OpenAIResponses
-from agno.os.event_streams import RedisEventStream, set_event_stream
-from redis.asyncio import Redis as AsyncRedis
+from agno.os.event_streams import RedisEventStream, get_event_stream, set_event_stream
+from agno.run.base import RunStatus
+from redis.asyncio import Redis
 
-REDIS_URL = "redis://localhost:6379"
-
-agent = Agent(
-    name="CrossProcessStreamAgent",
-    model=OpenAIResponses(id="gpt-5.5"),
-    description="An agent whose background stream is observable from any process",
-    db=InMemoryDb(),
-)
+REDIS_URL = "redis://127.0.0.1:6379"
 
 
-def extract_run_id(sse_chunk: str) -> str:
-    data_line = next(
-        line for line in sse_chunk.splitlines() if line.startswith("data: ")
+async def resume(observer: RedisEventStream) -> None:
+    agent = Agent(model="openai:gpt-6.1-terra", db=InMemoryDb())
+    session_id = "redis-tour"
+    # Background streams deliver server-sent events (SSE) as text.
+    stream = cast(
+        AsyncGenerator[str, None],
+        agent.arun(
+            "Write a six-line tour of a space museum, one exhibit per line.",
+            background=True,
+            stream=True,
+            stream_events=True,
+            session_id=session_id,
+        ),
     )
-    return json.loads(data_line[len("data: ") :]).get("run_id")
-
-
-async def main():
-    # 1. The "producer" process: configure the Redis-backed event stream, then
-    # start a background streaming run. The producer XADDs every event to a
-    # per-run Redis stream instead of an in-process buffer.
-    producer_client = AsyncRedis.from_url(REDIS_URL)
-    set_event_stream(RedisEventStream(producer_client))
-
-    stream = agent.arun(
-        "Write a six-line poem about distributed systems, one line at a time.",
-        background=True,
-        stream=True,
-        session_id="redis-resume-demo",
-    )
-
     run_id = None
-    consumed = 0
-    async for sse_chunk in stream:
-        if run_id is None and '"run_id"' in sse_chunk:
-            run_id = extract_run_id(sse_chunk)
-        consumed += 1
-        if consumed >= 3:
-            print(
-                f"Producer consumed {consumed} events, client disconnects (run continues)"
-            )
-            break
+    cursor = -1
+    received = 0
+    async with aclosing(stream):
+        async for frame in stream:
+            data = [
+                line[5:].strip()
+                for line in frame.splitlines()
+                if line.startswith("data:")
+            ]
+            if not data:
+                continue  # Keepalive comments have no event index.
+            event = json.loads("\n".join(data))
+            index = event.get("event_index")
+            if not isinstance(index, int) or index <= cursor:
+                continue
+            run_id = event.get("run_id") or run_id
+            cursor = index
+            received += 1
+            if received == 3:
+                break
 
-    assert run_id is not None, "run_id not seen in the first events"
+    if not run_id:
+        raise RuntimeError("No indexed event with a run ID was received.")
+    print("Disconnected from", run_id, "at index", cursor)
+    await asyncio.sleep(1)
 
-    # 2. The "observer" process: a separate RedisEventStream with its own
-    # client. In production this is a different container - it never talks to
-    # the producer, only to Redis. This is exactly what the AgentOS
-    # /runs/{run_id}/resume endpoint does on whichever replica receives the
-    # reconnect.
-    observer = RedisEventStream(AsyncRedis.from_url(REDIS_URL))
-    last_seen_index = consumed - 1
+    missed = await observer.replay(run_id, last_event_index=cursor)
+    if missed:
+        cursor = missed[-1][0]
+    print("Replayed", len(missed), "events through index", cursor)
 
-    print(f"\nObserver resuming run {run_id} from event index {last_seen_index}...")
-    replayed = await observer.replay(run_id, last_event_index=last_seen_index)
-    print(f"Observer replayed {len(replayed)} missed events")
-
-    final_index = last_seen_index
-    async for event_index, _sse_data in observer.tail(
-        run_id, last_event_index=last_seen_index
-    ):
-        final_index = event_index
-    print(f"Observer tailed live events up to index {final_index}; run finished")
+    # tail() also replays buffered events. Skip those already counted above.
+    async for index, _ in observer.tail(run_id, last_event_index=cursor):
+        if index > cursor:
+            cursor = index
+    print("Last observed index:", cursor)
 
     status = await observer.get_run_status(run_id)
-    print(f"\nFinal run status seen by the observer: {status}")
+    print("Observer status:", status)
+    # The original process still owns the in-memory run database.
+    result = await agent.aget_run_output(run_id=run_id, session_id=session_id)
+    if result is None:
+        raise RuntimeError(f"No saved output for run {run_id}.")
+    if status != RunStatus.completed or result.status != RunStatus.completed:
+        raise RuntimeError(
+            f"Stream {status}, saved run {result.status.value}: {result.content}"
+        )
+    print("Completed tour:", result.content)
 
-    result = await agent.aget_run_output(run_id=run_id, session_id="redis-resume-demo")
-    print(f"Final content:\n{result.content}")
+
+async def main() -> None:
+    previous = get_event_stream()
+    async with Redis.from_url(REDIS_URL) as writer, Redis.from_url(REDIS_URL) as reader:
+        # Connect before starting any paid work.
+        await writer.ping()
+        await reader.ping()
+        producer = RedisEventStream(writer)
+        observer = RedisEventStream(reader)
+        set_event_stream(producer)
+        try:
+            await resume(observer)
+        finally:
+            set_event_stream(previous)
+            await producer.aclose()
+            await observer.aclose()
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    asyncio.run(asyncio.wait_for(main(), timeout=60))

@@ -1,5 +1,69 @@
 # Test Log -- 14_advanced
 
+## 2026-12-24 · Background runs and cancellation
+
+Each entry point below ran twice in both the development and demo environments with simulated OpenAI responses and network access blocked. Imports created no local state. All five scripts surfaced a simulated provider rejection. The 111 focused background, cancellation and event stream tests passed in each environment. Live provider calls, a real Redis service and cross-process deployments remain unverified.
+
+### background_execution.py
+
+**Status:** PASS (offline)
+
+**Description:** Poll a summary, request cancellation during generation and pre-cancel another run.
+
+`python cookbook/02_agents/14_advanced/background_execution.py`
+
+**Result:** Temporary SQLite recorded the final states. A fast draft completed and a delayed draft was cancelled. The pre-cancelled invitation made no model request. A missing record retried, a pause stopped the script and polling timeout requested cancellation.
+
+---
+
+### background_execution_structured.py
+
+**Status:** PASS (offline)
+
+**Description:** Launch three structured background runs in separate sessions.
+
+`python cookbook/02_agents/14_advanced/background_execution_structured.py`
+
+**Result:** All three notes produced typed city cards. Stored dictionaries, JSON strings and model instances validated. Invalid cards, cancellation and unfinished runs surfaced as errors.
+
+---
+
+### background_streaming_resume.py
+
+**Status:** PASS (offline)
+
+**Description:** Reconnect to an in-memory stream by event index.
+
+`python cookbook/02_agents/14_advanced/background_streaming_resume.py`
+
+**Result:** The consumer closed at index 2 and replayed six events through index 8. A second timing delivered the remaining events live. Keepalives, gaps, duplicate indices and an already finished stream with no missed events all preserved the correct cursor.
+
+---
+
+### redis_event_stream_resume.py
+
+**Status:** PASS (offline)
+
+**Description:** Read the producer's stream through a separate Redis client.
+
+`python cookbook/02_agents/14_advanced/redis_event_stream_resume.py`
+
+**Result:** Two fakeredis clients shared a temporary server. Both replay and live tail returned the full tour. An unavailable connection stopped the script before model work. The original event stream was restored.
+
+---
+
+### cancel_run.py
+
+**Status:** PASS (offline)
+
+**Description:** Use a timer to cancel a synchronous story stream.
+
+`python cookbook/02_agents/14_advanced/cancel_run.py`
+
+**Result:** The fast story finished normally. The delayed response triggered a real cancellation. A subsequent completion event preserved the cancelled outcome. Incomplete streams and unrelated exceptions surfaced as errors.
+
+---
+
 ## 2026-12-24 · Read individual tool timings
 
 Each command below identifies an entry point replayed twice in both the development and demo environments. The offline checks used temporary state and local model responses. Imports made no requests or `tmp/` directory. Ruff, scoped mypy and the pattern check passed. Live responses, timing and provider access remain unverified.

@@ -7,11 +7,13 @@ Advanced examples covering caching, compression, concurrency, events, retries, d
 - `advanced_compression.py` - Advanced context compression strategies.
 - `agent_run_cancel_persistence.py` - Cancel a running agent and verify partial content is persisted.
 - `agent_serialization.py` - Serialize and deserialize agents.
-- `background_execution.py` - Run agents in the background.
-- `background_execution_structured.py` - Background execution with structured output.
+- [Poll and cancel background runs](background_execution.py) using the saved run ID and session ID.
+- [Collect structured results](background_execution_structured.py) from three independent conversations.
+- [Resume a stream in memory](background_streaming_resume.py) after a disconnect.
+- [Resume through Redis](redis_event_stream_resume.py) using a second connection.
 - `basic_agent_events.py` - Listen to agent lifecycle events.
 - `cache_model_response.py` - Cache model responses.
-- `cancel_run.py` - Cancel a running agent.
+- [Cancel a streaming story](cancel_run.py) using a timer.
 - `compression_events.py` - Events during context compression.
 - `concurrent_execution.py` - Run multiple agents concurrently.
 - `custom_cancellation_manager.py` - Custom cancellation logic.
@@ -29,6 +31,71 @@ Advanced examples covering caching, compression, concurrency, events, retries, d
 
 ## Run
 - `.venvs/demo/bin/python cookbook/02_agents/14_advanced/<file>.py`
+
+### Background runs and cancellation
+
+From the repository root, install the dependencies and set `OPENAI_API_KEY` in
+your environment. These scripts make paid requests. Cancellation can still
+incur charges for work already done.
+
+```bash
+uv pip install --python .venvs/demo/bin/python -e "libs/agno[os,sqlite]" openai
+```
+
+The polling examples keep run state in temporary SQLite databases. Each script
+reads its results before discarding the database on exit.
+
+```bash
+.venvs/demo/bin/python cookbook/02_agents/14_advanced/background_execution.py
+.venvs/demo/bin/python cookbook/02_agents/14_advanced/background_execution_structured.py
+```
+
+The first script prints a museum summary, asks to cancel an opening speech
+and cancels a third run before submission. A quick draft may finish before
+the next poll. The second script starts three city cards on one agent with
+different session IDs. Each card is validated against `CityCard` when it
+arrives. Try changing one travel note.
+
+To see cancellation during a synchronous stream, run the story example.
+Set the timer delay to zero to request cancellation immediately. A cancelled
+run also emits a completion event when the stream closes, so the example
+keeps the cancellation outcome.
+
+```bash
+.venvs/demo/bin/python cookbook/02_agents/14_advanced/cancel_run.py
+```
+
+### Resume a background stream
+
+First, try the in-memory example. It closes the client after three indexed
+events and lets the agent continue writing a museum tour. Compare the index
+at disconnect with the last index after replay. If the run finished while
+disconnected, there may be no more events to read.
+
+```bash
+.venvs/demo/bin/python cookbook/02_agents/14_advanced/background_streaming_resume.py
+```
+
+For the Redis version, use a disposable local Redis instance on
+`127.0.0.1:6379`. The script writes event data and status to Redis with
+expiring keys. With that port free, start a dedicated container in one
+terminal and stop it with Ctrl+C when finished.
+
+```bash
+docker run --rm -p 127.0.0.1:6379:6379 redis:7-alpine
+```
+
+Run the observer example in a second terminal from the repository root.
+
+```bash
+uv pip install --python .venvs/demo/bin/python "redis>=6.1"
+.venvs/demo/bin/python cookbook/02_agents/14_advanced/redis_event_stream_resume.py
+```
+
+Two clients share events through Redis. The producer reads the saved tour
+from its own in-memory database. Both stream demos keep the producer's
+event loop alive while the client reconnects. If the process exits, a
+buffer of events alone cannot restart the work.
 
 ### Domain-aware follow-ups
 
