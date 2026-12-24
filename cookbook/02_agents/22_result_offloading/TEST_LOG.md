@@ -1,5 +1,75 @@
 # Test Log
 
+### 01_offload_tool_results.py · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Look up one part in a catalog that is too large for the transcript. Run `python cookbook/02_agents/22_result_offloading/01_offload_tool_results.py`.
+
+**Result:** The stored message was shorter than the original. Searching the stored catalog returned warehouse C. Model replies were simulated. Ran twice in each of the development and demo environments.
+
+---
+
+### 02_result_store.py · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Page through a report without calling a model. Run `python cookbook/02_agents/22_result_offloading/02_result_store.py`.
+
+**Result:** Read 2,000 lines in five pages. The final live ID list was empty. No model was involved. Ran twice in each of the development and demo environments.
+
+---
+
+### 03_where_results_live.py · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Trace one access log from a tool call to the stored payload. Run `python cookbook/02_agents/22_result_offloading/03_where_results_live.py`.
+
+**Result:** Search found order 777. The recovered log matched the original and each of the three tables had one row. Model replies were simulated. Ran twice in each of the development and demo environments.
+
+---
+
+### 04_custom_store_settings.py · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Set a smaller preview and expire inventory results. Run `python cookbook/02_agents/22_result_offloading/04_custom_store_settings.py`.
+
+**Result:** The sweep removed the stored result and left no live IDs. Model replies were simulated. Ran twice in each of the development and demo environments.
+
+---
+
+### 05_payloads_on_disk.py · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Store a shipping manifest on disk while keeping its index in SQLite. Run `python cookbook/02_agents/22_result_offloading/05_payloads_on_disk.py`.
+
+**Result:** The search found the cold shipment. Both the index row and the file disappeared when the session was deleted. Model replies were simulated. Ran twice in each of the development and demo environments.
+
+---
+
+### 06_postgres_layout.py · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Follow a roster from the PostgreSQL session to its stored file. Run `python cookbook/02_agents/22_result_offloading/06_postgres_layout.py`.
+
+**Result:** Four runs against one disposable PostgreSQL 18 database found employee-1200 in sales working remotely. The session, index and file tables were empty at the end. Model replies were simulated. Ran twice in each of the development and demo environments.
+
+---
+
+### 07_delete_session_cascade.py · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Delete one user's results while keeping another user's session. Run `python cookbook/02_agents/22_result_offloading/07_delete_session_cascade.py`.
+
+**Result:** The wrong user left Alice’s data intact. Checking the original paths confirmed only her payload was removed after her own request. Model replies were simulated. Ran twice in each of the development and demo environments.
+
+---
+
 ### 08_focused_readback.py
 
 **Status:** PASS

@@ -1,22 +1,4 @@
-"""
-The Result Store
-================
-
-`ResultStore` holds the settings and is usable without an agent: offload a
-payload, read a bounded page back, search it, list a session's live result
-ids, and sweep expired rows. Every method has an `a`-prefixed async twin.
-
-Pass one to an agent to change the defaults:
-
-    Agent(offload_tool_results=ResultStore(threshold_chars=8000, ttl_seconds=86400))
-
-`threshold_chars` is the size at which a result is stored instead of kept
-inline. The default is 16,000, one `read_result` page, so a stored result is
-never cheaper to read back in one piece than it was inline. `ttl_seconds`
-stamps an expiry so a sweep can reclaim old payloads; without it, results live
-until the session is deleted, and deleting a session removes both the index
-rows and the stored bytes.
-"""
+"""Page through a report without calling a model."""
 
 from agno.db.sqlite import SqliteDb
 from agno.offload import ResultStore
@@ -26,11 +8,9 @@ REPORT = "\n".join(
     for i in range(1, 2001)
 )
 
-# ---------------------------------------------------------------------------
-# Build a store
-# ---------------------------------------------------------------------------
+
 if __name__ == "__main__":
-    db = SqliteDb(db_file="tmp/offloading_store.db")
+    db = SqliteDb(db_url="sqlite:///:memory:")
     store = ResultStore(db=db, threshold_chars=4000, ttl_seconds=7 * 86400)
 
     ref = store.offload(
@@ -57,8 +37,10 @@ if __name__ == "__main__":
 
     # Search is capped at 20 matches, each line clipped.
     matches = store.search(ref.result_id, r"station N$")
+    if not matches:
+        raise RuntimeError("No station N measurements were found.")
     print(
-        f"\nsearch returned {len(matches)} matches (capped at 20); first at line {matches[0].line_number}: {matches[0].line}"
+        f"\nsearch returned {len(matches)} matches (capped at 20). First at line {matches[0].line_number}: {matches[0].line}"
     )
 
     # live_ids: the session's stored results, newest first, capped at 20.
@@ -68,7 +50,8 @@ if __name__ == "__main__":
     )
 
     # Reading everything back means paging: each page names where the next one starts.
-    pages, start = 0, 1
+    pages = 0
+    start: int | None = 1
     while start is not None:
         page = store.read(ref.result_id, start_line=start)
         pages += 1

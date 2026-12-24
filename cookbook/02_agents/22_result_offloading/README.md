@@ -1,7 +1,7 @@
 # Result Offloading
 
-A long agentic run dies of its own tool output. One large search result sits
-in the message list forever, re-sent on every later model call.
+A single large search result can fill the conversation. Sending it back to
+the model on every turn takes up context and increases the cost of the run.
 
 `Agent(offload_tool_results=True)` makes the transcript hold a pointer instead
 of a payload. A result longer than 16,000 characters is written to the database
@@ -63,15 +63,32 @@ Teams offload member answers the same way: see
 
 | Example | What it shows |
 |---|---|
-| [`01_offload_tool_results.py`](./01_offload_tool_results.py) | A tool returns 143KB; the transcript holds under 1KB and the model still answers correctly. |
+| [`01_offload_tool_results.py`](./01_offload_tool_results.py) | Find SKU-00042 in a 4,000-row catalog and compare the original size with the saved preview. |
 | [`02_result_store.py`](./02_result_store.py) | `ResultStore` used directly: offload, read a page, search, `live_ids()`, paging through a whole payload, cleanup. |
 | [`03_where_results_live.py`](./03_where_results_live.py) | The three places a result lands: the envelope in the session row, the index row in `agno_tool_results`, the payload in AgentFS (`agno_fs`), counted with plain SQL. |
 | [`04_custom_store_settings.py`](./04_custom_store_settings.py) | Threshold, preview size and a one-hour lifetime through `ResultStore(...)`; the bound copy on `agent.result_store`; the expiry sweep. |
 | [`05_payloads_on_disk.py`](./05_payloads_on_disk.py) | `ResultStore(fs=...)` sends payloads to a local directory while the index stays on the db; the delete cascade removes the files. |
-| [`06_postgres_layout.py`](./06_postgres_layout.py) | PostgreSQL: the index in your `db_schema`, the payload table in the shared `fs` schema, queried side by side. Needs `./cookbook/scripts/run_pgvector.sh`. |
+| [`06_postgres_layout.py`](./06_postgres_layout.py) | PostgreSQL: the index in your `db_schema`, the payload table in the shared `fs` schema, queried side by side. Set `OFFLOAD_DB_URL` as described below. |
 | [`07_delete_session_cascade.py`](./07_delete_session_cascade.py) | Two users, two sessions: a delete as the wrong user removes nothing, the right user's delete takes session, index row and payload together. |
 | [`08_focused_readback.py`](./08_focused_readback.py) | Model-free sync/async search and small excerpts from a large single-line JSON response, using a temporary database. |
+
+## Run an example
+
+Start with the two model-free examples. Run these commands from the repository root with the demo environment installed.
+
+```bash
+.venvs/demo/bin/python cookbook/02_agents/22_result_offloading/02_result_store.py
+.venvs/demo/bin/python cookbook/02_agents/22_result_offloading/08_focused_readback.py
+```
+
+For 01 and 03 through 07, set `OPENAI_API_KEY`. Model calls can incur charges.
+The SQLite examples use temporary storage. Example 05 also writes a file in a temporary directory.
 
 ```bash
 .venvs/demo/bin/python cookbook/02_agents/22_result_offloading/01_offload_tool_results.py
 ```
+
+For 06, install `psycopg[binary]` and set `OFFLOAD_DB_URL` to a SQLAlchemy URL starting with
+`postgresql+psycopg://` for a disposable PostgreSQL database. The script creates tables in
+`ai` and `fs`. It gives each run a unique session ID and deletes that session after the lookup.
+Tables remain in place. Discard the test database when you finish.
