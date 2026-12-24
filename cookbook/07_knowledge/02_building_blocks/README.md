@@ -4,7 +4,7 @@ Core components you can configure to customize knowledge behavior.
 
 ## Prerequisites
 
-1. Run Qdrant: `./cookbook/scripts/run_qdrant.sh`
+1. Start the backend used by the example. Run `./cookbook/scripts/run_qdrant.sh`, `./cookbook/scripts/run_pgvector.sh` (09 and 11–13), or `./cookbook/scripts/run_elasticsearch.sh` (10).
 2. Set `OPENAI_API_KEY` environment variable
 3. For reranking: set `COHERE_API_KEY` environment variable
 
@@ -18,6 +18,17 @@ Core components you can configure to customize knowledge behavior.
 | [04_filtering.py](./04_filtering.py) | Dict filters, FilterExpr, and metadata tagging |
 | [05_agentic_filtering.py](./05_agentic_filtering.py) | Agent-driven dynamic filter selection |
 | [06_embedders.py](./06_embedders.py) | Comparing OpenAI and Ollama embedders |
+| [07_knowledge_level_reranking.py](./07_knowledge_level_reranking.py) | Reranking at the knowledge level |
+| [08_mmr_diverse_results.py](./08_mmr_diverse_results.py) | Diversifying results with maximal marginal relevance |
+| [09_mmr_with_pgvector.py](./09_mmr_with_pgvector.py) | Diversifying PgVector results |
+| [10_mmr_with_elasticsearch.py](./10_mmr_with_elasticsearch.py) | Diversifying Elasticsearch results |
+| [11_recency_boost.py](./11_recency_boost.py) | How a revised expense policy moves up the results |
+| [12_hyde_query_transformer.py](./12_hyde_query_transformer.py) | Comparing a question with a hypothetical answer as a query |
+| [13_hyde_with_hybrid_search.py](./13_hyde_with_hybrid_search.py) | Keeping the original question in hybrid search |
+
+Examples 11–13 print a fresh PgVector table name for each run. They attempt
+to drop that table when the demo exits. The database and schema remain.
+These examples use OpenAI embeddings and model calls, which can incur charges.
 
 ## Running
 

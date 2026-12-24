@@ -1,3 +1,22 @@
+## 2026-12-24 · Offline import and cleanup checks
+
+Run `.venv/bin/python -m pytest -q cookbook/scripts/tests/test_knowledge_imports.py`
+from the repository root. These checks use stand-ins for providers. They verify
+script behavior without running a live database, embedding or model request.
+Paths below are relative to this folder.
+
+### local_rag_langchain_pixeltable.py
+
+**Status:** PASS (offline)
+
+**Description:** Verified quiet import and storage isolation.
+
+**Result:** Two simulated insert failures targeted only the matching generated Pixeltable table for cleanup. The separate import with installed packages was skipped because an optional dependency was unavailable.
+
+---
+
+## Earlier checks
+
 ### check_cookbook_pattern.py
 
 **Status:** PASS

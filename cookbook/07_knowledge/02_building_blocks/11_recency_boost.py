@@ -26,13 +26,13 @@ See also: 08_mmr_diverse_results.py for diversity reranking.
 """
 
 import asyncio
+from uuid import uuid4
 
 from agno.agent import Agent
 from agno.knowledge.embedder.openai import OpenAIEmbedder
 from agno.knowledge.knowledge import Knowledge
 from agno.knowledge.reranker.recency import RecencyReranker
 from agno.knowledge.utils import STORE_RECENCY_METADATA_KEY
-from agno.models.openai import OpenAIResponses
 from agno.vectordb.pgvector import PgVector
 
 # ---------------------------------------------------------------------------
@@ -41,40 +41,6 @@ from agno.vectordb.pgvector import PgVector
 
 db_url = "postgresql+psycopg://ai:ai@localhost:5532/ai"
 
-vector_db = PgVector(
-    table_name="recency_demo",
-    db_url=db_url,
-    embedder=OpenAIEmbedder(id="text-embedding-3-small"),
-    # Report when each row was stored, so documents with no timestamp of their own still
-    # have one to decay on. Off by default: it travels in metadata the model can see.
-    return_updated_at=True,
-)
-
-# Start clean, so re-running does not stack copies from a previous run.
-if vector_db.exists():
-    vector_db.drop()
-vector_db.create()
-
-knowledge = Knowledge(
-    vector_db=vector_db,
-    reranker=RecencyReranker(
-        # Seconds rather than days, so this example separates documents stored moments
-        # apart. Use days or weeks against a real corpus.
-        half_life_days=0.0001,
-        # Recency against relevance: 0.0 is relevance alone, 1.0 age alone.
-        weight=0.5,
-    ),
-)
-
-agent = Agent(
-    model=OpenAIResponses(id="gpt-5.6-luna"),
-    knowledge=knowledge,
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Demo
-# ---------------------------------------------------------------------------
 
 POLICIES = [
     ("expenses-2019", "Expense policy: the daily limit is 50 USD. Approval by email."),
@@ -105,6 +71,34 @@ def show(label: str, results) -> None:
 
 
 if __name__ == "__main__":
+    demo_name = f"recency_{uuid4().hex[:24]}"
+    print(f"Using {demo_name} for this run.")
+    vector_db = PgVector(
+        table_name=demo_name,
+        db_url=db_url,
+        embedder=OpenAIEmbedder(id="text-embedding-3-small"),
+        # Report when each row was stored, so documents with no timestamp of their own still
+        # have one to decay on. Off by default: it travels in metadata the model can see.
+        return_updated_at=True,
+    )
+
+    vector_db.create()
+
+    knowledge = Knowledge(
+        vector_db=vector_db,
+        reranker=RecencyReranker(
+            # Seconds rather than days, so this example separates documents stored moments
+            # apart. Use days or weeks against a real corpus.
+            half_life_days=0.0001,
+            # Recency against relevance: 0.0 is relevance alone, 1.0 age alone.
+            weight=0.5,
+        ),
+    )
+
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        knowledge=knowledge,
+    )
 
     async def main():
         for name, text in POLICIES:
@@ -136,4 +130,7 @@ if __name__ == "__main__":
 
         await agent.aprint_response(QUERY, stream=True)
 
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    finally:
+        vector_db.drop()

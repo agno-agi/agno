@@ -14,13 +14,15 @@ rely on an error.
 ## Prerequisites
 
 1. Set `OPENAI_API_KEY`
-2. LanceDB, Chroma and Qdrant run embedded - nothing else to start
+2. LanceDB and Chroma run embedded. For Qdrant, start `./cookbook/scripts/run_qdrant.sh` on port 6333.
 3. For a server backend, run the matching script: `./cookbook/scripts/run_pgvector.sh`, `run_weaviate.sh`, `run_opensearch.sh`, `run_elasticsearch.sh`, `run_redis.sh`, `run_valkey.sh`, `run_clickhouse.sh`, `run_cassandra.sh`, `run_couchbase.sh`, `run_surrealdb.sh`, `run_singlestore.sh`
 4. For Milvus: `bash standalone_embed.sh start` - Milvus Lite drops scalar fields on the search read path, so this one needs a standalone server
 5. For MongoDB: `docker run -d -p 27017:27017 mongodb/mongodb-atlas-local:latest` - plain MongoDB has no `$vectorSearch`
 6. For the cloud backends: Pinecone needs `PINECONE_API_KEY`; Upstash needs `UPSTASH_VECTOR_REST_URL` and `UPSTASH_VECTOR_REST_TOKEN` on a 1536-dimension index; SingleStore and Couchbase need their own credential env vars
 
-Redis and Valkey both bind port 6379, so run only one of them at a time.
+Redis and Valkey both bind port 6379. Elasticsearch and OpenSearch both bind
+port 9200. Run one server from each pair at a time. For Couchbase, enable the
+Search service and create a bucket named `per_user_demo` before running the script.
 
 ## Examples
 
@@ -51,8 +53,23 @@ Redis and Valkey both bind port 6379, so run only one of them at a time.
 .venvs/demo/bin/python cookbook/07_knowledge/04_advanced/07_per_user_isolation/pgvector_db.py
 ```
 
-Run them one at a time - several share a default port. Each drops its own
-collection on startup, so reruns are safe.
+Each script prints its temporary storage name. Expect two results for Alice,
+two for Bob and three for the admin. The final check inspects the passages
+retrieved by Alice's agent for Bob's salary.
+
+## Data and cost
+
+Use a development database. Running these scripts sends sample text to OpenAI
+for embeddings and the final answer. Provider charges may apply.
+
+- Each run creates a fresh table, collection, index or namespace. The script
+  attempts to remove just that data when the demo exits, even on a failed check.
+  If setup or cleanup fails, use the printed name to inspect leftover data.
+- Pinecone creates `per-user-isolation-demo` if needed. That serverless index
+  stays in your account and can incur charges. Only the run's namespace is cleared.
+- Upstash uses your existing index and removes only the run's namespace.
+- The parent databases, Cassandra keyspace, Couchbase bucket and scope, and
+  LanceDB directory can persist across runs.
 
 ## Further Reading
 

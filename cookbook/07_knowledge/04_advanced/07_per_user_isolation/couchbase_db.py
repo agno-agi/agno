@@ -14,6 +14,7 @@ carry a __shared__ sentinel because FTS has no is-missing predicate.
 
 Requirements:
 - ./cookbook/scripts/run_couchbase.sh
+- Enable Search and create the per_user_demo bucket at http://localhost:8091.
 - uv pip install couchbase
 - OPENAI_API_KEY
 """
@@ -21,11 +22,11 @@ Requirements:
 import asyncio
 from os import getenv
 from typing import List
+from uuid import uuid4
 
 from agno.agent import Agent
 from agno.knowledge.document import Document
 from agno.knowledge.knowledge import Knowledge
-from agno.models.openai import OpenAIResponses
 from agno.vectordb.couchbase import CouchbaseSearch
 from couchbase.auth import PasswordAuthenticator
 from couchbase.management.search import SearchIndex
@@ -46,15 +47,13 @@ CB_CONN = getenv("COUCHBASE_CONNECTION_STRING", "couchbase://localhost")
 
 BUCKET = "per_user_demo"
 SCOPE = "iso_scope"
-COLLECTION = "iso_collection"
-INDEX = "iso_index"
 DIMS = 1536  # text-embedding-3-small
 
 
-def search_index_def() -> SearchIndex:
+def search_index_def(collection: str) -> SearchIndex:
     """FTS vector index over content, the keyword user_id field and the embedding."""
     return SearchIndex(
-        name=INDEX,
+        name=f"idx_{collection}",
         source_type="gocbcore",
         idx_type="fulltext-index",
         source_name=BUCKET,
@@ -73,7 +72,7 @@ def search_index_def() -> SearchIndex:
                 "store_dynamic": True,
                 "default_mapping": {"dynamic": True, "enabled": False},
                 "types": {
-                    f"{SCOPE}.{COLLECTION}": {
+                    f"{SCOPE}.{collection}": {
                         "dynamic": False,
                         "enabled": True,
                         "properties": {
@@ -140,36 +139,26 @@ def show(label: str, results: List[Document]) -> None:
     print()
 
 
-# ---------------------------------------------------------------------------
-# Create Knowledge Base
-# ---------------------------------------------------------------------------
-
-vector_db = CouchbaseSearch(
-    bucket_name=BUCKET,
-    scope_name=SCOPE,
-    collection_name=COLLECTION,
-    couchbase_connection_string=CB_CONN,
-    cluster_options=ClusterOptions(PasswordAuthenticator(CB_USER, CB_PASS)),
-    search_index=search_index_def(),
-    wait_until_index_ready=60,
-)
-
-# Start clean: documents from an earlier run would show up as extra results below.
-if vector_db.exists():
-    vector_db.drop()
-vector_db.create()
-
-knowledge = Knowledge(
-    name="per_user_demo",
-    description="Per-user RAG isolation demo (Couchbase)",
-    vector_db=vector_db,
-)
-
-# ---------------------------------------------------------------------------
-# Run Demo
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
+    demo_name = f"demo_{uuid4().hex[:24]}"
+    print(f"Using {demo_name} for this run.")
+    vector_db = CouchbaseSearch(
+        bucket_name=BUCKET,
+        scope_name=SCOPE,
+        collection_name=demo_name,
+        couchbase_connection_string=CB_CONN,
+        cluster_options=ClusterOptions(PasswordAuthenticator(CB_USER, CB_PASS)),
+        search_index=search_index_def(demo_name),
+        wait_until_index_ready=60,
+    )
+
+    vector_db.create()
+
+    knowledge = Knowledge(
+        name="per_user_demo",
+        description="Per-user RAG isolation demo (Couchbase)",
+        vector_db=vector_db,
+    )
 
     async def main() -> None:
         await knowledge.ainsert(
@@ -236,15 +225,14 @@ if __name__ == "__main__":
 
         alice_agent = Agent(
             name="Alice's Assistant",
-            model=OpenAIResponses(id="gpt-5.5"),
+            model="openai:gpt-6.1-terra",
             knowledge=knowledge,
             search_knowledge=True,
             user_id="alice",
-            instructions=[
-                "Answer questions using ONLY the knowledge you can retrieve.",
-                "If you don't know, say so - do not invent salary figures.",
-            ],
-            markdown=True,
+            instructions="""\
+Search the knowledge base and answer only from the documents you retrieve.
+If the salary is missing, say you don't know. Never invent a figure.
+""",
         )
 
         response = await alice_agent.arun("What is Bob's salary?")
@@ -269,4 +257,8 @@ if __name__ == "__main__":
         print("\nisolation holds: Bob's salary never reached Alice's agent")
         print("\nDone.")
 
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    finally:
+        vector_db.scope.search_indexes().drop_index(vector_db.search_index_name)
+        vector_db.drop()

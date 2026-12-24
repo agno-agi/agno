@@ -25,12 +25,12 @@ See also: 08_mmr_diverse_results.py for reranking after the search.
 """
 
 import asyncio
+from uuid import uuid4
 
 from agno.agent import Agent
 from agno.knowledge.embedder.openai import OpenAIEmbedder
 from agno.knowledge.knowledge import Knowledge
 from agno.knowledge.query_transformer.hyde import HyDE
-from agno.models.openai import OpenAIResponses
 from agno.vectordb.pgvector import PgVector
 
 # ---------------------------------------------------------------------------
@@ -39,31 +39,6 @@ from agno.vectordb.pgvector import PgVector
 
 db_url = "postgresql+psycopg://ai:ai@localhost:5532/ai"
 
-vector_db = PgVector(
-    table_name="hyde_demo",
-    db_url=db_url,
-    embedder=OpenAIEmbedder(id="text-embedding-3-small"),
-)
-
-# Start clean, so re-running does not stack copies from a previous run.
-if vector_db.exists():
-    vector_db.drop()
-vector_db.create()
-
-knowledge = Knowledge(
-    vector_db=vector_db,
-    query_transformer=HyDE(),
-)
-
-agent = Agent(
-    model=OpenAIResponses(id="gpt-5.6-luna"),
-    knowledge=knowledge,
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Demo
-# ---------------------------------------------------------------------------
 
 # The first note uses the words of the question without answering it; the second
 # answers it without using them. Searching with the question favours the first.
@@ -96,6 +71,25 @@ def show(label: str, results) -> None:
 
 
 if __name__ == "__main__":
+    demo_name = f"hyde_{uuid4().hex[:24]}"
+    print(f"Using {demo_name} for this run.")
+    vector_db = PgVector(
+        table_name=demo_name,
+        db_url=db_url,
+        embedder=OpenAIEmbedder(id="text-embedding-3-small"),
+    )
+
+    vector_db.create()
+
+    knowledge = Knowledge(
+        vector_db=vector_db,
+        query_transformer=HyDE(),
+    )
+
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        knowledge=knowledge,
+    )
 
     async def main():
         for name, text in NOTES:
@@ -116,4 +110,7 @@ if __name__ == "__main__":
 
         await agent.aprint_response(QUERY, stream=True)
 
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    finally:
+        vector_db.drop()

@@ -20,11 +20,11 @@ Requirements:
 
 import asyncio
 from typing import List
+from uuid import uuid4
 
 from agno.agent import Agent
 from agno.knowledge.document import Document
 from agno.knowledge.knowledge import Knowledge
-from agno.models.openai import OpenAIResponses
 from agno.vectordb.surrealdb import SurrealDb
 from surrealdb import AsyncSurreal, Surreal
 
@@ -41,7 +41,6 @@ SURREAL_USER = "root"
 SURREAL_PASSWORD = "root"
 SURREAL_NAMESPACE = "agno"
 SURREAL_DATABASE = "demo"
-COLLECTION_NAME = "per_user_isolation_demo"
 
 
 def show(label: str, results: List[Document]) -> None:
@@ -52,39 +51,28 @@ def show(label: str, results: List[Document]) -> None:
     print()
 
 
-# ---------------------------------------------------------------------------
-# Create Knowledge Base
-# ---------------------------------------------------------------------------
-
-# Sync client for the constructor's exists()/create(), async client for the
-# searches below - it signs in on the running loop at the top of main().
-client = Surreal(SURREAL_URL)
-client.signin({"username": SURREAL_USER, "password": SURREAL_PASSWORD})
-client.use(SURREAL_NAMESPACE, SURREAL_DATABASE)
-
-async_client = AsyncSurreal(SURREAL_URL)
-
-vector_db = SurrealDb(
-    client=client, async_client=async_client, collection=COLLECTION_NAME
-)
-
-# Start clean: records left by an earlier run still carry their owner and would
-# show up as extra results below.
-if vector_db.exists():
-    vector_db.drop()
-vector_db.create()
-
-knowledge = Knowledge(
-    name="per_user_demo",
-    description="Per-user RAG isolation demo (SurrealDB)",
-    vector_db=vector_db,
-)
-
-# ---------------------------------------------------------------------------
-# Run Demo
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
+    demo_name = f"demo_{uuid4().hex[:24]}"
+    print(f"Using {demo_name} for this run.")
+    # Sync client for the constructor's exists()/create(), async client for the
+    # searches below - it signs in on the running loop at the top of main().
+    client = Surreal(SURREAL_URL)
+    client.signin({"username": SURREAL_USER, "password": SURREAL_PASSWORD})
+    client.use(SURREAL_NAMESPACE, SURREAL_DATABASE)
+
+    async_client = AsyncSurreal(SURREAL_URL)
+
+    vector_db = SurrealDb(
+        client=client, async_client=async_client, collection=demo_name
+    )
+
+    vector_db.create()
+
+    knowledge = Knowledge(
+        name="per_user_demo",
+        description="Per-user RAG isolation demo (SurrealDB)",
+        vector_db=vector_db,
+    )
 
     async def main() -> None:
         await async_client.signin(
@@ -153,15 +141,14 @@ if __name__ == "__main__":
 
         alice_agent = Agent(
             name="Alice's Assistant",
-            model=OpenAIResponses(id="gpt-5.5"),
+            model="openai:gpt-6.1-terra",
             knowledge=knowledge,
             search_knowledge=True,
             user_id="alice",
-            instructions=[
-                "Answer questions using ONLY the knowledge you can retrieve.",
-                "If you don't know, say so - do not invent salary figures.",
-            ],
-            markdown=True,
+            instructions="""\
+Search the knowledge base and answer only from the documents you retrieve.
+If the salary is missing, say you don't know. Never invent a figure.
+""",
         )
 
         response = await alice_agent.arun("What is Bob's salary?")
@@ -187,4 +174,7 @@ if __name__ == "__main__":
         print("\nisolation holds: Bob's salary never reached Alice's agent")
         print("\nDone.")
 
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    finally:
+        vector_db.drop()

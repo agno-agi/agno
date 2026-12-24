@@ -28,15 +28,15 @@ Run:
     .venvs/demo/bin/python cookbook/07_knowledge/05_integrations/rag/local_rag_langchain_pixeltable.py
 """
 
+from uuid import uuid4
+
 import httpx
-import pixeltable as pxt
 from agno.agent import Agent
 from agno.knowledge.knowledge import Knowledge
 from agno.models.ollama import Ollama
 from agno.vectordb.langchaindb import LangChainVectorDb
 from langchain_core.documents import Document
 from langchain_huggingface import HuggingFaceEmbeddings
-from langchain_pixeltable import PixeltableVectorStore
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 # ---------------------------------------------------------------------------
@@ -66,50 +66,6 @@ machine, and Pixeltable stores the table in an embedded Postgres database.
 No embedding API key and no standalone vector database server are required.
 """
 
-table_name = "agno_rag/docs"
-notes = Document(page_content=source, metadata={"source": "pixeltable-notes"})
-chunks = RecursiveCharacterTextSplitter(
-    chunk_size=500, chunk_overlap=40
-).split_documents([notes])
-embeddings = HuggingFaceEmbeddings(model_name="sentence-transformers/all-MiniLM-L6-v2")
-
-# Replace the table on each run so chunks are not appended twice.
-# Slash paths are the current Pixeltable name form. The adapter creates the
-# table and its embedding index on the first insert.
-pxt.drop_table(table_name, if_not_exists="ignore")
-pxt.create_dir("agno_rag", if_exists="ignore")
-
-vector_store = PixeltableVectorStore(table_name=table_name, embedding=embeddings)
-vector_store.add_documents(chunks)
-retriever = vector_store.as_retriever(search_kwargs={"k": 3})
-
-# ---------------------------------------------------------------------------
-# Create Knowledge Base
-# ---------------------------------------------------------------------------
-
-# exists() is not implemented on the LangChain wrapper. Constructing Knowledge
-# logs that warning and leaves the Pixeltable table in place.
-knowledge = Knowledge(
-    name="Pixeltable notes",
-    description="Local notes stored in a Pixeltable embedding index",
-    vector_db=LangChainVectorDb(knowledge_retriever=retriever),
-    max_results=3,
-)
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=Ollama(id="qwen2.5:latest"),
-    knowledge=knowledge,
-    description="Answer the user question from the knowledge base",
-    markdown=True,
-    search_knowledge=True,
-)
-
-user_query = "How does an Agno agent search documents stored in Pixeltable?"
-
 
 def ollama_is_running() -> bool:
     try:
@@ -119,24 +75,59 @@ def ollama_is_running() -> bool:
     return response.is_success
 
 
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    print("Retrieved documents")
-    retrieved = knowledge.search(query=user_query, max_results=3)
-    if not retrieved:
-        print("No documents retrieved.")
-        raise SystemExit(1)
+    import pixeltable as pxt
+    from langchain_pixeltable import PixeltableVectorStore
 
-    for index, document in enumerate(retrieved, start=1):
-        preview = " ".join(document.content.split())
-        print(f"[{index}] {preview}")
+    notes = Document(page_content=source, metadata={"source": "pixeltable-notes"})
+    chunks = RecursiveCharacterTextSplitter(
+        chunk_size=500, chunk_overlap=40
+    ).split_documents([notes])
+    embeddings = HuggingFaceEmbeddings(
+        model_name="sentence-transformers/all-MiniLM-L6-v2"
+    )
 
-    if not ollama_is_running():
-        print("Ollama is not running at http://127.0.0.1:11434.")
-        print(
-            "Retrieval above does not need a model. Start Ollama and pull qwen2.5:latest to generate an answer."
+    table_name = f"agno_rag/docs_{uuid4().hex}"
+    pxt.create_dir("agno_rag", if_exists="ignore")
+    vector_store = PixeltableVectorStore(table_name=table_name, embedding=embeddings)
+    try:
+        vector_store.add_documents(chunks)
+        retriever = vector_store.as_retriever(search_kwargs={"k": 3})
+
+        # exists() is not implemented on the LangChain wrapper. Constructing Knowledge
+        # logs that warning and leaves the Pixeltable table in place.
+        knowledge = Knowledge(
+            name="Pixeltable notes",
+            description="Local notes stored in a Pixeltable embedding index",
+            vector_db=LangChainVectorDb(knowledge_retriever=retriever),
+            max_results=3,
         )
-    else:
-        agent.print_response(user_query, stream=True)
+
+        agent = Agent(
+            model=Ollama(id="qwen2.5:latest"),
+            knowledge=knowledge,
+            description="Answer the user question from the knowledge base",
+            search_knowledge=True,
+        )
+
+        user_query = "How does an Agno agent search documents stored in Pixeltable?"
+
+        print("Retrieved documents")
+        retrieved = knowledge.search(query=user_query, max_results=3)
+        if not retrieved:
+            print("No documents retrieved.")
+            raise SystemExit(1)
+
+        for index, document in enumerate(retrieved, start=1):
+            preview = " ".join(document.content.split())
+            print(f"[{index}] {preview}")
+
+        if not ollama_is_running():
+            print("Ollama is not running at http://127.0.0.1:11434.")
+            print(
+                "Retrieval above does not need a model. Start Ollama and pull qwen2.5:latest to generate an answer."
+            )
+        else:
+            agent.print_response(user_query, stream=True)
+    finally:
+        pxt.drop_table(table_name, if_not_exists="ignore")

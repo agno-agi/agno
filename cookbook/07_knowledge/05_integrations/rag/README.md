@@ -16,6 +16,11 @@ Examples for third-party RAG and retrieval-stack integrations.
 - Some examples require optional local services and dependencies (for example Infinity, Ollama, or extra pip packages).
 - `local_rag_langchain_pixeltable.py` needs `langchain-pixeltable`, `langchain-huggingface`, `langchain-text-splitters`, `sentence-transformers`, `ollama`, and `openai`. Embeddings are local sentence-transformers. The agent model is Ollama, and importing that model also imports Agno's OpenAI client.
 
+The Pixeltable example creates a fresh `agno_rag/docs_<id>` table for each run
+and attempts to remove it afterward. The `agno_rag` directory and downloaded
+embedding model stay on disk. Without Ollama, the script prints retrieved
+passages and skips generating the answer.
+
 ## Run
 
 ```bash

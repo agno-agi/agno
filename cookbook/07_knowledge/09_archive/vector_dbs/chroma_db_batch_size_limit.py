@@ -1,12 +1,10 @@
 """
-ChromaDB Batch Size Limit Test
-========================================================
+Insert a large document in ChromaDB
+===================================
 
-This cookbook demonstrates inserting a large document that produces more than
-maximum allowed chunks, which triggers ChromaDB's batch size limit.
-
-ChromaDB has a maximum batch size of 5461 documents per operation due to
-SQLite's max variable number limit set to 32766 divided by 6 variables per record.
+Agno batches inserts to respect the limits of the installed ChromaDB version.
+This example uses an in-memory database and sends roughly 6,000 text chunks to
+the default OpenAI embedder. Set OPENAI_API_KEY and expect embedding charges.
 """
 
 from agno.knowledge.chunking.fixed import FixedSizeChunking
@@ -19,7 +17,7 @@ from agno.vectordb.chroma import ChromaDb
 # ---------------------------------------------------------------------------
 
 CHUNK_SIZE = 1000  # Small chunk size to generate many chunks
-TARGET_CHUNKS = 6000  # Exceeds the max allowed limit
+TARGET_CHUNKS = 6000  # Exceeds the batch limit on some versions
 TEXT_SIZE = CHUNK_SIZE * TARGET_CHUNKS
 
 # ---------------------------------------------------------------------------
@@ -50,43 +48,22 @@ Configuration Parameters:
 For more information, consult the API documentation and implementation guide.
 """
 
-paragraph_size = len(paragraph_template.format(section=1, component=1))
-num_paragraphs = (TEXT_SIZE // paragraph_size) + 1
+if __name__ == "__main__":
+    paragraph_size = len(paragraph_template.format(section=1, component=1))
+    num_paragraphs = TEXT_SIZE // paragraph_size + 1
+    large_text = "".join(
+        paragraph_template.format(section=i, component=i)
+        for i in range(1, num_paragraphs + 1)
+    )
 
-large_text = ""
-for i in range(num_paragraphs):
-    large_text += paragraph_template.format(section=i + 1, component=i + 1)
+    vector_db = ChromaDb(collection="large_doc_test", persistent_client=False)
+    knowledge = Knowledge(name="Large Document Test", vector_db=vector_db)
+    reader = TextReader(
+        chunking_strategy=FixedSizeChunking(chunk_size=CHUNK_SIZE, overlap=0)
+    )
 
-actual_text_size = len(large_text)
-expected_chunks = actual_text_size // CHUNK_SIZE
-
-# ---------------------------------------------------------------------------
-# Setup Knowledge Base with ChromaDB
-# ---------------------------------------------------------------------------
-
-print("Setting up ChromaDB knowledge base...")
-
-knowledge = Knowledge(
-    name="Large Document Test",
-    vector_db=ChromaDb(
-        collection="large_doc_test",
-        path="tmp/chromadb_batch_test",
-        persistent_client=True,
-    ),
-)
-
-reader = TextReader(
-    chunking_strategy=FixedSizeChunking(chunk_size=CHUNK_SIZE, overlap=0)
-)
-
-knowledge.insert(
-    name="Large Technical Manual",
-    text_content=large_text,
-    reader=reader,
-)
-
-# ---------------------------------------------------------------------------
-# Cleanup
-# ---------------------------------------------------------------------------
-
-knowledge.vector_db.drop()
+    print(f"Inserting {len(large_text):,} characters into ChromaDB.")
+    knowledge.insert(
+        name="Large Technical Manual", text_content=large_text, reader=reader
+    )
+    print(f"Stored {vector_db.get_count():,} chunks.")

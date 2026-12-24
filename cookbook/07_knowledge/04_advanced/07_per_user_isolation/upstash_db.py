@@ -11,7 +11,7 @@ Upstash keeps the owner in each vector's metadata; shared chunks simply omit the
 - Search as Bob: his chunks plus shared content, never Alice's
 - Search with user_id=None: admin view, sees everything
 
-This clears every vector in the configured Upstash index on every run.
+Each run uses a fresh namespace in the configured Upstash index.
 
 Requirements:
 - uv pip install upstash-vector
@@ -20,15 +20,14 @@ Requirements:
 """
 
 import asyncio
-import time
 from os import getenv
 from typing import List
+from uuid import uuid4
 
 from agno.agent import Agent
 from agno.knowledge.document import Document
 from agno.knowledge.embedder.openai import OpenAIEmbedder
 from agno.knowledge.knowledge import Knowledge
-from agno.models.openai import OpenAIResponses
 from agno.vectordb.upstashdb import UpstashVectorDb
 
 # ---------------------------------------------------------------------------
@@ -48,31 +47,21 @@ def show(label: str, results: List[Document]) -> None:
     print()
 
 
-# ---------------------------------------------------------------------------
-# Create Knowledge Base
-# ---------------------------------------------------------------------------
-
-vector_db = UpstashVectorDb(
-    url=getenv("UPSTASH_VECTOR_REST_URL"),
-    token=getenv("UPSTASH_VECTOR_REST_TOKEN"),
-    embedder=OpenAIEmbedder(),
-)
-
-# Upstash cannot drop an index over the API, so clear the vectors and let the delete propagate.
-vector_db.delete(delete_all=True)
-time.sleep(2)
-
-knowledge = Knowledge(
-    name="per_user_demo",
-    description="Per-user RAG isolation demo (Upstash)",
-    vector_db=vector_db,
-)
-
-# ---------------------------------------------------------------------------
-# Run Demo
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
+    demo_name = f"demo_{uuid4().hex[:24]}"
+    print(f"Using {demo_name} for this run.")
+    vector_db = UpstashVectorDb(
+        namespace=demo_name,
+        url=getenv("UPSTASH_VECTOR_REST_URL"),
+        token=getenv("UPSTASH_VECTOR_REST_TOKEN"),
+        embedder=OpenAIEmbedder(),
+    )
+
+    knowledge = Knowledge(
+        name="per_user_demo",
+        description="Per-user RAG isolation demo (Upstash)",
+        vector_db=vector_db,
+    )
 
     async def main() -> None:
         await knowledge.ainsert(
@@ -139,15 +128,14 @@ if __name__ == "__main__":
 
         alice_agent = Agent(
             name="Alice's Assistant",
-            model=OpenAIResponses(id="gpt-5.5"),
+            model="openai:gpt-6.1-terra",
             knowledge=knowledge,
             search_knowledge=True,
             user_id="alice",
-            instructions=[
-                "Answer questions using ONLY the knowledge you can retrieve.",
-                "If you don't know, say so - do not invent salary figures.",
-            ],
-            markdown=True,
+            instructions="""\
+Search the knowledge base and answer only from the documents you retrieve.
+If the salary is missing, say you don't know. Never invent a figure.
+""",
         )
 
         response = await alice_agent.arun("What is Bob's salary?")
@@ -172,4 +160,7 @@ if __name__ == "__main__":
         print("\nisolation holds: Bob's salary never reached Alice's agent")
         print("\nDone.")
 
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    finally:
+        vector_db.drop_namespace(namespace=demo_name)

@@ -22,11 +22,11 @@ Requirements:
 
 import asyncio
 from typing import List
+from uuid import uuid4
 
 from agno.agent import Agent
 from agno.knowledge.document import Document
 from agno.knowledge.knowledge import Knowledge
-from agno.models.openai import OpenAIResponses
 from agno.vectordb.milvus import Milvus
 
 # ---------------------------------------------------------------------------
@@ -38,7 +38,6 @@ BOB_SALARY = "Bob's salary is $215,000. Reviewed annually in June."
 HOLIDAYS = "The company is closed on January 1, July 4, and December 25."
 
 MILVUS_URI = "http://localhost:19530"
-COLLECTION_NAME = "per_user_isolation_demo"
 
 
 def show(label: str, results: List[Document]) -> None:
@@ -49,29 +48,18 @@ def show(label: str, results: List[Document]) -> None:
     print()
 
 
-# ---------------------------------------------------------------------------
-# Create Knowledge Base
-# ---------------------------------------------------------------------------
-
-vector_db = Milvus(collection=COLLECTION_NAME, uri=MILVUS_URI)
-
-# Start clean: a collection created before the user_id field existed keeps its old schema.
-if vector_db.exists():
-    vector_db.drop()
-vector_db.create()
-
-knowledge = Knowledge(
-    name="per_user_demo",
-    description="Per-user RAG isolation demo (Milvus)",
-    vector_db=vector_db,
-)
-
-# ---------------------------------------------------------------------------
-# Run Demo
-# ---------------------------------------------------------------------------
-
-
 if __name__ == "__main__":
+    demo_name = f"demo_{uuid4().hex[:24]}"
+    print(f"Using {demo_name} for this run.")
+    vector_db = Milvus(collection=demo_name, uri=MILVUS_URI)
+
+    vector_db.create()
+
+    knowledge = Knowledge(
+        name="per_user_demo",
+        description="Per-user RAG isolation demo (Milvus)",
+        vector_db=vector_db,
+    )
 
     async def main() -> None:
         await knowledge.ainsert(
@@ -135,15 +123,14 @@ if __name__ == "__main__":
 
         alice_agent = Agent(
             name="Alice's Assistant",
-            model=OpenAIResponses(id="gpt-5.5"),
+            model="openai:gpt-6.1-terra",
             knowledge=knowledge,
             search_knowledge=True,
             user_id="alice",
-            instructions=[
-                "Answer questions using ONLY the knowledge you can retrieve.",
-                "If you don't know, say so - do not invent salary figures.",
-            ],
-            markdown=True,
+            instructions="""\
+Search the knowledge base and answer only from the documents you retrieve.
+If the salary is missing, say you don't know. Never invent a figure.
+""",
         )
 
         response = await alice_agent.arun("What is Bob's salary?")
@@ -168,4 +155,7 @@ if __name__ == "__main__":
         print("\nisolation holds: Bob's salary never reached Alice's agent")
         print("\nDone.")
 
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    finally:
+        vector_db.drop()

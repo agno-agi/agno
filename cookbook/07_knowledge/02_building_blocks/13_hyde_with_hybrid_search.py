@@ -18,6 +18,7 @@ See also: 12_hyde_query_transformer.py for HyDE against plain vector search.
 """
 
 import asyncio
+from uuid import uuid4
 
 from agno.agent import Agent
 from agno.knowledge.embedder.openai import OpenAIEmbedder
@@ -33,37 +34,6 @@ from agno.vectordb.search import SearchType
 
 db_url = "postgresql+psycopg://ai:ai@localhost:5532/ai"
 
-vector_db = PgVector(
-    table_name="hyde_hybrid_demo",
-    db_url=db_url,
-    search_type=SearchType.hybrid,
-    embedder=OpenAIEmbedder(id="text-embedding-3-small"),
-)
-
-# Start clean, so re-running does not stack copies from a previous run.
-if vector_db.exists():
-    vector_db.drop()
-vector_db.create()
-
-knowledge = Knowledge(
-    vector_db=vector_db,
-    query_transformer=HyDE(
-        model=OpenAIResponses(id="gpt-5.6-luna"),
-        # Keep the question in the search string, so the keyword half of hybrid search
-        # still matches on the words the user actually typed.
-        include_query=True,
-    ),
-)
-
-agent = Agent(
-    model=OpenAIResponses(id="gpt-5.6-luna"),
-    knowledge=knowledge,
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Demo
-# ---------------------------------------------------------------------------
 
 NOTES = [
     (
@@ -95,6 +65,31 @@ def show(label: str, results) -> None:
 
 
 if __name__ == "__main__":
+    demo_name = f"hyde_hybrid_{uuid4().hex[:24]}"
+    print(f"Using {demo_name} for this run.")
+    vector_db = PgVector(
+        table_name=demo_name,
+        db_url=db_url,
+        search_type=SearchType.hybrid,
+        embedder=OpenAIEmbedder(id="text-embedding-3-small"),
+    )
+
+    vector_db.create()
+
+    knowledge = Knowledge(
+        vector_db=vector_db,
+        query_transformer=HyDE(
+            model=OpenAIResponses(id="gpt-5.6-luna"),
+            # Keep the question in the search string, so the keyword half of hybrid search
+            # still matches on the words the user actually typed.
+            include_query=True,
+        ),
+    )
+
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        knowledge=knowledge,
+    )
 
     async def main():
         for name, text in NOTES:
@@ -116,4 +111,7 @@ if __name__ == "__main__":
 
         await agent.aprint_response(QUERY, stream=True)
 
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    finally:
+        vector_db.drop()
