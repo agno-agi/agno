@@ -5,7 +5,8 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-from agno.company import Goal, Routine, Source
+from agno.agent import Agent
+from agno.company import CompanyManager, Goal, Routine, Source
 from agno.company.bootstrap import _start_company
 from agno.company.execution import _call, _ExecutorAuthorization
 from agno.company.findings import _INCOMPLETE_EVIDENCE
@@ -138,6 +139,40 @@ async def test_pilot(tmp_path, monkeypatch, skills, template):
     assert last["id"] == denied["id"]
     assert last["status"] == denied["status"] == "failed"
     assert "list_goal_sources failed" in last["error"] and "sources:read" in last["error"]
+
+
+def test_agent_findings_keep_their_scope_author_and_run(tmp_path):
+    note = tmp_path / "pilot.md"
+    note.write_text("Acme can start testing in the sandbox.")
+    db = SqliteDb(db_file=str(tmp_path / "findings.db"))
+    manager = CompanyManager(db)
+    manager.create(id="pilots", name="Customer pilots")
+    manager.create_source(goal_id="pilots", source_id="notes", type="markdown", reference=str(note))
+
+    report = ("report_finding", dict(PILOT, evidence_links=None))
+    agent = Agent(id="researcher", tools=[CompanyTools(db)], model=ScriptedModel([report]))
+    interview = agent.run("Record the interview as a company-wide Finding.")
+
+    # The same key on a Goal is a distinct discovery and requires evidence.
+    agent.model = ScriptedModel(
+        [
+            ("read_goal_source", {"source_id": "notes", "path": note.name}),
+            ("report_finding", dict(PILOT, goal_id="pilots", evidence_links=[note.as_uri()])),
+        ]
+    )
+    pilot = agent.run("Report the workaround on the pilots Goal.")
+    agent.model = ScriptedModel([("acknowledge_goal_findings", {"goal_id": "pilots", "all_findings": True})])
+    agent.run("Acknowledge every Finding on the pilots Goal.", user_id="sam")
+
+    (shared,), _ = db.get_findings(company_only=True)
+    (scoped,), _ = db.get_findings(goal_id="pilots")
+    assert shared["goal_id"] is None and shared["acknowledged_by"] is None
+    assert scoped["acknowledged_by"] == "sam"
+    assert [source["link"] for source in scoped["evidence"]] == [note.as_uri()]
+    for row, run in [(shared, interview), (scoped, pilot)]:
+        assert row["agent_id"] == agent.id and row["run_id"] == run.run_id
+        assert row["routine_id"] is None and row["schedule_run_id"] is None
+    db.close()
 
 
 def test_reporting_checks_delegated_source_lists_without_enabling_scan_checks():

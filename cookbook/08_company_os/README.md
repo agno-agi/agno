@@ -19,6 +19,7 @@ Each example runs independently from the repository root.
 | [Accept one task](06_routines/#accept-one-task-from-a-release-review) | Limit automatic approvals to a single proposal | PostgreSQL |
 | [Review a release](06_routines/) | Turn sample release notes into a proposed task | Local SQLite and OpenAI for a review |
 | [Schedule a weekly review](06_routines/#review-a-goal-on-a-schedule) | Enable a paused Routine and keep the schedule across restarts | Local SQLite and OpenAI for a review |
+| [Report Findings](07_findings/) | Connect two pilot updates and track what needs attention | SQLite and OpenAI, optional Slack |
 | [Manage a playbook](09_files/) | Record a decision and resolve a wiki edit conflict | Temporary SQLite and aiosqlite |
 | [Customer feedback](10_examples/) | Compare human acceptance with a Routine policy | PostgreSQL and OpenAI |
 
@@ -30,4 +31,4 @@ Run `manage_tasks.py` separately because it constructs an agent.
 python cookbook/scripts/cookbook_runner.py cookbook/08_company_os -r --batch
 ```
 
-For more on task execution, sources and findings, see [Company in AgentOS](../05_agent_os/30_company/).
+For more on task execution and sources, see [Company in AgentOS](../05_agent_os/30_company/).
