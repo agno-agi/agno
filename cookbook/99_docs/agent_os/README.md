@@ -1,0 +1,152 @@
+# AgentOS guides
+
+Start with [the market analyst](#one-agent-two-protocols) to call the same agent over A2A and AG-UI. The other guides connect a bot to a test chat or serve a docs assistant alongside a research team.
+
+Run the commands from the Agno repository root in an activated virtual environment. Each script starts one server on `127.0.0.1:7777`. Leave `AGENT_OS_HOST` and `AGENT_OS_PORT` unset. Run one at a time. Press Ctrl+C to stop it before switching examples. Keep the API local and check [its health](http://127.0.0.1:7777/health) from another terminal.
+
+Use sample data. Model, embedding, search and image requests can reach external providers and incur charges. Chat bots send real messages, may download attachments and store sessions in SQLite files under `tmp/`. Use dedicated test accounts and a fresh working directory for demo data.
+
+## One agent, two protocols
+
+[finance_agent.py](finance_agent.py) serves `market-analyst` with four Yahoo Finance tools. Use a fresh shell without AgentOS auth settings and keep both protocols on loopback. Set `OPENAI_API_KEY` for model requests. Card discovery and the status check need no model key. State lasts for the life of the process.
+
+```bash
+uv pip install -e "libs/agno[os,a2a,agui]" openai yfinance
+python cookbook/99_docs/agent_os/finance_agent.py
+```
+
+In another terminal, compare the [A2A](https://docs.agno.com/agent-os/usage/interfaces/a2a/agent-with-tools) discovery response with [AG-UI](https://docs.agno.com/agent-os/usage/interfaces/ag-ui/agent-with-tools) status.
+
+```bash
+curl -fsS http://127.0.0.1:7777/a2a/agents/market-analyst/.well-known/agent-card.json
+curl -fsS http://127.0.0.1:7777/status
+```
+
+The card identifies the Market Analyst. A2A clients send requests to `/a2a/agents/market-analyst`. To watch AG-UI events, ask for a price.
+
+```bash
+curl -N http://127.0.0.1:7777/agui \
+  -H 'Content-Type: application/json' \
+  -d '{"threadId":"prices","runId":"quote-1","state":{},"messages":[{"id":"q1","role":"user","content":"Use the stock price tool to look up MSFT."}],"tools":[],"context":[],"forwardedProps":{}}'
+```
+
+Look for tool events followed by text and `RUN_FINISHED`. Try a new run ID and ask for company fundamentals. Market data may be delayed or missing.
+
+## Connect a test chat
+
+Expose only the callback paths listed below through a public HTTPS proxy to the local server. Keep the rest of AgentOS private. With the server running, configure the callbacks for one test app, send the suggested prompt and check the reply. Afterward remove the test callbacks, close the proxy and stop the server. Use a private chat or a workspace containing only test data. Search and model tools can receive chat content.
+
+### Slack
+
+Follow [Slack setup](https://docs.agno.com/agent-os/interfaces/slack/setup). Use agent view and set `SLACK_TOKEN`, `SLACK_SIGNING_SECRET` and `OPENAI_API_KEY`. Slack Bolt checks incoming signatures. Forward `/slack/events` and `/slack/interactions`. Subscribe to `message.im` and `app_mention`. Start with `app_mentions:read`, `chat:write`, `assistant:write` and `im:history`. Reinstall the app after changing scopes.
+
+```bash
+uv pip install -e "libs/agno[os,sqlite,slack]" openai ddgs
+```
+
+For [report comparisons](slack_finance.py), ask for a side-by-side summary of two public earnings releases. Check the source links, reporting periods and units. Try comparing different reporting periods.
+
+```bash
+python cookbook/99_docs/agent_os/slack_finance.py
+```
+
+For [workspace research](slack_research.py), add `search:read.public`, `search:read.files`, `search:read.users`, `channels:history` and `users:read` for public test channels. Invite the bot to a sample channel. Ask “What did we decide about type hints and what does the Python documentation say?” Look for separate workspace and public sources. Try a topic with no Slack matches.
+
+```bash
+python cookbook/99_docs/agent_os/slack_research.py
+```
+
+The two design examples need `files:read` and `files:write` for attachments and results. Use a public sample poster. Image generation is optional.
+
+- [Design team](slack_media_team.py) routes the request. Ask “What stands out in this poster?” Then ask for public examples of high-contrast signage.
+- [Design workflow](slack_media_workflow.py) always runs analysis and research in parallel before writing a brief. Ask “Suggest one change to improve legibility.” Compare the result with a text-only request.
+
+```bash
+python cookbook/99_docs/agent_os/slack_media_team.py
+```
+
+```bash
+python cookbook/99_docs/agent_os/slack_media_workflow.py
+```
+
+### Telegram
+
+Follow [Telegram setup](https://docs.agno.com/agent-os/interfaces/telegram/setup). Set `TELEGRAM_TOKEN`, `OPENAI_API_KEY` and a private `TELEGRAM_WEBHOOK_SECRET_TOKEN`. Leave `APP_ENV` unset because development mode skips verification. Forward `/telegram/webhook` and register it with that same `secret_token`. This replaces the test bot's current webhook. Check `GET /telegram/status` locally.
+
+```bash
+uv pip install -e "libs/agno[os,sqlite,telegram]" openai ddgs
+```
+
+- [Comparison agent](telegram_research.py) uses reasoning and DuckDuckGo search. Ask “Compare pip and uv for a small class.” Check the links and try a different constraint.
+- [Research team](telegram_team.py) delegates to a researcher and a writer. Ask for a short explanation of tides, then request a simpler example.
+- [Announcement workflow](telegram_draft.py) drafts and edits before posting one answer. Send “Book club, Friday at 4 pm, Room 2.” Check all the details and try changing the room.
+- [Streaming workflow](telegram_streaming.py) reports progress as it researches and writes. Send a public topic and look for a three-point brief with sources. Compare the progress display with the announcement workflow.
+
+```bash
+python cookbook/99_docs/agent_os/telegram_research.py
+```
+
+```bash
+python cookbook/99_docs/agent_os/telegram_team.py
+```
+
+```bash
+python cookbook/99_docs/agent_os/telegram_draft.py
+```
+
+```bash
+python cookbook/99_docs/agent_os/telegram_streaming.py
+```
+
+### WhatsApp
+
+Follow [WhatsApp setup](https://docs.agno.com/agent-os/interfaces/whatsapp/setup). Set `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_VERIFY_TOKEN` and `WHATSAPP_APP_SECRET`. Leave `WHATSAPP_SKIP_SIGNATURE_VALIDATION` unset. Forward GET and POST on `/whatsapp/webhook`. Enter the same verification token in Meta, subscribe to `messages` and add your test recipient. Check `GET /whatsapp/status` locally.
+
+[WhatsApp images](whatsapp_images.py) offers two backends. For Gemini set `GOOGLE_API_KEY`. For the OpenAI image tool set `OPENAI_API_KEY`. Only the chosen backend needs credentials.
+
+```bash
+uv pip install -e "libs/agno[os,sqlite,google]" openai
+python cookbook/99_docs/agent_os/whatsapp_images.py gemini
+```
+
+```bash
+python cookbook/99_docs/agent_os/whatsapp_images.py openai
+```
+
+Try “Illustrate a yellow sailboat on a blue lake.” Gemini returns an image directly. The OpenAI agent calls `generate_image`. Compare the two paths using the same prompt. WhatsApp accepts JPEG and PNG images.
+
+### Remember a preference on either channel
+
+[Chat memory](chat_memory.py) uses separate SQLite files for Telegram and WhatsApp. Complete setup for your chosen channel and set `OPENAI_API_KEY`. For Telegram, use its installation command above. For WhatsApp, install `uv pip install -e "libs/agno[os,sqlite]" openai ddgs`.
+
+```bash
+python cookbook/99_docs/agent_os/chat_memory.py telegram
+```
+
+```bash
+python cookbook/99_docs/agent_os/chat_memory.py whatsapp
+```
+
+Send “Remember that I like origami.” Then send `/new` and ask “Which hobby did I mention?” The new session can use saved memories. Try the same question from another test user. The old sessions and preferences persist after shutdown.
+
+## Docs assistant and research team
+
+[research_demo.py](research_demo.py) requires a dedicated PostgreSQL database with pgvector, write permission, `OPENAI_API_KEY` and access to `https://docs.agno.com/mcp` and web search. Set `AGENTOS_DEMO_DB_URL` to its `postgresql+psycopg://` connection URL. Set a private `OS_SECURITY_KEY` in both terminals. Leave other AgentOS authentication settings unset.
+
+Startup can create tables. The optional `--seed` flag indexes one sample note and checks retrieval using paid embeddings. On later runs omit the flag to skip this preparation. The database retains notes, vectors and sessions.
+
+```bash
+uv pip install -e "libs/agno[os,postgres,pgvector,mcp]" openai ddgs
+python cookbook/99_docs/agent_os/research_demo.py --seed
+```
+
+In the second terminal, check the registered components and ask about the sample note.
+
+```bash
+curl -fsS http://127.0.0.1:7777/config -H "Authorization: Bearer $OS_SECURITY_KEY"
+curl -fsS http://127.0.0.1:7777/agents/workshop-assistant/runs \
+  -H "Authorization: Bearer $OS_SECURITY_KEY" \
+  -F 'message=Where is the workshop and when does it start?' -F stream=false
+```
+
+Look for the Cedar room at 10 am. Try an Agno question to use the documentation tools. For web research, change the run path to `/teams/research-team/runs` and ask for a three-point comparison with source links.

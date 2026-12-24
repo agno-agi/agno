@@ -1,0 +1,109 @@
+# AgentOS guide checks
+
+## 2026-12-24
+
+All checks below ran offline. Each filename is relative to `cookbook/99_docs/agent_os/`. The checks imported each module, then ran its entry point with the arguments shown, intercepted server startup and exercised the resulting application over in-process HTTP. The server target was `127.0.0.1:7777`. SQLite and other local state used a temporary directory.
+
+The development environment supplied A2A 1.x, AG-UI and Slack Bolt. The demo environment supplied pyTelegramBotAPI. Its A2A SDK could not load the required 1.x client. Use the installation command in [README.md](README.md) before running that example. The WhatsApp and research demo checks ran in both environments.
+
+### finance_agent.py
+
+**Status:** PASS (offline)
+
+**Description:** Checked the A2A card and AG-UI status, then used the same agent on both protocols. A simulated model requested the real price tool with a fake ticker.
+
+**Result:** Both responses included the fixture price. AG-UI emitted tool and completion events. An empty quote produced the missing-price message.
+
+### chat_memory.py telegram and chat_memory.py whatsapp
+
+**Status:** PASS (offline)
+
+**Description:** Ran each channel twice with simulated model calls to `update_user_memory` and `add_memory`. The memory manager used real SQLite storage.
+
+**Result:** A saved hobby appeared in the original user's new sessions after rebuilding the app. A second user's prompt excluded it. Valid empty webhook updates were accepted and missing credentials returned 403.
+
+### telegram_research.py
+
+**Status:** PASS (offline)
+
+**Description:** Built the bot twice and exercised the research agent with a local model substitute.
+
+**Result:** Reasoning tools registered and both runs returned text. The status route responded and the webhook rejected a missing secret.
+
+### telegram_team.py
+
+**Status:** PASS (offline)
+
+**Description:** Requested delegation to a different member on each run with a simulated coordinator.
+
+**Result:** Researcher and writer replies reached the team output. The webhook accepted a test secret and rejected an unsigned request.
+
+### telegram_draft.py
+
+**Status:** PASS (offline)
+
+**Description:** Ran the draft and editing steps twice with simulated models.
+
+**Result:** The editor received the draft. The interface used the single-response mode. The status and webhook checks passed.
+
+### telegram_streaming.py
+
+**Status:** PASS (offline)
+
+**Description:** Ran the workflow twice and inspected streamed events in both runs.
+
+**Result:** Research and Write step events appeared in the stream. The writer received the research notes. The status and webhook checks passed.
+
+### slack_finance.py
+
+**Status:** PASS (offline)
+
+**Description:** Ran the analyst twice with a simulated model. Tested a signed URL verification challenge and unsigned event and interaction requests.
+
+**Result:** Reasoning tools registered, the agent returned text and only the signed challenge succeeded.
+
+### slack_research.py
+
+**Status:** PASS (offline)
+
+**Description:** Checked the registered Slack tools and ran two local requests with a model substitute.
+
+**Result:** Workspace search, thread and profile lookup were available. Message posting and file transfer tools were absent. The signed challenge passed and unsigned callbacks failed.
+
+### slack_media_team.py
+
+**Status:** PASS (offline)
+
+**Description:** Used simulated requests to delegate separately to the visual analyst and the designer.
+
+**Result:** Both members returned text. Only the designer exposed the image tool. Signed and unsigned callback checks passed.
+
+### slack_media_workflow.py
+
+**Status:** PASS (offline)
+
+**Description:** Executed both parallel branches and the final step twice with local model responses.
+
+**Result:** Both branch outputs reached the editor. The signed URL challenge succeeded and unsigned callbacks failed.
+
+### whatsapp_images.py gemini and whatsapp_images.py openai
+
+**Status:** PASS (offline construction and routing)
+
+**Description:** Started each configuration twice with test credentials and inspected model options or registered tools.
+
+**Result:** Gemini requested text and image output. The OpenAI toolkit exposed only image generation. The Meta challenge accepted the configured value and rejected an incorrect one. Signed empty updates succeeded and unsigned requests returned 403.
+
+### research_demo.py and research_demo.py --seed
+
+**Status:** PASS (offline with database operations simulated)
+
+**Description:** Intercepted pgvector table access, insertion and search. Verified the demo's authentication and registration without running the external MCP connection.
+
+**Result:** Missing settings stopped startup. Unseeded startup skipped insertion. Two seeded runs requested duplicate skipping and retrieval. An empty search stopped startup. Health was public. Configuration required the bearer credential and listed the assistant and team.
+
+## Coverage limits
+
+No network service, real bot, model, search provider, market feed or media tool ran. The checks used synthetic local request signatures and tested the application routes. Public callback registration and message delivery remain unverified. Database persistence used SQLite only. PostgreSQL, vector storage, MCP, provider access and charges remain unverified.
+
+Ruff formatting, lint and import order, scoped mypy and the cookbook pattern check passed for the 12 scripts.
