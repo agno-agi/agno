@@ -1,5 +1,15 @@
 # Documentation guide runs
 
+### 99_docs/related.json and INDEX.md
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Moved the existing guide mappings into a data file and checked that the index was unchanged. Added 47 AgentOS routes, 11 state guides and one approvals overview. Regenerated the index from the pinned docs.
+
+**Result:** All 53 generator tests passed, including validation of the checked-in links. All 2,030 route associations matched the local docs proposals. The new links also resolved without the 59 corresponding fallback entries. These checks cover script paths and example code. They do not exercise live services.
+
+---
+
 24 December 2026 · Agno 3.3.6 · Live OpenAI runs with temporary local storage.
 The servers ran on separate loopback ports. Both returned a healthy status and
 listed the expected agent in `/config`. Each received one non-streaming request

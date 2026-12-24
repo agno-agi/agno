@@ -2,6 +2,155 @@
   "agent-os/run-your-os": [
     "cookbook/99_docs/agno_assist.py"
   ],
+  "agent-os/usage/background-hooks-decorator": [
+    "cookbook/05_agent_os/04_run_lifecycle/hooks_in_background.py"
+  ],
+  "agent-os/usage/background-hooks-global": [
+    "cookbook/05_agent_os/04_run_lifecycle/hooks_in_background.py"
+  ],
+  "agent-os/usage/background-output-evaluation": [
+    "cookbook/05_agent_os/04_run_lifecycle/hooks_in_background.py"
+  ],
+  "agent-os/usage/client/basic-client": [
+    "cookbook/05_agent_os/03_python_client/06_auth.py",
+    "cookbook/05_agent_os/03_python_client/_server.py"
+  ],
+  "agent-os/usage/client/knowledge-search": [
+    "cookbook/05_agent_os/03_python_client/04_knowledge.py",
+    "cookbook/05_agent_os/03_python_client/_server.py"
+  ],
+  "agent-os/usage/client/memory-operations": [
+    "cookbook/05_agent_os/03_python_client/03_sessions_and_memory.py",
+    "cookbook/05_agent_os/03_python_client/_server.py"
+  ],
+  "agent-os/usage/client/run-agents": [
+    "cookbook/05_agent_os/03_python_client/02_run_and_stream.py",
+    "cookbook/05_agent_os/03_python_client/_server.py"
+  ],
+  "agent-os/usage/client/run-teams": [
+    "cookbook/05_agent_os/03_python_client/_server.py"
+  ],
+  "agent-os/usage/client/run-workflows": [
+    "cookbook/05_agent_os/03_python_client/_server.py"
+  ],
+  "agent-os/usage/client/session-management": [
+    "cookbook/05_agent_os/03_python_client/03_sessions_and_memory.py",
+    "cookbook/05_agent_os/03_python_client/_server.py"
+  ],
+  "agent-os/usage/extra-configuration": [
+    "cookbook/05_agent_os/08_os_config/yaml_config.py"
+  ],
+  "agent-os/usage/hitl": [
+    "cookbook/05_agent_os/05_human_in_the_loop/basic.py"
+  ],
+  "agent-os/usage/interfaces/a2a/basic": [
+    "cookbook/05_agent_os/15_a2a/agent_card.py",
+    "cookbook/05_agent_os/15_a2a/basic.py"
+  ],
+  "agent-os/usage/interfaces/a2a/team": [
+    "cookbook/05_agent_os/15_a2a/team.py"
+  ],
+  "agent-os/usage/interfaces/ag-ui/basic": [
+    "cookbook/05_agent_os/16_agui/basic.py"
+  ],
+  "agent-os/usage/interfaces/ag-ui/team": [
+    "cookbook/05_agent_os/16_agui/research_team.py"
+  ],
+  "agent-os/usage/interfaces/slack/agent-with-user-memory": [
+    "cookbook/05_agent_os/17_slack/user_memory.py"
+  ],
+  "agent-os/usage/interfaces/slack/basic": [
+    "cookbook/05_agent_os/17_slack/basic.py"
+  ],
+  "agent-os/usage/interfaces/slack/channel-summarizer": [
+    "cookbook/05_agent_os/17_slack/slack_tools.py"
+  ],
+  "agent-os/usage/interfaces/slack/file-analyst": [
+    "cookbook/05_agent_os/17_slack/slack_tools.py"
+  ],
+  "agent-os/usage/interfaces/slack/multi-bot": [
+    "cookbook/05_agent_os/17_slack/multiple_bots.py"
+  ],
+  "agent-os/usage/interfaces/slack/multiple-instances": [
+    "cookbook/05_agent_os/17_slack/multiple_bots.py"
+  ],
+  "agent-os/usage/interfaces/slack/streaming": [
+    "cookbook/05_agent_os/17_slack/streaming_ux.py"
+  ],
+  "agent-os/usage/interfaces/slack/support-team": [
+    "cookbook/05_agent_os/17_slack/team.py"
+  ],
+  "agent-os/usage/interfaces/slack/workflow": [
+    "cookbook/05_agent_os/17_slack/workflow.py"
+  ],
+  "agent-os/usage/interfaces/telegram/agent-with-media": [
+    "cookbook/05_agent_os/18_telegram/media.py"
+  ],
+  "agent-os/usage/interfaces/telegram/basic": [
+    "cookbook/05_agent_os/18_telegram/basic.py"
+  ],
+  "agent-os/usage/interfaces/telegram/multiple-instances": [
+    "cookbook/05_agent_os/18_telegram/multiple_instances.py"
+  ],
+  "agent-os/usage/interfaces/telegram/streaming": [
+    "cookbook/05_agent_os/18_telegram/basic.py"
+  ],
+  "agent-os/usage/interfaces/whatsapp/agent-with-media": [
+    "cookbook/05_agent_os/19_whatsapp/media.py"
+  ],
+  "agent-os/usage/interfaces/whatsapp/basic": [
+    "cookbook/05_agent_os/19_whatsapp/basic.py"
+  ],
+  "agent-os/usage/interfaces/whatsapp/reasoning-agent": [
+    "cookbook/05_agent_os/19_whatsapp/reasoning_agent.py"
+  ],
+  "agent-os/usage/mcp/enable-mcp-example": [
+    "cookbook/05_agent_os/14_mcp/basic.py"
+  ],
+  "agent-os/usage/mcp/mcp-tools-example": [
+    "cookbook/05_agent_os/basic.py"
+  ],
+  "agent-os/usage/middleware/custom-fastapi-jwt": [
+    "cookbook/05_agent_os/07_security/jwt_claims.py"
+  ],
+  "agent-os/usage/middleware/custom-middleware": [
+    "cookbook/05_agent_os/06_customize/custom_middleware.py"
+  ],
+  "agent-os/usage/middleware/jwt-cookies": [
+    "cookbook/05_agent_os/07_security/cookie_auth.py"
+  ],
+  "agent-os/usage/middleware/jwt-middleware": [
+    "cookbook/05_agent_os/07_security/jwt_claims.py"
+  ],
+  "agent-os/usage/rbac/advanced-scopes": [
+    "cookbook/05_agent_os/07_security/per_resource_scopes.py"
+  ],
+  "agent-os/usage/rbac/basic-asymmetric": [
+    "cookbook/05_agent_os/07_security/asymmetric_keys.py"
+  ],
+  "agent-os/usage/rbac/basic-symmetric": [
+    "cookbook/05_agent_os/07_security/basic_scopes.py"
+  ],
+  "agent-os/usage/rbac/custom-scope-mappings": [
+    "cookbook/05_agent_os/07_security/custom_scope_mappings.py"
+  ],
+  "agent-os/usage/rbac/per-agent-permissions": [
+    "cookbook/05_agent_os/07_security/per_resource_scopes.py"
+  ],
+  "agent-os/usage/rbac/workos-byot": [
+    "cookbook/05_agent_os/07_security/workos_byot.py"
+  ],
+  "agent-os/usage/remote-execution/gateway": [
+    "cookbook/05_agent_os/20_remote/servers/agentos_server.py"
+  ],
+  "agent-os/usage/remote-execution/remote-agent": [
+    "cookbook/05_agent_os/20_remote/01_remote_agent.py",
+    "cookbook/05_agent_os/20_remote/servers/agentos_server.py"
+  ],
+  "agent-os/usage/remote-execution/remote-team": [
+    "cookbook/05_agent_os/20_remote/02_remote_team_and_workflow.py",
+    "cookbook/05_agent_os/20_remote/servers/agentos_server.py"
+  ],
   "context/agent/datetime-instructions": [
     "cookbook/02_agents/03_context_management/instructions.py"
   ],
@@ -16,6 +165,9 @@
   ],
   "examples/agent-os/factories/input-schema-factory": [
     "cookbook/05_agent_os/21_factories/02_with_input_schema.py"
+  ],
+  "examples/agents/approvals/overview": [
+    "cookbook/02_agents/11_approvals/approval_edit_args.py"
   ],
   "examples/storage/mongo/mongodb-for-agent": [
     "cookbook/10_storage/mongo/mongodb_for_agent.py"
@@ -167,6 +319,44 @@
   "sdk/setup": [
     "cookbook/99_docs/sorting_hat.py",
     "cookbook/99_docs/workbench.py"
+  ],
+  "state/agent/agentic-session-state": [
+    "cookbook/02_agents/05_state_and_session/agentic_session_state.py"
+  ],
+  "state/agent/change-state-on-run": [
+    "cookbook/99_docs/state/change_state_on_run.py"
+  ],
+  "state/agent/dynamic-session-state": [
+    "cookbook/02_agents/05_state_and_session/dynamic_session_state.py"
+  ],
+  "state/agent/last-n-session-messages": [
+    "cookbook/02_agents/05_state_and_session/last_n_session_messages.py"
+  ],
+  "state/agent/overview": [
+    "cookbook/02_agents/05_state_and_session/session_state_basic.py",
+    "cookbook/02_agents/05_state_and_session/session_state_advanced.py",
+    "cookbook/02_agents/05_state_and_session/agentic_session_state.py",
+    "cookbook/99_docs/state/state_in_instructions.py",
+    "cookbook/99_docs/state/change_state_on_run.py",
+    "cookbook/99_docs/state/overwrite_session_state.py"
+  ],
+  "state/agent/session-state-advanced": [
+    "cookbook/02_agents/05_state_and_session/session_state_advanced.py"
+  ],
+  "state/agent/session-state-basic": [
+    "cookbook/02_agents/05_state_and_session/session_state_basic.py"
+  ],
+  "state/agent/session-state-in-context": [
+    "cookbook/99_docs/state/change_state_on_run.py"
+  ],
+  "state/agent/session-state-in-instructions": [
+    "cookbook/99_docs/state/state_in_instructions.py"
+  ],
+  "state/agent/session-state-multiple-users": [
+    "cookbook/02_agents/05_state_and_session/session_state_multiple_users.py"
+  ],
+  "state/overview": [
+    "cookbook/02_agents/05_state_and_session/session_state_basic.py"
   ],
   "state/team/change-state-on-run": [
     "cookbook/03_teams/21_state/change_state_on_run.py"
