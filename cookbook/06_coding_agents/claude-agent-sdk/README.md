@@ -219,13 +219,15 @@ Requires a database with transcript storage, and only runs recorded with it can 
 
 ## Compaction
 
-Claude Code compacts a long conversation into a summary on its own when the context window fills, or when asked with `/compact`. Through `ClaudeAgent` the slash command is an ordinary run input, and a `PreCompact` hook passed in `options_kwargs` sees every compaction. With transcript storage the compaction lands in `agno_transcripts` like any other line: a `compact_boundary` system entry followed by the summary. A later turn on any replica resumes from the database and continues from that summary.
+Run [compaction.py](compaction.py) after setting up the SDK. This sends a 240-line sample test log and makes several provider requests. Compaction can also incur charges.
 
 ```bash
-.venvs/demo/bin/python cookbook/06_coding_agents/claude-agent-sdk/compaction.py
+python cookbook/06_coding_agents/claude-agent-sdk/compaction.py
 ```
 
-A very short conversation returns "Not enough messages to compact"; the cookbook adds a few turns first.
+Claude receives `/compact` as a turn in the same session. Look for the `manual` trigger from the `PreCompact` hook and a summary preview from SQLite. A second agent in a different working directory opens the same database with the same project key and session ID. Check its answer for `ember-kite-42`. The demo requires native resume so a missing SDK session cannot silently switch to reconstructed history.
+
+Summaries can omit details. Compare the answer with the original fact. If the conversation is too short to compact, increase the length of the sample log. Claude can also compact automatically as context fills. This example requests manual compaction. Its temporary workspace and database are removed on exit.
 
 ## Metrics
 

@@ -1,5 +1,13 @@
 # Codex cookbook test log
 
+### codex_compaction.py · 2026-12-24
+
+**Status:** PASS (offline)
+
+**Description:** Ran `cookbook/06_coding_agents/codex/codex_compaction.py` with disposable storage and the framework's scripted SDK fixtures in development and demo. Network and SDK processes were blocked.
+
+**Result:** Observed a read-only thread resume, compact request and idle notification. The follow-up used the same thread without repeating the codename in its prompt. A missing native rollout stopped the demo. Live Codex behavior remains unverified.
+
 ### codex_retries.py · 2026-12-24
 
 **Status:** PASS (offline)

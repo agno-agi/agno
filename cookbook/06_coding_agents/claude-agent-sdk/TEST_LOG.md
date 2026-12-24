@@ -1,5 +1,13 @@
 # Claude cookbook test log
 
+### compaction.py · 2026-12-24
+
+**Status:** PASS (offline)
+
+**Description:** Ran `cookbook/06_coding_agents/claude-agent-sdk/compaction.py` with disposable storage and the framework's scripted SDK fixtures in development and demo. Network and SDK processes were blocked.
+
+**Result:** Sent `/compact` through the real adapter. The native hook options recorded the manual trigger. The stand-in wrote a boundary and summary through the real Agno transcript store, then loaded them through a different working directory and database connection. A missing summary stopped the demo. Live Claude behavior remains unverified.
+
 ### claude_retries.py · 2026-12-24
 
 **Status:** PASS (offline)

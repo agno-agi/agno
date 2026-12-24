@@ -212,6 +212,18 @@ On the first attempt, expect `COMPLETED`, an attempt count of 1 and a suggestion
 - The `retry` warning reports the failed `attempt`, total allowed `attempts` and next `delay`. For a retried run, `metadata["attempts"]` records the actual count. A stream may already have displayed text from the failed attempt. Use the terminal `RunOutput` for the final answer.
 - Tool calls remain in run history. A retry resends the prompt and may repeat completed operations. Use read-only work or make changes idempotent before enabling retries.
 
+## Compaction
+
+Run [codex_compaction.py](codex_compaction.py) after setting up the SDK. This sends a 240-line sample test log and makes several provider requests. Compaction can also incur charges.
+
+```bash
+python cookbook/06_coding_agents/codex/codex_compaction.py
+```
+
+The agent waits for each turn before calling `compact()` on the session. Look for the completion message and the codename `ember-kite-42` in the next answer. A missing native thread returns `False`. A busy session must finish before you compact it. The SDK keeps the native thread files separately from the temporary SQLite database, which stores the thread ID.
+
+Summaries can omit details. Compare the answer with the original fact. The script removes its temporary workspace and database on exit. Codex may retain thread files outside that directory.
+
 ## Metrics
 
 Every run reports the token usage for the whole turn on `RunOutput.metrics` (input, cached input, output, reasoning and total), plus wall-clock `duration` measured by Agno and `time_to_first_token` when streaming. A turn with tool calls makes several model requests; Codex reports usage after each one, and the adapter sums them by taking the growth of the thread total over the turn, so a two-tool turn reports all three requests rather than only the last. Like the OpenAI API, `input_tokens` includes the cached prefix. Codex reports no cost. Completed runs are added to `session_data["session_metrics"]`, which AgentOS reads for the sessions list, the session view and the metrics page.
