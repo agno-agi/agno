@@ -1,73 +1,23 @@
-"""
-Saved Baselines - Async Save and Load
-=====================================
-
-Use the asynchronous twins when the surrounding application already owns the
-event loop.
-"""
+"""Run, save and reload the packing tasks from one event loop."""
 
 import asyncio
 from pathlib import Path
+from tempfile import mkdtemp
 
-from agno.agent import Agent
-from agno.environments import Environment, EnvironmentRunResult, Task, arun_rollouts
-from agno.models.openai import OpenAIResponses
-from agno.scorer import CodeScorer
-from pydantic import BaseModel
+from agno.environments import EnvironmentRunResult, arun_rollouts
 
 
-class Answer(BaseModel):
-    value: int
+async def main() -> None:
+    from _packing import packing_environment
 
-
-def exact_value(run, expected):
-    return run.content.value == expected
-
-
-agent = Agent(
-    model=OpenAIResponses(id="gpt-5.5", reasoning_effort="low"),
-    output_schema=Answer,
-)
-
-env = Environment(
-    name="async-saved-baseline",
-    agent=agent,
-    tasks=(
-        Task(
-            id="product-a",
-            input=(
-                "Compute 2718281828459045 times 1618033988749895. Add the "
-                "decimal digits of that product, multiply the digit sum by "
-                "131071, subtract the product remainder modulo 65521, and "
-                "return the final integer."
-            ),
-            expected=20944939,
-        ),
-        Task(
-            id="product-b",
-            input=(
-                "Compute 3141592653589793 times 2718281828459045. Add the "
-                "decimal digits of that product, multiply the digit sum by "
-                "104729, subtract the product remainder modulo 65537, and "
-                "return the final integer."
-            ),
-            expected=16756170,
-        ),
-    ),
-    scorer=CodeScorer(exact_value),
-)
-
-baseline_path = Path(__file__).parent / "data" / "generated" / "async_baseline.json"
-
-
-async def main():
-    result = await arun_rollouts(env, k=4)
-    print(result)
-    baseline_path.parent.mkdir(parents=True, exist_ok=True)
-    await result.asave(baseline_path)
-    loaded = await EnvironmentRunResult.aload(baseline_path)
-    assert loaded.summary() == result.summary()
-    print(f"async round trip preserved {loaded.n_attempts} attempts")
+    result = await arun_rollouts(packing_environment(), k=2)
+    path = Path(mkdtemp(prefix="agno-baseline-")) / "baseline.json"
+    await result.asave(path)
+    loaded = await EnvironmentRunResult.aload(path)
+    print("Saved baseline:", path)
+    print("Reloaded attempts:", loaded.n_attempts)
+    print("Same summary:", loaded.summary() == result.summary())
+    print(loaded)
 
 
 if __name__ == "__main__":

@@ -1,71 +1,32 @@
-"""
-Saved Baselines - Reload
-========================
+"""Read a baseline in a new process without rerunning the agent."""
 
-Save and reload the result, then compare the stable summary fields that a later
-verification or CI job can consume.
-"""
-
+import argparse
 from pathlib import Path
 
-from agno.agent import Agent
-from agno.environments import Environment, EnvironmentRunResult, Task, run_rollouts
-from agno.models.openai import OpenAIResponses
-from agno.scorer import CodeScorer
-from pydantic import BaseModel
-
-
-class Answer(BaseModel):
-    value: int
-
-
-def exact_value(run, expected):
-    return run.content.value == expected
-
-
-agent = Agent(
-    model=OpenAIResponses(id="gpt-5.5", reasoning_effort="low"),
-    output_schema=Answer,
-)
-
-env = Environment(
-    name="reload-saved-baseline",
-    agent=agent,
-    tasks=(
-        Task(
-            id="product-a",
-            input=(
-                "Compute 2718281828459045 times 1618033988749895. Add the "
-                "decimal digits of that product, multiply the digit sum by "
-                "131071, subtract the product remainder modulo 65521, and "
-                "return the final integer."
-            ),
-            expected=20944939,
-        ),
-        Task(
-            id="product-c",
-            input=(
-                "Compute 1414213562373095 times 1732050807568877. Add the "
-                "decimal digits of that product, multiply the digit sum by "
-                "99991, subtract the product remainder modulo 32749, and "
-                "return the final integer."
-            ),
-            expected=16568751,
-        ),
-    ),
-    scorer=CodeScorer(exact_value),
-)
-
-baseline_path = Path(__file__).parent / "data" / "generated" / "reloaded.json"
-
+from agno.environments import EnvironmentRunResult
 
 if __name__ == "__main__":
-    result = run_rollouts(env, k=4)
-    print(result)
-    baseline_path.parent.mkdir(parents=True, exist_ok=True)
-    result.save(baseline_path)
-
-    loaded = EnvironmentRunResult.load(baseline_path)
-    assert loaded.summary() == result.summary()
-    print(f"reloaded pass rate: {loaded.pass_rate}")
-    print(f"fingerprints preserved: {loaded.env_fingerprint == result.env_fingerprint}")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "baseline",
+        type=Path,
+        nargs="?",
+        default=Path(__file__).resolve().parents[1] / "sample_rollouts.json",
+        help="A trusted file saved with EnvironmentRunResult.save().",
+    )
+    args = parser.parse_args()
+    result = EnvironmentRunResult.load(args.baseline)
+    print("Baseline:", args.baseline)
+    print("Attempts:", result.n_attempts)
+    print("Pass rate:", result.pass_rate)
+    print("Environment:", result.env_fingerprint)
+    print("Policy:", result.policy_fingerprint)
+    for task in result.task_results:
+        print(
+            task.task.id,
+            "passed",
+            task.n_passed,
+            "of",
+            task.n_scored,
+            "scored attempts",
+        )

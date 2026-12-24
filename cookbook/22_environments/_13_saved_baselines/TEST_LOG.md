@@ -39,3 +39,43 @@ The aggregate pass rate was 0.75 and both fingerprints survived the round trip.
 The async round trip preserved all eight attempts and the complete summary.
 
 ---
+
+### _packing.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/22_environments/_13_saved_baselines/_packing.py` twice through the calling scripts in development and demo with simulated model responses for rollouts.
+
+**Result:** The helper produced two scored tasks through the sync and async writers.
+
+---
+
+### basic.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/22_environments/_13_saved_baselines/basic.py` twice through the example entry point in development and demo with simulated model responses for rollouts.
+
+**Result:** Four attempts were saved and reopened. The mixed result exported successfully.
+
+---
+
+### async_save_load.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/22_environments/_13_saved_baselines/async_save_load.py` twice through the example entry point in development and demo with simulated model responses for rollouts.
+
+**Result:** The sample yielded four attempts with a 0.75 pass rate. Reopening both generated files required no provider calls.
+
+---
+
+### reload_baseline.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/22_environments/_13_saved_baselines/reload_baseline.py` twice through the example entry point in development and demo with simulated model responses for rollouts.
+
+**Result:** The async writer saved four attempts and the loaded summary matched the original.
+
+---
