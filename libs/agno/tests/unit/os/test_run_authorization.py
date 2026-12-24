@@ -669,43 +669,52 @@ def test_invalid_credentials_cannot_start_manager(tmp_path, mode):
     assert os.manager.model.calls == 0
 
 
-def test_regular_user_cookbook_permissions_and_session_history(tmp_path, monkeypatch, capsys):
+def test_regular_user_cookbook_permissions_and_session_history(tmp_path, monkeypatch):
     import runpy
-    import sys
     from pathlib import Path
 
     from agno.models.openai import OpenAIResponses
     from agno.os import create_dev_token
 
-    examples = Path(__file__).resolve().parents[5] / "cookbook/05_agent_os/29_manager"
+    example = Path(__file__).resolve().parents[5] / "cookbook/07_super_agent/managed_access.py"
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("JWT_VERIFICATION_KEY", SECRET)
     monkeypatch.delenv("AGNO_API_KEY", raising=False)
-    monkeypatch.syspath_prepend(str(examples))
-    monkeypatch.delitem(sys.modules, "manager_user_access", raising=False)
 
     def unexpected_model_call(*args, **kwargs):
-        pytest.fail("The permission checker must never call a live model")
+        pytest.fail("The permission checks must never call a live model")
 
     monkeypatch.setattr(OpenAIResponses, "invoke", unexpected_model_call)
     monkeypatch.setattr(OpenAIResponses, "ainvoke", unexpected_model_call)
-    runpy.run_path(str(examples / "check_manager_permissions.py"), run_name="__main__")
-    assert "All seven permission checks passed" in capsys.readouterr().out
-
-    os = sys.modules["manager_user_access"].agent_os
+    os = runpy.run_path(str(example))["create_os"]()
     os.manager.model = ScriptedModel()
-    client = TestClient(os.get_app())
-    token = create_dev_token("alice", secret=SECRET, audience="manager-access-demo")
-    alice_headers = {"Authorization": f"Bearer {token}"}
-    own = client.post(
-        f"/teams/{MANAGER_TEAM_ID}/runs", headers=alice_headers, data={"message": "Hello", "stream": "false"}
-    )
-    assert own.status_code == 200
-    assert client.get(f"/sessions/{own.json()['session_id']}", headers=alice_headers).status_code == 200
-    other = os.manager.run("Hello", user_id="bob")
-    assert client.get(f"/sessions/{other.session_id}", headers=alice_headers).status_code == 404
-    # Do not retain the temporary app across unrelated cookbook imports.
-    monkeypatch.delitem(sys.modules, "manager_user_access")
+
+    def token_headers(user, audience="manager-access-demo"):
+        # The managed role must override this token's claim to administrator access.
+        token = create_dev_token(user, secret=SECRET, audience=audience, scopes=["agent_os:admin"])
+        return {"Authorization": f"Bearer {token}"}
+
+    alice_headers = token_headers("alice")
+    manager = f"/teams/{MANAGER_TEAM_ID}"
+    with TestClient(os.get_app()) as client:
+        assert client.get(manager, headers=alice_headers).status_code == 200
+        assert client.get("/agents/math-helper", headers=alice_headers).status_code == 200
+        assert client.get("/sessions", headers=alice_headers).status_code == 200
+        assert client.get(manager, headers=token_headers("bob")).status_code == 403
+        assert client.get(manager).status_code == 401
+        assert client.get(manager, headers=token_headers("alice", "another-os")).status_code == 401
+        publish = client.post(
+            "/components",
+            headers=alice_headers,
+            json={"name": "Must not publish", "component_type": "agent", "config": {}},
+        )
+        assert publish.status_code == 403
+
+        own = client.post(f"{manager}/runs", headers=alice_headers, data={"message": "Hello", "stream": "false"})
+        assert own.status_code == 200
+        assert client.get(f"/sessions/{own.json()['session_id']}", headers=alice_headers).status_code == 200
+        other = os.manager.run("Hello", user_id="bob")
+        assert client.get(f"/sessions/{other.session_id}", headers=alice_headers).status_code == 404
 
 
 @pytest.mark.parametrize("manager_mode", ["omitted", "none", "disabled", "enabled"])

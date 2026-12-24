@@ -1,12 +1,4 @@
-"""Run diagnostics for an AgentOS with an OS manager. No model calls.
-
-Prints the report that Super Agent reads through its run_diagnostics
-tool. A missing OPENAI_API_KEY is reported as a failure, but does not stop
-the checks from running.
-
-Run:
-    .venvs/demo/bin/python cookbook/05_agent_os/29_manager/manager_diagnostics.py
-"""
+"""Inspect the health of a local AgentOS without calling a model."""
 
 import json
 from pathlib import Path
@@ -23,8 +15,9 @@ def main() -> None:
         agent_os = AgentOS(
             db=db,
             manager=OSManager(
+                access_docs=False,
                 required_env=("OPENAI_API_KEY",),
-                model=OpenAIResponses(id="gpt-5.6-luna"),
+                model=OpenAIResponses(id="gpt-6.1-terra"),
             ),
             telemetry=False,
         )

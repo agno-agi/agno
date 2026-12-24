@@ -1,4 +1,6 @@
-# Super Agent
+# Super Agent reference
+
+[Run the examples](README.md)
 
 Super Agent can check activity, run diagnostics, run existing components and help
 you manage Goals. Its one member, Platform Builder, builds new components.
@@ -11,13 +13,13 @@ from agno.os import AgentOS, OSManager
 
 agent_os = AgentOS(
     db=SqliteDb(db_file="tmp/manager.db"),
-    manager=OSManager(model=OpenAIResponses(id="gpt-5.6-luna")),
+    manager=OSManager(model=OpenAIResponses(id="gpt-6.1-terra")),
 )
 ```
 
 Ask Super Agent to "Create a Goal to improve our documentation." Start a new
 chat and ask which Goals you're working on. On SQLite and PostgreSQL, Goals
-use the AgentOS database by default. You can also [declare Goals in code](../../08_company_os/02_goals/reference.md).
+use the AgentOS database by default. You can also [declare Goals in code](../08_company_os/02_goals/reference.md).
 
 **Upgrading an existing manager?** By default, your deployment now serves
 `/company` routes and gives Super Agent tools for Goals, Tasks and shared files.
@@ -45,95 +47,6 @@ database, the manager starts with Goals off and logs a warning. To enable
 Goals, move the notebook to another namespace or use `goals=GoalsConfig(db=goals_db)`
 with a separate database.
 
-## Try the examples
-
-From the repository root, set up the environment:
-
-```bash
-./scripts/demo_setup.sh
-```
-
-Start with diagnostics. This makes no model calls and does not need an API key:
-
-```bash
-.venvs/demo/bin/python cookbook/05_agent_os/29_manager/manager_diagnostics.py
-```
-
-Expect a JSON report. A missing `OPENAI_API_KEY` produces FAIL because the example
-lists it as required. Disabled authorization produces WARN. These results show
-what needs configuring; running the script itself does not require either.
-
-To inspect the roster without a model call or API key:
-
-```bash
-.venvs/demo/bin/python cookbook/05_agent_os/29_manager/manager_discovery.py
-```
-
-Super Agent's `list_agents`, `list_teams`, and `list_workflows` tools use each
-component's description, falling back to `config.manifest[id].description` when
-it is missing or empty. This also works with a YAML config file. Manifest text
-stays discovery metadata and does not change the component's system prompt.
-The example checks both sync and async listings.
-
-For a conversation, set your API key and start one of the serving examples:
-
-```bash
-export OPENAI_API_KEY=...
-.venvs/demo/bin/python cookbook/05_agent_os/29_manager/basic_manager.py
-```
-
-Connect the AgentOS UI to `http://localhost:7777` and select the **Super Agent**
-team. Stop the server before starting another example on the same port.
-Conversations use the configured model and incur provider charges.
-
-| File | Ask Super Agent | What to expect |
-|---|---|---|
-| `basic_manager.py` | “Run diagnostics and explain any issues.” | A diagnostics report from Super Agent, including the authorization warning. The manager model is available for basic builds; no additional tools are declared. |
-| `manager_user_access.py` | As Alice, ask “Run math-helper: what is 6 * 7?” Then ask to publish a new agent. | The permitted run succeeds; publishing is refused. Configure `JWT_VERIFICATION_KEY` and a JWT with `sub=alice`, `aud=manager-access-demo`. |
-| `manager_builds_agents.py` | “Create a calculator agent named Budget Helper.” Then: “Run Budget Helper: what is 15% of 240?” | Platform Builder publishes the agent. The second request runs it and should return 36. |
-| `manager_source.py` | “Read basic_manager.py, then check the Agno docs for how to add knowledge.” | Super Agent reads the configured root and consults the docs MCP server; no notebook or memory setup is needed. |
-| `manager_source.py` | “How does learning work?” | Super Agent can search docs directly and answer the concept question without a deployment audit. |
-| `manager_source.py` | “What is Agno?” or “Can you tell me about learning machines?” | A brief explanation grounded in the Agno documentation, with links. An explicitly general machine-learning question retains its broader meaning. |
-| `check_manager_permissions.py` | Run it directly; no chat or model key needed. | Seven HTTP checks confirm discovery, session access, rejected audiences, and denied publication. |
-| `manager_background_runs.py` | Run it directly. It asks “Run the Investigator on last night's export failure in the background. Do not wait for it.”, then “What is 17 times 23?”, then “Thanks. Anything else?” after the workflow has finished. | The first reply comes in a few seconds with a receipt while the 20-second workflow runs. The second is answered at once. The third says the Investigator finished and what it found. |
-| `manager_finished_work.py` | Run it directly. It asks “Run the Investigator on last night's export failure in the background.” and then sends nothing. | The first reply comes in a few seconds. About ten seconds after the 20-second workflow ends, the conversation holds a new reply that nobody asked for: it says the Investigator finished and what it found. The script prints that reply, the input AgentOS wrote for it, and its mark. |
-| `manager_proactive.py` | Run it with `SLACK_TOKEN`, `SLACK_SIGNING_SECRET` and `AGENTOS_PROACTIVE_CHANNEL=#agentos` set and the bot invited to that channel. Start a check with `curl -X POST localhost:7777/schedules/agno-super-agent-proactive/trigger`, then start a second one. | The first check posts one message to the channel about the proposed Task the example adds, ending with the reply that starts it. The second runs no model and posts nothing. Reply in the thread as the post says, and Super Agent acts on that Task. |
-| `manager_compaction.py` | Run it directly. It tells Super Agent three facts, pastes five long notes, then asks for the facts. | Super Agent's conversation is compacted once it passes the size set with `OSManager(compaction=...)`. The script prints each compaction and the answer, which still has the three facts. |
-| `manager_with_resources.py` | “Save a note in project.md: the demo is on Friday.” Then: “Read project.md.” | The shared notebook stores and retrieves the note. |
-| `manager_with_resources.py` | “Remember that I prefer short answers.” Then ask about your preference in a new session with the same user id. | The manager can save and retrieve a user preference across sessions. |
-
-To try the build example:
-
-```bash
-.venvs/demo/bin/python cookbook/05_agent_os/29_manager/manager_builds_agents.py
-```
-
-To try the notebook and memory tools:
-
-```bash
-.venvs/demo/bin/python cookbook/05_agent_os/29_manager/manager_with_resources.py
-```
-
-Each serving example uses its own SQLite file under `tmp/`, so conversations,
-notes and published components persist between runs. Use PostgreSQL in production.
-
-## Check regular-user access without a model call
-
-Set `JWT_VERIFICATION_KEY` to a local development signing key of at least 32
-characters, then run:
-
-```bash
-.venvs/demo/bin/python cookbook/05_agent_os/29_manager/check_manager_permissions.py
-```
-
-Expect seven `PASS` lines. This checks the same app as `manager_user_access.py`
-without starting a server or calling a model. The example explicitly enables
-`verify_audience=True`; setting `audience` alone does not enable audience checks.
-Alice's managed role allows manager/math-helper discovery and runs, diagnostics,
-and reading her own sessions. It does not grant publishing, scheduling, source
-reads, or platform-wide operational reports. Even a signed JWT claiming admin
-cannot override that role. Production tokens should come from your identity provider.
-
 ## Run Claude and Codex engineers
 
 Register external agents in `AgentOS(agents=[...])` to let Super Agent discover
@@ -154,7 +67,7 @@ codex = CodexAgent(id="codex-engineer", name="Codex Engineer", cwd=str(Path.cwd(
 agent_os = AgentOS(
     db=db,
     agents=[claude, codex],
-    manager=OSManager(model=OpenAIResponses(id="gpt-5.6-luna")),
+    manager=OSManager(model=OpenAIResponses(id="gpt-6.1-terra")),
 )
 agent_os.manager.print_response("List the available agents.")
 agent_os.manager.print_response("Ask Codex Engineer to explain this repository without changing files.")
@@ -182,10 +95,13 @@ persisted team/workflow members.
 | `tool_call_limit` | `96` | Ordinary tool executions per Super Agent run, including delegations. `None` disables the limit; `0` refuses all ordinary tools. With Company on, Mini Agent runs under the same limit. |
 | `member_tool_call_limit` | `96` | Ordinary tool executions per Platform Builder invocation. `None` disables the limit. |
 | `num_history_runs` | `5` | Super Agent history depth. Platform Builder keeps five runs. |
+| `compaction` | Off | `True` compacts on context overflow. A `Compaction` threshold keeps all turns since the last summary and folds older messages as the conversation grows. Requires SQLite or PostgreSQL. Only Super Agent uses it. |
+| `report_finished_work` | `True` | Let Super Agent report completed work in a new model turn. See [background runs](background_runs.md). |
+| `proactive` | Off | Check for decisions and Findings to share in Slack. See [proactive posts](README.md#share-a-decision-in-slack). |
 | `offload_tool_results` | `True` | Stores large tool results on supported databases; accepts `False` or a `ResultStore`. |
 
 `root` is resolved relative to the process working directory. Use a path based on
-`__file__`, as in `manager_source.py`, for the same root regardless of where you
+`__file__`, as in [source_and_docs.py](source_and_docs.py), for the same root regardless of where you
 launch the server. Setting `root` does not enable file writes or shell execution.
 
 Super Agent is instructed to do the work itself, stay within the question and
@@ -242,7 +158,7 @@ Super Agent holds these tools:
   starts the run and doesn't wait for it to end. A paused Routine is not run.
 - Docs tools when `access_docs` is on, and `list_files`, `read_file`, `search_content` when `root` is set.
 - Tools for Goals, Projects, Tasks, Sources, the playbook, Routines and company
-  details unless you set `goals=False`. See [Company OS](../../08_company_os/).
+  details unless you set `goals=False`. See [Company OS](../08_company_os/).
 - Anything passed in `OSManager(tools=...)`.
 
 Its context lists up to 20 components the caller may read and run. Its one
@@ -357,7 +273,7 @@ Use `OSManager(offload_tool_results=False)` to disable it, or pass a
 from agno.offload import ResultStore
 
 manager_config = OSManager(
-    model=OpenAIResponses(id="gpt-5.6-luna"),
+    model=OpenAIResponses(id="gpt-6.1-terra"),
     offload_tool_results=ResultStore(threshold_chars=32000, ttl_seconds=86400),
 )
 ```
@@ -404,7 +320,6 @@ Changing a schedule's timing or description through the REST API preserves its
 saved execution identity. Changing its endpoint, method or payload requires the
 editor to have permission to run the target and saves that editor's authority.
 To refresh captured token-scope grants, update the payload as an authorized caller.
-
 
 ## Reserved IDs
 

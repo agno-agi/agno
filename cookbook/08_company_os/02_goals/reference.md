@@ -21,7 +21,7 @@ Super Agent still needs its own synchronous AgentOS database.
 The earlier `company=CompanyConfig(...)` and `agno.company` imports still work.
 Use either `goals=` or `company=` in Python. To turn Goals off, remove any
 Goals or Company settings from YAML and pass `goals=False`. Saved work remains
-in the database. See the [manager upgrade notes](../../05_agent_os/29_manager/README.md).
+in the database. See the [manager upgrade notes](../../07_super_agent/reference.md).
 
 If you switch from explicit to automatic Goals, check `GET /company/routines`.
 A Routine that uses a registry-only executor reports `executor_unavailable_reason`

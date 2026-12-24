@@ -1,4 +1,5 @@
 # Mode, path relative to cookbook/, and expected effects. Review before adding.
+local 07_super_agent/diagnostics.py Temporary SQLite database and environment key presence check
 local 08_company_os/01_getting_started/company_details/company_details.py Temporary SQLite database
 local 08_company_os/01_getting_started/plan_release.py Temporary SQLite database and local declarations only
 local 08_company_os/02_goals/manage_goals.py Temporary SQLite database

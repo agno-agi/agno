@@ -5,6 +5,8 @@ knowledge into roughly 80 REST endpoints and makes them available to the
 [AgentOS control plane](https://os.agno.com). The same runtime can also expose
 MCP, A2A, AG-UI, Slack, Telegram, WhatsApp, and Microsoft Teams interfaces.
 
+For the built-in manager, see [Super Agent](../07_super_agent/). Start with discovery or diagnostics without a model call.
+
 ## Start here
 
 Serve Agno Assist locally. The agent searches the Agno docs over MCP and stores its sessions in `tmp/agent_os.db`. You need internet access to `https://docs.agno.com/mcp` for the search.

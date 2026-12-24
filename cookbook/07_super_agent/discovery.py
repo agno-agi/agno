@@ -1,10 +1,5 @@
-"""List agents with manifest descriptions through Super Agent. No model calls.
+"""Show how Super Agent describes a registered agent using its manifest."""
 
-Run:
-    .venvs/demo/bin/python cookbook/05_agent_os/29_manager/manager_discovery.py
-"""
-
-import asyncio
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -18,7 +13,7 @@ from agno.tools.studio_runner import StudioRunnerTools
 
 
 def main() -> None:
-    model = OpenAIResponses(id="gpt-5.6-luna")
+    model = OpenAIResponses(id="gpt-6.1-terra")
     daily_brief = Agent(id="daily-brief", name="Daily Brief", model=model)
     description = "Summarize the day's agent framework and model releases."
     with TemporaryDirectory() as directory:
@@ -31,16 +26,16 @@ def main() -> None:
             ),
             telemetry=False,
         )
-        assert agent_os.manager is not None
+        if agent_os.manager is None:
+            raise RuntimeError("Super Agent is disabled.")
         runner = next(
             tool
             for tool in agent_os.manager.tools
             if isinstance(tool, StudioRunnerTools)
         )
         listing = json.loads(runner.list_agents())
-        assert listing == json.loads(asyncio.run(runner.alist_agents()))
-        assert listing["agents"][0]["description"] == description
-        assert daily_brief.description is None
+        print("Agent description:", daily_brief.description)
+        print("Super Agent sees:")
         print(json.dumps(listing, indent=2))
 
 

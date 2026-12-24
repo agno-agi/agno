@@ -29,6 +29,9 @@ Try the [metrics desk](./01_examples/metrics_desk), give an agent
 ### I want to deploy and manage agents
 [05_agent_os](./05_agent_os) — Deploy to web APIs, Slack, WhatsApp, and more. The control plane for your agent systems.
 
+### I want to run work through Super Agent
+[07_super_agent](./07_super_agent) — Discover agents, delegate a slow investigation and get notified when it finishes.
+
 ### I want to manage ongoing work
 [08_company_os](./08_company_os) — Give AgentOS a Goal, manage a Project and review release notes on demand.
 

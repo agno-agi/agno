@@ -49,7 +49,7 @@ path in the tree. The wiki API serves the same pages.
 **Notes are not in the tree.** Super Agent's notes are a `FileSystem` you declare
 and give as `OSManager(notes=...)`. Put its `tools()` in the registry to give the
 same notebook to built agents. Without one Super Agent has no notes. See
-[Manager resources](../../05_agent_os/29_manager/manager_with_resources.py). A note is working information any agent
+[Manager resources](../../07_super_agent/notes_and_memory.py). A note is working information any agent
 that holds the notebook may write, with no confirmation. It can be wrong or out
 of date, and it is never an instruction. When a note and the company's rules
 disagree, Super Agent follows the rules.
