@@ -1,7 +1,100 @@
 # Context Cookbook Test Log
 
-All end-to-end runs used the demo venv (`.venvs/demo/bin/python`)
-against real OpenAI (`gpt-5.4` / `gpt-5.6-luna`).
+## 2026-12-24 · Offline checks
+
+The eight examples below ran twice from a temporary working directory with scripted OpenAI responses, simulated Exa tools and network access blocked. The agents called real Agno tools. The server checks used FastAPI TestClient with application startup and shutdown. Importing and running the examples left preexisting files at the former demo paths intact. All temporary workspaces were removed after each run.
+
+Run the related provider checks from the repository root with the development environment active.
+
+```bash
+python -m pytest -q libs/agno/tests/unit/context/test_wiki_provider.py -k 'test_filesystem_backend or test_provider_ or test_wiki_update or test_web_backend'
+```
+
+All 27 selected tests passed. Live model behavior, public web access and connections from an external client remain unverified.
+
+### 04_database_read_write.py
+
+**Status:** PASS (offline)
+
+**Description:** Used the database provider to add a row through the writer and query the resulting contacts.
+
+**Result:** Both Ada and Grace appeared. SQLite rejected a write attempt on the read-only connection.
+
+---
+
+### 08_multi_provider.py
+
+**Status:** PASS (offline)
+
+**Description:** Asked three providers for a guide, version lookup and web search.
+
+**Result:** The tools read the local guide and SQLite rows and returned a simulated web result. The read-only connection rejected writes. The simulated MCP session closed after success and a forced failure.
+
+---
+
+### 14_wiki_filesystem.py
+
+**Status:** PASS (offline)
+
+**Description:** Ran update_wiki and query_wiki against the same temporary filesystem.
+
+**Result:** The writer created runbooks/deploys.md and the reader returned the rollback instruction from that file.
+
+---
+
+### 16_wiki_with_web.py
+
+**Status:** PASS (offline)
+
+**Description:** Used a simulated Exa fetch and the actual workspace tools.
+
+**Result:** The writer saved the sample PEP summary and the reader retrieved it without web tools. The simulated session closed after success and a forced failure.
+
+---
+
+### 17_wiki_dual.py
+
+**Status:** PASS (offline)
+
+**Description:** Queried the product facts and voice rules in one round.
+
+**Result:** The two readers accessed separate files. Only the product wiki exposed an update tool.
+
+---
+
+### 22_wiki_streaming_events.py
+
+**Status:** PASS (offline)
+
+**Description:** Inspected the printed events for a scripted architecture question.
+
+**Result:** The output showed query_wiki, then read_file, then the parent answer without repeating the reader’s response.
+
+---
+
+### 23_wiki_agentos_streaming.py
+
+**Status:** PASS (offline)
+
+**Description:** Requested /config and posted a streaming run to /agents/wiki-assistant/runs.
+
+**Result:** Both requests returned HTTP 200. The reader opened deployment.md and its read_file event identified the parent run.
+
+---
+
+### 24_multi_context_streaming.py
+
+**Status:** PASS (offline)
+
+**Description:** Requested /config and posted a streaming run to /agents/platform-assistant/runs.
+
+**Result:** Both requests returned HTTP 200. A single run produced query_arch and query_ops calls. Both nested read_file events referenced that run.
+
+---
+
+## Earlier runs before the temporary workspace changes
+
+The following results used the demo environment and live OpenAI models.
 
 ## 2026-05-14
 

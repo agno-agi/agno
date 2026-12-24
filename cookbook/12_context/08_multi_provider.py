@@ -1,118 +1,68 @@
-"""
-Multiple Context Providers on One Agent
-=======================================
-
-Three providers on one agent — filesystem, web (Exa's keyless MCP),
-and an in-memory SQLite DB. Each provider contributes its own
-`query_<id>` tool; the agent picks which to call based on the
-question.
-
-Shows that `get_tools()` composes cleanly across providers: no name
-collisions, each source stays in its own namespace. Also shows the
-lifecycle story: only the web provider needs `asetup`/`aclose`
-(its MCP session), and the caller brackets just that one.
-
-Requires:
-    OPENAI_API_KEY
-    (optional) EXA_API_KEY  raises the Exa MCP rate ceiling
-"""
-
-from __future__ import annotations
+"""Combine a local upgrade guide, a release database and a public web search."""
 
 import asyncio
-import tempfile
+import sqlite3
+from contextlib import closing
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
 from agno.context.database import DatabaseContextProvider
 from agno.context.fs import FilesystemContextProvider
 from agno.context.web import ExaMCPBackend, WebContextProvider
 from agno.models.openai import OpenAIResponses
-from sqlalchemy import create_engine, text
-
-# Every provider sub-agent in this cookbook shares the same small model.
-provider_model = OpenAIResponses(id="gpt-5.6-luna")
-
-# ---------------------------------------------------------------------------
-# Provider 1: filesystem (this cookbook's directory)
-# ---------------------------------------------------------------------------
-fs = FilesystemContextProvider(
-    root=Path(__file__).resolve().parent,
-    id="cookbooks",
-    name="Cookbooks",
-    model=provider_model,
-)
-
-# ---------------------------------------------------------------------------
-# Provider 2: web (Exa's keyless MCP)
-# ---------------------------------------------------------------------------
-web = WebContextProvider(backend=ExaMCPBackend(), model=provider_model)
-
-# ---------------------------------------------------------------------------
-# Provider 3: tiny SQLite DB with releases
-#
-# Using a temp file rather than `sqlite:///:memory:` because the
-# in-memory DB is per-connection — the sub-agent opens its own
-# connection and would see an empty DB.
-# ---------------------------------------------------------------------------
-DB_PATH = Path(tempfile.gettempdir()) / "agno_context_multi_provider.sqlite"
-if DB_PATH.exists():
-    DB_PATH.unlink()
-engine = create_engine(f"sqlite:///{DB_PATH}")
-with engine.begin() as conn:
-    conn.execute(text("CREATE TABLE releases (version TEXT, notes TEXT)"))
-    conn.execute(
-        text("INSERT INTO releases VALUES (:v, :n)"),
-        [
-            {"v": "2.5.17", "n": "agno core release — current"},
-            {"v": "2.5.16", "n": "previous release"},
-        ],
-    )
-db = DatabaseContextProvider(
-    id="releases",
-    name="Release Notes DB",
-    sql_engine=engine,
-    readonly_engine=engine,
-    model=provider_model,
-)
-
-# ---------------------------------------------------------------------------
-# Compose the tools across all three providers
-# ---------------------------------------------------------------------------
-tools = [*fs.get_tools(), *web.get_tools(), *db.get_tools()]
-guidance = "\n".join([fs.instructions(), web.instructions(), db.instructions()])
-
-agent = Agent(
-    model=OpenAIResponses(id="gpt-5.4"),
-    tools=tools,
-    instructions=(
-        "You have three tools available — a filesystem over this cookbook "
-        "directory, web search, and a small releases database. Pick the "
-        "right one for each sub-question; you may call more than one.\n\n" + guidance
-    ),
-    markdown=True,
-)
+from sqlalchemy import create_engine
 
 
-# ---------------------------------------------------------------------------
-# Run the Agent — bracket the web provider's MCP session with
-# asetup/aclose. fs and db have no async resources so they don't need it.
-# ---------------------------------------------------------------------------
 async def main() -> None:
-    await web.asetup()
-    try:
-        print(f"\nfs.status()  = {fs.status()}")
-        print(f"web.status() = {web.status()}")
-        print(f"db.status()  = {db.status()}\n")
-        prompt = (
-            "Two things: (a) what cookbook files live in this directory, "
-            "and (b) what is the current version listed in the releases "
-            "database? Answer both parts."
+    with TemporaryDirectory() as directory:
+        guides = Path(directory) / "guides"
+        guides.mkdir()
+        (guides / "upgrade.md").write_text(
+            "# Upgrade checklist\n\nTarget version 2.1 of our sample app. "
+            "Check its Python requirement before upgrading.\n",
+            encoding="utf-8",
         )
-        print(f"> {prompt}\n")
-        await agent.aprint_response(prompt)
-    finally:
-        await web.aclose()
+        path = Path(directory) / "releases.sqlite"
+        with closing(sqlite3.connect(path)) as connection:
+            connection.execute(
+                "CREATE TABLE releases (version TEXT, python_version TEXT)"
+            )
+            connection.executemany(
+                "INSERT INTO releases VALUES (?, ?)", [("2.0", "3.11"), ("2.1", "3.12")]
+            )
+            connection.commit()
+
+        model = OpenAIResponses(id="gpt-6.1-terra")
+        files = FilesystemContextProvider(id="guides", root=guides, model=model)
+        web = WebContextProvider(backend=ExaMCPBackend(), model=model)
+        reader = create_engine(f"sqlite:///{path.as_uri()}?mode=ro&uri=true")
+        releases = DatabaseContextProvider(
+            id="releases",
+            sql_engine=reader,
+            readonly_engine=reader,
+            write=False,
+            model=model,
+        )
+        agent = Agent(
+            model="openai:gpt-6.1-terra",
+            tools=[*files.get_tools(), *releases.get_tools(), *web.get_tools()],
+            instructions="""\
+Use query_guides for the local upgrade checklist and query_releases for version requirements.
+Use query_web only for public Python documentation. Cite each source.
+""",
+        )
+
+        try:
+            await web.asetup()
+            await agent.aprint_response(
+                "Which app version does the guide target? Which Python version "
+                "does it require? Find one new feature in that Python version on docs.python.org.",
+                stream=True,
+            )
+        finally:
+            reader.dispose()
+            await web.aclose()
 
 
 if __name__ == "__main__":

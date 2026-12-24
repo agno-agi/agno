@@ -1,61 +1,49 @@
-"""
-Wiki Context Provider — Sub-Agent Event Streaming
-==================================================
-
-When the parent agent calls a context provider's query tool, the
-sub-agent's events (tool calls, content) are streamed back automatically.
-This is the context-provider equivalent of Team's delegate_task_to_member.
-
-Run with `stream=True` and the UI sees sub-agent activity in real-time.
-
-Requires: OPENAI_API_KEY
-"""
-
-from __future__ import annotations
+"""Watch a parent agent and its wiki reader call tools during one streamed answer."""
 
 import asyncio
-import shutil
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
 from agno.context.wiki import FileSystemBackend, WikiContextProvider
 from agno.models.openai import OpenAIResponses
-
-WIKI_PATH = Path(__file__).resolve().parent / "demo-wiki"
-if WIKI_PATH.exists():
-    shutil.rmtree(WIKI_PATH)
-WIKI_PATH.mkdir()
-(WIKI_PATH / "README.md").write_text(
-    "# Demo Wiki\n\nA tiny wiki for testing sub-agent streaming.\n"
-)
-(WIKI_PATH / "architecture.md").write_text(
-    "# Architecture\n\n"
-    "The system uses a three-tier architecture:\n"
-    "1. Frontend (React)\n"
-    "2. API (FastAPI)\n"
-    "3. Database (PostgreSQL)\n"
-)
-
-wiki = WikiContextProvider(
-    id="wiki",
-    backend=FileSystemBackend(path=WIKI_PATH),
-    model=OpenAIResponses(id="gpt-5.6-luna"),
-)
-
-agent = Agent(
-    model=OpenAIResponses(id="gpt-5.4"),
-    tools=wiki.get_tools(),
-    instructions=wiki.instructions(),
-    markdown=True,
-)
+from agno.run.agent import RunContentEvent, RunErrorEvent, ToolCallStartedEvent
 
 
 async def main() -> None:
-    print(f"\nwiki.status() = {wiki.status()}\n")
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        (root / "architecture.md").write_text(
+            "# Architecture\n\nThe React frontend calls a FastAPI service. "
+            "The service stores data in PostgreSQL.\n",
+            encoding="utf-8",
+        )
+        wiki = WikiContextProvider(
+            backend=FileSystemBackend(path=root),
+            model=OpenAIResponses(id="gpt-6.1-terra"),
+            write=False,
+            stream_sub_agent_events=True,
+        )
+        agent = Agent(
+            name="Architecture Assistant",
+            model="openai:gpt-6.1-terra",
+            tools=wiki.get_tools(),
+            instructions=wiki.instructions(),
+        )
 
-    prompt = "What is our system architecture? List the tiers."
-    print(f"> {prompt}\n")
-    await agent.aprint_response(prompt, stream=True)
+        async for event in agent.arun(
+            "Use the wiki to list our three architecture tiers and cite the file.",
+            stream=True,
+            stream_events=True,
+        ):
+            if isinstance(event, RunErrorEvent):
+                raise SystemExit(event.content or "The wiki query failed.")
+            if isinstance(event, ToolCallStartedEvent) and event.tool:
+                print(f"{event.agent_name} called {event.tool.tool_name}")
+            elif isinstance(event, RunContentEvent) and not event.parent_run_id:
+                # Print the final answer once, without repeating the reader's response.
+                print(event.content or "", end="", flush=True)
+        print()
 
 
 if __name__ == "__main__":

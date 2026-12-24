@@ -1,99 +1,53 @@
-"""
-Wiki Context Provider (filesystem + web ingestion)
-==================================================
-
-Same `WikiContextProvider` as `14_wiki_filesystem.py`, but with a
-web backend wired in. The write sub-agent gets the workspace tools
-plus `web_search` / `web_fetch` from `ExaMCPBackend` (keyless), so a
-single `update_wiki(...)` call can fetch a URL or search the web,
-digest the result, and file it as a wiki page.
-
-The read sub-agent stays scoped to the wiki on purpose — "what does
-the wiki say about X" should answer from the wiki, not silently
-consult the web. Compose a separate `WebContextProvider` at the
-outer agent if you want web on the read path.
-
-Requires: OPENAI_API_KEY
-"""
-
-from __future__ import annotations
+"""Let the wiki writer fetch a public PEP, then answer from the saved page."""
 
 import asyncio
-import shutil
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
 from agno.context.web import ExaMCPBackend
 from agno.context.wiki import FileSystemBackend, WikiContextProvider
 from agno.models.openai import OpenAIResponses
 
-# ---------------------------------------------------------------------------
-# Seed an empty wiki directory next to the cookbook
-# ---------------------------------------------------------------------------
-WIKI_PATH = Path(__file__).resolve().parent / "demo-wiki-web"
-if WIKI_PATH.exists():
-    shutil.rmtree(WIKI_PATH)
-WIKI_PATH.mkdir()
-(WIKI_PATH / "README.md").write_text(
-    "# Demo Wiki (with web ingestion)\n\n"
-    "Pages live under `papers/`, `articles/`, and the root.\n"
-)
 
-# ---------------------------------------------------------------------------
-# Create the provider — storage + web ingestion are two separate backends.
-# ExaMCPBackend keyless is good enough for the demo; swap for ExaBackend
-# or ParallelMCPBackend if you have keys.
-# ---------------------------------------------------------------------------
-wiki = WikiContextProvider(
-    id="wiki",
-    backend=FileSystemBackend(path=WIKI_PATH),
-    web=ExaMCPBackend(),
-    model=OpenAIResponses(id="gpt-5.6-luna"),
-)
-
-# ---------------------------------------------------------------------------
-# Create the Agent
-# ---------------------------------------------------------------------------
-agent = Agent(
-    model=OpenAIResponses(id="gpt-5.4"),
-    tools=wiki.get_tools(),
-    instructions=wiki.instructions(),
-    markdown=True,
-)
-
-
-# ---------------------------------------------------------------------------
-# Run the Agent
-# ---------------------------------------------------------------------------
-async def _run() -> None:
-    await wiki.asetup()
-    try:
-        print(f"\nwiki.status() = {wiki.status()}\n")
-
-        ingest_prompt = (
-            "Add a one-page summary of CPython's release schedule to "
-            "papers/cpython-release-cycle.md. Search the web (python.org "
-            "or PEP 602) for the source, digest it into a brief markdown "
-            "page, and cite the URL in a Source section."
+async def main() -> None:
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        wiki = WikiContextProvider(
+            backend=FileSystemBackend(path=root),
+            web=ExaMCPBackend(),
+            model=OpenAIResponses(id="gpt-6.1-terra"),
         )
-        print(f"> {ingest_prompt}\n")
-        await agent.aprint_response(ingest_prompt)
-
-        print()
-        read_prompt = (
-            "What does the wiki say about CPython's release cycle? Cite the page."
+        agent = Agent(
+            model="openai:gpt-6.1-terra",
+            tools=wiki.get_tools(),
+            instructions=wiki.instructions(),
         )
-        print(f"> {read_prompt}\n")
-        await agent.aprint_response(read_prompt)
 
-        ingested = list(WIKI_PATH.glob("papers/*.md"))
-        assert ingested, "agent did not file any pages under papers/"
-        print(f"\n[ok] ingested {len(ingested)} page(s):")
-        for p in ingested:
-            print(f"     {p.relative_to(WIKI_PATH)} ({p.stat().st_size} bytes)")
-    finally:
-        await wiki.aclose()
+        # Open and close the MCP session in the same task.
+        try:
+            await wiki.asetup()
+            await agent.aprint_response(
+                "Use update_wiki to fetch https://peps.python.org/pep-0602/ "
+                "and summarize the CPython release cycle in papers/cpython-release-cycle.md. "
+                "Cite the source URL. If the fetch fails, leave the wiki empty.",
+                stream=True,
+            )
+            page = root / "papers/cpython-release-cycle.md"
+            if not page.is_file():
+                raise SystemExit(
+                    "No page saved. Check the web fetch and update_wiki response."
+                )
+
+            print(page.read_text(encoding="utf-8"))
+            # Only the writer has web tools. The reader searches local files.
+            await agent.aprint_response(
+                "Use query_wiki to find how often CPython releases a new version. Cite the page.",
+                stream=True,
+            )
+        finally:
+            await wiki.aclose()
 
 
 if __name__ == "__main__":
-    asyncio.run(_run())
+    asyncio.run(main())

@@ -1,125 +1,69 @@
-"""
-Multi Context Provider — Streaming Demo
-========================================
+"""Stream answers from separate architecture and operations wikis in AgentOS."""
 
-Tests streaming with MULTIPLE context providers. Each provider has its own
-sub-agent, and when the parent agent calls them, all sub-agent events stream
-through in real-time.
-
-This exercises the most complex scenario: parallel sub-agent tool calls with
-nested events from each.
-
-Run locally:
-    python cookbook/12_context/24_multi_context_streaming.py
-
-Then open os.agno.com and ask: 'Compare our architecture wiki with our docs wiki'
-
-Requires: OPENAI_API_KEY
-"""
-
-from __future__ import annotations
-
-import shutil
+from contextlib import asynccontextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
 from agno.context.wiki import FileSystemBackend, WikiContextProvider
 from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS
+from fastapi import FastAPI
 
-# Wiki 1: Architecture docs
-ARCH_PATH = Path(__file__).resolve().parent / "demo-arch-wiki"
-if ARCH_PATH.exists():
-    shutil.rmtree(ARCH_PATH)
-ARCH_PATH.mkdir()
-(ARCH_PATH / "overview.md").write_text(
-    "# Architecture Overview\n\n"
-    "Our platform uses microservices:\n"
-    "- **auth-service**: OAuth2 + JWT tokens\n"
-    "- **api-gateway**: Kong with rate limiting\n"
-    "- **user-service**: PostgreSQL backend\n"
-    "- **notification-service**: Redis pub/sub\n"
-)
-(ARCH_PATH / "scaling.md").write_text(
-    "# Scaling Strategy\n\n"
-    "We scale horizontally with Kubernetes:\n"
-    "1. HPA based on CPU/memory\n"
-    "2. Pod disruption budgets for availability\n"
-    "3. Node auto-scaling via cluster autoscaler\n"
-)
 
-# Wiki 2: Operations runbooks
-OPS_PATH = Path(__file__).resolve().parent / "demo-ops-wiki"
-if OPS_PATH.exists():
-    shutil.rmtree(OPS_PATH)
-OPS_PATH.mkdir()
-(OPS_PATH / "oncall.md").write_text(
-    "# On-Call Runbook\n\n"
-    "When paged:\n"
-    "1. Check Grafana dashboards\n"
-    "2. Review recent deploys in ArgoCD\n"
-    "3. Check error rates in Datadog\n"
-    "4. Escalate to #incidents Slack channel\n"
-)
-(OPS_PATH / "deploys.md").write_text(
-    "# Deployment Guide\n\n"
-    "Standard deploy process:\n"
-    "1. PR approved and merged to main\n"
-    "2. CI builds and pushes to ECR\n"
-    "3. ArgoCD syncs to staging\n"
-    "4. Manual promotion to production\n"
-)
+def app() -> FastAPI:
+    """Serve two read-only wikis on the same agent."""
+    directory = TemporaryDirectory()
+    arch_dir = Path(directory.name) / "architecture"
+    ops_dir = Path(directory.name) / "operations"
 
-# Create two context providers
-arch_wiki = WikiContextProvider(
-    id="arch",
-    name="Architecture Wiki",
-    backend=FileSystemBackend(path=ARCH_PATH),
-    model=OpenAIResponses(id="gpt-5.6-luna"),
-)
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        with directory:
+            arch_dir.mkdir()
+            ops_dir.mkdir()
+            (arch_dir / "overview.md").write_text(
+                "# Architecture\n\nKong routes requests to the user service. "
+                "The service runs on Kubernetes and stores user data in PostgreSQL.\n",
+                encoding="utf-8",
+            )
+            (ops_dir / "oncall.md").write_text(
+                "# On call\n\nIf the user service slows down, check Grafana "
+                "for database latency and Argo CD for recent deployments.\n",
+                encoding="utf-8",
+            )
+            yield
 
-ops_wiki = WikiContextProvider(
-    id="ops",
-    name="Operations Wiki",
-    backend=FileSystemBackend(path=OPS_PATH),
-    model=OpenAIResponses(id="gpt-5.6-luna"),
-)
+    arch = WikiContextProvider(
+        id="arch",
+        name="Architecture",
+        stream_sub_agent_events=True,
+        backend=FileSystemBackend(path=arch_dir),
+        model=OpenAIResponses(id="gpt-6.1-terra"),
+        write=False,
+    )
+    ops = WikiContextProvider(
+        id="ops",
+        name="Operations",
+        stream_sub_agent_events=True,
+        backend=FileSystemBackend(path=ops_dir),
+        model=OpenAIResponses(id="gpt-6.1-terra"),
+        write=False,
+    )
+    agent = Agent(
+        id="platform-assistant",
+        name="Platform Assistant",
+        model="openai:gpt-6.1-terra",
+        tools=[*arch.get_tools(), *ops.get_tools()],
+        instructions="""\
+Use query_arch for system design and query_ops for incident response.
+When a question spans both areas, call both tools and cite the source pages.
+""",
+    )
+    return AgentOS(agents=[agent], lifespan=lifespan).get_app()
 
-# Parent agent with BOTH context providers as tools
-agent = Agent(
-    name="Platform Assistant",
-    model=OpenAIResponses(id="gpt-5.4"),
-    tools=[
-        *arch_wiki.get_tools(),
-        *ops_wiki.get_tools(),
-    ],
-    instructions=[
-        arch_wiki.instructions(),
-        ops_wiki.instructions(),
-        "You help users understand our platform. Use query_arch for architecture "
-        "questions and query_ops for operations/runbook questions.",
-    ],
-    markdown=True,
-)
-
-agent_os = AgentOS(
-    description="Multi-context provider streaming demo",
-    agents=[agent],
-)
-app = agent_os.get_app()
 
 if __name__ == "__main__":
-    print("\nArchitecture Wiki files:")
-    for f in ARCH_PATH.iterdir():
-        print(f"  - {f.name}")
-    print("\nOperations Wiki files:")
-    for f in OPS_PATH.iterdir():
-        print(f"  - {f.name}")
-    print()
-    print("Starting AgentOS on http://localhost:7777")
-    print("Connect via os.agno.com and try:")
-    print("  - 'What microservices do we have?'")
-    print("  - 'How do I handle an on-call page?'")
-    print("  - 'Compare our architecture with our deployment process'")
-    print()
-    agent_os.serve(app="24_multi_context_streaming:app", reload=True)
+    import uvicorn
+
+    uvicorn.run(app, factory=True, host="127.0.0.1", port=7777)
