@@ -54,3 +54,10 @@ Each script imported without side effects and ran twice in isolated development 
 
 Retrieval ran in the development environment. The demo environment lacks LanceDB, so it only imported the retrieval examples.
 Session examples ran in both environments.
+
+## 2026-12-24 · Provider requests and tools
+
+**Status:** PASS offline. Imported without credentials and ran each example twice in development and demo. Provider SDK requests used a local test transport with simulated responses. Network access was blocked. Live provider access, tool availability and answer quality remain unverified.
+
+- `python cookbook/90_models/azure/ai_foundry/demo_cohere.py` — Captured the deployment and OpenAI-compatible Foundry endpoint. Omitting the deployment name stopped execution before any request.
+- `python cookbook/90_models/azure/ai_foundry/demo_mistral.py` — Captured the deployment and OpenAI-compatible Foundry endpoint. Omitting the deployment name stopped execution before any request.

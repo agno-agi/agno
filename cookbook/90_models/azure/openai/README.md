@@ -11,7 +11,7 @@ source ~/.venvs/aienv/bin/activate
 
 ### 2. Export environment variables
 
-Use your Azure resource endpoint and the name of your chat deployment for the history and knowledge examples. The chat adapter reads `AZURE_OPENAI_DEPLOYMENT`. The Responses API example below uses its own deployment setting. Calls to Azure can incur charges.
+Use your Azure resource endpoint and the name of your chat deployment for the tool, history and knowledge examples. The chat adapter reads `AZURE_OPENAI_DEPLOYMENT`. The Responses API example below uses its own deployment setting. Calls to Azure can incur charges.
 
 ```shell
 export AZURE_OPENAI_API_KEY=***
@@ -33,7 +33,7 @@ python cookbook/90_models/azure/openai/basic.py
 
 ### 5. Run Agent with Tools
 
-- DuckDuckGo Search
+Use a deployment that supports tool calls. The agent asks DDGS for up to five news results from the past week, then summarizes two reports. Your query goes to a search provider as well as Azure. Check the dates and source links, then change the country.
 
 ```shell
 python cookbook/90_models/azure/openai/tool_use.py

@@ -1,4 +1,26 @@
-# Azure AI Foundry (classic)
+# Azure AI Foundry
+
+## Run a Cohere or Mistral deployment
+
+The two story examples use Foundry’s OpenAI-compatible endpoint. Set `FOUNDRY_API_KEY` in your environment. Copy the endpoint and the exact chat deployment name from your resource. Calls to Azure can incur charges.
+
+```shell
+uv pip install agno openai
+export FOUNDRY_BASE_URL="https://<your-resource>.services.ai.azure.com/openai/v1"
+export FOUNDRY_DEPLOYMENT="<your-cohere-deployment>"
+python cookbook/90_models/azure/ai_foundry/demo_cohere.py
+```
+
+Choose a Mistral deployment for the second story. Update the key and endpoint too if it belongs to a different resource.
+
+```shell
+export FOUNDRY_DEPLOYMENT="<your-mistral-deployment>"
+python cookbook/90_models/azure/ai_foundry/demo_mistral.py
+```
+
+Look for the solution to each mystery in the second sentence. Try the same prompt with both deployments.
+
+## Azure AI Foundry (classic)
 
 These examples use the legacy `azure-ai-inference` SDK. Use an existing compatible deployment and verify that it supports the requested inputs. The image examples send a sample receipt to Azure and can incur charges.
 

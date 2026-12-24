@@ -53,3 +53,9 @@
 
 Retrieval ran in the development environment. The demo environment lacks LanceDB, so it only imported the retrieval examples.
 Session examples ran in both environments.
+
+## 2026-12-24 · Provider requests and tools
+
+**Status:** PASS offline. Imported without credentials and ran each example twice in development and demo. Provider SDK requests used a local test transport with simulated responses. Network access was blocked. Live provider access, tool availability and answer quality remain unverified. External data used fixtures.
+
+- `python cookbook/90_models/azure/openai/tool_use.py` — The Azure request used the configured chat deployment. The DDGS fixture received the weekly filter and the headline reached the second request. Missing deployment stopped before sending.

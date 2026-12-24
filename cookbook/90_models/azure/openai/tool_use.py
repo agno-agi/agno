@@ -1,10 +1,18 @@
 """Ask an Azure OpenAI agent to search the web for recent news from France."""
 
-from agno.agent import Agent
-from agno.models.azure import AzureOpenAI
-from agno.tools.websearch import WebSearchTools
+from os import environ
 
 if __name__ == "__main__":
-    agent = Agent(model=AzureOpenAI(id="gpt-5.6-luna"), tools=[WebSearchTools()])
+    from agno.agent import Agent
+    from agno.models.azure import AzureOpenAI
+    from agno.tools.websearch import WebSearchTools
 
-    agent.print_response("What is happening in France?", stream=True)
+    agent = Agent(
+        model=AzureOpenAI(id=environ["AZURE_OPENAI_DEPLOYMENT"]),
+        tools=[WebSearchTools(enable_search=False, fixed_max_results=5, timelimit="w")],
+    )
+
+    agent.print_response(
+        "Search for news from France this week. Summarize two reports with dates and source links.",
+        stream=True,
+    )
