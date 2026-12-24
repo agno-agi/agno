@@ -1,53 +1,43 @@
-r"""
-Run SurrealDB in a container before running this script
+"""Recall a travel plan across two calls and read its session from SurrealDB."""
 
-```
-docker run --rm --pull always -p 8000:8000 surrealdb/surrealdb:latest start --user root --pass root
-```
-
-or with
-
-```
-surreal start -u root -p root
-```
-
-Then, run this test like this:
-
-```
-uv run cookbook/06_storage/surrealdb/surrealdb_for_agent.py
-```
-"""
+from os import environ
+from uuid import uuid4
 
 from agno.agent import Agent
+from agno.db.base import SessionType
 from agno.db.surrealdb import SurrealDb
 from agno.models.anthropic import Claude
-from agno.tools.websearch import WebSearchTools
 
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-SURREALDB_URL = "ws://localhost:8000"
-SURREALDB_USER = "root"
-SURREALDB_PASSWORD = "root"
-SURREALDB_NAMESPACE = "agno"
-SURREALDB_DATABASE = "surrealdb_for_agent"
-
-creds = {"username": SURREALDB_USER, "password": SURREALDB_PASSWORD}
-db = SurrealDb(None, SURREALDB_URL, creds, SURREALDB_NAMESPACE, SURREALDB_DATABASE)
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-agent = Agent(
-    db=db,
-    model=Claude(id="claude-sonnet-4-5-20250929"),
-    tools=[WebSearchTools()],
-    add_history_to_context=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    agent.print_response("How many people live in Costa Rica?")
-    agent.print_response("What is their national anthem called?")
+    session_id = uuid4().hex
+    db = SurrealDb(
+        client=None,
+        db_url=environ["STORAGE_SURREAL_URL"],
+        db_creds={
+            "username": environ["STORAGE_SURREAL_USER"],
+            "password": environ["STORAGE_SURREAL_PASSWORD"],
+        },
+        db_ns="cookbook",
+        db_db="storage",
+    )
+
+    agent = Agent(
+        model=Claude(id="claude-sonnet-4-6"), db=db, add_history_to_context=True
+    )
+
+    first = agent.run(
+        "I want to explore Lisbon by tram. Suggest a neighborhood.",
+        session_id=session_id,
+    )
+    first.raise_for_status()
+    print(first.content)
+
+    reply = agent.run("What city and transport did I choose?", session_id=session_id)
+    reply.raise_for_status()
+    print(reply.content)
+
+    session = db.get_session(session_id=session_id, session_type=SessionType.AGENT)
+    if not session or not session.runs:
+        raise RuntimeError("The agent session has no saved runs.")
+    print("Session:", session.session_id)
+    print("Saved runs:", len(session.runs))

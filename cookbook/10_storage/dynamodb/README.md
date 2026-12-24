@@ -1,43 +1,18 @@
-# DynamoDB Integration
+# DynamoDB
 
-Examples demonstrating AWS DynamoDB integration with Agno agents.
+Install `boto3`. Use an AWS profile or role for a disposable account and set `STORAGE_AWS_REGION`. The client can create and write DynamoDB tables, including `cookbook_sessions` and `cookbook_runs`. AWS charges can apply.
 
-## Setup
+For the agent and team examples, install `openai` and set `OPENAI_API_KEY` for GPT-6.1 Terra. Model calls can incur charges.
 
-```shell
-uv pip install boto3
+Run from the repository root in the [demo environment](../README.md).
+
+```bash
+.venvs/demo/bin/python cookbook/10_storage/dynamodb/dynamo_for_agent.py
 ```
 
-## Configuration
-
-```python
-from agno.agent import Agent
-from agno.db import DynamoDb
-
-db = DynamoDb(
-    region_name="us-east-1"
-)
-
-agent = Agent(
-    db=db
-)
-```
-
-## Authentication
-
-Configure AWS credentials using one of these methods:
-
-```shell
-# Using AWS CLI
-aws configure
-
-# Using environment variables
-export AWS_ACCESS_KEY_ID="your-access-key"
-export AWS_SECRET_ACCESS_KEY="your-secret-key"
-export AWS_REGION="us-east-1"
-```
+Look for Lisbon and the tram in the second reply, then two saved runs. Change the city in the first message and repeat.
 
 ## Examples
 
-- [`dynamo_for_agent.py`](dynamo_for_agent.py) - Agent with DynamoDB storage
-- [`dynamo_for_team.py`](dynamo_for_team.py) - Team with DynamoDB storage
+- [dynamo_for_agent.py](dynamo_for_agent.py) — Recall a travel plan across two calls and read its session from DynamoDB.
+- [dynamo_for_team.py](dynamo_for_team.py) — Save a structured team briefing in DynamoDB and read the session back.

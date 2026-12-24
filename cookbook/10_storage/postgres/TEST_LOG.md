@@ -1,37 +1,50 @@
-# Test Log: postgres
+# Storage checks for `cookbook/10_storage/postgres`
 
-> Pending examples have not been run.
+## Offline checks on 2026-12-24
+
+Each script ran twice from a temporary directory with network access blocked. Imports ran without credentials or file writes. SQLite replaced the database server for session checks. Constructor arguments were checked against installed adapters. Live connections remain unverified. Model replies were simulated wherever needed.
 
 ### postgres_for_agent.py
 
-**Status:** PENDING
+**Status:** PASS (offline)
 
-**Description:** Pending test coverage for `postgres_for_agent.py`.
+**Description:** Recall a travel plan across two calls and read its session from PostgreSQL.
 
----
+**Result:** The saved session contained two runs.
 
 ### postgres_for_team.py
 
-**Status:** PENDING
+**Status:** PASS (offline)
 
-**Description:** Pending test coverage for `postgres_for_team.py`.
+**Description:** Save a structured team briefing in PostgreSQL and read the session back.
 
----
+**Result:** The team returned a structured article and read back the saved run. Live delegation was not exercised.
 
 ### postgres_for_workflow.py
 
-**Status:** PENDING
+**Status:** PASS (offline)
 
-**Description:** Pending test coverage for `postgres_for_workflow.py`.
+**Description:** Run a two-step content planner and read the workflow session from PostgreSQL.
 
----
+**Result:** The two Python steps produced the newsletter outline and read back one saved run without a model.
 
+### shared_engine.py
+
+**Status:** PASS (offline)
+
+**Description:** Share a PostgreSQL engine with a filesystem without opening a connection.
+
+**Result:** Both adapters shared one SQLAlchemy engine. No database connection was opened.
+
+## Earlier versions
+
+These results describe previous scripts and configurations.
 
 ### shared_engine.py
 
 **Status:** PASS
 
-**Description:** Ran `cookbook/06_storage/postgres/shared_engine.py` with a
+**Description:** Ran `cookbook/10_storage/postgres/shared_engine.py` with a
 local `postgres://` URL and a query parameter.
 
 **Result:** The filesystem and PostgreSQL adapter shared one engine without

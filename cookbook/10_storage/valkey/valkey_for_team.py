@@ -1,77 +1,58 @@
-"""
-Example showing how to use Valkey as the database for a team.
+"""Save a structured team briefing in Valkey and read the session back."""
 
-Run: `uv pip install ddgs valkey-glide-sync` to install the dependencies
-
-We can start Valkey locally using docker:
-1. Start Valkey container
-`docker run --name my-valkey -p 6379:6379 -d valkey/valkey-bundle`
-
-2. Verify container is running
-`docker ps`
-
-3. Run the file
-`python cookbook/06_storage/valkey/valkey_for_team.py`
-"""
-
-from typing import List
+from os import environ
+from uuid import uuid4
 
 from agno.agent import Agent
-from agno.db.valkey import ValkeyDb
-from agno.models.openai import OpenAIResponses
+from agno.db.base import SessionType
 from agno.team import Team
-from agno.tools.hackernews import HackerNewsTools
-from agno.tools.websearch import WebSearchTools
 from pydantic import BaseModel
 
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-db = ValkeyDb()
 
-
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
 class Article(BaseModel):
     title: str
     summary: str
-    reference_links: List[str]
+    reference_links: list[str]
 
 
-hn_researcher = Agent(
-    name="HackerNews Researcher",
-    model=OpenAIResponses(id="gpt-5.5"),
-    role="Gets top stories from hackernews.",
-    tools=[HackerNewsTools()],
-)
-
-web_searcher = Agent(
-    name="Web Searcher",
-    model=OpenAIResponses(id="gpt-5.5"),
-    role="Searches the web for information on a topic",
-    tools=[WebSearchTools()],
-    add_datetime_to_context=True,
-)
-
-
-hn_team = Team(
-    name="HackerNews Team",
-    model=OpenAIResponses(id="gpt-5.5"),
-    members=[hn_researcher, web_searcher],
-    db=db,
-    instructions=[
-        "First, search hackernews for what the user is asking about.",
-        "Then, ask the web searcher to search for each story to get more information.",
-        "Finally, provide a thoughtful and engaging summary.",
-    ],
-    output_schema=Article,
-    markdown=True,
-    show_members_responses=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    hn_team.print_response("Write an article about the top 2 stories on hackernews")
+    from agno.db.valkey import ValkeyDb
+
+    session_id = uuid4().hex
+    db = ValkeyDb(
+        host=environ["STORAGE_VALKEY_HOST"],
+        port=int(environ.get("STORAGE_VALKEY_PORT", "6379")),
+        db_prefix="cookbook_storage",
+    )
+
+    reporter = Agent(
+        name="Reporter",
+        model="openai:gpt-6.1-terra",
+        role="Summarize each supplied headline in one sentence.",
+    )
+    editor = Agent(
+        name="Editor",
+        model="openai:gpt-6.1-terra",
+        role="Check each claim and link against the source notes.",
+    )
+    team = Team(
+        model="openai:gpt-6.1-terra",
+        members=[reporter, editor],
+        db=db,
+        output_schema=Article,
+        instructions="Ask the reporter for a draft and the editor for a check before returning the briefing.",
+    )
+    result = team.run(
+        "Write a brief from these sample notes. The library adds Sunday hours "
+        "(https://example.org/library). The pool opens a new lane "
+        "(https://example.org/pool).",
+        session_id=session_id,
+    )
+    result.raise_for_status()
+    print(result.content.model_dump_json(indent=2))
+
+    session = db.get_session(session_id=session_id, session_type=SessionType.TEAM)
+    if not session or not session.runs:
+        raise RuntimeError("The team session has no saved runs.")
+    print("Session:", session.session_id)
+    print("Saved runs:", len(session.runs))

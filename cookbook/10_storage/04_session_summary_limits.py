@@ -1,86 +1,42 @@
-"""
-Session Summary with Limits
-============================
+"""Compare summary input limits on identical conversations in separate sessions."""
 
-Demonstrates how to limit the conversation history sent to the summary model
-using `last_n_runs` and `conversation_limit` on SessionSummaryManager.
+from os import environ
+from uuid import uuid4
 
-This is useful for long-running sessions where the full conversation would
-exceed the summary model's context window.
-"""
-
-from agno.agent.agent import Agent
+from agno.agent import Agent
 from agno.db.postgres import PostgresDb
-from agno.models.openai import OpenAIChat
 from agno.session.summary import SessionSummaryManager
 
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-db_url = "postgresql+psycopg://ai:ai@localhost:5532/ai"
-db = PostgresDb(db_url=db_url, session_table="sessions")
-
-# ---------------------------------------------------------------------------
-# Option 1: Limit by number of recent runs
-# Only the last 5 runs are included when generating the summary.
-# ---------------------------------------------------------------------------
-summary_manager_by_runs = SessionSummaryManager(
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    last_n_runs=5,
-)
-
-agent_by_runs = Agent(
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    db=db,
-    session_id="summary_limit_runs",
-    session_summary_manager=summary_manager_by_runs,
-    add_session_summary_to_context=True,
-)
-
-# ---------------------------------------------------------------------------
-# Option 2: Limit by total number of messages
-# At most 20 messages are included when generating the summary.
-# ---------------------------------------------------------------------------
-summary_manager_by_messages = SessionSummaryManager(
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    conversation_limit=20,
-)
-
-agent_by_messages = Agent(
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    db=db,
-    session_id="summary_limit_messages",
-    session_summary_manager=summary_manager_by_messages,
-    add_session_summary_to_context=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Option 1: Limit by runs ---
-    print("=== Limiting by last_n_runs ===")
-    agent_by_runs.print_response("Hi, my name is John and I work at Acme Corp")
-    agent_by_runs.print_response("We are building a new product for data analytics")
-    agent_by_runs.print_response("The stack is Python, FastAPI, and PostgreSQL")
-    agent_by_runs.print_response("Our deadline is end of Q2")
-    agent_by_runs.print_response(
-        "Can you summarize what you know about me and my project?"
-    )
+    db = PostgresDb(db_url=environ["STORAGE_POSTGRES_URL"])
 
-    summary = agent_by_runs.get_session_summary(session_id="summary_limit_runs")
-    print("Session summary (by runs):", summary)
-
-    # --- Option 2: Limit by message count ---
-    print("\n=== Limiting by conversation_limit ===")
-    agent_by_messages.print_response("Hi, my name is Jane and I work at Globex")
-    agent_by_messages.print_response(
-        "We are migrating our infrastructure to Kubernetes"
+    # Keep earlier summaries out of both prompts so the message counts are comparable.
+    by_runs = Agent(
+        model="openai:gpt-6.1-terra",
+        db=db,
+        add_session_summary_to_context=False,
+        session_summary_manager=SessionSummaryManager(last_n_runs=1),
     )
-    agent_by_messages.print_response("The main challenge is stateful services")
-    agent_by_messages.print_response(
-        "Can you summarize what you know about me and my project?"
+    by_messages = Agent(
+        model="openai:gpt-6.1-terra",
+        db=db,
+        add_session_summary_to_context=False,
+        session_summary_manager=SessionSummaryManager(conversation_limit=3),
     )
+    for label, agent in [("Last run", by_runs), ("Last three messages", by_messages)]:
+        session_id = uuid4().hex
+        for message in ["The project is called Atlas.", "The release date is 10 May."]:
+            response = agent.run(message, session_id=session_id)
+            response.raise_for_status()
 
-    summary = agent_by_messages.get_session_summary(session_id="summary_limit_messages")
-    print("Session summary (by messages):", summary)
+        saved = agent.get_session(session_id=session_id)
+        summary = agent.get_session_summary(session_id=session_id)
+        if not saved or not summary:
+            raise RuntimeError("Expected a saved conversation and summary.")
+        limits = agent.session_summary_manager
+        selected = saved.get_messages(
+            last_n_runs=limits.last_n_runs, limit=limits.conversation_limit
+        )
+        print(label)
+        print("Messages selected:", len(selected), "of", len(saved.get_messages()))
+        print("Saved summary:", summary.summary)

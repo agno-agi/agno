@@ -1,72 +1,58 @@
-"""Use DynamoDb as the database for a team.
+"""Save a structured team briefing in DynamoDB and read the session back."""
 
-Set the following environment variables to connect to your DynamoDb instance:
-- AWS_ACCESS_KEY_ID
-- AWS_SECRET_ACCESS_KEY
-- AWS_REGION
+from os import environ
+from uuid import uuid4
 
-Or pass those parameters when initializing the DynamoDb instance.
-
-Run `uv pip install openai ddgs newspaper4k lxml_html_clean agno` to install the dependencies
-"""
-
-from typing import List
-
+import boto3
 from agno.agent import Agent
+from agno.db.base import SessionType
 from agno.db.dynamo import DynamoDb
-from agno.models.openai import OpenAIChat
 from agno.team import Team
-from agno.tools.hackernews import HackerNewsTools
-from agno.tools.websearch import WebSearchTools
 from pydantic import BaseModel
 
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-db = DynamoDb()
 
-
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
 class Article(BaseModel):
     title: str
     summary: str
-    reference_links: List[str]
+    reference_links: list[str]
 
 
-hn_researcher = Agent(
-    name="HackerNews Researcher",
-    model=OpenAIChat("gpt-5.6-luna"),
-    role="Gets top stories from hackernews.",
-    tools=[HackerNewsTools()],
-)
-
-web_searcher = Agent(
-    name="Web Searcher",
-    model=OpenAIChat("gpt-5.6-luna"),
-    role="Searches the web for information on a topic",
-    tools=[WebSearchTools()],
-    add_datetime_to_context=True,
-)
-
-hn_team = Team(
-    name="HackerNews Team",
-    model=OpenAIChat("gpt-5.6-luna"),
-    members=[hn_researcher, web_searcher],
-    db=db,
-    instructions=[
-        "First, search hackernews for what the user is asking about.",
-        "Then, ask the web searcher to search for each story to get more information.",
-        "Finally, provide a thoughtful and engaging summary.",
-    ],
-    output_schema=Article,
-    markdown=True,
-    show_members_responses=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    hn_team.print_response("Write an article about the top 2 stories on hackernews")
+    session_id = uuid4().hex
+    db = DynamoDb(
+        db_client=boto3.client("dynamodb", region_name=environ["STORAGE_AWS_REGION"]),
+        session_table="cookbook_sessions",
+        runs_table="cookbook_runs",
+    )
+
+    reporter = Agent(
+        name="Reporter",
+        model="openai:gpt-6.1-terra",
+        role="Summarize each supplied headline in one sentence.",
+    )
+    editor = Agent(
+        name="Editor",
+        model="openai:gpt-6.1-terra",
+        role="Check each claim and link against the source notes.",
+    )
+    team = Team(
+        model="openai:gpt-6.1-terra",
+        members=[reporter, editor],
+        db=db,
+        output_schema=Article,
+        instructions="Ask the reporter for a draft and the editor for a check before returning the briefing.",
+    )
+    result = team.run(
+        "Write a brief from these sample notes. The library adds Sunday hours "
+        "(https://example.org/library). The pool opens a new lane "
+        "(https://example.org/pool).",
+        session_id=session_id,
+    )
+    result.raise_for_status()
+    print(result.content.model_dump_json(indent=2))
+
+    session = db.get_session(session_id=session_id, session_type=SessionType.TEAM)
+    if not session or not session.runs:
+        raise RuntimeError("The team session has no saved runs.")
+    print("Session:", session.session_id)
+    print("Saved runs:", len(session.runs))

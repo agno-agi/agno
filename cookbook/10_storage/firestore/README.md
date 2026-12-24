@@ -1,39 +1,17 @@
-# Firestore Integration
+# Firestore
 
-Examples demonstrating Google Cloud Firestore integration with Agno agents.
+Install `google-cloud-firestore`. Use Application Default Credentials and set `STORAGE_FIRESTORE_PROJECT` to a test project with a database. Allow reads and writes to the sample collections, including `cookbook_sessions` and `cookbook_runs`. Google Cloud charges can apply.
 
-## Setup
+For this agent, install `openai` and set `OPENAI_API_KEY` for GPT-6.1 Terra. Model calls can incur charges.
 
-```shell
-uv pip install google-cloud-firestore
+Run from the repository root in the [demo environment](../README.md).
+
+```bash
+.venvs/demo/bin/python cookbook/10_storage/firestore/firestore_for_agent.py
 ```
 
-## Configuration
-
-```python
-from agno.agent import Agent
-from agno.db.firestore import FirestoreDb
-
-db = FirestoreDb(project_id="your-project-id")
-
-agent = Agent(
-    db=db,
-    add_history_to_context=True,
-)
-```
-
-## Authentication
-
-Set up authentication using one of these methods:
-
-```shell
-# Using gcloud CLI
-gcloud auth application-default login
-
-# Using environment variable
-export GOOGLE_APPLICATION_CREDENTIALS="path/to/service-account.json"
-```
+Look for Lisbon and the tram in the second reply, then two saved runs. Change the city in the first message and repeat.
 
 ## Examples
 
-- [`firestore_for_agent.py`](firestore_for_agent.py) - Agent with Firestore storage
+- [firestore_for_agent.py](firestore_for_agent.py) — Recall a travel plan across two calls and read its session from Firestore.

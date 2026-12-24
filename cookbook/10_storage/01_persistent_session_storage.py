@@ -1,34 +1,35 @@
-"""
-Persistent Session Storage
-==========================
+"""Run this twice to append a new space fact to the same PostgreSQL team session."""
 
-Demonstrates using PostgresDb for persistent session storage with a team.
-"""
+from os import environ
 
-from agno.agent.agent import Agent
+from agno.agent import Agent
+from agno.db.base import SessionType
 from agno.db.postgres import PostgresDb
-from agno.models.openai import OpenAIChat
-from agno.team.team import Team
+from agno.team import Team
 
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-db_url = "postgresql+psycopg://ai:ai@localhost:5532/ai"
-db = PostgresDb(db_url=db_url, session_table="sessions")
-
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
-agent = Agent(name="test_agent", model=OpenAIChat(id="gpt-5.2"))
-team = Team(
-    members=[agent],
-    db=db,
-    session_id="team_session_storage",
-    add_history_to_context=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    team.print_response("Tell me a new interesting fact about space")
+    db = PostgresDb(db_url=environ["STORAGE_POSTGRES_URL"])
+
+    session_id = environ.get("STORAGE_SESSION_ID", "cookbook-space-facts")
+    researcher = Agent(
+        name="Researcher",
+        model="openai:gpt-6.1-terra",
+        role="Explain space science in plain English.",
+    )
+    space_team = Team(
+        model="openai:gpt-6.1-terra",
+        members=[researcher],
+        db=db,
+        add_history_to_context=True,
+    )
+
+    result = space_team.run(
+        "Share one space fact that we have not discussed yet.", session_id=session_id
+    )
+    result.raise_for_status()
+    print(result.content)
+
+    saved = db.get_session(session_id=session_id, session_type=SessionType.TEAM)
+    if not saved or not saved.runs:
+        raise RuntimeError("The team session was not saved.")
+    print("Team runs in this session:", len(saved.runs))

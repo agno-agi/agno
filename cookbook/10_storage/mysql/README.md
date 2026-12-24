@@ -1,84 +1,20 @@
-# MySQL Integration
+# MySQL
 
-Examples demonstrating MySQL database integration with Agno agents, teams, and workflows.
+Install `sqlalchemy` and `pymysql`. Set `STORAGE_MYSQL_URL` to a SQLAlchemy URL using `mysql+pymysql://` and a dedicated test database. The client can create tables and write sample records.
 
-## Setup
+For the agent and team examples, install `openai` and set `OPENAI_API_KEY` for GPT-6.1 Terra. Model calls can incur charges.
 
-### Synchronous MySQL
+Run from the repository root in the [demo environment](../README.md).
 
-```shell
-uv pip install mysql-connector-python sqlalchemy pymysql
+```bash
+.venvs/demo/bin/python cookbook/10_storage/mysql/mysql_for_agent.py
 ```
 
-### Asynchronous MySQL
+Look for Lisbon and the tram in the second reply, then two saved runs. Change the city in the first message and repeat.
 
-```shell
-uv pip install sqlalchemy asyncmy
-```
+## Examples
 
-## Configuration
+- [mysql_for_agent.py](mysql_for_agent.py) — Recall a travel plan across two calls and read its session from MySQL.
+- [mysql_for_team.py](mysql_for_team.py) — Save a structured team briefing in MySQL and read the session back.
 
-### Synchronous MySQL
-
-```python
-from agno.agent import Agent
-from agno.db.mysql import MySQLDb
-
-db = MySQLDb(db_url="mysql+pymysql://username:password@localhost:3306/database")
-
-agent = Agent(
-    db=db,
-    add_history_to_context=True,
-)
-```
-
-### Asynchronous MySQL
-
-```python
-import asyncio
-from agno.agent import Agent
-from agno.db.mysql import AsyncMySQLDb
-
-db = AsyncMySQLDb(db_url="mysql+asyncmy://username:password@localhost:3306/database")
-
-agent = Agent(
-    db=db,
-    add_history_to_context=True,
-)
-
-asyncio.run(agent.aprint_response("Hello!"))
-```
-
-## Synchronous Examples
-
-- [`mysql_for_agent.py`](mysql_for_agent.py) - Agent with MySQL storage
-- [`mysql_for_team.py`](mysql_for_team.py) - Team with MySQL storage
-
-## Asynchronous Examples
-
-- [`async_mysql/async_mysql_for_agent.py`](async_mysql/async_mysql_for_agent.py) - Agent with Async MySQL storage
-- [`async_mysql/async_mysql_for_team.py`](async_mysql/async_mysql_for_team.py) - Team with Async MySQL storage
-- [`async_mysql/async_mysql_for_workflow.py`](async_mysql/async_mysql_for_workflow.py) - Workflow with Async MySQL storage
-
-## Database URL Format
-
-### Synchronous Drivers
-
-- **PyMySQL**: `mysql+pymysql://user:password@host:port/database`
-- **MySQL Connector/Python**: `mysql+mysqlconnector://user:password@host:port/database`
-
-### Asynchronous Drivers
-
-- **asyncmy**: `mysql+asyncmy://user:password@host:port/database`
-
-## Async vs Sync
-
-Choose **AsyncMySQLDb** when:
-- Building high-concurrency applications
-- Working with async frameworks (FastAPI, Sanic, etc.)
-- Need non-blocking database operations
-
-Choose **MySQLDb** when:
-- Building traditional synchronous applications
-- Simpler deployment requirements
-- Working with sync-only libraries
+See also the [async examples](async_mysql/).

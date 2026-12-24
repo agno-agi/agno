@@ -1,37 +1,21 @@
-"""Use SQLite as the database for an Agent, selecting custom names for the tables.
-
-Run `uv pip install ddgs sqlalchemy openai` to install dependencies.
-"""
+"""Choose SQLite table names and inspect the tables created by a run."""
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
+from sqlalchemy import inspect
 
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-db = SqliteDb(
-    db_file="tmp/data.db",
-    # Selecting which tables to use
-    session_table="agent_sessions",
-    memory_table="agent_memories",
-    metrics_table="agent_metrics",
-)
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-agent = Agent(
-    db=db,
-    update_memory_on_run=True,
-    add_history_to_context=True,
-    add_datetime_to_context=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # The Agent sessions and runs will now be stored in SQLite
-    agent.print_response("How many people live in Canada?")
-    agent.print_response("And in Mexico?")
-    agent.print_response("List my messages one by one")
+    db = SqliteDb(
+        db_file="tmp/storage/custom_tables.db",
+        session_table="travel_sessions",
+        runs_table="travel_runs",
+    )
+    agent = Agent(model="openai:gpt-6.1-terra", db=db)
+    result = agent.run("Name one Lisbon neighborhood to explore by tram.")
+    result.raise_for_status()
+    print(result.content)
+
+    tables = inspect(db.db_engine).get_table_names()
+    print(
+        "Travel tables:", sorted(name for name in tables if name.startswith("travel_"))
+    )

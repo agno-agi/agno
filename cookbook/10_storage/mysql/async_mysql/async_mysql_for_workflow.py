@@ -1,94 +1,60 @@
-"""Use Async MySQL as the database for a workflow.
-Run `uv pip install openai duckduckgo-search sqlalchemy asyncmy agno` to install dependencies.
-"""
+"""Save the output of an async blog workflow in MySQL."""
 
 import asyncio
-import uuid
-from typing import List
+from os import environ
+from uuid import uuid4
 
 from agno.agent import Agent
 from agno.db.base import SessionType
 from agno.db.mysql import AsyncMySQLDb
-from agno.tools.websearch import WebSearchTools
+from agno.workflow import Workflow
 from agno.workflow.types import WorkflowExecutionInput
-from agno.workflow.workflow import Workflow
 from pydantic import BaseModel
 
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-db_url = "mysql+asyncmy://ai:ai@localhost:3306/ai"
-db = AsyncMySQLDb(db_url=db_url)
 
-
-# ---------------------------------------------------------------------------
-# Create Workflow
-# ---------------------------------------------------------------------------
 class ResearchTopic(BaseModel):
     topic: str
-    key_points: List[str]
-    summary: str
+    key_points: list[str]
 
 
-# Create researcher agent
 researcher = Agent(
-    name="Researcher",
-    tools=[WebSearchTools()],
-    instructions="Research the given topic thoroughly and provide key insights",
-    output_schema=ResearchTopic,
+    name="Researcher", model="openai:gpt-6.1-terra", output_schema=ResearchTopic
 )
-
-# Create writer agent
-writer = Agent(
-    name="Writer",
-    instructions="Write a well-structured blog post based on the research provided",
-)
+writer = Agent(name="Writer", model="openai:gpt-6.1-terra")
 
 
-# Define the workflow
-async def blog_workflow(workflow: Workflow, execution_input: WorkflowExecutionInput):
-    """
-    A workflow that researches a topic and writes a blog post about it.
-    """
-    topic = execution_input.input
+async def blog_workflow(
+    workflow: Workflow, execution_input: WorkflowExecutionInput
+) -> str:
+    research = await researcher.arun(f"Outline this topic: {execution_input.input}")
+    research.raise_for_status()
+    draft = await writer.arun(
+        f"Write a short post from these notes: {research.content.model_dump_json()}"
+    )
+    draft.raise_for_status()
+    return draft.content
 
-    # Step 1: Research the topic
-    research_result = await researcher.arun(f"Research this topic: {topic}")
 
-    # Step 2: Write the blog post
-    if research_result and research_result.content:
-        blog_result = await writer.arun(
-            f"Write a blog post about {topic}. Use this research: {research_result.content.model_dump_json()}"
+async def main() -> None:
+    session_id = uuid4().hex
+    db = AsyncMySQLDb(db_url=environ["STORAGE_ASYNC_MYSQL_URL"])
+    try:
+        workflow = Workflow(name="Blog generator", steps=blog_workflow, db=db)
+        result = await workflow.arun(
+            input="A beginner's guide to SQL indexes", session_id=session_id
         )
-        return blog_result.content
+        result.raise_for_status()
+        print(result.content)
 
-    return "Failed to complete workflow"
-
-
-workflow = Workflow(
-    name="Blog Generator",
-    steps=blog_workflow,
-    db=db,
-)
-
-
-# ---------------------------------------------------------------------------
-# Run Workflow
-# ---------------------------------------------------------------------------
-async def main():
-    """Run the workflow with a sample topic"""
-    session_id = str(uuid.uuid4())
-
-    await workflow.aprint_response(
-        input="The future of artificial intelligence",
-        session_id=session_id,
-        markdown=True,
-    )
-    session_data = await db.get_session(
-        session_id=session_id, session_type=SessionType.WORKFLOW
-    )
-    print("\n=== SESSION DATA ===")
-    print(session_data.to_dict())
+        session = await db.get_session(
+            session_id=session_id, session_type=SessionType.WORKFLOW
+        )
+        if not session or not session.runs:
+            raise RuntimeError("The workflow session has no saved runs.")
+        print("Session:", session.session_id)
+        print("Saved runs:", len(session.runs))
+    finally:
+        await db.close()
 
 
 if __name__ == "__main__":

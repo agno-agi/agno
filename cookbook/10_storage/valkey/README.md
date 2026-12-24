@@ -1,32 +1,19 @@
-# Valkey Integration
+# Valkey
 
-Examples demonstrating Valkey integration with Agno agents, teams, and workflows.
+Install `valkey-glide-sync`. Set `STORAGE_VALKEY_HOST` to a local test server and optionally set `STORAGE_VALKEY_PORT` (default 6379). These examples assume a local instance without authentication. Keys use the `cookbook_storage` prefix.
 
-## Setup
+For the agent and team examples, install `openai` and set `OPENAI_API_KEY` for GPT-6.1 Terra. Model calls can incur charges. The command below needs no model key.
 
-```shell
-uv pip install valkey-glide-sync
+Run from the repository root in the [demo environment](../README.md).
 
-# Start Valkey container
-docker run --name my-valkey -p 6379:6379 -d valkey/valkey-bundle
+```bash
+.venvs/demo/bin/python cookbook/10_storage/valkey/valkey_for_workflow.py
 ```
 
-## Configuration
-
-```python
-from agno.agent import Agent
-from agno.db.valkey import ValkeyDb
-
-db = ValkeyDb(host="localhost", port=6379)
-
-agent = Agent(
-    db=db,
-    add_history_to_context=True,
-)
-```
+Look for the newsletter outline, a new session ID and one saved run. Change the topic in the workflow input and repeat.
 
 ## Examples
 
-- [`valkey_for_agent.py`](valkey_for_agent.py) - Agent with Valkey storage
-- [`valkey_for_team.py`](valkey_for_team.py) - Team with Valkey storage
-- [`valkey_for_workflow.py`](valkey_for_workflow.py) - Workflow with Valkey storage
+- [valkey_for_agent.py](valkey_for_agent.py) — Recall a travel plan across two calls and read its session from Valkey.
+- [valkey_for_team.py](valkey_for_team.py) — Save a structured team briefing in Valkey and read the session back.
+- [valkey_for_workflow.py](valkey_for_workflow.py) — Run a two-step content planner and read the workflow session from Valkey.

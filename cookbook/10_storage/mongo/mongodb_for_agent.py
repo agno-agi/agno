@@ -1,44 +1,31 @@
-"""Use MongoDb as the database for an agent.
+"""Recall a travel plan across two calls and read its session from MongoDB."""
 
-Run `uv pip install openai pymongo` to install dependencies
-
-Run a local MongoDB server using:
-```bash
-docker run -d \
-  --name local-mongo \
-  -p 27017:27017 \
-  -e MONGO_INITDB_ROOT_USERNAME=mongoadmin \
-  -e MONGO_INITDB_ROOT_PASSWORD=secret \
-  mongo
-```
-or use our script:
-```bash
-./cookbook/scripts/run_mongodb.sh
-```
-"""
+from os import environ
+from uuid import uuid4
 
 from agno.agent import Agent
+from agno.db.base import SessionType
 from agno.db.mongo import MongoDb
-from agno.tools.websearch import WebSearchTools
 
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-db_url = "mongodb://mongoadmin:secret@localhost:27017"
-db = MongoDb(db_url=db_url)
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-agent = Agent(
-    db=db,
-    tools=[WebSearchTools()],
-    add_history_to_context=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    agent.print_response("How many people live in Canada?")
-    agent.print_response("What is their national anthem called?")
+    session_id = uuid4().hex
+    db = MongoDb(db_url=environ["STORAGE_MONGO_URL"], db_name="cookbook_storage")
+
+    agent = Agent(model="openai:gpt-6.1-terra", db=db, add_history_to_context=True)
+
+    first = agent.run(
+        "I want to explore Lisbon by tram. Suggest a neighborhood.",
+        session_id=session_id,
+    )
+    first.raise_for_status()
+    print(first.content)
+
+    reply = agent.run("What city and transport did I choose?", session_id=session_id)
+    reply.raise_for_status()
+    print(reply.content)
+
+    session = db.get_session(session_id=session_id, session_type=SessionType.AGENT)
+    if not session or not session.runs:
+        raise RuntimeError("The agent session has no saved runs.")
+    print("Session:", session.session_id)
+    print("Saved runs:", len(session.runs))

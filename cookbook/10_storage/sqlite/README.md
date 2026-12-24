@@ -1,40 +1,21 @@
-# SQLite Integration
+# SQLite
 
-Examples demonstrating SQLite database integration with Agno agents, teams, and workflows.
+Install `sqlalchemy`. The example writes to `tmp/storage/sessions.db`. SQLite creates the file and tables on first use.
 
-## Configuration
+For the agent and team examples, install `openai` and set `OPENAI_API_KEY` for GPT-6.1 Terra. Model calls can incur charges. The command below needs no model key.
 
-```python
-from agno.agent import Agent
-from agno.db.sqlite import SqliteDb
+Run from the repository root in the [demo environment](../README.md).
 
-db = SqliteDb(db_file="path/to/database.db")
-
-agent = Agent(
-    db=db,
-    add_history_to_context=True,
-)
+```bash
+.venvs/demo/bin/python cookbook/10_storage/sqlite/sqlite_for_workflow.py
 ```
 
-## Async usage
-
-Agno also supports using your SQLite database asynchronously, via the `AsyncSqliteDb` class:
-
-```python
-from agno.agent import Agent
-from agno.db.sqlite import AsyncSqliteDb
-
-db = AsyncSqliteDb(db_file="path/to/database.db")
-
-agent = Agent(
-    db=db,
-    add_history_to_context=True,
-)
-```
+Look for the newsletter outline, a new session ID and one saved run. Change the topic in the workflow input and repeat.
 
 ## Examples
 
-- [`sqlite_for_agent.py`](sqlite_for_agent.py) - Agent with SQLite storage
-- [`sqlite_for_team.py`](sqlite_for_team.py) - Team with SQLite storage
-- [`sqlite_for_workflow.py`](sqlite_for_workflow.py) - Workflow with SQLite storage
+- [sqlite_for_agent.py](sqlite_for_agent.py) — Recall a travel plan across two calls and read its session from SQLite.
+- [sqlite_for_team.py](sqlite_for_team.py) — Save a structured team briefing in SQLite and read the session back.
+- [sqlite_for_workflow.py](sqlite_for_workflow.py) — Run a two-step content planner and read the workflow session from SQLite.
 
+See also the [async examples](async_sqlite/).

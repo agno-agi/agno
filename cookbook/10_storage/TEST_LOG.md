@@ -1,30 +1,102 @@
-# Test Log: 06_storage
+# Storage checks for `cookbook/10_storage`
 
-> Tests not yet run. Run each file and update this log.
+## Offline checks on 2026-12-24
+
+Each script ran twice from a temporary directory with network access blocked. Imports ran without credentials or file writes. All 57 examples and 19 package initializers passed the import check. Four local workflows and the shared engine example ran directly. The remaining examples used simulated models or services.
+
+Examples 01–04 used SQLite in place of PostgreSQL. Examples 05–11 used real SQLite and Agno media adapters with simulated model replies, HTTP downloads and cloud clients. The local adapter wrote real files. No remote object was created or deleted. Live behavior remains unverified.
 
 ### 01_persistent_session_storage.py
 
-**Status:** PENDING
+**Status:** PASS (offline)
 
-**Description:** Pending test coverage for `01_persistent_session_storage.py`.
+**Description:** Run this twice to append a new space fact to the same PostgreSQL team session.
 
----
+**Result:** The same team session grew from one run to two across two executions.
 
 ### 02_session_summary.py
 
-**Status:** PENDING
+**Status:** PASS (offline)
 
-**Description:** Pending test coverage for `02_session_summary.py`.
+**Description:** Read the summary Agno saves after two messages about a travel plan.
 
----
+**Result:** The saved session contained the simulated summary.
 
 ### 03_chat_history.py
 
-**Status:** PENDING
+**Status:** PASS (offline)
 
-**Description:** Pending test coverage for `03_chat_history.py`.
+**Description:** Compare the complete chat history with just the latest exchange.
 
----
+**Result:** The last run returned two messages from a four-message conversation.
+
+### 04_session_summary_limits.py
+
+**Status:** PASS (offline)
+
+**Description:** Compare summary input limits on identical conversations in separate sessions.
+
+**Result:** The last run selected two of four messages. The message limit selected three of four.
+
+### 05_media_storage_local.py
+
+**Status:** PASS (offline)
+
+**Description:** Inspect how LocalMediaStorage handles image bytes and optional URLs.
+
+**Result:** Local storage persisted bytes. URL-only input stayed remote unless persistence was enabled. A forced upload failure was reported.
+
+### 06_media_storage_s3.py
+
+**Status:** PASS (offline)
+
+**Description:** Inspect how S3MediaStorage handles image bytes and optional URLs.
+
+**Result:** The S3 adapter persisted bytes and distinguished a URL from a downloaded copy.
+
+### 07_media_storage_multiturn.py
+
+**Status:** PASS (offline)
+
+**Description:** Verify the S3 upload before asking about the image in a second turn.
+
+**Result:** The downloaded bytes matched the original before the follow-up turn.
+
+### 08_media_storage_gcs.py
+
+**Status:** PASS (offline)
+
+**Description:** Inspect how GCSMediaStorage handles image bytes and optional URLs.
+
+**Result:** The GCS adapter persisted bytes and distinguished a URL from a downloaded copy.
+
+### 09_media_storage_delete.py
+
+**Status:** PASS (offline)
+
+**Description:** Compare two session deletions using a new S3 prefix reserved for this run.
+
+**Result:** The object count went from two to two to one. An unrelated object survived. A missing opt-in was rejected.
+
+### 10_media_storage_workflow.py
+
+**Status:** PASS (offline)
+
+**Description:** Inspect the S3 reference for the image in a two-step caption workflow.
+
+**Result:** The two-step workflow saved an image reference.
+
+### 11_media_storage_file_generation.py
+
+**Status:** PASS (offline)
+
+**Description:** Generate a CSV and compare the returned bytes with its stored S3 copy.
+
+**Result:** The CSV tool ran and the saved copy matched the bytes read from storage.
+
+## Earlier versions
+
+These results describe previous scripts and configurations.
 
 ### 05_media_storage_local.py
 

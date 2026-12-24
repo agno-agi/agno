@@ -1,28 +1,19 @@
-# SurrealDB Integration
+# SurrealDB
 
-Examples demonstrating SurrealDB integration with Agno agents, teams, and workflows.
+Install `surrealdb`. Set `STORAGE_SURREAL_URL`, `STORAGE_SURREAL_USER` and `STORAGE_SURREAL_PASSWORD` for a test server. The client writes to the `storage` database in the `cookbook` namespace.
 
-## Setup
+For the agent and team examples, install `anthropic` and set `ANTHROPIC_API_KEY` for Claude. Model calls can incur charges. The command below needs no model key.
 
-```shell
-uv pip install surrealdb
+Run from the repository root in the [demo environment](../README.md).
+
+```bash
+.venvs/demo/bin/python cookbook/10_storage/surrealdb/surrealdb_for_workflow.py
 ```
 
-## Configuration
-
-```python
-credentials = { "username": "root", "password": "root" }
-db = SurrealDb(
-  None,                   # existing connection
-  "ws://localhost:8000",  # url
-  credentials,            # credentials
-  "agno_ns",              # namespace
-  "example_db",           # database
-)
-```
+Look for the newsletter outline, a new session ID and one saved run. Change the topic in the workflow input and repeat.
 
 ## Examples
 
-- [`surrealdb_for_agent.py`](surrealdb_for_agent.py) - Agent with SurrealDB storage
-- [`surrealdb_for_team.py`](surrealdb_for_team.py) - Team with SurrealDB storage
-- [`surrealdb_for_workflow.py`](surrealdb_for_workflow.py) - Workflow with SurrealDB storage
+- [surrealdb_for_agent.py](surrealdb_for_agent.py) — Recall a travel plan across two calls and read its session from SurrealDB.
+- [surrealdb_for_team.py](surrealdb_for_team.py) — Save a structured team briefing in SurrealDB and read the session back.
+- [surrealdb_for_workflow.py](surrealdb_for_workflow.py) — Run a two-step content planner and read the workflow session from SurrealDB.

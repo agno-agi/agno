@@ -1,91 +1,68 @@
-# Database Integration
+# Storage
 
-This directory contains examples demonstrating how to integrate various databases with Agno agents, teams, and workflows for persistent storage.
+Start with [a two-step workflow](sqlite/sqlite_for_workflow.py). Both steps are Python functions. The script writes a session to `tmp/storage/sessions.db`, reads it back and prints the run count. It needs SQLAlchemy and works without provider credentials.
 
-## Setup
+From the repository root, run `./scripts/demo_setup.sh` if you need the demo environment, then run the example.
 
-```shell
-# Install required database drivers based on your choice
-uv pip install psycopg2-binary  # PostgreSQL
-uv pip install pymongo         # MongoDB
-uv pip install mysql-connector-python  # MySQL
-uv pip install redis           # Redis
-uv pip install valkey-glide-sync  # Valkey
-uv pip install google-cloud-firestore  # Firestore
-uv pip install boto3           # DynamoDB
-uv pip install singlestoredb   # SingleStore
-uv pip install google-cloud-storage  # GCS
+```bash
+.venvs/demo/bin/python cookbook/10_storage/sqlite/sqlite_for_workflow.py
 ```
 
-Navigate to the specific integration directory for detailed documentation and examples.
+Look for a Monday newsletter outline and one saved run. Change the topic and run it again. Each execution creates a new session.
 
-## Basic Integration
+## Choose a backend
 
-```python
-from agno.agent import Agent
-from agno.db.postgres import PostgresDb
+Agent examples use a follow-up question to exercise conversation history. Teams save a structured briefing. Workflows show how to retrieve the stored run. Agent and team requests can incur provider charges. The async MySQL workflow also makes model calls. External databases require an isolated test instance with permission to create tables or collections and write records.
 
-db = PostgresDb(db_url="postgresql+psycopg://user:password@localhost:5432/dbname")
+- Local storage — [in memory](in_memory/), [JSON](json_db/), [SQLite](sqlite/) and [async SQLite](sqlite/async_sqlite/).
+- SQL servers — [PostgreSQL](postgres/), [async PostgreSQL](postgres/async_postgres/), [MySQL](mysql/), [async MySQL](mysql/async_mysql/) and [SingleStore](singlestore/).
+- Other stores — [MongoDB](mongo/), [async MongoDB](mongo/async_mongo/), [Redis](redis/), [Valkey](valkey/), [SurrealDB](surrealdb/), [DynamoDB](dynamodb/), [Firestore](firestore/) and [Google Cloud Storage](gcs/).
+- [More SQLite examples](examples/) cover user and session IDs and custom table names.
 
-agent = Agent(
-    db=db,
-    add_history_to_context=True,
-)
+## Save and retrieve conversations
+
+Install `openai` and set `OPENAI_API_KEY` for GPT-6.1 Terra. Follow [PostgreSQL setup](postgres/) and set `STORAGE_POSTGRES_URL`. The scripts write to the test database. Summaries require additional model calls.
+
+```bash
+.venvs/demo/bin/python cookbook/10_storage/01_persistent_session_storage.py
 ```
 
-## Supported Databases
+1. [Reuse a team session](01_persistent_session_storage.py). Run twice to see the saved run count increase. Set `STORAGE_SESSION_ID` to a new value to start over.
+2. [Read a saved summary](02_session_summary.py) after two turns.
+3. [Read chat history](03_chat_history.py) and compare the last turn with the full conversation.
+4. [Compare summary limits](04_session_summary_limits.py). The summary manager selects the last run or the last three messages from matching conversations. Both sessions retain all their runs.
 
-- [`postgres`](postgres/) - PostgreSQL relational database integration
-- [`sqlite`](sqlite/) - SQLite lightweight database integration
-- [`mongo`](mongo/) - MongoDB document database integration
-- [`mysql`](mysql/) - MySQL relational database integration
-- [`redis`](redis/) - Redis in-memory data structure store integration
-- [`valkey`](valkey/) - Valkey in-memory data structure store integration
-- [`singlestore`](singlestore/) - SingleStore distributed SQL database integration
-- [`firestore`](firestore/) - Google Cloud Firestore NoSQL database integration
-- [`dynamodb`](dynamodb/) - AWS DynamoDB NoSQL database integration
-- [`json_db`](json_db/) - JSON file-based storage integration
-- [`gcs`](gcs/) - Google Cloud Storage JSON blob integration
-- [`in_memory`](in_memory/) - In-memory storage with optional persistence hooks
+## Store media
 
-## Session Management
+The scripts below send the [sample diagram](../04_workflows/assets/step_io_flow.png) or a file request to OpenAI. They need `openai`, `sqlalchemy` and `OPENAI_API_KEY`. To use another PNG, set `MEDIA_IMAGE_PATH` to a file you can share. Session rows stay in `tmp/storage/media.db` except for the deletion example, which uses in-memory SQLite. If an upload fails, a row may still contain the original inline bytes.
 
-- [`in_memory_storage_for_agent.py`](in_memory/in_memory_storage_for_agent.py) - Basic session handling
-- [`01_persistent_session_storage.py`](01_persistent_session_storage.py) - Database persistence
-- [`02_session_summary.py`](02_session_summary.py) - Session summarization
-- [`03_chat_history.py`](03_chat_history.py) - Chat history management
-- [`04_session_summary_limits.py`](04_session_summary_limits.py) - Session summary limits (last_n_runs / conversation_limit)
-
-## Media Storage
-
-Offload media content (images, audio, video, files) to external storage and keep only lightweight references in the database.
-
-The S3 and GCS backends need their optional dependencies:
-
-```shell
-uv pip install 'agno[s3]'   # S3 (boto3 + aioboto3)
-uv pip install 'agno[gcs]'  # GCS (google-cloud-storage)
+```bash
+.venvs/demo/bin/python cookbook/10_storage/05_media_storage_local.py
 ```
 
-- [`05_media_storage_local.py`](05_media_storage_local.py) - Offload media to the local filesystem (LocalMediaStorage)
-- [`06_media_storage_s3.py`](06_media_storage_s3.py) - Offload media to S3-compatible object storage (S3MediaStorage)
-- [`07_media_storage_multiturn.py`](07_media_storage_multiturn.py) - Multi-turn media reuse: offload on turn 1, reference reloaded on turn 2
-- [`08_media_storage_gcs.py`](08_media_storage_gcs.py) - Offload media to Google Cloud Storage (GCSMediaStorage)
-- [`09_media_storage_delete.py`](09_media_storage_delete.py) - Delete a session's stored objects along with its rows (delete_media=True)
-- [`10_media_storage_workflow.py`](10_media_storage_workflow.py) - Offload media across a workflow's steps (S3)
-- [`11_media_storage_file_generation.py`](11_media_storage_file_generation.py) - Offload files the agent generates, and read one back with get_content_bytes(storage=...)
+Inspect the storage key and byte count. [Local storage](05_media_storage_local.py) writes under `tmp/storage/media/`. For the local, S3 or GCS example, try `--url` with a trusted public HTTPS image. Add `--persist-url` to download and store a copy. Do not use private or signed links.
 
-### Enable this only after the whole fleet is upgraded
+### Cloud setup
 
-Turning media storage on is a one-way door. There is no schema change — no new table, no new
-column, no migration — but the shape of the media inside the existing column changes: an
-offloaded image carries a `media_reference` and no `content`.
+Use an existing, private test bucket. Object operations and model requests can incur charges. Objects under `cookbook/media/<session_id>/` remain after each run. Keep session data and any signed links private.
 
-A reader that predates this feature validates that media has one of `url`, `filepath`, or
-`content`, and an offloaded image has none of the three. It does not skip that image, it
-raises — so one offloaded row makes `get_sessions()` fail for the whole session list,
-including clean sessions written before the upgrade.
+- For S3, install `boto3`, use an AWS profile or role with object read and write access, set `MEDIA_S3_BUCKET` and configure your region with `AWS_REGION` or your profile.
+- For GCS, install `google-cloud-storage`, set `MEDIA_GCS_BUCKET` and configure Application Default Credentials with object read and write access. Set `GCP_PROJECT` if needed. Generating signed links may require signing credentials.
 
-New code reads old rows fine, so the upgrade direction is safe. The rollback direction is not.
-Roll the release out everywhere first, then enable `media_storage` — and expect that once rows
-carry references, going back to an older build leaves that media unreadable until you return.
+| Example | What to inspect |
+| --- | --- |
+| [S3 upload](06_media_storage_s3.py) | The object key and size stored in the session |
+| [Second turn](07_media_storage_multiturn.py) | Downloaded bytes match the first image before the follow-up question |
+| [GCS upload](08_media_storage_gcs.py) | The GCS reference after a successful upload |
+| [Caption workflow](10_media_storage_workflow.py) | The stored image reference after two text-producing steps |
+| [CSV generation](11_media_storage_file_generation.py) | A byte-for-byte copy under `tmp/storage/<session_id>/planets.csv` |
+
+### Deletion example
+
+[Session deletion](09_media_storage_delete.py) requires the explicit `--delete-example` flag plus permission to list the example prefix and delete S3 objects. It creates two fresh sessions and images under a unique `cookbook/delete-demo/` prefix, deletes both sessions and requests object cleanup only for the second one. Expect two objects after default deletion and one after the sweep. Cleanup is best effort. Check the printed prefix for remaining objects, including earlier versions if the bucket uses versioning.
+
+### Upgrade before enabling media storage
+
+A stored reference changes the shape of media inside an existing column. Older readers may require a URL, path or inline bytes and can reject an entire session list when one row contains only a reference. Upgrade all readers before enabling media storage. Once you write references, rolling back to an older reader can make those rows unreadable.
+
+See the [test log](TEST_LOG.md) for local coverage and service gaps.

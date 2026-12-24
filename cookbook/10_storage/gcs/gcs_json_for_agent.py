@@ -1,74 +1,35 @@
-"""
-GCS JSON Storage for Agent
-==========================
+"""Recall a travel plan across two calls and read its session from Google Cloud Storage."""
 
-Demonstrates using GcsJsonDb as the session storage backend for an Agno agent.
-"""
+from os import environ
+from uuid import uuid4
 
-import uuid
-
-import google.auth
 from agno.agent import Agent
 from agno.db.base import SessionType
 from agno.db.gcs_json import GcsJsonDb
-from agno.tools.websearch import WebSearchTools
 
-DEBUG_MODE = False
-
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-# Obtain the default credentials and project id from your gcloud CLI session.
-credentials, project_id = google.auth.default()
-
-# Generate a unique bucket name using a base name and a UUID4 suffix.
-base_bucket_name = "example-gcs-bucket"
-unique_bucket_name = f"{base_bucket_name}-{uuid.uuid4().hex[:12]}"
-
-# Initialize GCSJsonDb with explicit credentials, unique bucket name, and project.
-db = GcsJsonDb(
-    bucket_name=unique_bucket_name,
-    prefix="agent/",
-    project=project_id,
-    credentials=credentials,
-)
-
-# ---------------------------------------------------------------------------
-# Create Agents
-# ---------------------------------------------------------------------------
-# Initialize Agno agent1 with the new storage backend and a web search tool.
-agent1 = Agent(
-    db=db,
-    tools=[WebSearchTools()],
-    add_history_to_context=True,
-    debug_mode=DEBUG_MODE,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agents
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    print(f"Using bucket: {unique_bucket_name}")
-
-    # Execute sample queries.
-    agent1.print_response("How many people live in Canada?")
-    agent1.print_response("What is their national anthem called?")
-
-    # Create a new agent and continue the existing conversation.
-    agent2 = Agent(
-        db=db,
-        session_id=agent1.session_id,
-        tools=[WebSearchTools()],
-        add_history_to_context=True,
-        debug_mode=DEBUG_MODE,
+    session_id = uuid4().hex
+    db = GcsJsonDb(
+        bucket_name=environ["STORAGE_GCS_BUCKET"],
+        prefix=f"cookbook/sessions/{session_id}/",
     )
-    agent2.print_response("What's the name of the country we discussed?")
-    agent2.print_response("What is that country's national sport?")
 
-    # After running agent1, print bucket content: session IDs and memory.
-    if DEBUG_MODE:
-        print(f"\nBucket {db.bucket_name} contents:")
-        sessions = db.get_sessions(session_type=SessionType.AGENT)
-        for session in sessions:
-            print(f"Session {session.session_id}:\n\t{session.memory}")  # type: ignore
-            print("-" * 40)
+    planner = Agent(model="openai:gpt-6.1-terra", db=db, add_history_to_context=True)
+    first = planner.run(
+        "I want to explore Lisbon by tram. Suggest a neighborhood.",
+        session_id=session_id,
+    )
+    first.raise_for_status()
+    print(first.content)
+
+    # A new agent can recover the same conversation from the bucket.
+    guide = Agent(model="openai:gpt-6.1-terra", db=db, add_history_to_context=True)
+    reply = guide.run("What city and transport did I choose?", session_id=session_id)
+    reply.raise_for_status()
+    print(reply.content)
+
+    session = db.get_session(session_id=session_id, session_type=SessionType.AGENT)
+    if not session or not session.runs:
+        raise RuntimeError("The agent session has no saved runs.")
+    print("Session:", session.session_id)
+    print("Saved runs:", len(session.runs))

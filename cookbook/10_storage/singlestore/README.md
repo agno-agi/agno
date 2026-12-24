@@ -1,40 +1,18 @@
-# SingleStore Integration
+# SingleStore
 
-Examples demonstrating SingleStore database integration with Agno agents and teams.
+Install `sqlalchemy` and `pymysql`. Set `STORAGE_SINGLESTORE_URL` to a SQLAlchemy URL using `mysql+pymysql://` for a disposable SingleStore database. The client can create tables and write session data. Verify connection security for your deployment before using sensitive data.
 
-## Setup
+For the agent and team examples, install `openai` and set `OPENAI_API_KEY` for GPT-6.1 Terra. Model calls can incur charges.
 
-```shell
-uv pip install pymysql sqlalchemy
+Run from the repository root in the [demo environment](../README.md).
+
+```bash
+.venvs/demo/bin/python cookbook/10_storage/singlestore/singlestore_for_agent.py
 ```
 
-## Configuration
-
-```python
-from agno.agent import Agent
-from agno.db.singlestore.singlestore import SingleStoreDb
-
-# Using environment variables
-USERNAME = getenv("SINGLESTORE_USERNAME")
-PASSWORD = getenv("SINGLESTORE_PASSWORD") 
-HOST = getenv("SINGLESTORE_HOST")
-PORT = getenv("SINGLESTORE_PORT")
-DATABASE = getenv("SINGLESTORE_DATABASE")
-
-db_url = f"mysql+pymysql://{USERNAME}:{PASSWORD}@{HOST}:{PORT}/{DATABASE}?charset=utf8mb4"
-
-# Or using direct connection string
-db_url = "mysql+pymysql://username:password@host:3306/database?charset=utf8mb4"
-
-db = SingleStoreDb(db_url=db_url)
-
-agent = Agent(
-    db=db,
-    add_history_to_context=True,
-)
-```
+Look for Lisbon and the tram in the second reply, then two saved runs. Change the city in the first message and repeat.
 
 ## Examples
 
-- [`singlestore_for_agent.py`](singlestore_for_agent.py) - Agent with SingleStore storage
-- [`singlestore_for_team.py`](singlestore_for_team.py) - Team with SingleStore storage
+- [singlestore_for_agent.py](singlestore_for_agent.py) — Recall a travel plan across two calls and read its session from SingleStore.
+- [singlestore_for_team.py](singlestore_for_team.py) — Save a structured team briefing in SingleStore and read the session back.

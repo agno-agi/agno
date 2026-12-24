@@ -1,63 +1,29 @@
-"""
-Multi-User Multi-Session
-========================
+"""Switch between two users and return to the first conversation."""
 
-Demonstrates handling multiple users and sessions with SQLite-backed agent storage.
-"""
+from uuid import uuid4
 
 from agno.agent import Agent
+from agno.db.base import SessionType
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIChat
 
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-db = SqliteDb(db_file="tmp/data.db")
-user_1_id = "user_101"
-user_2_id = "user_102"
-user_1_session_id = "session_101"
-user_2_session_id = "session_102"
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-agent = Agent(
-    model=OpenAIChat(id="gpt-5.2"),
-    db=db,
-    update_memory_on_run=True,
-    add_history_to_context=True,
-    num_history_runs=3,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # Start the session with user 1
-    agent.print_response(
-        "Tell me a 5 second short story about a robot.",
-        user_id=user_1_id,
-        session_id=user_1_session_id,
-    )
-    # Continue the session with user 1
-    agent.print_response(
-        "Now tell me a joke.", user_id=user_1_id, session_id=user_1_session_id
-    )
+    db = SqliteDb(db_file="tmp/storage/travel.db")
+    agent = Agent(model="openai:gpt-6.1-terra", db=db, add_history_to_context=True)
+    lisbon = uuid4().hex
+    vienna = uuid4().hex
+    for user_id, session_id, message in [
+        ("alex", lisbon, "I want to visit Lisbon. Suggest one neighborhood."),
+        ("sam", vienna, "I want to visit Vienna. Suggest one museum."),
+        ("alex", lisbon, "Which city did I choose?"),
+    ]:
+        result = agent.run(message, user_id=user_id, session_id=session_id)
+        result.raise_for_status()
+        print(user_id, result.content)
 
-    # Start the session with user 2
-    agent.print_response(
-        "Tell me about quantum physics.",
-        user_id=user_2_id,
-        session_id=user_2_session_id,
-    )
-    # Continue the session with user 2
-    agent.print_response(
-        "What is the speed of light?", user_id=user_2_id, session_id=user_2_session_id
-    )
-
-    # Ask the agent to give a summary of the conversation, this will use the history from the previous messages
-    agent.print_response(
-        "Give me a summary of our conversation.",
-        user_id=user_1_id,
-        session_id=user_1_session_id,
-    )
+    for user_id, session_id in [("alex", lisbon), ("sam", vienna)]:
+        saved = db.get_session(
+            session_id=session_id, user_id=user_id, session_type=SessionType.AGENT
+        )
+        if not saved or not saved.runs:
+            raise RuntimeError("No runs for the selected user and session.")
+        print(user_id, "saved runs:", len(saved.runs))

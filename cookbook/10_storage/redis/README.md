@@ -1,32 +1,19 @@
-# Redis Integration
+# Redis
 
-Examples demonstrating Redis integration with Agno agents, teams, and workflows.
+Install `redis`. Set `STORAGE_REDIS_URL` to a dedicated test Redis instance. Use `rediss://` if the instance requires TLS. The example writes keys under the `cookbook_storage` prefix.
 
-## Setup
+For the agent and team examples, install `openai` and set `OPENAI_API_KEY` for GPT-6.1 Terra. Model calls can incur charges. The command below needs no model key.
 
-```shell
-uv pip install redis
+Run from the repository root in the [demo environment](../README.md).
 
-# Start Redis container
-docker run --name my-redis -p 6379:6379 -d redis
+```bash
+.venvs/demo/bin/python cookbook/10_storage/redis/redis_for_workflow.py
 ```
 
-## Configuration
-
-```python
-from agno.agent import Agent
-from agno.db.redis import RedisDb
-
-db = RedisDb(db_url="redis://localhost:6379")
-
-agent = Agent(
-    db=db,
-    add_history_to_context=True,
-)
-```
+Look for the newsletter outline, a new session ID and one saved run. Change the topic in the workflow input and repeat.
 
 ## Examples
 
-- [`redis_for_agent.py`](redis_for_agent.py) - Agent with Redis storage
-- [`redis_for_team.py`](redis_for_team.py) - Team with Redis storage
-- [`redis_for_workflow.py`](redis_for_workflow.py) - Workflow with Redis storage
+- [redis_for_agent.py](redis_for_agent.py) — Recall a travel plan across two calls and read its session from Redis.
+- [redis_for_team.py](redis_for_team.py) — Save a structured team briefing in Redis and read the session back.
+- [redis_for_workflow.py](redis_for_workflow.py) — Run a two-step content planner and read the workflow session from Redis.

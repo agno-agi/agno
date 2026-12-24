@@ -1,12 +1,25 @@
-# PostgreSQL Integration
+# PostgreSQL
 
-Examples demonstrating PostgreSQL database integration with Agno agents, teams, and workflows.
+Install `sqlalchemy` and `psycopg[binary]`. The engine example configures a pool without opening a connection. For the storage examples, set `STORAGE_POSTGRES_URL` to a dedicated test database using `postgresql+psycopg://`. Allow the account to create the example schema and tables and write session data.
 
-## Setup
+For the agent and team examples, install `openai` and set `OPENAI_API_KEY` for GPT-6.1 Terra. Model calls can incur charges. The command below needs no model key.
 
-```shell
-uv pip install "psycopg[binary]"
+Run from the repository root in the [demo environment](../README.md).
+
+```bash
+.venvs/demo/bin/python cookbook/10_storage/postgres/shared_engine.py
 ```
+
+Look for `True` when the filesystem borrows the same pool. Try the workflow example with a test database and inspect the saved session.
+
+## Examples
+
+- [postgres_for_agent.py](postgres_for_agent.py) — Recall a travel plan across two calls and read its session from PostgreSQL.
+- [postgres_for_team.py](postgres_for_team.py) — Save a structured team briefing in PostgreSQL and read the session back.
+- [postgres_for_workflow.py](postgres_for_workflow.py) — Run a two-step content planner and read the workflow session from PostgreSQL.
+- [shared_engine.py](shared_engine.py) — Share a PostgreSQL engine with a filesystem without opening a connection.
+
+See also the [async examples](async_postgres/).
 
 ## Configuration
 
@@ -16,9 +29,10 @@ from os import environ
 from agno.agent import Agent
 from agno.db.postgres import PostgresDb
 
-db = PostgresDb(id="app-db", db_url=environ["DATABASE_URL"])
+db = PostgresDb(id="app-db", db_url=environ["STORAGE_POSTGRES_URL"])
 
 agent = Agent(
+    model="openai:gpt-6.1-terra",
     db=db,
     add_history_to_context=True,
 )
@@ -60,38 +74,18 @@ Existing rows, logs and backups are unchanged. Rotate exposed credentials
 and handle historical copies according to your retention policy. No schema
 migration is required.
 
-## Async usage
-
-Agno also supports using your PostgreSQL database asynchronously, via the `AsyncPostgresDb` class:
-
-```python
-from agno.agent import Agent
-from agno.db.postgres import AsyncPostgresDb
-
-db = AsyncPostgresDb(db_url="postgresql+psycopg://username:password@localhost:5432/database")
-
-agent = Agent(
-    db=db,
-    add_history_to_context=True,
-)
-```
-
-## Examples
-
-- [`postgres_for_agent.py`](postgres_for_agent.py) - Agent with PostgreSQL storage
-- [`postgres_for_team.py`](postgres_for_team.py) - Team with PostgreSQL storage
-- [`postgres_for_workflow.py`](postgres_for_workflow.py) - Workflow with PostgreSQL storage
-
 ## Shared engine configuration
 
 Use `create_postgres_engine` when storage and application SQL need the same pool:
 
 ```python
+from os import environ
+
 from agno.db.postgres import PostgresDb, create_postgres_engine
 from agno.fs.db import DbFileSystem
 
 engine = create_postgres_engine(
-    "postgresql://username:password@localhost:5432/database",
+    environ["STORAGE_POSTGRES_URL"],
     connect_args={"connect_timeout": 5},
 )
 db = PostgresDb(id="app-db", db_engine=engine)
@@ -173,5 +167,3 @@ With Psycopg 3, this mode also turns off automatic prepared statements, which
 fail when the pooler switches backends without tracking them. If your pooler
 tracks them, set `prepare_threshold` in `connect_args` to turn them back on.
 Other drivers, such as asyncpg, need their own settings.
-
-- [`shared_engine.py`](shared_engine.py) - Configure and share a pool without connecting

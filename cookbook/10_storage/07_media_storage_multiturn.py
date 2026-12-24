@@ -1,71 +1,59 @@
-"""
-Multi-turn Media Storage
-========================
+"""Verify the S3 upload before asking about the image in a second turn."""
 
-Demonstrates a multi-turn conversation over offloaded media. Turn 1 uploads the image to S3
-and keeps only a MediaReference; turn 2 asks about it without re-attaching it. The stored
-reference is re-signed on read, so the model fetches the image from S3 and the bytes never
-travel back through the database.
+from os import environ
+from pathlib import Path
+from uuid import uuid4
 
-store=False keeps history client-side; OpenAIResponses would otherwise chain turns via
-previous_response_id and turn 2 would send no image at all.
-
-Requirements:
-- uv pip install 'agno[s3]'
-- AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_REGION
-- Set MEDIA_S3_BUCKET to the destination bucket
-"""
-
-import os
-
-import httpx
 from agno.agent import Agent
+from agno.db.base import SessionType
 from agno.db.sqlite import SqliteDb
 from agno.media import Image
 from agno.media.storage import S3MediaStorage
 from agno.models.openai import OpenAIResponses
 
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-DB_FILE = "tmp/multiturn.db"
-IMAGE_URL = "https://picsum.photos/id/15/800/600.jpg"
-
-bucket = os.getenv("MEDIA_S3_BUCKET")
-if not bucket:
-    raise ValueError("MEDIA_S3_BUCKET must be set to the destination S3 bucket")
-
-storage = S3MediaStorage(
-    bucket=bucket,
-    region=os.getenv("AWS_REGION"),
-    prefix="agno/media/",
-    presigned_url_expiry=3600,  # 1 hour
-)
-
-# ---------------------------------------------------------------------------
-# Create the Agent
-# ---------------------------------------------------------------------------
-agent = Agent(
-    model=OpenAIResponses(
-        id="gpt-5.5", store=False
-    ),  # keep history client-side, see docstring
-    media_storage=storage,
-    db=SqliteDb(db_file=DB_FILE),
-    session_id="multiturn-session",
-    add_history_to_context=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run the Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    image_bytes = httpx.get(IMAGE_URL, follow_redirects=True).content
-
-    # Turn 1: send the image and ask about it
-    agent.print_response(
-        "What do you see in this image?",
-        images=[Image(content=image_bytes, format="jpeg", mime_type="image/jpeg")],
+    session_id = uuid4().hex
+    storage = S3MediaStorage(
+        bucket=environ["MEDIA_S3_BUCKET"],
+        region=environ.get("AWS_REGION"),
+        prefix=f"cookbook/media/{session_id}/",
     )
+    db = SqliteDb(db_file="tmp/storage/media.db")
 
-    # Turn 2: ask again without re-attaching it — the reference is re-signed for the model
-    agent.print_response("What was the image about?")
+    sample = (
+        Path(__file__).resolve().parents[1] / "04_workflows/assets/step_io_flow.png"
+    )
+    image_path = Path(environ.get("MEDIA_IMAGE_PATH", sample))
+
+    agent = Agent(
+        model=OpenAIResponses(id="gpt-6.1-terra", store=False),
+        db=db,
+        media_storage=storage,
+        add_history_to_context=True,
+    )
+    data = image_path.read_bytes()
+    first = agent.run(
+        "Describe the diagram.",
+        session_id=session_id,
+        images=[Image(content=data, mime_type="image/png", format="png")],
+    )
+    first.raise_for_status()
+    print(first.content)
+    saved = db.get_session(session_id=session_id, session_type=SessionType.AGENT)
+    if (
+        not saved
+        or not saved.runs
+        or not saved.runs[0].input
+        or not saved.runs[0].input.images
+    ):
+        raise RuntimeError("The image was not saved.")
+    ref = saved.runs[0].input.images[0].media_reference
+    if not ref or storage.download(ref.storage_key) != data:
+        raise RuntimeError("Could not verify the stored image.")
+    print("Verified S3 key:", ref.storage_key)
+
+    second = agent.run(
+        "What is the first step shown in the diagram?", session_id=session_id
+    )
+    second.raise_for_status()
+    print(second.content)

@@ -1,28 +1,29 @@
-# Test Log: sqlite
+# Storage checks for `cookbook/10_storage/sqlite`
 
-> Tests not yet run. Run each file and update this log.
+## Offline checks on 2026-12-24
+
+Each script ran twice from a temporary directory with network access blocked. Imports ran without credentials or file writes. The examples used real SQLite files. Forced agent and team failures propagated to the caller. Model replies were simulated wherever needed.
 
 ### sqlite_for_agent.py
 
-**Status:** PENDING
+**Status:** PASS (offline)
 
-**Description:** Pending test coverage for `sqlite_for_agent.py`.
+**Description:** Recall a travel plan across two calls and read its session from SQLite.
 
----
+**Result:** The saved session contained two runs.
 
 ### sqlite_for_team.py
 
-**Status:** PENDING
+**Status:** PASS (offline)
 
-**Description:** Pending test coverage for `sqlite_for_team.py`.
+**Description:** Save a structured team briefing in SQLite and read the session back.
 
----
+**Result:** The team returned a structured article and read back the saved run. Live delegation was not exercised.
 
 ### sqlite_for_workflow.py
 
-**Status:** PENDING
+**Status:** PASS (offline)
 
-**Description:** Pending test coverage for `sqlite_for_workflow.py`.
+**Description:** Run a two-step content planner and read the workflow session from SQLite.
 
----
-
+**Result:** The two Python steps produced the newsletter outline and read back one saved run without a model.

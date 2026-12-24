@@ -1,85 +1,77 @@
-"""
-Deleting Offloaded Media
-========================
+"""Compare two session deletions using a new S3 prefix reserved for this run."""
 
-Demonstrates deleting a session's stored media along with its rows. Offloaded media outlives
-the session by default, because the reference in the row is the only record of which object
-belongs to which session — delete the rows first and nothing can find the objects again.
+from argparse import ArgumentParser
+from os import environ
+from pathlib import Path
+from uuid import uuid4
 
-Pass delete_media=True and the keys are read before the rows, then the objects are swept.
-The same flag exists on Agent, Team and Workflow, sync and async.
-
-Requirements:
-- uv pip install 'agno[s3]'
-- AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_REGION
-- Set MEDIA_S3_BUCKET to the destination bucket
-Run: .venvs/demo/bin/python cookbook/06_storage/09_media_storage_delete.py
-"""
-
-import os
-
-import httpx
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
 from agno.media import Image
-from agno.media.storage.s3 import S3MediaStorage
-from agno.models.openai import OpenAIResponses
-
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-DB_FILE = "tmp/media_delete.db"
-PREFIX = "agno/media_delete/"
-IMAGE_URL = "https://picsum.photos/id/15/800/600.jpg"
-
-bucket = os.getenv("MEDIA_S3_BUCKET")
-if not bucket:
-    raise ValueError("MEDIA_S3_BUCKET must be set to the destination S3 bucket")
-
-storage = S3MediaStorage(
-    bucket=bucket,
-    region=os.getenv("AWS_REGION"),
-    prefix=PREFIX,
-    presigned_url_expiry=3600,  # 1 hour
-)
-
-agent = Agent(
-    model=OpenAIResponses(id="gpt-5.5"),
-    media_storage=storage,
-    db=SqliteDb(db_file=DB_FILE),
-)
+from agno.media.storage import S3MediaStorage
 
 
-def stored_keys() -> list:
+def stored_keys(client, bucket: str, prefix: str) -> list[str]:
+    listing = client.list_objects_v2(Bucket=bucket, Prefix=prefix)
+    return [item["Key"] for item in listing.get("Contents", [])]
+
+
+if __name__ == "__main__":
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--delete-example",
+        action="store_true",
+        help="Create two sample sessions, delete both and sweep the second image.",
+    )
+    args = parser.parse_args()
+    if not args.delete_example:
+        parser.error(
+            "Use --delete-example with a disposable bucket. One image will remain."
+        )
+
     import boto3
 
-    client = boto3.client("s3", region_name=os.getenv("AWS_REGION"))
-    listing = client.list_objects_v2(Bucket=bucket, Prefix=PREFIX)
-    return sorted(obj["Key"] for obj in listing.get("Contents", []))
+    bucket = environ["MEDIA_S3_BUCKET"]
+    region = environ.get("AWS_REGION")
+    prefix = f"cookbook/delete-demo/{uuid4().hex}/"
+    client = boto3.client("s3", region_name=region)
+    storage = S3MediaStorage(bucket=bucket, region=region, prefix=prefix)
+    db = SqliteDb(db_url="sqlite:///:memory:")
+    agent = Agent(model="openai:gpt-6.1-terra", db=db, media_storage=storage)
 
-
-def describe(session_id: str, image_bytes: bytes) -> None:
-    agent.run(
-        "What do you see in this image?",
-        session_id=session_id,
-        images=[Image(content=image_bytes, format="jpeg", mime_type="image/jpeg")],
+    sample = (
+        Path(__file__).resolve().parents[1] / "04_workflows/assets/step_io_flow.png"
     )
+    image_path = Path(environ.get("MEDIA_IMAGE_PATH", sample))
 
+    print("Example prefix:", prefix)
+    keep = uuid4().hex
+    sweep = uuid4().hex
+    for session_id in [keep, sweep]:
+        response = agent.run(
+            "Describe the diagram in a sentence.",
+            session_id=session_id,
+            images=[
+                Image(
+                    content=image_path.read_bytes(), mime_type="image/png", format="png"
+                )
+            ],
+        )
+        response.raise_for_status()
 
-# ---------------------------------------------------------------------------
-# Run the Agent
-# ---------------------------------------------------------------------------
-if __name__ == "__main__":
-    image_bytes = httpx.get(IMAGE_URL, follow_redirects=True).content
-    describe("keeps-media", image_bytes)
-    describe("sweeps-media", image_bytes)
-    print("Stored in S3 after two sessions:", len(stored_keys()))
-
-    # Without the flag the rows go and the objects stay
-    agent.delete_session(session_id="keeps-media")
-    print("After deleting one session without the flag:", len(stored_keys()))
-
-    # With it, the keys are read off the rows first, then the objects are swept
-    agent.delete_session(session_id="sweeps-media", delete_media=True)
-    print("After deleting the other with delete_media=True:", len(stored_keys()))
-    print("Left behind:", stored_keys())
+    before = stored_keys(client, bucket, prefix)
+    if len(before) != 2:
+        raise RuntimeError("Expected two offloaded images. Check this example prefix.")
+    print("Before deleting sessions:", len(before))
+    agent.delete_session(session_id=keep)
+    retained = stored_keys(client, bucket, prefix)
+    print("After default deletion:", len(retained))
+    if set(retained) != set(before):
+        raise RuntimeError("Expected both images to remain after default deletion.")
+    agent.delete_session(session_id=sweep, delete_media=True)
+    remaining = stored_keys(client, bucket, prefix)
+    print("Remaining keys:", remaining)
+    if len(remaining) != 1:
+        raise RuntimeError(
+            "Object cleanup is best effort. Inspect this example prefix."
+        )

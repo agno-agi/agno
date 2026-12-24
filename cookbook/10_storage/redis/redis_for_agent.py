@@ -1,46 +1,31 @@
-"""
-Example showing how to use Redis as the database for an agent.
+"""Recall a travel plan across two calls and read its session from Redis."""
 
-Run `uv pip install redis openai ddgs` to install the dependency.
-
-We can start Redis locally using docker:
-1. Start Redis container
-`docker run --name my-redis -p 6379:6379 -d redis`
-
-2. Verify container is running
-`docker ps`
-
-3. Run the file
-`python cookbook/06_storage/redis/redis_for_agent.py`
-"""
+from os import environ
+from uuid import uuid4
 
 from agno.agent import Agent
 from agno.db.base import SessionType
 from agno.db.redis import RedisDb
-from agno.tools.websearch import WebSearchTools
 
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-db = RedisDb(db_url="redis://localhost:6379")
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-agent = Agent(
-    db=db,
-    tools=[WebSearchTools()],
-    add_history_to_context=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    agent.print_response("How many people live in Canada?")
-    agent.print_response("What is their national anthem called?")
+    session_id = uuid4().hex
+    db = RedisDb(db_url=environ["STORAGE_REDIS_URL"], db_prefix="cookbook_storage")
 
-    # Verify db contents
-    print("\nVerifying db contents...")
-    all_sessions = db.get_sessions(session_type=SessionType.AGENT)
-    print(f"Total sessions in Redis: {len(all_sessions)}")
+    agent = Agent(model="openai:gpt-6.1-terra", db=db, add_history_to_context=True)
+
+    first = agent.run(
+        "I want to explore Lisbon by tram. Suggest a neighborhood.",
+        session_id=session_id,
+    )
+    first.raise_for_status()
+    print(first.content)
+
+    reply = agent.run("What city and transport did I choose?", session_id=session_id)
+    reply.raise_for_status()
+    print(reply.content)
+
+    session = db.get_session(session_id=session_id, session_type=SessionType.AGENT)
+    if not session or not session.runs:
+        raise RuntimeError("The agent session has no saved runs.")
+    print("Session:", session.session_id)
+    print("Saved runs:", len(session.runs))

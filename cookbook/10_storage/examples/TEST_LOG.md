@@ -1,20 +1,21 @@
-# Test Log: examples
+# Storage checks for `cookbook/10_storage/examples`
 
-> Tests not yet run. Run each file and update this log.
+## Offline checks on 2026-12-24
+
+Each script ran twice from a temporary directory with network access blocked. Imports ran without credentials or file writes. The examples used real SQLite files. Model replies were simulated wherever needed.
 
 ### multi_user_multi_session.py
 
-**Status:** PENDING
+**Status:** PASS (offline)
 
-**Description:** Pending test coverage for `multi_user_multi_session.py`.
+**Description:** Switch between two users and return to the first conversation.
 
----
+**Result:** Alex had two runs and Sam had one in separate SQLite sessions.
 
 ### selecting_tables.py
 
-**Status:** PENDING
+**Status:** PASS (offline)
 
-**Description:** Pending test coverage for `selecting_tables.py`.
+**Description:** Choose SQLite table names and inspect the tables created by a run.
 
----
-
+**Result:** SQLite created travel_sessions and travel_runs.

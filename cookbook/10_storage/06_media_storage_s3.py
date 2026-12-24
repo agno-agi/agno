@@ -1,103 +1,75 @@
-"""
-S3 Media Storage
-================
+"""Inspect how S3MediaStorage handles image bytes and optional URLs."""
 
-Demonstrates S3MediaStorage, which offloads media to S3-compatible object storage and keeps
-only a MediaReference in the database — never the bytes, and never a pre-signed URL, which
-would expire. URL-only media is skipped unless persist_remote_urls=True.
+from argparse import ArgumentParser
+from os import environ
+from pathlib import Path
+from uuid import uuid4
 
-Requirements:
-- uv pip install 'agno[s3]'
-- AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_REGION
-- Set MEDIA_S3_BUCKET to a bucket you own
-"""
-
-import os
-
-import httpx
 from agno.agent import Agent
+from agno.db.base import SessionType
 from agno.db.sqlite import SqliteDb
 from agno.media import Image
 from agno.media.storage import S3MediaStorage
-from agno.models.openai import OpenAIResponses
 
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-IMAGE_URL = "https://thumbs.dreamstime.com/b/mountain-landscape-pieniny-national-park-foot-tatra-mountains-mountain-landscape-pieniny-national-park-437239881.jpg?w=768"
-
-# A bucket you do not own makes every upload fail, and offload falls back to inline
-# base64 — the run still succeeds, so the failure is easy to miss. Ask for the bucket
-# up front instead.
-bucket = os.getenv("MEDIA_S3_BUCKET")
-if not bucket:
-    raise ValueError("MEDIA_S3_BUCKET must be set to an S3 bucket you own")
-
-# ---------------------------------------------------------------------------
-# Approach 1: Pre-download the media yourself and send bytes.
-# URL-only media is skipped by default.
-# ---------------------------------------------------------------------------
-
-storage = S3MediaStorage(
-    bucket=bucket,
-    region=os.getenv(
-        "AWS_REGION"
-    ),  # unset falls back to AWS_DEFAULT_REGION or ~/.aws/config
-    prefix="agno/media/",
-    presigned_url_expiry=3600,  # 1 hour
-)
-
-# ---------------------------------------------------------------------------
-# Create the Agent
-# ---------------------------------------------------------------------------
-agent = Agent(
-    model=OpenAIResponses(id="gpt-5.5"),
-    media_storage=storage,
-    db=SqliteDb(db_file="tmp/data.db"),
-)
-
-# ---------------------------------------------------------------------------
-# Approach 2: Use the flag persist_remote_urls=True.
-# This will download every URL-only media automatically and store it in S3.
-# ---------------------------------------------------------------------------
-
-storage_with_persist = S3MediaStorage(
-    bucket=bucket,
-    region=os.getenv(
-        "AWS_REGION"
-    ),  # unset falls back to AWS_DEFAULT_REGION or ~/.aws/config
-    prefix="agno/media/",
-    presigned_url_expiry=3600,  # 1 hour
-    persist_remote_urls=True,
-)
-
-agent_with_persist = Agent(
-    model=OpenAIResponses(id="gpt-5.5"),
-    media_storage=storage_with_persist,
-    db=SqliteDb(db_file="tmp/data.db"),
-)
-
-# ---------------------------------------------------------------------------
-# Run the Agents
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # Download image content first so media storage can offload it to S3.
-    # mime_type gives the stored object its file extension and Content-Type.
-    image_bytes = httpx.get(IMAGE_URL, follow_redirects=True).content
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--url", help="A trusted public image URL to send instead of the sample PNG."
+    )
+    parser.add_argument(
+        "--persist-url",
+        action="store_true",
+        help="Download and store a copy of the URL.",
+    )
+    args = parser.parse_args()
+    if args.url and not args.url.startswith("https://"):
+        parser.error("Use a trusted public HTTPS image URL.")
+    if args.persist_url and not args.url:
+        parser.error("--persist-url requires --url")
 
-    agent.print_response(
-        "What do you see in this image?",
-        images=[Image(content=image_bytes, format="jpeg", mime_type="image/jpeg")],
+    session_id = uuid4().hex
+    storage = S3MediaStorage(
+        bucket=environ["MEDIA_S3_BUCKET"],
+        region=environ.get("AWS_REGION"),
+        prefix=f"cookbook/media/{session_id}/",
+        persist_remote_urls=args.persist_url,
     )
 
-    # URL-only media is NOT stored in S3 by default — it is skipped during offload.
-    agent.print_response(
-        "What do you see in this image?",
-        images=[Image(url=IMAGE_URL)],
+    sample = (
+        Path(__file__).resolve().parents[1] / "04_workflows/assets/step_io_flow.png"
+    )
+    image_path = Path(environ.get("MEDIA_IMAGE_PATH", sample))
+
+    image = (
+        Image(url=args.url)
+        if args.url
+        else Image(content=image_path.read_bytes(), mime_type="image/png", format="png")
     )
 
-    # URL-only images are automatically downloaded and stored when persist_remote_urls=True
-    agent_with_persist.print_response(
-        "What do you see in this image?",
-        images=[Image(url=IMAGE_URL)],
+    db = SqliteDb(db_file="tmp/storage/media.db")
+    agent = Agent(model="openai:gpt-6.1-terra", db=db, media_storage=storage)
+    result = agent.run(
+        "Describe this image in one sentence.", images=[image], session_id=session_id
     )
+    result.raise_for_status()
+    print(result.content)
+
+    saved = db.get_session(session_id=session_id, session_type=SessionType.AGENT)
+    if (
+        not saved
+        or not saved.runs
+        or not saved.runs[0].input
+        or not saved.runs[0].input.images
+    ):
+        raise RuntimeError("The image was not saved.")
+    stored = saved.runs[0].input.images[0]
+    if args.url and not args.persist_url:
+        print(
+            "URL retained without uploading:",
+            bool(stored.url and not stored.media_reference),
+        )
+    elif stored.media_reference and not stored.content:
+        print("Storage key:", stored.media_reference.storage_key)
+        print("Bytes stored:", stored.media_reference.size)
+    else:
+        raise RuntimeError("No storage reference found. The image may still be inline.")
