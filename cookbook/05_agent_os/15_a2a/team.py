@@ -16,7 +16,6 @@ import sys
 from agno.agent import Agent
 from agno.client.a2a import A2AClient
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS
 from agno.team import Team
 
@@ -35,7 +34,7 @@ researcher = Agent(
     id="a2a-researcher",
     name="Researcher",
     role="Identify the important facts and tradeoffs.",
-    model=OpenAIResponses(id="gpt-5.5"),
+    model="openai:gpt-6.1-terra",
     db=db,
     instructions="Analyze the request and return concise factual notes.",
 )
@@ -44,7 +43,7 @@ writer = Agent(
     id="a2a-writer",
     name="Writer",
     role="Turn research notes into a clear response.",
-    model=OpenAIResponses(id="gpt-5.5"),
+    model="openai:gpt-6.1-terra",
     db=db,
     instructions="Write a compact answer from the available research.",
 )
@@ -53,16 +52,13 @@ research_team = Team(
     id="research-team",
     name="Research Team",
     description="A two-member team that researches and writes concise answers.",
-    model=OpenAIResponses(id="gpt-5.5"),
+    model="openai:gpt-6.1-terra",
     members=[researcher, writer],
     db=db,
-    instructions=[
-        "Delegate fact finding to the Researcher.",
-        "Delegate final wording to the Writer.",
-        "Return one concise combined answer.",
-    ],
+    instructions="""Delegate fact finding to the Researcher.
+Delegate final wording to the Writer.
+Return one concise combined answer.""",
     show_members_responses=True,
-    markdown=True,
 )
 
 # ---------------------------------------------------------------------------
@@ -105,4 +101,4 @@ if __name__ == "__main__":
     if "--demo" in sys.argv:
         asyncio.run(run_demo())
     else:
-        agent_os.serve(app=app, port=7779)
+        agent_os.serve(app=app, host="127.0.0.1", port=7779)

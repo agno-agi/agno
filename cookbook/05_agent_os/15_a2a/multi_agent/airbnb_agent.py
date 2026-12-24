@@ -12,7 +12,6 @@ Try: Fetch GET http://127.0.0.1:7783/a2a/agents/airbnb-agent/.well-known/agent-c
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS
 from agno.tools.mcp import MCPTools
 
@@ -26,7 +25,7 @@ db = SqliteDb(
 )
 
 airbnb_tools = MCPTools(
-    command="npx -y @openbnb/mcp-server-airbnb --ignore-robots-txt",
+    command="npx -y @openbnb/mcp-server-airbnb",
     timeout_seconds=30,
 )
 
@@ -34,16 +33,13 @@ airbnb_agent = Agent(
     id="airbnb-agent",
     name="Airbnb Agent",
     description="An A2A specialist for Airbnb accommodation searches.",
-    model=OpenAIResponses(id="gpt-5.5"),
+    model="openai:gpt-6.1-terra",
     db=db,
     tools=[airbnb_tools],
-    instructions=[
-        "Call airbnb_search exactly once to find stays that match the request.",
-        "Use airbnb_listing_details only when more detail is needed.",
-        "If a tool returns an error, do not retry it; report the error and search URL.",
-        "Return a short shortlist with dates, prices, and listing links.",
-    ],
-    markdown=True,
+    instructions="""Call airbnb_search exactly once to find stays that match the request.
+Use airbnb_listing_details only when more detail is needed.
+If a tool returns an error, do not retry it; report the error and search URL.
+Return a short shortlist with dates, prices, and listing links.""",
 )
 
 # ---------------------------------------------------------------------------
@@ -63,4 +59,4 @@ app = agent_os.get_app()
 # ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    agent_os.serve(app=app, port=7783)
+    agent_os.serve(app=app, host="127.0.0.1", port=7783)

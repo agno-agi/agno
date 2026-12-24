@@ -13,11 +13,11 @@ Try: Run this file with --demo in another terminal
 import os
 import sys
 from typing import Optional
+from uuid import uuid4
 
 import httpx
 from agno.agent import Agent
 from agno.db.postgres import PostgresDb
-from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS
 from agno.tools.scheduler import SchedulerTools
 
@@ -25,26 +25,18 @@ from agno.tools.scheduler import SchedulerTools
 # Create Scheduler-Enabled Agent
 # ---------------------------------------------------------------------------
 
-BASE_URL = os.getenv("AGENT_OS_BASE_URL", "http://127.0.0.1:7777")
+BASE_URL = "http://127.0.0.1:7777"
 DATABASE_URL = os.getenv(
-    "DATABASE_URL",
+    "SCHEDULER_DEMO_DB_URL",
     "postgresql+psycopg://ai:ai@localhost:5532/ai",
 )
 AGENT_ID = "scheduler-tools-agent"
 OS_ID = "scheduler-tools-agent-os"
-SCHEDULE_NAME = "scheduler-tools-daily-brief"
 DEFAULT_ENDPOINT = f"/agents/{AGENT_ID}/runs"
 DEFAULT_PAYLOAD = {
     "message": "Return the scheduled daily operations brief in one sentence.",
     "session_id": "scheduler-tools-execution",
 }
-
-db = PostgresDb(
-    id="scheduler-tools-agent-db",
-    db_url=DATABASE_URL,
-    schedules_table="scheduler_tools_schedules",
-    schedule_runs_table="scheduler_tools_runs",
-)
 
 
 class StableSchedulerTools(SchedulerTools):
@@ -86,39 +78,7 @@ class StableSchedulerTools(SchedulerTools):
         )
 
 
-scheduler_tools = StableSchedulerTools(
-    db=db,
-    default_endpoint=DEFAULT_ENDPOINT,
-    default_timezone="UTC",
-    default_payload=DEFAULT_PAYLOAD,
-)
-
-scheduler_agent = Agent(
-    id=AGENT_ID,
-    name="Scheduler Tools Agent",
-    model=OpenAIResponses(id="gpt-5.5"),
-    db=db,
-    tools=[scheduler_tools],
-    instructions=[
-        "Create and manage recurring schedules with the scheduler tools.",
-        "The create tool already fixes the canonical endpoint and payload.",
-        "Use the exact name, time, timezone, and recurrence requested by the user.",
-    ],
-)
-
-agent_os = AgentOS(
-    id=OS_ID,
-    description="AgentOS exposing an agent with SchedulerTools.",
-    agents=[scheduler_agent],
-    db=db,
-    scheduler=True,
-    scheduler_poll_interval=5,
-    scheduler_base_url=BASE_URL,
-)
-app = agent_os.get_app()
-
-
-def find_schedule(client: httpx.Client) -> dict | None:
+def find_schedule(client: httpx.Client, schedule_name: str) -> dict | None:
     """Return this lesson's schedule, if it exists."""
     response = client.get("/schedules", params={"limit": 100, "page": 1})
     response.raise_for_status()
@@ -126,7 +86,7 @@ def find_schedule(client: httpx.Client) -> dict | None:
         (
             schedule
             for schedule in response.json()["data"]
-            if schedule["name"] == SCHEDULE_NAME
+            if schedule["name"] == schedule_name
         ),
         None,
     )
@@ -141,48 +101,52 @@ def run_agentic_demo() -> None:
         config_response.raise_for_status()
         config = config_response.json()
 
-        existing = find_schedule(client)
-        if existing is not None:
-            delete_response = client.delete(f"/schedules/{existing['id']}")
-            delete_response.raise_for_status()
-
+        if config["os_id"] != OS_ID:
+            raise RuntimeError("Start 04_scheduler_tools_agent.py on port 7777.")
+        schedule_name = f"daily-brief-{uuid4().hex[:12]}"
         run_response = client.post(
             f"/agents/{AGENT_ID}/runs",
             data={
                 "message": (
-                    f"Create a schedule named {SCHEDULE_NAME} for a daily run "
+                    f"Create a schedule named {schedule_name} for a daily run "
                     "at 9:00 UTC."
                 ),
                 "stream": "false",
-                "session_id": "scheduler-tools-setup",
+                "session_id": schedule_name,
             },
         )
         run_response.raise_for_status()
         agent_run = run_response.json()
-        if agent_run["status"] != "COMPLETED":
-            raise RuntimeError(f"Agent run ended with {agent_run['status']}")
-
-        schedule = find_schedule(client)
+        schedule = find_schedule(client, schedule_name)
         if schedule is None:
             raise RuntimeError("SchedulerTools did not create the requested schedule")
-        if schedule["endpoint"] != DEFAULT_ENDPOINT:
-            raise RuntimeError("SchedulerTools did not preserve the default endpoint")
-        if schedule["payload"] != DEFAULT_PAYLOAD:
-            raise RuntimeError("SchedulerTools did not preserve the default payload")
-        if schedule["cron"] != "0 9 * * *" or schedule["timezone"] != "UTC":
-            raise RuntimeError("SchedulerTools created the wrong cron or timezone")
+        try:
+            if agent_run["status"] != "COMPLETED":
+                raise RuntimeError(f"Agent run ended with {agent_run['status']}")
 
-        print(f"Health: {health_response.json()['status']}")
-        print(f"AgentOS: {config['os_id']}")
-        print(f"Agent: {config['agents'][0]['id']}")
-        print(f"Agent run: {agent_run['run_id']}")
-        print(f"Schedule: {schedule['id']}")
-        print(f"Cron: {schedule['cron']} {schedule['timezone']}")
-        print(f"Endpoint: {schedule['endpoint']}")
-        print(f"Payload: {schedule['payload']}")
+            if schedule["endpoint"] != DEFAULT_ENDPOINT:
+                raise RuntimeError(
+                    "SchedulerTools did not preserve the default endpoint"
+                )
+            if schedule["payload"] != DEFAULT_PAYLOAD:
+                raise RuntimeError(
+                    "SchedulerTools did not preserve the default payload"
+                )
+            if schedule["cron"] != "0 9 * * *" or schedule["timezone"] != "UTC":
+                raise RuntimeError("SchedulerTools created the wrong cron or timezone")
 
-        delete_response = client.delete(f"/schedules/{schedule['id']}")
-        delete_response.raise_for_status()
+            print(f"Health: {health_response.json()['status']}")
+            print(f"AgentOS: {config['os_id']}")
+            print(f"Agent: {config['agents'][0]['id']}")
+            print(f"Agent run: {agent_run['run_id']}")
+            print(f"Schedule: {schedule['id']}")
+            print(f"Cron: {schedule['cron']} {schedule['timezone']}")
+            print(f"Endpoint: {schedule['endpoint']}")
+            print(f"Payload: {schedule['payload']}")
+
+        finally:
+            delete_response = client.delete(f"/schedules/{schedule['id']}")
+            delete_response.raise_for_status()
 
 
 # ---------------------------------------------------------------------------
@@ -193,4 +157,46 @@ if __name__ == "__main__":
     if "--demo" in sys.argv:
         run_agentic_demo()
     else:
-        agent_os.serve(app=app)
+        db = PostgresDb(
+            id="scheduler-tools-agent-db",
+            db_url=DATABASE_URL,
+            schedules_table="scheduler_tools_schedules",
+            schedule_runs_table="scheduler_tools_runs",
+        )
+
+        scheduler_tools = StableSchedulerTools(
+            db=db,
+            default_endpoint=DEFAULT_ENDPOINT,
+            default_timezone="UTC",
+            default_payload=DEFAULT_PAYLOAD,
+            include_tools=["create_schedule"],
+        )
+
+        if scheduler_tools.manager.list(limit=1):
+            raise RuntimeError(
+                "This demo needs an empty schedule table. Use a fresh development database."
+            )
+
+        scheduler_agent = Agent(
+            id=AGENT_ID,
+            name="Scheduler Tools Agent",
+            model="openai:gpt-6.1-terra",
+            db=db,
+            tools=[scheduler_tools],
+            instructions="""Use create_schedule once to set up a recurring schedule.
+The create tool already fixes the canonical endpoint and payload.
+Use the exact name, time, timezone, and recurrence requested by the user.""",
+        )
+
+        agent_os = AgentOS(
+            id=OS_ID,
+            description="AgentOS exposing an agent with SchedulerTools.",
+            agents=[scheduler_agent],
+            db=db,
+            scheduler=True,
+            scheduler_poll_interval=5,
+            scheduler_base_url=BASE_URL,
+        )
+        app = agent_os.get_app()
+
+        agent_os.serve(app=app, host="127.0.0.1", port=7777)

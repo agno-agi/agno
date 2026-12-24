@@ -7,7 +7,8 @@ custom Agent card advertises streaming and the root RPC URL used by Agno's
 RemoteAgent.
 
 Prerequisites: GOOGLE_API_KEY, `google-adk`, and `a2a-sdk[http-server]`
-Run: use the isolated Google ADK command in `20_remote/README.md`
+Run from the repository root:
+    uv run --isolated --with "google-adk>=2.5" --with "a2a-sdk[http-server]>=1.2.2,<2" --with uvicorn cookbook/05_agent_os/20_remote/servers/adk_server.py
 Try: fetch GET http://127.0.0.1:8001/.well-known/agent-card.json
 """
 

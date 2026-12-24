@@ -1,7 +1,7 @@
 """Authenticate AgentOSClient calls with the central OS security key.
 
 Start ``_server.py`` with OS_SECURITY_KEY set, then run this file with the same
-value. See lesson ``07_security`` in Phase 2 for JWT, RBAC, and service-account
+value. See lesson ``07_security`` for JWT, RBAC, and service-account
 authentication.
 
 Prerequisites: start ``_server.py`` with OS_SECURITY_KEY and OPENAI_API_KEY.
@@ -25,7 +25,9 @@ AGENT_ID = "assistant"
 
 async def run_authenticated_calls() -> None:
     """Configure the Bearer header once for all SDK operations."""
-    security_key = os.environ["OS_SECURITY_KEY"]
+    security_key = os.getenv("OS_SECURITY_KEY")
+    if not security_key:
+        raise SystemExit("Set OS_SECURITY_KEY in both the server and client terminals.")
     headers = {"Authorization": f"Bearer {security_key}"}
     client = AgentOSClient(base_url=BASE_URL, headers=headers)
 
@@ -36,6 +38,7 @@ async def run_authenticated_calls() -> None:
         agent_id=AGENT_ID,
         message="Reply with one sentence confirming this authenticated request.",
     )
+    response.raise_for_status()
     print(f"Authenticated run: {response.run_id}")
     print(response.content)
 

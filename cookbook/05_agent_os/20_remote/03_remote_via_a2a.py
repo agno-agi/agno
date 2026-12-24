@@ -40,11 +40,14 @@ async def run_a2a_agents() -> None:
     config = await agno_a2a_agent.get_agent_config()
     print(f"Agno A2A Agent: {config.id} ({config.name})")
     print(config.description)
+    adk_config = await adk_a2a_agent.get_agent_config()
+    print(f"Google ADK Agent: {adk_config.id} ({adk_config.name})")
 
     agno_response = await agno_a2a_agent.arun(
         "Use the calculator to add 19 and 23.",
         session_id="agno-a2a-session",
     )
+    agno_response.raise_for_status()
     print(f"\nAgno A2A run: {agno_response.run_id}")
     print(agno_response.content)
 
@@ -52,6 +55,7 @@ async def run_a2a_agents() -> None:
         "Share one durable fact about Saturn.",
         session_id="adk-a2a-session",
     )
+    adk_response.raise_for_status()
     print(f"\nGoogle ADK A2A run: {adk_response.run_id}")
     print(adk_response.content)
 

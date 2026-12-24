@@ -10,7 +10,7 @@ Run: .venvs/demo/bin/python cookbook/05_agent_os/12_scheduler/02_rest_api.py
 Try: Inspect the data and meta objects returned for run-history pages 1 and 2
 """
 
-import os
+from uuid import uuid4
 
 import httpx
 
@@ -18,19 +18,8 @@ import httpx
 # Create REST Client Helpers
 # ---------------------------------------------------------------------------
 
-BASE_URL = os.getenv("AGENT_OS_BASE_URL", "http://127.0.0.1:7777")
+BASE_URL = "http://127.0.0.1:7777"
 AGENT_ID = "scheduled-greeter"
-SCHEDULE_NAME = "rest-api-greeting"
-
-
-def delete_existing(client: httpx.Client) -> None:
-    """Remove an earlier copy so the walkthrough is repeatable."""
-    response = client.get("/schedules", params={"limit": 100, "page": 1})
-    response.raise_for_status()
-    for schedule in response.json()["data"]:
-        if schedule["name"] == SCHEDULE_NAME:
-            delete_response = client.delete(f"/schedules/{schedule['id']}")
-            delete_response.raise_for_status()
 
 
 def trigger(client: httpx.Client, schedule_id: str) -> dict:
@@ -56,18 +45,21 @@ def run_rest_lifecycle() -> None:
         config_response = client.get("/config")
         config_response.raise_for_status()
         config = config_response.json()
-        delete_existing(client)
+        if config["os_id"] != "scheduler-agent-os":
+            raise RuntimeError("Start 01_run_in_agentos.py on port 7777.")
+
+        schedule_name = f"rest-api-greeting-{uuid4().hex}"
 
         create_response = client.post(
             "/schedules",
             json={
-                "name": SCHEDULE_NAME,
+                "name": schedule_name,
                 "cron": "0 0 1 1 *",
                 "endpoint": f"/agents/{AGENT_ID}/runs",
                 "description": "A schedule managed through raw HTTP.",
                 "payload": {
                     "message": "Confirm this manually triggered scheduler run.",
-                    "session_id": "rest-scheduler-session",
+                    "session_id": schedule_name,
                 },
                 "timezone": "UTC",
                 "timeout_seconds": 120,
@@ -91,7 +83,7 @@ def run_rest_lifecycle() -> None:
 
             detail_response = client.get(f"/schedules/{schedule_id}")
             detail_response.raise_for_status()
-            if detail_response.json()["name"] != SCHEDULE_NAME:
+            if detail_response.json()["name"] != schedule_name:
                 raise RuntimeError("Schedule detail returned the wrong row")
 
             update_response = client.patch(

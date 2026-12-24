@@ -135,3 +135,57 @@ passed.
   no stranded listener.
 - Targeted Ruff format and check passed.
 - Python compilation and `git diff --check` passed.
+
+## Offline verification, 2026-12-24
+
+The checks used temporary SQLite adapters, real schedule managers, mocked HTTP and intercepted server startup. PostgreSQL, live model calls and real cron dispatch remain untested.
+
+### 01_run_in_agentos.py
+
+**Status:** PASS (offline)
+
+**Description:** Exercised seed, shutdown and the observer with simulated success and failure.
+
+**Result:** The server cleaned up its own schedule and refused to seed a populated table. The existing row survived.
+
+---
+
+### 02_rest_api.py
+
+**Status:** PASS (offline)
+
+**Description:** Simulated the REST lifecycle with two history pages and an injected trigger failure.
+
+**Result:** Both paths removed only the new ID and preserved an earlier schedule.
+
+---
+
+### 03_manage_with_python.py
+
+**Status:** PASS (offline)
+
+**Description:** Ran both manager APIs twice with another owner’s same-name record present. Injected a sync update failure.
+
+**Result:** The three validation errors, pagination and timing changes were observed. Only the other owner’s record remained after each check.
+
+---
+
+### 04_scheduler_tools_agent.py
+
+**Status:** PASS (offline)
+
+**Description:** Exercised the actual creation tool and simulated the HTTP client.
+
+**Result:** Only create_schedule was exposed. The endpoint and payload matched. Cleanup preserved prior records on success and on a timezone mismatch.
+
+---
+
+### 05_schedule_eval_suite.py
+
+**Status:** PASS (offline)
+
+**Description:** Checked seed, shutdown and simulated suite history.
+
+**Result:** A prior row stopped seeding. The observer printed a passing suite summary and raised on a failed run without an eval ID.
+
+---

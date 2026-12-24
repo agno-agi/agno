@@ -24,22 +24,6 @@ AGENT_URL = "http://127.0.0.1:7779/a2a/agents/a2a-assistant"
 CARD_URL = f"{AGENT_URL}/.well-known/agent-card.json"
 
 
-def read_card_sync(client: A2AClient) -> AgentCard:
-    """Fetch a card with the synchronous API."""
-    card = client.get_agent_card()
-    if card is None:
-        raise RuntimeError(f"No Agent card found at {CARD_URL}")
-    return card
-
-
-async def read_card_async(client: A2AClient) -> AgentCard:
-    """Fetch a card with the asynchronous API."""
-    card = await client.aget_agent_card()
-    if card is None:
-        raise RuntimeError(f"No Agent card found at {CARD_URL}")
-    return card
-
-
 def show_card(card: AgentCard, label: str) -> None:
     """Print stable discovery fields."""
     protocol_versions = [
@@ -60,14 +44,13 @@ def show_card(card: AgentCard, label: str) -> None:
 
 if __name__ == "__main__":
     a2a_client = A2AClient(AGENT_URL, timeout=30)
-    sync_card = read_card_sync(a2a_client)
-    async_card = asyncio.run(read_card_async(a2a_client))
-
-    if (sync_card.name, sync_card.url) != (async_card.name, async_card.url):
-        raise RuntimeError(
-            "Sync and async card discovery returned different identities"
-        )
-
     print(f"Card route: {CARD_URL}")
+    sync_card = a2a_client.get_agent_card()
+    if sync_card is None:
+        raise SystemExit("No card found. Start basic.py and check the agent ID.")
     show_card(sync_card, "Sync")
+
+    async_card = asyncio.run(a2a_client.aget_agent_card())
+    if async_card is None:
+        raise SystemExit(f"No card found at {CARD_URL}")
     show_card(async_card, "Async")

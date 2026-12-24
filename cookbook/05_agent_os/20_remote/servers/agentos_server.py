@@ -15,7 +15,6 @@ import os
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS, AgentOSSettings
 from agno.team import Team
 from agno.tools.calculator import CalculatorTools
@@ -38,25 +37,19 @@ assistant = Agent(
     id="assistant-agent",
     name="Remote Assistant",
     description="A remote assistant with exact arithmetic tools.",
-    model=OpenAIResponses(id="gpt-5.5"),
-    instructions=[
-        "Answer clearly and concisely.",
-        "Use the calculator for arithmetic.",
-    ],
+    model="openai:gpt-6.1-terra",
+    instructions="""Answer clearly and concisely.
+Use the calculator for arithmetic.""",
     tools=[CalculatorTools()],
-    markdown=True,
 )
 
 researcher = Agent(
     id="researcher-agent",
     name="Remote Researcher",
     description="A remote specialist that explains technical concepts.",
-    model=OpenAIResponses(id="gpt-5.5"),
-    instructions=[
-        "Explain technical concepts from established knowledge.",
-        "Do not claim to have searched external sources.",
-    ],
-    markdown=True,
+    model="openai:gpt-6.1-terra",
+    instructions="""Explain technical concepts from established knowledge.
+Do not claim to have searched external sources.""",
 )
 
 # ---------------------------------------------------------------------------
@@ -67,15 +60,12 @@ research_team = Team(
     id="research-team",
     name="Remote Research Team",
     description="A remote Team that coordinates calculation and explanation.",
-    model=OpenAIResponses(id="gpt-5.5"),
+    model="openai:gpt-6.1-terra",
     members=[assistant, researcher],
-    instructions=[
-        "Delegate arithmetic to the Remote Assistant.",
-        "Delegate conceptual explanations to the Remote Researcher.",
-        "Return one concise combined answer.",
-    ],
+    instructions="""Delegate arithmetic to the Remote Assistant.
+Delegate conceptual explanations to the Remote Researcher.
+Return one concise combined answer.""",
     show_members_responses=True,
-    markdown=True,
 )
 
 # ---------------------------------------------------------------------------

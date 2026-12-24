@@ -80,6 +80,11 @@ the Task it is processing to its run endpoint.
 
 ## Prerequisites
 
+Use a dedicated local PostgreSQL database. The examples default to the
+development database on port 5532. To use another test database, set
+`SCHEDULER_DEMO_DB_URL` and, for the async Python walkthrough,
+`SCHEDULER_DEMO_ASYNC_DB_URL`. The API examples use loopback port 7777.
+
 Start Postgres and export an OpenAI key:
 
 ```bash
@@ -88,7 +93,10 @@ export OPENAI_API_KEY=...
 ```
 
 `03_manage_with_python.py` does not call a model and only needs Postgres.
-The other examples make live `gpt-5.5` calls.
+The other examples make paid OpenAI calls. Stop each server with Ctrl+C when
+you finish. The minute examples repeat until stopped and remove their own schedule on
+normal shutdown. Each server requires its own empty schedule table. After an
+interrupted run inspect your development database before restarting.
 
 ## Natural execution
 
@@ -131,7 +139,9 @@ Run the standalone manager walkthrough:
 `ScheduleManager.create()` and `ScheduleManager.update()` both take `cron`,
 and the returned `Schedule` holds the value as `cron`. The example disables the
 row, updates `cron`, and enables it again so `next_run_at` is recomputed.
-Both synchronous `PostgresDb` and genuine `AsyncPostgresDb` paths run.
+The synchronous and asynchronous examples use distinct temporary owners.
+Each lists its own schedules and deletes only the IDs it created. No
+scheduler service is needed for this walkthrough.
 
 ## SchedulerTools
 
@@ -147,7 +157,7 @@ In another terminal:
 .venvs/demo/bin/python cookbook/05_agent_os/12_scheduler/04_scheduler_tools_agent.py --demo
 ```
 
-The agent calls `create_schedule` from natural language. A small
+The agent has only the `create_schedule` tool. The demo requests a uniquely named schedule and removes the matching record after inspection. A small
 `SchedulerTools` subclass narrows the agent-facing create schema so callers
 cannot override its execution target. The client reads the stored row back and
 proves that the toolkit used the canonical

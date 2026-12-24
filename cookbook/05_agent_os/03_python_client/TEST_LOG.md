@@ -156,3 +156,47 @@ one-sentence confirmation.
 **Result:** No failed steps were reported. The status check passed and the example printed the answer.
 
 ---
+
+## Offline verification, 2026-12-24
+
+The checks used temporary SQLite, an in-process AgentOS app, a scripted local model and a stub for Chroma collection creation. They made no external requests.
+
+### _server.py
+
+**Status:** PASS (offline)
+
+**Description:** Imported the factory and built public and protected apps.
+
+**Result:** Both served the client through ASGI. No listener opened. Embeddings and persistent Chroma storage were outside the test.
+
+---
+
+### 03_sessions_and_memory.py
+
+**Status:** PASS (offline)
+
+**Description:** Ran the full client twice against SQLite.
+
+**Result:** Each run printed one preview and one history entry, updated the memory and left the session and memory lists empty.
+
+---
+
+### 05_evals.py
+
+**Status:** PASS (offline)
+
+**Description:** Simulated client responses for individual evaluations, suites and cancellation.
+
+**Result:** Checked the final poll at the limit, a timeout, a cancelled run and an already completed run. No model was evaluated.
+
+---
+
+### 06_auth.py
+
+**Status:** PASS (offline)
+
+**Description:** Exercised missing configuration, an unauthenticated request and the authenticated SDK.
+
+**Result:** A missing key stopped the script. The secured server returned 401 without a header. The authenticated client read the configuration and completed a run.
+
+---

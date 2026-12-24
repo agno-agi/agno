@@ -14,11 +14,11 @@ Try: With all servers running, rerun this file with --demo to call POST http://1
 import asyncio
 import os
 import sys
+from datetime import date, timedelta
 
 from agno.agent import Agent
 from agno.client.a2a import A2AClient, TaskResult
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS
 
 # ---------------------------------------------------------------------------
@@ -73,17 +73,14 @@ trip_planner = Agent(
     id="trip-planner",
     name="Trip Planner",
     description="An orchestrator that coordinates weather and accommodation A2A Agents.",
-    model=OpenAIResponses(id="gpt-5.5"),
+    model="openai:gpt-6.1-terra",
     db=db,
     tools=[ask_weather_agent, ask_airbnb_agent],
-    instructions=[
-        "Coordinate the weather and Airbnb specialists for every trip request.",
-        "Call ask_weather_agent first for the destination.",
-        "Then call ask_airbnb_agent for the requested dates and party size.",
-        "Synthesize both downstream responses into a compact trip plan.",
-        "If one specialist reports an error, identify it and use the other result.",
-    ],
-    markdown=True,
+    instructions="""Coordinate the weather and Airbnb specialists for every trip request.
+Call ask_weather_agent first for the destination.
+Then call ask_airbnb_agent for the requested dates and party size.
+Synthesize both downstream responses into a compact trip plan.
+If one specialist reports an error, identify it and use the other result.""",
 )
 
 # ---------------------------------------------------------------------------
@@ -102,16 +99,16 @@ app = agent_os.get_app()
 async def run_demo() -> None:
     """Call the running orchestrator through its own A2A interface."""
     client = A2AClient(TRIP_PLANNER_URL, timeout=180)
+    arrival = date.today() + timedelta(days=7)
     result = await client.send_message(
-        "Plan a two-night Paris trip from 2026-09-10 for two adults. "
+        f"Plan a two-night Paris trip from {arrival.isoformat()} for two adults. "
         "Check current weather and suggest two stays."
     )
-    if not result.is_completed:
-        raise RuntimeError(f"Trip planner task ended with status {result.status}")
+    plan = response_content(result, "Trip planner")
 
     print(f"Task ID: {result.task_id}")
     print(f"Context ID: {result.context_id}")
-    print(result.content)
+    print(plan)
 
 
 # ---------------------------------------------------------------------------
@@ -122,4 +119,4 @@ if __name__ == "__main__":
     if "--demo" in sys.argv:
         asyncio.run(run_demo())
     else:
-        agent_os.serve(app=app, port=7779)
+        agent_os.serve(app=app, host="127.0.0.1", port=7779)

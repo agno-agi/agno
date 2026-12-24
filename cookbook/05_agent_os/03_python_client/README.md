@@ -23,6 +23,7 @@ memory, knowledge, evaluations, and central Bearer authentication.
 
 - Use `.venvs/demo/bin/python` from the repository root.
 - Set `OPENAI_API_KEY` for model, embedding, and evaluation calls.
+- Model calls, embeddings and evaluations can incur charges. Start with `01_connect.py` for discovery alone.
 - No external database is required. The server uses SQLite and local Chroma
   storage under `tmp/`.
 
@@ -53,6 +54,14 @@ Use `get_config()` for synchronous discovery or `await aget_config()`
 for asynchronous discovery. Agent, team and workflow submissions are
 asynchronous and share the same call shape.
 
+`03_sessions_and_memory.py` uses a new user ID for each run. It removes
+its own memory and session on exit. Evaluation records from `05_evals.py`
+remain in SQLite. A cancellation can arrive after a short suite completes.
+
+The server opens SQLite and Chroma inside `create_agent_os()`. Use
+`create_agent_os().get_app()` if you want the app object. Stop the
+server with Ctrl+C before changing the security key.
+
 ## Structured messages
 
 Pass a dictionary or a Pydantic model as `message` to any run or streaming
@@ -77,7 +86,7 @@ Without one, the component receives the JSON text.
 
 ## Enable central Bearer auth
 
-Set the same key for the server and authenticated client:
+Use the same private development key in both terminals. Stop the public server first. Replace the placeholder with a private test value and restart the server.
 
 ```bash
 export OS_SECURITY_KEY="replace-with-a-secret"

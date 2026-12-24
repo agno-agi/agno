@@ -181,3 +181,67 @@ returned HTTP 401.
 - The assigned legacy `remote/` tree and remaining `client_a2a/servers/` files
   were removed.
 - `git diff --check` passed for the rewritten and deleted paths.
+
+## Offline verification, 2026-12-24
+
+The checks used in-process HTTP transports and local fixtures. No remote server or model was contacted. The focused remote team unit suite passed all 15 tests with one upstream tracing deprecation warning.
+
+### servers/agentos_server.py
+
+**Status:** PASS (offline)
+
+**Description:** Constructed the native upstream with temporary SQLite.
+
+**Result:** Gateway discovery read its configuration in process.
+
+---
+
+### servers/a2a_server.py
+
+**Status:** PASS (offline)
+
+**Description:** Constructed the A2A upstream with temporary SQLite.
+
+**Result:** Its agent card was available to gateway discovery in process.
+
+---
+
+### servers/adk_server.py
+
+**Status:** PASS (offline)
+
+**Description:** Used the installed A2A card types with a stand-in for the optional Google ADK package.
+
+**Result:** Both the JSON-RPC endpoint and app selected port 8001. The ADK runtime was not installed.
+
+---
+
+### 03_remote_via_a2a.py
+
+**Status:** PASS (offline)
+
+**Description:** Read two cards with local transports and supplied simulated run outputs.
+
+**Result:** Both peer identities and replies appeared.
+
+---
+
+### 04_remote_as_team_member.py
+
+**Status:** PASS (offline)
+
+**Description:** Built the hybrid team against local discovery and simulated its run output.
+
+**Result:** The example printed both member IDs and rejected a response with no members.
+
+---
+
+### 05_gateway.py
+
+**Status:** PASS (offline)
+
+**Description:** Imported before providing any upstreams and then called the factory against simulated discovery.
+
+**Result:** The gateway registered four agents, one team and one workflow.
+
+---

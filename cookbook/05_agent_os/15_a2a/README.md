@@ -34,10 +34,15 @@ multi-agent examples have additional requirements:
 - `external_agent.py` needs the Codex CLI and the `openai-codex` package.
 - `weather_agent.py` needs `OPENWEATHER_API_KEY`.
 - `airbnb_agent.py` needs Node.js, `npx`, and internet access so it can run
-  `@openbnb/mcp-server-airbnb`.
+  `@openbnb/mcp-server-airbnb`. Starting that server runs a third-party
+  package. Review the package first. The example respects the server's
+  default access rules, so a search may be unavailable.
 
-`client.py` and `agent_card.py` do not call a model directly, but both require
-`basic.py` to be running.
+Both `client.py` and `agent_card.py` require `basic.py` to be running.
+Reading the card alone does not call a model. The client sends three
+messages that can incur charges. Compare the follow-up with the original
+project code and watch the last answer stream. Stop the server and rerun
+the client to see how it handles an unavailable endpoint.
 
 ## Serve and call an Agent
 
@@ -183,6 +188,7 @@ With all three servers running, call the planner from a fourth terminal:
 .venvs/demo/bin/python cookbook/05_agent_os/15_a2a/multi_agent/trip_planning_a2a_client.py --demo
 ```
 
+The demo requests a two-night stay starting seven days from today. It asks for current weather and lodging suggestions.
 The planner's two async tools use `A2AClient`, check the downstream task
 status, and consume `TaskResult.content`. The weather and Airbnb Agents remain
 independently discoverable and callable.

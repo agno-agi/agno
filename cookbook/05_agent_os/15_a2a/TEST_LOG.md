@@ -161,3 +161,57 @@ credentials and the OpenBNB parser's current Airbnb-page failure.
 - Python compilation, exact inventory, retained Phase 5 sources, stale-model,
   route-prefix, deprecated-surface, Unicode/emoji, non-PASS status, and
   `git diff --check` gates passed.
+
+## Offline verification, 2026-12-24
+
+These checks ran against in-process applications and local stand-ins. No external model, weather service or accommodation search was called.
+
+### agent_card.py
+
+**Status:** PASS (offline)
+
+**Description:** Read the basic agent card asynchronously over ASGI and replayed that response through the synchronous client.
+
+**Result:** Both calls printed discovery fields. A missing card produced a setup hint.
+
+---
+
+### client.py
+
+**Status:** PASS (offline)
+
+**Description:** Used the real A2A client with an in-process basic server and a scripted model.
+
+**Result:** The three requests shared context and returned the fixture code and streamed content. A simulated unavailable endpoint produced a startup hint.
+
+---
+
+### team.py
+
+**Status:** PASS (offline)
+
+**Description:** Built the application and intercepted discovery and sending in demo mode.
+
+**Result:** The demo reported the simulated card and team reply.
+
+---
+
+### multi_agent/trip_planning_a2a_client.py
+
+**Status:** PASS (offline)
+
+**Description:** Intercepted the planner request and both specialist calls.
+
+**Result:** The demo requested a future stay. Failed and empty task results raised errors.
+
+---
+
+### multi_agent/airbnb_agent.py
+
+**Status:** PASS (offline)
+
+**Description:** Built the MCP configuration and intercepted startup.
+
+**Result:** The script selected port 7783 without overriding the package access policy. No subprocess started.
+
+---

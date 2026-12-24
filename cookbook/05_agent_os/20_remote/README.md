@@ -21,7 +21,7 @@ and finishes with one AgentOS gateway over all three transports.
 
 ## Prerequisites
 
-Set up the demo environment and export provider keys:
+Run the examples from the repository root. Set the provider keys only in the terminals that call each model. These examples can incur charges. Use the public backend configuration for the gateway and keep it on loopback.
 
 ```bash
 ./scripts/demo_setup.sh
@@ -73,8 +73,14 @@ uv run --isolated \
 ```
 
 Wait for the AgentOS health routes and the Google ADK Agent card before
-starting the gateway. Gateway construction reads remote configuration and
-Agent cards, so all three upstreams must already be available.
+starting the gateway. Its `create_agent_os()` factory reads remote configuration
+and Agent cards. Check each upstream from a separate terminal.
+
+```bash
+curl -fsS http://127.0.0.1:7780/health
+curl -fsS http://127.0.0.1:7781/a2a/agents/a2a-assistant/.well-known/agent-card.json
+curl -fsS http://127.0.0.1:8001/.well-known/agent-card.json
+```
 
 ## Run the clients
 
@@ -139,14 +145,14 @@ forwarded through their configured transports.
 `get_agent_config()` on an A2A RemoteAgent returns a small AgentOS-compatible
 view derived from its Agent card, read from `/.well-known/agent-card.json`
 under the configured `base_url`. `03_remote_via_a2a.py` demonstrates
-card-derived introspection with the Agno peer and runs both peers.
+card-derived introspection and runs for both peers. The hybrid team prints each member’s response followed by the combined answer.
 
 ## Authenticated remote runs
 
 Stop the public AgentOS backend, then restart it with a shared development key:
 
 ```bash
-export OS_SECURITY_KEY=cookbook-remote-key
+export OS_SECURITY_KEY="replace-with-a-private-development-key"
 .venvs/demo/bin/python cookbook/05_agent_os/20_remote/servers/agentos_server.py
 ```
 

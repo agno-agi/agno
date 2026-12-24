@@ -17,7 +17,6 @@ import time
 import httpx
 from agno.agent import Agent
 from agno.db.postgres import PostgresDb
-from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS
 from agno.scheduler import ScheduleManager
 
@@ -25,9 +24,9 @@ from agno.scheduler import ScheduleManager
 # Create Scheduled AgentOS
 # ---------------------------------------------------------------------------
 
-BASE_URL = os.getenv("AGENT_OS_BASE_URL", "http://127.0.0.1:7777")
+BASE_URL = "http://127.0.0.1:7777"
 DATABASE_URL = os.getenv(
-    "DATABASE_URL",
+    "SCHEDULER_DEMO_DB_URL",
     "postgresql+psycopg://ai:ai@localhost:5532/ai",
 )
 AGENT_ID = "scheduled-greeter"
@@ -43,61 +42,33 @@ OBSERVER_TIMEOUT_SECONDS = (
     + OBSERVER_MARGIN_SECONDS
 )
 
-db = PostgresDb(
-    id="scheduler-agent-os-db",
-    db_url=DATABASE_URL,
-    schedules_table="agent_os_scheduler_schedules",
-    schedule_runs_table="agent_os_scheduler_runs",
-)
 
-scheduled_agent = Agent(
-    id=AGENT_ID,
-    name="Scheduled Greeter",
-    model=OpenAIResponses(id="gpt-5.5"),
-    db=db,
-    instructions="Reply with one concise sentence confirming the scheduled run.",
-)
-
-agent_os = AgentOS(
-    id=OS_ID,
-    description="AgentOS with a Postgres-backed schedule poller.",
-    agents=[scheduled_agent],
-    db=db,
-    scheduler=True,
-    scheduler_poll_interval=SCHEDULER_POLL_INTERVAL_SECONDS,
-    scheduler_base_url=BASE_URL,
-)
-app = agent_os.get_app()
-
-
-def seed_schedule() -> None:
+def seed_schedule(manager: ScheduleManager) -> str:
     """Create a fresh schedule whose first due time follows server startup."""
-    manager = ScheduleManager(db)
-    try:
-        for existing in manager.list(limit=1000, page=1):
-            if existing.name == SCHEDULE_NAME:
-                manager.delete(existing.id)
-
-        seconds_to_next_minute = 60 - (int(time.time()) % 60)
-        if seconds_to_next_minute < 12:
-            time.sleep(seconds_to_next_minute + 1)
-
-        schedule = manager.create(
-            name=SCHEDULE_NAME,
-            cron="* * * * *",
-            endpoint=f"/agents/{AGENT_ID}/runs",
-            description="A naturally firing one-minute AgentOS schedule.",
-            payload={
-                "message": "Confirm that this naturally scheduled run fired.",
-                "session_id": "natural-scheduler-session",
-            },
-            timezone="UTC",
-            timeout_seconds=SCHEDULE_TIMEOUT_SECONDS,
+    if manager.list(limit=1):
+        raise RuntimeError(
+            "This demo needs an empty schedule table. Use a fresh development database."
         )
-        print(f"Seeded schedule: {schedule.id}")
-        print(f"First due time: {schedule.next_run_at}")
-    finally:
-        manager.close()
+
+    seconds_to_next_minute = 60 - (int(time.time()) % 60)
+    if seconds_to_next_minute < 12:
+        time.sleep(seconds_to_next_minute + 1)
+
+    schedule = manager.create(
+        name=SCHEDULE_NAME,
+        cron="* * * * *",
+        endpoint=f"/agents/{AGENT_ID}/runs",
+        description="A naturally firing one-minute AgentOS schedule.",
+        payload={
+            "message": "Confirm that this naturally scheduled run fired.",
+            "session_id": "natural-scheduler-session",
+        },
+        timezone="UTC",
+        timeout_seconds=SCHEDULE_TIMEOUT_SECONDS,
+    )
+    print(f"Seeded schedule: {schedule.id}")
+    print(f"First due time: {schedule.next_run_at}")
+    return schedule.id
 
 
 def watch_natural_run() -> None:
@@ -179,5 +150,37 @@ if __name__ == "__main__":
     if "--demo" in sys.argv:
         watch_natural_run()
     else:
-        seed_schedule()
-        agent_os.serve(app=app)
+        db = PostgresDb(
+            id="scheduler-agent-os-db",
+            db_url=DATABASE_URL,
+            schedules_table="agent_os_scheduler_schedules",
+            schedule_runs_table="agent_os_scheduler_runs",
+        )
+
+        scheduled_agent = Agent(
+            id=AGENT_ID,
+            name="Scheduled Greeter",
+            model="openai:gpt-6.1-terra",
+            db=db,
+            instructions="Reply with one concise sentence confirming the scheduled run.",
+        )
+
+        agent_os = AgentOS(
+            id=OS_ID,
+            description="AgentOS with a Postgres-backed schedule poller.",
+            agents=[scheduled_agent],
+            db=db,
+            scheduler=True,
+            scheduler_poll_interval=SCHEDULER_POLL_INTERVAL_SECONDS,
+            scheduler_base_url=BASE_URL,
+        )
+        app = agent_os.get_app()
+
+        manager = ScheduleManager(db)
+        schedule_id = seed_schedule(manager)
+        try:
+            agent_os.serve(app=app, host="127.0.0.1", port=7777)
+        finally:
+            # A normal shutdown retires only the schedule created above.
+            manager.delete(schedule_id)
+            manager.close()
