@@ -3,6 +3,7 @@
 Advanced examples covering caching, compression, concurrency, events, retries, debugging, and serialization.
 
 ## Files
+- [Switch models](interchange_model/) and keep tool results in the same conversation.
 - `advanced_compression.py` - Advanced context compression strategies.
 - `agent_run_cancel_persistence.py` - Cancel a running agent and verify partial content is persisted.
 - `agent_serialization.py` - Serialize and deserialize agents.

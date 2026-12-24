@@ -1,44 +1,37 @@
-# Interchange Model
+# Switch models in a conversation
 
-This cookbook demonstrates switching between different model providers within a single agent session while preserving tool call history.
+Start with [a saved Chat Completions exchange](openai_chat_responses.py).
+It needs a single OpenAI key. The remaining examples switch models on one
+agent and keep the conversation in memory. No database server is needed.
 
-## What it tests
+Install the packages for your example and use the credentials below. Each
+provider receives conversation history, including previous tool results.
+Model calls can incur charges. The temperatures come from a local Python
+function and stay the same across runs.
 
-An agent with `add_history_to_context=True` uses tools across multiple turns, switching models between turns. The history (including tool calls and results) must be correctly formatted for each provider.
+| Example | Packages in addition to Agno | Credentials |
+| --- | --- | --- |
+| [Continue a Chat Completions exchange with Responses](openai_chat_responses.py) | `openai` | Set `OPENAI_API_KEY`. |
+| [Switch between OpenAI Responses and Claude](openai_claude.py) | `openai anthropic` | Set `OPENAI_API_KEY` and `ANTHROPIC_API_KEY`. |
+| [Switch between OpenAI Responses and Gemini](openai_gemini.py) | `openai google-genai` | Set `OPENAI_API_KEY` and `GOOGLE_API_KEY`. |
+| [Switch between Claude and Gemini](claude_gemini.py) | `anthropic google-genai` | Set `ANTHROPIC_API_KEY` and `GOOGLE_API_KEY`. |
+| [Compare forecasts across four providers](all_providers.py) | `openai "anthropic[bedrock]" boto3 google-genai` | Set `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` and `GOOGLE_API_KEY`. For Claude on Amazon Bedrock set `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and, for temporary credentials, `AWS_SESSION_TOKEN`. Use a region and identity with access to the configured model. |
 
-## Providers covered
-
-- **OpenAI Chat Completions** (`OpenAIChat`)
-- **OpenAI Responses** (`OpenAIResponses`)
-- **Anthropic Claude** (`Claude`)
-- **Google Gemini** (`Gemini`)
-- **AWS Claude** (via `agno.models.aws.Claude`)
-
-## Scripts
-
-| Script                     | Description                                                                                  |
-| -------------------------- | -------------------------------------------------------------------------------------------- |
-| `openai_claude.py`         | Alternates between OpenAI Chat and Claude with tool calls                                    |
-| `openai_chat_responses.py` | Alternates between OpenAI Chat and OpenAI Responses with tool calls                          |
-| `openai_gemini.py`         | Alternates between OpenAI Chat and Gemini with tool calls                                    |
-| `claude_gemini.py`         | Alternates between Claude and Gemini with tool calls                                         |
-| `all_providers.py`         | Cycles through OpenAI Chat, OpenAI Responses, Claude, Gemini, and AWS Claude with tool calls |
-
-## Prerequisites
-
-- PostgreSQL + pgvector running (for session persistence): `./cookbook/scripts/run_pgvector.sh`
-- API keys set: `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY`
-- Optional: `AGNO_POSTGRES_URL` (defaults to `postgresql+psycopg://ai:ai@localhost:5532/ai`)
-
-## Running
+From the repository root, run one of the following examples.
 
 ```bash
-# Start the database
-./cookbook/scripts/run_pgvector.sh
-
-# Run one of the interchange scripts
+.venvs/demo/bin/python cookbook/02_agents/14_advanced/interchange_model/openai_chat_responses.py
 .venvs/demo/bin/python cookbook/02_agents/14_advanced/interchange_model/openai_claude.py
-
-# Or run the full provider cycle
 .venvs/demo/bin/python cookbook/02_agents/14_advanced/interchange_model/all_providers.py
 ```
+
+## What to look for
+
+A saved exchange supplies the Paris temperature and its original tool call. The Responses agent looks up London. Look for Paris at 18 C, London at 12 C and a difference of 6 C. Change the London sample to try a warmer day.
+
+With two providers, the agent keeps one in-memory session while the model changes. Each turn prints the model name and question. Look for Tokyo at 25 C, Paris at 18 C and London at 12 C in the final ranking. Change a sample to check that the ranking follows it.
+
+In [all_providers.py](all_providers.py), the final request needs four earlier
+turns. Try lowering `num_history_runs` to three. Which reading disappears?
+The OpenAI model uses `store=False` so Agno sends the conversation history
+from the session when returning from another provider.

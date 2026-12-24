@@ -1,73 +1,50 @@
-"""
-Interchange Model: All 5 Providers
-
-Cycles through OpenAI Chat, OpenAI Responses, Claude, Gemini, and AWS Claude.
-Tool calls happen on every turn, then the history is summarized from a different provider.
-"""
-
-import os
-from random import randint
+"""Compare sample forecasts across OpenAI, Anthropic, Google and AWS in one session."""
 
 from agno.agent import Agent
-from agno.db.postgres import PostgresDb
-from agno.models.anthropic import Claude
-from agno.models.aws import Claude as AWSClaude
-from agno.models.google import Gemini
-from agno.models.openai import OpenAIChat, OpenAIResponses
+from agno.db.in_memory import InMemoryDb
 
 
 def get_weather(city: str) -> str:
-    """Get the current weather for a city."""
-    return f"The weather in {city} is sunny and {randint(-10, 35)}C."
-
-
-def main() -> None:
-    db_url = os.getenv(
-        "AGNO_POSTGRES_URL",
-        "postgresql+psycopg://ai:ai@localhost:5532/ai",
-    )
-    db = PostgresDb(db_url)
-
-    agent = Agent(
-        model=OpenAIChat(id="gpt-5.6-luna"),
-        db=db,
-        add_history_to_context=True,
-        num_history_runs=10,
-        tools=[get_weather],
-        introduction="You are a weather agent that can check the weather in different cities.",
-    )
-
-    # Turn 1 — OpenAI Chat (call_* IDs)
-    agent.print_response("What is the weather in Paris?")
-
-    # Turn 2 — OpenAI Responses (fc_* IDs)
-    agent.model = OpenAIResponses()
-    agent.print_response("What is the weather in London?")
-
-    # Turn 3 — Claude (toolu_* IDs)
-    agent.model = Claude()
-    agent.print_response("What is the weather in Tokyo?")
-
-    # Turn 4 — Gemini (UUID-style IDs)
-    agent.model = Gemini()
-    agent.print_response("What is the weather in New York?")
-
-    # Turn 5 — Back to OpenAI Chat to summarize all history
-    agent.model = OpenAIChat(id="gpt-5.6-luna")
-    agent.print_response("Summarize all the weather we checked.")
-
-    # Turn 6 — Claude summarizes (sees history from all providers)
-    agent.model = Claude()
-    agent.print_response("Which city had the best weather?")
-
-    # Turn 7 — AWS Claude
-    agent.model = AWSClaude()
-    agent.print_response("What is the weather in Beijing?")
-
-    # Turn 8 — OpenAI Responses (fc_* IDs)
-    agent.model = OpenAIResponses()
-    agent.print_response("What is the weather in London?")
+    """Look up the sample temperature for one city."""
+    temperatures = {"Paris": 18, "London": 12, "Tokyo": 25, "New York": 20}
+    if city not in temperatures:
+        return "No sample for this city."
+    return f"{city} is {temperatures[city]} C."
 
 
 if __name__ == "__main__":
-    main()
+    from agno.models.anthropic import Claude
+    from agno.models.aws import Claude as BedrockClaude
+    from agno.models.google import Gemini
+    from agno.models.openai import OpenAIResponses
+
+    responses = OpenAIResponses(id="gpt-6.1-terra", store=False)
+    claude = Claude()
+    gemini = Gemini()
+    bedrock = BedrockClaude()
+
+    agent = Agent(
+        model=responses,
+        db=InMemoryDb(),
+        session_id="city-forecasts",
+        add_history_to_context=True,
+        num_history_runs=4,
+        tools=[get_weather],
+        instructions="""\
+Look up each new city using get_weather with just the city name.
+For comparisons, use the temperatures already in the conversation.
+""",
+    )
+
+    for model, question in (
+        (responses, "What is the temperature in Paris?"),
+        (claude, "What is the temperature in London?"),
+        (gemini, "What is the temperature in Tokyo?"),
+        (bedrock, "What is the temperature in New York?"),
+        (responses, "Rank the cities from warmest to coolest with their temperatures."),
+    ):
+        agent.model = model
+        print(model.name, question)
+        reply = agent.run(question)
+        reply.raise_for_status()
+        print(reply.content)
