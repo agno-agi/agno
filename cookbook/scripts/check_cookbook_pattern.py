@@ -58,6 +58,12 @@ def _data_operation(func: ast.Attribute, keywords: list[ast.keyword]) -> bool:
     """Recognize common file, HTTP and ingestion calls without importing SDKs."""
     if func.attr in {"write_text", "write_bytes", "upload_to_file_search_store"}:
         return True
+    if func.attr in {
+        "insert_many",
+        "ainsert_many",
+        "download_knowledge_filters_sample_data",
+    }:
+        return True
     if func.attr in {"insert", "ainsert"}:
         # list.insert() does not take a knowledge source.
         return any(
@@ -101,6 +107,11 @@ class ImportCalls(ast.NodeVisitor):
 
     def visit_Call(self, node: ast.Call) -> None:
         func = node.func
+        if (
+            isinstance(func, ast.Name)
+            and func.id == "download_knowledge_filters_sample_data"
+        ):
+            self.calls.append(node)
         if isinstance(func, ast.Attribute):
             # Avoid flagging unrelated calls such as subprocess.run().
             model_run = (
