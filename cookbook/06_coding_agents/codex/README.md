@@ -27,8 +27,7 @@ PY
 ```
 
 This stores authentication using the SDK's login mechanism. Do not put
-credentials in the example files. The examples default to `gpt-5.6-luna`;
-`CODEX_MODEL` overrides it.
+credentials in the example files. Check each script for its model. Scripts that read `CODEX_MODEL` let you override it in the environment.
 The Python SDK supplies a pinned Codex app-server runtime.
 
 ## 1. Run the smallest example
@@ -197,11 +196,21 @@ persisted chat history to the prompt so context is not lost.
 
 ## Retries
 
-`CodexAgent` takes `retries`, `delay_between_retries` and `exponential_backoff`, the same settings an Agno `Agent` takes. A failed attempt is retried with the same run id and resumes the Codex thread the failed attempt started. Errors that would fail again are not retried: session budget and usage limits, context window overflows, authentication, bad requests and policy blocks. Cancelled runs are not retried.
+Try [codex_retries.py](codex_retries.py) after the SDK setup above. Each run checks a single shipping rule. The SDK takes its native model name. Set `CODEX_MODEL` to override `gpt-6.1-terra`. The thread is read-only and denies approval requests. Provider requests can incur charges.
 
-- **Combined budget with the job queue.** The durable queue retries a job up to its `max_attempts`, and this setting retries attempts inside each job, so Codex can be invoked up to `max_attempts × (retries + 1)` times for one run. Set one of the two unless you want that product. On top of both, the Codex CLI retries transient API errors on its own before reporting a failure, so one Agno attempt can already be several model requests. An error the agent classifies as permanent is marked on the run, and the queue fails the job at once instead of re-driving it.
-- **Streaming clients see the failed attempt's output first.** The stream emits a warning event with `type: "retry"` between the failed attempt's events and the new attempt's. Treat everything before that event as superseded: reset the text you have buffered for the run and start again from the event; keep the tool events, since those tools ran. The event carries `attempt` (the attempt that failed, counting from 1), `attempts` (the total allowed) and `delay`, and a run that was retried stores `metadata["attempts"]`. Everything before that event is superseded. The final `RunCompleted` content and the stored run hold only the last attempt's answer; tool calls from every attempt are kept because they ran.
-- **Tools are not exactly-once.** The retry resumes the same thread and re-sends the prompt, so Codex sees what the failed attempt did but may run a command again. A command that completed before the failure is not undone. The same holds when the durable queue re-drives a job after a worker crash: the job restarts from the beginning and tools that already ran run again. Anything a tool changes outside the workspace (an API call, a message, a payment) must be idempotent, or keyed so a repeat is a no-op, before enabling agent retries or queue `max_attempts` above 1.
+```bash
+python cookbook/06_coding_agents/codex/codex_retries.py
+```
+
+On the first attempt, expect `COMPLETED`, an attempt count of 1 and a suggestion to replace `>` with `>=`. A transient failure can trigger two more attempts after one and two seconds. The script prints each retry notice, discards provisional text and displays only the final answer. It exits nonzero if the run fails or is cancelled.
+
+`retries=0` is the default. Codex can resume the same thread once it has started. The script uses temporary SQLite and a fresh working directory. The SDK may keep its own data outside that directory. Session budgets, usage limits, context overflow, authentication and policy failures can stop retries early. Cancelled runs are never retried.
+
+### Retry budgets and side effects
+
+- The durable job queue can invoke the adapter up to `max_attempts × (retries + 1)` times. A single invocation may make multiple SDK requests. Errors classified as permanent also stop queue retries.
+- The `retry` warning reports the failed `attempt`, total allowed `attempts` and next `delay`. For a retried run, `metadata["attempts"]` records the actual count. A stream may already have displayed text from the failed attempt. Use the terminal `RunOutput` for the final answer.
+- Tool calls remain in run history. A retry resends the prompt and may repeat completed operations. Use read-only work or make changes idempotent before enabling retries.
 
 ## Metrics
 

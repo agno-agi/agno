@@ -1,5 +1,13 @@
 # Claude cookbook test log
 
+### claude_retries.py · 2026-12-24
+
+**Status:** PASS (offline)
+
+**Description:** Ran `cookbook/06_coding_agents/claude-agent-sdk/claude_retries.py` with disposable storage and the framework's scripted SDK fixtures in development and demo. Network and SDK processes were blocked.
+
+**Result:** Ran a first-attempt success, one retry, two retries, exhaustion and a non-retryable turn limit. The retry reused the SDK session. The script displayed only the final answer, observed one- and two-second backoffs and exited nonzero on failures. Live Claude behavior remains unverified.
+
 ### session_busy_agentos.py (2026-12-24)
 
 **Status:** PASS (offline)

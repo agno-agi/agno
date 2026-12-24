@@ -1,5 +1,13 @@
 # Codex cookbook test log
 
+### codex_retries.py · 2026-12-24
+
+**Status:** PASS (offline)
+
+**Description:** Ran `cookbook/06_coding_agents/codex/codex_retries.py` with disposable storage and the framework's scripted SDK fixtures in development and demo. Network and SDK processes were blocked.
+
+**Result:** Ran a first-attempt success, one retry, two retries, exhaustion and a non-retryable session budget limit. The retry reused the read-only thread. The script displayed only the final answer, observed one- and two-second backoffs and exited nonzero on failures. Live Codex behavior remains unverified.
+
 ### codex_metrics_agentos.py · 2026-12-24
 
 **PASS local** — Ran the entry point for `.venvs/demo/bin/python cookbook/06_coding_agents/codex/codex_metrics_agentos.py` in development and demo with Uvicorn on an ephemeral loopback port, temporary files and the framework's scripted SDK fixtures. The local server returned usage for JSON and streamed requests. The session and list agreed on 29,360 simulated tokens. An explicit refresh showed two runs and model usage. Replayed the README curl commands separately. The import created no app or database. Live SDK calls were not run.
