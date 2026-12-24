@@ -1,61 +1,53 @@
-"""
-Image To Image Transformation
-=============================
+"""Have a style advisor plan a transformation and a second agent apply it with Fal."""
 
-Demonstrates collaborative style planning and image transformation.
-"""
+from os import environ
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
 from agno.team import Team
 from agno.tools.fal import FalTools
 
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
-style_advisor = Agent(
-    name="Style Advisor",
-    role="Analyze and recommend artistic styles and transformations",
-    model=OpenAIResponses(id="gpt-5.2"),
-    instructions=[
-        "Analyze the input image and transformation request",
-        "Provide style recommendations and enhancement suggestions",
-        "Consider artistic elements like composition, lighting, and mood",
-    ],
-)
-
-image_transformer = Agent(
-    name="Image Transformer",
-    role="Transform images using AI tools",
-    model=OpenAIResponses(id="gpt-5.2"),
-    tools=[FalTools()],
-    instructions=[
-        "Use the `image_to_image` tool to generate transformed images",
-        "Apply the recommended styles and transformations",
-        "Return the image URL as provided without markdown conversion",
-    ],
-)
-
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
-transformation_team = Team(
-    name="Image Transformation Team",
-    model=OpenAIResponses(id="gpt-5.2"),
-    members=[style_advisor, image_transformer],
-    instructions=[
-        "Transform images with artistic style and precision.",
-        "Style Advisor: First analyze transformation requirements and recommend styles.",
-        "Image Transformer: Apply transformations using AI tools with style guidance.",
-    ],
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    transformation_team.print_response(
-        "a cat dressed as a wizard with a background of a mystic forest. Make it look like 'https://fal.media/files/koala/Chls9L2ZnvuipUTEwlnJC.png'",
-        stream=True,
+    if not environ.get("FAL_KEY"):
+        raise SystemExit("Set FAL_KEY for the Fal client.")
+
+    advisor = Agent(
+        name="Style Advisor",
+        model="openai:gpt-6.1-terra",
+        role="Suggest a palette and lighting for the requested scene in one sentence.",
     )
+    artist = Agent(
+        name="Image Transformer",
+        model="openai:gpt-6.1-terra",
+        role="Use the supplied URL, scene and style advice to call image_to_image once.",
+        tools=[
+            FalTools(
+                api_key=environ["FAL_KEY"],
+                enable_generate_media=False,
+                enable_image_to_image=True,
+                stop_after_tool_call_tools=["image_to_image"],
+            )
+        ],
+        tool_choice="required",
+        tool_call_limit=1,
+    )
+    team = Team(
+        model="openai:gpt-6.1-terra",
+        members=[advisor, artist],
+        instructions="""\
+Ask the Style Advisor for a palette and lighting first.
+Give the original image URL, scene and advice to the Image Transformer.
+Return the style advice as the caption.
+""",
+        tool_call_limit=2,
+    )
+    source = "https://fal.media/files/koala/Chls9L2ZnvuipUTEwlnJC.png"
+    result = team.run(
+        f"Restyle {source} as a watercolor of a cat dressed as a wizard in a forest."
+    )
+    result.raise_for_status()
+    if not result.images or not result.images[0].url:
+        raise SystemExit(
+            "Fal returned no image URL. Check the source URL and your account."
+        )
+    print(result.content)
+    print(result.images[0].url)

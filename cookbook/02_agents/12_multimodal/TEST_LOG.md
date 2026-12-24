@@ -106,3 +106,11 @@ Imported each script without credentials or working-directory changes. The devel
 **Result:** Missing dependency - should be reclassified as SKIP or dependency added to demo env.
 
 ---
+
+### image_to_image.py · 2026-12-24
+
+**Status:** PASS (offline)
+
+**Description:** Ran twice in both environments with simulated OpenAI and Fal replies.
+
+**Result:** The agent offered only image_to_image and passed the source URL and prompt to the Flux endpoint once. A missing key or missing image URL stopped the script. No external calls or images generated.

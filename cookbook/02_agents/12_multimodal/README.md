@@ -33,3 +33,7 @@ uv pip install --python .venvs/demo/bin/python openai
 | [image_to_text.py](image_to_text.py) | A text description of an image |
 | [media_input_for_tool.py](media_input_for_tool.py) | Media passed to a tool |
 | [video_caption.py](video_caption.py) | A video for captioning |
+
+## Restyle an image
+
+Install `agno openai fal-client` and set `OPENAI_API_KEY` and `FAL_KEY`. Run `python cookbook/02_agents/12_multimodal/image_to_image.py` from the repository root. The agent offers only the image-to-image tool. Open the printed URL to check the watercolor effect. Replace the sample URL with a public image you have permission to share if the link expires. OpenAI receives the prompt and URL, and Fal fetches the image. Both services can incur charges.

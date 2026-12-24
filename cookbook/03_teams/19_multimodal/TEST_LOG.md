@@ -195,3 +195,11 @@ DEBUG You coordinate a team of specialized AI agents to fulfill the user's
 **Result:** The Image Creator called `generate_image`, which returned "Image generated successfully." with a `image/png` image attached to the run output.
 
 ---
+
+### image_to_image_transformation.py · 2026-12-24
+
+**Status:** PASS (offline)
+
+**Description:** Ran twice in development and demo with simulated providers.
+
+**Result:** The team sent the style advice and original URL to the artist. The artist called only image_to_image and the team printed the returned URL and caption. A missing key or URL stopped the script. No live calls or generated images.
