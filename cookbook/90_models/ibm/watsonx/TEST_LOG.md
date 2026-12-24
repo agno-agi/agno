@@ -1,5 +1,22 @@
 # TEST_LOG
 
+## 2026-12-24 · Cloud provider guides
+
+**Status:** PASS for offline checks in development and demo.
+
+**Description:** Imported the scripts listed below in empty working directories with credentials removed. No script wrote to its directory or started a request on import. Ran the main blocks with temporary state, fixture credentials and intercepted provider calls. No live service was tested.
+
+**Result:**
+
+- `basic.py` and `tool_use.py` each selected one mode per invocation across sync, async and both streaming options. The search fixture returned a source that reached the follow-up provider call.
+- `basic.py --model` selected the alternate Llama ID. `image_agent_bytes.py` passed a JPEG data URL with the test image bytes.
+- `structured_output.py` accepted a valid movie and rejected both malformed and failed replies.
+- `db.py` saved two turns and included the room and prior answer on the second request. Repeated twice with fresh temporary SQLite databases.
+- `knowledge.py` retrieved the simmer time and rice pairing from a temporary LanceDB index with fixture vectors. Demo used the development installation of LanceDB.
+
+Loaded ibm-watsonx-ai 1.9.1 from the local package cache. Checked the client constructor and chat signatures and intercepted calls before authentication. The adapter used the test project, region and model ID.
+All image and document inputs used synthetic bytes.
+
 ## 2026-12-24 · Offline script checks
 
 [Import and execution checks](../../TEST_LOG.md) intercepted the calls before any external request. The optional SDK was unavailable, so a substitute model class captured the options. Live behavior remains unverified.
