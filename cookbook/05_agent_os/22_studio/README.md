@@ -30,7 +30,8 @@ export OPENAI_API_KEY=...
 export ANTHROPIC_API_KEY=...
 ```
 
-All examples use synchronous `SqliteDb` databases under `22_studio/tmp/`.
+The registry learning example uses temporary SQLite and needs no key by default.
+Other examples use synchronous `SqliteDb` databases under `22_studio/tmp/`.
 StudioTools persistence and the `/components` router require a synchronous
 `BaseDb`. If AgentOS receives an async database, it exposes a disabled
 `/components` surface instead. `GET /registry` is independent of component
@@ -174,6 +175,10 @@ default namespace).
 ```bash
 .venvs/demo/bin/python cookbook/05_agent_os/22_studio/registry_learning.py
 ```
+
+The default command builds two local agents without a provider key. Look for the coach's stored reference to `shared-brain`, the refusal code `learning_not_found` and the default stores `user_memory` and `user_profile` on the note taker. Compare the tool lists. Only Ash has `update_user_memory`. Both lists include the entity tools. Detaching the coach leaves no learning reference in its latest version.
+
+The script discards its SQLite database when it exits. To send Ash's sample preference to OpenAI, set `OPENAI_API_KEY` and add `--run` to the command. Model requests can incur charges.
 
 ## Palette policy
 

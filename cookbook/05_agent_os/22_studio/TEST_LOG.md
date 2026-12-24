@@ -1,5 +1,11 @@
 # Test Log: 22_studio
 
+### registry_learning.py · 2026-12-24
+
+**PASS local** — Ran `python cookbook/05_agent_os/22_studio/registry_learning.py` twice in both environments with sockets blocked. The example listed two namespaces, resolved the named machine by identity, refused an unknown name, showed user-specific and entity tools, initialized both default stores and detached the reference. A pre-existing database placeholder remained untouched on import and all runs. Checked the optional `--run` branch with a substitute for `print_response`. No live model call. The focused Studio, registry and learning suite passed 234 tests.
+
+## Earlier checks
+
 All seven examples record the 2026-08-18 live pass for the Studio 3.0 rewrite
 (draft-by-default lifecycle, StudioResult envelopes, archive/restore), against
 worktree commit `9ea0b121a` on branch `feat/studio-3.0`, loaded through
