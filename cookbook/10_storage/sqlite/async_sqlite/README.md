@@ -1,6 +1,6 @@
 # Async SQLite
 
-Install `sqlalchemy` and `aiosqlite`. The example writes to `tmp/storage/async_sessions.db`. The client is closed before the event loop exits.
+Install `sqlalchemy[asyncio]` and `aiosqlite`. The example writes to `tmp/storage/async_sessions.db`. The client is closed before the event loop exits.
 
 For the agent and team examples, install `openai` and set `OPENAI_API_KEY` for GPT-6.1 Terra. Model calls can incur charges. The command below needs no model key.
 

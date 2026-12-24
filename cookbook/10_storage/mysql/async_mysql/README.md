@@ -1,6 +1,6 @@
 # Async MySQL
 
-Install `sqlalchemy` and `asyncmy`. Set `STORAGE_ASYNC_MYSQL_URL` to a SQLAlchemy URL using `mysql+asyncmy://` and a dedicated test database. The client can create tables and write sample records.
+Install `sqlalchemy[asyncio]` and `asyncmy`. Set `STORAGE_ASYNC_MYSQL_URL` to a SQLAlchemy URL using `mysql+asyncmy://` and a dedicated test database. The client can create tables and write sample records.
 
 For these examples, install `openai` and set `OPENAI_API_KEY` for GPT-6.1 Terra. Model calls can incur charges.
 

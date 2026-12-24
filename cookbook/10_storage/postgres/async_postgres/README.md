@@ -1,6 +1,6 @@
 # Async PostgreSQL
 
-Install `sqlalchemy` and `psycopg[binary]`. Set `STORAGE_POSTGRES_URL` to a test database using `postgresql+psycopg://`. Allow the account to create the example schema and tables and write session data. The client is closed in the same event loop.
+Install `sqlalchemy[asyncio]` and `psycopg[binary]`. Set `STORAGE_POSTGRES_URL` to a test database using `postgresql+psycopg://`. Allow the account to create the example schema and tables and write session data. The client is closed in the same event loop.
 
 For the agent and team examples, install `openai` and set `OPENAI_API_KEY` for GPT-6.1 Terra. Model calls can incur charges. The command below needs no model key.
 
