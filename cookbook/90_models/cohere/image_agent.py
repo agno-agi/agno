@@ -2,10 +2,11 @@
 
 from agno.agent import Agent
 from agno.media import Image
-from agno.models.cohere import Cohere
 
 if __name__ == "__main__":
-    agent = Agent(model=Cohere(id="c4ai-aya-vision-8b"))
+    from agno.models.cohere import Cohere
+
+    agent = Agent(model=Cohere(id="command-a-vision-07-2025"))
 
     agent.print_response(
         "Which bridge is this? Point out two visible clues that support your answer.",

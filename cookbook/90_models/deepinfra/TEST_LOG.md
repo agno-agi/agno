@@ -1,5 +1,13 @@
 # TEST_LOG
 
+## 2026-12-24 · Offline provider examples
+
+Imported each script without credentials and ran it twice with fixtures in both Python environments. No live requests. The OpenAI client serialized requests and received simulated HTTP responses.
+
+| Script | Status | Observed offline |
+| --- | --- | --- |
+| [json_output.py](json_output.py) | PASS | Validated the typed pitch and rejected missing fields and a provider error. |
+
 ### 2026-12-24 · `retry.py`
 
 **PASS** for [offline retry checks](../TEST_LOG.md). Import made no request. HTTP 400 and 404 stopped immediately, transient failures recovered, and repeated 503s exhausted three retries. The check used the provider model class with simulated responses. No live calls.

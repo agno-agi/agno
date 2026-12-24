@@ -1,5 +1,15 @@
 # TEST_LOG
 
+## 2026-12-24 · Offline provider examples
+
+Imported each script without credentials and ran it twice with fixtures in both Python environments. No live requests. The optional provider SDK was unavailable. Import stand-ins let Agno exercise the adapter configuration and agent flow with simulated model output. Native SDK serialization remains unverified.
+
+| Script | Status | Observed offline |
+| --- | --- | --- |
+| [image_compare_agent.py](image_compare_agent.py) | PASS | Two placeholder diagrams were encoded as PNG data URLs in the expected order. |
+| [mistral_small.py](mistral_small.py) | PASS | Verified a web search and a streamed reply using synthetic results. |
+| [structured_output_with_tool_use.py](structured_output_with_tool_use.py) | PASS | A search returned a typed profile. Invalid fields and model errors stopped execution. |
+
 ### 2026-12-24 · `retry.py`
 
 **PASS** for [offline retry checks](../TEST_LOG.md). Import made no request. HTTP 400 and 404 stopped immediately, transient failures recovered, and repeated 503s exhausted three retries. The optional SDK was unavailable, so a substitute model class used the same Agno retry loop. No live calls.

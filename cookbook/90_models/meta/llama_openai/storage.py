@@ -8,9 +8,10 @@ from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.meta import LlamaOpenAI
 
 if __name__ == "__main__":
+    from agno.models.meta import LlamaOpenAI
+
     with (
         TemporaryDirectory() as directory,
         closing(
@@ -26,11 +27,13 @@ if __name__ == "__main__":
             add_history_to_context=True,
         )
 
-        agent.print_response(
+        for question in (
             "Our workshop is in the Cedar room at 10 am. Give it a short title.",
-            stream=True,
-        )
-        agent.print_response("Where and when should I meet you?", stream=True)
+            "Where and when should I meet you?",
+        ):
+            response = agent.run(question)
+            response.raise_for_status()
+            print(response.content)
 
         session = agent.get_session()
         if session and session.runs:

@@ -1,5 +1,14 @@
 # TEST_LOG
 
+## 2026-12-24 · Offline provider examples
+
+Imported each script without credentials and ran it twice with fixtures in both Python environments. No live requests. The OpenAI client serialized requests and received simulated HTTP responses. The sibling native provider SDK was unavailable, so its imports used stand-ins.
+
+| Script | Status | Observed offline |
+| --- | --- | --- |
+| [metrics.py](metrics.py) | PASS | Verified message, run and session counts after streaming and checked both error paths. |
+| [storage.py](storage.py) | PASS | Both turns used the same temporary SQLite session. Checked saved history, cleanup and errors in either turn. |
+
 ## 2026-12-24 · Offline script checks
 
 [Import and execution checks](../../TEST_LOG.md) intercepted the calls before any external request. The optional SDK was unavailable, so a substitute model class captured the options. Live behavior remains unverified.

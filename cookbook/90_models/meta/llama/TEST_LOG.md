@@ -1,5 +1,13 @@
 # TEST_LOG
 
+## 2026-12-24 · Offline provider examples
+
+Imported each script without credentials and ran it twice with fixtures in both Python environments. No live requests. The optional provider SDK was unavailable. Import stand-ins let Agno exercise the adapter configuration and agent flow with simulated model output. Native SDK serialization remains unverified.
+
+| Script | Status | Observed offline |
+| --- | --- | --- |
+| [metrics.py](metrics.py) | PASS | Two 10-token assistant messages gave a 20-token run. Provider errors surfaced. |
+
 ## 2026-12-24 · Offline script checks
 
 [Import and execution checks](../../TEST_LOG.md) intercepted the calls before any external request. The optional SDK was unavailable, so a substitute model class captured the options. Live behavior remains unverified.

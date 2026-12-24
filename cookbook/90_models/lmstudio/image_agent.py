@@ -5,9 +5,8 @@ from agno.agent import Agent
 from agno.media import Image
 from agno.models.lmstudio import LMStudio
 
-agent = Agent(model=LMStudio(id="llama3.2-vision"))
-
 if __name__ == "__main__":
+    agent = Agent(model=LMStudio(id="llama3.2-vision"))
     response = httpx.get(
         "https://upload.wikimedia.org/wikipedia/commons/0/0c/GoldenGateBridge-001.jpg",
         follow_redirects=True,
@@ -17,6 +16,6 @@ if __name__ == "__main__":
 
     agent.print_response(
         "Describe this image. Which landmark can you identify?",
-        images=[Image(content=response.content)],
+        images=[Image(content=response.content, mime_type="image/jpeg")],
         stream=True,
     )

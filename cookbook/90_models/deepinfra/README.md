@@ -1,6 +1,6 @@
 # DeepInfra Cookbook
 
-> Note: Fork and clone this repository if needed
+Run these examples from the repository root. Replace the API key placeholder with your own value.
 
 ### 1. Create and activate a virtual environment
 
@@ -12,7 +12,7 @@ source ~/.venvs/aienv/bin/activate
 ### 2. Export your `DEEPINFRA_API_KEY`
 
 ```shell
-export DEEPINFRA_API_KEY=***
+export DEEPINFRA_API_KEY="your-api-key"
 ```
 
 ### 3. Install libraries
@@ -37,7 +37,7 @@ python cookbook/90_models/deepinfra/tool_use.py
 
 ### 6. Validate a JSON movie pitch
 
-The agent asks for JSON. Pydantic checks the result against `MovieScript`. Look for a list of characters and a short plot. Change the setting and try again. Each request can incur charges.
+JSON mode asks for a JSON object. Pydantic checks the result against `MovieScript`. Look for a list of characters and a short plot. Change the setting and try again. Each request can incur charges.
 
 ```shell
 python cookbook/90_models/deepinfra/json_output.py

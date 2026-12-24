@@ -8,7 +8,7 @@ uv pip install agno llama-api-client openai lancedb sqlalchemy
 
 ## Chat history
 
-Use a temporary SQLite database to keep a workshop conversation together. Change the room in the first prompt and check the answer to the second.
+Use a temporary SQLite database to keep a workshop conversation together. Check for the Cedar room at 10 am and two saved turns. This temporary database lasts for one run.
 
 ```shell
 python cookbook/90_models/meta/llama_openai/storage.py
@@ -32,7 +32,7 @@ python cookbook/90_models/meta/llama_openai/memory.py
 
 ## Inspect tool call metrics
 
-Model requests can incur charges. A local tool returns 14 available seats. Compare the token counts for the tool request and the answer with the run total. The streaming example also reports the session total. Change the booking size and rerun.
+Model requests can incur charges. A local tool returns 14 available seats. Compare the token counts for the tool request and the answer with the run total. The streaming example also reports the session total. Check for eight seats left, then change the booking size and rerun.
 
 ```shell
 python cookbook/90_models/meta/llama_openai/metrics.py

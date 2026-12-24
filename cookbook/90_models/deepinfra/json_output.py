@@ -20,7 +20,9 @@ if __name__ == "__main__":
         output_schema=MovieScript,
         use_json_mode=True,
     )
-    response = agent.run("Pitch an original mystery set in a New York subway station.")
+    response = agent.run(
+        "Pitch an original mystery set in a New York subway station. Return a JSON object."
+    )
     response.raise_for_status()
     if not isinstance(response.content, MovieScript):
         raise ValueError("The response did not match MovieScript.")

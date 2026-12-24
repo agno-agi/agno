@@ -1,5 +1,13 @@
 # TEST_LOG
 
+## 2026-12-24 · Offline provider examples
+
+Imported each script without credentials and ran it twice with fixtures in both Python environments. No live requests. The OpenAI client serialized requests and received simulated HTTP responses.
+
+| Script | Status | Observed offline |
+| --- | --- | --- |
+| [image_agent.py](image_agent.py) | PASS | An image fixture reached the local request as JPEG. An HTTP 404 stopped before inference. |
+
 ## 2026-12-24 · Offline checks
 
 `python cookbook/scripts/check_cookbook_pattern.py --base-dir cookbook/90_models/lmstudio --recursive` passed. Ruff and mypy passed for the examples below.

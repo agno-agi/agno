@@ -1,6 +1,6 @@
 # Cohere Cookbook
 
-> Note: Fork and clone this repository if needed
+Run these examples from the repository root. Replace the API key placeholder with your own value.
 
 ### 1. Create and activate a virtual environment
 
@@ -12,7 +12,7 @@ source ~/.venvs/aienv/bin/activate
 ### 2. Export your `CO_API_KEY`
 
 ```shell
-export CO_API_KEY=***
+export CO_API_KEY="your-api-key"
 ```
 
 ### 3. Install libraries
@@ -66,4 +66,12 @@ The agent uses saved preferences from one session in another. Memories and summa
 ```shell
 uv pip install sqlalchemy
 python cookbook/90_models/cohere/memory.py
+```
+
+### 10. Identify a bridge
+
+Command A Vision receives a Wikimedia photo and identifies the bridge. Check the two clues against the image. Model requests can incur charges.
+
+```shell
+python cookbook/90_models/cohere/image_agent.py
 ```

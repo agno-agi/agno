@@ -1,12 +1,17 @@
-"""Ask Mistral Small to search for recent news about its model family."""
+"""Search the web with Mistral Small and cite dated results."""
 
 from agno.agent import Agent
-from agno.models.mistral import MistralChat
-from agno.tools.websearch import WebSearchTools
 
 if __name__ == "__main__":
-    agent = Agent(
-        model=MistralChat(id="mistral-small-latest"), tools=[WebSearchTools()]
-    )
+    from agno.models.mistral import MistralChat
+    from agno.tools.websearch import WebSearchTools
 
-    agent.print_response("What is the latest news about Mistral Small?", stream=True)
+    agent = Agent(
+        model=MistralChat(id="mistral-small-latest"),
+        tools=[WebSearchTools(include_tools=["web_search"])],
+        add_datetime_to_context=True,
+    )
+    agent.print_response(
+        "Search the web for recent Mistral Small updates. Include dates and sources.",
+        stream=True,
+    )

@@ -1,6 +1,6 @@
 # Mistral Cookbook
 
-> Note: Fork and clone this repository if needed
+Run these examples from the repository root. Replace the API key placeholder with your own value.
 
 ### 1. Create and activate a virtual environment
 
@@ -12,13 +12,13 @@ source ~/.venvs/aienv/bin/activate
 ### 2. Export your `MISTRAL_API_KEY`
 
 ```shell
-export MISTRAL_API_KEY=***
+export MISTRAL_API_KEY="your-api-key"
 ```
 
 ### 3. Install libraries
 
 ```shell
-uv pip install -U mistralai ddgs duckdb yfinance agno
+uv pip install -U "mistralai>=2.0.0" "httpx2!=2.16.1" ddgs duckdb yfinance agno
 ```
 
 ### 4. Run basic Agent
@@ -48,4 +48,21 @@ The agent uses saved preferences from one session in another. Memories and summa
 ```shell
 uv pip install sqlalchemy
 python cookbook/90_models/mistral/memory.py
+```
+
+### 8. Check sources and validate a profile
+
+Both examples send queries to a web search service. Model requests may incur charges. Check the dates in the Mistral Small news summary. The second example validates a name and description with Pydantic. Verify the facts against the company website.
+
+```shell
+python cookbook/90_models/mistral/mistral_small.py
+python cookbook/90_models/mistral/structured_output_with_tool_use.py
+```
+
+### 9. Compare workflow diagrams
+
+Run from the repository root. The example sends two PNGs from `cookbook/04_workflows/assets` to Ministral 14B. Compare the answer with the arrows in each diagram.
+
+```shell
+python cookbook/90_models/mistral/image_compare_agent.py
 ```

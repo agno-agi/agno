@@ -4,7 +4,7 @@
 
 ### 1. [Install](https://lmstudio.ai/) LMStudio and download a model
 
-Run your chat model using LMStudio. For the examples below make sure to get `qwen2.5-7b-instruct-1m`. Please also make sure that the status is set to `Running` and the model is reachable at `http://127.0.0.1:1234/v1`.
+Run your chat model using LMStudio. For the text examples make sure to get `qwen2.5-7b-instruct-1m`. Please also make sure that the status is set to `Running` and the model is reachable at `http://127.0.0.1:1234/v1`.
 
 ### 2. Create and activate a virtual environment
 
@@ -16,7 +16,7 @@ source ~/.venvs/aienv/bin/activate
 ### 3. Install libraries
 
 ```shell
-uv pip install -U agno openai ddgs
+uv pip install -U agno openai ddgs httpx
 ```
 
 ### 4. Run basic Agent
@@ -68,7 +68,7 @@ python cookbook/90_models/lmstudio/memory.py
 
 ### 10. Run Agent that takes image as input
 
-Load `llama3.2-vision` in LM Studio. This script downloads a photo from Wikimedia.
+Load `llama3.2-vision` in LM Studio. This script downloads a photo from Wikimedia and sends the JPEG to the local server. Compare the description with the original photo.
 
 ```shell
 python cookbook/90_models/lmstudio/image_agent.py
