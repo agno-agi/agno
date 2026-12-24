@@ -1,32 +1,24 @@
-"""
-Agentic Session State
-=============================
-
-Agentic Session State.
-"""
+"""Let an agent maintain a shopping list using its built-in state tool."""
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
 
-db = SqliteDb(db_file="tmp/agents.db")
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-agent = Agent(
-    model=OpenAIResponses(id="gpt-5-mini"),
-    db=db,
-    session_state={"shopping_list": []},
-    add_session_state_to_context=True,  # Required so the agent is aware of the session state
-    enable_agentic_state=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    agent.print_response("Add milk, eggs, and bread to the shopping list")
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        db=SqliteDb(db_url="sqlite:///:memory:"),
+        session_state={"shopping_list": []},
+        enable_agentic_state=True,
+        add_session_state_to_context=True,
+        instructions="""Keep shopping_list up to date using update_session_state.
+Save the complete list after each change. Remove items I have bought.""",
+    )
 
-    agent.print_response("I picked up the eggs, now what's on my list?")
-
-    print(f"Session state: {agent.get_session_state()}")
+    for message in ("Add milk, eggs and bread.", "I bought the eggs. What's left?"):
+        response = agent.run(message, session_id="groceries")
+        response.raise_for_status()
+        print("Tools", [call.tool_name for call in response.tools or []])
+        print(
+            "Stored list",
+            agent.get_session_state(session_id="groceries")["shopping_list"],
+        )

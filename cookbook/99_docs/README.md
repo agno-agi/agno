@@ -2,7 +2,7 @@
 
 [Browse the documentation index](INDEX.md) to find the script behind an example.
 Most scripts live in their topic folders. This folder holds the examples written
-for the setup and AgentOS guides.
+for the setup, AgentOS and [session state](state/) guides.
 
 ## Run the guides
 

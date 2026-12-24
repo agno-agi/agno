@@ -1,48 +1,34 @@
-"""
-Session State Basic
-=============================
+"""Add groceries with a tool and inspect the stored list after the run."""
 
-Session State Basic.
-"""
-
-from agno.agent import Agent, RunOutput  # noqa
+from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
 from agno.run import RunContext
 
 
-def add_item(run_context: RunContext, item: str) -> str:
-    """Add an item to the shopping list."""
+def add_items(run_context: RunContext, items: list[str]) -> str:
+    """Add the requested items to this session's shopping list."""
     if run_context.session_state is None:
         run_context.session_state = {}
+    shopping_list = run_context.session_state.setdefault("shopping_list", [])
+    shopping_list.extend(items)
+    return ", ".join(shopping_list)
 
-    run_context.session_state["shopping_list"].append(item)  # type: ignore
-    return f"The shopping list is now {run_context.session_state['shopping_list']}"  # type: ignore
 
-
-# Create an Agent that maintains state
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-agent = Agent(
-    model=OpenAIResponses(id="gpt-5-mini"),
-    # Initialize the session state with a counter starting at 0 (this is the default session state for all users)
-    session_state={"shopping_list": []},
-    db=SqliteDb(db_file="tmp/agents.db"),
-    tools=[add_item],
-    # You can use variables from the session state in the instructions
-    instructions="Current state (shopping list) is: {shopping_list}",
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # Example usage
-    agent.print_response("Add milk, eggs, and bread to the shopping list", stream=True)
-    print(f"Final session state: {agent.get_session_state()}")
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        db=SqliteDb(db_url="sqlite:///:memory:"),
+        session_state={"shopping_list": []},
+        tools=[add_items],
+        instructions="""Use add_items to update the shopping list.
+The list at the start of this turn is {shopping_list}.""",
+    )
 
-    # Alternatively,
-    # response: RunOutput = agent.run("Add milk, eggs, and bread to the shopping list")
-    # print(f"Final session state: {response.session_state}")
+    response = agent.run(
+        "Add milk, eggs and bread to my shopping list.", session_id="groceries"
+    )
+    response.raise_for_status()
+    print(response.content)
+    print(
+        "Stored list", agent.get_session_state(session_id="groceries")["shopping_list"]
+    )

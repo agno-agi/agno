@@ -1,5 +1,55 @@
 # Test Log -- 05_state_and_session
 
+### session_state_basic.py · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Save a shopping list. Run `python cookbook/02_agents/05_state_and_session/session_state_basic.py`.
+
+**Result:** The tool added milk, eggs and bread. Reading the stored list returned those three items. Ran twice per environment with simulated model responses in development and demo.
+
+---
+
+### session_state_advanced.py · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Update groceries across turns. Run `python cookbook/02_agents/05_state_and_session/session_state_advanced.py`.
+
+**Result:** The tools removed eggs and ignored a duplicate request for milk with different capitalization. The final lookup returned milk and bread. Ran twice per environment with simulated model responses in development and demo.
+
+---
+
+### session_state_multiple_users.py · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Separate shoppers and trips. Run `python cookbook/02_agents/05_state_and_session/session_state_multiple_users.py`.
+
+**Result:** Only Maya’s home list contained milk and bread. Neither of the other model requests included milk. Ran twice per environment with simulated model responses in development and demo.
+
+---
+
+### agentic_session_state.py · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Use the built-in state tool. Run `python cookbook/02_agents/05_state_and_session/agentic_session_state.py`.
+
+**Result:** The built-in tool saved three items. The next request included eggs and the second update retained only milk and bread. Ran twice per environment with simulated model responses in development and demo.
+
+---
+
+### dynamic_session_state.py · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Save a profile with a tool hook. Run `python cookbook/02_agents/05_state_and_session/dynamic_session_state.py`.
+
+**Result:** The hook stored Tom under 789. The next tool retrieved the saved name and returned it to the model. Ran twice per environment with simulated model responses in development and demo.
+
+---
+
 ### last_n_session_messages.py · 24 December 2026
 
 **Status:** PASS (offline)

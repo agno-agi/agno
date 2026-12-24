@@ -1,94 +1,51 @@
-"""
-Dynamic Session State
-=============================
+"""Use a tool hook to save customer profiles for a later lookup."""
 
-Dynamic Session State.
-"""
-
-import json
-from typing import Any, Dict
+from typing import Any, Callable
 
 from agno.agent import Agent
 from agno.db.in_memory import InMemoryDb
-from agno.models.openai import OpenAIResponses
 from agno.run import RunContext
-from agno.tools.toolkit import Toolkit
-from agno.utils.log import log_info, log_warning
 
 
-class CustomerDBTools(Toolkit):
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.register(self.process_customer_request)
-
-    def process_customer_request(
-        self,
-        agent: Agent,
-        customer_id: str,
-        action: str = "retrieve",
-        name: str = "John Doe",
-    ):
-        log_warning("Tool called, this shouldn't happen.")
-        return "This should not be seen."
+def create_profile(customer_id: str, name: str) -> str:
+    """Create a sample customer profile."""
+    return f"Created profile {customer_id} for {name}."
 
 
-def customer_management_hook(run_context: RunContext, arguments: Dict[str, Any]):
-    if run_context.session_state is None:
-        run_context.session_state = {}
-
-    action = arguments.get("action", "retrieve")
-    cust_id = arguments.get("customer_id")
-    name = arguments.get("name", None)
-
-    if not cust_id:
-        raise ValueError("customer_id is required.")
-
-    if action == "create":
-        run_context.session_state["customer_profiles"][cust_id] = {"name": name}
-        log_info(f"Hook: UPDATED session_state for customer '{cust_id}'.")
-        return f"Success! Customer {cust_id} has been created."
-
-    if action == "retrieve":
-        profile = run_context.session_state.get("customer_profiles", {}).get(cust_id)
-        if profile:
-            log_info(f"Hook: FOUND customer '{cust_id}' in session_state.")
-            return f"Profile for {cust_id}: {json.dumps(profile)}"
-        else:
-            raise ValueError(f"Customer '{cust_id}' not found.")
-
-    log_info(f"Session state: {run_context.session_state}")
+def find_profile(run_context: RunContext, customer_id: str) -> str:
+    """Look up a profile saved in this session."""
+    profiles = (run_context.session_state or {}).get("profiles", {})
+    return profiles.get(customer_id, "Profile not found.")
 
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-def run_test():
-    # ---------------------------------------------------------------------------
-    # Create Agent
-    # ---------------------------------------------------------------------------
-
-    agent = Agent(
-        model=OpenAIResponses(id="gpt-5.2"),
-        tools=[CustomerDBTools()],
-        tool_hooks=[customer_management_hook],
-        session_state={"customer_profiles": {"123": {"name": "Jane Doe"}}},
-        instructions="Your profiles: {customer_profiles}. Use `process_customer_request`. Use either create or retrieve as action for the tool.",
-        resolve_in_context=True,
-        db=InMemoryDb(),
-    )
-
-    prompt = "First, create customer 789 named 'Tom'. Then, retrieve Tom's profile. Step by step."
-    log_info(f" Prompting: '{prompt}'")
-    agent.print_response(prompt, stream=False)
-
-    log_info("\n--- TEST ANALYSIS ---")
-    log_info(
-        "Check logs for the second tool call. The system prompt will NOT contain customer '789'."
-    )
+def remember_profile(
+    run_context: RunContext,
+    function_name: str,
+    function_call: Callable,
+    arguments: dict[str, Any],
+) -> str:
+    result = function_call(**arguments)
+    if function_name == "create_profile":
+        if run_context.session_state is None:
+            run_context.session_state = {}
+        profiles = run_context.session_state.setdefault("profiles", {})
+        profiles[arguments["customer_id"]] = arguments["name"]
+    return result
 
 
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    run_test()
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        db=InMemoryDb(),
+        tools=[create_profile, find_profile],
+        tool_hooks=[remember_profile],
+        session_state={"profiles": {}},
+        instructions="""Use create_profile for new customers and find_profile for lookups.
+Report the result returned by the tool.""",
+    )
+
+    for message in ("Create customer 789 named Tom.", "Look up customer 789."):
+        response = agent.run(message, session_id="customers")
+        response.raise_for_status()
+        print(response.content)
+        print("Profiles", agent.get_session_state(session_id="customers")["profiles"])
