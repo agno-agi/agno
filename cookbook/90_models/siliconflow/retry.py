@@ -12,13 +12,25 @@ if __name__ == "__main__":
     parser.add_argument(
         "--no-retries", action="store_true", help="Disable retries in Agno."
     )
+    parser.add_argument(
+        "--region",
+        required=True,
+        choices=["global", "china"],
+        help="Match the account that issued your API key.",
+    )
     args = parser.parse_args()
 
     from agno.models.siliconflow import Siliconflow
 
+    endpoint = (
+        "https://api.siliconflow.com/v1"
+        if args.region == "global"
+        else "https://api.siliconflow.cn/v1"
+    )
     agent = Agent(
         model=Siliconflow(
             id=args.model_id,
+            base_url=endpoint,
             retries=0 if args.no_retries else 3,
             delay_between_retries=1,
             exponential_backoff=True,

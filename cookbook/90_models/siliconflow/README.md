@@ -1,45 +1,21 @@
-# Siliconflow Cookbook
+# SiliconFlow
 
-> Note: Fork and clone this repository if needed
+Set `SILICONFLOW_API_KEY` for the service region that issued the key. Each script requires a region so you choose where the prompt and credentials go. Use `--region global` for `https://api.siliconflow.com/v1` or `--region china` for `https://api.siliconflow.cn/v1`. The commands below use a [global account](https://cloud.siliconflow.com). Check that `openai/gpt-oss-120b` is available in your region for chat and JSON mode. For tools, set `SILICONFLOW_MODEL_ID` to a [function-calling model](https://docs.siliconflow.com/en/userguide/guides/function-calling) from the same region.
 
-### 1. Create and activate a virtual environment
+Activate a Python environment at the repository root. Hosted requests can incur charges. Install the client and any extra packages listed for your example.
 
-```shell
-python3 -m venv ~/.venvs/aienv
-source ~/.venvs/aienv/bin/activate
+```bash
+uv pip install -e libs/agno openai
+python cookbook/90_models/siliconflow/basic.py --region global
 ```
 
-### 2. Match your API key to the endpoint
+`basic.py` and `tool_use.py` stream one reply by default. Add `--async` to use the asynchronous client, `--no-stream` to wait for the full response, or both. Web search uses DDGS from your application and can require a second model call.
 
-[Basic](basic.py) and [structured output](structured_output.py) use the adapter’s default `api.siliconflow.cn` endpoint. The [tool example](tool_use.py) uses `api.siliconflow.com` for a global account. Use separate shells or change the key before switching endpoints.
+## Examples
 
-```shell
-export SILICONFLOW_API_KEY=***
-```
-
-### 3. Install libraries
-
-```shell
-uv pip install -U openai ddgs duckdb agno
-```
-
-### 4. Run basic Agent
-
-```shell
-python cookbook/90_models/siliconflow/basic.py
-```
-
-### 5. Run Agent with Tools
-
-Use a [global account](https://cloud.siliconflow.com) key for this example. Set `SILICONFLOW_MODEL_ID` to an enabled model that supports function calling. The agent can request up to three search results through DDGS. Hosted requests can incur charges. Compare the answer with the linked Python release page, then try another version.
-
-```shell
-export SILICONFLOW_MODEL_ID="your-global-tool-model"
-python cookbook/90_models/siliconflow/tool_use.py
-```
-
-### 6. Run Agent that returns structured output
-
-```shell
-python cookbook/90_models/siliconflow/structured_output.py
-```
+| Command | Extra packages | What to try |
+| --- | --- | --- |
+| `python cookbook/90_models/siliconflow/basic.py --region global` | — | Explain quantum computing in two sentences. Change the target audience and compare the wording. |
+| `python cookbook/90_models/siliconflow/tool_use.py --region global` | `ddgs` | Find the release date of Python 3.12.0. Verify it on the linked release page, then try a different version. |
+| `python cookbook/90_models/siliconflow/structured_output.py --region global` | — | Generate a mystery set in New York and print the validated movie pitch. Check the characters and ending. The model uses JSON mode and Agno validates the fields locally. |
+| `python cookbook/90_models/siliconflow/retry.py --region global MODEL_ID` | — | Replace `MODEL_ID` with a model available to your account. Add `--no-retries` to turn off Agno retries. SDK retry settings can still apply. |

@@ -41,3 +41,14 @@
 **Status:** PASS offline. Imported without credentials and ran every script twice in both development and demo environments. The provider SDK used simulated HTTP responses with network access blocked. Remote data and model output were simulated. No live provider or answer quality checks.
 
 - `python cookbook/90_models/siliconflow/tool_use.py` — Checked the global endpoint and model selection. Three results were requested and the fixture headline reached the model. Missing model ID stopped before sending.
+
+## 2026-12-24 · Hosted model examples
+
+**PASS offline** in the development and demo environments. Each script imported in a fresh process without credentials or optional SDKs. All available `--help` commands ran. Real Agno and OpenAI clients used local fixtures for provider responses, web searches and embeddings. Network access was blocked. SDK retries were disabled during the error simulations. No live model or availability checks. Each command ran with both `--region global` and `--region china`. Missing or invalid regions stopped before sending.
+
+| Script | Status | Observation |
+| --- | --- | --- |
+| `basic.py` | PASS | Checked the model, endpoint and one request in each of the four modes. |
+| `tool_use.py` | PASS | Checked all four modes. The agent requested up to three web results and received the fixture result. Missing model ID stopped before sending. |
+| `structured_output.py` | PASS | Parsed the fixture response into a movie script and checked the printed JSON. Verified JSON object mode. |
+| `retry.py` | PASS | Both settings passed. Simulated 400 and 404 stopped immediately. A 429 followed by 503 recovered on the third attempt. Four 503s exhausted retries after simulated 1, 2 and 4 second waits. With retries disabled the first 503 stopped the run. |
