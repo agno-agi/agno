@@ -1,84 +1,45 @@
-"""
-Delegate To All Members
-=============================
-
-Demonstrates collaborative team execution with delegate-to-all behavior.
-"""
-
-import asyncio
-from textwrap import dedent
+"""Gather advice from two programming clubs with one delegation."""
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
 from agno.team import Team, TeamMode
-from agno.tools.hackernews import HackerNewsTools
-from agno.tools.websearch import WebSearchTools
 
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
-reddit_researcher = Agent(
-    name="Reddit Researcher",
-    role="Research a topic on Reddit",
-    model=OpenAIResponses(id="gpt-5-mini"),
-    tools=[WebSearchTools()],
-    add_name_to_context=True,
-    instructions=dedent("""
-    You are a Reddit researcher.
-    You will be given a topic to research on Reddit.
-    You will need to find the most relevant posts on Reddit.
-    """),
+
+def read_library_notes() -> str:
+    """Read the library club’s sample notes."""
+    return "Beginners finished a small game in pairs. They asked for more debugging practice."
+
+
+def read_school_notes() -> str:
+    """Read the school club’s sample notes."""
+    return "Short daily exercises worked best. Pairs spotted mistakes more quickly."
+
+
+library = Agent(
+    name="Library club",
+    id="library",
+    role="Use read_library_notes to report what worked at the library.",
+    model="openai:gpt-6.1-terra",
+    tools=[read_library_notes],
 )
-
-hackernews_researcher = Agent(
-    name="HackerNews Researcher",
-    model=OpenAIResponses(id="gpt-5-mini"),
-    role="Research a topic on HackerNews.",
-    tools=[HackerNewsTools()],
-    add_name_to_context=True,
-    instructions=dedent("""
-    You are a HackerNews researcher.
-    You will be given a topic to research on HackerNews.
-    You will need to find the most relevant posts on HackerNews.
-    """),
+school = Agent(
+    name="School club",
+    id="school",
+    role="Use read_school_notes to report what worked at school.",
+    model="openai:gpt-6.1-terra",
+    tools=[read_school_notes],
 )
-
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
-agent_team = Team(
-    name="Discussion Team",
-    model=OpenAIResponses(id="gpt-5-mini"),
-    members=[
-        reddit_researcher,
-        hackernews_researcher,
-    ],
-    instructions=[
-        "You are a discussion master.",
-        "You have to stop the discussion when you think the team has reached a consensus.",
-    ],
-    markdown=True,
+team = Team(
+    name="Coding clubs",
     mode=TeamMode.broadcast,
+    model="openai:gpt-6.1-terra",
+    members=[library, school],
+    instructions="""\
+Send the same question to both clubs with delegate_task_to_members.
+Use their notes to recommend one exercise for a first programming session.
+""",
     show_members_responses=True,
 )
 
 
-async def run_async_collaboration() -> None:
-    await agent_team.aprint_response(
-        input="Start the discussion on the topic: 'What is the best way to learn to code?'",
-        stream=True,
-    )
-
-
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Sync ---
-    agent_team.print_response(
-        input="Start the discussion on the topic: 'What is the best way to learn to code?'",
-        stream=True,
-    )
-
-    # --- Async ---
-    asyncio.run(run_async_collaboration())
+    team.print_response("How should we teach beginners to code?", stream=True)

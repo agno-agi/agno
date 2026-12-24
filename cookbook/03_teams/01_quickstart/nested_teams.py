@@ -1,81 +1,72 @@
-"""
-Nested Teams
-=============================
-
-Demonstrates using teams as members in a higher-level coordinating team.
-"""
+"""Turn a pilot result into a brief using a research team and a writing team."""
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
 from agno.team import Team
 
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
-research_agent = Agent(
-    name="Research Agent",
-    model=OpenAIResponses(id="gpt-5.2"),
-    role="Gather references and source material",
+researcher = Agent(
+    name="Researcher",
+    id="researcher",
+    model="openai:gpt-6.1-terra",
+    role="Extract the measurements and the sample size from the pilot notes.",
+)
+analyst = Agent(
+    name="Analyst",
+    id="analyst",
+    model="openai:gpt-6.1-terra",
+    role="Check what can be concluded from the measurements.",
 )
 
-analysis_agent = Agent(
-    name="Analysis Agent",
-    model=OpenAIResponses(id="gpt-5.2"),
-    role="Extract key findings and implications",
+research = Team(
+    name="Research team",
+    id="research",
+    model="openai:gpt-6.1-terra",
+    members=[researcher, analyst],
+    instructions="""\
+Ask Researcher for the measurements, then give them to Analyst.
+Return the findings with one limitation of the pilot.
+""",
 )
 
-writing_agent = Agent(
-    name="Writing Agent",
-    model=OpenAIResponses(id="gpt-5.2"),
-    role="Draft polished narrative output",
+writer = Agent(
+    name="Writer",
+    id="writer",
+    model="openai:gpt-6.1-terra",
+    role="Write a short recommendation for an engineering lead.",
+)
+editor = Agent(
+    name="Editor",
+    id="editor",
+    model="openai:gpt-6.1-terra",
+    role="Check that the recommendation includes the pilot limitations.",
 )
 
-editing_agent = Agent(
-    name="Editing Agent",
-    model=OpenAIResponses(id="gpt-5.2"),
-    role="Improve clarity and structure",
+writing = Team(
+    name="Writing team",
+    id="writing",
+    model="openai:gpt-6.1-terra",
+    members=[writer, editor],
+    instructions="""\
+Give the findings to Writer and the draft to Editor.
+Return the edited recommendation.
+""",
 )
 
-research_team = Team(
-    name="Research Team",
-    members=[research_agent, analysis_agent],
-    model=OpenAIResponses(id="gpt-5.2"),
-    instructions=[
-        "Collect relevant information and summarize evidence.",
-        "Highlight key takeaways and uncertainties.",
-    ],
-)
-
-writing_team = Team(
-    name="Writing Team",
-    members=[writing_agent, editing_agent],
-    model=OpenAIResponses(id="gpt-5.2"),
-    instructions=[
-        "Draft and refine final output from provided research.",
-        "Keep language concise and decision-oriented.",
-    ],
-)
-
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
-parent_team = Team(
-    name="Program Team",
-    members=[research_team, writing_team],
-    model=OpenAIResponses(id="gpt-5.2"),
-    instructions=[
-        "Coordinate nested teams to deliver a single coherent response.",
-        "Ask Research Team for evidence first, then Writing Team for synthesis.",
-    ],
-    markdown=True,
+program = Team(
+    name="Pilot review",
+    model="openai:gpt-6.1-terra",
+    members=[research, writing],
+    instructions="""\
+Give the pilot notes to the Research team first.
+Pass the findings to the Writing team and return its brief.
+""",
     show_members_responses=True,
 )
 
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
+
 if __name__ == "__main__":
-    parent_team.print_response(
-        "Prepare a one-page brief on adopting AI coding assistants in a startup engineering team.",
+    program.print_response(
+        "Should we expand our coding assistant pilot? Eight volunteers reviewed "
+        "20 changes in a median of 15 minutes, down from 19 minutes the previous week. "
+        "We did not measure defects.",
         stream=True,
     )

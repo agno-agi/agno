@@ -1,58 +1,39 @@
-"""
-Task Mode
-=============================
-
-Demonstrates autonomous task decomposition and execution using TeamMode.tasks.
-"""
+"""Build a launch checklist with dependent tasks for engineering and QA."""
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
 from agno.team import Team, TeamMode
 
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
-researcher = Agent(
-    name="Researcher",
-    model=OpenAIResponses(id="gpt-5.2"),
-    role="Research requirements and gather references",
+engineer = Agent(
+    name="Engineer",
+    id="engineer",
+    model="openai:gpt-6.1-terra",
+    role="Identify the minimum launch requirements for this change.",
+)
+tester = Agent(
+    name="QA lead",
+    id="tester",
+    model="openai:gpt-6.1-terra",
+    role="Design a test for each launch requirement.",
 )
 
-architect = Agent(
-    name="Architect",
-    model=OpenAIResponses(id="gpt-5.2"),
-    role="Design execution plans and task dependencies",
-)
-
-writer = Agent(
-    name="Writer",
-    model=OpenAIResponses(id="gpt-5.2"),
-    role="Write concise delivery summaries",
-)
-
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
-tasks_team = Team(
-    name="Task Execution Team",
-    members=[researcher, architect, writer],
-    model=OpenAIResponses(id="gpt-5.2"),
+team = Team(
+    name="Launch planning",
     mode=TeamMode.tasks,
-    instructions=[
-        "Break goals into clear tasks with dependencies before starting.",
-        "Assign each task to the most appropriate member.",
-        "Track task completion and surface blockers explicitly.",
-        "Provide a final consolidated summary with completed tasks.",
-    ],
-    markdown=True,
+    members=[engineer, tester],
+    model="openai:gpt-6.1-terra",
+    max_iterations=5,
+    instructions="""\
+Create and execute a requirements task for Engineer first.
+Once it finishes, create a QA task with the requirements in its description.
+Have QA lead execute it. Mark the work complete only after both results arrive.
+Return a checklist of requirements with their tests and any remaining risks.
+""",
     show_members_responses=True,
 )
 
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
+
 if __name__ == "__main__":
-    tasks_team.print_response(
-        "Plan a launch checklist for a new AI feature, including engineering, QA, and rollout tasks.",
+    team.print_response(
+        "Plan a pilot of an undo button for sent messages. The undo window is 30 seconds.",
         stream=True,
     )

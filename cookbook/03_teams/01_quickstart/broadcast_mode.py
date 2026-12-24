@@ -1,57 +1,43 @@
-"""
-Broadcast Mode
-=============================
-
-Demonstrates delegating the same task to all members using TeamMode.broadcast.
-"""
+"""Collect three independent reviews of the same product decision."""
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
 from agno.team import Team, TeamMode
 
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
-product_manager = Agent(
-    name="Product Manager",
-    model=OpenAIResponses(id="gpt-5.2"),
-    role="Assess user and business impact",
+product = Agent(
+    name="Product manager",
+    id="product",
+    model="openai:gpt-6.1-terra",
+    role="Explain which customers would benefit and how to measure success.",
 )
-
 engineer = Agent(
     name="Engineer",
-    model=OpenAIResponses(id="gpt-5.2"),
-    role="Assess technical feasibility and risks",
+    id="engineer",
+    model="openai:gpt-6.1-terra",
+    role="Identify one technical risk and propose a mitigation.",
 )
-
 designer = Agent(
     name="Designer",
-    model=OpenAIResponses(id="gpt-5.2"),
-    role="Assess UX implications and usability",
+    id="designer",
+    model="openai:gpt-6.1-terra",
+    role="Check usability and accessibility for new customers.",
 )
 
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
-broadcast_team = Team(
-    name="Broadcast Review Team",
-    members=[product_manager, engineer, designer],
-    model=OpenAIResponses(id="gpt-5.2"),
+team = Team(
+    name="Product review",
+    members=[product, engineer, designer],
     mode=TeamMode.broadcast,
-    instructions=[
-        "Each member must independently evaluate the same request.",
-        "Provide concise recommendations from your specialist perspective.",
-        "Highlight tradeoffs and open risks clearly.",
-    ],
-    markdown=True,
+    determine_input_for_members=False,
+    model="openai:gpt-6.1-terra",
+    instructions="""\
+Use delegate_task_to_members to collect three independent reviews.
+Recommend a decision, then list the questions the pilot must answer.
+""",
     show_members_responses=True,
 )
 
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
+
 if __name__ == "__main__":
-    broadcast_team.print_response(
-        "Should we ship a beta autopilot feature next month? Provide your recommendation and risks.",
+    team.print_response(
+        "Should we let customers undo a sent message for 30 seconds? We can pilot with 50 accounts.",
         stream=True,
     )

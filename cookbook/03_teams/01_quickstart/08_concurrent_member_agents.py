@@ -1,94 +1,53 @@
-"""
-Concurrent Member Agents
-=============================
-
-Demonstrates concurrent delegation to team members with streamed member events.
-"""
+"""Watch two reviewers work concurrently and stream the team’s recommendation."""
 
 import asyncio
-import time
+from time import perf_counter
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
-from agno.team import Team
-from agno.tools.hackernews import HackerNewsTools
-from agno.tools.websearch import WebSearchTools
+from agno.run.agent import RunCompletedEvent, RunStartedEvent
+from agno.run.team import RunContentEvent, RunErrorEvent
+from agno.team import Team, TeamMode
 
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
-hackernews_agent = Agent(
-    name="Hackernews Agent",
-    role="Handle hackernews requests",
-    model=OpenAIResponses(id="gpt-5.2"),
-    tools=[HackerNewsTools()],
-    instructions="Always include sources",
-    stream=True,
-    stream_events=True,
+editor = Agent(
+    name="Editor",
+    id="editor",
+    model="openai:gpt-6.1-terra",
+    role="Check whether the invitation gives a clear next step.",
 )
-
-news_agent = Agent(
-    name="News Agent",
-    role="Handle news requests and current events analysis",
-    model=OpenAIResponses(id="gpt-5.2"),
-    tools=[WebSearchTools()],
-    instructions=[
-        "Use tables to display news information and findings.",
-        "Clearly state the source and publication date.",
-        "Focus on delivering current and relevant news insights.",
-    ],
-    stream=True,
-    stream_events=True,
+coordinator = Agent(
+    name="Coordinator",
+    id="coordinator",
+    model="openai:gpt-6.1-terra",
+    role="Check the time, location and equipment details.",
 )
-
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
-research_team = Team(
-    name="Reasoning Research Team",
-    model=OpenAIResponses(id="gpt-5.2"),
-    members=[hackernews_agent, news_agent],
-    instructions=[
-        "Collaborate to provide comprehensive research and news insights",
-        "Research latest world news and hackernews posts",
-        "Use tables and charts to display data clearly and professionally",
-    ],
-    markdown=True,
-    show_members_responses=True,
+team = Team(
+    name="Invitation review",
+    members=[editor, coordinator],
+    mode=TeamMode.broadcast,
+    model="openai:gpt-6.1-terra",
     stream_member_events=True,
+    instructions="""\
+Send the invitation to both reviewers with delegate_task_to_members.
+Combine their suggestions in a short checklist for the organizer.
+""",
 )
 
 
-async def test() -> None:
-    print("Starting agent run...")
-    start_time = time.time()
-
-    generator = research_team.arun(
-        """Research and compare recent developments in AI Agents:
-        1. Get latest news about AI Agents from all your sources
-        2. Compare and contrast the news from all your sources
-        3. Provide a summary of the news from all your sources""",
+async def main() -> None:
+    start = perf_counter()
+    async for event in team.arun(
+        "Review this invitation: Join our photography workshop on Friday at 2 pm. Bring a camera.",
         stream=True,
         stream_events=True,
-    )
-
-    async for event in generator:
-        current_time = time.time() - start_time
-
-        if hasattr(event, "event"):
-            if "ToolCallStarted" in event.event:
-                print(f"[{current_time:.2f}s] {event.event} - {event.tool.tool_name}")
-            elif "ToolCallCompleted" in event.event:
-                print(f"[{current_time:.2f}s] {event.event} - {event.tool.tool_name}")
-            elif "RunStarted" in event.event:
-                print(f"[{current_time:.2f}s] {event.event}")
-
-    total_time = time.time() - start_time
-    print(f"Total execution time: {total_time:.2f}s")
+    ):
+        if isinstance(event, (RunStartedEvent, RunCompletedEvent)):
+            print(f"{perf_counter() - start:.2f}s {event.agent_name} {event.event}")
+        elif isinstance(event, RunContentEvent) and event.content:
+            print(event.content, end="", flush=True)
+        elif isinstance(event, RunErrorEvent):
+            raise RuntimeError(event.content)
+    print()
 
 
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    asyncio.run(test())
+    asyncio.run(main())

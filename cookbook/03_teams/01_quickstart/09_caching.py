@@ -1,42 +1,40 @@
-"""
-Cache Team Response
-=============================
+"""Repeat a team request and inspect the leader and member response caches."""
 
-Demonstrates two-layer caching for team leader and member responses.
-"""
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
 from agno.models.openai import OpenAIResponses
 from agno.team import Team
 
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
-researcher = Agent(
-    name="Researcher",
-    role="Research and gather information",
-    model=OpenAIResponses(id="gpt-5.2", cache_response=True),
-)
 
-writer = Agent(
-    name="Writer",
-    role="Write clear and engaging content",
-    model=OpenAIResponses(id="gpt-5.2", cache_response=True),
-)
-
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
-content_team = Team(
-    members=[researcher, writer],
-    model=OpenAIResponses(id="gpt-5.2", cache_response=True),
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
-if __name__ == "__main__":
-    content_team.print_response(
-        "Write a very very very explanation of caching in software"
+def cached_model(directory: Path) -> OpenAIResponses:
+    return OpenAIResponses(
+        id="gpt-6.1-terra", cache_response=True, cache_dir=str(directory)
     )
+
+
+if __name__ == "__main__":
+    with TemporaryDirectory() as folder:
+        root = Path(folder)
+        writer = Agent(
+            name="Writer",
+            id="writer",
+            model=cached_model(root / "writer"),
+            role="Explain technical topics for new programmers.",
+        )
+        team = Team(
+            name="Writing desk",
+            members=[writer],
+            model=cached_model(root / "leader"),
+            instructions="Delegate the explanation to Writer, then return it with a short title.",
+        )
+        prompt = (
+            "Explain response caching in two sentences using a library as an example."
+        )
+        for attempt in (1, 2):
+            result = team.run(prompt)
+            result.raise_for_status()
+            print("Attempt", attempt, result.content)
+            for role in ("leader", "writer"):
+                print(role, "cache files", len(list((root / role).glob("*.json"))))

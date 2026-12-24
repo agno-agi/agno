@@ -1,84 +1,55 @@
-"""
-Respond Directly With History
-=============================
-
-Demonstrates direct member responses with team history persisted in SQLite.
-"""
+"""Route a follow-up to a different specialist who needs the same city."""
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
 from agno.team import Team, TeamMode
 
 
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
 def get_weather(city: str) -> str:
-    return f"The weather in {city} is sunny."
-
-
-weather_agent = Agent(
-    name="Weather Agent",
-    role="You are a weather agent that can answer questions about the weather.",
-    model=OpenAIResponses(id="gpt-5-mini"),
-    tools=[get_weather],
-)
-
-
-def get_news(topic: str) -> str:
-    return f"The news about {topic} is that it is going well!"
-
-
-news_agent = Agent(
-    name="News Agent",
-    role="You are a news agent that can answer questions about the news.",
-    model=OpenAIResponses(id="gpt-5-mini"),
-    tools=[get_news],
-)
+    """Return a sample forecast for a city."""
+    return f"{city} has a rainy morning and a clear afternoon."
 
 
 def get_activities(city: str) -> str:
-    return f"The activities in {city} are that it is going well!"
+    """Return sample activities in the requested city."""
+    if city.casefold() == "tokyo":
+        return "Visit the Tokyo National Museum and stroll through Ueno Park."
+    return f"Explore a local museum and a park in {city}."
 
 
-activities_agent = Agent(
-    name="Activities Agent",
-    role="You are a activities agent that can answer questions about the activities.",
-    model=OpenAIResponses(id="gpt-5-mini"),
-    tools=[get_activities],
-)
-
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
-geo_search_team = Team(
-    name="Geo Search Team",
-    model=OpenAIResponses(id="gpt-5-mini"),
-    mode=TeamMode.route,
-    members=[
-        weather_agent,
-        news_agent,
-        activities_agent,
-    ],
-    instructions="You are a geo search agent that can answer questions about the weather, news and activities in a city.",
-    use_instruction_tags=True,
-    db=SqliteDb(
-        db_file="tmp/geo_search_team.db"
-    ),  # Add a database to store the conversation history
-    add_history_to_context=True,  # Ensure that the team leader knows about previous requests
-)
-
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    geo_search_team.print_response(
-        "I am doing research on Tokyo. What is the weather like there?", stream=True
+    weather = Agent(
+        name="Weather",
+        id="weather",
+        model="openai:gpt-6.1-terra",
+        role="Use get_weather for the forecast.",
+        tools=[get_weather],
     )
-
-    geo_search_team.print_response(
-        "Is there any current news about that city?", stream=True
+    guide = Agent(
+        name="Guide",
+        id="guide",
+        model="openai:gpt-6.1-terra",
+        role="Use get_activities to plan the day around the forecast.",
+        tools=[get_activities],
     )
-
-    geo_search_team.print_response("What are the activities in that city?", stream=True)
+    team = Team(
+        name="City guide",
+        model="openai:gpt-6.1-terra",
+        mode=TeamMode.route,
+        members=[weather, guide],
+        db=SqliteDb(db_url="sqlite:///:memory:"),
+        add_history_to_context=True,
+        instructions="""\
+Route weather questions to Weather and activity requests to Guide.
+Give the guide the city and forecast from the conversation.
+""",
+    )
+    session_id = "day-trip"
+    team.print_response(
+        "What is the forecast for Tokyo?", session_id=session_id, stream=True
+    )
+    team.print_response(
+        "What should I do there in the morning and afternoon?",
+        session_id=session_id,
+        stream=True,
+    )
