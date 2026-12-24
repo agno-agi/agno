@@ -112,3 +112,13 @@ to `POST /agents/{agent_id}/runs` and shut down cleanly.
 **Description:** Added 82 guides and 109 script associations. Checked the index against documentation revision `d523a641af` and rebuilt it in a temporary copy with the proposed edits.
 
 **Result:** All 61 index tests and the index check passed. Both copies resolved the same 2,425 routes to 1,921 distinct paths. All 1,788 primary example blocks in the proposed pages matched the active scripts. The check covered source text and links. It did not run live services or build the full site.
+
+---
+
+### 99_docs/INDEX.md · AgentOS and provider walkthroughs
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Added 61 script associations across 52 guides. Checked the index against documentation revision `d523a641af` and rebuilt it after applying the proposed edits in a temporary copy.
+
+**Result:** All 61 generator tests and the index check passed. Both versions resolve 2,475 routes to 1,937 distinct files. The 50 additional routes include guides for scheduling, knowledge and learning. All 1,788 primary Python blocks matched their active scripts in the proposed documentation. No live providers or full site build.
