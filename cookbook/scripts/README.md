@@ -36,4 +36,8 @@ An execution with no eligible files, a timeout, a failed process, or a recognize
 2. Add one line per script to [batch.txt](batch.txt). Use `local` for offline scripts with disposable state or `model` for bounded model calls. Follow the mode with a path relative to `cookbook/` and a short description of expected effects.
 3. Run the preview and `python -m pytest cookbook/scripts/tests/test_cookbook_runner.py`. The tests check listed paths and use temporary scripts for execution.
 
-Recheck the list whenever a script or dependency changes. The runner checks paths and some common code patterns. Scripts inherit access to your environment, files and network.
+Recheck the list whenever a script or dependency changes. The runner and pattern checker detect common operations at import time,
+including model runs, file writes, HTTP requests, knowledge inserts and
+provider uploads. They inspect source code and cannot follow every alias
+or helper call. Review those calls too. Scripts inherit access to your
+environment, files and network.

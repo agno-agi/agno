@@ -54,8 +54,29 @@ def is_main_guard(node: ast.stmt) -> bool:
     )
 
 
+def _data_operation(func: ast.Attribute, keywords: list[ast.keyword]) -> bool:
+    """Recognize common file, HTTP and ingestion calls without importing SDKs."""
+    if func.attr in {"write_text", "write_bytes", "upload_to_file_search_store"}:
+        return True
+    if func.attr in {"insert", "ainsert"}:
+        # list.insert() does not take a knowledge source.
+        return any(
+            kw.arg in {"url", "path", "text_content", "remote_content"}
+            for kw in keywords
+        )
+    owner = func.value
+    if isinstance(owner, ast.Name) and owner.id in {"requests", "httpx"}:
+        return func.attr in {"get", "post", "put", "patch", "delete", "request"}
+    if isinstance(owner, ast.Attribute):
+        if owner.attr == "files":
+            return func.attr in {"get", "upload", "delete", "create"}
+        if owner.attr in {"caches", "file_search_stores"}:
+            return func.attr in {"create", "delete"}
+    return False
+
+
 class ImportCalls(ast.NodeVisitor):
-    """Find direct calls that run a demo or reset its data during import."""
+    """Find direct calls that run a demo or access external data during import."""
 
     def __init__(self) -> None:
         self.calls: list[ast.Call] = []
@@ -87,13 +108,14 @@ class ImportCalls(ast.NodeVisitor):
                 and isinstance(func.value, ast.Name)
                 and func.value.id.split("_")[-1] in {"agent", "team", "workflow"}
             )
-            if model_run or func.attr in {
+            demo_call = func.attr in {
                 "print_response",
                 "aprint_response",
                 "serve",
                 "drop",
                 "drop_table",
-            }:
+            }
+            if demo_call or model_run or _data_operation(func, node.keywords):
                 self.calls.append(node)
         self.generic_visit(node)
 

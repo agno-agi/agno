@@ -7,6 +7,8 @@ import sys
 from pathlib import Path
 from types import ModuleType
 
+import pytest
+
 CHECKER_PATH = Path(__file__).parents[1] / "check_cookbook_pattern.py"
 
 
@@ -196,3 +198,50 @@ if __name__ == "__main__":
         ("call_on_import", 2),
         ("call_on_import", 3),
     ]
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        "Path('demo.md').write_text('demo')",
+        "destination.write_bytes(content)",
+        "httpx.get(url)",
+        "requests.post(url, data=data)",
+        "db.insert(url=source)",
+        "asyncio.run(kb.ainsert(remote_content=source))",
+        "client.files.get(name=name)",
+        "client.files.upload(file=path)",
+        "client.caches.create(model=model)",
+        "client.file_search_stores.create(config=options)",
+        "client.file_search_stores.upload_to_file_search_store(file=path)",
+    ],
+)
+def test_data_operations_in_module_setup(tmp_path: Path, operation: str) -> None:
+    script = tmp_path / "demo.py"
+    script.write_text(
+        f'''"""Review a file."""
+if enabled:
+    result = {operation}
+if __name__ == "__main__":
+    result = {operation}
+''',
+        encoding="utf-8",
+    )
+    assert [(v.code, v.line) for v in checker.validate_file(script)] == [
+        ("call_on_import", 3)
+    ]
+
+
+def test_unrelated_collection_operations_are_allowed(tmp_path: Path) -> None:
+    script = tmp_path / "demo.py"
+    script.write_text(
+        '''"""Use default settings."""
+values.insert(0, settings.get("mode"))
+model = factory.create()
+app = agent_os.get_app()
+if __name__ == "__main__":
+    agent_os.serve(app=app)
+''',
+        encoding="utf-8",
+    )
+    assert not checker.validate_file(script)

@@ -142,6 +142,10 @@ def test_recursive_batch_rejects_support_files_and_symlinks(examples: Path) -> N
         ("if __name__ == '__main__': db.drop()", "individual review"),
         ("if __name__ == '__main__': Agent()", "possible model call"),
         ("agent.run()\nif __name__ == '__main__': pass", "import time"),
+        (
+            "client.files.upload(file=path)\nif __name__ == '__main__': main()",
+            "import time",
+        ),
         ("print('unguarded')", "missing main guard"),
         ("if:", "cannot parse"),
     ],
