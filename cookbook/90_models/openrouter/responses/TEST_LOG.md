@@ -26,3 +26,12 @@
 **Description:** Ran the default and --async modes twice in development and demo using a simulated Responses endpoint.
 
 **Result:** Each invocation sent exactly one request with reasoning enabled and printed the answer. No live OpenRouter calls.
+
+## 2026-12-24 · Provider guide checks
+
+**PASS offline** in development and demo environments. Each file imported in a fresh process without credentials or optional model packages. Available `--help` commands also ran. Real Agno adapters and OpenAI clients used simulated HTTP responses with network access blocked. No live provider, model availability or answer quality checks.
+
+| Script | Status | Observation |
+| --- | --- | --- |
+| `basic.py` | PASS | Checked both clients, reasoning enabled, storage disabled and no previous response ID. |
+| `fallback.py` | PASS | Verified streaming, storage disabled, primary model and order of both fallback IDs in the request. Provider routing was simulated. |

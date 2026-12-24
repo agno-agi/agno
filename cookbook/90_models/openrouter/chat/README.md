@@ -2,8 +2,18 @@
 
 Set `OPENROUTER_API_KEY` and check access to the models in each example. Hosted requests can incur charges. Run from the repository root.
 
+## Write a story with Chat Completions
+
+Use a provider-qualified ID such as `openai/gpt-5-mini` from the [OpenRouter catalog](https://openrouter.ai/models). The default streams a single story. Use `--async` for the asynchronous client, `--no-stream` for a complete reply, or both. Change the setting and compare the ending.
+
 ```sh
-uv pip install agno openai
+uv pip install -e libs/agno openai
+python cookbook/90_models/openrouter/chat/basic.py
+```
+
+## Route across models
+
+```sh
 python cookbook/90_models/openrouter/chat/dynamic_model_router.py
 ```
 

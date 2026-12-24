@@ -43,3 +43,11 @@
 
 - `python cookbook/90_models/openrouter/chat/dynamic_model_router.py` — The chat request carried one primary model and two distinct ordered alternatives. Actual failover was not exercised.
 - `python cookbook/90_models/openrouter/chat/image_generation.py` — Checked image and text modalities. Inert fixture bytes reached two distinct temporary files. A remote-only result was rejected without downloading it. No images were generated.
+
+## 2026-12-24 · Provider guide checks
+
+**PASS offline** in development and demo environments. Each file imported in a fresh process without credentials or optional model packages. Available `--help` commands also ran. Real Agno adapters and OpenAI clients used simulated HTTP responses with network access blocked. No live provider, model availability or answer quality checks.
+
+| Script | Status | Observation |
+| --- | --- | --- |
+| `basic.py` | PASS | Checked the selected model, endpoint and one request in each sync, async and streaming combination. |

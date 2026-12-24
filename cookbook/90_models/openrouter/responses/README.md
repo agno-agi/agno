@@ -11,6 +11,8 @@ python cookbook/90_models/openrouter/responses/stream.py
 
 ## Try one request
 
+Compare [Chat Completions](../chat/basic.py) with `OpenRouterResponses`. The Responses examples use `store=False`. Send the conversation history with any follow-up.
+
 [Basic reasoning](basic.py) asks for the meeting start time. Check the result against 13:35. Choose either command for a single request.
 
 ```sh
