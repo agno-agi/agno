@@ -17,9 +17,17 @@ python cookbook/04_workflows/01_basic_workflows/02_step_with_function/step_with_
 python cookbook/04_workflows/01_basic_workflows/02_step_with_function/step_with_additional_data.py --async
 ```
 
-## Related examples
+## Compare function and class executors
 
-- [Function executor](step_with_function.py)
-- [Class-based executor](step_with_class.py)
+```bash
+.venvs/demo/bin/python cookbook/04_workflows/01_basic_workflows/02_step_with_function/step_with_function.py
+.venvs/demo/bin/python cookbook/04_workflows/01_basic_workflows/02_step_with_function/step_with_class.py
+```
 
-These examples also use web search and SQLite. Install `ddgs` and `sqlalchemy` before running them. They can make external requests and write local database files.
+[step_with_function.py](step_with_function.py)
+
+The named planning step combines the original topic with the preceding notes. The agent writes one lesson plan. For streaming, choose `--mode stream` or `--mode async`. Both variants forward the agent’s events and display the answer as it arrives. This example uses OpenAI and may incur charges.
+
+[step_with_class.py](step_with_class.py)
+
+Configure the callable with a limit before the workflow starts. The default selects two Python articles. Compare `--limit 1` with `--async --limit 3` to see how the same formatting rule works in an asynchronous executor. The class example needs no key.

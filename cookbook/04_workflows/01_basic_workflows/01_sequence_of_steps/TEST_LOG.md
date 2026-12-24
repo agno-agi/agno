@@ -1,5 +1,29 @@
 # Test Log: 04_workflows/01_basic_workflows/01_sequence_of_steps
 
+## 24 December 2026 · Workflow checks
+
+The development and demo environments used isolated directories with network access blocked. Model calls used scripted responses.
+
+### [sequence_of_steps.py](sequence_of_steps.py)
+
+**PASS** Both agents ran in sequence with simulated release notes.
+
+### [sequence_with_functions.py](sequence_with_functions.py)
+
+**PASS** All four mode combinations exposed only public changes to the writer. A rejected model request stopped each mode before formatting.
+
+### [workflow_using_steps.py](workflow_using_steps.py)
+
+**PASS** Both modes preserved task order and removed the duplicate.
+
+### [workflow_using_steps_nested.py](workflow_using_steps_nested.py)
+
+**PASS** Streaming showed both optional checks, one check and no checks, with the right final checklist each time.
+
+---
+
+## Earlier checks
+
 ### sequence_of_steps.py (2026-12-15)
 
 **Status:** PASS

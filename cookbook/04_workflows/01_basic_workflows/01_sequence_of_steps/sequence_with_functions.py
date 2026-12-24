@@ -1,298 +1,98 @@
-"""
-Sequence With Functions
-=======================
-
-Demonstrates sequencing function steps and agent/team steps with sync, async, and streaming runs.
-"""
+"""Prepare a release note with Python and an agent, then watch the step events."""
 
 import asyncio
-from textwrap import dedent
-from typing import AsyncIterator, Iterator
+from argparse import ArgumentParser
 
 from agno.agent import Agent
-from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIChat
-from agno.team import Team
-from agno.tools.hackernews import HackerNewsTools
-from agno.tools.websearch import WebSearchTools
-from agno.workflow.types import StepInput, StepOutput
-from agno.workflow.workflow import Workflow
-
-# ---------------------------------------------------------------------------
-# Create Agents
-# ---------------------------------------------------------------------------
-web_agent = Agent(
-    name="Web Agent",
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    tools=[WebSearchTools()],
-    role="Search the web for the latest news and trends",
+from agno.run.agent import RunErrorEvent
+from agno.run.workflow import (
+    StepCompletedEvent,
+    StepErrorEvent,
+    StepStartedEvent,
+    WorkflowCompletedEvent,
+    WorkflowErrorEvent,
+    WorkflowStartedEvent,
 )
+from agno.workflow import Step, StepInput, StepOutput, Workflow
 
-hackernews_agent = Agent(
-    name="Hackernews Agent",
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    tools=[HackerNewsTools()],
-    role="Extract key insights and content from Hackernews posts",
-)
 
-writer_agent = Agent(
-    name="Writer Agent",
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    instructions="Write a blog post on the topic",
-)
+def select_changes(step_input: StepInput) -> StepOutput:
+    changes = str(step_input.input).splitlines()
+    public = [
+        line.removeprefix("public: ") for line in changes if line.startswith("public: ")
+    ]
+    return StepOutput(content="\n".join(public))
 
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
-research_team = Team(
-    name="Research Team",
-    members=[hackernews_agent, web_agent],
-    instructions="Research tech topics from Hackernews and the web",
+
+writer = Agent(
+    model="openai:gpt-6.1-terra",
+    instructions="""\
+Write one short release note per public change.
+Explain what readers can do now. Omit the heading.
+""",
 )
 
 
-# ---------------------------------------------------------------------------
-# Define Function Steps
-# ---------------------------------------------------------------------------
-def prepare_input_for_web_search_sync(step_input: StepInput) -> StepOutput:
-    topic = step_input.input
-    return StepOutput(
-        content=dedent(
-            f"""\
-            I'm writing a blog post on the topic
-            <topic>
-            {topic}
-            </topic>
-
-            Search the web for atleast 10 articles\
-            """
-        )
-    )
+def format_notes(step_input: StepInput) -> StepOutput:
+    return StepOutput(content=f"What's new\n{step_input.previous_step_content}")
 
 
-def prepare_input_for_writer_sync(step_input: StepInput) -> StepOutput:
-    topic = step_input.input
-    research_team_output = step_input.previous_step_content
-    return StepOutput(
-        content=dedent(
-            f"""\
-            I'm writing a blog post on the topic:
-            <topic>
-            {topic}
-            </topic>
-
-            Here is information from the web:
-            <research_results>
-            {research_team_output}
-            <research_results>\
-            """
-        )
-    )
-
-
-def prepare_input_for_web_search_sync_stream(
-    step_input: StepInput,
-) -> Iterator[StepOutput]:
-    topic = step_input.input
-    content = dedent(
-        f"""\
-        I'm writing a blog post on the topic
-        <topic>
-        {topic}
-        </topic>
-
-        Search the web for atleast 10 articles\
-        """
-    )
-    yield StepOutput(content=content)
-
-
-def prepare_input_for_writer_sync_stream(step_input: StepInput) -> Iterator[StepOutput]:
-    topic = step_input.input
-    research_team_output = step_input.previous_step_content
-    content = dedent(
-        f"""\
-        I'm writing a blog post on the topic:
-        <topic>
-        {topic}
-        </topic>
-
-        Here is information from the web:
-        <research_results>
-        {research_team_output}
-        </research_results>\
-        """
-    )
-    yield StepOutput(content=content)
-
-
-async def prepare_input_for_web_search_async(step_input: StepInput) -> StepOutput:
-    topic = step_input.input
-    return StepOutput(
-        content=dedent(
-            f"""\
-            I'm writing a blog post on the topic
-            <topic>
-            {topic}
-            </topic>
-
-            Search the web for atleast 10 articles\
-            """
-        )
-    )
-
-
-async def prepare_input_for_writer_async(step_input: StepInput) -> StepOutput:
-    topic = step_input.input
-    research_team_output = step_input.previous_step_content
-    return StepOutput(
-        content=dedent(
-            f"""\
-            I'm writing a blog post on the topic:
-            <topic>
-            {topic}
-            </topic>
-
-            Here is information from the web:
-            <research_results>
-            {research_team_output}
-            <research_results>\
-            """
-        )
-    )
-
-
-async def prepare_input_for_web_search_async_stream(
-    step_input: StepInput,
-) -> AsyncIterator[StepOutput]:
-    topic = step_input.input
-    content = dedent(
-        f"""\
-        I'm writing a blog post on the topic
-        <topic>
-        {topic}
-        </topic>
-
-        Search the web for atleast 10 articles\
-        """
-    )
-    yield StepOutput(content=content)
-
-
-async def prepare_input_for_writer_async_stream(
-    step_input: StepInput,
-) -> AsyncIterator[StepOutput]:
-    topic = step_input.input
-    research_team_output = step_input.previous_step_content
-    content = dedent(
-        f"""\
-        I'm writing a blog post on the topic:
-        <topic>
-        {topic}
-        </topic>
-
-        Here is information from the web:
-        <research_results>
-        {research_team_output}
-        </research_results>\
-        """
-    )
-    yield StepOutput(content=content)
-
-
-# ---------------------------------------------------------------------------
-# Create Workflows
-# ---------------------------------------------------------------------------
-sync_workflow = Workflow(
-    name="Blog Post Workflow",
-    description="Automated blog post creation from Hackernews and the web",
-    db=SqliteDb(
-        session_table="workflow_session",
-        db_file="tmp/workflow.db",
-    ),
+workflow = Workflow(
+    name="Release notes",
     steps=[
-        prepare_input_for_web_search_sync,
-        research_team,
-        prepare_input_for_writer_sync,
-        writer_agent,
+        select_changes,
+        Step(name="Write", agent=writer, max_retries=0),
+        format_notes,
     ],
 )
+changes = """\
+public: Export reports as CSV
+internal: Refresh test fixtures
+public: Search for names with accents
+"""
 
-sync_stream_workflow = Workflow(
-    name="Blog Post Workflow",
-    description="Automated blog post creation from Hackernews and the web",
-    db=SqliteDb(
-        session_table="workflow_session",
-        db_file="tmp/workflow.db",
-    ),
-    steps=[
-        prepare_input_for_web_search_sync_stream,
-        research_team,
-        prepare_input_for_writer_sync_stream,
-        writer_agent,
-    ],
-)
 
-async_workflow = Workflow(
-    name="Blog Post Workflow",
-    description="Automated blog post creation from Hackernews and the web",
-    db=SqliteDb(
-        session_table="workflow_session",
-        db_file="tmp/workflow.db",
-    ),
-    steps=[
-        prepare_input_for_web_search_async,
-        research_team,
-        prepare_input_for_writer_async,
-        writer_agent,
-    ],
-)
+def show_event(event):
+    if isinstance(event, RunErrorEvent):
+        raise RuntimeError(event.content)
+    if isinstance(event, (StepErrorEvent, WorkflowErrorEvent)):
+        raise RuntimeError(event.error)
+    if isinstance(event, (StepStartedEvent, StepCompletedEvent)):
+        print(event.event, event.step_name)
+    elif isinstance(event, WorkflowStartedEvent):
+        print(event.event)
+    elif isinstance(event, WorkflowCompletedEvent):
+        print(event.event, event.content, sep="\n")
 
-async_stream_workflow = Workflow(
-    name="Blog Post Workflow",
-    description="Automated blog post creation from Hackernews and the web",
-    db=SqliteDb(
-        session_table="workflow_session",
-        db_file="tmp/workflow.db",
-    ),
-    steps=[
-        prepare_input_for_web_search_async_stream,
-        research_team,
-        prepare_input_for_writer_async_stream,
-        writer_agent,
-    ],
-)
 
-# ---------------------------------------------------------------------------
-# Run Workflow
-# ---------------------------------------------------------------------------
+async def watch():
+    async for event in workflow.arun(changes, stream=True, stream_events=True):
+        show_event(event)
+
+
 if __name__ == "__main__":
-    # Sync
-    sync_workflow.print_response(
-        input="AI trends in 2024",
-        markdown=True,
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--async",
+        dest="use_async",
+        action="store_true",
+        help="Use the asynchronous API.",
     )
-
-    # Sync Streaming
-    sync_stream_workflow.print_response(
-        input="AI trends in 2024",
-        markdown=True,
-        stream=True,
+    parser.add_argument(
+        "--stream", action="store_true", help="Show the workflow and step events."
     )
-
-    # Async
-    asyncio.run(
-        async_workflow.aprint_response(
-            input="AI trends in 2024",
-            markdown=True,
+    options = parser.parse_args()
+    if options.stream:
+        if options.use_async:
+            asyncio.run(watch())
+        else:
+            for event in workflow.run(changes, stream=True, stream_events=True):
+                show_event(event)
+    else:
+        result = (
+            asyncio.run(workflow.arun(changes))
+            if options.use_async
+            else workflow.run(changes)
         )
-    )
-
-    # Async Streaming
-    asyncio.run(
-        async_stream_workflow.aprint_response(
-            input="AI trends in 2024",
-            markdown=True,
-            stream=True,
-        )
-    )
+        result.raise_for_status()
+        print(result.content)

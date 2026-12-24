@@ -1,5 +1,17 @@
 # Conditional workflow checks
 
+## 24 December 2026 · Workflow checks
+
+The development and demo environments used isolated directories with network access blocked.
+
+### [conditional_delivery.py](conditional_delivery.py)
+
+**PASS** Pickup required a signature and delivery did not.
+
+---
+
+## Earlier checks
+
 ## 24 December 2026
 
 **Status** PASS for isolated execution in both the development and demo environments.

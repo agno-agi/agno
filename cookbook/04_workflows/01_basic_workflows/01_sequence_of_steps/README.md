@@ -10,9 +10,29 @@ From the repository root, set `OPENAI_API_KEY` and run the example with the [dem
 
 Both steps should include CSV export and the search fix. The test fixture change should disappear in the first step. Try adding a change that users will notice.
 
-## Related examples
+## Add Python functions
 
-- [Sequence with functions](sequence_with_functions.py) shows synchronous and asynchronous execution.
-- [Executor events](../../06_advanced_concepts/run_control/executor_events.py) shows how to stream workflow events.
-- [Group steps](workflow_using_steps.py) or [nest groups](workflow_using_steps_nested.py) to reuse a sequence.
-- [Pass a file](workflow_with_file_input.py) or [inspect session metrics](workflow_with_session_metrics.py).
+[sequence_with_functions.py](sequence_with_functions.py)
+
+Follow the public changes through a Python filter, an agent and a formatter. Only the public lines reach the writer. Use `--stream` to inspect step boundaries or `--async` for asynchronous execution. Combine both flags to follow the asynchronous event stream. This example makes a paid model call.
+
+```bash
+.venvs/demo/bin/python cookbook/04_workflows/01_basic_workflows/01_sequence_of_steps/sequence_with_functions.py --async --stream
+```
+
+## Group steps without a model
+
+```bash
+.venvs/demo/bin/python cookbook/04_workflows/01_basic_workflows/01_sequence_of_steps/workflow_using_steps.py
+.venvs/demo/bin/python cookbook/04_workflows/01_basic_workflows/01_sequence_of_steps/workflow_using_steps_nested.py
+```
+
+[workflow_using_steps.py](workflow_using_steps.py)
+
+The `Steps` group splits a task list, removes duplicates in order and adds checkboxes. Look for three tasks with only one review. Try `--async` to run the group asynchronously.
+
+[workflow_using_steps_nested.py](workflow_using_steps_nested.py)
+
+Two conditions inside `Parallel` check the input independently. The checklist reads nested outputs by name. Compare the guide and example together, the guide alone and an internal refactor. The checklist always includes the release notes.
+
+See also [executor events](../../06_advanced_concepts/run_control/executor_events.py), [file input](workflow_with_file_input.py) and [session metrics](workflow_with_session_metrics.py).

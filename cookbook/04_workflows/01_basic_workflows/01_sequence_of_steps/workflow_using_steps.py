@@ -1,91 +1,49 @@
-"""
-Workflow Using Steps
-====================
-
-Demonstrates how to compose a workflow from a `Steps` sequence with research, writing, and editing steps.
-"""
+"""Group three editing steps into a reusable checklist formatter."""
 
 import asyncio
+from argparse import ArgumentParser
 
-from agno.agent import Agent
-from agno.models.openai import OpenAIChat
-from agno.tools.websearch import WebSearchTools
-from agno.workflow.step import Step
-from agno.workflow.steps import Steps
-from agno.workflow.workflow import Workflow
+from agno.workflow import Step, StepInput, StepOutput, Steps, Workflow
 
-# ---------------------------------------------------------------------------
-# Create Agents
-# ---------------------------------------------------------------------------
-researcher = Agent(
-    name="Research Agent",
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    tools=[WebSearchTools()],
-    instructions="Research the given topic and provide key facts and insights.",
+
+def split_tasks(step_input: StepInput) -> StepOutput:
+    tasks = str(step_input.input).split(",")
+    return StepOutput(content="\n".join(task.strip() for task in tasks if task.strip()))
+
+
+def remove_duplicates(step_input: StepInput) -> StepOutput:
+    tasks = str(step_input.previous_step_content).splitlines()
+    return StepOutput(content="\n".join(dict.fromkeys(tasks)))
+
+
+def format_checklist(step_input: StepInput) -> StepOutput:
+    tasks = str(step_input.previous_step_content).splitlines()
+    return StepOutput(content="\n".join(f"[ ] {task}" for task in tasks))
+
+
+checklist = Steps(
+    name="Prepare checklist",
+    steps=[
+        Step(name="Split tasks", executor=split_tasks),
+        Step(name="Remove duplicates", executor=remove_duplicates),
+        Step(name="Add checkboxes", executor=format_checklist),
+    ],
 )
+workflow = Workflow(name="Release checklist", steps=[checklist])
 
-writer = Agent(
-    name="Writing Agent",
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    instructions="Write a comprehensive article based on the research provided. Make it engaging and well-structured.",
-)
 
-editor = Agent(
-    name="Editor Agent",
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    instructions="Review and edit the article for clarity, grammar, and flow. Provide a polished final version.",
-)
-
-# ---------------------------------------------------------------------------
-# Define Steps
-# ---------------------------------------------------------------------------
-research_step = Step(
-    name="research",
-    agent=researcher,
-    description="Research the topic and gather information",
-)
-
-writing_step = Step(
-    name="writing",
-    agent=writer,
-    description="Write an article based on the research",
-)
-
-editing_step = Step(
-    name="editing",
-    agent=editor,
-    description="Edit and polish the article",
-)
-
-article_creation_sequence = Steps(
-    name="article_creation",
-    description="Complete article creation workflow from research to final edit",
-    steps=[research_step, writing_step, editing_step],
-)
-
-# ---------------------------------------------------------------------------
-# Create Workflow
-# ---------------------------------------------------------------------------
-article_workflow = Workflow(
-    name="Article Creation Workflow",
-    description="Automated article creation from research to publication",
-    steps=[article_creation_sequence],
-)
-
-# ---------------------------------------------------------------------------
-# Run Workflow
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # Sync
-    article_workflow.print_response(
-        input="Write an article about the benefits of renewable energy",
-        markdown=True,
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--async",
+        dest="use_async",
+        action="store_true",
+        help="Run the group asynchronously.",
     )
-
-    # Async
-    asyncio.run(
-        article_workflow.aprint_response(
-            input="Write an article about the benefits of renewable energy",
-            markdown=True,
-        )
-    )
+    tasks = "Review changes, Update docs, Review changes, Publish notes"
+    if parser.parse_args().use_async:
+        result = asyncio.run(workflow.arun(tasks))
+    else:
+        result = workflow.run(tasks)
+    result.raise_for_status()
+    print(result.content)

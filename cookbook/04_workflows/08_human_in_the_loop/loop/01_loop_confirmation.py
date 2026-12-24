@@ -1,105 +1,66 @@
-"""
-Loop with User Confirmation HITL Example
+"""Ask before splitting ten items into batches of at most four."""
 
-This example demonstrates start confirmation for Loop components.
-
-When `requires_confirmation=True`:
-- Pauses before the first iteration
-- User confirms -> execute loop
-- User rejects -> skip loop entirely
-
-This is useful for:
-- Optional iterative processing
-- User-controlled loop execution
-- Confirming expensive/time-consuming loops
-"""
+from contextlib import closing
+from tempfile import TemporaryDirectory
 
 from agno.db.sqlite import SqliteDb
-from agno.workflow.loop import Loop
-from agno.workflow.step import Step
-from agno.workflow.types import HumanReview, StepInput, StepOutput
-from agno.workflow.workflow import Workflow
+from agno.workflow import (
+    HumanReview,
+    Loop,
+    OnReject,
+    Step,
+    StepInput,
+    StepOutput,
+    Workflow,
+)
 
 
-# ============================================================
-# Step functions
-# ============================================================
-def prepare_data(step_input: StepInput) -> StepOutput:
-    """Prepare data for processing."""
-    return StepOutput(
-        content="Data prepared for iterative processing.\n"
-        "Ready to begin refinement loop."
-    )
+def make_batch(step_input: StepInput) -> StepOutput:
+    remaining = int(str(step_input.previous_step_content or step_input.input))
+    count = min(remaining, 4)
+    print(f"Batch of {count}")
+    return StepOutput(content=str(remaining - count))
 
 
-def refine_analysis(step_input: StepInput) -> StepOutput:
-    """Perform one iteration of analysis refinement."""
-    # Track iteration count via session state or input
-    iteration = getattr(step_input, "_iteration_count", 1)
-    return StepOutput(
-        content=f"Iteration {iteration} complete:\n"
-        f"- Quality score: {70 + iteration * 10}%\n"
-        f"- Improvements made: {iteration * 3}\n"
-        "- Further refinement possible"
-    )
+def report(step_input: StepInput) -> StepOutput:
+    remaining = step_input.get_step_content("Batch items")
+    if remaining is None:
+        return StepOutput(content="Batching skipped.")
+    return StepOutput(content=f"Items left: {remaining}")
 
 
-def finalize_results(step_input: StepInput) -> StepOutput:
-    """Finalize the results."""
-    previous_content = step_input.previous_step_content or "No iterations"
-    return StepOutput(
-        content=f"=== FINAL RESULTS ===\n\n{previous_content}\n\nProcessing complete."
-    )
-
-
-# Define the steps
-prepare_step = Step(name="prepare_data", executor=prepare_data)
-
-# Loop with start confirmation - user must confirm to start the loop
-refinement_loop = Loop(
-    name="refinement_loop",
-    steps=[Step(name="refine_analysis", executor=refine_analysis)],
+batches = Loop(
+    name="Batch items",
+    steps=[Step(name="Make batch", executor=make_batch)],
     max_iterations=5,
+    forward_iteration_output=True,
+    end_condition=lambda outputs: outputs[-1].content == "0",
     human_review=HumanReview(
         requires_confirmation=True,
-        confirmation_message="Start the refinement loop? This may take several iterations.",
+        confirmation_message="Split the items into batches?",
+        on_reject=OnReject.skip,
     ),
 )
 
-finalize_step = Step(name="finalize_results", executor=finalize_results)
-
-# Create workflow with database for HITL persistence
-workflow = Workflow(
-    name="loop_start_confirmation_demo",
-    steps=[prepare_step, refinement_loop, finalize_step],
-    db=SqliteDb(db_file="tmp/loop_hitl.db"),
-)
 
 if __name__ == "__main__":
-    print("=" * 60)
-    print("Loop with Start Confirmation HITL Example")
-    print("=" * 60)
-
-    run_output = workflow.run("Process quarterly data")
-
-    # Handle HITL pauses
-    while run_output.is_paused:
-        # Handle Step requirements (confirmation for loop start)
-        for requirement in run_output.steps_requiring_confirmation:
-            print(f"\n[DECISION POINT] {requirement.step_name}")
-            print(f"[HITL] {requirement.confirmation_message}")
-
-            user_choice = input("\nStart the loop? (yes/no): ").strip().lower()
-            if user_choice in ("yes", "y"):
-                requirement.confirm()
-                print("[HITL] Confirmed - starting loop")
-            else:
-                requirement.reject()
-                print("[HITL] Rejected - skipping loop")
-
-        run_output = workflow.continue_run(run_output)
-
-    print("\n" + "=" * 60)
-    print(f"Status: {run_output.status}")
-    print("=" * 60)
-    print(run_output.content)
+    with (
+        TemporaryDirectory() as folder,
+        closing(SqliteDb(db_file=f"{folder}/batches.db")) as db,
+    ):
+        workflow = Workflow(
+            name="Batch planning",
+            db=db,
+            steps=[batches, Step(name="Report", executor=report)],
+        )
+        result = workflow.run("10")
+        if result.is_paused:
+            for review in result.steps_requiring_confirmation:
+                print(review.confirmation_message)
+                if input("Proceed? [y/N] ").strip().lower() in {"y", "yes"}:
+                    review.confirm()
+                else:
+                    review.reject()
+            result = workflow.continue_run(result)
+        result.raise_for_status()
+        print(result.content)

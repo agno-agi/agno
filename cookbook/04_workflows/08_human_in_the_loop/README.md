@@ -1,7 +1,7 @@
 # Human review in workflows
 
 Start with a decision you can see. Should the workflow run a step, keep a draft
-or ask for changes? The eight scripts below each use a temporary SQLite
+or ask for changes? The eleven scripts below each use a temporary SQLite
 database and discard it on exit. Email examples only print previews.
 
 Run commands from the repository root with the demo environment set up.
@@ -21,6 +21,26 @@ Use the same command with any of these files.
 | [Request a revision](output_review/02_output_review_with_retry.py) | Type `n`, enter `Bring laptops.` and read the revised draft. Type `yes` to preview it. After three retries, rejecting the fourth draft cancels the run. |
 | [Edit a draft](output_review/03_edit_output.py) | Type `e` and enter replacement text. The preview uses your edit. Type `a` to keep the original or `r` to cancel. A blank edit also cancels. |
 | [Let a review expire](timeout/01_hitl_timeout.py) | Wait six seconds. When the workflow resumes, it finds the five-second deadline has passed and approves a lunch invitation for local preview. Choose a timeout policy that fits the consequences of your own step. |
+
+## Compare confirmation policies
+
+```bash
+.venvs/demo/bin/python cookbook/04_workflows/08_human_in_the_loop/steps/01_steps_pipeline_confirmation.py
+.venvs/demo/bin/python cookbook/04_workflows/08_human_in_the_loop/condition/01_condition_user_decision.py
+.venvs/demo/bin/python cookbook/04_workflows/08_human_in_the_loop/loop/01_loop_confirmation.py
+```
+
+[steps/01_steps_pipeline_confirmation.py](steps/01_steps_pipeline_confirmation.py)
+
+One decision controls normalization and counting. Type `y` for three yes votes out of four. Press Enter to skip both steps and still receive a report. With `--stream`, the script follows events up to the pause and reloads that specific run before asking.
+
+[condition/01_condition_user_decision.py](condition/01_condition_user_decision.py)
+
+Type `y` for a breakdown by topic or press Enter for the total. Try `--reject skip`, `--reject cancel` or `--no-else` and decline again. Skipping reaches the final report. Cancellation stops the workflow.
+
+[loop/01_loop_confirmation.py](loop/01_loop_confirmation.py)
+
+Type `y` once to split ten items into batches of four, four and two. The loop stops when zero remain. Press Enter to skip the loop entirely.
 
 ## Try an agent
 

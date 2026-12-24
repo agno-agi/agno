@@ -1,125 +1,96 @@
-"""
-Steps Pipeline with User Confirmation HITL Example
+"""Ask once before running a whole group of steps on sample survey responses."""
 
-This example demonstrates how to use HITL with a Steps component,
-allowing the user to confirm before executing an entire pipeline of steps.
-
-When `requires_confirmation=True` on a Steps component:
-- User confirms -> Execute all steps in the pipeline
-- User rejects -> Skip the entire pipeline
-
-This is useful for:
-- Optional processing pipelines
-- Expensive/time-consuming step groups
-- User-controlled workflow sections
-"""
+from argparse import ArgumentParser
+from contextlib import closing
+from tempfile import TemporaryDirectory
 
 from agno.db.sqlite import SqliteDb
-from agno.workflow.step import Step
-from agno.workflow.steps import Steps
-from agno.workflow.types import HumanReview, StepInput, StepOutput
-from agno.workflow.workflow import Workflow
+from agno.run.workflow import StepPausedEvent, WorkflowErrorEvent
+from agno.workflow import (
+    HumanReview,
+    OnReject,
+    Step,
+    StepInput,
+    StepOutput,
+    Steps,
+    Workflow,
+)
 
 
-# ============================================================
-# Step functions
-# ============================================================
-def collect_data(step_input: StepInput) -> StepOutput:
-    """Collect initial data."""
-    return StepOutput(
-        content="Data collection complete:\n"
-        "- 1000 records gathered\n"
-        "- Ready for optional advanced processing"
-    )
+def normalize(step_input: StepInput) -> StepOutput:
+    answers = str(step_input.input).lower().split()
+    return StepOutput(content=" ".join(answers))
 
 
-# Advanced processing pipeline steps
-def validate_data(step_input: StepInput) -> StepOutput:
-    """Validate the data."""
-    return StepOutput(
-        content="Validation complete:\n"
-        "- Schema validation passed\n"
-        "- Data integrity verified"
-    )
+def tally(step_input: StepInput) -> StepOutput:
+    answers = str(step_input.previous_step_content).split()
+    return StepOutput(content=f"{answers.count('yes')} of {len(answers)} voted yes.")
 
 
-def transform_data(step_input: StepInput) -> StepOutput:
-    """Transform the data."""
-    return StepOutput(
-        content="Transformation complete:\n- Data normalized\n- Outliers handled"
-    )
+def report(step_input: StepInput) -> StepOutput:
+    totals = step_input.get_step_content("Tally")
+    return StepOutput(content=totals or "Survey received. Analysis skipped.")
 
 
-def enrich_data(step_input: StepInput) -> StepOutput:
-    """Enrich the data with additional information."""
-    return StepOutput(
-        content="Enrichment complete:\n"
-        "- External data merged\n"
-        "- Derived fields computed"
-    )
-
-
-def generate_report(step_input: StepInput) -> StepOutput:
-    """Generate final report."""
-    previous_content = step_input.previous_step_content or "Basic data"
-    return StepOutput(
-        content=f"=== FINAL REPORT ===\n\n{previous_content}\n\n"
-        "Report generated successfully."
-    )
-
-
-# Define the steps
-collect_step = Step(name="collect_data", executor=collect_data)
-
-# Steps pipeline with HITL confirmation
-# User must confirm to run this entire pipeline
-advanced_processing = Steps(
-    name="advanced_processing_pipeline",
+analysis = Steps(
+    name="Analyze survey",
     steps=[
-        Step(name="validate_data", executor=validate_data),
-        Step(name="transform_data", executor=transform_data),
-        Step(name="enrich_data", executor=enrich_data),
+        Step(name="Normalize", executor=normalize),
+        Step(name="Tally", executor=tally),
     ],
     human_review=HumanReview(
         requires_confirmation=True,
-        confirmation_message="Run advanced processing pipeline? (This includes validation, transformation, and enrichment)",
+        confirmation_message="Normalize and count the survey responses?",
+        on_reject=OnReject.skip,
     ),
 )
 
-report_step = Step(name="generate_report", executor=generate_report)
 
-# Create workflow with database for HITL persistence
-workflow = Workflow(
-    name="steps_pipeline_confirmation_demo",
-    steps=[collect_step, advanced_processing, report_step],
-    db=SqliteDb(db_file="tmp/steps_hitl.db"),
-)
+def stream_to_review(workflow: Workflow, answers: str):
+    paused = None
+    for event in workflow.run(answers, stream=True, stream_events=True):
+        if isinstance(event, WorkflowErrorEvent):
+            raise RuntimeError(event.error)
+        if isinstance(event, StepPausedEvent):
+            print("Paused at", event.step_name)
+            paused = event
+    if paused is None or not paused.run_id:
+        raise RuntimeError("The workflow did not pause for review.")
+    result = workflow.get_run_output(paused.run_id, session_id=paused.session_id)
+    if result is None or not result.is_paused:
+        raise RuntimeError("Could not load the paused survey.")
+    return result
+
 
 if __name__ == "__main__":
-    print("=" * 60)
-    print("Steps Pipeline with User Confirmation HITL Example")
-    print("=" * 60)
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--stream", action="store_true", help="Stream events up to the review."
+    )
+    options = parser.parse_args()
+    with (
+        TemporaryDirectory() as folder,
+        closing(SqliteDb(db_file=f"{folder}/survey.db")) as db,
+    ):
+        workflow = Workflow(
+            name="Survey report",
+            db=db,
+            steps=[analysis, Step(name="Report", executor=report)],
+        )
+        answers = "YES no Yes yes"
+        result = (
+            stream_to_review(workflow, answers)
+            if options.stream
+            else workflow.run(answers)
+        )
+        if result.is_paused:
+            for review in result.steps_requiring_confirmation:
+                print(review.confirmation_message)
+                if input("Proceed? [y/N] ").strip().lower() in {"y", "yes"}:
+                    review.confirm()
+                else:
+                    review.reject()
+            result = workflow.continue_run(result)
 
-    run_output = workflow.run("Process quarterly data")
-
-    # Handle HITL pauses
-    while run_output.is_paused:
-        # Handle Step requirements (confirmation for pipeline)
-        for requirement in run_output.steps_requiring_confirmation:
-            print(f"\n[DECISION POINT] {requirement.step_name}")
-            print(f"[HITL] {requirement.confirmation_message}")
-
-            user_choice = input("\nRun this pipeline? (yes/no): ").strip().lower()
-            if user_choice in ("yes", "y"):
-                requirement.confirm()
-                print("[HITL] Confirmed - executing pipeline")
-            else:
-                requirement.reject()
-                print("[HITL] Rejected - skipping pipeline")
-
-        run_output = workflow.continue_run(run_output)
-
-    print("\n" + "=" * 60)
-    print(f"Status: {run_output.status}")
-    print("=" * 60)
-    print(run_output.content)
+        result.raise_for_status()
+        print(result.content)

@@ -2,6 +2,18 @@
 
 A `Condition` can inspect the request or the previous step's output. Use the sample inputs first, then change one to see which steps run.
 
+## Run without a model
+
+Use the [demo environment](../../../scripts/demo_setup.sh) from the repository root. These examples use local sample data.
+
+```bash
+.venvs/demo/bin/python cookbook/04_workflows/02_conditional_execution/conditional_delivery.py
+```
+
+[conditional_delivery.py](conditional_delivery.py)
+
+The first condition adds a signature requirement for orders worth at least 100. The second selects pickup or delivery. Compare the two orders, then change the second order to `150 delivery`.
+
 ## Choose one branch
 
 Run from the repository root in an activated Python environment. Set `OPENAI_API_KEY`. These examples make paid model requests, so use sample data.

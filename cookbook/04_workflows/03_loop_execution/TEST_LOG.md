@@ -1,5 +1,17 @@
 # Loop workflow checks
 
+## 24 December 2026 · Workflow checks
+
+The development and demo environments used isolated directories with network access blocked.
+
+### [loop_iterative_accumulation.py](loop_iterative_accumulation.py)
+
+**PASS** The loop forwarded 45 to the next iteration and stopped at 55.
+
+---
+
+## Earlier checks
+
 ## 24 December 2026
 
 **Status** PASS for isolated execution in both the development and demo environments.

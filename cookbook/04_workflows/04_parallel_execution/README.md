@@ -2,6 +2,23 @@
 
 A `Parallel` block starts independent steps together. Put a step that needs all their results after the block. The order in which the searches finish can vary.
 
+## Run without a model
+
+Use the [demo environment](../../../scripts/demo_setup.sh) from the repository root. These examples use local sample data.
+
+```bash
+.venvs/demo/bin/python cookbook/04_workflows/04_parallel_execution/parallel_delivery.py
+.venvs/demo/bin/python cookbook/04_workflows/04_parallel_execution/plan_dispatch.py
+```
+
+[parallel_delivery.py](parallel_delivery.py)
+
+The two carriers calculate prices independently. The next step reads both prices with `get_step_content("Quotes")` and chooses the cheaper offer. Local wins for 2 kg and Express for 6 kg.
+
+[plan_dispatch.py](plan_dispatch.py)
+
+A loop packs four items at a time while a separate condition checks the label. The router reads the final loop output before choosing pickup or a courier. Compare orders of three, six and ten items. An order of thirteen exceeds the three-box limit and stops before routing.
+
 ## Research two sources
 
 From the repository root, use an activated Python environment and set `OPENAI_API_KEY`. These examples make paid model requests and can send searches to external services. Use sample topics.

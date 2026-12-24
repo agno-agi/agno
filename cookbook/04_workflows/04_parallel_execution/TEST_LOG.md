@@ -1,5 +1,21 @@
 # Parallel workflow checks
 
+## 24 December 2026 · Workflow checks
+
+The development and demo environments used isolated directories with network access blocked.
+
+### [parallel_delivery.py](parallel_delivery.py)
+
+**PASS** Local won at 2 kg, Express at 6 kg. An incomplete pair of quotes raised an error.
+
+### [plan_dispatch.py](plan_dispatch.py)
+
+**PASS** Three orders produced the expected route and label. Thirteen items exceeded the loop limit and stopped before routing.
+
+---
+
+## Earlier checks
+
 ## 24 December 2026
 
 **Status** PASS for isolated execution in both the development and demo environments.

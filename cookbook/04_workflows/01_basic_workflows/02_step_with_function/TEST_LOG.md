@@ -1,5 +1,21 @@
 # Test Log: 04_workflows/01_basic_workflows/02_step_with_function
 
+## 24 December 2026 · Workflow checks
+
+The development and demo environments used isolated directories with network access blocked. Model calls used scripted responses.
+
+### [step_with_function.py](step_with_function.py)
+
+**PASS** Three modes sent the topic and data columns to the writer. Simulated provider rejections surfaced in all three.
+
+### [step_with_class.py](step_with_class.py)
+
+**PASS** The default selected two Python titles. A limit of one and an asynchronous limit of three changed the count without including SQL.
+
+---
+
+## Earlier checks
+
 ## 2026-12-24 — Offline verification
 
 **Status:** PASS in both development and demo environments.

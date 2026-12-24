@@ -1,11 +1,11 @@
-# 04_workflows/01_basic_workflows/03_function_workflows
+# Control the whole workflow with Python
 
-## Scope
-Runnable workflow examples under: cookbook/04_workflows/01_basic_workflows/03_function_workflows
+[function_workflow.py](function_workflow.py)
 
-## Files
-- function_workflow.py: Demonstrates function workflow.
+Pass a single function as `steps`. It receives the workflow and a `WorkflowExecutionInput`, then schedules two posts per week. Compare the default with `--async`, `--stream` or both flags. The streaming function yields one line per output.
 
-## Prerequisites
-- Activate the demo environment: .venvs/demo/bin/python
-- Load API keys with direnv allow (requires a local .envrc file).
+Run from the repository root with the [demo environment](../../../../scripts/demo_setup.sh). No key or service is needed.
+
+```bash
+.venvs/demo/bin/python cookbook/04_workflows/01_basic_workflows/03_function_workflows/function_workflow.py
+```

@@ -1,5 +1,29 @@
 # Test Log
 
+## 24 December 2026 · Workflow checks
+
+The development and demo environments used isolated directories with network access blocked. Model calls used scripted responses. Review state used temporary SQLite.
+
+### [steps/01_steps_pipeline_confirmation.py](steps/01_steps_pipeline_confirmation.py)
+
+**PASS** Both direct and streamed confirmation produced three yes votes. A rejection or blank answer skipped the whole group in both modes.
+
+### [condition/01_condition_user_decision.py](condition/01_condition_user_decision.py)
+
+**PASS** The detailed, total, skip, missing fallback and cancel choices produced their respective outcomes.
+
+### [loop/01_loop_confirmation.py](loop/01_loop_confirmation.py)
+
+**PASS** Approval ran three batches and stopped at zero. A blank response skipped all batches.
+
+### [loop/03_loop_iteration_review.py](loop/03_loop_iteration_review.py)
+
+**PASS** Approval accepted the first revision. Rejecting it passed the reviewer’s travel feedback to the second request.
+
+---
+
+## Earlier checks
+
 ## 24 December 2026
 
 Ran 21 scenarios in each of the development and demo environments. Both

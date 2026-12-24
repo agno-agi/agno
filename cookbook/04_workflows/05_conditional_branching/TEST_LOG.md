@@ -1,5 +1,25 @@
 # Workflow router checks
 
+## 24 December 2026 · Workflow checks
+
+The development and demo environments used isolated directories with network access blocked.
+
+### [string_selector.py](string_selector.py)
+
+**PASS** Each of three tickets used its intended desk.
+
+### [selector_types.py](selector_types.py)
+
+**PASS** All four selector types returned the intended label.
+
+### [nested_choices.py](nested_choices.py)
+
+**PASS** Pickup skipped the estimate. Standard and express delivery returned three days and one day.
+
+---
+
+## Earlier checks
+
 ## 24 December 2026
 
 Imported all seven scripts with credentials cleared. Ran every case twice in both development and demo. The first three scripts ran directly. For the others, the real workflow and tool execution used scripted model responses, Hacker News fixtures and a local substitute for the search backend. Live search, provider availability and answer quality were untested.
