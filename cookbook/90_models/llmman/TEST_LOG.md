@@ -1,5 +1,17 @@
 # Llmman test log
 
+## 2026-12-24 · Offline request checks
+
+**Status:** PASS in development and demo environments.
+
+**Description:** Imported the scripts from empty directories without credentials or local writes. Ran the examples with the OpenAI SDK and intercepted requests before transmission.
+
+**Result:** Verified the endpoint, model and response handling with simulated replies. No server was started or model downloaded. Live model access and answer quality remain unverified.
+
+- [basic.py](basic.py) sent the same prompt twice to the local URL, first buffered and then streamed.
+- [structured_output.py](structured_output.py) requested JSON Schema and checked the type. Invalid JSON and HTTP 400 surfaced errors.
+- [tool_use.py](tool_use.py) limited news search to three results. Returned a simulated article to the model. The script raised an error when the model skipped search.
+
 ## 24 December 2026
 
 Ran the [three commands](README.md#run-the-examples) twice in the demo environment with network sockets blocked. The SDK sent requests to an intercepted transport. The model server and external search service were not used.

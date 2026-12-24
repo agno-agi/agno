@@ -22,9 +22,11 @@ at a time. Stop it with Ctrl+C when finished.
 ## Run the examples
 
 Use another terminal at the repository root with a Python environment active.
-Install `agno` and `openai`. Only the news example also needs `ddgs`.
+Only the news example needs `ddgs`. Change the lighthouse setting in the
+basic script to try another story.
 
 ```bash
+uv pip install -U agno openai ddgs
 python cookbook/90_models/llmman/basic.py
 python cookbook/90_models/llmman/structured_output.py
 python cookbook/90_models/llmman/tool_use.py
