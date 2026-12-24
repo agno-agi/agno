@@ -296,3 +296,58 @@ class TestWorkflowFactory:
         ctx = _make_ctx()
         result = factory.invoke(ctx)
         assert result.id == "produced-workflow"
+
+
+@pytest.mark.parametrize("kind", ["agent", "team", "workflow"])
+def test_discovery_and_resolution_preserve_the_registered_factory(kind, tmp_path):
+    from fastapi.testclient import TestClient
+
+    from agno.agent import Agent
+    from agno.db.sqlite import SqliteDb
+    from agno.os import AgentOS
+    from agno.team import Team
+    from agno.workflow import Step, Workflow
+
+    db = SqliteDb(id="factory-db", db_file=str(tmp_path / "factory.db"))
+
+    def build(ctx):
+        author = Agent(id="author", instructions=f"Write for {ctx.user_id}")
+        if kind == "agent":
+            return author
+        editor = Agent(id="editor")
+        if kind == "team":
+            return Team(id="editors", members=[author, editor])
+        return Workflow(id="publish", steps=[Step(name="draft", agent=author), Step(name="edit", agent=editor)])
+
+    cls, component = {
+        "agent": (AgentFactory, Agent),
+        "team": (TeamFactory, Team),
+        "workflow": (WorkflowFactory, Workflow),
+    }[kind]
+    factory = cls(id="registered", db=db, factory=build)
+    route = kind + "s"
+    os = AgentOS(telemetry=False, **{route: [factory]})
+    try:
+        with TestClient(os.get_app()) as client:
+            result = client.get("/" + route)
+            assert result.status_code == 200
+            item = next(row for row in result.json() if row["id"] == factory.id)
+            assert item["is_factory"] is True
+            assert item["db_id"] == db.id
+
+        first = factory.resolve(RequestContext(user_id="mira"), expected_type=component)
+        second = factory.resolve(RequestContext(user_id="jo"), expected_type=component)
+        assert first is not second
+        for resolved in (first, second):
+            assert resolved.id == factory.id
+            assert resolved.db is db
+            assert resolved.store_events is True
+        if kind == "team":
+            assert [agent.id for agent in first.members] == ["author", "editor"]
+        elif kind == "workflow":
+            assert [step.name for step in first.steps] == ["draft", "edit"]
+        else:
+            assert first.instructions == "Write for mira"
+            assert second.instructions == "Write for jo"
+    finally:
+        db.close()
