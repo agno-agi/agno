@@ -20,7 +20,7 @@ if __name__ == "__main__":
         model=InternLM(
             id=args.model_id,
             # The OpenAI-compatible SDK appends /chat/completions.
-            base_url="https://internlm-chat.intern-ai.org.cn/puyu/api/v1",
+            base_url="https://chat.intern-ai.org.cn/api/v1/",
             retries=0 if args.no_retries else 3,
             delay_between_retries=1,
             exponential_backoff=True,
