@@ -1,23 +1,11 @@
-"""
-Text Extraction - Basic
-=======================
-
-Extract typed structured data from free-form text. The output is a Pydantic
-object whose schema you control.
-
-This example extracts contact info from an email signature.
-"""
+"""Extract a contact from a signature and leave missing fields blank."""
 
 from typing import Optional
 
-from agno.agent import Agent, RunOutput
+from agno.agent import Agent
 from pydantic import BaseModel, Field
-from rich.pretty import pprint
 
 
-# ---------------------------------------------------------------------------
-# Schema
-# ---------------------------------------------------------------------------
 class Contact(BaseModel):
     name: Optional[str] = Field(None, description="Full name as written")
     email: Optional[str] = Field(None, description="Email address")
@@ -26,35 +14,26 @@ class Contact(BaseModel):
     title: Optional[str] = Field(None, description="Job title")
 
 
-# ---------------------------------------------------------------------------
-# Agent Instructions
-# ---------------------------------------------------------------------------
 instructions = """\
-Extract contact information from the input. Use exactly what the text shows
-- do not normalize or reformat. If a field is missing, leave it null. Do
-not guess.
+Copy each contact detail exactly as written.
+Use null for any missing field.
 """
 
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-agent = Agent(
-    model="google:gemini-3.5-flash",
-    instructions=instructions,
-    output_schema=Contact,
-)
-
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        instructions=instructions,
+        output_schema=Contact,
+    )
     samples = [
         "Hi - Sarah Johnson, VP of Marketing at Acme Corp. "
-        "sarah@acme.com / +1-555-0102.",
-        "regards, Mike (engineering@startup.io)",
+        "sarah@example.com / +1-555-0102.",
+        "regards, Mike (engineering@example.org)",
     ]
     for text in samples:
-        run: RunOutput = agent.run(text)
-        pprint({"input": text, "result": run.content})
+        run = agent.run(text)
+        run.raise_for_status()
+        if not isinstance(run.content, Contact):
+            raise ValueError("Expected a Contact result.")
+        print(text)
+        print(run.content.model_dump_json(indent=2))

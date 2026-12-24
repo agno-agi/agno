@@ -1,22 +1,11 @@
-"""
-Text Extraction - With Confidence
-=================================
-
-Adds per-field confidence using a shared `ConfidentField` wrapper. Use when
-downstream consumers need to route low-confidence fields to a human queue
-or a stronger model.
-"""
+"""Show how certain the model is about each contact field."""
 
 from typing import Literal, Optional
 
-from agno.agent import Agent, RunOutput
+from agno.agent import Agent
 from pydantic import BaseModel, Field
-from rich.pretty import pprint
 
 
-# ---------------------------------------------------------------------------
-# Schema
-# ---------------------------------------------------------------------------
 class ConfidentField(BaseModel):
     value: Optional[str] = None
     confidence: Literal["high", "medium", "low"] = Field(
@@ -32,38 +21,25 @@ class Contact(BaseModel):
     title: ConfidentField
 
 
-# ---------------------------------------------------------------------------
-# Agent Instructions
-# ---------------------------------------------------------------------------
 instructions = """\
-Extract contact information from the input. For each field:
-- value:      what the text shows; null if the field is missing
-- confidence: high if explicit and unambiguous;
-              medium if implied or partially formatted;
-              low if guessed or ambiguous
-
-Use exactly what the text shows. Do not normalize or paraphrase.
+Copy each contact detail exactly as written. Use null for missing values.
+Rate each field high for an explicit value, medium for a partial one or low for a missing or ambiguous one.
 """
 
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-agent = Agent(
-    model="google:gemini-3.5-flash",
-    instructions=instructions,
-    output_schema=Contact,
-)
-
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        instructions=instructions,
+        output_schema=Contact,
+    )
     samples = [
-        "Sarah Johnson, VP of Marketing at Acme Corp. sarah@acme.com / +1-555-0102.",
+        "Sarah Johnson, VP of Marketing at Acme Corp. sarah@example.com / +1-555-0102.",
         "ping @mike on the eng team",
     ]
     for text in samples:
-        run: RunOutput = agent.run(text)
-        pprint({"input": text, "result": run.content})
+        run = agent.run(text)
+        run.raise_for_status()
+        if not isinstance(run.content, Contact):
+            raise ValueError("Expected a Contact result.")
+        print(text)
+        print(run.content.model_dump_json(indent=2))

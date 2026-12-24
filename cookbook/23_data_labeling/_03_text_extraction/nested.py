@@ -1,58 +1,34 @@
-"""
-Text Extraction - Nested
-========================
+"""Turn a meeting transcript into assigned action items."""
 
-Extract a list of nested sub-objects from text. The same shape used for
-line items, meeting attendees, action items, citations, etc.
+from typing import Optional
 
-This example extracts action items from a meeting transcript.
-"""
-
-from typing import List, Optional
-
-from agno.agent import Agent, RunOutput
+from agno.agent import Agent
 from pydantic import BaseModel, Field
-from rich.pretty import pprint
 
 
-# ---------------------------------------------------------------------------
-# Schema
-# ---------------------------------------------------------------------------
 class ActionItem(BaseModel):
     owner: str = Field(..., description="Person responsible, as named in the meeting")
     description: str = Field(..., description="What they committed to do")
-    due_date: Optional[str] = Field(None, description="ISO yyyy-mm-dd if mentioned")
+    due_date: Optional[str] = Field(
+        None, description="Due date exactly as stated in the meeting"
+    )
 
 
 class Meeting(BaseModel):
-    action_items: List[ActionItem]
+    action_items: list[ActionItem]
 
 
-# ---------------------------------------------------------------------------
-# Agent Instructions
-# ---------------------------------------------------------------------------
 instructions = """\
-Extract action items from the meeting transcript. An action item is a
-commitment a named person made during the meeting. Only include items that
-are clearly assigned to a specific person; ignore vague group asks. If a
-due date is not mentioned, leave it null.
+Extract commitments made by a named person. Skip vague group suggestions.
+Copy each deadline as stated. Use null if there is no deadline.
 """
 
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-agent = Agent(
-    model="google:gemini-3.5-flash",
-    instructions=instructions,
-    output_schema=Meeting,
-)
-
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        instructions=instructions,
+        output_schema=Meeting,
+    )
     transcript = """\
 Mike:  I'll send out the updated roadmap by Friday.
 Sarah: Great. And I'll set up the kickoff with the design team next week.
@@ -60,5 +36,9 @@ Jess:  We should probably get budget approval at some point.
 Mike:  Yeah. Let me draft the budget memo by end of next week so we can
        send it to finance.
 """
-    run: RunOutput = agent.run(transcript)
-    pprint(run.content)
+    run = agent.run(transcript)
+    run.raise_for_status()
+    if not isinstance(run.content, Meeting):
+        raise ValueError("Expected a Meeting result.")
+
+    print(run.content.model_dump_json(indent=2))

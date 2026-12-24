@@ -25,10 +25,12 @@ positions of mentioned entities, see
 
 ## Run
 
+Install `agno openai` and set `OPENAI_API_KEY`. Run from the repository root. Each script sends one to three example inputs to OpenAI and can incur charges.
+
+Check that absent contact details stay null. In the meeting example, look for named owners and deadlines copied from the transcript.
+
 ```bash
 python cookbook/23_data_labeling/_03_text_extraction/basic.py
 python cookbook/23_data_labeling/_03_text_extraction/with_confidence.py
 python cookbook/23_data_labeling/_03_text_extraction/nested.py
 ```
-
-Requires `GOOGLE_API_KEY`.

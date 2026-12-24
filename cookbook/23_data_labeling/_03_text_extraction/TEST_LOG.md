@@ -41,3 +41,33 @@ Tested 2026-07-18 against `gemini-3.5-flash`, agno 2.7.4.
 **Result:** Sample 1 (full signature) returned all five fields with confidence='high' and verbatim values. Sample 2 ('ping @mike on the eng team') returned name=('mike', high), title=('eng team', medium), and email/phone/company as (None, low). Confidence spread is sensible, though name='mike' at 'high' and 'eng team' as a title are looser calls this run.
 
 ---
+
+### basic.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/23_data_labeling/_03_text_extraction/basic.py` twice in development and demo with scripted Responses API outputs.
+
+**Result:** Missing fields stayed null in both responses.
+
+---
+
+### nested.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/23_data_labeling/_03_text_extraction/nested.py` twice in development and demo with scripted Responses API outputs.
+
+**Result:** The action item retained its named owner and deadline.
+
+---
+
+### with_confidence.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/23_data_labeling/_03_text_extraction/with_confidence.py` twice in development and demo with scripted Responses API outputs.
+
+**Result:** The contact parser kept separate values and confidence fields.
+
+---
