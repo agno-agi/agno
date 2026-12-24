@@ -6,6 +6,7 @@ name retain the original hostname, as in the documentation page fetcher.
 
 import asyncio
 import ipaddress
+import re
 import socket
 from concurrent.futures import ThreadPoolExecutor
 from typing import Tuple
@@ -17,7 +18,11 @@ _DNS_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="public-page-dn
 
 
 class PublicFetchError(ValueError):
-    """A fixed transport diagnostic safe to show without revealing a redirect target."""
+    """A transport diagnostic safe to show to the caller."""
+
+
+class PublicRedirectError(PublicFetchError):
+    """The destination is outside the configured origin."""
 
 
 async def _resolve(host: str, port: int):
@@ -56,9 +61,12 @@ async def _fetch(url: str, max_bytes: int) -> Tuple[str, bytes]:
         for _ in range(4):
             parts = public_url(current)
             if (parts.scheme, parts.hostname, parts.port) != (origin.scheme, origin.hostname, origin.port):
-                raise PublicFetchError(
-                    "Website Source redirects must stay on the configured origin. Use the final public URL directly."
+                # Never expose redirect credentials, paths, query strings or fragments.
+                host = parts.hostname or ""
+                destination = (
+                    f"{parts.scheme}://{host}" if re.fullmatch(r"[a-z0-9.-]{1,253}", host) else "another origin"
                 )
+                raise PublicRedirectError(f"This site redirects to {destination}. Use the final public URL directly.")
             addresses = await _resolve(parts.hostname, parts.port or (443 if parts.scheme == "https" else 80))
             ips = [str(item[4][0]) for item in addresses]
             if not ips or any(not ipaddress.ip_address(ip).is_global for ip in ips):
@@ -70,7 +78,11 @@ async def _fetch(url: str, max_bytes: int) -> Tuple[str, bytes]:
             async with client.stream(
                 "GET",
                 pinned,
-                headers={"Host": parts.netloc, "Accept-Encoding": "identity"},
+                headers={
+                    "Host": parts.netloc,
+                    "Accept-Encoding": "identity",
+                    "User-Agent": "Agno/website-ingestion (+https://github.com/agno-agi/agno)",
+                },
                 extensions={"sni_hostname": parts.hostname},
             ) as response:
                 if response.is_redirect:

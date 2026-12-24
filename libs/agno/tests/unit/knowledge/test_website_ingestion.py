@@ -261,7 +261,7 @@ def test_redirect_preserves_previous_revision(kb, site, vector_db):
     login = (SITE + "/login", b"<html><main>Sign in to continue</main></html>")
     with patch("agno.knowledge.reader._website_ingest.afetch_public_page", new=AsyncMock(return_value=login)):
         report = kb.ingest(url=url, max_pages=1)
-    assert "Redirected" in report.failed[url]
+    assert "Redirected" in report.failed[url] and "/login" in report.failed[url]
     assert kb.ingest(url=url, max_pages=1).skipped == [url]
     assert len(vector_db.writes) == 1
 
@@ -339,11 +339,17 @@ def test_agentos_refresh_uses_the_indexed_source_and_owner(kb, site, vector_db):
     assert len(vector_db.writes) == 3
 
 
-def test_exact_markdown_ingested_before_site_keeps_its_id(kb, site):
+def test_exact_markdown_ingested_before_site_keeps_its_id(kb, site, vector_db):
     url = SITE + "/teams/overview.md"
     assert kb.ingest(url=url, max_pages=1).indexed == [url]
+    first = vector_db.upserted_documents[0]
+    assert first.meta_data["url"] == url
     report = kb.ingest(url=SITE, instructions="teams", max_pages=2)
-    assert report.skipped == [url]
+    # The citation changes once when discovery learns the rendered URL.
+    assert report.updated == [url]
+    revisions = [doc for doc in vector_db.upserted_documents if doc.content_id == first.content_id]
+    assert [doc.meta_data["url"] for doc in revisions] == [url, url.removesuffix(".md")]
+    assert kb.ingest(url=url, max_pages=1).skipped == [url]
     assert kb.get_content()[1] == 2
 
 
@@ -463,16 +469,18 @@ def test_agentos_cannot_replace_custom_extraction_with_raw_html(kb, site, vector
     assert len(vector_db.writes) == 1
 
 
-def test_landing_page_explains_how_to_discover_the_whole_site(kb, site):
+@pytest.mark.parametrize("suffix", ["", ".md"])
+def test_landing_page_explains_how_to_discover_the_whole_site(kb, site, suffix):
     url = SITE + "/introduction"
-    site[url] = "<main>Welcome</main>"
-    site[SITE + "/llms.txt"] = "- [Introduction](/introduction)\n- [Quickstart](/quickstart)"
+    site[url + suffix] = "<main>Welcome</main>"
+    site[SITE + "/llms.txt"] = f"- [Introduction](/introduction{suffix})\n- [Quickstart](/quickstart)"
     tools = KnowledgeManagementTools(knowledge=kb, intelligent=True)
     ctx = RunContext(run_id="r", session_id="s")
     result = json.loads(tools.ingest_url(ctx, url))
-    assert result["indexed"] == [url]
+    assert result["indexed"] == [url + suffix]
     assert any("site root" in warning and SITE in warning for warning in result["warnings"])
-    assert not kb.ingest(url=url, max_pages=1).warnings
+    direct = kb.ingest(url=url + suffix, max_pages=1)
+    assert direct.skipped == [url + suffix] and not direct.warnings
 
 
 def test_seed_path_anchors_selection(kb, site):
@@ -620,6 +628,83 @@ def test_missing_markdown_uses_rendered_page_only_during_discovery(kb, site, vec
         assert kb.ingest(url=md, max_pages=1).failed[url] == f"HTTP {status}"
         assert url in kb.ingest(url=SITE, instructions="teams", max_pages=2).updated
         assert "Rendered instructions" in vector_db.upserted_documents[-1].content
+        assert vector_db.upserted_documents[-1].meta_data["url"] == rendered
         row = next(r for r in kb.get_content()[0] if r.metadata["_agno"]["source_url"] == url)
         assert refresh_url(row) == rendered
         assert kb.ingest(url=rendered, max_pages=1).skipped == [url]
+
+
+def test_noscript_fallback_preserves_indexed_markdown(kb, site, vector_db):
+    import httpx
+
+    url = SITE + "/teams/overview"
+    md = url + ".md"
+    assert url in kb.ingest(url=SITE, instructions="teams", max_pages=2).indexed
+    site[url] = (
+        "<body><noscript>Enable JavaScript</noscript><div id='root'></div><script src='/app.js'></script></body>"
+    )
+
+    async def fetch(target, **kwargs):
+        if target == md:
+            httpx.Response(404, request=httpx.Request("GET", target)).raise_for_status()
+        return target, site[target].encode()
+
+    with patch("agno.knowledge.reader._website_ingest.afetch_public_page", fetch):
+        report = kb.ingest(url=SITE, instructions="teams", max_pages=2)
+    assert report.failed[url] == "empty page"
+    assert kb.ingest(url=md, max_pages=1).skipped == [url]
+    assert len(vector_db.writes) == 2
+
+
+@pytest.mark.parametrize("suffix", ["/", "/index.html"])
+def test_citation_keeps_rendered_url_across_markdown_refresh(kb, site, vector_db, suffix):
+    url = SITE + "/teams/overview"
+    rendered = url + suffix
+    md = url + ".md"
+    site[SITE + "/sitemap.xml"] = site[SITE + "/sitemap.xml"].replace(url, rendered)
+    assert url in kb.ingest(url=SITE, instructions="teams", max_pages=2).indexed
+    first = next(d for d in vector_db.upserted_documents if "Read teams/overview" in d.content)
+    assert first.meta_data["url"] == rendered and first.content.startswith(f"Source: {rendered}\n")
+    site[md] = "# Updated\n\nMore instructions"
+    assert kb.ingest(url=md, max_pages=1).updated == [url]
+    last = vector_db.upserted_documents[-1]
+    assert last.content_id == first.content_id
+    assert last.meta_data["url"] == rendered and last.content.startswith(f"Source: {rendered}\n")
+    assert kb.ingest(url=md, max_pages=1).skipped == [url]
+
+
+def test_html_citation_uses_the_exact_page_url(kb, site, vector_db):
+    url = SITE + "/guide/index.html"
+    site[url] = "<main>Instructions</main>"
+    assert kb.ingest(url=url, max_pages=1).indexed == [SITE + "/guide"]
+    doc = vector_db.upserted_documents[-1]
+    assert doc.meta_data["url"] == url and doc.content.startswith(f"Source: {url}\n")
+
+
+def test_sync_only_embedding_gateway_is_used_by_both_apis(kb, site, vector_db):
+    import httpx
+
+    openai = pytest.importorskip("openai")
+    from agno.knowledge.embedder.openai import OpenAIEmbedder
+
+    calls = []
+
+    def respond(request):
+        calls.append(str(request.url))
+        return httpx.Response(200, json={"data": [{"index": 0, "embedding": [1.0, 0.0]}], "model": "test"})
+
+    with (
+        openai.OpenAI(
+            api_key="unused",
+            base_url="https://gateway.example/v1",
+            http_client=httpx.Client(transport=httpx.MockTransport(respond)),
+        ) as gateway,
+        patch("agno.knowledge.embedder.openai.AsyncOpenAI", side_effect=AssertionError("Unexpected client")),
+    ):
+        vector_db.embedder = OpenAIEmbedder(dimensions=2, openai_client=gateway)
+        url = SITE + "/teams/overview.md"
+        assert kb.ingest(url=url, max_pages=1).indexed == [url]
+        site[url] = "# Updated\n\nChanges"
+        assert asyncio.run(kb.aingest(url=url, max_pages=1)).updated == [url]
+        assert not gateway.is_closed()
+    assert calls == ["https://gateway.example/v1/embeddings"] * 2

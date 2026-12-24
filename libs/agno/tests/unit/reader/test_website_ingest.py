@@ -187,6 +187,12 @@ async def test_fetch_exact_page_before_canonicalization(serve, suffix):
     assert page.content == "Exact page" and page.url == ROOT + "/docs"
 
 
+async def test_noscript_is_excluded_without_losing_html_content(serve):
+    url = ROOT + "/guide"
+    serve({url: "<main><noscript>Enable JavaScript</noscript><p>Guide text</p></main>"})
+    assert (await site._fetch(site.Candidate(url))).content == "Guide text"
+
+
 async def test_markdown_with_comments_and_example_form_stays_markdown(serve):
     url = ROOT + "/guide.md"
     serve({url: '<!-- generated -->\n# Guide\n\n```html\n<form><input type="password"></form>\n```'})
@@ -221,7 +227,9 @@ async def test_transport_errors_are_actionable_without_exposing_private_values(m
     client = httpx.AsyncClient(transport=httpx.MockTransport(lambda request: redirect))
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client)
     page = await site._fetch(site.Candidate(target))
-    assert "final public URL" in page.error and "private" not in page.error
+    assert "final public URL" in page.error and "www.product.example" in page.error
+    assert "private" not in page.error and "/guide" not in page.error
+    assert "Agno" in redirect.request.headers["user-agent"]
     monkeypatch.setattr(site, "afetch_public_page", AsyncMock(return_value=(target, b"caf\xe9")))
     assert "UTF-8" in (await site._fetch(site.Candidate(target))).error
     assert "private" not in site._error(ValueError("private"))
@@ -232,3 +240,21 @@ async def test_indexed_section_does_not_invent_a_landing_page(serve):
     result = await site._discover(ROOT + "/teams")
     assert [page.url for page in result.pages] == [ROOT + "/teams/overview.md"]
     assert not result.warnings
+
+
+async def test_repeated_redirects_produce_one_discovery_warning(monkeypatch):
+    from agno.knowledge.reader.utils import public_fetch
+
+    monkeypatch.setattr(public_fetch, "_resolve", AsyncMock(return_value=[(None, None, None, None, ("1.1.1.1", 443))]))
+    factory = httpx.AsyncClient
+
+    def redirect(request):
+        assert request.headers["host"] == "product.example"
+        return httpx.Response(301, headers={"Location": "https://www.product.example" + request.url.path})
+
+    monkeypatch.setattr(
+        httpx, "AsyncClient", lambda **kwargs: factory(transport=httpx.MockTransport(redirect), **kwargs)
+    )
+    discovery = await site._discover(ROOT)
+    assert len(discovery.warnings) == 1
+    assert "www.product.example" in discovery.warnings[0]

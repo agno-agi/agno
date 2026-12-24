@@ -225,6 +225,7 @@ async def _ingest(
                         url=page.url,
                         fetch_url=page.fetch_url,
                         alternate_url=page.alternate_url,
+                        citation_url=page.fallback_url if page.alternate_url else None,
                         custom_fetcher=page_fetcher is not None,
                         title=title,
                         text=result.content,

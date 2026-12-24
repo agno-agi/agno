@@ -157,7 +157,11 @@ def test_sync_calls_do_not_share_loop_bound_clients(vector_db):
         "agno.knowledge.embedder.openai.AsyncOpenAI", side_effect=lambda **kwargs: SimpleNamespace(close=AsyncMock())
     ):
         first = asyncio.run(use_client())
+        # A search between runs creates a cached client, not a user-supplied gateway.
+        with patch("agno.knowledge.embedder.openai.OpenAIClient"):
+            cached = vector_db.embedder.client
         second = asyncio.run(use_client())
+        assert vector_db.embedder.client is cached
     assert first is not second and vector_db.embedder.async_client is None
     first.close.assert_awaited_once()
     second.close.assert_awaited_once()

@@ -53,6 +53,7 @@ class OpenAIEmbedder(Embedder):
         if self.client_params:
             _client_params.update(self.client_params)
         self.openai_client = OpenAIClient(**_client_params)
+        self._default_client = self.openai_client
         return self.openai_client
 
     @property

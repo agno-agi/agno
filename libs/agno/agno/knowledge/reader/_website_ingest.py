@@ -21,7 +21,12 @@ from agno.knowledge.reader.llms_txt_reader import LLMsTxtReader
 from agno.knowledge.reader.page_fetcher import FetchedPage, PageFetcher
 from agno.knowledge.reader.sitemap_reader import SitemapReader
 from agno.knowledge.reader.utils.mdx import DocumentationMarkdown
-from agno.knowledge.reader.utils.public_fetch import PublicFetchError, afetch_public_page, public_url
+from agno.knowledge.reader.utils.public_fetch import (
+    PublicFetchError,
+    PublicRedirectError,
+    afetch_public_page,
+    public_url,
+)
 from agno.knowledge.reader.utils.url_validation import is_host_allowed, validate_allowed_hosts
 from agno.knowledge.reader.utils.urls import canonical_page_url, is_sitemap_url
 from agno.utils.markdown import advance_code_fence
@@ -222,6 +227,10 @@ async def _discover(url: str, allowed_hosts: Optional[List[str]] = None, *, sing
             current, raw = await afetch_public_page(requested, max_bytes=_MAX_BYTES, deadline=10)
             # Parse and validate a whole index off-loop. Only one worker touches the queue at a time.
             await asyncio.to_thread(parse, raw)
+        except PublicRedirectError as exc:
+            # The same redirect often applies to every index on the host.
+            if str(exc) not in report.warnings:
+                report.warnings.append(str(exc))
         except Exception as exc:
             if depth or explicit_index or _error(exc) != "HTTP 404":
                 report.warnings.append(f"Could not read {requested} ({_error(exc)})")
@@ -246,7 +255,11 @@ async def _discover(url: str, allowed_hosts: Optional[List[str]] = None, *, sing
     report.pages = list(pages.values())
     if not pages:
         report.warnings.append("No eligible pages found")
-    elif section_url and len(report.pages) == 1 and report.pages[0].url == section_url:
+    elif (
+        section_url
+        and len(report.pages) == 1
+        and report.pages[0].url in (section_url, section_url + ".md", section_url + "/index.md")
+    ):
         report.warnings.append(
             f"Only this page was found. To discover the whole site, start at the site root ({root})."
         )
@@ -256,7 +269,7 @@ async def _discover(url: str, allowed_hosts: Optional[List[str]] = None, *, sing
 def _looks_like_html(text: str) -> bool:
     # Gateways may prepend a BOM or comments to a sign-in page served at a Markdown URL.
     start = re.sub(r"\A(?:[\s\ufeff]+|<!--.*?-->)+", "", text, flags=re.DOTALL)
-    return re.match(r"<(?:!doctype|html|head|body|main|form)\b", start, re.IGNORECASE) is not None
+    return re.match(r"<(?:!doctype|html|head|body|main|form|noscript)\b", start, re.IGNORECASE) is not None
 
 
 def _markdown_has_sign_in_form(text: str) -> bool:
@@ -277,7 +290,7 @@ def _html(page: Candidate, text: str) -> FetchedPage:
 
     soup = BeautifulSoup(text, "html.parser")
     title = (soup.title.get_text(strip=True) if soup.title else "") or page.title
-    for element in soup(["script", "style", "nav", "header", "footer", "aside", "head"]):
+    for element in soup(["script", "noscript", "style", "nav", "header", "footer", "aside", "head"]):
         element.decompose()
     main = soup.find("main") or soup.find("article") or soup.find(role="main") or soup.body or soup
     # Some sites return the sign-in form with HTTP 200 at the requested URL.
@@ -304,8 +317,9 @@ async def _fetch(page: Candidate) -> FetchedPage:
             target = page.fallback_url
             final, raw = await afetch_public_page(target, max_bytes=_MAX_BYTES, deadline=15)
             page.fetch_url = target
-        if canonical_page_url(_validate(final, None)) not in (canonical_page_url(target), page.url):
-            return FetchedPage(page.url, error="Redirected to a different page")
+        final = _validate(final, None)
+        if canonical_page_url(final) not in (canonical_page_url(target), page.url):
+            return FetchedPage(page.url, error=f"Redirected to a different page. Use {final} directly.")
         text = raw.decode()
         if "\x00" in text:
             return FetchedPage(page.url, error="binary content")

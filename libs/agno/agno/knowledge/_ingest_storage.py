@@ -17,7 +17,7 @@ from agno.knowledge.embedder import Embedder
 from agno.knowledge.reader.utils.urls import canonical_page_name, canonical_page_url
 from agno.knowledge.utils import get_agno_metadata, merge_user_metadata, set_agno_metadata, strip_agno_metadata
 from agno.utils.knowledge import strict_user_id_kwarg
-from agno.vectordb.base import aembed_before_replace
+from agno.vectordb.base import aembed_before_replace, embed_before_replace
 
 if TYPE_CHECKING:
     from agno.knowledge.knowledge import Knowledge
@@ -42,12 +42,15 @@ async def page_embedder(knowledge: "Knowledge") -> AsyncIterator[Optional[Embedd
         return
     if (
         type(embedder) is not OpenAIEmbedder
+        or embedder.openai_client is not getattr(embedder, "_default_client", None)
         or embedder.async_client
         or (embedder.client_params or {}).get("http_client")
     ):
         yield embedder
         return
     local = copy(embedder)
+    # A prior search may have cached the default sync client. Keep batching on this run.
+    local.openai_client = None
     local.enable_batch = True
     # Let the SDK handle one transient failure unless Knowledge already owns retries.
     retries = 0 if knowledge.max_embedding_retries else 1
@@ -59,7 +62,7 @@ async def page_embedder(knowledge: "Knowledge") -> AsyncIterator[Optional[Embedd
             await local.async_client.close()
 
 
-def _chunks(document: Document, url: str) -> List[Document]:
+def _chunks(document: Document) -> List[Document]:
     # Preserve headings and fenced code. On long pages with many small headings,
     # pack sections together before rejecting the page for its embedding cost.
     # PageMarkdownChunking repeats the page title in each section. Disable
@@ -71,7 +74,7 @@ def _chunks(document: Document, url: str) -> List[Document]:
         chunks = PageMarkdownChunking(chunk_size=3000, split_level=0).chunk(document)
     if not chunks:
         raise PageStorageError("Page contains no indexable text")
-    header = f"Source: {url}\n\n"
+    header = f"Source: {document.meta_data['url']}\n\n"
     limit = 4000 - len(header)
     if limit < 1:
         raise PageStorageError("Page URL is too long")
@@ -230,6 +233,7 @@ async def store_page(
     fetch_url: Optional[str] = None,
     user_id: Optional[str] = None,
     alternate_url: Optional[str] = None,
+    citation_url: Optional[str] = None,
     custom_fetcher: bool = False,
     embedder: Optional[Embedder] = None,
 ) -> Literal["indexed", "updated", "skipped"]:
@@ -257,7 +261,13 @@ async def store_page(
         title = (get_agno_metadata(previous.metadata, "title") if previous else None) or url
         doc.meta_data["title"] = title
         page.metadata = set_agno_metadata(page.metadata, "title", title)
-    page.metadata = set_agno_metadata(page.metadata, "fetch_url", fetch_url or url)
+    # Keep the canonical ID for storage. Direct Markdown refreshes reuse the last rendered link.
+    fetch_url = fetch_url or url
+    if not citation_url and fetch_url.endswith(".md") and previous:
+        citation_url = get_agno_metadata(previous.metadata, "citation_url") or url
+    citation_url = citation_url or fetch_url
+    page.metadata = set_agno_metadata(page.metadata, "fetch_url", fetch_url)
+    page.metadata = set_agno_metadata(page.metadata, "citation_url", citation_url)
     assert page.id and page.content_hash
     digest = get_agno_metadata(page.metadata, "content_digest")
     published = previous is not None and previous.status == ContentStatus.COMPLETED
@@ -267,7 +277,10 @@ async def store_page(
     # the next refresh. Other stores only support the first write.
     content_hash = page.content_hash
     if publish is not None:
-        content_hash = hashlib.sha256(f"{page.id}:{digest}:{title}".encode()).hexdigest()
+        revision = f"{page.id}:{digest}:{title}"
+        if citation_url != url:
+            revision += f"\0{citation_url}"
+        content_hash = hashlib.sha256(revision.encode()).hexdigest()
     if (
         previous
         and published
@@ -284,7 +297,8 @@ async def store_page(
         raise PageStorageError("This vector database cannot safely replace an existing page")
 
     doc.id = page.id
-    chunks = await asyncio.to_thread(_chunks, doc, url)
+    doc.meta_data["url"] = citation_url
+    chunks = await asyncio.to_thread(_chunks, doc)
     knowledge._prepare_documents_for_insert(chunks, page.id, calculate_sizes=True)
     filters = {k: v for k, v in (strip_agno_metadata(page.metadata) or {}).items() if k not in chunks[0].meta_data}
 
@@ -292,6 +306,10 @@ async def store_page(
 
         async def embed() -> None:
             active = embedder or vectors.embedder
+            # A supplied sync client can carry a gateway, custom transport and credentials.
+            if getattr(active, "openai_client", None) is not None and getattr(active, "async_client", None) is None:
+                await asyncio.to_thread(embed_before_replace, chunks, active)
+                return
             batch = len(chunks) if getattr(active, "enable_batch", False) else 4
             for start in range(0, len(chunks), batch):
                 await aembed_before_replace(chunks[start : start + batch], active)
