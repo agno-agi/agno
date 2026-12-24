@@ -47,3 +47,18 @@
 **Description:** Used the application in process with its own signed Alice and Bob tokens, a temporary PostgreSQL 18 queue and both PostgreSQL and SQLite record stores. Verified invalid token rejection.
 
 **Result:** The two attempts shared Alice's session. Task transitions identified Alice and Bob in order. Both runs listed Alice as owner. Sixteen workflow authorization and ownership regression cases passed on the four SQL adapters.
+
+### sandboxed_engineers.py
+
+**Status** PASS through acceptance on 24 December 2026
+
+**Description** Ran `--config-only`, then started the app with disposable
+PostgreSQL 18, simulated Redis on loopback, blocked external connections
+and a temporary checkpoint store.
+
+**Result** Both agents and the git Source appeared. Separate tasks
+accepted each executor and returned `ready` with `sandboxed: true`.
+The queue worker started and stopped. All 33 sandbox unit tests and 40
+admission tests with fixture agents passed. No coding agent, repository
+clone or sandbox image ran. Live checkout, model output, real Redis and
+checkpoint recovery remain unverified.

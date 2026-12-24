@@ -18,6 +18,7 @@ Each example runs independently from the repository root.
 | [Read a release twice](05_sources/) | Deduplicate work across two revisions | Temporary SQLite and Markdown |
 | [Triage bug reports](05_sources/#run-a-review) | Turn GitHub issues or Slack threads into proposals | SQLite, OpenAI and the selected service |
 | [Run tasks on a queue](04_tasks/#run-a-task-on-a-durable-queue) | Run accepted work or start from Backlog | PostgreSQL |
+| [Inspect a repository](04_tasks/#inspect-a-repository-in-docker) | Choose an engineer and check the pinned checkout | PostgreSQL, Redis and Docker for execution |
 | [Share a task session](04_tasks/#share-a-task-session) | Keep ownership across revisions | PostgreSQL |
 | [Accept one task](06_routines/#accept-one-task-from-a-release-review) | Limit automatic approvals to a single proposal | PostgreSQL |
 | [Review a release](06_routines/) | Turn sample release notes into a proposed task | Local SQLite and OpenAI for a review |

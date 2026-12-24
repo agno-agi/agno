@@ -391,7 +391,7 @@ run the Routine can trigger it.
 | [Manage Tasks](../../08_company_os/04_tasks/) | Assign an executor and track a guide update from proposal to approval. |
 | [Work without a Goal](../../08_company_os/04_tasks/#work-without-a-goal) | Compare a one-off Task with work attached to a Goal. |
 | [Task handoff](../../08_company_os/04_tasks/#hand-off-test-results) | Attach a Task and the files the reviewer needs. |
-| `09_sandboxed_engineers.py` | Claude and Codex execute a Task from a public repository in Docker, with durable checkpoints and checkout pinning. |
+| [Sandboxed engineers](../../08_company_os/04_tasks/#inspect-a-repository-in-docker) | Choose Claude or Codex for a repository inspection in Docker. |
 
 A Goal is a standing aim: it has an objective, Sources and Routines,
 and no end date. A Goal is optional. A Project is an outcome that finishes, and
@@ -1794,57 +1794,6 @@ recurring schedules using their current cron and timezone. On-demand schedules
 remain enabled with a null deadline. Clearing a cron during execution also keeps
 the deadline null after release on SQL and MongoDB storage.
 
-### Sandboxed engineering executors
-
-[09_sandboxed_engineers.py](09_sandboxed_engineers.py) configures one reusable
-ClaudeAgent and one CodexAgent with `repositories=[Repository(...)]`. Select either
-with `--executor claude` or `--executor codex`. Both use the public
-`octocat/Hello-World` repository, Docker `network="isolated"`, and an explicit
-`checkpoints=FileCheckpointStore(...)`. `--config-only` makes no model calls.
-
-The Goal has a matching git Source URL and `config.branch` names its default
-branch. The agent's Repository config selects the checkout branch. Acceptance
-checks the URL; the sandbox resolves and publishes the commit on its first turn.
-The first successful completion records the pin, including a successful retry
-after an earlier failed or cancelled attempt. The Task retains
-`{source_id, url, branch, commit}` in `metadata.checkout` and later attempts
-reuse its session and verify that pin at completion. Recovery of a completed run
-uses the same pin validation and saves the checkout atomically with its result.
-A checkout validation error can be retried after repairing its cause. Reacceptance
-requires a sandboxed executor with the same repository and branch once a checkout
-is pinned. Use a new Task for a non-sandboxed executor or a different repository.
-Sandboxed Tasks run side by side: each Task has its own session, so its own
-sandbox, checkout and checkpoints. `QueueConfig.max_concurrency` bounds how many
-background runs of any kind execute at once on each replica: it is not a limit on
-sandboxes alone, and two replicas at 4 can run eight. Ordinary agents remain eligible
-and report `sandboxed: false`. This marker is derived from the component and
-cannot be set on a Task.
-
-Deployment requirements:
-
-- PostgreSQL for executor runs and the durable queue; Redis for queue coordination.
-  SQLite is supported for local Company records, but sandbox executor state is
-  PostgreSQL-backed.
-- An explicit checkpoint store on one host, or a shared checkpoint filesystem
-  across replicas. Local checkpoint directories are not portable between hosts.
-- Docker with `network="isolated"` (or AgentCore with network access). Egress
-  filtering belongs to the deployment. No Docker socket or privileged container.
-- Set `workspace_mb` for the shallow clone and tools: this example uses 2048 MiB,
-  suitable for an Agno checkout plus a virtual environment. Checkpoints have a
-  1 GiB cap. Set `execution_timeout` for the intended test run; the example uses
-  1800 seconds within the provider lifetime.
-- For Agno development, build the engineering image with development dependencies,
-  PostgreSQL/pgvector and Redis running as unprivileged processes with disposable
-  data under `/tmp`. Run targeted tests there; full CI remains the release check.
-- Public repositories need no git credentials. Private repositories use a
-  read-only token in `Sandbox.env["GITHUB_READ_TOKEN"]`; the matching Source's
-  `credential_ref` must be `GITHUB_READ_TOKEN`, and acceptance checks that the
-  executor has that variable in `Sandbox.env`. Never pass a write credential to
-  the sandbox. Local-path git Sources remain read-only; URL Source HTTP reads
-  and publishing are outside this example.
-
-Set `SANDBOX_IMAGE`, `SANDBOX_CHECKPOINTS`, `DATABASE_URL`, and `REDIS_URL` for your
-deployment, plus the selected harness's model API key. Running the example
-without `--config-only` makes a real model call and leaves its Task for review.
+See [the sandboxed task walkthrough](../../08_company_os/04_tasks/#inspect-a-repository-in-docker) for the queue, checkout and runtime requirements.
 
 See [Attention](../../08_company_os/08_attention/) for proposals, personal and shared views, and requests for input.

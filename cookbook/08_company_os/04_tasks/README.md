@@ -166,3 +166,80 @@ curl -sS http://127.0.0.1:7777/company/tasks/TASK_ID/runs \
 When the second attempt finishes, the task transitions identify Alice
 and Bob under `started_by`. Both runs share Alice's session and keep
 `user_id` set to `alice`. Stop the server with Ctrl+C.
+
+## Inspect a repository in Docker
+
+[The engineering server](sandboxed_engineers.py) registers one Claude and
+one Codex agent with a sample public repository. Start by inspecting the
+configuration. This creates a local checkpoint directory and prints both
+IDs without starting a task, cloning the repository or calling a model.
+
+```bash
+.venvs/demo/bin/python cookbook/08_company_os/04_tasks/sandboxed_engineers.py --config-only
+```
+
+### Prepare a local server
+
+Use a dedicated PostgreSQL database for the agents and durable queue
+(`COMPANY_QUEUE_DB_URL`) and a dedicated Redis instance (`REDIS_URL`).
+The defaults point to PostgreSQL on port 5532 and Redis on port 6379.
+Set `SANDBOX_IMAGE` to a Docker image with both coding SDKs. Set
+`SANDBOX_CHECKPOINTS` to a directory for resumable sessions. The default
+is `tmp/company-checkpoints`. Multiple hosts need a shared store.
+
+Use a disposable Docker environment. Codex runs with `full-access` inside
+the container because nested namespaces are unavailable. The container
+provides isolation. Keep privileged mode off, keep the Docker socket out
+of the container and restrict outbound access to the services needed for
+checkout and the selected model. No Git credentials are needed for the
+sample. Each task gets a separate session with a 2 GiB workspace, a
+30-minute execution timeout and a 1 GiB checkpoint limit.
+
+Set `ANTHROPIC_API_KEY` for Claude or `OPENAI_API_KEY` for Codex. This
+example has no authentication. Keep the server on loopback.
+
+```bash
+.venvs/demo/bin/python cookbook/08_company_os/04_tasks/sandboxed_engineers.py
+```
+
+### Choose an engineer
+
+In another terminal, inspect the registered agents and the Goal's git
+Source. Create a task and copy its ID into `TASK_ID`.
+
+```bash
+base=http://127.0.0.1:7777
+curl -s "$base/agents"
+curl -s "$base/company/sources?goal_id=inspection"
+curl -s -X POST "$base/company/tasks" -H 'Content-Type: application/json' \
+  -d '{"goal_id":"inspection","title":"Inspect README","brief":"Read the README and summarize it."}'
+```
+
+Choose `codex-engineer` or substitute `claude-engineer` before accepting.
+Check the response for status `ready` and `sandboxed: true`.
+
+```bash
+task="$base/company/tasks/TASK_ID"
+curl -s -X POST "$task/transitions" -H 'Content-Type: application/json' \
+  -d '{"target":"ready","reason":"Approved repository inspection","executor_type":"agent","executor_id":"codex-engineer"}'
+```
+
+### Run the inspection
+
+The next request starts a Docker task, clones the public sample and can
+incur model charges. To stop after configuration and acceptance, skip
+this step and stop the server with Ctrl+C.
+
+```bash
+curl -s -X POST "$task/runs"
+curl -s "$task"
+```
+
+Repeat the GET until the task reaches `in_review` or reports an error.
+Inspect `result.content` and `metadata.checkout`. After a successful run,
+later attempts reuse the session and verify the recorded commit. Use a
+new task when changing repository or branch. The repository configuration
+on each agent selects the checkout. This example also declares a matching
+git Source for the Goal.
+
+Stop the server with Ctrl+C. Database records and checkpoints persist.
