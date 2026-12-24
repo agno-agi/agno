@@ -14,7 +14,7 @@ through the same routes used by monitoring clients.
 | `filtering.py` | Build a `FilterExpr`, inspect the filter schema, and execute an advanced trace search. |
 | `traces_to_clickhouse.py` | Split transactional sessions from a batched ClickHouse trace store and select it with `db_id`. |
 | `metrics.py` | Refresh daily metrics from persisted sessions and read the aggregate back. |
-| `os_metrics.py` | Serve the `GET /os/metrics/*` routes; with `--demo`, run two agents and read today's OS metrics through them. |
+| [os_metrics.py](os_metrics.py) | Run two agents, refresh the aggregates and read their combined usage through the OS metrics routes. |
 
 ## Prerequisites
 
@@ -24,12 +24,6 @@ the OpenTelemetry packages used by Agno tracing:
 ```bash
 uv pip install --python .venvs/demo/bin/python \
   opentelemetry-api opentelemetry-sdk openinference-instrumentation-agno
-```
-
-The OS metrics example additionally needs a local PostgreSQL server:
-
-```bash
-./cookbook/scripts/run_pgvector.sh
 ```
 
 The ClickHouse example additionally needs the Python driver and a local
@@ -57,22 +51,39 @@ After calling its served agent, inspect `GET /traces`,
 `GET /traces/filter-schema`. The same `tracing=True` switch instruments local
 agents, teams, and workflows registered with that OS.
 
-Serve the OS metrics routes, or add `--demo` to run two agents and read today's OS metrics through the routes:
+### Measure two runs in AgentOS
+
+Set `OPENAI_API_KEY` and start the server. The next two agent requests use paid model calls. This example stores sessions, runs and metrics in `tmp/os_metrics.db` so totals carry over between restarts.
 
 ```bash
 .venvs/demo/bin/python cookbook/05_agent_os/13_observability/os_metrics.py
-.venvs/demo/bin/python cookbook/05_agent_os/13_observability/os_metrics.py --demo
 ```
 
-Then open `GET /os/metrics/sessions`, `/runs`, `/tokens`,
-`/latency`, or `/models` for the last 30 days, or narrow them with
-`?starting_date=YYYY-MM-DD&ending_date=YYYY-MM-DD`. The AgentOS calculates the
-metrics in the background once a minute, so a new run can take up to a minute to
-show. `POST /os/metrics/refresh` calculates them for every database the routes
-read, and `GET /os/metrics/refresh/status` reports the status of the last
-calculation.
-`GET /os/metrics/users` needs a `user_directory` on the AgentOS and answers 503
-without one.
+In another terminal, run both agents and start a metrics refresh.
+
+```bash
+base=http://127.0.0.1:7777
+curl -s "$base/agents/metrics-researcher/runs" \
+  -F 'user_id=observability-user' -F 'stream=false' -F 'message=Explain tracing.'
+curl -s "$base/agents/metrics-summarizer/runs" \
+  -F 'user_id=observability-user' -F 'stream=false' -F 'message=Traces help locate a slow tool call.'
+curl -s -X POST "$base/os/metrics/refresh"
+curl -s "$base/os/metrics/refresh/status"
+```
+
+If the refresh is still running, check the status again before reading the totals.
+
+```bash
+curl -s "$base/os/metrics/runs"
+curl -s "$base/os/metrics/sessions"
+curl -s "$base/os/metrics/tokens"
+curl -s "$base/os/metrics/models"
+curl -s "$base/os/metrics/latency"
+```
+
+Look for two completed runs in a fresh database. Repeat the requests to see the totals grow. The default window covers 30 days. To narrow it, add `?starting_date=YYYY-MM-DD&ending_date=YYYY-MM-DD` to a request. The users route needs a user directory. Stop the server with Ctrl+C.
+
+### Inspect the underlying data
 
 The other files generate and inspect their own data in one process:
 

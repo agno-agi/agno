@@ -1,5 +1,11 @@
 # Test Log: 13_observability
 
+### os_metrics.py (2026-12-24)
+
+**PASS offline** — Started the [documented example](README.md) twice on isolated loopback ports with external connections blocked. A scripted model powered two agent runs per start. Real SQLite persisted two then four runs with token totals 10 then 20. Checked refresh status, sessions, runs, tokens, latency and models. Live model usage was not tested.
+
+## Earlier checks
+
 Tested on 2026-07-24 against Agno source commit
 `74c0bfb1499c2636aa7c3f1ccd8935ceeb824b4b`.
 
