@@ -283,8 +283,9 @@ def test_allow_protocol_client_and_mentions_of_test_tools(tmp_path: Path) -> Non
     assert not checker.validate_file(path)
 
 
-def test_cookbooks_leave_in_process_clients_in_the_test_suite() -> None:
+def test_cookbooks_keep_test_clients_and_import_side_effects_out() -> None:
     root = CHECKER_PATH.parents[1]
+    archive = root / "11_knowledge" / "09_archive"
     found = []
     for path in sorted(root.rglob("*.py")):
         if path.is_symlink() or path.is_relative_to(CHECKER_PATH.parent):
@@ -294,10 +295,14 @@ def test_cookbooks_leave_in_process_clients_in_the_test_suite() -> None:
             for part in path.relative_to(root).parts
         ):
             continue
-        text = path.read_text(encoding="utf-8")
-        if "TestClient" not in text and "ASGITransport" not in text:
-            continue
         for violation in checker.validate_file(path):
-            if violation.code == "in_process_client":
-                found.append(f"{path.relative_to(root)}:{violation.line}")
-    assert not found, f"Move in-process HTTP checks to libs/agno/tests: {found}"
+            # Historical examples still get the client check.
+            if violation.code == "in_process_client" or (
+                not path.is_relative_to(archive)
+                and violation.code
+                in {"syntax_error", "empty_main_gate", "call_on_import"}
+            ):
+                found.append(
+                    f"{path.relative_to(root)}:{violation.line} {violation.message}"
+                )
+    assert not found, "\n".join(found)

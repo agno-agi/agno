@@ -38,6 +38,12 @@ An execution with no eligible files, a timeout, a failed process, or a recognize
 
 Keep in-process clients such as FastAPI's `TestClient` and HTTPX's `ASGITransport` in `libs/agno/tests`. The offline tooling tests check for both across the cookbook. Client tutorials can still use a real SDK or send requests to a running server.
 
+The same offline suite parses active examples without importing them. It flags
+syntax errors, empty main guards and direct calls that would run a demo or
+access external data on import. Historical examples in `11_knowledge/09_archive`
+still get the client check. Run the suite from the repository root with
+`python -m pytest -q cookbook/scripts/tests`.
+
 Recheck the list whenever a script or dependency changes. The runner and pattern checker detect common operations at import time,
 including model runs, file writes, HTTP requests, knowledge inserts and
 provider uploads. They inspect source code and cannot follow every alias
