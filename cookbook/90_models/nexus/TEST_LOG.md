@@ -1,5 +1,15 @@
 # TEST_LOG
 
+### tool_use.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/90_models/nexus/tool_use.py` after the [provider setup](README.md). Exercise sync and async search with and without streaming.
+
+**Result:** Two rounds of each mode in development and demo sent `anthropic/claude-sonnet-4-6` through the provider SDK. Each run offered only web search, limited the search to three results and sent the fixture result back to the model. The loopback route and placeholder bearer matched the example gateway. Model replies and search results were simulated. Live access, tool selection and answer quality remain unverified.
+
+---
+
 ### 2026-12-24 · `retry.py`
 
 **PASS** for [offline retry checks](../TEST_LOG.md). Import made no request. HTTP 400 and 404 stopped immediately, transient failures recovered, and repeated 503s exhausted three retries. The check used the provider model class with simulated responses. No live calls.

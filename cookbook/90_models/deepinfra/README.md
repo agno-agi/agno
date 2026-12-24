@@ -27,13 +27,17 @@ uv pip install -U openai ddgs agno
 python cookbook/90_models/deepinfra/basic.py
 ```
 
-### 5. Run Agent with Tools
+### 5. Search the web with DeepSeek on DeepInfra
 
-- DuckDuckGo Search
+Set `DEEPINFRA_API_KEY` for an account with access to `deepseek-ai/DeepSeek-V4-Flash-0731`. This example uses the model from the tool calling guide. Confirm access before running. Model requests can incur charges.
+
+Run the [tool example](tool_use.py) from the repository root. It can send queries to public search services. Look for a Python version, release date and announcement URL. Check the date against the link.
 
 ```shell
 python cookbook/90_models/deepinfra/tool_use.py
 ```
+
+The default streams one answer. Append `--async` for the asynchronous client or `--no-stream` for a complete response. Combine both flags to wait for the async answer.
 
 ### 6. Validate a JSON movie pitch
 

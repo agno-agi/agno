@@ -1,5 +1,15 @@
 # TEST_LOG
 
+### tool_use.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/90_models/vllm/tool_use.py` after the [provider setup](README.md). Exercise sync and async search with and without streaming.
+
+**Result:** Two rounds of each mode in development and demo sent `Qwen/Qwen2.5-7B-Instruct` through the provider SDK. Each run offered only web search, limited the search to three results and sent the fixture result back to the model. The request used the local URL, top_k of 20 and disabled thinking. Model replies and search results were simulated. Live access, tool selection and answer quality remain unverified.
+
+---
+
 ## 2026-12-24 · Offline checks
 
 `python cookbook/scripts/check_cookbook_pattern.py --base-dir cookbook/90_models/vllm --recursive` passed. Ruff and mypy passed for the examples below.

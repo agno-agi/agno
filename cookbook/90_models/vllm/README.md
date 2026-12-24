@@ -14,19 +14,37 @@ source ~/.venvs/aienv/bin/activate
 ### 2. Install vLLM package
 
 ```shell
-uv pip install agno openai vllm
+uv pip install agno openai vllm ddgs
 ```
 
 ### 3. Serve a model (this downloads the model to your local machine the first time you run it)
 
 ```shell
-vllm serve Qwen/Qwen2.5-7B-Instruct \
+vllm serve Qwen/Qwen2.5-7B-Instruct --host 127.0.0.1 --port 8000 \
     --enable-auto-tool-choice \
     --tool-call-parser hermes \
     --dtype float16 \
     --max-model-len 2048 \
     --gpu-memory-utilization 0.9
 ```
+
+## Search the web with a Qwen model served by vLLM
+
+Use the Qwen server above with automatic tool choice and the Hermes parser. In a second terminal, point the client at that local server. The placeholder key is for the local server without authentication.
+
+```shell
+uv pip install -U agno openai ddgs
+export VLLM_BASE_URL="http://127.0.0.1:8000/v1"
+export VLLM_API_KEY="vllm-local"
+```
+
+Run the [tool example](tool_use.py) from the repository root. It can send queries to public search services. Look for a Python version, release date and announcement URL. Check the date against the link.
+
+```shell
+python cookbook/90_models/vllm/tool_use.py
+```
+
+The default streams one answer. Append `--async` for the asynchronous client or `--no-stream` for a complete response. Combine both flags to wait for the async answer.
 
 ## Using vLLM for Embeddings (Local Mode)
 

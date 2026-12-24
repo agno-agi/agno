@@ -1,5 +1,15 @@
 # TEST_LOG
 
+### tool_use.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/90_models/deepinfra/tool_use.py` after the [provider setup](README.md). Exercise sync and async search with and without streaming.
+
+**Result:** Two rounds of each mode in development and demo sent `deepseek-ai/DeepSeek-V4-Flash-0731` through the provider SDK. Each run offered only web search, limited the search to three results and sent the fixture result back to the model. Model replies and search results were simulated. Live access, tool selection and answer quality remain unverified.
+
+---
+
 ## 2026-12-24 · Offline provider examples
 
 Imported each script without credentials and ran it twice with fixtures in both Python environments. No live requests. The OpenAI client serialized requests and received simulated HTTP responses.
