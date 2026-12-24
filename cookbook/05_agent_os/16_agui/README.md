@@ -36,6 +36,8 @@ export GOOGLE_API_KEY=...  # agent_with_media.py only
 ```
 
 `research_team.py` also needs internet access for `WebSearchTools`.
+Model calls can incur charges. The reasoning example uses both a dedicated
+reasoning model and an answer model and stores sessions in `tmp/agui_reasoning.db`.
 
 ## Run
 
@@ -102,6 +104,11 @@ events, and ends with `RUN_FINISHED`. Tool calls use `TOOL_CALL_*`; reasoning
 uses `REASONING_*`; shared state uses `STATE_SNAPSHOT` and `STATE_DELTA`.
 `threadId` becomes the Agno session ID, so later requests can continue the same
 conversation.
+
+For `reasoning_agent.py`, first check `http://127.0.0.1:7777/reasoning/status`.
+Use `/reasoning/agui` in the request above and try “Mira arrives before Bo.
+Bo arrives before Lin. Who arrives last?” Compare the sequence of event types
+and the final answer. The exact events depend on the model. Stop with Ctrl+C.
 
 ## Frontend tools and backend HITL are different
 

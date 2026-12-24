@@ -80,3 +80,43 @@ server shut down cleanly with no remaining listener. The 2026-07-24 pass on
   Markdown links, legacy deletion, and `git diff --check` passed.
 - PostgreSQL and pgvector remained running for the shared cookbook test
   environment; no showcase server process or listener remained.
+
+## Offline verification, 2026-12-24
+
+Used the development and demo interpreters. The checks intercepted server startup and blocked outbound connections.
+
+### _agents.py
+
+**Status:** PASS (offline)
+
+Showcase entry point `.venvs/demo/bin/python -m cookbook.05_agent_os.24_showcase.demo`
+
+**Description:** Built both agents from one unconnected Postgres adapter with vector existence stubbed.
+
+**Result:** Agno Assist reused the provided database and vector engine. Sage was reused in the team. No real Postgres, embeddings, web or finance data were accessed.
+
+---
+
+### _teams.py
+
+**Status:** PASS (offline)
+
+Showcase entry point `.venvs/demo/bin/python -m cookbook.05_agent_os.24_showcase.demo`
+
+**Description:** Created the finance team with the standalone researcher and shared showcase database.
+
+**Result:** The first member was the same Sage instance. Both members and the team used the same database. Delegation and provider calls remain untested.
+
+---
+
+### demo.py
+
+**Status:** PASS (offline)
+
+Showcase entry point `.venvs/demo/bin/python -m cookbook.05_agent_os.24_showcase.demo`
+
+**Description:** Checked import and missing-key behavior. Simulated insertion, retrieval, evaluation and persistence. Queried the in-process authenticated server with synthetic credentials. The check called create_agent_os(evaluate=True) directly.
+
+**Result:** The app returned 401 without credentials and listed finance-team with the key. Empty retrieval and a missing evaluation record raised errors. No data was loaded and no real evaluation ran.
+
+---

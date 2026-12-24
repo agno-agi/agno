@@ -8,7 +8,7 @@ Bearer token. Set ``RUNTIME_ENV=prod`` to disable the API docs and schema.
 The client checks that discovery requires a valid key and that the
 configured browser origin passes a CORS preflight.
 
-Prerequisites: optional OS_SECURITY_KEY to replace the local demonstration key
+Prerequisites: set the same private OS_SECURITY_KEY in both terminals
 Run: .venvs/demo/bin/python cookbook/05_agent_os/06_customize/cors_and_security_key.py
 Try: Run this file with --demo in another terminal
 """
@@ -19,16 +19,13 @@ import os
 import httpx
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS, AgentOSSettings
 
-# ---------------------------------------------------------------------------
-# Create Secured AgentOS
-# ---------------------------------------------------------------------------
-
-BASE_URL = "http://localhost:7777"
+BASE_URL = "http://127.0.0.1:7777"
 ALLOWED_ORIGIN = "https://console.example.com"
-SECURITY_KEY = os.getenv("OS_SECURITY_KEY", "cookbook-security-key")
+SECURITY_KEY = os.getenv("OS_SECURITY_KEY")
+if not SECURITY_KEY:
+    raise ValueError("Set OS_SECURITY_KEY in the server and client terminals.")
 RUNTIME_ENV = os.getenv("RUNTIME_ENV", "dev")
 
 db = SqliteDb(
@@ -39,7 +36,7 @@ db = SqliteDb(
 secured_agent = Agent(
     id="secured-agent",
     name="Secured Agent",
-    model=OpenAIResponses(id="gpt-5.5"),
+    model="openai:gpt-6.1-terra",
     db=db,
 )
 
@@ -85,10 +82,6 @@ def run_demo() -> None:
         print(f"CORS preflight allowed: {ALLOWED_ORIGIN}")
 
 
-# ---------------------------------------------------------------------------
-# Run Secured AgentOS
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -101,4 +94,4 @@ if __name__ == "__main__":
     if args.demo:
         run_demo()
     else:
-        agent_os.serve(app=app, port=7777)
+        agent_os.serve(app=app, host="127.0.0.1", port=7777)

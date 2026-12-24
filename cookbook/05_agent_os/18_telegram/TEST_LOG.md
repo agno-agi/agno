@@ -75,3 +75,19 @@ OpenAPI exposed `POST /assistant/webhook` and `POST /research/webhook`.
 - Live webhook delivery, Telegram command registration, model inference, and
   media transfer require real provider credentials plus a public HTTPS
   callback and were not claimed by this smoke test.
+
+## Offline verification, 2026-12-24
+
+Used the demo interpreter. The development environment lacked the Telegram SDK.
+
+### media.py
+
+**Status:** PASS (offline)
+
+Example command `.venvs/demo/bin/python cookbook/05_agent_os/18_telegram/media.py`
+
+**Description:** Loaded the Telegram interface and media tool definitions with synthetic credentials and a stand-in ElevenLabs client. Checked /telegram/status and sent empty webhook fixtures.
+
+**Result:** The server rejected a missing webhook secret with 403 and ignored a verified empty update. Only image, speech and sound effect tools were enabled. No files, messages or media were sent or generated.
+
+---

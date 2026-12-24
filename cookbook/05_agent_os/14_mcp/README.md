@@ -310,14 +310,24 @@ read-only surface (`allowed=["read", "list", "search"]`) instead.
   outside the `sa:secure-mcp-client-*` integration namespace before a tool or
   model runs.
 
-Set a root key, then run the server and its client in separate terminals:
+Use the same private `OS_SECURITY_KEY` in both terminals. Set `OPENAI_API_KEY`
+only on the server. The client makes a paid agent request and creates a
+short-lived service account in `tmp/secure_mcp.db`. It revokes that account
+in a `finally` block. If interrupted before cleanup, the token expires in a day.
 
 ```bash
-export OS_SECURITY_KEY=$(openssl rand -base64 32)
+# First terminal
 .venvs/demo/bin/python cookbook/05_agent_os/14_mcp/secure_mcp.py
+```
 
+```bash
+# Second terminal
 .venvs/demo/bin/python cookbook/05_agent_os/14_mcp/secure_mcp.py --client
 ```
+
+The client targets `127.0.0.1:7777`. Look for HTTP 401 for the root key at
+`/mcp`, HTTP 400 for an untrusted host, the scoped tool names, a completed
+run and confirmation of revocation. Stop the server with Ctrl+C.
 
 The client authenticates `POST /service-accounts` with `OS_SECURITY_KEY`,
 receives the one-time `agno_pat_` value, and passes it to FastMCP as a bearer

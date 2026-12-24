@@ -14,7 +14,8 @@ pip install -U "agno[slack]"
 
 The `slack` extra installs `slack_bolt>=1.29` and `slack_sdk>=3.43`. Slack Bolt
 receives the requests: it checks the signature, answers URL verification, and
-hands each event to the interface. The demo environment installs both.
+hands each event to the interface. For `peer_agents.py` and `streaming_ux.py`,
+install `ddgs` and `openai` in the same environment.
 
 ## Files
 
@@ -252,6 +253,18 @@ Team runs both turns.
 
 ## Streaming and Stop
 
+Use a test Slack workspace and set `SLACK_TOKEN`, `SLACK_SIGNING_SECRET` and
+`OPENAI_API_KEY`. The app posts real messages, searches the web and can incur
+model charges. Only forward the Slack callback paths to port 7777.
+
+```bash
+.venvs/demo/bin/python cookbook/05_agent_os/17_slack/streaming_ux.py
+```
+
+Select **Detailed report** to compare pip, uv and Poetry. Press Stop while
+the answer streams, then stop the server with Ctrl+C. Sessions persist in
+`tmp/slack_streaming.db`.
+
 Streaming is on by default. `streaming_ux.py` shows the controls:
 
 - `loading_messages` rotate in the status line while the run works. The agent
@@ -449,9 +462,22 @@ export RESEARCHER_SLACK_SIGNING_SECRET="..."
 export RESEARCHER_SLACK_USER_ID="U..."  # researcher bot user's member ID: its profile > Copy member ID
 ```
 
+Set `OPENAI_API_KEY` and invite both apps into the same test channel.
+This demo posts messages to that channel thread and can make paid model
+requests and web searches. It stores sessions in `tmp/slack_peer_agents.db`.
+
+```bash
+.venvs/demo/bin/python cookbook/05_agent_os/17_slack/peer_agents.py
+```
+
 Configure the coordinator at `/coordinator/events` and
 `/coordinator/interactions`, and the researcher at `/researcher/events` and
-`/researcher/interactions`.
+`/researcher/interactions`. Forward only these signed callback paths.
+Mention the coordinator and ask it to delegate a comparison of pip and uv.
+Its `ask_researcher` tool gets the channel and thread from the Slack
+dependencies and mentions the configured bot. Without a Slack thread it
+returns a hint. Look for the researcher's reply in the same thread.
+Stop the server with Ctrl+C.
 
 ## Human-in-the-Loop
 

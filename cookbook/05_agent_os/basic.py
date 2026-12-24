@@ -1,4 +1,7 @@
-"""Serve Agno Assist locally and open http://localhost:7777/config to find it."""
+"""Serve Agno Assist on http://127.0.0.1:7777.
+
+Open /config to find agno-assist. Questions use OpenAI and the Agno docs MCP server.
+"""
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
@@ -23,4 +26,4 @@ agent_os = AgentOS(id="hello-agent-os", agents=[agno_assist])
 app = agent_os.get_app()
 
 if __name__ == "__main__":
-    agent_os.serve(app=app)
+    agent_os.serve(app=app, host="127.0.0.1", port=7777)

@@ -7,7 +7,7 @@ AG-UI REASONING_START, content, and end events before the final answer.
 
 Prerequisites: OPENAI_API_KEY
 Run: .venvs/demo/bin/python cookbook/05_agent_os/16_agui/reasoning_agent.py
-Try: POST a multi-step logic problem to http://localhost:7777/reasoning/agui
+Try: POST a multi-step logic problem to http://127.0.0.1:7777/reasoning/agui
 """
 
 from agno.agent import Agent
@@ -15,10 +15,6 @@ from agno.db.sqlite import SqliteDb
 from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS
 from agno.os.interfaces.agui import AGUI
-
-# ---------------------------------------------------------------------------
-# Create Reasoning Agent
-# ---------------------------------------------------------------------------
 
 db = SqliteDb(
     id="agui-reasoning-db",
@@ -28,7 +24,7 @@ db = SqliteDb(
 reasoning_agent = Agent(
     id="agui-reasoning-agent",
     name="AG-UI Reasoning Agent",
-    model=OpenAIResponses(id="gpt-5.6"),
+    model="openai:gpt-6.1-terra",
     db=db,
     reasoning_model=OpenAIResponses(id="gpt-5.6-sol"),
     instructions="Solve the problem carefully, then give a concise final answer.",
@@ -42,9 +38,5 @@ agent_os = AgentOS(
 )
 app = agent_os.get_app()
 
-# ---------------------------------------------------------------------------
-# Run Reasoning Server
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
-    agent_os.serve(app=app)
+    agent_os.serve(app=app, host="127.0.0.1", port=7777)

@@ -532,3 +532,19 @@ for the known book. The missing book returned the expected message with
 with the same outcome. No model calls were made.
 
 ---
+
+## Offline verification, 2026-12-24
+
+Used the development and demo interpreters. The checks intercepted server startup and blocked outbound connections.
+
+### secure_mcp.py
+
+**Status:** PASS (offline)
+
+Example command `.venvs/demo/bin/python cookbook/05_agent_os/14_mcp/secure_mcp.py`
+
+**Description:** Connected the real FastMCP client and REST client to AgentOS with local ASGI transports and SQLite. Replaced the model with a scripted reply.
+
+**Result:** The key alone received 401 at /mcp. An untrusted host received 400. A temporary principal accessed six core tools and a full result. Revocation was verified in the account list after success and an injected failure. No listener opened.
+
+---

@@ -142,3 +142,19 @@ scenario, or live streaming exercise was performed in this smoke check.
 **Result:** PASS. The POST answered 202 with the run RUNNING; the poll ended PASS; the ticket was job_type eval_suite, completed at attempt 1; the two Idempotency-Key submissions returned the same eval run; the deleted run's ticket was cancelled and its GET answered 404; the killed run was not run again, and after the restart the sweeper marked it ERROR "Worker lost and attempt budget exhausted" with a failed ticket.
 
 ---
+
+## Offline verification, 2026-12-24
+
+Used the development and demo interpreters. The checks intercepted server startup and blocked outbound connections.
+
+### durable_queue.py
+
+**Status:** PASS (offline)
+
+Example command `.venvs/demo/bin/python cookbook/05_agent_os/background_tasks/durable_queue.py`
+
+**Description:** Built the server with a test DATABASE_URL and inspected configuration and OpenAPI without connecting to Postgres. Ran seven queue startup tests.
+
+**Result:** The durable agent and both queue routes were present. The worker allows one attempt by default. Startup tests passed. Actual Postgres job recovery, Redis and provider calls remain untested.
+
+---

@@ -420,3 +420,31 @@ one user; a plain bot with none of `users=`, `default_role=` or
   returned ok in both views; an invalid value returned `invalid_arguments`.
 
 ---
+
+## Offline verification, 2026-12-24
+
+Used the development interpreter. The demo environment lacked Slack Bolt.
+
+### peer_agents.py
+
+**Status:** PASS (offline)
+
+Example command `.venvs/demo/bin/python cookbook/05_agent_os/17_slack/peer_agents.py`
+
+**Description:** Loaded two Slack apps with synthetic credentials. Sent unsigned requests to both event and interaction routes. Replaced the Slack API call with a test double.
+
+**Result:** Unsigned calls received 403. Only the researcher accepted peer apps. The coordinator supplied the fixture channel and thread and mentioned the researcher. It skipped the tool call without a thread. No Slack messages or searches were sent.
+
+---
+
+### streaming_ux.py
+
+**Status:** PASS (offline)
+
+Example command `.venvs/demo/bin/python cookbook/05_agent_os/17_slack/streaming_ux.py`
+
+**Description:** Checked the mounted Slack event and interaction routes with synthetic credentials and inspected streaming settings.
+
+**Result:** Unsigned requests received 403. Streaming, plan mode and both suggested prompts were configured. Slack rendering, search and Stop delivery remain untested.
+
+---

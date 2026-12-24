@@ -9,7 +9,7 @@ For the built-in manager, see [Super Agent](../07_super_agent/). Start with disc
 
 ## Start here
 
-Serve Agno Assist locally. The agent searches the Agno docs over MCP and stores its sessions in `tmp/agent_os.db`. You need internet access to `https://docs.agno.com/mcp` for the search.
+Serve Agno Assist locally. The agent searches `https://docs.agno.com/mcp` and stores sessions in `tmp/agent_os.db`. OpenAI requests can incur charges. Use test prompts without private data.
 
 From the repository root, set `OPENAI_API_KEY` and run the example with the [demo environment](../../scripts/demo_setup.sh).
 
@@ -72,10 +72,12 @@ For Goals, Projects, Tasks, Sources and Routines, start with [Company OS](../08_
 | [24_showcase](./24_showcase/) | Run the secure, traced capstone with RAG, web and finance research, a Team, and a real evaluation. |
 | [25_agentos_tools](./25_agentos_tools/) | Answer platform ops questions (usage, latency, tool statistics) with an agent using AgentOSTools. |
 | [26_authorization](./26_authorization/) | Replace the built-in scope check with managed roles, a user directory, an IdP, ReBAC, or your own provider. |
+| [27_public_pages](./27_public_pages/) | Serve public documentation search and chat, then follow a protected page sync. |
 | [28_compaction](./28_compaction/) | Keep long sessions inside the context window, and fold a session on demand over the `/compact` route. |
 | [32_github](./32_github/) | Receive a GitHub App's signed deliveries for chosen repositories, hand each new issue or comment to a handler, and act with the App's installation token. |
 | [33_msteams](./33_msteams/) | Serve Microsoft Teams agents, teams, and workflows in personal chats, group chats, and channels, with inbound media. |
 | [34_components](./34_components/) | Save and restore agents, teams and workflows, discover registry entries and compare draft and published visibility. |
+| [background_tasks](./background_tasks/) | Persist jobs, follow background runs and recover interrupted work. |
 
 ## Canonical ports
 
@@ -102,7 +104,7 @@ For Goals, Projects, Tasks, Sources and Routines, start with [Company OS](../08_
 | `03_python_client` | `OPENAI_API_KEY`; optional `OS_SECURITY_KEY` | In-folder server on port 7778 |
 | `04_run_lifecycle` | `OPENAI_API_KEY` | Local SQLite |
 | `05_human_in_the_loop` | `OPENAI_API_KEY` | Local SQLite for persistent approvals |
-| `06_customize` | `OPENAI_API_KEY`; optional `OS_SECURITY_KEY` | Local FastAPI app on port 7777 |
+| `06_customize` | `OPENAI_API_KEY` for agent runs and `OS_SECURITY_KEY` for the CORS example | Local FastAPI app on port 7777 |
 | `07_security` | Local signing keys. WorkOS needs a trusted JWKS file, issuer and audience. | [Local requests](./07_security/README.md#run-locally) use no model key. |
 | `08_os_config` | `OPENAI_API_KEY` for agent runs | Python or YAML configuration on port 7777 |
 | `09_serving_workflows` | `OPENAI_API_KEY` | Local workflow server on port 7777 |
@@ -114,7 +116,7 @@ For Goals, Projects, Tasks, Sources and Routines, start with [Company OS](../08_
 | `15_a2a` | `OPENAI_API_KEY`; `OPENWEATHER_API_KEY` for the weather specialist | Standalone servers on ports 7779, 7782, and 7783; Node.js, `npx`, and internet access for OpenBNB |
 | `16_agui` | `OPENAI_API_KEY`; `GOOGLE_API_KEY` for the media example | Local AG-UI servers; a CopilotKit frontend is optional for interactive UI testing |
 | `17_slack` | Slack bot tokens and signing secrets; provider keys used by each served entity | Slack app configuration and a public HTTPS callback; construction smoke is valid without a live workspace |
-| `18_telegram` | Telegram bot tokens; provider keys used by each served entity | `agno[telegram]` and a public HTTPS callback; construction smoke is valid without live bots |
+| `18_telegram` | Bot tokens, `TELEGRAM_WEBHOOK_SECRET_TOKEN` and provider keys | `agno[telegram]` and a public HTTPS callback; construction smoke is valid without live bots |
 | `19_whatsapp` | Meta access, phone-number, verify-token, and app-secret values; provider keys used by each served entity | A Meta app and public HTTPS callback; construction smoke is valid without live phone numbers |
 | `20_remote` | `OPENAI_API_KEY`; `GOOGLE_API_KEY` for ADK; `OS_SECURITY_KEY` for the auth example | AgentOS on 7780, Agno A2A on 7781, Google ADK on 8001, and gateway on 7777 |
 | `21_factories` | `OPENAI_API_KEY`, optional `FACTORY_DEMO_DATABASE_URL` for 08 | SQLite for 01 to 07, PostgreSQL for 08 |
@@ -123,10 +125,12 @@ For Goals, Projects, Tasks, Sources and Routines, start with [Company OS](../08_
 | `24_showcase` | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `OS_SECURITY_KEY` | `./cookbook/scripts/run_pgvector.sh`, internet access, and tracing |
 | `25_agentos_tools` | `OPENAI_API_KEY` | Local SQLite with tracing enabled |
 | `26_authorization` | None for the terminal examples, a temporary JWT key for the API exercises | Disposable SQLite and local issuers. See the [server commands](./26_authorization/README.md). |
+| `27_public_pages` | `OPENAI_API_KEY` and `PAGE_DEMO_SYNC_TOKEN` for the protected workflow | A dedicated pgvector database and a public HTTPS page index |
 | `28_compaction` | `OPENAI_API_KEY` | `./cookbook/scripts/run_pgvector.sh`; AgentOS on 7777 for the REST script |
 | `32_github` | `GITHUB_WEBHOOK_SECRET`, `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY_PATH`, `GITHUB_REPOSITORY` for serving; none for `--check` | A GitHub App installed on the repository and ngrok; `--check` needs neither |
 | `33_msteams` | Microsoft app IDs, passwords, and tenant IDs; provider keys used by each served entity | `agno[msteams]`, a Teams bot (Azure Bot or Teams Developer Portal), and a public HTTPS callback; live checks need a Teams tenant |
 | `34_components` | `OPENAI_API_KEY` for model runs, `JWT_VERIFICATION_KEY` for user isolation | Local SQLite, PostgreSQL for the PgVector demo and optional sandbox configuration |
+| `background_tasks` | `OPENAI_API_KEY` for the durable agent | A dedicated PostgreSQL database for the queue |
 
 Run cookbook files with `.venvs/demo/bin/python`. Development checks use
 `.venv`.

@@ -88,12 +88,21 @@ without flags in terminal 1 and run the same file with `--demo` in terminal 2.
 Starlette middleware order is LIFO: the middleware added last is the outermost
 layer and receives an inbound request first.
 
-For the security example, set `OS_SECURITY_KEY` in both terminals to replace
-the local demonstration value:
+For the security example, set the same private `OS_SECURITY_KEY` in both
+terminals. Only the server needs `OPENAI_API_KEY` when running the agent.
+The discovery client makes no model calls.
 
 ```bash
-export OS_SECURITY_KEY=replace-me
+# First terminal
+.venvs/demo/bin/python cookbook/05_agent_os/06_customize/cors_and_security_key.py
 ```
 
-Passing `cors_allowed_origins` replaces AgentOS's default origins; include
-every browser origin your deployment should allow.
+```bash
+# Second terminal
+.venvs/demo/bin/python cookbook/05_agent_os/06_customize/cors_and_security_key.py --demo
+```
+
+Expect 401 without a token, 200 with the token, and an allowed browser
+preflight for `https://console.example.com`. Stop with Ctrl+C. Restart with
+`RUNTIME_ENV=prod` to disable `/docs` and `/openapi.json`. Passing
+`cors_allowed_origins` replaces the default origins.

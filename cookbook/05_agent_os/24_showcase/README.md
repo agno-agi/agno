@@ -13,7 +13,7 @@ protected REST requests. It also enables AgentOS tracing and runs one real
 
 | File | What it teaches |
 |---|---|
-| `_agents.py` | Shared PostgreSQL storage, pgvector documentation knowledge, Agno Assist, and Sage. |
+| `_agents.py` | Creates Agno Assist, Sage and the pgvector knowledge base with the database supplied by the demo. |
 | `_teams.py` | A finance Team combining Sage with a focused market-data specialist. |
 | `demo.py` | One secured and traced AgentOS plus knowledge preparation and a stored accuracy evaluation. |
 
@@ -34,11 +34,11 @@ protected REST requests. It also enables AgentOS tracing and runs one real
 - Keep internet access available for the Agno documentation page, web search,
   and Yahoo Finance.
 
-Use a development key only for this local example:
-
-```bash
-export OS_SECURITY_KEY="replace-with-a-local-secret"
-```
+Use a dedicated development database. Set `SHOWCASE_DB_URL` to override
+the local database on port 5532. Running the demo fetches the docs page,
+performs paid embeddings and model requests and saves the index,
+evaluation results, sessions and traces. Repeating the command runs
+another evaluation.
 
 ## Run
 
@@ -60,8 +60,10 @@ Startup performs three observable steps:
 3. Run `AgentOS Documentation Accuracy` with Agno Assist and a Claude judge,
    then store the result before serving port 7777 by default.
 
-The distinct Uvicorn module target is
-`cookbook.05_agent_os.24_showcase.demo:app`.
+The CLI passes the app directly to the server. For an existing prepared
+database, import the module and use `create_agent_os().get_app()` to build
+the app without running the evaluation. The factory opens the vector index.
+Stop the CLI server with Ctrl+C.
 
 ## Authenticate and discover the app
 

@@ -35,3 +35,19 @@ OpenAI Responses model `gpt-5.5`. The MCP toolset exposed
 `query_docs_filesystem_agno`, `search_agno`, and `submit_feedback`.
 
 ---
+
+## Offline verification, 2026-12-24
+
+Used the development and demo interpreters. The checks intercepted server startup and blocked outbound connections.
+
+### basic.py
+
+**Status:** PASS (offline)
+
+Example command `.venvs/demo/bin/python cookbook/05_agent_os/basic.py`
+
+**Description:** Requested /config and /docs from the in-process app and checked the MCP URL.
+
+**Result:** Discovery listed agno-assist. No remote MCP connection or agent request was made.
+
+---

@@ -149,3 +149,19 @@ returned 200; config listed `secured-agent`.
 returned 200 in development. In production mode, they returned 401 without
 a key and 404 with the key. In both modes, `/config` returned 401 without
 a key and 200 with the key. The CORS preflight allowed the configured origin.
+
+## Offline verification, 2026-12-24
+
+Used the development and demo interpreters. The checks intercepted server startup and blocked outbound connections.
+
+### cors_and_security_key.py
+
+**Status:** PASS (offline)
+
+Example command `.venvs/demo/bin/python cookbook/05_agent_os/06_customize/cors_and_security_key.py`
+
+**Description:** Ran the real demo client against an in-process server in development and production mode with a synthetic key.
+
+**Result:** Anonymous and authenticated discovery returned 401 and 200. The allowed preflight succeeded, another origin received 400 and production disabled the docs and schema. A missing key prevented startup.
+
+---

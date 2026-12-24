@@ -8,8 +8,59 @@
 - `durable_queue_eval_suite.py`: run an eval suite in the background through the durable queue.
 - `redis_event_stream.py`: share queued-run events across replicas.
 
-Run `durable_queue.py` with PostgreSQL available and `OPENAI_API_KEY` set. Set
-`DATABASE_URL` to override the example's local PostgreSQL connection.
+## Try a durable background run
+
+Use a dedicated PostgreSQL database for this demo. Set `DATABASE_URL` to
+its SQLAlchemy URL, or use the local development database on port 5532.
+Check your environment before starting. The worker can claim existing jobs.
+The agent uses `OPENAI_API_KEY` and model calls can incur charges. The database
+keeps the job records, sessions and results after shutdown.
+
+```bash
+.venvs/demo/bin/python cookbook/05_agent_os/background_tasks/durable_queue.py
+```
+
+Submit a request in a second terminal.
+
+```bash
+curl -i http://127.0.0.1:7777/agents/durable-agent/runs \
+  -F 'message=Explain a job queue in one paragraph.' \
+  -F background=true -F stream=false
+```
+
+HTTP 202 means the queue accepted the job. Set `RUN_ID` and `SESSION_ID`
+to the values in the response, then check its status and the queue totals.
+
+```bash
+curl "http://127.0.0.1:7777/agents/durable-agent/runs/$RUN_ID?session_id=$SESSION_ID"
+curl http://127.0.0.1:7777/queue/stats
+```
+
+Pass `-H 'Idempotency-Key: queue-demo-1'` on two identical submissions to
+reuse one run. Change `stream=false` to `stream=true` and add `-N` for
+server-sent events. Disconnecting from that stream leaves the run active.
+Polling reads the saved result even if you missed live events.
+Stop the server with Ctrl+C when done.
+
+### What happens after a worker crashes?
+
+If a worker dies after claiming a job, a live worker can recover it after
+`lock_grace_seconds`. Restart the demo with the same database to inspect
+the result.
+
+- With `max_attempts=1`, a lost attempt is marked failed. Inspect
+  `GET /queue/jobs?status=failed`. An operator can grant another attempt with
+  `POST /queue/jobs/{job_id}/requeue` after checking whether tools already acted.
+- With `max_attempts=2`, another worker can repeat the run automatically.
+  A stale worker cannot overwrite the retry's run state or events. External
+  tool calls can still happen twice. Use idempotent tools before enabling
+  retries. See [resume_from_checkpoint.py](./resume_from_checkpoint.py)
+  for resuming from a tool batch.
+
+To store jobs separately, pass `db=RedisDb(db_url="redis://localhost:6379")`
+to `QueueConfig` using `RedisDb` from `agno.db.redis`. Redis durability depends
+on its persistence settings. Review AOF and fsync settings before relying on
+recovery after a restart.
 
 ## Startup and run logs
 

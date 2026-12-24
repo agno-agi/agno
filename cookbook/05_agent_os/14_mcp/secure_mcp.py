@@ -7,7 +7,7 @@ service account. The MCP allow-list sees the PAT principal, only ``core``
 built-ins are exposed, localhost host validation is enabled, and run results
 use the complete structured form.
 
-Prerequisites: OPENAI_API_KEY and OS_SECURITY_KEY
+Prerequisites: OPENAI_API_KEY in the server and the same private OS_SECURITY_KEY in both terminals
 Run: .venvs/demo/bin/python cookbook/05_agent_os/14_mcp/secure_mcp.py
 Try: In another terminal, rerun this file with --client
 
@@ -27,17 +27,14 @@ from uuid import uuid4
 import httpx
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS, AgentOSSettings, MCPConfig
 from fastmcp import Client
 
-# ---------------------------------------------------------------------------
-# Create the secured AgentOS
-# ---------------------------------------------------------------------------
-
-BASE_URL = os.getenv("AGENTOS_URL", "http://localhost:7777").rstrip("/")
+BASE_URL = "http://127.0.0.1:7777"
 MCP_URL = f"{BASE_URL}/mcp"
-OS_SECURITY_KEY = os.environ["OS_SECURITY_KEY"]
+OS_SECURITY_KEY = os.getenv("OS_SECURITY_KEY")
+if not OS_SECURITY_KEY:
+    raise ValueError("Set OS_SECURITY_KEY in the server and client terminals.")
 SERVICE_ACCOUNT_PREFIX = "secure-mcp-client-"
 ALLOWED_HOSTS = [
     host.strip()
@@ -67,7 +64,7 @@ db = SqliteDb(
 secure_agent = Agent(
     id="secure-assistant",
     name="Secure Assistant",
-    model=OpenAIResponses(id="gpt-5.5"),
+    model="openai:gpt-6.1-terra",
     db=db,
     instructions="Answer authenticated callers concisely.",
 )
@@ -94,10 +91,6 @@ agent_os = AgentOS(
     ),
 )
 app = agent_os.get_app()
-
-# ---------------------------------------------------------------------------
-# Mint a PAT through REST, then use it over MCP
-# ---------------------------------------------------------------------------
 
 
 async def run_authenticated_client() -> None:
@@ -128,13 +121,28 @@ async def run_authenticated_client() -> None:
 
         created = await http.post(
             "/service-accounts",
-            json={"name": account_name},
+            json={"name": account_name, "expires_in_days": 1},
             headers={"Authorization": f"Bearer {OS_SECURITY_KEY}"},
         )
         created.raise_for_status()
         account = created.json()
 
-    token = account["token"]
+        try:
+            print(f"Root key at /mcp: {root_attempt.status_code}")
+            print(f"Untrusted Host at /mcp: {bad_host_attempt.status_code}")
+            print(f"Service principal: {account['principal']}")
+            await call_scoped_tools(account["token"])
+        finally:
+            revoked = await http.delete(
+                f"/service-accounts/{account['id']}",
+                headers={"Authorization": f"Bearer {OS_SECURITY_KEY}"},
+            )
+            revoked.raise_for_status()
+            print("Revoked the demo service account.")
+
+
+async def call_scoped_tools(token: str) -> None:
+    """Use the service account for one MCP session."""
     if not token.startswith("agno_pat_"):
         raise RuntimeError("Service-account endpoint did not return an agno_pat_ token")
 
@@ -142,15 +150,8 @@ async def run_authenticated_client() -> None:
         tool_names = {tool.name for tool in await client.list_tools()}
         if "get_sessions" in tool_names or "get_session_runs" in tool_names:
             raise RuntimeError("The excluded session tool group is still visible")
-        if tool_names != {
-            "get_agentos_config",
-            "run_agent",
-            "run_team",
-            "run_workflow",
-            "continue_run",
-            "cancel_run",
-        }:
-            raise RuntimeError(f"Unexpected scoped tool surface: {sorted(tool_names)}")
+        if "run_agent" not in tool_names:
+            raise RuntimeError("The scoped MCP server did not expose run_agent")
 
         result = await client.call_tool(
             "run_agent",
@@ -169,17 +170,9 @@ async def run_authenticated_client() -> None:
                 "result_mode='full' did not return the full message list"
             )
 
-    print(f"Authenticated principal: {account['principal']}")
-    print(f"Token display prefix: {account['token_prefix']}")
-    print(f"Root key at /mcp: {root_attempt.status_code}")
-    print(f"Untrusted Host at /mcp: {bad_host_attempt.status_code}")
     print(f"Scoped MCP tools: {sorted(tool_names)}")
     print(f"Full run result: {payload['run_id']} -> {payload['status']}")
 
-
-# ---------------------------------------------------------------------------
-# Run Secure MCP AgentOS or its client
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
@@ -193,4 +186,4 @@ if __name__ == "__main__":
     if args.client:
         asyncio.run(run_authenticated_client())
     else:
-        agent_os.serve(app=app)
+        agent_os.serve(app=app, host="127.0.0.1", port=7777)

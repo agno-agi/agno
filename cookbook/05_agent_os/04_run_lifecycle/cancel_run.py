@@ -3,7 +3,7 @@ Cancel a background AgentOS run
 ===============================
 
 Start a long non-streaming background run, cancel it through the nested run
-route, and poll the database-backed run until its status becomes CANCELLED.
+route, and poll until the stored run reaches a terminal state.
 
 Prerequisites: OPENAI_API_KEY
 Run: .venvs/demo/bin/python cookbook/05_agent_os/04_run_lifecycle/cancel_run.py
@@ -18,16 +18,10 @@ from typing import Any
 import httpx
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS
 
-# ---------------------------------------------------------------------------
-# Create Cancellable AgentOS
-# ---------------------------------------------------------------------------
-
-BASE_URL = "http://localhost:7777"
+BASE_URL = "http://127.0.0.1:7777"
 AGENT_ID = "cancellable-agent"
-SESSION_ID = "cancel-run-session"
 TERMINAL_STATUSES = {"CANCELLED", "COMPLETED", "ERROR"}
 
 db = SqliteDb(
@@ -38,7 +32,7 @@ db = SqliteDb(
 cancellable_agent = Agent(
     id=AGENT_ID,
     name="Cancellable Agent",
-    model=OpenAIResponses(id="gpt-5.5"),
+    model="openai:gpt-6.1-terra",
     db=db,
     instructions="Follow the requested outline carefully and write every requested section.",
 )
@@ -68,9 +62,7 @@ async def poll_run(
         response.raise_for_status()
         run = response.json()
         if run["status"] != last_status:
-            # A CANCELLED run also says where it was when cancelled:
-            # PENDING (never started), EXECUTING or PAUSED. Absent means
-            # unknown, so hide only on PENDING.
+            # Older stored runs may not include a cancellation stage.
             stage = run.get("cancellation_stage")
             print(
                 f"Polled status: {run['status']}"
@@ -96,7 +88,6 @@ async def run_demo() -> None:
                 ),
                 "background": "true",
                 "stream": "false",
-                "session_id": SESSION_ID,
             },
         )
         if response.status_code != 202:
@@ -123,26 +114,23 @@ async def run_demo() -> None:
         cancel_response.raise_for_status()
         print(f"Cancellation accepted: HTTP {cancel_response.status_code}")
 
-        cancelled = await poll_run(client, run_id, session_id)
-        if cancelled["status"] != "CANCELLED":
-            raise RuntimeError(f"Expected CANCELLED, got {cancelled['status']}")
-        print("Final status: CANCELLED")
+        final = await poll_run(client, run_id, session_id)
+        if final["status"] == "COMPLETED":
+            print("The run finished before cancellation took effect.")
+        elif final["status"] == "ERROR":
+            raise RuntimeError(f"Run {run_id} failed. Inspect its saved result.")
 
-
-# ---------------------------------------------------------------------------
-# Run Cancellation Demo
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--demo",
         action="store_true",
-        help="Call an AgentOS server already running at http://localhost:7777.",
+        help="Call an AgentOS server already running at http://127.0.0.1:7777.",
     )
     args = parser.parse_args()
 
     if args.demo:
         asyncio.run(run_demo())
     else:
-        agent_os.serve(app=app)
+        agent_os.serve(app=app, host="127.0.0.1", port=7777)

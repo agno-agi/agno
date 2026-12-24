@@ -197,17 +197,21 @@ Dependency resolution keeps its existing lifecycle: a successful value is reused
 
 Use the repository demo environment with `agno[os,mcp,pages]` and `openai` installed. Start `./cookbook/scripts/run_pgvector.sh` and create a separate `page_demo` database. Its user needs permission to create the vector extension, tables and indexes. Use a direct PostgreSQL connection for advisory locks.
 
+The default full Agno index can make many paid requests. For a first run,
+set `PAGE_DEMO_INDEX_URL` to a small public HTTPS index you control.
+A sync updates this namespace and can remove pages missing from the source.
+Use a fresh development database, a private `PAGE_DEMO_SYNC_TOKEN` in both
+operator terminals, and `OPENAI_API_KEY` for embeddings and chat. Protect
+these credentials from public clients.
+
 ```sh
-export OPENAI_API_KEY=...
 export PAGE_DEMO_DB_URL=postgresql+psycopg://ai:ai@localhost:5532/page_demo
-export PAGE_DEMO_INDEX_URL=https://docs.agno.com/llms.txt
-export PAGE_DEMO_SYNC_TOKEN=local-demo-secret
 .venvs/demo/bin/python cookbook/05_agent_os/27_public_pages/public_pages.py sync
 .venvs/demo/bin/python cookbook/05_agent_os/27_public_pages/public_pages.py chat
 .venvs/demo/bin/python cookbook/05_agent_os/27_public_pages/public_pages.py serve
 ```
 
-Sync reconciles the entire configured index and makes embedding calls. Choose a small source for the first run. Discovery and redirects stay on the configured public HTTPS origin; private destinations are rejected. The store allows 4 MiB per file and 256 MiB per namespace. Call `setup`/`asetup` during trusted startup.
+Run one command at a time. Inspect the JSON report before starting chat. A partial sync exits with an error and skips the read examples. Stop the server with Ctrl+C. Discovery and redirects stay on the configured public HTTPS origin; private destinations are rejected. The store allows 4 MiB per file and 256 MiB per namespace. Call `setup`/`asetup` during trusted startup.
 
 In another terminal:
 

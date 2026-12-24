@@ -131,3 +131,19 @@ MIME type, since no provider unpacks an archive.
 - Stale-model, deprecated checkpoint, emoji, and old-background-folder scans
   returned no target hits.
 - `git diff --check` passed.
+
+## Offline verification, 2026-12-24
+
+Used the development and demo interpreters. The checks intercepted server startup and blocked outbound connections.
+
+### cancel_run.py
+
+**Status:** PASS (offline)
+
+Example command `.venvs/demo/bin/python cookbook/05_agent_os/04_run_lifecycle/cancel_run.py`
+
+**Description:** Submitted two background runs against the in-process API with a delayed local model and temporary SQLite. Exercised the polling timeout separately.
+
+**Result:** Both reached CANCELLED with the EXECUTING stage. A fast local response also exercised completion before cancellation.
+
+---

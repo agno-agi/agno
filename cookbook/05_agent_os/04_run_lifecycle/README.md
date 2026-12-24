@@ -86,7 +86,9 @@ request use persisted run state. This mode does not support remote agents.
 
 ### `cancel_run.py`
 
-Terminal 1:
+Start the server with `OPENAI_API_KEY` in the first terminal. Each run creates a
+new session in `tmp/agent_os_cancel_run.db`. A model call may incur charges
+even if you cancel the run.
 
 ```bash
 .venvs/demo/bin/python cookbook/05_agent_os/04_run_lifecycle/cancel_run.py
@@ -100,7 +102,10 @@ Terminal 2:
 
 The client starts the same HTTP 202/PENDING background flow, posts to
 `/agents/{agent_id}/runs/{run_id}/cancel` with the returned `session_id`, and
-polls the nested run route until it observes `CANCELLED`.
+polls the nested run route until the run stops. The response can include
+`cancellation_stage`. A quick run may reach `COMPLETED` before cancellation
+takes effect. Compare the two IDs on a second run, then stop the server
+with Ctrl+C.
 
 ### `sse_reconnect.py`
 

@@ -600,3 +600,19 @@ a title. Sending a page without a path returned HTTP 400 during validation.
 No model call was needed.
 
 ---
+
+## Offline verification, 2026-12-24
+
+Used the development and demo interpreters. The checks intercepted server startup and blocked outbound connections.
+
+### public_pages.py
+
+**Status:** PASS (offline)
+
+Example command `.venvs/demo/bin/python cookbook/05_agent_os/27_public_pages/public_pages.py serve`
+
+**Description:** Checked agent discovery, supplied local retrieval responses and simulated complete and partial sync reports. Ran the focused page contract tests.
+
+**Result:** A partial sync exited before follow-up reads. A complete sync listed pages. The 12 focused tests passed, including progress delivery and cancellation. No pages were fetched, embedded or pruned.
+
+---

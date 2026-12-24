@@ -216,3 +216,19 @@ TypeScript compilation, and the Vite production build passed.
 **Result:** HTTP 200 with `REASONING_START`, 21 `REASONING_MESSAGE_CONTENT` events, `REASONING_END` and the text answer.
 
 ---
+
+## Offline verification, 2026-12-24
+
+Used the development and demo interpreters. The checks intercepted server startup and blocked outbound connections.
+
+### reasoning_agent.py
+
+**Status:** PASS (offline)
+
+Example command `.venvs/demo/bin/python cookbook/05_agent_os/16_agui/reasoning_agent.py`
+
+**Description:** Checked the dedicated reasoning model configuration and /reasoning/status, then posted an AG-UI request with synthetic run events.
+
+**Result:** The stream included reasoning start, message content, reasoning end, answer text and run completion. Live provider event behavior remains untested.
+
+---
