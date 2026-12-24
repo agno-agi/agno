@@ -23,7 +23,7 @@ driven through AgentOS routes lives in
 | [`cancel_run.py`](./cancel_run.py) | Cancel an in-flight team run from a separate thread. | — |
 | [`cancel_run_persistence.py`](./cancel_run_persistence.py) | Cancel mid-stream and verify partial content and messages are preserved in the database. | PostgreSQL |
 | [`team_cancel_while_member_runs.py`](./team_cancel_while_member_runs.py) | Cancel a team run while a member agent is actively streaming; the cancellation propagates and both runs persist as cancelled. | PostgreSQL |
-| [`background_execution.py`](./background_execution.py) | Start a run that returns immediately as `PENDING`, then poll for completion or cancel it. | PostgreSQL |
+| [`background_execution.py`](./background_execution.py) | Start a run that returns immediately as `PENDING`, then poll for completion or request cancellation. | In-memory database |
 | [`background_execution_metrics.py`](./background_execution_metrics.py) | Metrics are tracked for team background runs and read back off the stored run. | PostgreSQL |
 | [`model_inheritance.py`](./model_inheritance.py) | Member models inherit from the parent team's model. | — |
 | [`remote_team.py`](./remote_team.py) | Call and stream a team hosted on a remote AgentOS instance. | AgentOS on `:7778` |
@@ -50,3 +50,13 @@ uv pip install -e libs/agno openai
 ```bash
 python cookbook/03_teams/14_run_control/cancel_run.py
 ```
+
+## Poll a background run
+
+[background_execution.py](background_execution.py) uses an in-memory database in the current process. No server or database setup is required. Use the same OpenAI setup as above. The team can make several paid model calls, even when you request cancellation.
+
+```bash
+python cookbook/03_teams/14_run_control/background_execution.py
+```
+
+Look for `PENDING`, then the stored status and answer. Add `--cancel` to request cancellation after one second. A fast run can complete first. The example polls once per second for up to 90 attempts and discards its database on exit.

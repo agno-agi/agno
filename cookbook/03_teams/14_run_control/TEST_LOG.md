@@ -1,5 +1,24 @@
 # Test log
 
+## 2026-12-24 · Background team runs
+
+Offline checks in the development and demo environments used temporary directories and blocked network access. Model and external data responses were local fixtures. Live provider responses, data freshness and service access remain unverified. Imports made no requests. Ruff, scoped mypy and the folder pattern check passed. The focused team tests passed in both environments (55 tests each). The commands below identify the entry points replayed offline. Running them directly can incur charges.
+
+### background_execution.py
+
+**Status:** PASS (offline)
+
+**Description:** Start a team run, read its status and optionally request cancellation.
+
+```bash
+python cookbook/03_teams/14_run_control/background_execution.py
+python cookbook/03_teams/14_run_control/background_execution.py --cancel
+```
+
+**Result:** Two fresh runs progressed from PENDING to COMPLETED and two delayed runs from PENDING to CANCELLED. Each used a new in-memory database.
+
+---
+
 ## 2026-12-24 · Check the actual cancellation outcome
 
 Each command below identifies an entry point replayed twice in both the development and demo environments. The offline checks used temporary state and local model responses. Imports made no requests or `tmp/` directory. Ruff, scoped mypy and the pattern check passed. Live responses, timing and provider access remain unverified.

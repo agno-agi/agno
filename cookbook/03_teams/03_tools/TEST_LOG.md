@@ -1,3 +1,23 @@
+# Test log
+
+## 2026-12-24 · Async member tools
+
+Offline checks in the development and demo environments used temporary directories and blocked network access. The script ran locally without credentials. Imports made no requests. Ruff, scoped mypy and the folder pattern check passed. The focused team tests passed in both environments (55 tests each). The commands below identify the entry points replayed offline.
+
+### async_toolkit_context.py
+
+**Status:** PASS (offline)
+
+**Description:** Compare the member tools a team leader sees in synchronous and asynchronous runs.
+
+```bash
+python cookbook/03_teams/03_tools/async_toolkit_context.py
+```
+
+**Result:** The synchronous roster omitted both async-only tool names. The asynchronous roster included both. No provider key or model request was needed.
+
+---
+
 # Validation run 2026-02-15T00:43:27
 
 ### Pattern Check
