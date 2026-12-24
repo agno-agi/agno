@@ -1,21 +1,30 @@
-"""See when NVIDIA requests stop retrying.
+"""Ask NVIDIA for a workshop title with a bounded retry policy."""
 
-The invalid ID is intentional. Replace it with an available model ID to
-try a normal request. Temporary failures can trigger up to three retries.
-"""
+from argparse import ArgumentParser
 
 from agno.agent import Agent
-from agno.models.nvidia import Nvidia
 
 if __name__ == "__main__":
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "model_id", help="A model ID available to your account or server."
+    )
+    parser.add_argument(
+        "--no-retries", action="store_true", help="Disable retries in Agno."
+    )
+    args = parser.parse_args()
+
+    from agno.models.nvidia import Nvidia
+
     agent = Agent(
         model=Nvidia(
-            id="nvidia-wrong-id",
-            retries=3,
+            id=args.model_id,
+            retries=0 if args.no_retries else 3,
             delay_between_retries=1,
             exponential_backoff=True,
-        ),
+        )
     )
 
-    print("Agno retries HTTP 429 and 503. It stops on HTTP 400 and 404.")
-    agent.print_response("What is the capital of France?")
+    reply = agent.run("Suggest one short title for a watercolor workshop.")
+    reply.raise_for_status()
+    print(reply.content)

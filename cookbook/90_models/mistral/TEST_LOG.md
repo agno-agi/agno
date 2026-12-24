@@ -44,3 +44,11 @@ Each script imported without side effects and ran twice in isolated development 
 | [image_file_input_agent.py](image_file_input_agent.py) | PASS (offline) | The request referenced the correct bundled file. |
 | [image_ocr_with_structured_output.py](image_ocr_with_structured_output.py) | PASS (offline) | The typed receipt validated and the error case propagated. |
 | [image_transcribe_document_agent.py](image_transcribe_document_agent.py) | PASS (offline) | The request referenced the correct bundled file. |
+
+### 2026-12-24 · [retry.py](retry.py) with a model ID
+
+**Status:** PASS (offline)
+
+**Description:** Imported the script and checked the command line in isolated development and demo interpreters. The optional SDK was unavailable. A stand-in model exercised the Agno retry policy.
+
+**Result:** A first-attempt success and terminal 400 and 404 errors each made one invocation. A 429 and 503 recovered on the third attempt. Four 503s exhausted the retry budget with simulated waits of one, two and four seconds. With `--no-retries`, the first 503 propagated. No provider or server was contacted.

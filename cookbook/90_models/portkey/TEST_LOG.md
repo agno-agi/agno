@@ -11,3 +11,11 @@
 | Script | Status | Observed offline |
 | --- | --- | --- |
 | `structured_output.py` | PASS | Validated a sample movie script against the output schema. |
+
+### 2026-12-24 · [retry.py](retry.py) with a model ID
+
+**Status:** PASS (offline)
+
+**Description:** Imported the script and checked the command line in isolated development and demo interpreters. The optional SDK was unavailable. A stand-in model exercised the Agno retry policy.
+
+**Result:** A first-attempt success and terminal 400 and 404 errors each made one invocation. A 429 and 503 recovered on the third attempt. Four 503s exhausted the retry budget with simulated waits of one, two and four seconds. With `--no-retries`, the first 503 propagated. No provider or server was contacted.

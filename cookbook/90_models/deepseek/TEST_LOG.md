@@ -77,3 +77,11 @@ Tested against the DeepSeek V4 API (`DEEPSEEK_API_KEY` set) on 2026-05-29.
 | Script | Status | Observed offline |
 | --- | --- | --- |
 | `thinking_tool_calls.py` | PASS | Thinking was enabled. The room lookup returned Birch and the capacity tool used that result. |
+
+### 2026-12-24 · [retry.py](retry.py) with a model ID
+
+**Status:** PASS (offline)
+
+**Description:** Imported the script and checked the command line in isolated development and demo interpreters. Both environments loaded the provider adapter. Two additional checks in the demo environment intercepted SDK requests for a success and a 404.
+
+**Result:** A first-attempt success and terminal 400 and 404 errors each made one invocation. A 429 and 503 recovered on the third attempt. Four 503s exhausted the retry budget with simulated waits of one, two and four seconds. With `--no-retries`, the first 503 propagated. No provider or server was contacted.

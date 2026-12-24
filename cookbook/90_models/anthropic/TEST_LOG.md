@@ -102,3 +102,11 @@ Each script imported without side effects and ran twice in isolated development 
 | [pdf_input_bytes.py](pdf_input_bytes.py) | PASS (offline) | Placeholder bytes matched the sample path. A model failure propagated. |
 | [pdf_input_file_upload.py](pdf_input_file_upload.py) | PASS (offline) | The uploaded ID was used and removed on success and model error. |
 | [pdf_input_local.py](pdf_input_local.py) | PASS (offline) | The request referenced the correct bundled file. A model failure propagated. |
+
+### 2026-12-24 · [retry.py](retry.py) with a model ID
+
+**Status:** PASS (offline)
+
+**Description:** Imported the script and checked the command line in isolated development and demo interpreters. Both environments loaded the provider adapter.
+
+**Result:** A first-attempt success and terminal 400 and 404 errors each made one invocation. A 429 and 503 recovered on the third attempt. Four 503s exhausted the retry budget with simulated waits of one, two and four seconds. With `--no-retries`, the first 503 propagated. No provider or server was contacted.
