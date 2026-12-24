@@ -2,9 +2,27 @@
 
 Start with [the market analyst](#one-agent-two-protocols) to call the same agent over A2A and AG-UI. You can also [draft a support reply with Codex](multi_framework/), connect a bot to a test chat or serve a docs assistant alongside a research team.
 
-Run the commands from the Agno repository root in an activated virtual environment. Each script starts one server on `127.0.0.1:7777`. Leave `AGENT_OS_HOST` and `AGENT_OS_PORT` unset. Run one at a time. Press Ctrl+C to stop it before switching examples. Keep the API local and check [its health](http://127.0.0.1:7777/health) from another terminal.
+Run the commands from the Agno repository root in an activated virtual environment. Each server script starts one server on `127.0.0.1:7777`. Leave `AGENT_OS_HOST` and `AGENT_OS_PORT` unset. Run one at a time. Press Ctrl+C to stop it before switching examples. Keep the API local and check [its health](http://127.0.0.1:7777/health) from another terminal.
 
 Use sample data. Model, embedding, search and image requests can reach external providers and incur charges. Chat bots send real messages, may download attachments and store sessions in SQLite files under `tmp/`. Use dedicated test accounts and a fresh working directory for demo data.
+
+## Support, release notes and approvals
+
+Install the server dependencies and set `OPENAI_API_KEY` in the server terminal. All three servers save conversations in SQLite. Model requests can incur charges.
+
+```bash
+uv pip install -e "libs/agno[os]" openai
+python cookbook/99_docs/agent_os/support_server.py
+```
+
+- [Support](support_server.py) serves `support`. Open [the API](http://127.0.0.1:7777/docs) and send two messages to `POST /agents/support/runs` with the same session ID. Try “Our plan has 53 seats” followed by “How many seats do we have?” Find the runs and traces in `tmp/support.db`.
+- [Release editor](release_editor.py) serves `release-editor` and saves revisions in `tmp/releases.db`. Start it instead of the support server with `python cookbook/99_docs/agent_os/release_editor.py`. Run the [Python client](release_revision.py) in another terminal. Use the printed session ID in the second command to revise the first response.
+- [Approvals](approvals_app.py) serves `data-manager`. Run `python cookbook/99_docs/agent_os/approvals_app.py` and request a simulated deletion for `demo-user`. Inspect the pending request in `GET /approvals`. Use the [approval guide](https://docs.agno.com/agent-os/approvals/overview) to reject it or approve and continue it. The tool only returns text. The decision persists in `tmp/approvals.db`.
+
+```bash
+python cookbook/99_docs/agent_os/release_revision.py
+python cookbook/99_docs/agent_os/release_revision.py --session SESSION_ID
+```
 
 ## One agent, two protocols
 

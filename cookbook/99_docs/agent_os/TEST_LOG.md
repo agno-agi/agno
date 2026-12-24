@@ -1,5 +1,49 @@
 # AgentOS guide checks
 
+## Local API guides, 24 December 2026
+
+These checks ran in both development and demo with temporary SQLite files and intercepted OpenAI requests. Live model responses and the hosted control plane remain unverified.
+
+### support_server.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/99_docs/agent_os/support_server.py`. Serve the support agent with local tracing.
+
+**Result:** Two requests in one session reused the first model response ID and saved both runs and two traces in SQLite. The check enabled the local OpenTelemetry SDK and flushed it before inspection.
+
+---
+
+### release_editor.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/99_docs/agent_os/release_editor.py`. Submit two revisions and retrieve session history.
+
+**Result:** Each local server handled five requests across two independent sessions. The HTTP forms and SDK used the same conversation when supplied the same ID.
+
+---
+
+### release_revision.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/99_docs/agent_os/release_revision.py`. Use the Python client with and without `--session`.
+
+**Result:** Three independent Python processes per environment started or continued a conversation on loopback. Both follow-ups sent the correct previous response ID. No API key was needed in the client processes.
+
+---
+
+### approvals_app.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/99_docs/agent_os/approvals_app.py`. Resolve two simulated deletion requests, one each way.
+
+**Result:** Both requests produced pending required approvals. Only approval returned the simulated deletion result on continuation. No user data changed.
+
+---
+
 ## 2026-12-24
 
 All checks below ran offline. Each filename is relative to `cookbook/99_docs/agent_os/`. The checks imported each module, then ran its entry point with the arguments shown, intercepted server startup and exercised the resulting application over in-process HTTP. The server target was `127.0.0.1:7777`. SQLite and other local state used a temporary directory.
