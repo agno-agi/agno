@@ -1,5 +1,111 @@
 # agent_as_judge test log
 
+## 2026-12-24 · Judge outcomes
+
+Each command below ran with high and low grades in both the development and demo environments. The checks blocked network access, simulated provider replies and used isolated temporary storage. Imports made no model calls or files. The 35 focused accuracy and judge tests passed in both environments. Live provider behavior and evaluation quality remain unverified.
+
+### agent_as_judge_basic.py
+
+**Status:** PASS (offline)
+
+**Description:** Apply a threshold and a revision callback.
+
+`python cookbook/20_evals/agent_as_judge/agent_as_judge_basic.py`
+
+`python cookbook/20_evals/agent_as_judge/agent_as_judge_basic.py --async`
+
+**Result:** A score of eight met the sync target of seven and triggered the callback for the async target of ten. Lower grades also triggered the callback.
+
+---
+
+### agent_as_judge_batch.py
+
+**Status:** PASS (offline)
+
+**Description:** Review three replies as a batch.
+
+`python cookbook/20_evals/agent_as_judge/agent_as_judge_batch.py`
+
+**Result:** Two of three passed for 66.7%. An all-negative batch returned 0.0%. A missing grade stopped the example without a pass rate.
+
+---
+
+### agent_as_judge_binary.py
+
+**Status:** PASS (offline)
+
+**Description:** Ask for a binary tone verdict.
+
+`python cookbook/20_evals/agent_as_judge/agent_as_judge_binary.py`
+
+**Result:** Both yes and no appeared with the judge's reasons. A rejected answer skipped the judge and a failed judge produced no verdict.
+
+---
+
+### agent_as_judge_custom_evaluator.py
+
+**Status:** PASS (offline)
+
+**Description:** Give a custom evaluator its own rubric.
+
+`python cookbook/20_evals/agent_as_judge/agent_as_judge_custom_evaluator.py`
+
+**Result:** The evaluator passed an eight and declined a three against the target of eight.
+
+---
+
+### agent_as_judge_post_hook.py
+
+**Status:** PASS (offline)
+
+**Description:** Read the agent's post-hook evaluation.
+
+`python cookbook/20_evals/agent_as_judge/agent_as_judge_post_hook.py`
+
+`python cookbook/20_evals/agent_as_judge/agent_as_judge_post_hook.py --async`
+
+**Result:** Both execution modes stored scores of eight and three under separate agent IDs. After a judge failure, the previous verdict was never shown.
+
+---
+
+### agent_as_judge_team.py
+
+**Status:** PASS (offline)
+
+**Description:** Evaluate a team's final answer directly.
+
+`python cookbook/20_evals/agent_as_judge/agent_as_judge_team.py`
+
+**Result:** Two member calls preceded a binary grade. The saved evaluation matched the returned ID.
+
+---
+
+### agent_as_judge_team_post_hook.py
+
+**Status:** PASS (offline)
+
+**Description:** Read a team post-hook evaluation.
+
+`python cookbook/20_evals/agent_as_judge/agent_as_judge_team_post_hook.py`
+
+`python cookbook/20_evals/agent_as_judge/agent_as_judge_team_post_hook.py --async`
+
+**Result:** After two member calls, both execution modes stored the current score by team ID. A failed judge stopped the example despite older rows.
+
+---
+
+### agent_as_judge_with_guidelines.py
+
+**Status:** PASS (offline)
+
+**Description:** Evaluate a reply against sample product specifications.
+
+`python cookbook/20_evals/agent_as_judge/agent_as_judge_with_guidelines.py`
+
+**Result:** Both numeric outcomes displayed the target and reason. The stored evaluation was found by its ID.
+
+---
+
 ## 2026-12-24 · Guide examples
 
 **Status:** PASS offline in both development and demo environments.

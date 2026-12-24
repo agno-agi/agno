@@ -1,83 +1,76 @@
-"""Read the scores saved by synchronous and asynchronous evaluation hooks."""
+"""Read the score saved by a post-hook on a sync or async agent."""
 
+import argparse
 import asyncio
+from uuid import uuid4
 
 from agno.agent import Agent
 from agno.db.sqlite import AsyncSqliteDb, SqliteDb
 from agno.eval.agent_as_judge import AgentAsJudgeEval
 from agno.models.openai import OpenAIResponses
 
-
-def print_latest_result(eval_runs):
-    if eval_runs:
-        latest = eval_runs[0]
-        if latest.eval_data and latest.eval_data.get("results"):
-            result = latest.eval_data["results"][0]
-            print(f"Score: {result.get('score', 'N/A')}/10")
-            print(f"Status: {'PASSED' if result.get('passed') else 'FAILED'}")
-            print(f"Reason: {result.get('reason', 'N/A')[:200]}...")
+QUESTION = "What is one benefit and one limitation of using solar power?"
 
 
-def main():
-    sync_db = SqliteDb(db_file="tmp/evals/agent_as_judge_post_hook.db")
-
-    sync_agent_as_judge_eval = AgentAsJudgeEval(
-        telemetry=False,
-        name="Response Quality Check",
+def build_agent(db: SqliteDb | AsyncSqliteDb) -> Agent:
+    judge = AgentAsJudgeEval(
+        name="Response Quality",
         model=OpenAIResponses(id="gpt-6.1-terra"),
-        criteria="Response should be professional, well-structured, and provide balanced perspectives",
+        criteria="Give one benefit and one limitation of solar power in plain language.",
         scoring_strategy="numeric",
         threshold=7,
-        db=sync_db,
-    )
-
-    sync_agent = Agent(
-        model="openai:gpt-6.1-terra",
-        instructions="Provide professional and well-reasoned answers.",
-        post_hooks=[sync_agent_as_judge_eval],
-        db=sync_db,
-    )
-
-    async_db = AsyncSqliteDb(db_file="tmp/evals/agent_as_judge_post_hook_async.db")
-
-    async_agent_as_judge_eval = AgentAsJudgeEval(
+        db=db,
         telemetry=False,
-        name="Response Quality Check",
-        model=OpenAIResponses(id="gpt-6.1-terra"),
-        criteria="Response should be professional, well-balanced, and provide evidence-based perspectives",
-        scoring_strategy="numeric",
-        threshold=7,
-        db=async_db,
     )
-
-    async_agent = Agent(
+    return Agent(
+        # A fresh ID keeps this hook's score separate from earlier runs.
+        id=str(uuid4()),
         model="openai:gpt-6.1-terra",
-        instructions="Provide professional and well-reasoned answers.",
-        post_hooks=[async_agent_as_judge_eval],
-        db=async_db,
+        instructions="Give a balanced answer in two short sentences.",
+        post_hooks=[judge],
+        db=db,
     )
 
-    async def run_async_evaluation():
-        async_response = await async_agent.arun(
-            "What are the benefits of renewable energy?"
-        )
-        async_response.raise_for_status()
-        print(async_response.content)
 
-        print("Async Evaluation Results:")
-        async_eval_runs = await async_db.get_eval_runs()
-        print_latest_result(async_eval_runs)
+def show_review(answer, records) -> None:
+    print("Answer:", answer)
+    grades = records[0].eval_data.get("results") if records else None
+    if not grades:
+        raise RuntimeError("No grade was saved for this response.")
+    grade = grades[0]
+    print(f"Score: {grade['score']}/10. Target: 7/10.")
+    print(
+        "Meets the target:" if grade["passed"] else "Needs revision:", grade["reason"]
+    )
 
-    sync_response = sync_agent.run("What are the benefits of renewable energy?")
-    sync_response.raise_for_status()
-    print(sync_response.content)
 
-    print("Evaluation Results:")
-    sync_eval_runs = sync_db.get_eval_runs()
-    print_latest_result(sync_eval_runs)
-
-    asyncio.run(run_async_evaluation())
+async def run_async() -> None:
+    db = AsyncSqliteDb(db_file="tmp/evals/agent_as_judge_post_hook_async.db")
+    try:
+        agent = build_agent(db)
+        response = await agent.arun(QUESTION)
+        response.raise_for_status()
+        records = await db.get_eval_runs(agent_id=agent.id)
+        show_review(response.content, records)
+    finally:
+        await db.db_engine.dispose()
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--async",
+        dest="use_async",
+        action="store_true",
+        help="Use arun and async SQLite.",
+    )
+    args = parser.parse_args()
+    if args.use_async:
+        asyncio.run(run_async())
+    else:
+        db = SqliteDb(db_file="tmp/evals/agent_as_judge_post_hook.db")
+        agent = build_agent(db)
+        response = agent.run(QUESTION)
+        response.raise_for_status()
+        records = db.get_eval_runs(agent_id=agent.id)
+        show_review(response.content, records)

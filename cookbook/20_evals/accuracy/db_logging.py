@@ -1,6 +1,7 @@
 """Save an accuracy score to SQLite and look up the saved evaluation."""
 
 from agno.agent import Agent
+from agno.db.schemas.evals import EvalRunRecord
 from agno.db.sqlite import SqliteDb
 from agno.eval.accuracy import AccuracyEval
 from agno.models.openai import OpenAIResponses
@@ -24,11 +25,16 @@ if __name__ == "__main__":
         num_iterations=1,
     )
 
-    result = evaluation.run(print_results=True)
-    if result and result.results:
-        print("Meets the 8/10 target", result.avg_score >= 8)
-    else:
-        print("No grade returned.")
+    result = evaluation.run(print_results=False, print_summary=False)
+    if not result or not result.results:
+        raise RuntimeError("No grade returned for this answer.")
 
-    for record in db.get_eval_runs(limit=1):
-        print("Saved evaluation", record.run_id, record.name)
+    # Use this evaluation's ID even when earlier attempts share the same database.
+    record = db.get_eval_run(result.run_id)
+    if not isinstance(record, EvalRunRecord):
+        raise RuntimeError(f"Could not load evaluation {result.run_id}.")
+    grade = record.eval_data["results"][0]
+    print("Saved evaluation:", record.run_id)
+    print("Answer:", grade["output"])
+    print("Accuracy:", grade["score"], "out of 10")
+    print("Reason:", grade["reason"])

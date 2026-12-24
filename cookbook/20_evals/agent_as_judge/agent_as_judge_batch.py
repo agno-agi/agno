@@ -18,30 +18,27 @@ if __name__ == "__main__":
 
     cases = [
         {
-            "input": "My order is delayed and I'm very upset!",
-            "output": "I sincerely apologize for the delay. I understand how frustrating this must be. Let me check your order status right away and see how we can make this right for you.",
+            "input": "My order is late.",
+            "output": "I'm sorry about the delay. Can you share the order number so I can check?",
         },
+        {"input": "Can I get a refund?", "output": "Read the policy yourself."},
         {
-            "input": "Can you help me with a refund?",
-            "output": "Of course! I'd be happy to help with your refund. Could you please provide your order number so I can process this quickly for you?",
-        },
-        {
-            "input": "Your product is terrible!",
-            "output": "I'm sorry to hear you're disappointed. Your feedback is valuable to us. Could you share more details about what went wrong so we can improve?",
+            "input": "The item arrived broken.",
+            "output": "I'm sorry it arrived damaged. Would you prefer a refund or a replacement?",
         },
     ]
-    result = evaluation.run(cases=cases, print_results=True)
+    result = evaluation.run(cases=cases)
     returned = len(result.results) if result else 0
     print(f"Grades returned: {returned}/{len(cases)}")
-    if result and returned == len(cases):
-        print(f"Pass rate: {result.pass_rate:.1f}%")
-    else:
-        print("Incomplete batch. Check the missing grades before comparing runs.")
+    if not result or returned != len(cases):
+        raise RuntimeError(
+            "Incomplete batch. Check the missing grades before comparing runs."
+        )
 
-    print("Database Results:")
-    eval_runs = db.get_eval_runs()
-    print(f"Total evaluations stored: {len(eval_runs)}")
-    if eval_runs:
-        latest = eval_runs[0]
-        print(f"Run ID: {latest.run_id}")
-        print(f"Cases evaluated: {returned}")
+    for grade in result.results:
+        print("\nReply:", grade.output)
+        print(
+            "Meets the criteria:" if grade.passed else "Needs revision:", grade.reason
+        )
+    print(f"\nPass rate: {result.pass_rate:.1f}%")
+    print("Evaluation ID:", result.run_id)

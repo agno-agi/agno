@@ -24,9 +24,9 @@ if __name__ == "__main__":
         model="openai:gpt-6.1-terra",
         members=[researcher, writer],
         instructions="""\
-    Ask the researcher for the key ideas and an analogy.
-    Have the writer turn them into a concise explanation.
-    """,
+Ask the researcher for the key ideas and an analogy.
+Have the writer turn them into a concise explanation.
+""",
         db=db,
     )
 
@@ -39,19 +39,16 @@ if __name__ == "__main__":
         db=db,
     )
 
-    response = research_team.run("Explain quantum computing")
+    question = "Explain quantum computing."
+    response = research_team.run(question)
     response.raise_for_status()
-    evaluation.run(
-        input="Explain quantum computing",
-        output=str(response.content),
-        print_results=True,
-        print_summary=True,
-    )
+    print("Team answer:", response.content)
 
-    print("Database Results:")
-    eval_runs = db.get_eval_runs()
-    print(f"Total evaluations stored: {len(eval_runs)}")
-    if eval_runs:
-        latest = eval_runs[0]
-        print(f"Run ID: {latest.run_id}")
-        print(f"Team: {research_team.name}")
+    result = evaluation.run(input=question, output=str(response.content))
+    if not result or not result.results:
+        raise RuntimeError("The judge returned no verdict.")
+    grade = result.results[0]
+    print("Meets the criteria:" if grade.passed else "Needs revision:", grade.reason)
+    if db.get_eval_run(result.run_id) is None:
+        raise RuntimeError("The evaluation was not saved.")
+    print("Saved evaluation:", result.run_id)

@@ -32,16 +32,14 @@ if __name__ == "__main__":
     question = "What are the top speeds for the two bicycles? The sample specs list 20 mph for City and 28 mph for Trail."
     response = agent.run(question)
     response.raise_for_status()
-    evaluation.run(
-        input=question,
-        output=str(response.content),
-        print_results=True,
-    )
+    print("Product answer:", response.content)
 
-    print("Database Results:")
-    eval_runs = db.get_eval_runs()
-    print(f"Total evaluations stored: {len(eval_runs)}")
-    if eval_runs:
-        latest = eval_runs[0]
-        print(f"Run ID: {latest.run_id}")
-        print(f"Additional guidelines used: {len(evaluation.additional_guidelines)}")
+    result = evaluation.run(input=question, output=str(response.content))
+    if not result or not result.results:
+        raise RuntimeError("The judge returned no verdict.")
+    grade = result.results[0]
+    print(f"Score: {grade.score}/10. Target: {evaluation.threshold}/10.")
+    print("Meets the criteria:" if grade.passed else "Needs revision:", grade.reason)
+    if db.get_eval_run(result.run_id) is None:
+        raise RuntimeError("The evaluation was not saved.")
+    print("Saved evaluation:", result.run_id)

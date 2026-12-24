@@ -1,5 +1,81 @@
 # accuracy test log
 
+## 2026-12-24 · Judge outcomes
+
+Each command below ran with high and low grades in both the development and demo environments. The checks blocked network access, simulated provider replies and used isolated temporary storage. Imports made no model calls or files. The 35 focused accuracy and judge tests passed in both environments. Live provider behavior and evaluation quality remain unverified.
+
+### accuracy_9_11_bigger_or_9_99.py
+
+**Status:** PASS (offline)
+
+**Description:** Allow a correct explanation of a decimal comparison.
+
+`python cookbook/20_evals/accuracy/accuracy_9_11_bigger_or_9_99.py`
+
+**Result:** A subtraction call preceded grading. Scores above and below the target produced different outcomes.
+
+---
+
+### accuracy_basic.py
+
+**Status:** PASS (offline)
+
+**Description:** Compare one synchronous trial and three asynchronous trials.
+
+`python cookbook/20_evals/accuracy/accuracy_basic.py`
+
+**Result:** Each trial used multiplication and exponentiation. Complete trials showed the mean. A missing async grade reported two of three and stopped without an average.
+
+---
+
+### accuracy_team.py
+
+**Status:** PASS (offline)
+
+**Description:** Grade a language router's fallback.
+
+`python cookbook/20_evals/accuracy/accuracy_team.py`
+
+**Result:** The team returned the English and Spanish fallback. The target check reflected both the high and low grade.
+
+---
+
+### accuracy_with_given_answer.py
+
+**Status:** PASS (offline)
+
+**Description:** Evaluate a supplied answer.
+
+`python cookbook/20_evals/accuracy/accuracy_with_given_answer.py`
+
+**Result:** Only the evaluator made a model request. The command printed the supplied steps, grade and reason. A missing grade raised an error.
+
+---
+
+### accuracy_with_tools.py
+
+**Status:** PASS (offline)
+
+**Description:** Evaluate a factorial answer.
+
+`python cookbook/20_evals/accuracy/accuracy_with_tools.py`
+
+**Result:** The agent used the factorial tool before the answer was graded. Both above-target and below-target scores were visible.
+
+---
+
+### db_logging.py
+
+**Status:** PASS (offline)
+
+**Description:** Save and retrieve an accuracy evaluation.
+
+`python cookbook/20_evals/accuracy/db_logging.py`
+
+**Result:** Two runs read their own scores from SQLite using the evaluation ID. A later failure printed no previous score.
+
+---
+
 ## 2026-12-24 · Offline checks
 
 Used the demo environment with a temporary working directory, network access blocked and provider keys unset. Paid paths used simulated model responses. Database writes stayed in temporary SQLite files.

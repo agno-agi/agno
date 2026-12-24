@@ -1,97 +1,77 @@
-"""Compare two scoring thresholds and inspect sync and async SQLite records."""
+"""Grade a technical explanation and flag answers below the requested threshold."""
 
+import argparse
 import asyncio
 
 from agno.agent import Agent
 from agno.db.sqlite import AsyncSqliteDb, SqliteDb
-from agno.eval.agent_as_judge import AgentAsJudgeEval, AgentAsJudgeEvaluation
+from agno.eval.agent_as_judge import (
+    AgentAsJudgeEval,
+    AgentAsJudgeEvaluation,
+    AgentAsJudgeResult,
+)
 from agno.models.openai import OpenAIResponses
 
-
-def on_evaluation_failure(evaluation: AgentAsJudgeEvaluation):
-    """Callback triggered when an evaluation score is below threshold."""
-    print(f"Evaluation failed - Score: {evaluation.score}/10")
-    print(f"Reason: {evaluation.reason[:100]}...")
+QUESTION = "Explain what an API is to a beginner in two sentences."
 
 
-def main():
-    sync_db = SqliteDb(db_file="tmp/evals/agent_as_judge_sync.db")
+def flag_for_revision(grade: AgentAsJudgeEvaluation) -> None:
+    print("Needs revision:", grade.reason)
 
-    sync_agent = Agent(
-        model="openai:gpt-6.1-terra",
-        instructions="You are a technical writer. Explain concepts clearly and concisely.",
-        db=sync_db,
-    )
 
-    sync_evaluation = AgentAsJudgeEval(
-        telemetry=False,
-        model=OpenAIResponses(id="gpt-6.1-terra"),
+def build_judge(db: SqliteDb | AsyncSqliteDb, threshold: int) -> AgentAsJudgeEval:
+    return AgentAsJudgeEval(
         name="Explanation Quality",
-        criteria="Explanation should be clear, beginner-friendly, and use simple language",
-        scoring_strategy="numeric",
-        threshold=7,
-        on_fail=on_evaluation_failure,
-        db=sync_db,
-    )
-
-    async_db = AsyncSqliteDb(db_file="tmp/evals/agent_as_judge_async.db")
-
-    async_agent = Agent(
-        model="openai:gpt-6.1-terra",
-        instructions="Provide helpful and informative answers.",
-        db=async_db,
-    )
-
-    async_evaluation = AgentAsJudgeEval(
-        telemetry=False,
-        name="ML Explanation Quality",
         model=OpenAIResponses(id="gpt-6.1-terra"),
-        criteria="Explanation should be clear, beginner-friendly, and avoid jargon",
+        criteria="Explain what an API does in plain language and include one everyday example.",
         scoring_strategy="numeric",
-        threshold=10,
-        on_fail=on_evaluation_failure,
-        db=async_db,
+        threshold=threshold,
+        on_fail=flag_for_revision,
+        db=db,
+        telemetry=False,
     )
 
-    async def run_async_evaluation():
-        async_response = await async_agent.arun(
-            "Explain machine learning in simple terms"
-        )
-        async_response.raise_for_status()
-        await async_evaluation.arun(
-            input="Explain machine learning in simple terms",
-            output=str(async_response.content),
-            print_results=True,
-            print_summary=True,
-        )
 
-        print("Async Database Results:")
-        async_eval_runs = await async_db.get_eval_runs()
-        print(f"Total evaluations stored: {len(async_eval_runs)}")
-        if async_eval_runs:
-            latest = async_eval_runs[0]
-            print(f"Run ID: {latest.run_id}")
-            print(f"Name: {latest.name}")
+def show_grade(result: AgentAsJudgeResult | None, threshold: int) -> None:
+    if not result or not result.results:
+        raise RuntimeError("The judge returned no grade.")
+    grade = result.results[0]
+    print("Answer:", grade.output)
+    print(f"Score: {grade.score}/10. Target: {threshold}/10.")
+    if grade.passed:
+        print("Meets the target:", grade.reason)
+    print("Evaluation ID:", result.run_id)
 
-    sync_response = sync_agent.run("Explain what an API is")
-    sync_response.raise_for_status()
-    sync_evaluation.run(
-        input="Explain what an API is",
-        output=str(sync_response.content),
-        print_results=True,
-        print_summary=True,
-    )
 
-    print("Database Results:")
-    sync_eval_runs = sync_db.get_eval_runs()
-    print(f"Total evaluations stored: {len(sync_eval_runs)}")
-    if sync_eval_runs:
-        latest = sync_eval_runs[0]
-        print(f"Run ID: {latest.run_id}")
-        print(f"Name: {latest.name}")
-
-    asyncio.run(run_async_evaluation())
+async def run_async() -> None:
+    db = AsyncSqliteDb(db_file="tmp/evals/agent_as_judge_async.db")
+    try:
+        agent = Agent(model="openai:gpt-6.1-terra", db=db)
+        judge = build_judge(db, threshold=10)
+        answer = await agent.arun(QUESTION)
+        answer.raise_for_status()
+        result = await judge.arun(input=QUESTION, output=str(answer.content))
+        show_grade(result, judge.threshold)
+    finally:
+        await db.db_engine.dispose()
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--async",
+        dest="use_async",
+        action="store_true",
+        help="Run asynchronously with a 10/10 target.",
+    )
+    args = parser.parse_args()
+    if args.use_async:
+        asyncio.run(run_async())
+    else:
+        db = SqliteDb(db_file="tmp/evals/agent_as_judge_sync.db")
+        writer = Agent(model="openai:gpt-6.1-terra", db=db)
+        judge = build_judge(db, threshold=7)
+        answer = writer.run(QUESTION)
+        answer.raise_for_status()
+        result = judge.run(input=QUESTION, output=str(answer.content))
+        show_grade(result, judge.threshold)

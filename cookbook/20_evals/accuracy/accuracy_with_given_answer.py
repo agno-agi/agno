@@ -12,6 +12,12 @@ evaluation = AccuracyEval(
 )
 
 if __name__ == "__main__":
-    evaluation.run_with_output(
-        output="10 × 5 = 50, then 50² = 2500.", print_results=True
+    result = evaluation.run_with_output(
+        output="10 × 5 = 50, then 50² = 2500.", print_results=False, print_summary=False
     )
+    if not result or not result.results:
+        raise RuntimeError("The evaluator returned no grade.")
+    grade = result.results[0]
+    print("Supplied answer:", grade.output)
+    print("Accuracy:", grade.score, "out of 10")
+    print("Reason:", grade.reason)

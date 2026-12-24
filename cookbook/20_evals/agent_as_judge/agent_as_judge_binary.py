@@ -18,19 +18,19 @@ if __name__ == "__main__":
         telemetry=False,
         model=OpenAIResponses(id="gpt-6.1-terra"),
         name="Professional Tone Check",
-        criteria="Response must maintain professional tone without informal language or slang",
+        criteria="The reply should sound professional and avoid slang.",
+        scoring_strategy="binary",
         db=db,
     )
 
-    response = agent.run("I need help with my account")
+    question = "I need help with my account."
+    response = agent.run(question)
     response.raise_for_status()
-    result = evaluation.run(
-        input="I need help with my account",
-        output=str(response.content),
-        print_results=True,
-        print_summary=True,
-    )
-    if result and result.results:
-        print(f"Result: {'PASSED' if result.results[0].passed else 'FAILED'}")
-    else:
-        print("No verdict returned.")
+    print("Reply:", response.content)
+
+    result = evaluation.run(input=question, output=str(response.content))
+    if not result or not result.results:
+        raise RuntimeError("The judge returned no verdict.")
+    verdict = result.results[0]
+    print("Professional tone:", "yes" if verdict.passed else "no")
+    print("Reason:", verdict.reason)

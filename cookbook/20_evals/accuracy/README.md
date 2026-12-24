@@ -8,6 +8,19 @@ Use the [demo environment](../README.md#try-it-offline) from the repository root
 .venvs/demo/bin/python cookbook/20_evals/accuracy/accuracy_with_given_answer.py
 ```
 
+Next, run the same question through an agent or look up a saved evaluation.
+
+```bash
+.venvs/demo/bin/python cookbook/20_evals/accuracy/accuracy_basic.py
+.venvs/demo/bin/python cookbook/20_evals/accuracy/db_logging.py
+```
+
+The first command generates and grades four answers. It prints the average
+only if all three async trials returned a grade. The second command saves one
+evaluation in `tmp/evals/accuracy.db` and reads it by ID. Run it twice to see
+two distinct IDs. A low score is still a valid result. A missing grade stops
+these examples.
+
 ## Examples
 
 - [accuracy_9_11_bigger_or_9_99.py](accuracy_9_11_bigger_or_9_99.py) · Score a decimal comparison and allow the answer to include an explanation.
