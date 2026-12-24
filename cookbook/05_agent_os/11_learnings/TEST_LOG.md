@@ -38,3 +38,23 @@ were then removed through the user-delete route; the final list reported zero
 records. Both unique demo users were cleaned up.
 
 ---
+
+### learnings_with_agentos.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/05_agent_os/11_learnings/learnings_with_agentos.py` as a local app factory and on loopback in both environments.
+
+**Result:** Real SQLite stored the profile and memory produced by simulated OpenAI tool calls. Two user IDs stayed separate. An empty extraction and a failed provider request were also exercised. No provider was contacted.
+
+---
+
+### rest_api_learnings.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/05_agent_os/11_learnings/rest_api_learnings.py` in both environments against the app and with --manual over loopback.
+
+**Result:** Manual updates retained the name and added numbered steps. Automated runs read back both learning types, handled no records and surfaced a failed agent run. After cleanup no sample learning remained. Each environment processed 14 scripted model requests.
+
+---

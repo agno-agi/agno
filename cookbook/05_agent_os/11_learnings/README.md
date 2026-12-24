@@ -1,42 +1,31 @@
-# Learnings
+# Read a saved preference
 
-Agent learning and the `/learnings` REST API use the same persisted records.
-This lesson serves an agent that automatically extracts a user profile and
-user memory, proves those records are readable over HTTP, and then walks the
-manual CRUD surface.
+The [learning server](learnings_with_agentos.py) and the [REST client](rest_api_learnings.py) share one learning store. Start from the repository root with a dedicated development database. SQLite persists in `tmp/learnings.db`. Use only sample data.
 
-## Files
-
-| File | What it teaches |
-|---|---|
-| `learnings_with_agentos.py` | Serve a learning-enabled agent and the database behind `/learnings`. |
-| `rest_api_learnings.py` | Read agent-written learnings, then create, list, get, patch, and delete records. |
-
-## Prerequisites
-
-Set `OPENAI_API_KEY`. The agent and both automatic learning extractors use
-OpenAI Responses `gpt-5.5`. SQLite persists the demo data in
-`tmp/learnings.db`; the client removes its uniquely named demo users after
-each run.
-
-## Run
-
-Start the server:
+Set `OPENAI_API_KEY` in the server terminal for the agent example. Answering the message and extracting preferences can incur separate charges. The manual example does not invoke a model.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/11_learnings/learnings_with_agentos.py
+uv pip install -e 'libs/agno[os,sqlite]' openai httpx
+python cookbook/05_agent_os/11_learnings/learnings_with_agentos.py
 ```
 
-In another terminal, run the REST walkthrough:
+In a second terminal, use the same environment. Leave `AGENT_OS_BASE_URL` unset to use the local server on port 7777.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/11_learnings/rest_api_learnings.py
+python cookbook/05_agent_os/11_learnings/rest_api_learnings.py
 ```
 
-The first agent run shares a name, work context, and response preference. A
-non-streaming run waits for automatic profile and memory extraction, so the
-next `GET /learnings?user_id=...` reads both `user_profile` and `user_memory`
-records back immediately.
+Compare the reply with the saved profile and memory. The extractor decides what to retain. Try asking for a different response format.
+
+To set a preference directly, run the client again with `--manual`.
+
+```bash
+python cookbook/05_agent_os/11_learnings/rest_api_learnings.py --manual
+```
+
+Look for the original name followed by the saved preference for numbered steps. PATCH replaces the content, so include the original identity and any other fields to keep.
+
+Each invocation creates a fresh user ID and removes that user's learning records on exit. The agent session can remain in SQLite. Stop the server with Ctrl+C.
 
 ## REST surface
 
