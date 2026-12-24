@@ -58,7 +58,7 @@ repository from it, revokes that access.
 
 | File | What it teaches |
 |---|---|
-| `basic.py` | Serve the interface for one repository and read each new issue back with the App's installation token; `--check` sends signed deliveries in process. |
+| [basic.py](basic.py) | Receive signed events for one repository and optionally read each issue with the App’s installation token. |
 
 ## Prerequisites
 
@@ -66,8 +66,33 @@ repository from it, revokes that access.
 ./scripts/demo_setup.sh
 ```
 
-`--check` needs nothing else. Serving for a real repository needs ngrok
+The local exercise needs curl and OpenSSL. Serving for a real repository needs ngrok
 (`brew install ngrok`) and a GitHub App, set up below.
+
+## Try a local delivery
+
+No GitHub account is needed. Use a fresh terminal with no tunnel running. This starts a loopback server for a fictional repository and leaves your GitHub App credentials out of the process. The handler keeps events in memory. AgentOS uses `tmp/github_events.db` for local storage.
+
+```bash
+demo_secret="$(openssl rand -hex 32)"
+GITHUB_APP_ID="" GITHUB_REPOSITORY=example/project GITHUB_WEBHOOK_SECRET="$demo_secret" \
+  .venvs/demo/bin/python cookbook/05_agent_os/32_github/basic.py &
+```
+
+Once the server starts, send the same signed JSON twice in that terminal. Sign the exact bytes that curl sends.
+
+```bash
+body='{"action":"opened","repository":{"full_name":"example/project"},"sender":{"login":"alex","type":"User"},"issue":{"number":1,"title":"Export fails","body":"Steps...","user":{"login":"alex"}}}'
+signature="$(printf '%s' "$body" | openssl dgst -sha256 -hmac "$demo_secret" | awk '{print $NF}')"
+for attempt in 1 2; do
+  curl -i http://127.0.0.1:7777/github/events \
+    -H 'Content-Type: application/json' -H 'X-GitHub-Event: issues' \
+    -H 'X-GitHub-Delivery: sample-1' -H "X-Hub-Signature-256: sha256=$signature" \
+    --data-binary "$body"
+done
+```
+
+Expect a count of one on the first delivery and `"duplicate":true` on the second. Change the delivery ID to see the handler run again. Bring the server to the foreground with `fg` and press Ctrl+C. Clear the local values with `unset demo_secret signature body`.
 
 ## Set up a GitHub App on a private repository
 
@@ -119,11 +144,6 @@ repository from it, revokes that access.
 ## Run
 
 ```bash
-# Local check, no GitHub
-.venvs/demo/bin/python cookbook/05_agent_os/32_github/basic.py --check
-
-# Serve for the App
-unset AGENT_OS_PORT    # serve on 7777, where ngrok forwards
 export GITHUB_WEBHOOK_SECRET=$(cat ~/.agno_github_webhook_secret)
 export GITHUB_APP_ID=<App ID>
 export GITHUB_APP_PRIVATE_KEY_PATH=<path to the .pem>

@@ -1,5 +1,11 @@
 # Test Log: 32_github
 
+### basic.py (2026-12-24)
+
+**PASS offline** — Started the [documented example](README.md) twice on isolated loopback ports with external connections blocked. A signed sample issue and comment reached the handler. A duplicate, another repository and a bot did not increment the count. A bad signature returned HTTP 403. No GitHub account or live installation was used.
+
+## Earlier checks
+
 ### basic.py --check (2026-11-11)
 
 **Status:** PASS
