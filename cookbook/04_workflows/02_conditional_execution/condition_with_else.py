@@ -1,169 +1,64 @@
-"""
-Condition With Else
-===================
+"""Route a support request to technical or general support, then follow up."""
 
-Demonstrates `Condition(..., else_steps=[...])` for routing between technical and general support branches.
-"""
+import re
 
-import asyncio
-
-from agno.agent.agent import Agent
-from agno.workflow.condition import Condition
-from agno.workflow.step import Step
-from agno.workflow.types import StepInput
-from agno.workflow.workflow import Workflow
-
-# ---------------------------------------------------------------------------
-# Create Agents
-# ---------------------------------------------------------------------------
-diagnostic_agent = Agent(
-    name="Diagnostic Agent",
-    instructions=(
-        "You are a diagnostic specialist. Analyze the technical issue described "
-        "by the customer and list the most likely root causes. Be concise."
-    ),
-)
-
-engineering_agent = Agent(
-    name="Engineering Agent",
-    instructions=(
-        "You are a senior engineer. Given the diagnostic analysis, provide "
-        "step-by-step troubleshooting instructions the customer can follow."
-    ),
-)
-
-general_support_agent = Agent(
-    name="General Support Agent",
-    instructions=(
-        "You are a friendly customer support agent. Help the customer with "
-        "their non-technical question — billing, account, shipping, returns, etc."
-    ),
-)
-
-followup_agent = Agent(
-    name="Follow-Up Agent",
-    instructions=(
-        "You are a follow-up specialist. Summarize what was resolved so far "
-        "and ask the customer if they need anything else."
-    ),
-)
+from agno.agent import Agent
+from agno.workflow import Condition, Step, StepInput, StepOutput, Workflow
 
 
-# ---------------------------------------------------------------------------
-# Define Condition Evaluator
-# ---------------------------------------------------------------------------
 def is_technical_issue(step_input: StepInput) -> bool:
-    text = (step_input.input or "").lower()
-    tech_keywords = [
-        "error",
-        "bug",
-        "crash",
-        "not working",
-        "broken",
-        "install",
-        "update",
-        "password reset",
-        "api",
-        "timeout",
-        "exception",
-        "failed",
-        "logs",
-        "debug",
-    ]
-    return any(kw in text for kw in tech_keywords)
+    return bool(
+        re.search(r"\b(error|timeout|crash|bug)\b", step_input.input, re.IGNORECASE)
+    )
 
 
-# ---------------------------------------------------------------------------
-# Define Steps
-# ---------------------------------------------------------------------------
-diagnose_step = Step(
-    name="Diagnose",
-    description="Run diagnostics on the technical issue",
-    agent=diagnostic_agent,
+def follow_up(step_input: StepInput) -> StepOutput:
+    answer = step_input.get_last_step_content()
+    return StepOutput(content=f"{answer}\n\nDid that answer your question?")
+
+
+diagnostician = Agent(
+    model="openai:gpt-6.1-terra",
+    instructions="""\
+Identify two possible causes of this technical issue.
+Include the original symptom and label each explanation as a hypothesis.
+""",
+)
+engineer = Agent(
+    model="openai:gpt-6.1-terra",
+    instructions="""\
+Turn the diagnosis into two troubleshooting steps a customer can try.
+Use only reversible actions and never ask for credentials.
+""",
+)
+support = Agent(
+    model="openai:gpt-6.1-terra",
+    instructions="""\
+Answer the customer's general question in plain language.
+Suggest a next step without claiming you changed their account or order.
+""",
 )
 
-engineer_step = Step(
-    name="Engineer",
-    description="Provide engineering-level troubleshooting",
-    agent=engineering_agent,
-)
-
-general_step = Step(
-    name="GeneralSupport",
-    description="Handle non-technical customer queries",
-    agent=general_support_agent,
-)
-
-followup_step = Step(
-    name="FollowUp",
-    description="Wrap up with a follow-up message",
-    agent=followup_agent,
-)
-
-# ---------------------------------------------------------------------------
-# Create Workflow
-# ---------------------------------------------------------------------------
 workflow = Workflow(
-    name="Customer Support Router",
-    description="Routes customer queries through technical or general support pipelines",
+    name="Respond to a support request",
     steps=[
         Condition(
-            name="TechnicalTriage",
-            description="Route to technical or general support based on query content",
+            name="Technical issue",
             evaluator=is_technical_issue,
-            steps=[diagnose_step, engineer_step],
-            else_steps=[general_step],
+            steps=[
+                Step(name="Diagnose", agent=diagnostician),
+                Step(name="Troubleshoot", agent=engineer),
+            ],
+            else_steps=[Step(name="General support", agent=support)],
         ),
-        followup_step,
+        Step(name="Follow up", executor=follow_up),
     ],
 )
 
-workflow_2 = Workflow(
-    name="Customer Support Router",
-    steps=[
-        Condition(
-            name="TechnicalTriage",
-            evaluator=is_technical_issue,
-            steps=[diagnose_step, engineer_step],
-            else_steps=[general_step],
-        ),
-        followup_step,
-    ],
-)
-
-# ---------------------------------------------------------------------------
-# Run Workflow
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    print("=" * 60)
-    print("Test 1: Technical query (expects if-branch)")
-    print("=" * 60)
     workflow.print_response(
-        "My app keeps crashing with a timeout error after the latest update"
+        "Uploads fail with a timeout error after the update.", stream=True
     )
-
-    print()
-    print("=" * 60)
-    print("Test 2: General query (expects else-branch)")
-    print("=" * 60)
-    workflow_2.print_response("How do I change my shipping address for order #12345?")
-
-    print()
-    print("=" * 60)
-    print("Async Technical Query")
-    print("=" * 60)
-    asyncio.run(
-        workflow.aprint_response(
-            "My app keeps crashing with a timeout error after the latest update"
-        )
-    )
-
-    print()
-    print("=" * 60)
-    print("Async General Query")
-    print("=" * 60)
-    asyncio.run(
-        workflow_2.aprint_response(
-            "How do I change my shipping address for order #12345?"
-        )
+    workflow.print_response(
+        "How do I change the shipping address for my order?", stream=True
     )

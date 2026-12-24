@@ -1,43 +1,27 @@
-# TEST_LOG for cookbook/04_workflows/02_conditional_execution
+# Conditional workflow checks
 
-Generated: 2026-02-08 16:39:09
+## 24 December 2026
 
-### condition_basic.py
+**Status** PASS for isolated execution in both the development and demo environments.
 
-**Status:** FAIL
+Imported each script without credentials, then ran each default example twice per environment. Used real Agno workflows, the OpenAI SDK with local Responses fixtures, and simulated search results. The checks inspected tool results, the messages passed between steps and the final output. A synchronization barrier verified overlapping requests in the parallel examples. No provider was contacted. Live search quality, answer accuracy and cost remain unverified.
 
-**Description:** Executed with `.venvs/demo/bin/python` (mode: normal, timeout: 35s).
+| Script | Observed behavior |
+| --- | --- |
+| [condition_basic.py](condition_basic.py) | A summary with 105 qubits triggered a second search. Without a measurement, the writer received the unchanged summary. |
+| [condition_with_else.py](condition_with_else.py) | Both requests used the same workflow. Troubleshooting followed diagnosis only for technical issues. Both answers reached the follow-up step. Additional general and async technical requests passed. |
+| [condition_with_list.py](condition_with_list.py) | The default ran the headline lookup alongside the three-step investigation. Individual branches and neither branch were also exercised. The writer saw the review and headline outputs when both ran. |
+| [condition_with_parallel.py](condition_with_parallel.py) | All three source requests overlapped. Each individual source and a no-source request exercised the selection rules. The editor received the chosen results and passed its output to the writer. |
 
-**Result:** Timed out after 35s. computers. Innovations include continuous error correction techniques that
+Run the examples manually using the [folder instructions](README.md). These static checks also passed from the repository root.
 
----
+```bash
+python cookbook/scripts/check_cookbook_pattern.py --base-dir cookbook/04_workflows/02_conditional_execution
+ruff check cookbook/04_workflows/02_conditional_execution
+ruff check --select I cookbook/04_workflows/02_conditional_execution
+ruff format --check cookbook/04_workflows/02_conditional_execution
+```
 
-### condition_with_else.py
+## Earlier results
 
-**Status:** FAIL
-
-**Description:** Executed with `.venvs/demo/bin/python` (mode: normal, timeout: 35s).
-
-**Result:** Timed out after 35s. errors.
-
----
-
-### condition_with_list.py
-
-**Status:** FAIL
-
-**Description:** Executed with `.venvs/demo/bin/python` (mode: normal, timeout: 35s).
-
-**Result:** Exited with code 1. ImportError: `exa_py` not installed. Please install using `pip install exa_py`
-
----
-
-### condition_with_parallel.py
-
-**Status:** FAIL
-
-**Description:** Executed with `.venvs/demo/bin/python` (mode: normal, timeout: 35s).
-
-**Result:** Exited with code 1. ImportError: `exa_py` not installed. Please install using `pip install exa_py`
-
----
+The 8 February 2026 runs of `condition_basic.py` and `condition_with_else.py` timed out after 35 seconds. The other two scripts failed because `exa_py` was missing.

@@ -1,137 +1,68 @@
-"""
-Condition Basic
-===============
+"""Check quantitative claims before turning research into a short article."""
 
-Demonstrates conditional step execution using a fact-check gate in a linear workflow.
-"""
+import re
 
-import asyncio
-
-from agno.agent.agent import Agent
+from agno.agent import Agent
 from agno.tools.websearch import WebSearchTools
-from agno.workflow.condition import Condition
-from agno.workflow.step import Step
-from agno.workflow.types import StepInput
-from agno.workflow.workflow import Workflow
-
-# ---------------------------------------------------------------------------
-# Create Agents
-# ---------------------------------------------------------------------------
-researcher = Agent(
-    name="Researcher",
-    instructions="Research the given topic and provide detailed findings.",
-    tools=[WebSearchTools()],
-)
-
-summarizer = Agent(
-    name="Summarizer",
-    instructions="Create a clear summary of the research findings.",
-)
-
-fact_checker = Agent(
-    name="Fact Checker",
-    instructions="Verify facts and check for accuracy in the research.",
-    tools=[WebSearchTools()],
-)
-
-writer = Agent(
-    name="Writer",
-    instructions="Write a comprehensive article based on all available research and verification.",
-)
+from agno.workflow import Condition, Step, StepInput, StepOutput, Workflow
 
 
-# ---------------------------------------------------------------------------
-# Define Condition Evaluator
-# ---------------------------------------------------------------------------
 def needs_fact_checking(step_input: StepInput) -> bool:
     summary = step_input.previous_step_content or ""
-    fact_indicators = [
-        "study shows",
-        "research indicates",
-        "according to",
-        "statistics",
-        "data shows",
-        "survey",
-        "report",
-        "million",
-        "billion",
-        "percent",
-        "%",
-        "increase",
-        "decrease",
-    ]
-    return any(indicator in summary.lower() for indicator in fact_indicators)
+    return bool(re.search(r"\d\s*(?:%|percent\b|qubits?\b)", summary, re.IGNORECASE))
 
 
-# ---------------------------------------------------------------------------
-# Define Steps
-# ---------------------------------------------------------------------------
-research_step = Step(
-    name="research",
-    description="Research the topic",
-    agent=researcher,
+def keep_summary(step_input: StepInput) -> StepOutput:
+    return StepOutput(content=step_input.previous_step_content)
+
+
+researcher = Agent(
+    model="openai:gpt-6.1-terra",
+    tools=[WebSearchTools(fixed_max_results=3)],
+    instructions="""\
+Find the manufacturer's announcement using web search.
+Report the chip name, qubit count and source URL if available.
+""",
+)
+summarizer = Agent(
+    model="openai:gpt-6.1-terra",
+    instructions="""\
+Summarize the announcement in two sentences.
+Keep the numbers, units and source URL. Do not fill in missing details.
+""",
+)
+fact_checker = Agent(
+    model="openai:gpt-6.1-terra",
+    tools=[WebSearchTools(fixed_max_results=3)],
+    instructions="""\
+Check the numbers in the summary against a second source using web search.
+Return the summary with links and identify anything you could not confirm.
+""",
+)
+writer = Agent(
+    model="openai:gpt-6.1-terra",
+    instructions="""\
+Write a short article for a general audience.
+Keep the links and caveats. Only include claims supported by the supplied notes.
+""",
 )
 
-summarize_step = Step(
-    name="summarize",
-    description="Summarize research findings",
-    agent=summarizer,
-)
-
-fact_check_step = Step(
-    name="fact_check",
-    description="Verify facts and claims",
-    agent=fact_checker,
-)
-
-write_article = Step(
-    name="write_article",
-    description="Write final article",
-    agent=writer,
-)
-
-# ---------------------------------------------------------------------------
-# Create Workflow
-# ---------------------------------------------------------------------------
-basic_workflow = Workflow(
-    name="Basic Linear Workflow",
-    description="Research -> Summarize -> Condition(Fact Check) -> Write Article",
+workflow = Workflow(
+    name="Write a chip announcement",
     steps=[
-        research_step,
-        summarize_step,
+        Step(name="Research", agent=researcher),
+        Step(name="Summarize", agent=summarizer),
         Condition(
-            name="fact_check_condition",
-            description="Check if fact-checking is needed",
+            name="Check numbers",
             evaluator=needs_fact_checking,
-            steps=[fact_check_step],
+            steps=[Step(name="Verify claims", agent=fact_checker)],
+            else_steps=[Step(name="Keep summary", executor=keep_summary)],
         ),
-        write_article,
+        Step(name="Write article", agent=writer),
     ],
 )
 
-# ---------------------------------------------------------------------------
-# Run Workflow
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    print("Running Basic Linear Workflow Example")
-    print("=" * 50)
-
-    try:
-        # Sync Streaming
-        basic_workflow.print_response(
-            input="Recent breakthroughs in quantum computing",
-            stream=True,
-        )
-
-        # Async Streaming
-        asyncio.run(
-            basic_workflow.aprint_response(
-                input="Recent breakthroughs in quantum computing",
-                stream=True,
-            )
-        )
-    except Exception as e:
-        print(f"[ERROR] {e}")
-        import traceback
-
-        traceback.print_exc()
+    workflow.print_response(
+        "What did Google announce about its Willow quantum chip?", stream=True
+    )
