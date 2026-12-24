@@ -1,25 +1,9 @@
-"""
-Handing A Result To A Member
-============================
-
-Members share the leader's result store, and every member of a team runs under
-the same session id. So a result id is a handle the whole team can use: the
-leader can pass "res_..." to the next member in the task text instead of
-pasting the payload, and that member reads it back itself.
-
-This is what keeps a long team session flat. The report crosses the team once,
-as a file, not once per handoff as text.
-"""
-
-from textwrap import dedent
+"""Pass a report ID from an engineer to a manager to find a critical incident."""
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
 from agno.offload import ResultStore
 from agno.team import Team
-
-db = SqliteDb(db_file="tmp/platform_handoff.db")
 
 
 def read_incident_report(incident_id: str) -> str:
@@ -40,51 +24,46 @@ def read_incident_report(incident_id: str) -> str:
     return "\n".join(lines)
 
 
-platform_engineer = Agent(
-    name="Platform Engineer",
-    id="platform-engineer",
-    role="Pulls incident reports",
-    model=OpenAIResponses(id="gpt-5.5"),
-    tools=[read_incident_report],
-    instructions=dedent("""
-        Pull the report. It arrives as a preview with a result id.
-        Hand the result id back and say what the report covers.
-        Never paste the report itself.
-    """).strip(),
-)
-
-platform_manager = Agent(
-    name="Platform Manager",
-    id="platform-manager",
-    role="Decides what to do about an incident",
-    model=OpenAIResponses(id="gpt-5.5"),
-    instructions=dedent("""
-        You decide what the team does next.
-        When a task gives you a result id, read it with read_result or
-        search_result. Never ask for the text to be pasted to you.
-    """).strip(),
-)
-
-platform_team = Team(
-    name="Platform Team",
-    id="platform-team",
-    model=OpenAIResponses(id="gpt-5.5"),
-    db=db,
-    members=[platform_engineer, platform_manager],
-    offload_tool_results=ResultStore(threshold_chars=8000),
-    instructions=dedent("""
-        You lead the platform team.
-        A large member report arrives as a short preview with a result id.
-        When you hand that report to another member, put the result id in the
-        task and tell them to read it. Never paste the report into the task.
-    """).strip(),
-)
-
-
 if __name__ == "__main__":
-    platform_team.print_response(
-        "Have the platform engineer pull incident INC-4417. "
-        "Then have the platform manager read that same report and tell me the one critical finding.",
-        session_id="platform-handoff",
-        stream=True,
+    engineer = Agent(
+        name="Platform Engineer",
+        id="platform-engineer",
+        role="Fetch incident reports.",
+        model="openai:gpt-6.1-terra",
+        tools=[read_incident_report],
+        instructions="""\
+Call read_incident_report with the requested incident ID.
+Return the result ID from the preview and a short description of the report.
+""",
     )
+    manager = Agent(
+        name="Platform Manager",
+        id="platform-manager",
+        role="Find the critical issue in a stored incident report.",
+        model="openai:gpt-6.1-terra",
+        instructions="""\
+Use search_result with the supplied result ID and the pattern severity=critical.
+Quote the finding number, service and timeout.
+""",
+    )
+    team = Team(
+        name="Platform Team",
+        model="openai:gpt-6.1-terra",
+        db=SqliteDb(db_url="sqlite:///:memory:"),
+        members=[engineer, manager],
+        offload_tool_results=ResultStore(threshold_chars=8000),
+        instructions="""\
+Ask the engineer for the incident report first.
+Pass the returned result ID to the manager and ask for the critical finding.
+Include the result ID and the manager's finding in your answer.
+""",
+    )
+    session_id = "incident"
+    output = team.run(
+        "Find the critical issue in incident INC-4417.", session_id=session_id
+    )
+    output.raise_for_status()
+    print(output.content)
+    if team.result_store:
+        for ref in team.result_store.live_ids(session_id):
+            print("Stored report", ref.result_id, ref.line_count, "lines")

@@ -1,5 +1,37 @@
 # Test Log
 
+### offload_member_results.py · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Compare a short answer and a full inventory in the team leader’s messages. Run `python cookbook/03_teams/27_result_offloading/offload_member_results.py`.
+
+**Result:** The first delegated answer stayed inline. The second gave the leader a 572-character preview and the caller all 51,499 characters. Search found version 1.13.5. Ran twice per environment with simulated model responses and real SQLite. Existing files were unchanged.
+
+---
+
+### handing_a_result_to_a_member.py · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Pass a report ID from an engineer to a manager to find a critical incident. Run `python cookbook/03_teams/27_result_offloading/handing_a_result_to_a_member.py`.
+
+**Result:** The engineer's result ID appeared in the manager's task. Its search found the one critical issue in 1,201 lines. Ran twice per environment with simulated model responses and real SQLite. Existing files were unchanged.
+
+---
+
+### member_store_settings.py · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Compare how three team members store the same kind of metrics. Run `python cookbook/03_teams/27_result_offloading/member_store_settings.py`.
+
+**Result:** Search found five matching lines per service. The stored tool messages contained 1,184, 50,279 and 431 characters for API, worker and scheduler respectively. Ran twice per environment with simulated model responses and real SQLite. Existing files were unchanged.
+
+---
+
+## Earlier versions
+
 Tested 2026-08-20 against `gpt-5.5` (OpenAIResponses), SQLite, with the worktree's Python (agno from this branch). `Team(offload_tool_results=ResultStore(threshold_chars=8000))`.
 
 ### offload_member_results.py
