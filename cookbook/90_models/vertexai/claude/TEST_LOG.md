@@ -1,5 +1,21 @@
 # TEST_LOG
 
+## 2026-12-24 · Cloud provider guides
+
+**Status:** PASS for offline checks in development and demo.
+
+**Description:** Imported the scripts listed below in empty working directories with credentials removed. No script wrote to its directory or started a request on import. Ran the main blocks with temporary state, fixture credentials and intercepted provider calls. No live service was tested.
+
+**Result:**
+
+- `basic.py` and `tool_use.py` each selected one mode per invocation across sync, async and both streaming options. The search fixture returned a source that reached the follow-up provider call.
+- `structured_output.py` accepted a valid movie, rejected malformed and failed replies, and printed agent events with `--stream`. Each path made one buffered provider request.
+- `image_input_bytes.py` and `image_input_url.py` sent base64 image blocks containing fixture JPEG bytes. `image_search.py` sent the fixture photograph through the URL and `--bytes` paths, then used the search fixture and passed the result back. A failed explicit download stopped before the model call.
+- `pdf_input_bytes.py`, `pdf_input_local.py` and `pdf_input_url.py` sent base64 fixture documents. The URL example rejected an HTTP error and a non-PDF body before contacting the model.
+
+Intercepted Anthropic HTTP requests after substituting a fixture access token. Checked the Vertex project, region and Sonnet 4.6 model path. The Anthropic SDK was 2.25.0 in development and 1.2.0 in demo.
+All image and document inputs used synthetic bytes.
+
 ## 2026-12-24 · Offline script checks
 
 [Import and execution checks](../../TEST_LOG.md) intercepted the calls before any external request. The provider model class was available. Live behavior remains unverified.

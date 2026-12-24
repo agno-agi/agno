@@ -27,10 +27,12 @@ gcloud auth application-default login
 ### 4. Install libraries
 
 ```shell
-uv pip install -U "anthropic[vertex]" ddgs duckdb agno
+uv pip install -U "anthropic[vertex]" ddgs filetype agno
 ```
 
-### 5. Run basic Agent
+### 5. Write a two-sentence mystery
+
+Add `--stream` to see the answer arrive or `--async` to use the async client. You can combine these flags. The search example accepts the same options.
 
 ```shell
 python cookbook/90_models/vertexai/claude/basic.py
@@ -47,13 +49,15 @@ python cookbook/90_models/vertexai/claude/prompt_caching.py
 
 ### 6. Run Agent with Tools
 
-- DuckDuckGo Search
+Ask Claude to search for rail news. Queries go to external providers. Check each source and try another country.
 
 ```shell
 python cookbook/90_models/vertexai/claude/tool_use.py
 ```
 
-### 7. Run Agent that returns structured output
+### 7. Validate a movie script
+
+The default run prints JSON for a New York mystery. Add `--stream` to watch agent events for a London mystery. Agno validates one complete response in either mode.
 
 ```shell
 python cookbook/90_models/vertexai/claude/structured_output.py
@@ -94,13 +98,31 @@ The script downloads a public Wikimedia Commons photo and sends the image to Cla
 python cookbook/90_models/vertexai/claude/image_input_url.py
 ```
 
-### 12. Run Agent with Thinking enabled
+To look up news about the bridge, install `httpx` and run [image_search.py](image_search.py). Claude can send queries to external search providers. Check the date and source of the report. Add `--bytes` to fetch the image explicitly before handing it to Agno.
+
+```shell
+python cookbook/90_models/vertexai/claude/image_search.py --bytes
+```
+
+[image_input_bytes.py](image_input_bytes.py) uses no search tool. Review the [sample receipt](../../../11_knowledge/testing_resources/restaurant_invoice.jpeg) before sending it to Claude. Check the total against the image.
+
+### 12. Send a PDF to Claude
+
+Install `httpx` to fetch a public recipe PDF. Vertex receives the document bytes. Compare the ingredient quantities with the recipe.
+
+```shell
+python cookbook/90_models/vertexai/claude/pdf_input_url.py
+```
+
+Review the [sample CV](../../../11_knowledge/testing_resources/cv_1.pdf) before running [pdf_input_local.py](pdf_input_local.py) or [pdf_input_bytes.py](pdf_input_bytes.py). Both send the CV to Vertex AI. Compare passing a path with reading the bytes first.
+
+### 13. Run Agent with Thinking enabled
 
 ```shell
 python cookbook/90_models/vertexai/claude/thinking.py
 ```
 
-### 13. Adaptive Thinking with `output_config`
+### 14. Adaptive Thinking with `output_config`
 
 For Claude 4.6 VertexAI models that support adaptive thinking, use `output_config` to control thinking depth via the `effort` parameter:
 
