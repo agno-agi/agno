@@ -1,5 +1,15 @@
 # Documentation guide runs
 
+### Skills, guardrails, MCP and provider guides · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Added 42 guide routes and 53 references, including a second script for the existing MCP guide. Run `python cookbook/scripts/generate_docs_index.py --docs-repo ../agno-docs --check` with the pinned docs commit available locally.
+
+**Result:** The index covers 2,576 pages. Applying the guide updates to a temporary copy preserved every association, including when the new guide mappings were disabled. The folder logs distinguish local execution from simulated model requests.
+
+---
+
 ### Scheduler, workflows and provider guides · 24 December 2026
 
 **Status:** PASS (offline)

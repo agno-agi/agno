@@ -227,7 +227,8 @@
     "cookbook/05_agent_os/19_whatsapp/reasoning_agent.py"
   ],
   "agent-os/usage/mcp/enable-mcp-example": [
-    "cookbook/05_agent_os/14_mcp/basic.py"
+    "cookbook/05_agent_os/14_mcp/basic.py",
+    "cookbook/99_docs/agent_os/inspect_agentos.py"
   ],
   "agent-os/usage/mcp/mcp-tools-example": [
     "cookbook/05_agent_os/basic.py"
@@ -355,6 +356,17 @@
   ],
   "examples/tools/mcp/parallel": [
     "cookbook/91_tools/mcp/parallel.py"
+  ],
+  "guardrails/included/prompt-injection": [
+    "cookbook/02_agents/08_guardrails/prompt_injection.py",
+    "cookbook/03_teams/18_guardrails/prompt_injection.py",
+    "cookbook/04_workflows/06_advanced_concepts/guardrails/prompt_injection.py"
+  ],
+  "guardrails/usage/agent/prompt-injection": [
+    "cookbook/02_agents/08_guardrails/prompt_injection.py"
+  ],
+  "guardrails/usage/team/prompt-injection": [
+    "cookbook/03_teams/18_guardrails/prompt_injection.py"
   ],
   "history/team/history-of-members": [
     "cookbook/03_teams/01_quickstart/06_history_of_members.py"
@@ -654,20 +666,58 @@
   "models/providers/cloud/vertexai-claude/usage/tool-use": [
     "cookbook/90_models/vertexai/claude/tool_use.py"
   ],
+  "models/providers/gateways/cerebras-openai/overview": [
+    "cookbook/90_models/cerebras_openai/basic.py"
+  ],
   "models/providers/gateways/cerebras-openai/usage/basic": [
     "cookbook/90_models/cerebras_openai/basic.py"
+  ],
+  "models/providers/gateways/cerebras-openai/usage/basic-stream": [
+    "cookbook/90_models/cerebras_openai/basic.py"
+  ],
+  "models/providers/gateways/cerebras-openai/usage/knowledge": [
+    "cookbook/90_models/cerebras_openai/knowledge.py"
+  ],
+  "models/providers/gateways/cerebras-openai/usage/storage": [
+    "cookbook/90_models/cerebras_openai/db.py"
+  ],
+  "models/providers/gateways/cerebras-openai/usage/structured-output": [
+    "cookbook/90_models/cerebras_openai/structured_output.py"
   ],
   "models/providers/gateways/cerebras-openai/usage/tool-use": [
     "cookbook/90_models/cerebras_openai/tool_use.py"
   ],
+  "models/providers/gateways/cerebras/overview": [
+    "cookbook/90_models/cerebras/basic.py",
+    "cookbook/90_models/cerebras/structured_output.py"
+  ],
   "models/providers/gateways/cerebras/usage/basic": [
     "cookbook/90_models/cerebras/basic.py"
+  ],
+  "models/providers/gateways/cerebras/usage/basic-stream": [
+    "cookbook/90_models/cerebras/basic.py"
+  ],
+  "models/providers/gateways/cerebras/usage/knowledge": [
+    "cookbook/90_models/cerebras/knowledge.py"
+  ],
+  "models/providers/gateways/cerebras/usage/storage": [
+    "cookbook/90_models/cerebras/db.py"
+  ],
+  "models/providers/gateways/cerebras/usage/structured-output": [
+    "cookbook/90_models/cerebras/structured_output.py"
   ],
   "models/providers/gateways/cerebras/usage/tool-use": [
     "cookbook/90_models/cerebras/tool_use.py"
   ],
+  "models/providers/gateways/cloudflare/overview": [
+    "cookbook/90_models/cloudflare/basic.py",
+    "cookbook/90_models/cloudflare/switch_model.py"
+  ],
   "models/providers/gateways/cloudflare/usage/basic": [
     "cookbook/90_models/cloudflare/basic.py"
+  ],
+  "models/providers/gateways/cloudflare/usage/structured-output": [
+    "cookbook/90_models/cloudflare/structured_output.py"
   ],
   "models/providers/gateways/cloudflare/usage/switch-model": [
     "cookbook/90_models/cloudflare/switch_model.py"
@@ -808,6 +858,18 @@
   "models/providers/gateways/langdb/usage/tool-use": [
     "cookbook/90_models/langdb/web_search.py"
   ],
+  "models/providers/gateways/litellm-openai/overview": [
+    "cookbook/90_models/litellm_openai/basic.py"
+  ],
+  "models/providers/gateways/litellm-openai/usage/basic": [
+    "cookbook/90_models/litellm_openai/basic.py"
+  ],
+  "models/providers/gateways/litellm-openai/usage/basic-stream": [
+    "cookbook/90_models/litellm_openai/basic.py"
+  ],
+  "models/providers/gateways/litellm-openai/usage/tool-use": [
+    "cookbook/90_models/litellm_openai/tool_use.py"
+  ],
   "models/providers/gateways/litellm/overview": [
     "cookbook/90_models/litellm/basic.py",
     "cookbook/90_models/litellm/basic_gpt.py"
@@ -929,6 +991,11 @@
   "models/providers/gateways/nvidia/usage/tool-use": [
     "cookbook/90_models/nvidia/tool_use.py"
   ],
+  "models/providers/gateways/openrouter/overview": [
+    "cookbook/90_models/openrouter/chat/basic.py",
+    "cookbook/90_models/openrouter/responses/basic.py",
+    "cookbook/90_models/openrouter/responses/fallback.py"
+  ],
   "models/providers/gateways/portkey/overview": [
     "cookbook/90_models/portkey/basic.py",
     "cookbook/90_models/portkey/fallback.py"
@@ -948,8 +1015,17 @@
   "models/providers/gateways/portkey/usage/tool-use-stream": [
     "cookbook/90_models/portkey/tool_use.py"
   ],
+  "models/providers/gateways/requesty/overview": [
+    "cookbook/90_models/requesty/basic.py"
+  ],
   "models/providers/gateways/requesty/usage/basic": [
     "cookbook/90_models/requesty/basic.py"
+  ],
+  "models/providers/gateways/requesty/usage/basic-stream": [
+    "cookbook/90_models/requesty/basic.py"
+  ],
+  "models/providers/gateways/requesty/usage/structured-output": [
+    "cookbook/90_models/requesty/structured_output.py"
   ],
   "models/providers/gateways/requesty/usage/tool-use": [
     "cookbook/90_models/requesty/tool_use.py"
@@ -999,8 +1075,17 @@
   "models/providers/gateways/together/usage/tool-use": [
     "cookbook/90_models/together/tool_use.py"
   ],
+  "models/providers/local/llama-cpp/overview": [
+    "cookbook/90_models/llama_cpp/basic.py"
+  ],
   "models/providers/local/llama-cpp/usage/basic": [
     "cookbook/90_models/llama_cpp/basic.py"
+  ],
+  "models/providers/local/llama-cpp/usage/basic-stream": [
+    "cookbook/90_models/llama_cpp/basic.py"
+  ],
+  "models/providers/local/llama-cpp/usage/structured-output": [
+    "cookbook/90_models/llama_cpp/structured_output.py"
   ],
   "models/providers/local/llama-cpp/usage/tool-use": [
     "cookbook/90_models/llama_cpp/tool_use.py"
@@ -1250,6 +1335,16 @@
   "models/providers/native/dashscope/usage/tool-use": [
     "cookbook/90_models/dashscope/tool_use.py"
   ],
+  "models/providers/native/deepseek/overview": [
+    "cookbook/90_models/deepseek/basic.py",
+    "cookbook/90_models/deepseek/reasoning_effort.py"
+  ],
+  "models/providers/native/deepseek/usage/basic": [
+    "cookbook/90_models/deepseek/basic.py"
+  ],
+  "models/providers/native/deepseek/usage/basic-stream": [
+    "cookbook/90_models/deepseek/basic.py"
+  ],
   "models/providers/native/deepseek/usage/reasoning-effort": [
     "cookbook/90_models/deepseek/reasoning_effort.py"
   ],
@@ -1455,8 +1550,17 @@
     "cookbook/90_models/meta/llama/tool_use.py",
     "cookbook/90_models/meta/llama_openai/tool_use.py"
   ],
+  "models/providers/native/minimax/overview": [
+    "cookbook/90_models/minimax/basic.py"
+  ],
   "models/providers/native/minimax/usage/basic": [
     "cookbook/90_models/minimax/basic.py"
+  ],
+  "models/providers/native/minimax/usage/structured-output": [
+    "cookbook/90_models/minimax/structured_output.py"
+  ],
+  "models/providers/native/minimax/usage/tool-use": [
+    "cookbook/90_models/minimax/tool_use.py"
   ],
   "models/providers/native/mistral/overview": [
     "cookbook/90_models/mistral/basic.py"
@@ -1597,11 +1701,30 @@
   "models/providers/native/openai/responses/usage/zdr-reasoning-agent": [
     "cookbook/90_models/openai/responses/zdr_reasoning_agent.py"
   ],
+  "models/providers/native/perplexity/overview": [
+    "cookbook/90_models/perplexity/basic.py",
+    "cookbook/90_models/perplexity/web_search.py"
+  ],
   "models/providers/native/perplexity/usage/async-basic": [
     "cookbook/90_models/perplexity/basic.py"
   ],
   "models/providers/native/perplexity/usage/async-basic-stream": [
     "cookbook/90_models/perplexity/basic.py"
+  ],
+  "models/providers/native/perplexity/usage/basic": [
+    "cookbook/90_models/perplexity/basic.py"
+  ],
+  "models/providers/native/perplexity/usage/basic-stream": [
+    "cookbook/90_models/perplexity/basic.py"
+  ],
+  "models/providers/native/perplexity/usage/knowledge": [
+    "cookbook/90_models/perplexity/knowledge.py"
+  ],
+  "models/providers/native/perplexity/usage/memory": [
+    "cookbook/90_models/perplexity/memory.py"
+  ],
+  "models/providers/native/perplexity/usage/structured-output": [
+    "cookbook/90_models/perplexity/structured_output.py"
   ],
   "models/providers/native/xai/overview": [
     "cookbook/90_models/xai/basic.py",
@@ -1766,6 +1889,20 @@
   ],
   "sessions/metrics/usage/team-metrics": [
     "cookbook/03_teams/22_metrics/04_team_tool_metrics.py"
+  ],
+  "skills/creating-skills": [
+    "cookbook/05_agent_os/23_skills/basic.py",
+    "cookbook/05_agent_os/23_skills/sample_skills/ticket-summary/scripts/count_tickets.py",
+    "cookbook/17_skills/sample_skills/code-review/scripts/check_style.py"
+  ],
+  "skills/loading-skills": [
+    "cookbook/17_skills/basic_skills.py"
+  ],
+  "skills/overview": [
+    "cookbook/17_skills/basic_skills.py"
+  ],
+  "skills/team-skills": [
+    "cookbook/17_skills/basic_skills_team.py"
   ],
   "state/agent/agentic-session-state": [
     "cookbook/02_agents/05_state_and_session/agentic_session_state.py"
