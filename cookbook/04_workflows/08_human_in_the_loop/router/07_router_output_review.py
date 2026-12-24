@@ -37,7 +37,6 @@ router = Router(
     human_review=HumanReview(
         requires_output_review=True,
         on_reject=OnReject.retry,
-        max_retries=2,
     ),
 )
 
@@ -49,6 +48,7 @@ if __name__ == "__main__":
     ):
         workflow = Workflow(name="Library notice", steps=[router], db=db)
         result = workflow.run("Announce today's early closing.")
+        reroutes_left = 2
         while result.is_paused:
             for review in result.steps_requiring_output_review:
                 if not review.step_output:
@@ -60,9 +60,12 @@ if __name__ == "__main__":
                 )
                 if answer == "a":
                     review.confirm()
-                elif answer == "r":
+                elif answer == "r" and reroutes_left:
+                    reroutes_left -= 1
                     review.reject()
                 else:
+                    if answer == "r":
+                        print("Reached the limit of two reroutes.")
                     review.on_reject = OnReject.cancel
                     review.reject()
             for review in result.steps_requiring_route:

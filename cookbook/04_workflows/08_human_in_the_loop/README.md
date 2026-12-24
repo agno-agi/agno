@@ -75,7 +75,7 @@ These five examples run locally without a key.
 - [01_router_user_selection.py](router/01_router_user_selection.py) — Select `total` for 23 tickets or `peak` for 8. Pass `--stream` to see the pause event and load the saved run before making your choice.
 - [02_router_multi_selection.py](router/02_router_multi_selection.py) — Enter `upper,prefix`, then try `prefix,upper` on a new run. The second order capitalizes the prefix too. Each edit can appear once.
 - [04_router_confirmation.py](router/04_router_confirmation.py) — Enter `y` to let the router send the sample invoice question to the billing handler. Press Enter to cancel before routing.
-- [07_router_output_review.py](router/07_router_output_review.py) — Read the draft. Enter `a` to approve, `r` to choose another route or press Enter to cancel. Try `r`, `detailed`, then `a` to include the closing time.
+- [07_router_output_review.py](router/07_router_output_review.py) — Read the draft. Enter `a` to approve, `r` to choose another route or press Enter to cancel. Try `r`, `detailed`, then `a` to include the closing time. The example cancels after two reroutes if you request a third.
 
 ## Review agent tool calls
 

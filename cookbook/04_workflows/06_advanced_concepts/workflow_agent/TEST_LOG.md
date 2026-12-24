@@ -6,7 +6,7 @@ Development and demo Python both ran the scripts from isolated temporary directo
 
 ### [basic_workflow_agent.py](basic_workflow_agent.py)
 
-**PASS** · All four modes sent prior story context on the follow-up. The fixture invoked the workflow once per conversation.
+**PASS** · All four modes sent prior story context on the follow-up. The fixture invoked the workflow once per conversation. A simulated HTTP 400 stopped all four modes before a second request. The nonstreaming workflow reported completion despite the agent error. The streaming modes ended with empty content.
 
 ---
 

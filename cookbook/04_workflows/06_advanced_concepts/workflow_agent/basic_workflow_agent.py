@@ -34,12 +34,22 @@ questions = (
 )
 
 
+def show_result(response):
+    response.raise_for_status()
+    # An agent failure can be attached to a completed workflow.
+    if response.workflow_agent_run:
+        response.workflow_agent_run.raise_for_status()
+    print(response.content)
+
+
 def show_event(event):
     if isinstance(event, RunErrorEvent):
         raise RuntimeError(event.content)
     if isinstance(event, (StepErrorEvent, WorkflowErrorEvent)):
         raise RuntimeError(event.error)
     if isinstance(event, WorkflowCompletedEvent):
+        if not event.content:
+            raise RuntimeError("The workflow returned no story or answer.")
         print(event.content)
 
 
@@ -53,8 +63,7 @@ async def ask_async(stream: bool):
                 show_event(event)
         else:
             response = await workflow.arun(question, session_id="story")
-            response.raise_for_status()
-            print(response.content)
+            show_result(response)
 
 
 if __name__ == "__main__":
@@ -74,5 +83,4 @@ if __name__ == "__main__":
                     show_event(event)
             else:
                 response = workflow.run(question, session_id="story")
-                response.raise_for_status()
-                print(response.content)
+                show_result(response)

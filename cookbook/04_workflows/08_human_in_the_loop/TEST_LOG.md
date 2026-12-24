@@ -22,7 +22,7 @@ Development and demo Python both ran the scripts from isolated temporary directo
 
 ### [07_router_output_review.py](router/07_router_output_review.py)
 
-**PASS** · Approved the first draft, rerouted to detailed and approved, then cancelled a separate run.
+**PASS** · Approved the first draft, rerouted to detailed and approved, then cancelled a separate run. A third reroute request also cancelled the workflow.
 
 ### [01_agent_confirmation.py](executor_hitl/01_agent_confirmation.py)
 
