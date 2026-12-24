@@ -14,14 +14,14 @@ The docs declare a source for each example unless marked *related*.
 - [Knowledge](#knowledge) (72)
 - [Learning](#learning) (39)
 - [Memory](#memory) (15)
-- [Models](#models) (511)
-- [Reasoning](#reasoning) (53)
+- [Models](#models) (506)
+- [Reasoning](#reasoning) (52)
 - [Storage](#storage) (56)
 - [Teams](#teams) (166)
 - [Tools](#tools) (274)
 - [Workflows](#workflows) (139)
 - [Related guides](#related-guides) (234)
-- [Historical scripts](#historical-scripts) (10)
+- [Historical scripts](#historical-scripts) (16)
 
 ## AgentOS
 
@@ -642,7 +642,7 @@ The docs declare a source for each example unless marked *related*.
 
 ## Models
 
-[aimlapi](#aimlapi) · [anthropic](#anthropic) · [aws](#aws) · [azure](#azure) · [cerebras-openai](#cerebras-openai) · [cerebras](#cerebras) · [clients](#clients) · [cloudflare](#cloudflare) · [cohere](#cohere) · [cometapi](#cometapi) · [dashscope](#dashscope) · [deepinfra](#deepinfra) · [deepseek](#deepseek) · [fireworks](#fireworks) · [google](#google) · [groq](#groq) · [huggingface](#huggingface) · [ibm](#ibm) · [inception](#inception) · [internlm](#internlm) · [langdb](#langdb) · [litellm-openai](#litellm-openai) · [litellm](#litellm) · [llama-cpp](#llama-cpp) · [lmstudio](#lmstudio) · [meta](#meta) · [minimax](#minimax) · [mistral](#mistral) · [moonshot](#moonshot) · [n1n](#n1n) · [nebius](#nebius) · [neosantara](#neosantara) · [nexus](#nexus) · [nvidia](#nvidia) · [ollama](#ollama) · [openai](#openai) · [openrouter](#openrouter) · [perplexity](#perplexity) · [portkey](#portkey) · [ramp](#ramp) · [requesty](#requesty) · [sambanova](#sambanova) · [siliconflow](#siliconflow) · [synthorai](#synthorai) · [together](#together) · [tokenlab](#tokenlab) · [trustedrouter](#trustedrouter) · [tuning-engines](#tuning-engines) · [vercel](#vercel) · [vertexai](#vertexai) · [vllm](#vllm) · [xai](#xai) · [xiaomi](#xiaomi)
+[aimlapi](#aimlapi) · [anthropic](#anthropic) · [aws](#aws) · [azure](#azure) · [cerebras-openai](#cerebras-openai) · [cerebras](#cerebras) · [clients](#clients) · [cloudflare](#cloudflare) · [cohere](#cohere) · [cometapi](#cometapi) · [dashscope](#dashscope) · [deepinfra](#deepinfra) · [deepseek](#deepseek) · [fireworks](#fireworks) · [google](#google) · [groq](#groq) · [huggingface](#huggingface) · [ibm](#ibm) · [inception](#inception) · [internlm](#internlm) · [langdb](#langdb) · [litellm-openai](#litellm-openai) · [litellm](#litellm) · [llama-cpp](#llama-cpp) · [lmstudio](#lmstudio) · [meta](#meta) · [minimax](#minimax) · [mistral](#mistral) · [moonshot](#moonshot) · [n1n](#n1n) · [nebius](#nebius) · [neosantara](#neosantara) · [nexus](#nexus) · [nvidia](#nvidia) · [ollama](#ollama) · [openai](#openai) · [openrouter](#openrouter) · [perplexity](#perplexity) · [portkey](#portkey) · [ramp](#ramp) · [requesty](#requesty) · [sambanova](#sambanova) · [siliconflow](#siliconflow) · [synthorai](#synthorai) · [together](#together) · [tokenlab](#tokenlab) · [trustedrouter](#trustedrouter) · [tuning-engines](#tuning-engines) · [vertexai](#vertexai) · [vllm](#vllm) · [xai](#xai) · [xiaomi](#xiaomi)
 
 ### aimlapi
 
@@ -1251,14 +1251,6 @@ The docs declare a source for each example unless marked *related*.
 
 - [Basic](https://docs.agno.com/examples/models/tuning-engines/basic) · [`basic.py`](../90_models/tuning_engines/basic.py)
 
-### vercel
-
-- [Vercel Basic](https://docs.agno.com/examples/models/vercel/basic) · [`basic.py`](../90_models/vercel/basic.py)
-- [Vercel Image Agent](https://docs.agno.com/examples/models/vercel/image-agent) · [`image_agent.py`](../90_models/vercel/image_agent.py)
-- [Knowledge](https://docs.agno.com/examples/models/vercel/knowledge) · [`knowledge.py`](../90_models/vercel/knowledge.py)
-- [Retry](https://docs.agno.com/examples/models/vercel/retry) · [`retry.py`](../90_models/vercel/retry.py)
-- [Vercel v0 Tool Use](https://docs.agno.com/examples/models/vercel/tool-use) · [`tool_use.py`](../90_models/vercel/tool_use.py)
-
 ### vertexai
 
 - [Vertex AI Claude Adaptive Thinking](https://docs.agno.com/examples/models/vertexai/claude/adaptive-thinking) · [`adaptive_thinking.py`](../90_models/vertexai/claude/adaptive_thinking.py)
@@ -1367,7 +1359,6 @@ The docs declare a source for each example unless marked *related*.
 - [Ollama Reasoning Tools](https://docs.agno.com/examples/reasoning/tools/ollama-reasoning-tools) · [`ollama_reasoning_tools.py`](../16_reasoning/tools/ollama_reasoning_tools.py)
 - [OpenAI Reasoning Tools](https://docs.agno.com/examples/reasoning/tools/openai-reasoning-tools) · [`openai_reasoning_tools.py`](../16_reasoning/tools/openai_reasoning_tools.py)
 - [Reasoning Tools](https://docs.agno.com/examples/reasoning/tools/reasoning-tools) · [`reasoning_tools.py`](../16_reasoning/tools/reasoning_tools.py)
-- [Vercel Reasoning Tools](https://docs.agno.com/examples/reasoning/tools/vercel-reasoning-tools) · [`vercel_reasoning_tools.py`](../16_reasoning/tools/vercel_reasoning_tools.py)
 - [Workflow Tools](https://docs.agno.com/examples/reasoning/tools/workflow-tools) · [`workflow_tools.py`](../16_reasoning/tools/workflow_tools.py)
 
 ## Storage
@@ -2264,9 +2255,15 @@ These pages reference retired scripts. File links open an earlier version on Git
 - [Dakera Integration](https://docs.agno.com/examples/memory/integrations/dakera-integration) · [`dakera_integration.py`](https://github.com/agno-agi/agno/blob/8f36eaf2d18e91afa7b327eec66a3cd3685dcb87/cookbook/11_memory/integrations/dakera_integration.py)
 - [Aimlapi Image Agent Bytes](https://docs.agno.com/examples/models/aimlapi/image-agent-bytes) · [`image_agent_bytes.py`](https://github.com/agno-agi/agno/blob/8f36eaf2d18e91afa7b327eec66a3cd3685dcb87/cookbook/90_models/aimlapi/image_agent_bytes.py)
 - [Responses Reasoning O3 Mini](https://docs.agno.com/examples/models/openai/responses/reasoning-o3-mini) · [`reasoning_o3_mini.py`](https://github.com/agno-agi/agno/blob/8f36eaf2d18e91afa7b327eec66a3cd3685dcb87/cookbook/90_models/openai/responses/reasoning_o3_mini.py)
+- [Vercel Basic](https://docs.agno.com/examples/models/vercel/basic) · [`basic.py`](https://github.com/agno-agi/agno/blob/8f36eaf2d18e91afa7b327eec66a3cd3685dcb87/cookbook/90_models/vercel/basic.py)
+- [Vercel Image Agent](https://docs.agno.com/examples/models/vercel/image-agent) · [`image_agent.py`](https://github.com/agno-agi/agno/blob/8f36eaf2d18e91afa7b327eec66a3cd3685dcb87/cookbook/90_models/vercel/image_agent.py)
+- [Knowledge](https://docs.agno.com/examples/models/vercel/knowledge) · [`knowledge.py`](https://github.com/agno-agi/agno/blob/8f36eaf2d18e91afa7b327eec66a3cd3685dcb87/cookbook/90_models/vercel/knowledge.py)
+- [Retry](https://docs.agno.com/examples/models/vercel/retry) · [`retry.py`](https://github.com/agno-agi/agno/blob/8f36eaf2d18e91afa7b327eec66a3cd3685dcb87/cookbook/90_models/vercel/retry.py)
+- [Vercel v0 Tool Use](https://docs.agno.com/examples/models/vercel/tool-use) · [`tool_use.py`](https://github.com/agno-agi/agno/blob/8f36eaf2d18e91afa7b327eec66a3cd3685dcb87/cookbook/90_models/vercel/tool_use.py)
 - [Azure AI Foundry Reasoning Model DeepSeek](https://docs.agno.com/examples/reasoning/models/azure-ai-foundry/reasoning-model-deepseek) · [`reasoning_model_deepseek.py`](https://github.com/agno-agi/agno/blob/8f36eaf2d18e91afa7b327eec66a3cd3685dcb87/cookbook/10_reasoning/models/azure_ai_foundry/reasoning_model_deepseek.py)
 - [Reasoning Model Stream DeepSeek](https://docs.agno.com/examples/reasoning/models/azure-ai-foundry/reasoning-model-stream-deepseek) · [`reasoning_model_stream_deepseek.py`](https://github.com/agno-agi/agno/blob/8f36eaf2d18e91afa7b327eec66a3cd3685dcb87/cookbook/10_reasoning/models/azure_ai_foundry/reasoning_model_stream_deepseek.py)
 - [O3 Mini](https://docs.agno.com/examples/reasoning/models/openai/o3-mini) · [`o3_mini.py`](https://github.com/agno-agi/agno/blob/8f36eaf2d18e91afa7b327eec66a3cd3685dcb87/cookbook/10_reasoning/models/openai/o3_mini.py)
 - [OpenAI O3 Mini with Tools](https://docs.agno.com/examples/reasoning/models/openai/o3-mini-with-tools) · [`o3_mini_with_tools.py`](https://github.com/agno-agi/agno/blob/8f36eaf2d18e91afa7b327eec66a3cd3685dcb87/cookbook/10_reasoning/models/openai/o3_mini_with_tools.py)
+- [Vercel Reasoning Tools](https://docs.agno.com/examples/reasoning/tools/vercel-reasoning-tools) · [`vercel_reasoning_tools.py`](https://github.com/agno-agi/agno/blob/8f36eaf2d18e91afa7b327eec66a3cd3685dcb87/cookbook/10_reasoning/tools/vercel_reasoning_tools.py)
 - [Dalle](https://docs.agno.com/examples/tools/dalle-tools) · [`dalle_tools.py`](https://github.com/agno-agi/agno/blob/8f36eaf2d18e91afa7b327eec66a3cd3685dcb87/cookbook/91_tools/dalle_tools.py) (related)
 - [Dalle](https://docs.agno.com/tools/toolkits/others/dalle) · [`dalle_tools.py`](https://github.com/agno-agi/agno/blob/8f36eaf2d18e91afa7b327eec66a3cd3685dcb87/cookbook/91_tools/dalle_tools.py)

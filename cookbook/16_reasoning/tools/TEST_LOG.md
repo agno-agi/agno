@@ -23,7 +23,7 @@ For live runs from the repository root, use `.venvs/demo/bin/python cookbook/16_
 | [ollama_reasoning_tools.py](ollama_reasoning_tools.py) | Import passed. Execution skipped without `ollama`. |
 | [openai_reasoning_tools.py](openai_reasoning_tools.py) | Observed streamed fixture output. |
 | [reasoning_tools.py](reasoning_tools.py) | Observed streamed fixture output. |
-| [vercel_reasoning_tools.py](vercel_reasoning_tools.py) | Observed streamed fixture output. |
+| [vercel_reasoning_tools.py (historical)](../../90_models/vercel/) | Observed streamed fixture output. |
 | [workflow_tools.py](workflow_tools.py) | The workflow returned a draft. The writer received the title and notes with and without style metadata. |
 
 ## Earlier results

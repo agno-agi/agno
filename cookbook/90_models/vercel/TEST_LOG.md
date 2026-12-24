@@ -1,4 +1,14 @@
-# TEST_LOG
+# Historical checks for Vercel v0
+
+### Archive verification · 24 December 2026
+
+**Status:** PASS (source comparison only)
+
+**Description:** Checked the basic, image, knowledge, retry, tool use and reasoning pages against their linked historical revision.
+
+**Result:** All six code blocks matched their original sources. No provider call was made. The checks below used local fixtures and do not establish live support.
+
+---
 
 ### 2026-12-24 · `retry.py`
 

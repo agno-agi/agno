@@ -25,7 +25,8 @@ The farmer must take the chicken across first. Ask what happens if the grain goe
 | IBM watsonx.ai | `ibm-watsonx-ai`, `IBM_WATSONX_API_KEY`, `IBM_WATSONX_PROJECT_ID` and `IBM_WATSONX_URL` for your region. |
 | Llama | `llama-api-client`, `yfinance` and `LLAMA_API_KEY`. |
 | Ollama | `ollama`, `ddgs` and a [local server](../models/ollama/) with `llama3.2:latest`. Web search still leaves your machine. |
-| Vercel | `openai`, `ddgs` and `V0_API_KEY`. |
+
+The former Vercel v0 example is in the [historical collection](../../90_models/vercel/).
 
 ## Examples
 
@@ -44,5 +45,4 @@ The farmer must take the chicken across first. Ask what happens if the grain goe
 - [ollama_reasoning_tools.py](ollama_reasoning_tools.py) — Use reasoning tools with Ollama to check market data.
 - [openai_reasoning_tools.py](openai_reasoning_tools.py) — Use reasoning tools with OpenAI to check market data.
 - [reasoning_tools.py](reasoning_tools.py) — Use reasoning tools with OpenAI to solve a river crossing.
-- [vercel_reasoning_tools.py](vercel_reasoning_tools.py) — Use reasoning tools with Vercel v0 to check market data.
 - [workflow_tools.py](workflow_tools.py) — Run a research and writing workflow as an agent tool.

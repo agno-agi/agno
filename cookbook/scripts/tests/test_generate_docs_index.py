@@ -327,6 +327,18 @@ def test_prefix_moves_do_not_match_siblings_or_escape_cookbook(
 @pytest.mark.parametrize(
     "route,path",
     [
+        ("examples/models/vercel/basic", "cookbook/90_models/vercel/basic.py"),
+        (
+            "examples/models/vercel/image-agent",
+            "cookbook/90_models/vercel/image_agent.py",
+        ),
+        ("examples/models/vercel/knowledge", "cookbook/90_models/vercel/knowledge.py"),
+        ("examples/models/vercel/retry", "cookbook/90_models/vercel/retry.py"),
+        ("examples/models/vercel/tool-use", "cookbook/90_models/vercel/tool_use.py"),
+        (
+            "examples/reasoning/tools/vercel-reasoning-tools",
+            "cookbook/10_reasoning/tools/vercel_reasoning_tools.py",
+        ),
         (
             "examples/integrations/observability/atla-op",
             "cookbook/observability/atla_op.py",
