@@ -57,9 +57,33 @@ What to expect: each session is a Firecracker microVM with 2 vCPU and 8 GiB. The
 
 ## Cookbooks
 
-`sandbox_claude_agentcore.py` is the same agent with `sandbox=AgentCoreSandbox(runtime_arn, env=...)`, so each turn runs in an AgentCore microVM instead of a local container. Claude reaches Bedrock through the runtime's execution role: the sandbox's `env` sets `CLAUDE_CODE_USE_BEDROCK` and `AWS_REGION`. With that flag set, the harness does not forward `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` from the host, so no API key goes into the microVM. Deploy the runtime with `agentcore_setup.py` and set `AGENTCORE_RUNTIME_ARN` first.
+[sandbox_claude_agentcore.py](sandbox_claude_agentcore.py) runs two billable Claude turns using the Bedrock execution role. Read and Write are its only tools. The configured Bedrock mode prevents host Anthropic credentials from being forwarded. Set `AGNO_SANDBOX_MODEL` if your account uses another Bedrock model ID.
 
-`sandbox_claude_agentcore_agentos.py` serves that agent through AgentOS with a durable queue, as `sandbox_claude_agentos.py` does for Docker. AgentOS, the queue and the database stay on your host; only the turns run on AgentCore.
+After deployment, select an isolated PostgreSQL database with `AGNO_SANDBOX_DB_URL` or start the local database. Run the script from the repository root.
+
+```bash
+./cookbook/scripts/run_pgvector.sh
+python cookbook/06_coding_agents/sandbox/agentcore/sandbox_claude_agentcore.py
+```
+
+The first turn writes a release note, then the coordinator retires that session's warm microVM. The next turn should report that Bluebird ships Friday. The database and the local checkpoint directory at `~/.agno/sandbox/checkpoints` persist.
+
+### Queue a note
+
+AgentOS, the durable queue and the database stay on the host. Only the turns run on AgentCore. Use a shared checkpoint bucket when running more than one replica.
+
+Start the server with `python cookbook/06_coding_agents/sandbox/agentcore/sandbox_claude_agentcore_agentos.py` and keep it on loopback. It has no authentication. In another terminal submit a background job, then replace `RUN_ID` with the returned ID and repeat the second request until the job finishes.
+
+```bash
+curl http://127.0.0.1:7777/agents/coder/runs \
+  -F session_id=note-demo -F stream=false -F background=true \
+  -F message='Write release.txt with one line, Bluebird ships Friday. Reply with the filename.'
+curl 'http://127.0.0.1:7777/agents/coder/runs/RUN_ID?session_id=note-demo'
+```
+
+Stop the server with Ctrl+C. Jobs and checkpoints persist. Choose an unused session ID for a new note and set `AGNO_SANDBOX_PORT` to change the port. The server exposes `create_agent_os()` for programmatic use.
+
+Stopping this server does not tear down AWS resources. Follow the teardown instructions above when finished.
 
 ## How the provider works
 
@@ -82,7 +106,9 @@ The image's entrypoint is the AgentCore server, since AgentCore cannot override 
 
 The image's entrypoint, `agno.sandbox.agentcore.server`, runs as root and answers AgentCore on port 8080. `create` claims the microVM: the server records the identity, environment and a lifetime deadline where the agent cannot read them, creates `/workspace` and `/runtime` for UID 1000, and starts the runtime server as UID 1000 with a token only it holds. `rpc` reaches that server through `InvokeAgentRuntime`, so long polls work without publishing a port. Commands go through `InvokeAgentRuntimeCommand` behind a guard that refuses an unclaimed microVM, applies the claimed environment and drops to UID 1000 in `/workspace`.
 
-The example runs two turns of one session. By default turn 2 calls `create` again, as a new request would, gets the same microVM, and the harness resumes its native session with nothing to restore. `--replace` takes the cold path instead: it captures a checkpoint after turn 1, destroys the microVM, creates generation 2 and restores into it, so turn 2 runs on a fresh microVM. With a real harness, turn 2 must recall a codeword that only the conversation from turn 1 holds.
+[agentcore_session.py](agentcore_session.py) uses billable compute even in fixture mode. Look for both turn IDs in the fixture's workspace file. With `--replace`, a temporary checkpoint restores the session into generation two. Without it, the second request should find the same microVM. The script destroys its session compute on exit.
+
+The real model options compare recall of the codeword BLUE-HERON. Claude has no tools. Codex uses read-only permissions, denies escalation and receives `OPENAI_API_KEY` in the microVM. The prompts ask for conversation recall without tools. The prompt itself cannot enforce isolation. Use a dedicated runtime and limited credentials.
 
 `AgentCoreCheckpointTransfer` implements the same `CheckpointTransfer` protocol as `DockerCheckpointTransfer`. Inside the microVM, the server stops the agent's UID 1000 processes and runs `CheckpointArchive.capture` in a child process dropped to UID 1000, so root never reads, writes or changes ownership of a path the agent controls; there is no microVM pause. The archive comes out through `InvokeAgentRuntime` in chunks of at most 8 MiB and the host validates it before storing it. Restore validates the stored archive, sends it to a claimed generation that has not run a command or turn, and a UID 1000 child restores it with `CheckpointArchive.restore`. A failed restore leaves the computer refusing all further work, and the transfer stops it. AgentCore's default exclusions add `native/codex/.tmp/plugins` and its `.sha` marker, a plugin marketplace of about 100 MiB that Codex clones on start.
 
@@ -100,4 +126,3 @@ Differences from Docker:
 | Credentials | Codex logs in with `OPENAI_API_KEY` only when no stored login matches it: checkpoints exclude `auth.json`, so a restored computer logs in again, and a ChatGPT login the user set up is kept. Code in the sandbox can use the runtime's IAM role through the metadata service. Give the role only the model access the harness needs. The runtime server shares the agent's UID, so its token does not separate the two; the agent could already write the runtime journal. |
 | Limits | Commands run for at most 3,500 seconds; the command client waits up to an hour and three minutes for the result, which leaves room for AgentCore's 3,600-second cap. Argv and stdin go in a staged request of at most 12 MiB once encoded. Checkpoints are limited to 2 GiB, and the provider refuses a larger `CheckpointLimits.max_bytes` when the transfer is built. Export and import wait on the same long-timeout client, since the computer allows them 14 minutes. At the claimed lifetime the computer refuses work, ends the agent's processes and exits the entrypoint. `/tmp` is not size-limited, so a runaway command can fill the microVM's own disk. |
 | Bursts | The default quota is 25 new sessions per second per account. The provider retries throttled calls with jitter; `agentcore_load.py` completed 497 of 500 simultaneous sessions, so pace larger bursts or raise the quota. Set `max_connections` to the number of sessions one process serves at once. With 1,000 sessions alive at once from one host every call succeeded; at 2,000, AWS's load balancer in front of AgentCore answered most calls with an HTML 403 before they reached the service, so spread that many sessions across hosts. |
-

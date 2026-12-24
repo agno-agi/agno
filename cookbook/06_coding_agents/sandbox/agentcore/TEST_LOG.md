@@ -1,5 +1,35 @@
 # Test log: AgentCore cookbooks
 
+## Offline verification · 2026-12-24
+
+Used the development and demo environments with temporary files, scripted runtime responses and isolated service substitutes. Imports produced no filesystem changes. Docker, database connections, AWS, model calls and native SDK processes were disabled. These results cover offline behavior only.
+
+### agentcore_session.py
+
+**Status:** PASS (offline)
+
+**Description:** Exercised `cookbook/06_coding_agents/sandbox/agentcore/agentcore_session.py` with simulated compute.
+
+**Result:** Exercised both reuse and replacement for the fixture, Claude and Codex. Validated role-only Claude configuration, the Codex credential boundary and read-only mode. Missing setup, turn failure and replacement creation failure exited cleanly.
+
+### sandbox_claude_agentcore_agentos.py
+
+**Status:** PASS (offline)
+
+**Description:** Exercised `cookbook/06_coding_agents/sandbox/agentcore/sandbox_claude_agentcore_agentos.py` with simulated compute.
+
+**Result:** Built the loopback app with local storage and with S3 plus Redis settings. Confirmed the queue and OS share the same database object. Checked missing runtime ARN. No server or queue worker started.
+
+### sandbox_claude_agentcore.py
+
+**Status:** PASS (offline)
+
+**Description:** Exercised `cookbook/06_coding_agents/sandbox/agentcore/sandbox_claude_agentcore.py` with simulated compute.
+
+**Result:** Verified the Bedrock region and role configuration, credential filtering, Read and Write tools, and two scripted calls with retirement between them. Checked missing setup and first-turn failure.
+
+---
+
 ### agentcore_session.py
 
 **Status:** PASS (fixture, codex, claude)
