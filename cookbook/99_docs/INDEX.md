@@ -2145,7 +2145,7 @@ These guides refer to scripts or illustrate the same task. Their snippets can di
 - [Spider](https://docs.agno.com/tools/toolkits/web-scrape/spider) · [`spider_tools.py`](../91_tools/spider_tools.py)
 - [Website Tools](https://docs.agno.com/tools/toolkits/web-scrape/website) · [`website_tools.py`](../91_tools/website_tools.py)
 - [Querying your data](https://docs.agno.com/tutorials/data-agents/querying-your-data) · [`sql_tools.py`](../91_tools/sql_tools.py)
-- [Quality review pipeline](https://docs.agno.com/tutorials/data-labeling/quality-pipeline) · [`basic.py`](../data_labeling/_18_quality_review/basic.py)
+- [Quality review pipeline](https://docs.agno.com/tutorials/data-labeling/quality-pipeline) · [`basic.py`](../23_data_labeling/_18_quality_review/basic.py)
 - [Batch and durability](https://docs.agno.com/tutorials/document-processing/batch-and-durability) · [`background_execution.py`](../02_agents/14_advanced/background_execution.py)
 - [Background Workflow Execution](https://docs.agno.com/workflows/background-execution) · [`background_poll.py`](../04_workflows/06_advanced_concepts/background_execution/background_poll.py), [`websocket_server.py`](../04_workflows/06_advanced_concepts/background_execution/websocket_server.py)
 

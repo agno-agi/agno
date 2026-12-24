@@ -85,7 +85,7 @@ Try the [metrics desk](./01_examples/metrics_desk), give an agent
 [22_environments](./22_environments) — Verification and dataset generation. Run an agent K times against hard tasks, score every attempt, read the pass-rate grid, and export the passing trajectories as a fine-tuning dataset.
 
 ### Data Labeling
-[data_labeling](./data_labeling) — Agents for labeling, classification, and synthetic data generation, from single-label prompts to juries and DPO pair generation.
+[23_data_labeling](./23_data_labeling) — Agents for labeling, classification, and synthetic data generation, from single-label prompts to juries and DPO pair generation.
 
 ### Harnesses and Other Frameworks
 [frameworks](./frameworks) — Run Claude, Codex, LangGraph, DSPy and Antigravity through Agno and AgentOS. Each integration keeps its starting examples, advanced patterns and test results together.

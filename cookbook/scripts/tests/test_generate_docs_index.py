@@ -158,6 +158,7 @@ def test_reject_invalid_source(
         ("09_evals", "20_evals"),
         ("11_memory", "14_memory"),
         ("93_components", "05_agent_os/34_components"),
+        ("data_labeling", "23_data_labeling"),
         ("integrations", "92_integrations"),
         ("observability", "24_observability"),
     ],
