@@ -10,7 +10,7 @@ from agno.tools.mcp import MCPTools
 async def main() -> None:
     token = os.environ["GITHUB_TOKEN"]
     async with MCPTools(
-        url="https://api.githubcopilot.com/mcp/",
+        url="https://api.githubcopilot.com/mcp/readonly",
         headers={"Authorization": f"Bearer {token}"},
         include_tools=["list_issues"],
         timeout_seconds=20,

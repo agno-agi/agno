@@ -1,5 +1,119 @@
 # Test Log
 
+## Local transports and simulated integrations
+
+Both Python environments used simulated model replies. Remote tools and external packages were replaced with in-memory FastMCP fixtures. No live credentials, browsers or hosted services were used. Provider availability remains unverified.
+
+### multiple_servers.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/91_tools/mcp/multiple_servers.py`. Plan a workshop with two local servers.
+
+**Result:** A real loopback calendar and stdio weather subprocess each supplied their own result to the agent. Both environments completed two runs and rejected a reply without tool calls.
+
+---
+
+### agno_mcp.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/91_tools/mcp/agno_mcp.py`. Ask how to reuse a conversation.
+
+**Result:** The documentation lookup reached the agent. A failed tool result stopped the script.
+
+---
+
+### airbnb.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/91_tools/mcp/airbnb.py`. Look up a weekend stay with a local package.
+
+**Result:** The stdio configuration selected the installed package without a robots override. Only airbnb_search was exposed. No npm command ran.
+
+---
+
+### github.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/91_tools/mcp/github.py`. List issues on the read-only endpoint.
+
+**Result:** The connection used the read-only path. Only list_issues was exposed.
+
+---
+
+### stripe.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/91_tools/mcp/stripe.py`. List products in a test catalog.
+
+**Result:** A restricted test key went into the authorization header. Live, missing and unrestricted key fixtures stopped before connection. Only list_products was exposed.
+
+---
+
+### stagehand.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/91_tools/mcp/stagehand.py`. Ask the legacy browser service for a digest.
+
+**Result:** The simulated session closed after two normal runs, a skipped tool call, a model error and an extraction failure. Only navigate and extract were exposed to the agent. No real browser launched.
+
+---
+
+### supabase.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/91_tools/mcp/supabase.py`. Inspect a sample project.
+
+**Result:** The URL kept read-only mode and the project scope. Only list_tables was exposed.
+
+---
+
+### pipedream_auth.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/91_tools/mcp/pipedream_auth.py`. Discover tools for connected sample apps.
+
+**Result:** Three app slugs selected the matching development headers. Discovery made no model or tool calls.
+
+---
+
+### pipedream_slack.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/91_tools/mcp/pipedream_slack.py`. Use a single selected lookup for the connected Slack account.
+
+**Result:** The app and external user matched. Two lookups succeeded and a failed lookup stopped the script.
+
+---
+
+### pipedream_google_calendar.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/91_tools/mcp/pipedream_google_calendar.py`. Use a single selected lookup for the connected Google Calendar account.
+
+**Result:** The app and external user matched. Two lookups succeeded and a failed lookup stopped the script.
+
+---
+
+### pipedream_linkedin.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/91_tools/mcp/pipedream_linkedin.py`. Use a single selected lookup for the connected LinkedIn account.
+
+**Result:** The app and external user matched. Two lookups succeeded and a failed lookup stopped the script.
+
+---
+
 ## 24 December 2026
 
 Both environments used an in-memory FastMCP service and scripted responses. The tests checked the connection settings, tool selection and shutdown. Each agent succeeded twice and handled a failed lookup. The Mem0 executable was simulated. No external service or live model ran.

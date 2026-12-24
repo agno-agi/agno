@@ -1,8 +1,25 @@
-# MCP Agents using Agno
+# Connect an agent to MCP tools
 
-Model Context Protocol (MCP) gives Agents the ability to interact with external systems through a standardized interface. Using Agno's MCP integration, you can build Agents that can connect to any MCP-compatible service.
+Start with the [weather example](local_server/). The client starts a local Python server and asks for a forecast. Only the model uses an external service. Run from the repository root in a virtual environment with `OPENAI_API_KEY` set. Model calls can incur charges.
 
-## Examples in this Directory
+```bash
+uv pip install "agno[mcp]" fastmcp openai
+python cookbook/91_tools/mcp/local_server/client.py
+```
+
+Look for Friday rain in Lisbon and a temperature of 18 degrees Celsius. The weather comes from two sample tools. Try changing the city in the question.
+
+## Choose a connection
+
+| Example | How to run it |
+| --- | --- |
+| [Streamable HTTP](streamable_http_transport/) | Start the calendar server on port 8000. Run its client to ask two questions over one connection. |
+| [Multiple servers](multiple_servers.py) | Leave the calendar server running and run `python cookbook/91_tools/mcp/multiple_servers.py`. The agent combines Friday’s outdoor workshop and a rainy forecast to suggest a backup plan. |
+| [Legacy SSE](sse_transport/) | Use the calendar on port 8001 to try the older transport. |
+| [Dynamic headers](dynamic_headers/) | Run the greeting server and AgentOS to see how two requests carry different user and tenant IDs. Stop the calendar server first to free port 8000. |
+| [Agno documentation](agno_mcp.py) | Run `python cookbook/91_tools/mcp/agno_mcp.py` to ask the hosted documentation service how session IDs work. |
+
+## Other servers
 
 1. Filesystem Agent (`filesystem.py`)
 
@@ -26,7 +43,7 @@ This example shows how to include and exclude tools from the MCP agent. This is 
 
 6. Multiple MCP Servers (`multiple_servers.py`)
 
-This example shows how to use multiple MCP servers in the same agent. 
+The agent uses two local servers with different transports.
 
 7. Sequential Thinking (`sequential_thinking.py`)
 
@@ -34,7 +51,7 @@ This example shows how to use the MCP agent to perform sequential thinking.
 
 8. Airbnb Agent (`airbnb.py`)
 
-This example shows how to create an agent that uses MCP and Gemini 2.5 Pro to search for Airbnb listings.
+[Search Barcelona](airbnb.py) for two adults on a future weekend. See the local package setup below.
 
 9. Structured Content Agent (`structured_content.py`)
 
@@ -73,24 +90,13 @@ This example shows how to answer an MCP server's request for user input mid tool
 
 This example shows how to wait for a slow MCP tool that the server runs as a task. With `enable_tasks=True`, `MCPTools` polls the task for up to `task_timeout_seconds` and cancels it on the server if the wait runs out or the run is cancelled. `task_with_input.py` shows a task that stops to ask the user a question through `elicitation_handler`, then carries on. Requires `pip install 'agno[mcp-tasks]'` and `protocol_mode="auto"`.
 
-## Getting Started
+## Local package setup
 
-### Prerequisites
+These examples call a locally installed Node.js package through `npx`. Install only the package required for the example in the directory where you will run the command. The scripts use offline package resolution. Their tools still contact external services. Use test data you can share with those services and the model.
 
-Install Python 3.11 or newer. The Peer Cash example also requires Node.js 22 or
-newer with `npx` available on your `PATH`.
-
-Install the required Python dependencies:
-
-```bash
-uv pip install "agno[mcp]" openai
-```
-
-Export your API keys:
-
-```bash
-export OPENAI_API_KEY="your_openai_api_key"
-```
+- [Airbnb](airbnb.py) uses `npm install @openbnb/mcp-server-airbnb` and exposes only `airbnb_search`. Run `python cookbook/91_tools/mcp/airbnb.py`. The dates are printed with the results. Respect service restrictions and availability.
+- [Stagehand](stagehand.py) uses the legacy Browserbase MCP interface. It requires an installed `@browserbasehq/mcp` package exposing `start`, `navigate`, `extract` and `end`. Set `BROWSERBASE_API_KEY`, `BROWSERBASE_PROJECT_ID`, `GEMINI_API_KEY` and `OPENAI_API_KEY`. Run `python cookbook/91_tools/mcp/stagehand.py`. The script opens a browser session and requests cleanup even if generation fails. Browser and model charges may apply. Check the [Browserbase setup](https://docs.browserbase.com/integrations/mcp/setup) for hosted deployments.
+- [Peer Cash](peer_cash.py) requires Node.js 22 or newer and `npx`.
 
 ## Try one lookup
 
@@ -98,6 +104,7 @@ Use the repository root and install `"agno[mcp]" openai`. Set `OPENAI_API_KEY` f
 
 | Script | Setup | Result |
 | --- | --- | --- |
+| [stripe.py](stripe.py) | Set `STRIPE_API_KEY` to a restricted test key with product read access. Use a test catalog containing only sample products. | Only `list_products` is exposed. Look for up to three names and IDs or an empty catalog. |
 | [github.py](github.py) | Set `GITHUB_TOKEN` to a read-only token that can list public issues. See the [GitHub MCP server](https://github.com/github/github-mcp-server) for setup. | The only available tool is `list_issues`. Check the issue numbers against the Agno repository. Try a different public repository. |
 | [supabase.py](supabase.py) | Set `SUPABASE_PROJECT_REF` and a project-scoped `SUPABASE_ACCESS_TOKEN` for a disposable development project. See [Supabase MCP](https://supabase.com/docs/guides/getting-started/mcp) for setup. | The server receives a project reference, a read-only flag and the database feature group. The agent can call only `list_tables`. Compare the response with the public schema. Table metadata goes to the model. |
 | [graphiti.py](graphiti.py) | Run a local [Graphiti MCP server](https://github.com/getzep/graphiti/tree/main/mcp_server) at `http://127.0.0.1:8000/mcp/` with a sample entry in the `cookbook` group. | The agent searches facts in the example group and reports what the diary says about a recent project. Try a topic absent from the diary. The search leaves the diary unchanged. |
@@ -136,25 +143,7 @@ python magic_hour.py
 python getyoutubetranscript.py
 ```
 
-## How It Works
+## More information
 
-These examples use Agno to create agents that leverage MCP servers. The MCP servers provide standardized access to different data sources (filesystem, GitHub), and the agents use these servers to answer questions and perform tasks.
-
-The workflow is:
-1. Agent receives a query from the user
-2. Agent determines which MCP tools to use
-3. Agent calls the appropriate MCP server to get information
-4. Agent processes the information and provides a response
-
-## Customizing
-
-You can modify these examples to:
-- Connect to different MCP servers
-- Change the agent's instructions
-- Add additional tools
-- Customize the agent's behavior
-
-## More Information
-
-- Read more about [MCP](https://modelcontextprotocol.io/introduction)
-- Read about [Agno's MCP integration](https://docs.agno.com/tools/mcp/overview)
+- [MCP](https://modelcontextprotocol.io/introduction)
+- [Agno MCP integration](https://docs.agno.com/tools/mcp/overview)
