@@ -370,6 +370,74 @@ async def ahandle_agent_run_paused_stream(
     log_debug(f"Agent Run Paused: {run_response.run_id}", center=True, symbol="*")
 
 
+def _mark_unmet_output_schema_error(
+    run_response: RunOutput,
+    run_messages: Optional[RunMessages],
+    run_context: RunContext,
+    record_error_event: bool = False,
+) -> Optional[RunOutputEvent]:
+    """Mark ``run_response`` as errored when its content does not satisfy ``output_schema``."""
+    output_schema = run_context.output_schema
+    schema_name = output_schema.__name__ if isinstance(output_schema, type) else "the requested output_schema"
+    error_msg = f"Agent run did not produce content matching {schema_name}"
+    run_response.status = RunStatus.error
+    flush_in_flight_messages_on_error(run_response, run_messages)
+    log_error(f"{error_msg}; marking run as ERROR")
+    if not record_error_event:
+        return None
+    run_error = create_run_error_event(run_response, error=error_msg, error_type="output_schema_parse_error")
+    run_response.events = add_error_event(error=run_error, events=run_response.events)
+    return run_error
+
+
+def _fail_run_on_unmet_output_schema(
+    agent: Agent,
+    run_response: RunOutput,
+    run_messages: Optional[RunMessages],
+    agent_session: Optional[AgentSession],
+    run_context: RunContext,
+    user_id: Optional[str],
+    record_error_event: bool = False,
+) -> Optional[RunOutputEvent]:
+    """Mark a sync run as ERROR and persist it when output_schema parsing fails."""
+    run_error = _mark_unmet_output_schema_error(
+        run_response, run_messages, run_context, record_error_event=record_error_event
+    )
+    if agent_session is not None:
+        cleanup_and_store(
+            agent,
+            run_response=run_response,
+            session=agent_session,
+            run_context=run_context,
+            user_id=user_id,
+        )
+    return run_error
+
+
+async def _afail_run_on_unmet_output_schema(
+    agent: Agent,
+    run_response: RunOutput,
+    run_messages: Optional[RunMessages],
+    agent_session: Optional[AgentSession],
+    run_context: RunContext,
+    user_id: Optional[str],
+    record_error_event: bool = False,
+) -> Optional[RunOutputEvent]:
+    """Mark an async run as ERROR and persist it when output_schema parsing fails."""
+    run_error = _mark_unmet_output_schema_error(
+        run_response, run_messages, run_context, record_error_event=record_error_event
+    )
+    if agent_session is not None:
+        await acleanup_and_store(
+            agent,
+            run_response=run_response,
+            session=agent_session,
+            run_context=run_context,
+            user_id=user_id,
+        )
+    return run_error
+
+
 def _run(
     agent: Agent,
     run_response: RunOutput,
@@ -626,7 +694,11 @@ def _run(
                 store_media_util(run_response, model_response)
 
                 # 12. Convert the response to the structured format if needed
-                convert_response_to_structured_format(agent, run_response, run_context=run_context)
+                if not convert_response_to_structured_format(agent, run_response, run_context=run_context):
+                    _fail_run_on_unmet_output_schema(
+                        agent, run_response, run_messages, agent_session, run_context, user_id
+                    )
+                    return run_response
 
                 # 12b. Generate follow-up suggestions if enabled
                 generate_followups(agent, run_response=run_response)
@@ -820,6 +892,7 @@ def _run_stream(
     from agno.agent._init import disconnect_connectable_tools
     from agno.agent._messages import get_run_messages
     from agno.agent._response import (
+        content_satisfies_output_schema,
         generate_followups_stream,
         generate_response_with_output_model_stream,
         handle_model_response_stream,
@@ -1061,6 +1134,22 @@ def _run_stream(
                     if not isinstance(event, _CANCEL_BYPASS_EVENT_TYPES):
                         raise_if_cancelled(run_response.run_id)  # type: ignore
                     yield event
+
+                if not content_satisfies_output_schema(agent, run_response, run_context=run_context):
+                    run_error = _fail_run_on_unmet_output_schema(
+                        agent,
+                        run_response,
+                        run_messages,
+                        agent_session,
+                        run_context,
+                        user_id,
+                        record_error_event=True,
+                    )
+                    if run_error is not None:
+                        yield run_error
+                    if yield_run_output:
+                        yield run_response
+                    break
 
                 # 10b. Generate follow-up suggestions if enabled
                 for event in generate_followups_stream(
@@ -1832,7 +1921,11 @@ async def _arun(
                     )
 
                 # 11. Convert the response to the structured format if needed
-                convert_response_to_structured_format(agent, run_response, run_context=run_context)
+                if not convert_response_to_structured_format(agent, run_response, run_context=run_context):
+                    await _afail_run_on_unmet_output_schema(
+                        agent, run_response, run_messages, agent_session, run_context, user_id
+                    )
+                    return run_response
 
                 # 11b. Generate follow-up suggestions if enabled
                 await agenerate_followups(agent, run_response=run_response)
@@ -2224,6 +2317,7 @@ async def _arun_stream(
         ahandle_model_response_stream,
         ahandle_reasoning_stream,
         aparse_response_with_parser_model_stream,
+        content_satisfies_output_schema,
     )
     from agno.agent._storage import aread_or_create_session, load_session_state, update_metadata
     from agno.agent._telemetry import alog_agent_telemetry
@@ -2466,6 +2560,22 @@ async def _arun_stream(
                     if not isinstance(event, _CANCEL_BYPASS_EVENT_TYPES):
                         await araise_if_cancelled(run_response.run_id)  # type: ignore
                     yield event  # type: ignore
+
+                if not content_satisfies_output_schema(agent, run_response, run_context=run_context):
+                    run_error = await _afail_run_on_unmet_output_schema(
+                        agent,
+                        run_response,
+                        run_messages,
+                        agent_session,
+                        run_context,
+                        user_id,
+                        record_error_event=True,
+                    )
+                    if run_error is not None:
+                        yield run_error
+                    if yield_run_output:
+                        yield run_response
+                    break
 
                 # 10b. Generate follow-up suggestions if enabled
                 async for event in agenerate_followups_stream(
@@ -4019,7 +4129,9 @@ def _continue_run(
                     )
 
                 # 4. Convert the response to the structured format if needed
-                convert_response_to_structured_format(agent, run_response, run_context=run_context)
+                if not convert_response_to_structured_format(agent, run_response, run_context=run_context):
+                    _fail_run_on_unmet_output_schema(agent, run_response, run_messages, session, run_context, user_id)
+                    return run_response
 
                 # 4b. Generate follow-up suggestions if enabled
                 generate_followups(agent, run_response=run_response)
@@ -4172,6 +4284,7 @@ def _continue_run_stream(
     from agno.agent._hooks import execute_post_hooks, execute_pre_hooks
     from agno.agent._init import disconnect_connectable_tools
     from agno.agent._response import (
+        content_satisfies_output_schema,
         generate_followups_stream,
         handle_model_response_stream,
         parse_response_with_parser_model_stream,
@@ -4263,6 +4376,22 @@ def _continue_run_stream(
                     if not isinstance(event, _CANCEL_BYPASS_EVENT_TYPES):
                         raise_if_cancelled(run_response.run_id)  # type: ignore
                     yield event
+
+                if not content_satisfies_output_schema(agent, run_response, run_context=run_context):
+                    run_error = _fail_run_on_unmet_output_schema(
+                        agent,
+                        run_response,
+                        run_messages,
+                        session,
+                        run_context,
+                        user_id,
+                        record_error_event=True,
+                    )
+                    if run_error is not None:
+                        yield run_error
+                    if yield_run_output:
+                        yield run_response
+                    break
 
                 # Generate follow-up suggestions if enabled
                 for event in generate_followups_stream(
@@ -5355,7 +5484,11 @@ async def _acontinue_run(
                     )
 
                 # 10. Convert the response to the structured format if needed
-                convert_response_to_structured_format(agent, run_response, run_context=run_context)
+                if not convert_response_to_structured_format(agent, run_response, run_context=run_context):
+                    await _afail_run_on_unmet_output_schema(
+                        agent, run_response, run_messages, agent_session, run_context, user_id
+                    )
+                    return run_response
 
                 # 10b. Generate follow-up suggestions if enabled
                 await agenerate_followups(agent, run_response=run_response)
@@ -5583,6 +5716,7 @@ async def _acontinue_run_stream(
         agenerate_response_with_output_model_stream,
         ahandle_model_response_stream,
         aparse_response_with_parser_model_stream,
+        content_satisfies_output_schema,
     )
     from agno.agent._storage import aread_or_create_session, load_session_state, update_metadata
     from agno.agent._telemetry import alog_agent_telemetry
@@ -5949,6 +6083,22 @@ async def _acontinue_run_stream(
                     if not isinstance(event, _CANCEL_BYPASS_EVENT_TYPES):
                         await araise_if_cancelled(run_response.run_id)  # type: ignore
                     yield event  # type: ignore
+
+                if not content_satisfies_output_schema(agent, run_response, run_context=run_context):
+                    run_error = await _afail_run_on_unmet_output_schema(
+                        agent,
+                        run_response,
+                        run_messages,
+                        agent_session,
+                        run_context,
+                        user_id,
+                        record_error_event=True,
+                    )
+                    if run_error is not None:
+                        yield run_error
+                    if yield_run_output:
+                        yield run_response
+                    break
 
                 # Generate follow-up suggestions if enabled
                 async for event in agenerate_followups_stream(
