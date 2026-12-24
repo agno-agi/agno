@@ -1,5 +1,37 @@
 # Test Log: 15_a2a
 
+### basic.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/15_a2a/basic.py`. Start the server with the A2A extra.
+
+**Result:** The application factory served a card with no model key. No database is opened by importing the example. Development used a2a-sdk 1.4.1. Demo had 0.3.26 and needed cached 1.4.1 and its dependencies on the import path.
+
+---
+
+### agent_card.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/15_a2a/agent_card.py`. Discover the assistant over loopback.
+
+**Result:** Both sync and async readers found A2A Assistant without a model request. Development used a2a-sdk 1.4.1. Demo had 0.3.26 and needed cached 1.4.1 and its dependencies on the import path.
+
+---
+
+### client.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/15_a2a/client.py`. Run the default conversation and repeat with `--code maple-17`.
+
+**Result:** Distinct contexts kept each code in the matching follow-up and stream. A simulated provider error stopped before the follow-up. Seven intercepted model requests. Development used a2a-sdk 1.4.1. Demo had 0.3.26 and needed cached 1.4.1 and its dependencies on the import path.
+
+---
+
+## Earlier checks
+
 Tested on 2026-07-24 against Agno source commit
 `a463d3be3563d30d11d32d4f0f9dc23ccefdb4d2`. `basic.py`, `client.py`,
 `agent_card.py` and `team.py` were re-run on 2026-10-10 against the A2A v1.0

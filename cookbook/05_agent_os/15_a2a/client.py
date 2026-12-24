@@ -1,37 +1,31 @@
-"""
-Call an A2A Agent with the First-Party Client
-=============================================
+"""Continue an A2A conversation with the context ID from the first reply.
 
-Use `A2AClient` to send a message, thread a returned `context_id` into a
-follow-up, stream another turn, and handle an unavailable server. The client
-base URL is the entity root, which is the entity's A2A endpoint.
-
-Prerequisites: Start basic.py on port 7779
-Run: .venvs/demo/bin/python cookbook/05_agent_os/15_a2a/client.py
-Try: Observe POST http://127.0.0.1:7779/a2a/agents/a2a-assistant for both the send and the stream calls
+Start basic.py on port 7779 with OPENAI_API_KEY set. Run this file in a
+second terminal. Try --code maple-17 and check the follow-up answer.
 """
 
+import argparse
 import asyncio
 
 from agno.client.a2a import A2AClient
 from agno.exceptions import RemoteServerUnavailableError
 
-# ---------------------------------------------------------------------------
-# Create A2A Clients
-# ---------------------------------------------------------------------------
-
 AGENT_URL = "http://127.0.0.1:7779/a2a/agents/a2a-assistant"
 
 
-async def run_client() -> None:
-    """Exercise send, multi-turn context, streaming, and connection failure."""
+async def run_client(code: str) -> None:
     client = A2AClient(AGENT_URL, timeout=60)
 
     first = await client.send_message(
-        "Remember that my project code is cedar-42. Confirm that you stored it."
+        f"My project code is {code}. Acknowledge it in one sentence."
     )
     if not first.is_completed:
         raise RuntimeError(f"Initial A2A task ended with status {first.status}")
+
+    if not first.context_id:
+        raise RuntimeError("The first reply has no context ID for the follow-up.")
+    print("Context ID:", first.context_id)
+    print("First reply:", first.content)
 
     follow_up = await client.send_message(
         "What project code did I ask you to remember? Reply with only the code.",
@@ -41,14 +35,13 @@ async def run_client() -> None:
         raise RuntimeError(f"Follow-up A2A task ended with status {follow_up.status}")
     if follow_up.context_id != first.context_id:
         raise RuntimeError("The server did not preserve the A2A context ID")
-    print(f"Initial task: {first.task_id}")
-    print(f"Context ID: {first.context_id}")
+    print("Task IDs:", first.task_id, follow_up.task_id)
     print(f"Follow-up: {follow_up.content}")
     print("Stream: ", end="", flush=True)
 
     final_status = None
     async for event in client.stream_message(
-        "Explain in one sentence why context IDs matter.",
+        "Use the project code in a one-line release note.",
         context_id=first.context_id,
     ):
         if event.is_content and event.content:
@@ -61,8 +54,13 @@ async def run_client() -> None:
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--code", default="cedar-42", help="Use a fictional project code."
+    )
+    args = parser.parse_args()
     try:
-        asyncio.run(run_client())
+        asyncio.run(run_client(args.code))
     except RemoteServerUnavailableError as error:
         raise SystemExit(
             f"Cannot reach {AGENT_URL}. Start basic.py on port 7779."

@@ -38,7 +38,16 @@ multi-agent examples have additional requirements:
   package. Review the package first. The example respects the server's
   default access rules, so a search may be unavailable.
 
+Use a2a-sdk 1.x. An older demo environment with 0.3.x needs the A2A extra
+updated before the server can start.
+
+```bash
+uv pip install --python .venvs/demo/bin/python -e 'libs/agno[a2a,os,sqlite]' openai
+```
+
 Both `client.py` and `agent_card.py` require `basic.py` to be running.
+The server binds to loopback and stores conversations in `tmp/a2a_basic.db`.
+Use sample codes only. Try `client.py --code maple-17` in a new conversation.
 Reading the card alone does not call a model. The client sends three
 messages that can incur charges. Compare the follow-up with the original
 project code and watch the last answer stream. Stop the server and rerun
@@ -46,7 +55,7 @@ the client to see how it handles an unavailable endpoint.
 
 ## Serve and call an Agent
 
-Start the server:
+Start the server with `OPENAI_API_KEY` set for the conversation. Leave it unset for card discovery alone.
 
 ```bash
 .venvs/demo/bin/python cookbook/05_agent_os/15_a2a/basic.py
