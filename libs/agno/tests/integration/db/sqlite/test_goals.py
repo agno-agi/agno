@@ -48,3 +48,21 @@ def test_reads_do_not_create_goals_table(tmp_path):
     assert db.restore_goal("missing") is None
     assert not db.table_exists(db.goals_table_name)
     db.close()
+
+
+def test_owner_filter_after_archiving_and_restoring_a_goal(tmp_path):
+    db = SqliteDb(db_file=str(tmp_path / "goals.db"))
+    manager = CompanyManager(db)
+    try:
+        goal = manager.create(name="SDK", user_id="alice")
+        manager.create(name="Documentation", user_id="bob")
+        assert manager.list()[1] == 2
+        owned, count = manager.list(user_id="alice")
+        assert count == 1 and owned[0]["id"] == goal["id"]
+        assert manager.delete(goal["id"], user_id="alice")
+        assert manager.get(goal["id"], user_id="alice") is None
+        assert manager.get(goal["id"], user_id="alice", include_deleted=True)["deleted_at"] is not None
+        assert manager.restore(goal["id"], user_id="alice")["deleted_at"] is None
+        assert manager.list(user_id="alice")[1] == 1
+    finally:
+        db.close()
