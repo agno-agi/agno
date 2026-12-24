@@ -14,9 +14,10 @@ reads only from `db`.
 
 ## Prerequisites
 
+Set `OPENAI_API_KEY`. From the repository root, install the local checkout in the demo environment. The worker and summary requests can incur charges.
+
 ```bash
-./scripts/demo_setup.sh
-export OPENAI_API_KEY=...
+uv pip install --python .venvs/demo/bin/python -e "libs/agno[os]" openai
 ```
 
 ## Run platform_ops_agent.py
@@ -27,7 +28,9 @@ export OPENAI_API_KEY=...
 
 The demo runs the worker agent twice, verifies the activity is visible through
 the toolkit (run counts, tool statistics, session metrics), then asks the ops
-agent for a platform summary.
+agent for a platform summary. It runs in the terminal and exits. Each run adds activity to `25_agentos_tools/tmp/platform_ops.db` and reuses the worker session, so totals can grow.
+
+For an ASGI server without the demo requests, run `uvicorn platform_ops_agent:app --app-dir cookbook/05_agent_os/25_agentos_tools --port 7777` with that environment active. Check `http://127.0.0.1:7777/config` for `platform-ops`. Stop with Ctrl+C. Keep this example local.
 
 ## Notes
 

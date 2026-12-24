@@ -372,7 +372,48 @@ Slack(team=agent_os.manager, default_role="slack-member")
 
 ## Senders as Users in the User Directory
 
-`authorize_senders.py` runs each message as its sender's own user:
+### Try sender authorization
+
+Use a development workspace with the event and messaging scopes above, plus `users:read` and `users:read.email`. Set `SLACK_TOKEN`, `SLACK_SIGNING_SECRET` and `OPENAI_API_KEY`. Set `JWT_VERIFICATION_KEY` to a private, randomly generated HS256 secret of at least 32 bytes in both terminals. Use this secret only for the local demo. Model requests can incur charges.
+
+```bash
+uv pip install -e "libs/agno[os,slack]" openai
+python cookbook/05_agent_os/17_slack/authorize_senders.py
+```
+
+Run these commands from the repository root in an active virtual environment. The server listens on port 7777 and stores roles and sessions in `tmp/slack_senders.db`. Expose only the required Slack routes. Send “What can you do?” from a new account and look for a private reply asking for platform access.
+
+As the local operator, use a second terminal to grant the platform role to **your own confirmed test email**. The request replaces the current role and persists across restarts. Keep admin tokens out of logs.
+
+```bash
+python - <<'PY'
+import os
+from urllib.parse import quote
+
+import httpx
+from agno.os.auth import create_dev_token
+
+email = "replace-with-your-confirmed-email"
+if "@" not in email:
+    raise SystemExit("Set email to your confirmed test address first.")
+
+token = create_dev_token(
+    "admin@example.com", secret=os.environ["JWT_VERIFICATION_KEY"], scopes=["agent_os:admin"]
+)
+response = httpx.post(
+    f"http://127.0.0.1:7777/authz/subjects/{quote(email, safe='')}/roles",
+    headers={"Authorization": f"Bearer {token}"},
+    json={"role": "platform"},
+    trust_env=False,
+)
+response.raise_for_status()
+print(response.json()["role"])
+PY
+```
+
+Repeat the message. To restore basic access, repeat the request with the role `member`. Stop the server with Ctrl+C.
+
+The sender's identity and permissions come from the directory.
 
 ```python
 member = Role("member", scopes=READ + RUN)

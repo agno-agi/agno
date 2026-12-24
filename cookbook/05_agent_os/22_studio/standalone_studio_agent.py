@@ -1,17 +1,6 @@
-"""
-Compose and version an Agent without starting AgentOS
-=====================================================
+"""Build and publish two versions of a Studio agent with Claude.
 
-StudioTools can persist components directly through a synchronous database.
-This standalone Agent walks the full 3.0 ladder: create (a draft), validate,
-preview the draft with run_agent(version=1), publish, edit (a new draft
-version), and publish again. A second section calls the same tools directly
-from Python to compose a workflow with a compound loop step and shows the
-StudioResult envelope every tool returns.
-
-Prerequisites: ANTHROPIC_API_KEY
-Run: .venvs/demo/bin/python cookbook/05_agent_os/22_studio/standalone_studio_agent.py
-Try: ask the Studio Agent to roll back with set_current_version
+Then call StudioTools directly to compose a workflow and handle a stale edit.
 """
 
 import json
@@ -26,59 +15,10 @@ from agno.registry import Registry
 from agno.tools.calculator import CalculatorTools
 from agno.tools.studio import StudioTools
 
-# ---------------------------------------------------------------------------
-# Create Standalone Studio Agent
-# ---------------------------------------------------------------------------
-
 DB_DIR = Path(__file__).parent / "tmp"
-DB_DIR.mkdir(exist_ok=True)
-
-db = SqliteDb(
-    id="standalone-studio-db",
-    db_file=str(DB_DIR / "standalone_studio.db"),
-)
-
-registry = Registry(
-    name="Standalone Studio Registry",
-    tools=[CalculatorTools()],
-    models=[
-        OpenAIResponses(id="gpt-5.5"),
-        Claude(id="claude-sonnet-4-6"),
-    ],
-    dbs=[db],
-)
-
-# versions=True is the default: constructing StudioTools gives the full draft
-# lifecycle (list_versions, publish_component, set_current_version,
-# delete_version) without opting in. Every create_* writes a DRAFT unless
-# publish=True; only a published version serves runs and schedules.
-studio_tools = StudioTools(
-    registry=registry,
-    db=db,
-    default_model_id="gpt-5.5",
-)
-
-studio_agent = Agent(
-    id="standalone-studio-agent",
-    name="Standalone Studio Agent",
-    model=Claude(id="claude-sonnet-4-6"),
-    tools=[studio_tools],
-    instructions=[
-        "Follow the requested StudioTools sequence exactly.",
-        "Use only exact model and tool names returned by discovery.",
-        "Do not stop until the requested versions have been published.",
-    ],
-    db=db,
-    markdown=True,
-)
 
 
-# ---------------------------------------------------------------------------
-# Run Standalone Studio Lifecycle
-# ---------------------------------------------------------------------------
-
-
-def run_studio_lifecycle() -> None:
+def run_studio_lifecycle(studio_agent: Agent, db: SqliteDb) -> None:
     """Walk create -> validate -> preview -> publish -> edit -> publish."""
     component_id = f"studio-math-tutor-{uuid4().hex[:8]}"
     response = studio_agent.run(
@@ -118,12 +58,7 @@ def run_studio_lifecycle() -> None:
     print(response.content)
 
 
-# ---------------------------------------------------------------------------
-# Compose a workflow directly (no wielding model)
-# ---------------------------------------------------------------------------
-
-
-def compose_workflow_directly() -> None:
+def compose_workflow_directly(studio_tools: StudioTools) -> None:
     """Call the toolkit as plain Python and read the StudioResult envelope.
 
     Every StudioTools tool returns one JSON envelope: {ok, status, data,
@@ -199,5 +134,43 @@ def compose_workflow_directly() -> None:
 
 
 if __name__ == "__main__":
-    run_studio_lifecycle()
-    compose_workflow_directly()
+    db = SqliteDb(
+        id="standalone-studio-db",
+        db_file=str(DB_DIR / "standalone_studio.db"),
+    )
+
+    registry = Registry(
+        name="Standalone Studio Registry",
+        tools=[CalculatorTools()],
+        models=[
+            OpenAIResponses(id="gpt-6.1-terra"),
+            Claude(id="claude-sonnet-4-6"),
+        ],
+        dbs=[db],
+    )
+
+    # versions=True is the default: constructing StudioTools gives the full draft
+    # lifecycle (list_versions, publish_component, set_current_version,
+    # delete_version) without opting in. Every create_* writes a DRAFT unless
+    # publish=True; only a published version serves runs and schedules.
+    studio_tools = StudioTools(
+        registry=registry,
+        db=db,
+        default_model_id="gpt-6.1-terra",
+    )
+
+    studio_agent = Agent(
+        id="standalone-studio-agent",
+        name="Standalone Studio Agent",
+        model=Claude(id="claude-sonnet-4-6"),
+        tools=[studio_tools],
+        instructions="""\
+Follow the requested StudioTools sequence exactly.
+Use only exact model and tool names returned by discovery.
+Do not stop until the requested versions have been published.
+""",
+        db=db,
+    )
+
+    run_studio_lifecycle(studio_agent, db)
+    compose_workflow_directly(studio_tools)

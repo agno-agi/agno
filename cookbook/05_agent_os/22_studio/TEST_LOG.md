@@ -191,3 +191,43 @@ live pass.
 **Result:** The Agent loaded with a `Person` model and the run returned a `Person` instance with `nickname: None`, a field the text did not state. The `uniqueItems` schema was refused with `invalid_request` and the reason `at properties/tags: unsupported keyword(s): uniqueItems`.
 
 ---
+
+## 2026-12-24 offline startup checks
+
+Imported without creating files in both development and demo environments. Ran with temporary SQLite databases and scripted provider responses where needed. All network access was blocked.
+
+### inline_output_schema.py
+
+**Status:** PASS (offline)
+
+**Result:** Created and reloaded a typed `Person`, returned Dana as a designer with no nickname, and refused `uniqueItems` with `invalid_request`.
+
+### registry_and_components.py
+
+**Status:** PASS (offline)
+
+**Result:** Ran the HTTP demo against the app in memory. Observed a draft 404, stale write 409, published version 2, archive 204, disappearance and restore. The component survived another startup.
+
+### standalone_studio_agent.py
+
+**Status:** PASS (offline)
+
+**Result:** Ran the Claude sequence with scripted tool calls. Checked two published versions, created the loop workflow, appended a draft and observed `version_conflict` on the stale edit.
+
+### studio_hitl_agent.py
+
+**Status:** PASS (offline)
+
+**Result:** Resolved all three pauses with automatic approval and repeated with manual rejection. Only the approved run saved a draft. Automatic confirmation refused deletion, a different ID and immediate publication.
+
+### studio_hitl_agent_os.py
+
+**Status:** PASS (offline)
+
+**Result:** Continued the same run through feedback, free text and confirmation. The draft survived a restart and stayed hidden from a second user. Automatic confirmation refused archiving, a different ID and immediate publication.
+
+### studio_tools_agent.py
+
+**Status:** PASS (offline)
+
+**Result:** Ran the in-process HTTP demo and checked version 1 and its owner. A second user could read the published agent after restart.

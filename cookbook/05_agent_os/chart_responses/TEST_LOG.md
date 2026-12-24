@@ -65,3 +65,13 @@ charting:
 Each prompt ran in 11 to 16 seconds.
 
 ---
+
+## 2026-12-24 offline startup checks
+
+Imported without creating files in both development and demo environments. Ran with temporary SQLite databases and scripted provider responses where needed. All network access was blocked.
+
+### agentos_platform_dashboard.py
+
+**Status:** PASS (offline)
+
+**Result:** Seeded 12 worker sessions spanning seven dates, checked a second seed was skipped and verified `/config` through the ASGI app. Injecting a worker error stopped the seed. No chart was generated.

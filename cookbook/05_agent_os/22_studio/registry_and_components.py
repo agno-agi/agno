@@ -1,20 +1,14 @@
-"""
-Inspect Registry resources and manage persisted components
-==========================================================
+"""Discover registry resources and take a component from draft to publication.
 
-The Registry endpoint lists code-defined primitives. The Components endpoints
-manage versioned Agent, Team, and Workflow configurations in the AgentOS
-database. The demo walks the 3.0 lifecycle over HTTP: create a draft, observe
-that dispatch refuses it, append a guarded config version, publish, archive
-with DELETE, and bring it back with the restore route.
-
-Prerequisites: none for the HTTP demo; provider keys are needed only to run the catalog Agent
-Run: .venvs/demo/bin/python cookbook/05_agent_os/22_studio/registry_and_components.py
-Try: run this file with --demo in another terminal
+Start this file, then run it with --demo from another terminal. The client
+checks draft refusal, a stale edit, publication, archive and restore without
+calling a model.
 """
 
 import argparse
 import os
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from uuid import uuid4
 
@@ -26,23 +20,19 @@ from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS
 from agno.registry import Registry
 from agno.tools.calculator import CalculatorTools
-
-# ---------------------------------------------------------------------------
-# Create Registry and Components AgentOS
-# ---------------------------------------------------------------------------
+from fastapi import FastAPI
 
 PORT = int(os.getenv("PORT", "7777"))
 BASE_URL = os.getenv("AGENT_OS_BASE_URL", f"http://127.0.0.1:{PORT}")
 
 DB_DIR = Path(__file__).parent / "tmp"
-DB_DIR.mkdir(exist_ok=True)
 
 db = SqliteDb(
     id="registry-components-db",
-    db_file=str(DB_DIR / "registry_components.db"),
+    db_url=f"sqlite:///{DB_DIR}/registry_components.db",
 )
 
-openai_model = OpenAIResponses(id="gpt-5.5")
+openai_model = OpenAIResponses(id="gpt-6.1-terra")
 claude_model = Claude(id="claude-sonnet-4-6")
 
 registry = Registry(
@@ -60,7 +50,16 @@ catalog_agent = Agent(
     db=db,
 )
 
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """Create local storage before AgentOS initializes the tables."""
+    DB_DIR.mkdir(exist_ok=True)
+    yield
+
+
 agent_os = AgentOS(
+    lifespan=lifespan,
     id="registry-components-os",
     name="Registry and Components AgentOS",
     description="Read-only Registry discovery plus persisted component lifecycle.",
@@ -69,11 +68,6 @@ agent_os = AgentOS(
     db=db,
 )
 app = agent_os.get_app()
-
-
-# ---------------------------------------------------------------------------
-# Run Registry and Components HTTP Demo
-# ---------------------------------------------------------------------------
 
 
 def run_demo() -> None:
@@ -97,7 +91,9 @@ def run_demo() -> None:
             raise RuntimeError(
                 f"Registry omitted expected resource types: {resource_types}"
             )
-        if not {"calculator", "gpt-5.5", "claude-sonnet-4-6"}.issubset(resource_names):
+        if not {"calculator", "gpt-6.1-terra", "claude-sonnet-4-6"}.issubset(
+            resource_names
+        ):
             raise RuntimeError(f"Registry omitted expected resources: {resource_names}")
 
         # 1. Create the component with a DRAFT version 1. A draft has no

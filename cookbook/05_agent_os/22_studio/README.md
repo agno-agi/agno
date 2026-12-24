@@ -22,16 +22,17 @@ Registry/Components HTTP contracts.
 
 ## Prerequisites
 
-Set up the cookbook environment and provider keys:
+From the repository root, install the local checkout and provider libraries in the demo environment.
 
 ```bash
-./scripts/demo_setup.sh
-export OPENAI_API_KEY=...
-export ANTHROPIC_API_KEY=...
+uv pip install --python .venvs/demo/bin/python -e "libs/agno[os]" anthropic openai
 ```
 
-The registry learning example uses temporary SQLite and needs no key by default.
-Other examples use synchronous `SqliteDb` databases under `22_studio/tmp/`.
+- `registry_and_components.py --demo` uses a running local server and requires no provider key. The default registry learning example also runs without a key.
+- Set `ANTHROPIC_API_KEY` for `standalone_studio_agent.py`. Set `OPENAI_API_KEY` for the inline schema, Studio agent, dispatcher and HITL examples. Provider requests can incur charges.
+- Studio servers default to `http://127.0.0.1:7777`. Start one at a time. Run `--demo` in another terminal and stop the server with Ctrl+C. Keep these unauthenticated examples on your machine. Use fresh sample data.
+- The server and console examples keep SQLite databases beside the scripts under `22_studio/tmp/`. Each demo creates new component IDs. Importing a module or starting a client alone creates no local database. Registry learning and the two dispatcher examples use temporary databases.
+
 StudioTools persistence and the `/components` router require a synchronous
 `BaseDb`. If AgentOS receives an async database, it exposes a disabled
 `/components` surface instead. `GET /registry` is independent of component
@@ -104,9 +105,10 @@ tools.
 
 `requires_confirmation_tools` defaults to the deletion-shaped operations
 (`archive_component`, `delete_version`, `delete_schedule`). Passing your own
-list replaces the default — the HITL lessons pass
-`requires_confirmation_tools=["create_agent"]` so creation itself pauses for
-approval, and `[]` clears confirmation entirely.
+list replaces the default. The HITL lessons add `create_agent` and keep
+`archive_component` and `delete_version`. Their automatic replies only confirm
+the requested draft. They stop if a confirmation asks to publish it, change
+a different ID or run another operation.
 
 ## Identity and ownership
 
@@ -191,6 +193,14 @@ component that itself carries `StudioTools` is refused the same way.
 row, and wiring a non-buildable name returns `tool_not_allowed` (distinct from
 `tool_not_found`).
 
+## Try an inline output schema
+
+```bash
+.venvs/demo/bin/python cookbook/05_agent_os/22_studio/inline_output_schema.py
+```
+
+Look for the stored schema title `Person`, a typed response for Dana and a refusal for the unsupported `uniqueItems` keyword.
+
 ## Run standalone composition
 
 The standalone example uses `claude-sonnet-4-6` as the Studio Agent and walks
@@ -215,8 +225,7 @@ Then run its repeatable HTTP client from another terminal:
 .venvs/demo/bin/python cookbook/05_agent_os/22_studio/studio_tools_agent.py --demo
 ```
 
-Each server defaults to port 7777. Set `PORT` for the server and
-`AGENT_OS_BASE_URL` for its client when that port is already occupied.
+Each server defaults to port 7777. Set the same `PORT` in both terminals to change it. An explicit `AGENT_OS_BASE_URL` overrides the client target. Only point the client at your own test server.
 
 Passing `include_agents` to `StudioTools` makes those code-defined Agents available
 to Team and Workflow composition and auto-enables their operations. A
@@ -278,7 +287,7 @@ The console lesson resolves live `RunRequirement` objects and calls
 .venvs/demo/bin/python cookbook/05_agent_os/22_studio/studio_hitl_agent.py
 ```
 
-Use the deterministic answers used by the test log:
+To accept the sample answers and approve the draft automatically, run the following command.
 
 ```bash
 .venvs/demo/bin/python cookbook/05_agent_os/22_studio/studio_hitl_agent.py --auto

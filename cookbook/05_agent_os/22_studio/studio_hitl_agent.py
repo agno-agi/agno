@@ -1,14 +1,6 @@
-"""
-Resolve Studio composition pauses in the console
-================================================
+"""Review a Studio draft in the console before the agent saves it.
 
-This standalone Studio Agent gathers a structured tool choice, requests
-free-text instructions, and pauses again before create_agent persists anything.
-The console resolves RunRequirement objects and continues the same run.
-
-Prerequisites: OPENAI_API_KEY
-Run: .venvs/demo/bin/python cookbook/05_agent_os/22_studio/studio_hitl_agent.py
-Try: add --auto to resolve all three pauses with deterministic demo answers
+Use --auto for sample answers and approval of the requested draft.
 """
 
 import argparse
@@ -22,13 +14,10 @@ from agno.models.anthropic import Claude
 from agno.models.openai import OpenAIResponses
 from agno.registry import Registry
 from agno.tools.calculator import CalculatorTools
+from agno.tools.reasoning import ReasoningTools
 from agno.tools.studio import StudioTools
 from agno.tools.user_control_flow import UserControlFlowTools
 from agno.tools.user_feedback import UserFeedbackTools
-
-# ---------------------------------------------------------------------------
-# Create Console HITL Studio Agent
-# ---------------------------------------------------------------------------
 
 AUTO_INSTRUCTIONS = "Explain reliable research methods in concise steps."
 
@@ -38,59 +27,6 @@ AUTO_INSTRUCTIONS = "Explain reliable research methods in concise steps."
 DEMO_USER_ID = "console-hitl-user"
 
 DB_DIR = Path(__file__).parent / "tmp"
-DB_DIR.mkdir(exist_ok=True)
-
-db = SqliteDb(
-    id="studio-hitl-console-db",
-    db_file=str(DB_DIR / "studio_hitl_console.db"),
-)
-
-registry = Registry(
-    name="Console HITL Studio Registry",
-    tools=[CalculatorTools()],
-    models=[
-        OpenAIResponses(id="gpt-5.5"),
-        Claude(id="claude-sonnet-4-6"),
-    ],
-    dbs=[db],
-)
-
-studio_agent = Agent(
-    id="studio-hitl-console-agent",
-    name="Console HITL Studio Agent",
-    model=OpenAIResponses(id="gpt-5.5"),
-    tools=[
-        StudioTools(
-            registry=registry,
-            db=db,
-            default_model_id="gpt-5.5",
-            # The default pauses only the deletion-shaped tools
-            # (archive_component, delete_version, delete_schedule). Passing a
-            # list REPLACES that default: here creation itself must be
-            # approved, and archives run unprompted.
-            requires_confirmation_tools=["create_agent"],
-        ),
-        UserFeedbackTools(),
-        UserControlFlowTools(),
-    ],
-    instructions=[
-        "Help the user compose one Agent from registry primitives.",
-        "Call list_tools and list_models first.",
-        "If tools are missing, call ask_user with one multi-select question whose "
-        "options are exact names returned by list_tools.",
-        "If instructions are missing, call get_user_input with one string field.",
-        "Do not combine the missing tool and instruction questions in chat.",
-        "Call create_agent only after both answers are available.",
-        "Leave the new agent as a draft: do not validate, publish, or run it.",
-    ],
-    db=db,
-    markdown=True,
-)
-
-
-# ---------------------------------------------------------------------------
-# Run Console HITL Studio Agent
-# ---------------------------------------------------------------------------
 
 
 def resolve_feedback(requirement: Any, auto: bool) -> None:
@@ -129,13 +65,20 @@ def resolve_input(requirement: Any, auto: bool) -> None:
     requirement.provide_user_input(values)
 
 
-def resolve_confirmation(requirement: Any, auto: bool) -> bool:
+def resolve_confirmation(requirement: Any, auto: bool, component_id: str) -> bool:
     """Approve or reject the pending create_agent call."""
     tool = requirement.tool_execution
     if tool is None:
         raise RuntimeError("Confirmation requirement did not include a tool")
     print(f"\nConfirmation needed: {tool.tool_name}")
     print(f"Arguments: {tool.tool_args}")
+    args = tool.tool_args or {}
+    if auto and (
+        tool.tool_name != "create_agent"
+        or (args.get("component_id") or args.get("name")) != component_id
+        or args.get("publish")
+    ):
+        raise RuntimeError("Automatic approval is limited to the requested draft")
     approved = auto or input("Approve? (y/n): ").strip().lower() == "y"
     if approved:
         requirement.confirm()
@@ -146,9 +89,58 @@ def resolve_confirmation(requirement: Any, auto: bool) -> bool:
 
 def run_console_demo(auto: bool = False) -> None:
     """Resolve feedback, input, and confirmation pauses in one run."""
+    db = SqliteDb(
+        id="studio-hitl-console-db",
+        db_file=str(DB_DIR / "studio_hitl_console.db"),
+    )
+
+    registry = Registry(
+        name="Console HITL Studio Registry",
+        tools=[CalculatorTools(), ReasoningTools()],
+        models=[
+            OpenAIResponses(id="gpt-6.1-terra"),
+            Claude(id="claude-sonnet-4-6"),
+        ],
+        dbs=[db],
+    )
+
+    studio_agent = Agent(
+        id="studio-hitl-console-agent",
+        name="Console HITL Studio Agent",
+        model="openai:gpt-6.1-terra",
+        tools=[
+            StudioTools(
+                registry=registry,
+                db=db,
+                default_model_id="gpt-6.1-terra",
+                # This list replaces the defaults. Keep the deletion safeguards.
+                requires_confirmation_tools=[
+                    "create_agent",
+                    "archive_component",
+                    "delete_version",
+                ],
+                create_teams=False,
+                create_workflows=False,
+            ),
+            UserFeedbackTools(),
+            UserControlFlowTools(),
+        ],
+        instructions="""\
+Help the user compose one Agent from registry primitives.
+Call list_tools and list_models first.
+Ask which tools to use with one multi-select ask_user question.
+Offer the buildable tools using the exact names from list_tools.
+Request instructions with one string field in get_user_input.
+Do not combine the missing tool and instruction questions in chat.
+After both answers, call create_agent with the requested name and ID.
+Leave the new agent as a draft: do not validate, publish, or run it.
+""",
+        db=db,
+    )
+
     component_id = f"console-research-buddy-{uuid4().hex[:8]}"
     run = studio_agent.run(
-        f"Create an agent called '{component_id}'.",
+        f"Create an agent with name and ID '{component_id}'.",
         user_id=DEMO_USER_ID,
     )
     observed: list[str] = []
@@ -167,7 +159,9 @@ def run_console_demo(auto: bool = False) -> None:
                 resolve_input(requirement, auto)
                 observed.append("user_input")
             elif requirement.needs_confirmation:
-                confirmation_approved = resolve_confirmation(requirement, auto)
+                confirmation_approved = resolve_confirmation(
+                    requirement, auto, component_id
+                )
                 observed.append("confirmation")
             else:
                 raise RuntimeError(f"Unsupported requirement: {requirement}")
@@ -186,7 +180,7 @@ def run_console_demo(auto: bool = False) -> None:
     expected = ["user_feedback", "user_input", "confirmation"]
     if observed != expected:
         raise RuntimeError(f"Expected pause sequence {expected}, observed {observed}")
-    component = db.get_component(component_id)
+    component = db.get_component(component_id, user_id=DEMO_USER_ID)
     if confirmation_approved and component is None:
         raise RuntimeError("Confirmed create_agent call did not persist the component")
     if confirmation_approved is False and component is not None:
@@ -201,6 +195,11 @@ def run_console_demo(auto: bool = False) -> None:
         f"({'created' if component is not None else 'not created'})"
     )
     if component is not None:
+        if (
+            component.get("user_id") != DEMO_USER_ID
+            or component.get("current_version") is not None
+        ):
+            raise RuntimeError("Expected a draft owned by the console user")
         # A confirmed create still writes a DRAFT: current_version stays unset
         # until publish_component promotes version 1.
         versions = db.list_configs(component_id, include_config=False)

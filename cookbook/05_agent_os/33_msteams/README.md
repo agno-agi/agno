@@ -253,6 +253,15 @@ ten-minute stream limit, continues in a new message marked _(continued)_.
 
 ## Sender Authorization
 
+Use Python 3.11 or newer with the three `MICROSOFT_APP_*` credentials above and `OPENAI_API_KEY`. Set `JWT_VERIFICATION_KEY` to your AgentOS public key (RS256) or a private random local secret of at least 32 bytes (HS256). Keep Bot Framework JWT validation enabled. This example refuses the bypass setting below.
+
+```bash
+uv pip install -e "libs/agno[os,msteams]" openai
+python cookbook/05_agent_os/33_msteams/authorize_senders.py
+```
+
+Run from the repository root in an active environment. The server uses port 7777 and persists directory entries and sessions in `tmp/teams_senders.db`. Forward only `POST /msteams/messages` from the bot. Send a personal message as a test member, disable that user in the directory and check the next message is refused. Model requests can incur charges. Stop the server with Ctrl+C.
+
 By default (`authorize_senders=True`) each message, in a personal chat, a group
 chat or a channel, runs as its sender's own user in the AgentOS user directory, under the AgentOS authorization
 in effect when the message arrives. Before anything else, the interface asks Teams

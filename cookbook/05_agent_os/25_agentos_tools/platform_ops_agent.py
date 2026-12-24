@@ -1,79 +1,81 @@
-"""Platform Ops Agent
-==================
+"""Trace two worker runs and ask an operations agent to summarize the activity.
 
-Give an agent a read-only ops view of the AgentOS it runs on with AgentOSTools.
-A worker agent generates real traced activity, then an ops agent reads usage,
-latency and tool statistics back from the same database and answers questions
-about the platform.
-
-AgentOSTools takes the database, never the AgentOS instance: agents are built
-before the OS, so every tool reads only from db.
-
-Prerequisites: export OPENAI_API_KEY=...
-Run: .venvs/demo/bin/python cookbook/05_agent_os/25_agentos_tools/platform_ops_agent.py
-Try: ask the ops agent "Which tool was slowest today?" or "How many runs failed?"
+AgentOSTools reads the same SQLite database that records the worker's runs.
 """
 
 import json
+from functools import cache
 from pathlib import Path
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS
+from agno.run.base import RunStatus
 from agno.tools.agentos import AgentOSTools
 from agno.tools.calculator import CalculatorTools
+from fastapi import FastAPI
+from starlette.types import Receive, Scope, Send
 
 DB_DIR = Path(__file__).parent / "tmp"
-DB_DIR.mkdir(exist_ok=True)
 
-db = SqliteDb(id="platform-ops-db", db_file=str(DB_DIR / "platform_ops.db"))
-
-# ---------------------------------------------------------------------------
-# A worker agent that produces traced activity
-# ---------------------------------------------------------------------------
+db = SqliteDb(id="platform-ops-db", db_url=f"sqlite:///{DB_DIR}/platform_ops.db")
 
 worker = Agent(
     id="research-worker",
     name="Research Worker",
-    model=OpenAIResponses(id="gpt-5.5"),
+    model="openai:gpt-6.1-terra",
     tools=[CalculatorTools()],
     instructions="Answer briefly. Use the calculator for any arithmetic.",
     db=db,
 )
 
-# ---------------------------------------------------------------------------
-# The ops agent that answers questions about the platform
-# ---------------------------------------------------------------------------
-
 ops_agent = Agent(
     id="platform-ops",
     name="Platform Ops",
-    model=OpenAIResponses(id="gpt-5.5"),
+    model="openai:gpt-6.1-terra",
     tools=[AgentOSTools(db=db)],
-    instructions=[
-        "You answer operations questions about this AgentOS deployment.",
-        "Ground every number in a tool result and mention the time window.",
-    ],
+    instructions="""\
+You answer operations questions about this AgentOS deployment.
+Ground every number in a tool result and mention the time window.
+""",
     db=db,
-    markdown=True,
 )
 
-agent_os = AgentOS(
-    id="platform-ops-os",
-    name="Platform Ops AgentOS",
-    description="AgentOS with a worker agent and a read-only platform ops agent.",
-    agents=[worker, ops_agent],
-    db=db,
-    tracing=True,
-)
-app = agent_os.get_app()
+
+def build_agent_os() -> AgentOS:
+    DB_DIR.mkdir(exist_ok=True)
+    return AgentOS(
+        id="platform-ops-os",
+        name="Platform Ops AgentOS",
+        description="AgentOS with a worker agent and a read-only platform ops agent.",
+        agents=[worker, ops_agent],
+        db=db,
+        tracing=True,
+    )
+
+
+@cache
+def create_app() -> FastAPI:
+    return build_agent_os().get_app()
+
+
+async def app(scope: Scope, receive: Receive, send: Send) -> None:
+    """Build the server once, when the ASGI server starts."""
+    await create_app()(scope, receive, send)
 
 
 def run_demo() -> None:
+    # Enable tracing for the worker without starting a server.
+    build_agent_os()
     # Generate traced activity for the ops agent to report on
-    worker.run("What is 41 * 73?", session_id="ops-demo-session", user_id="demo-user")
-    worker.run("What is 12 + 30?", session_id="ops-demo-session", user_id="demo-user")
+    for question in ("What is 41 * 73?", "What is 12 + 30?"):
+        result = worker.run(
+            question, session_id="ops-demo-session", user_id="demo-user"
+        )
+        if result.status != RunStatus.completed:
+            raise RuntimeError(
+                f"Worker run {result.run_id} ended with {result.status.value}"
+            )
 
     # Verify the platform data is visible through the toolkit before asking the agent
     toolkit = AgentOSTools(db=db)

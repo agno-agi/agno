@@ -42,3 +42,13 @@ monetary cost, only token totals" instead of estimating a spend figure.
 - Reading the same database after the demo shows the ops agent's own run in the
   platform data (sessions rise to 2, model mix to 3 runs): the toolkit observes
   the OS it runs on, including itself.
+
+## 2026-12-24 offline startup checks
+
+Imported without creating files in both development and demo environments. Ran with temporary SQLite databases and scripted provider responses where needed. All network access was blocked.
+
+### platform_ops_agent.py
+
+**Status:** PASS (offline)
+
+**Result:** Ran the two worker requests and the summary using actual SQLite tracing and metrics. A failed worker stopped the demo. A separate ASGI startup served `/config`.

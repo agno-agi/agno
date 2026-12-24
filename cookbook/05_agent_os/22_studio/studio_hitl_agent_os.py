@@ -1,19 +1,14 @@
-"""
-Resolve Studio composition pauses through AgentOS
-=================================================
+"""Resolve three Studio pauses through the AgentOS continuation endpoint.
 
-This AgentOS lesson exposes the same three Studio pauses as the console lesson,
-but serializes them as Agent run tools. The demo updates those tool payloads and
-posts them to the nested continuation endpoint.
-
-Prerequisites: OPENAI_API_KEY
-Run: .venvs/demo/bin/python cookbook/05_agent_os/22_studio/studio_hitl_agent_os.py
-Try: run this file with --demo in another terminal
+Run this file with --demo in another terminal to select a tool, supply
+instructions and approve the requested draft.
 """
 
 import argparse
 import json
 import os
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -26,13 +21,11 @@ from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS
 from agno.registry import Registry
 from agno.tools.calculator import CalculatorTools
+from agno.tools.reasoning import ReasoningTools
 from agno.tools.studio import StudioTools
 from agno.tools.user_control_flow import UserControlFlowTools
 from agno.tools.user_feedback import UserFeedbackTools
-
-# ---------------------------------------------------------------------------
-# Create AgentOS HITL Studio Agent
-# ---------------------------------------------------------------------------
+from fastapi import FastAPI
 
 PORT = int(os.getenv("PORT", "7777"))
 BASE_URL = os.getenv("AGENT_OS_BASE_URL", f"http://127.0.0.1:{PORT}")
@@ -45,18 +38,17 @@ AUTO_INSTRUCTIONS = "Explain reliable research methods in concise steps."
 DEMO_USER_ID = "agentos-hitl-user"
 
 DB_DIR = Path(__file__).parent / "tmp"
-DB_DIR.mkdir(exist_ok=True)
 
 db = SqliteDb(
     id="studio-hitl-agentos-db",
-    db_file=str(DB_DIR / "studio_hitl_agentos.db"),
+    db_url=f"sqlite:///{DB_DIR}/studio_hitl_agentos.db",
 )
 
 registry = Registry(
     name="AgentOS HITL Studio Registry",
-    tools=[CalculatorTools()],
+    tools=[CalculatorTools(), ReasoningTools()],
     models=[
-        OpenAIResponses(id="gpt-5.5"),
+        OpenAIResponses(id="gpt-6.1-terra"),
         Claude(id="claude-sonnet-4-6"),
     ],
     dbs=[db],
@@ -65,36 +57,47 @@ registry = Registry(
 studio_agent = Agent(
     id=AGENT_ID,
     name="AgentOS HITL Studio Agent",
-    model=OpenAIResponses(id="gpt-5.5"),
+    model="openai:gpt-6.1-terra",
     tools=[
         StudioTools(
             registry=registry,
             db=db,
-            default_model_id="gpt-5.5",
-            # The default pauses only the deletion-shaped tools
-            # (archive_component, delete_version, delete_schedule). Passing a
-            # list REPLACES that default: here creation itself must be
-            # approved, and archives run unprompted.
-            requires_confirmation_tools=["create_agent"],
+            default_model_id="gpt-6.1-terra",
+            # This list replaces the defaults. Keep the deletion safeguards.
+            requires_confirmation_tools=[
+                "create_agent",
+                "archive_component",
+                "delete_version",
+            ],
+            create_teams=False,
+            create_workflows=False,
         ),
         UserFeedbackTools(),
         UserControlFlowTools(),
     ],
-    instructions=[
-        "Help the user compose one Agent from registry primitives.",
-        "Call list_tools and list_models first.",
-        "If tools are missing, call ask_user with one multi-select question whose "
-        "options are exact names returned by list_tools.",
-        "If instructions are missing, call get_user_input with one string field.",
-        "Do not combine the missing tool and instruction questions in chat.",
-        "Call create_agent only after both answers are available.",
-        "Leave the new agent as a draft: do not validate, publish, or run it.",
-    ],
+    instructions="""\
+Help the user compose one Agent from registry primitives.
+Call list_tools and list_models first.
+Ask which tools to use with one multi-select ask_user question.
+Offer the buildable tools using the exact names from list_tools.
+Request instructions with one string field in get_user_input.
+Do not combine the missing tool and instruction questions in chat.
+After both answers, call create_agent with the requested name and ID.
+Leave the new agent as a draft: do not validate, publish, or run it.
+""",
     db=db,
-    markdown=True,
 )
 
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """Create local storage before AgentOS initializes the tables."""
+    DB_DIR.mkdir(exist_ok=True)
+    yield
+
+
 agent_os = AgentOS(
+    lifespan=lifespan,
     id="studio-hitl-os",
     name="Studio HITL AgentOS",
     description="Studio composition with API-visible human-in-the-loop pauses.",
@@ -105,12 +108,7 @@ agent_os = AgentOS(
 app = agent_os.get_app()
 
 
-# ---------------------------------------------------------------------------
-# Run AgentOS HITL Studio Agent
-# ---------------------------------------------------------------------------
-
-
-def resolve_paused_tools(tools: list[dict[str, Any]]) -> list[str]:
+def resolve_paused_tools(tools: list[dict[str, Any]], component_id: str) -> list[str]:
     """Resolve every active feedback, input, or confirmation tool payload."""
     observed: list[str] = []
     for tool in tools:
@@ -137,6 +135,15 @@ def resolve_paused_tools(tools: list[dict[str, Any]]) -> list[str]:
             continue
 
         if tool.get("requires_confirmation") and tool.get("confirmed") is None:
+            args = tool.get("tool_args") or {}
+            if (
+                tool.get("tool_name") != "create_agent"
+                or (args.get("component_id") or args.get("name")) != component_id
+                or args.get("publish")
+            ):
+                raise RuntimeError(
+                    "Automatic approval is limited to the requested draft"
+                )
             tool["confirmed"] = True
             observed.append("confirmation")
 
@@ -153,7 +160,7 @@ def run_demo() -> None:
         response = client.post(
             f"/agents/{AGENT_ID}/runs",
             data={
-                "message": f"Create an agent called '{component_id}'.",
+                "message": f"Create an agent with name and ID '{component_id}'.",
                 "session_id": session_id,
                 "user_id": DEMO_USER_ID,
                 "stream": "false",
@@ -166,7 +173,7 @@ def run_demo() -> None:
 
         while run["status"] == "PAUSED":
             tools = run.get("tools") or []
-            observed.extend(resolve_paused_tools(tools))
+            observed.extend(resolve_paused_tools(tools, component_id))
             response = client.post(
                 f"/agents/{AGENT_ID}/runs/{run['run_id']}/continue",
                 data={
@@ -198,6 +205,8 @@ def run_demo() -> None:
         # The confirmed create wrote a DRAFT: current_version stays unset until
         # publish_component promotes version 1, and POST /agents/{id}/runs for
         # this component answers 404 until then.
+        if component.get("user_id") != DEMO_USER_ID:
+            raise RuntimeError("Expected the caller to own the draft")
         if component.get("current_version") is not None:
             raise RuntimeError(f"Expected a draft-only component, got {component}")
 

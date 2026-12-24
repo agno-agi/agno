@@ -448,3 +448,13 @@ Example command `.venvs/demo/bin/python cookbook/05_agent_os/17_slack/streaming_
 **Result:** Unsigned requests received 403. Streaming, plan mode and both suggested prompts were configured. Slack rendering, search and Stop delivery remain untested.
 
 ---
+
+## 2026-12-24 offline startup checks
+
+Both environments imported the module without creating files. The development environment used the real interface SDK with dummy credentials and in-process HTTP requests. The demo environment reported the missing optional Slack extra on startup. No live bot or model calls.
+
+### authorize_senders.py
+
+**Status:** PASS (offline)
+
+**Result:** Started the ASGI app with local Slack credentials and verified 401 for missing or invalid tokens, 403 for a role change by an ordinary user and 200 for the admin grant. The platform role survived a restart. Missing and short secrets failed before database setup.

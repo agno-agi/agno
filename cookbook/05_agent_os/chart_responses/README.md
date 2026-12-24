@@ -7,9 +7,10 @@ fenced block, and the agent includes it verbatim. No chart-schema prompt
 engineering is needed, the toolkit ships its own usage instructions.
 
 ```python
+from agno.agent import Agent
 from agno.tools.chart import ChartTools
 
-agent = Agent(model=OpenAIResponses(id="gpt-5.6-luna"), tools=[ChartTools()], markdown=True)
+agent = Agent(model="openai:gpt-6.1-terra", tools=[ChartTools()])
 ```
 
 Supported chart types: `bar`, `line`, `area`, `pie`, `bar-horizontal`,
@@ -32,7 +33,7 @@ export OPENAI_API_KEY=...
 
 ## Run
 
-Each example serves AgentOS on port 7777. Open the chat page in Agno OS and
+Run one server at a time on port 7777. Stop it with Ctrl+C. Model calls can incur charges. Open the chat page in Agno OS and
 pick a quick prompt, or send one of the prompts listed below.
 
 ```bash
@@ -61,18 +62,16 @@ Try: "Review the last 30 days of usage and cost."
 
 ### agentos_platform_dashboard.py
 
-On first start, three worker agents on different models and tools run twelve
+On first script execution against an empty database, three worker agents on different models and tools run twelve
 prompts for three users, and their sessions are backdated across the last seven
 days. The Platform Dashboard agent then reads the deployment's own metrics with
 `AgentOSTools` and charts them with `ChartTools`: tokens per day, model mix,
 runs and latency per agent, and tool usage. The instructions require a data
-fetch before every chart and map data shapes to chart types, so the model never
-invents numbers.
+fetch before every chart and map data shapes to chart types. Check the chart against the returned metrics.
 
 Only the dashboard agent is served. The workers are plain agents used for
 seeding; tracing is process-wide, so their runs are recorded without being
-registered. Seeding is skipped when the database already has sessions. Delete
-`tmp/agentos_platform_dashboard.db` to reseed.
+registered. Seeding is skipped when the database already has sessions. Sessions and traces persist under `chart_responses/tmp/agentos_platform_dashboard.db`. A failed worker stops seeding and any earlier sessions remain. Running `uvicorn agentos_platform_dashboard:app --app-dir cookbook/05_agent_os/chart_responses --port 7777` with your environment active serves the dashboard without seeding. Use a local test database and keep the server private.
 
 Try: "Chart token usage by day and the model mix."
 

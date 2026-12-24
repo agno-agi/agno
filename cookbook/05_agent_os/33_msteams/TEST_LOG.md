@@ -70,3 +70,13 @@ it.
 not know it, so their histories stayed separate.
 
 ---
+
+## 2026-12-24 offline startup checks
+
+Both environments imported the module without creating files. The development environment used the real interface SDK with dummy credentials and in-process HTTP requests. The demo environment reported the missing optional Teams extra on startup. No live bot or model calls.
+
+### authorize_senders.py
+
+**Status:** PASS (offline)
+
+**Result:** Started the app with local Teams credentials. Checked HS256 and RS256 with disposable keys, rejected missing or invalid credentials, an ordinary role change and the JWT bypass. The admin grant survived a restart.
