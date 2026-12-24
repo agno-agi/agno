@@ -24,6 +24,9 @@ DOCS_REF = "d523a641af575dcff4f785085b50a51c4e4aa2ac"
 
 # Guides can name a file without linking its cookbook counterpart.
 RELATED = {
+    "examples/agent-os/factories/input-schema-factory": [
+        "cookbook/05_agent_os/21_factories/02_with_input_schema.py"
+    ],
     "agent-os/run-your-os": ["cookbook/99_docs/agno_assist.py"],
     "sdk/setup": ["cookbook/99_docs/sorting_hat.py", "cookbook/99_docs/workbench.py"],
     "examples/storage/mongo/mongodb-for-agent": [

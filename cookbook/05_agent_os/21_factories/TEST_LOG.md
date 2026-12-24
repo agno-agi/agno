@@ -1,3 +1,15 @@
+## 24 December 2026
+
+### 02_with_input_schema.py
+
+**Status:** PASS
+
+**Description:** Started `python cookbook/05_agent_os/21_factories/02_with_input_schema.py` on loopback with temporary SQLite. Checked health and schema discovery, then sent two multipart requests.
+
+**Result:** Depth 99 returned HTTP 400 with a validation error. Depth 2 returned HTTP 200 and two numbered points about where to put installation instructions. One live OpenAI request. The separate offline test confirmed that invalid input never invoked the factory.
+
+---
+
 # Test Log: 21_factories
 
 Tested on 2026-07-24 against Agno source commit

@@ -4,7 +4,7 @@ Open a page on docs.agno.com or follow the filename to its cookbook script.
 The docs declare a source for each example unless marked *related*.
 *Curated* pages adapt a source by hand. [How to update this index](README.md#update-the-index)
 
-- [AgentOS](#agentos) (152)
+- [AgentOS](#agentos) (153)
 - [Agents](#agents) (154)
 - [Basics](#basics) (13)
 - [Components](#components) (21)
@@ -21,7 +21,6 @@ The docs declare a source for each example unless marked *related*.
 - [Tools](#tools) (274)
 - [Workflows](#workflows) (139)
 - [Related guides](#related-guides) (123)
-- [Standalone examples](#standalone-examples) (1)
 - [Historical scripts](#historical-scripts) (6)
 
 ## AgentOS
@@ -61,6 +60,7 @@ The docs declare a source for each example unless marked *related*.
 - [SurrealDB Database Backend](https://docs.agno.com/examples/agent-os/databases/surreal) · [`surreal.py`](../05_agent_os/02_databases/surreal.py)
 - [Use Sync and Async Factories Together](https://docs.agno.com/examples/agent-os/factories/async-factory) · [`07_async_factory.py`](../05_agent_os/21_factories/07_async_factory.py)
 - [Build an Agent per Request](https://docs.agno.com/examples/agent-os/factories/basic) · [`01_basic.py`](../05_agent_os/21_factories/01_basic.py)
+- [Factory with Input Schema](https://docs.agno.com/examples/agent-os/factories/input-schema-factory) · [`02_with_input_schema.py`](../05_agent_os/21_factories/02_with_input_schema.py) (related)
 - [Build a Team per Request](https://docs.agno.com/examples/agent-os/factories/team-factory) · [`05_team_factory.py`](../05_agent_os/21_factories/05_team_factory.py)
 - [Choose Model Configuration from a Trusted Tier](https://docs.agno.com/examples/agent-os/factories/tiered-model) · [`04_tiered_model.py`](../05_agent_os/21_factories/04_tiered_model.py)
 - [Validate Factory Input](https://docs.agno.com/examples/agent-os/factories/with-input-schema) · [`02_with_input_schema.py`](../05_agent_os/21_factories/02_with_input_schema.py)
@@ -2147,12 +2147,6 @@ These guides refer to scripts or illustrate the same task. Their snippets can di
 - [Quality review pipeline](https://docs.agno.com/tutorials/data-labeling/quality-pipeline) · [`basic.py`](../data_labeling/_18_quality_review/basic.py)
 - [Batch and durability](https://docs.agno.com/tutorials/document-processing/batch-and-durability) · [`background_execution.py`](../02_agents/14_advanced/background_execution.py)
 - [Background Workflow Execution](https://docs.agno.com/workflows/background-execution) · [`background_poll.py`](../04_workflows/06_advanced_concepts/background_execution/background_poll.py), [`websocket_server.py`](../04_workflows/06_advanced_concepts/background_execution/websocket_server.py)
-
-## Standalone examples
-
-These pages include Python code without an identified cookbook script.
-
-- [Factory with Input Schema](https://docs.agno.com/examples/agent-os/factories/input-schema-factory)
 
 ## Historical scripts
 

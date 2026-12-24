@@ -51,7 +51,8 @@ Start one factory server at a time:
 .venvs/demo/bin/python cookbook/05_agent_os/21_factories/08_durable_queue.py
 ```
 
-Then run the same file with `--demo` in another terminal. The demo checks
+For the input schema example, use the request below. For the other examples,
+run the same file with `--demo` in another terminal. The demo checks
 `/health`, discovers the factory through its collection endpoint, and performs
 the live run or error-path assertions for that lesson:
 
@@ -60,6 +61,23 @@ the live run or error-path assertions for that lesson:
 ```
 
 Every standalone server uses `http://localhost:7777`.
+
+### Choose a research perspective
+
+For `02_with_input_schema.py`, leave the server running and send a request from
+a second terminal. A valid request makes a paid OpenAI call. The SQLite file
+at `tmp/21_factories_input_schema.db` stores local sessions.
+
+```bash
+curl -s http://localhost:7777/agents/research-assistant/runs \
+  -F 'message=Should we move the installation guide into the main README?' \
+  -F 'factory_input={"persona":"skeptic","depth":2}' \
+  -F 'stream=false'
+```
+
+Look for two numbered points in `content`. Change `depth` to 99 and repeat.
+AgentOS returns HTTP 400 because the allowed range is 1 to 5. You can
+inspect the schema at `GET /agents`. Stop the server with Ctrl+C.
 
 ## Resolution contract
 
