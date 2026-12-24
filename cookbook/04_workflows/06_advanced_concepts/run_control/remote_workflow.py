@@ -15,6 +15,7 @@ async def main() -> None:
     )
 
     answer = await workflow.arun(input="What is a Python generator?")
+    answer.raise_for_status()
     print("Complete answer:", answer.content)
 
     print("Streamed answer:")

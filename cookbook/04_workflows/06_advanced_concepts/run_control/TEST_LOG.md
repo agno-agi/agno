@@ -4,7 +4,7 @@
 
 **Status:** PASS offline in both environments.
 
-Replayed `python cookbook/04_workflows/06_advanced_concepts/run_control/remote_workflow.py` with the app from `cookbook/05_agent_os/20_remote/servers/agentos_server.py`, temporary storage and simulated OpenAI responses. Both POST requests reached `/workflows/qa-workflow/runs` over an in-process ASGI transport. The original client printed the streamed answer four times. The updated client prints the answer once. No socket, live model or external server was used.
+Replayed `python cookbook/04_workflows/06_advanced_concepts/run_control/remote_workflow.py` with the app from `cookbook/05_agent_os/20_remote/servers/agentos_server.py`, temporary storage and simulated OpenAI responses. Both POST requests reached `/workflows/qa-workflow/runs` over an in-process ASGI transport. The original client printed the streamed answer four times. The updated client prints the answer once. A simulated failure on the first result raised `RunStatusError` before the client could send a second request. No socket, live model or external server was used.
 
 ## 2026-12-24 — Offline verification
 
