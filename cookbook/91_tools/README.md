@@ -182,3 +182,15 @@ python cookbook/91_tools/moviepy_video_tools.py
 ```
 
 The script uses a [sample video](../11_knowledge/testing_resources/agno_description.mp4). To try your own short MP4, append its path to the command. Check the timing in the new MP4 at the printed path. Set `CAPTION_FONT_PATH` to a local font file if you need more characters. Remove the output when finished.
+
+## Compare typed tools
+
+See [decorated tools](tool_decorator/) for more examples.
+
+### [Stream progress from a typed search tool](async_generator_tool_with_pydantic_args.py)
+
+Look for a progress message followed by two gardening books. Try `--tool sync_search` to use a synchronous generator or `--tool search` to skip progress. All three tools take the same typed input.
+
+```bash
+.venvs/demo/bin/python cookbook/91_tools/async_generator_tool_with_pydantic_args.py
+```

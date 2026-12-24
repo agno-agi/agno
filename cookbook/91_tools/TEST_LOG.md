@@ -305,3 +305,13 @@ those require service and model credentials.
 **Result:** Imports made no calls. Each run preserved the input, saved a distinct file with audio, and changed the bottom of the frame during the cue. Checked built-in cues and a UTF-8 SRT file. Missing input, untimed text, reversed times and nonfinite times produced no output.
 
 ---
+
+### async_generator_tool_with_pydantic_args.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/91_tools/async_generator_tool_with_pydantic_args.py` in development and demo with scripted model responses. Search a local book list using a Pydantic input and a custom progress event.
+
+**Result:** Both generators emitted a progress event. The ordinary coroutine skipped it. All three returned only the two matching titles.
+
+---
