@@ -68,6 +68,36 @@ This example intentionally registers no messaging interfaces. Interfaces are
 runtime objects passed to `AgentOS(interfaces=[...])`, not phantom YAML
 declarations.
 
+## Compare two views of the same configuration
+
+[configuration_report.py](configuration_report.py) stores managed roles and audit records in `tmp/configuration_report.db`. The local example lists the agent without running it. No model key is needed.
+
+From the repository root in a fresh terminal, create a temporary signing key and start the server in the background.
+
+```bash
+export JWT_VERIFICATION_KEY="$(.venvs/demo/bin/python -c 'import secrets; print(secrets.token_hex(32))')"
+.venvs/demo/bin/python cookbook/05_agent_os/08_os_config/configuration_report.py &
+```
+
+Once the server is ready, run these commands in the same shell. The server assigns Alice the admin role and Bob the member role. The token identifies the user and the intended server. The managed roles determine access.
+
+```bash
+report_token() {
+  .venvs/demo/bin/python -c '
+import os, sys
+from agno.os import create_dev_token
+print(create_dev_token(sys.argv[1], secret=os.environ["JWT_VERIFICATION_KEY"], audience="configuration-report-os"))
+' "$1"
+}
+curl -s http://127.0.0.1:7777/config -H "Authorization: Bearer $(report_token alice)"
+curl -s http://127.0.0.1:7777/config -H "Authorization: Bearer $(report_token bob)"
+curl -s http://127.0.0.1:7777/authz/audit -H "Authorization: Bearer $(report_token alice)"
+```
+
+Compare the `authorization` blocks. Bob sees `enabled`, `mode` and `user_isolation`. Alice also sees how roles are assigned, whether token scopes count and whether AgentOS verifies the audience. Look for `audit` and `user_directory` in Alice's report. Both users can see feature settings such as `scheduler` and `queue`.
+
+Use `fg` and Ctrl+C to stop the server. Run `unset JWT_VERIFICATION_KEY` before trying another AgentOS in this shell. Leaving the key set can enable authentication on subsequent servers.
+
 ## Input schemas and the chat form
 
 An Agent, Team, or Workflow can define an `input_schema`. The chat UI discovers

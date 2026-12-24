@@ -1,5 +1,11 @@
 # Test Log: 08_os_config
 
+### configuration_report.py (2026-12-24)
+
+**PASS offline** — Started the [documented example](README.md) twice on isolated loopback ports with external connections blocked. Both starts returned full configuration and HTTP 200 for Alice’s audit request. Bob saw the three public authorization fields and no directory or audit detail. Real signed tokens, disposable SQLite, no model calls.
+
+## Earlier checks
+
 Tested on 2026-07-24 against Agno source commit
 `37496c5ccd3be632cdbb97a9111a4a09999850fb`.
 
