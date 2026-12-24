@@ -14,6 +14,8 @@ def monthly_totals(files: Optional[Sequence[File]] = None) -> str:
         return "No reports attached."
     totals = {}
     for file in files:
+        if not file.content:
+            return "Each report needs JSON content."
         report = json.loads(file.content)
         totals[report["month"]] = sum(report["sales"])
     return json.dumps(totals)
