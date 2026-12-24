@@ -163,6 +163,7 @@ def test_reject_invalid_source(
     "old,new",
     [
         ("02_agents/16_skills", "17_skills"),
+        ("06_storage", "10_storage"),
         ("08_learning/06_quick_tests", "15_learning/06_variations"),
         ("08_learning", "15_learning"),
         ("09_evals", "20_evals"),
@@ -336,3 +337,20 @@ def test_reasoning_file_moves_precede_directory_move(
     )
     assert index.main() == 0
     assert f"](../16_reasoning/{target})" in index.INDEX.read_text()
+
+
+def test_mongo_related_example_uses_moved_storage(
+    cookbook: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = cookbook / "10_storage/mongo/mongodb_for_agent.py"
+    path.parent.mkdir(parents=True)
+    path.touch()
+    stub_archive(
+        monkeypatch,
+        {"examples/storage/mongo/mongodb-for-agent": "An illustrative MongoDB guide."},
+    )
+    assert index.main() == 0
+    assert (
+        "](../10_storage/mongo/mongodb_for_agent.py) (related)"
+        in index.INDEX.read_text()
+    )

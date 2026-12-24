@@ -35,6 +35,7 @@ MOVED_FILES = {
 # List nested folder moves before their parent.
 MOVED_PREFIXES = {
     "cookbook/02_agents/16_skills/": "cookbook/17_skills/",
+    "cookbook/06_storage/": "cookbook/10_storage/",
     "cookbook/08_learning/06_quick_tests/": "cookbook/15_learning/06_variations/",
     "cookbook/08_learning/": "cookbook/15_learning/",
     "cookbook/09_evals/": "cookbook/20_evals/",
@@ -61,7 +62,7 @@ RELATED = {
     "agent-os/run-your-os": ["cookbook/99_docs/agno_assist.py"],
     "sdk/setup": ["cookbook/99_docs/sorting_hat.py", "cookbook/99_docs/workbench.py"],
     "examples/storage/mongo/mongodb-for-agent": [
-        "cookbook/06_storage/mongo/mongodb_for_agent.py"
+        "cookbook/10_storage/mongo/mongodb_for_agent.py"
     ],
     "examples/tools/mcp/parallel": ["cookbook/91_tools/mcp/parallel.py"],
 }
