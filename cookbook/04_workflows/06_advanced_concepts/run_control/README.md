@@ -68,4 +68,16 @@ python cookbook/04_workflows/06_advanced_concepts/run_control/workflow_cli.py
 
 ## Call a running workflow
 
-[`remote_workflow.py`](remote_workflow.py) needs a running AgentOS server. Check `AGNO_REMOTE_BASE_URL` and `AGNO_REMOTE_WORKFLOW_ID` before use. They default to `http://localhost:7777` and `qa-workflow`. The client sends two requests. Charges and persistence depend on the server configuration.
+Use [the native AgentOS server](../../../05_agent_os/20_remote/servers/agentos_server.py) for this client. Start the server in the demo environment with `OPENAI_API_KEY` set and `OS_SECURITY_KEY` unset. It listens on loopback and uses `tmp/remote_agentos.db`. The two workflow runs can incur OpenAI charges.
+
+```bash
+python cookbook/05_agent_os/20_remote/servers/agentos_server.py
+```
+
+In another terminal, run the client from the repository root.
+
+```bash
+python cookbook/04_workflows/06_advanced_concepts/run_control/remote_workflow.py
+```
+
+The first answer arrives in one response. The second prints as text arrives. To target another compatible single-agent workflow, set `AGNO_REMOTE_BASE_URL` and `AGNO_REMOTE_WORKFLOW_ID`. The defaults are `http://127.0.0.1:7780` and `qa-workflow`. Stop the server with Ctrl+C.
