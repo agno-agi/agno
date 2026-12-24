@@ -84,13 +84,13 @@ Hundreds of examples. Copy, paste, run.
 [frameworks](./frameworks) — Run Claude, Codex, LangGraph, DSPy and Antigravity through Agno and AgentOS. Each integration keeps its starting examples, advanced patterns and test results together.
 
 ### Integrations
-[integrations](./integrations) — Partner integrations. [Parallel](https://parallel.ai) for web-scale search, extraction, and deep research; SurrealDB for agent memory.
+[92_integrations](./92_integrations) — Partner integrations. [Parallel](https://parallel.ai) for web-scale search, extraction, and deep research; SurrealDB for agent memory.
 
 ### Gemini 3
 [gemini_3](./gemini_3) — The same progressive build as the quickstart, on Google Gemini end to end.
 
 ### Observability
-[observability](./observability) — Trace and monitor agents, teams, and workflows: Langfuse, Arize Phoenix, AgentOps, LangSmith, MLflow, Weave, Logfire, and more (via OpenInference, OpenLIT, and autolog).
+[24_observability](./24_observability) — Trace and monitor agents, teams, and workflows: Langfuse, Arize Phoenix, AgentOps, LangSmith, MLflow, Weave, Logfire, and more (via OpenInference, OpenLIT, and autolog).
 
 ### Performance
 [performance](./performance) — The canonical framework-overhead benchmark suite: instantiation, run loop, cold imports and memory footprint, measured with in-process mock models (no network, no keys), plus cross-framework comparisons (LangGraph, PydanticAI, CrewAI) and an HTML report generator. For `PerformanceEval` API examples see [09_evals](./09_evals).
