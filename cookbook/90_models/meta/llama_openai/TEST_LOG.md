@@ -73,7 +73,7 @@ Session examples ran in both environments.
 
 ## 2026-12-24 · Offline replay
 
-Both development and demo environments used real Agno adapters and SDKs with simulated HTTP responses. Network access was blocked. Optional packages came from the local cache. No live provider or model availability checks.
+Both development and demo environments used real Agno adapters and SDKs with simulated HTTP responses. Network access was blocked. Optional packages came from the local cache. No live provider or model availability checks. The command-line examples also printed `--help` with the optional SDKs hidden.
 
 | Script | Status | Observation |
 | --- | --- | --- |

@@ -2,9 +2,10 @@
 
 from agno.agent import Agent
 from agno.media import Image
-from agno.models.cohere import Cohere
 
 if __name__ == "__main__":
+    from agno.models.cohere import Cohere
+
     photo = Image(
         url="https://upload.wikimedia.org/wikipedia/commons/0/0c/GoldenGateBridge-001.jpg"
     )

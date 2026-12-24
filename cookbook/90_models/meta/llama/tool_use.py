@@ -4,8 +4,6 @@ import asyncio
 from argparse import ArgumentParser
 
 from agno.agent import Agent
-from agno.models.meta import Llama
-from agno.tools.yfinance import YFinanceTools
 
 if __name__ == "__main__":
     parser = ArgumentParser(description=__doc__)
@@ -14,6 +12,9 @@ if __name__ == "__main__":
         "--stream", action="store_true", help="Print the reply as it arrives."
     )
     args = parser.parse_args()
+
+    from agno.models.meta import Llama
+    from agno.tools.yfinance import YFinanceTools
 
     agent = Agent(
         model=Llama(id="Llama-4-Maverick-17B-128E-Instruct-FP8"),

@@ -6,7 +6,6 @@ from os import environ
 from agno.agent import Agent
 from agno.db.in_memory import InMemoryDb
 from agno.media import Image
-from agno.models.together import Together
 
 if __name__ == "__main__":
     parser = ArgumentParser(description=__doc__)
@@ -18,6 +17,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if not environ.get("TOGETHER_VISION_MODEL_ID"):
         parser.error("Set TOGETHER_VISION_MODEL_ID to a model that accepts images.")
+
+    from agno.models.together import Together
 
     agent = Agent(
         model=Together(id=environ["TOGETHER_VISION_MODEL_ID"]),

@@ -78,7 +78,7 @@ Session examples ran in both environments.
 
 ## 2026-12-24 · Offline replay
 
-Both development and demo environments used real Agno adapters and SDKs with simulated HTTP responses. Network access was blocked. Optional packages came from the local cache. No live provider or model availability checks.
+Both development and demo environments used real Agno adapters and SDKs with simulated HTTP responses. Network access was blocked. Optional packages came from the local cache. No live provider or model availability checks. The command-line examples also printed `--help` with the optional SDKs hidden.
 
 | Script | Status | Observation |
 | --- | --- | --- |
@@ -87,7 +87,7 @@ Both development and demo environments used real Agno adapters and SDKs with sim
 | `structured_output.py` | PASS | Parsed the fixture response into a movie script and checked the printed JSON. |
 | `image_input_file.py` | PASS | Verified the bundled JPEG in the model request. |
 | `image_input_bytes.py` | PASS | Verified the bundled JPEG in the model request. |
-| `image_search.py` | PASS | Checked JPEG bytes and a web tool round trip. Missing paths and invalid extensions stopped before the model call. |
+| `image_search.py` | PASS | Checked JPEG bytes and a web tool round trip. Missing paths, invalid extensions and a false JPEG header stopped before the model call. |
 | `db.py` | PASS | Read back two turns and checked the room in the follow-up. |
 | `knowledge.py` | PASS | Found the recipe in the request using real LanceDB with fixed embeddings. |
 | `async_knowledge.py` | PASS | Found the recipe in the request using real LanceDB with fixed embeddings. |

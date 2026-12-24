@@ -50,7 +50,7 @@ Each script imported without side effects and ran twice in isolated development 
 
 ## 2026-12-24 · Offline replay
 
-Both development and demo environments used real Agno adapters and SDKs with simulated HTTP responses. Network access was blocked. Optional packages came from the local cache. No live provider or model availability checks.
+Both development and demo environments used real Agno adapters and SDKs with simulated HTTP responses. Network access was blocked. Optional packages came from the local cache. No live provider or model availability checks. The command-line examples also printed `--help` with the optional SDKs hidden. A separate import check failed when the OpenAI SDK was hidden from the three existing receipt examples. They passed with the documented `openai` dependency.
 
 | Script | Status | Observation |
 | --- | --- | --- |

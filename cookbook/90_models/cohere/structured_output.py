@@ -4,7 +4,6 @@ import asyncio
 from argparse import ArgumentParser
 
 from agno.agent import Agent
-from agno.models.cohere import Cohere
 from pydantic import BaseModel, Field
 
 
@@ -21,6 +20,8 @@ if __name__ == "__main__":
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("--async", dest="use_async", action="store_true")
     args = parser.parse_args()
+
+    from agno.models.cohere import Cohere
 
     agent = Agent(
         model=Cohere(id="command-a-03-2025"),
