@@ -62,6 +62,9 @@ Hundreds of examples. Copy, paste, run.
 ### FileSystem
 [13_filesystem](./13_filesystem) — Give your agent a durable, private filesystem for its own working state: records of what it has processed, decisions, progress checkpoints. Database-backed by default, local disk optional.
 
+### Code Mode
+[18_code_mode](./18_code_mode) — Run fixed Python cells, call tools from a kernel and save session variables. Start with the example that needs no model.
+
 ### Models
 [90_models](./90_models) — 40+ model providers. Gemini, Claude, GPT, Llama, Mistral, DeepSeek, Groq, Ollama, vLLM — if it exists, we probably support it.
 

@@ -1,22 +1,9 @@
-"""
-CodeMode - The developer surface
-================================
-
-Besides the two model-facing tools, CodeMode has a programmatic surface for
-the developer: `run` a cell, list `variables`, pull a `value` back into the
-host process by dill round-trip, and `shutdown` a session's kernel. Every
-method has an `a`-prefixed async twin.
-
-This runs without a model, so it is the cheapest way to see the kernel work.
-"""
+"""Run cells without a model, inspect their variables and recover from a failed cell."""
 
 from agno.tools.code import CodeMode
 
 SESSION_ID = "developer-surface"
 
-# ---------------------------------------------------------------------------
-# Run cells directly
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
     code = CodeMode()
     try:
@@ -36,7 +23,7 @@ if __name__ == "__main__":
         print("variables:", code.variables(SESSION_ID))
         print("readings pulled into this process:", code.value(SESSION_ID, "readings"))
 
-        # A traceback is a result, not a crash: the kernel survives it.
+        # The failed cell returns a traceback. The next cell can still use mean.
         failed = code.run(SESSION_ID, "1 / 0")
         print(
             "cell 3 status:",

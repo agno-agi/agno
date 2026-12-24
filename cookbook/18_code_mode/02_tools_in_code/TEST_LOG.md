@@ -1,5 +1,24 @@
 # Test Log - 02_tools_in_code
 
+## 2026-12-24
+
+### basic.py and with_filesystem.py
+
+**Status:** PASS for offline construction and inventory checks.
+
+**Description:** Imported both scripts and ran their main blocks with
+`Agent.print_response` replaced by a local recorder. Checked tool names and
+called the inventory methods directly.
+
+**Result:** The `inventory` and `filesystem` handles were configured. The
+inventory contained 197 units and only the flange had zero stock. No files
+were created on import. Live model calls and appending the note remain
+unverified.
+
+---
+
+## Historical runs
+
 Tested 2026-08-21 against `gpt-5.5` (OpenAIResponses), ipykernel 7.3.0, jupyter_client 8.9.1, dill 0.4.1, with the worktree's Python (agno from this branch, `from agno.tools.code import CodeMode`).
 
 Every run prints one ipykernel line on stderr, `[IPKernelApp] WARNING | Kernel is running over TCP without encryption...`. It comes from ipykernel 7 at kernel start, does not apply to the loopback-only kernel CodeMode runs, and is not something this branch changes.
