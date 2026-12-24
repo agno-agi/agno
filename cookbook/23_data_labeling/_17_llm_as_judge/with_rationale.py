@@ -1,56 +1,35 @@
-"""
-LLM as Judge - With Rationale
-=============================
+"""Explain a score with a short observation about the answer."""
 
-Score plus a one-sentence rationale. The rationale lets a human spot-
-check the model's reasoning and is itself useful as training data for a
-reward model.
-"""
-
-from agno.agent import Agent, RunOutput
+from agno.agent import Agent
 from pydantic import BaseModel, Field
-from rich.pretty import pprint
 
 
-# ---------------------------------------------------------------------------
-# Schema
-# ---------------------------------------------------------------------------
 class Score(BaseModel):
     overall: int = Field(..., ge=1, le=5, description="Overall quality 1-5")
     rationale: str = Field(..., description="One sentence explaining the score")
 
 
-# ---------------------------------------------------------------------------
-# Agent Instructions
-# ---------------------------------------------------------------------------
 instructions = """\
-Score the response on a 1-5 scale where 5 is excellent. In the rationale,
-name the specific quality (or absence) that drove your score - quote a
-phrase from the response when possible.
+Rate the answer from 1 to 5, where 5 is excellent.
+Explain the rating in one sentence with a specific detail from the answer.
 """
 
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-agent = Agent(
-    model="google:gemini-3.5-flash",
-    instructions=instructions,
-    output_schema=Score,
-)
-
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 def build_input(prompt: str, response: str) -> str:
     return f"Prompt:\n{prompt}\n\nResponse:\n{response}"
 
 
 if __name__ == "__main__":
-    prompt = "Suggest a name for a side project that helps people sleep better."
-    response = (
-        "How about 'Drift'? Short, evocative, and the .app domain is probably free."
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        instructions=instructions,
+        output_schema=Score,
     )
-    run: RunOutput = agent.run(build_input(prompt, response))
-    pprint({"response": response, "score": run.content})
+    prompt = "Suggest a name for a side project that helps people sleep better."
+    response = "How about 'Drift'? The name suggests drifting off to sleep."
+    run = agent.run(build_input(prompt, response))
+    run.raise_for_status()
+    if not isinstance(run.content, Score):
+        raise ValueError("Expected a Score result.")
+    print(response)
+    print(run.content.model_dump_json(indent=2))

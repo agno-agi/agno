@@ -1,20 +1,9 @@
-"""
-LLM as Judge - Basic
-====================
+"""Score two answers to the same question on a five-point scale."""
 
-Score a generated response against the prompt on a 1-5 scale. The simplest
-eval primitive - and identical machinery to single-label text
-classification, just applied to (prompt, response) pairs.
-"""
-
-from agno.agent import Agent, RunOutput
+from agno.agent import Agent
 from pydantic import BaseModel, Field
-from rich.pretty import pprint
 
 
-# ---------------------------------------------------------------------------
-# Schema
-# ---------------------------------------------------------------------------
 class Score(BaseModel):
     overall: int = Field(
         ...,
@@ -24,47 +13,34 @@ class Score(BaseModel):
     )
 
 
-# ---------------------------------------------------------------------------
-# Agent Instructions
-# ---------------------------------------------------------------------------
 instructions = """\
-Score the response on overall quality:
-1 - unusable
-2 - poor
-3 - acceptable
-4 - good
-5 - excellent
-
-Use the full scale. Reserve 5 for genuinely excellent responses.
+Rate the response from 1 to 5. Use 1 for unusable, 2 for poor, 3 for acceptable,
+4 for good and 5 for excellent.
 """
 
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-agent = Agent(
-    model="google:gemini-3.5-flash",
-    instructions=instructions,
-    output_schema=Score,
-)
-
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 def build_input(prompt: str, response: str) -> str:
     return f"Prompt:\n{prompt}\n\nResponse:\n{response}"
 
 
 if __name__ == "__main__":
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        instructions=instructions,
+        output_schema=Score,
+    )
     prompt = "Explain why the sky is blue, in one sentence."
     samples = [
         (
-            "Sunlight scatters off air molecules; shorter (blue) wavelengths "
+            "Sunlight scatters off air molecules and shorter (blue) wavelengths "
             "scatter more, so blue dominates what we see."
         ),
         "It just is.",
     ]
     for response in samples:
-        run: RunOutput = agent.run(build_input(prompt, response))
-        pprint({"response": response, "score": run.content})
+        run = agent.run(build_input(prompt, response))
+        run.raise_for_status()
+        if not isinstance(run.content, Score):
+            raise ValueError("Expected a Score result.")
+        print(response)
+        print(run.content.model_dump_json(indent=2))

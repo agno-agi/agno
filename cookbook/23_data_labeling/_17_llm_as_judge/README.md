@@ -20,10 +20,12 @@ applied to evaluating models rather than producing training labels.
 
 ## Run
 
+Install `agno openai` and set `OPENAI_API_KEY`. Run from the repository root. Each script sends one to three example inputs to OpenAI and can incur charges.
+
+Compare the two sample scores. Try replacing a vague answer with a more specific one, then check which rubric scores change.
+
 ```bash
 python cookbook/23_data_labeling/_17_llm_as_judge/basic.py
 python cookbook/23_data_labeling/_17_llm_as_judge/single_rubric.py
 python cookbook/23_data_labeling/_17_llm_as_judge/with_rationale.py
 ```
-
-Requires `GOOGLE_API_KEY`.

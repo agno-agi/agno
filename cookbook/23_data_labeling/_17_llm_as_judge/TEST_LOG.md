@@ -41,3 +41,33 @@ Tested 2026-07-18 against `gemini-3.5-flash`, agno 2.7.4.
 **Result:** Returned `overall=5` with rationale: "The suggested name 'Drift' is highly relevant and evocative for a sleep project, and the response provides helpful context regarding its domain availability." The rationale references the specific name 'Drift' as instructed.
 
 ---
+
+### basic.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/23_data_labeling/_17_llm_as_judge/basic.py` twice in development and demo with scripted Responses API outputs.
+
+**Result:** Both answers yielded bounded scores.
+
+---
+
+### single_rubric.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/23_data_labeling/_17_llm_as_judge/single_rubric.py` twice in development and demo with scripted Responses API outputs.
+
+**Result:** Four criteria and the overall score passed validation.
+
+---
+
+### with_rationale.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/23_data_labeling/_17_llm_as_judge/with_rationale.py` twice in development and demo with scripted Responses API outputs.
+
+**Result:** The response included a score and rationale. A simulated provider rejection also propagated.
+
+---
