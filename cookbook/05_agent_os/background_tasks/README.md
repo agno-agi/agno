@@ -42,7 +42,40 @@ server-sent events. Disconnecting from that stream leaves the run active.
 Polling reads the saved result even if you missed live events.
 Stop the server with Ctrl+C when done.
 
-### What happens after a worker crashes?
+## Resume a paused run
+
+Use the dedicated database described above. Stop the previous demo with Ctrl+C before starting [durable_continue.py](durable_continue.py). This tool simulates cleanup. It never changes files.
+
+```bash
+.venvs/demo/bin/python cookbook/05_agent_os/background_tasks/durable_continue.py
+```
+
+Submit a background request in a second terminal.
+
+```bash
+curl http://127.0.0.1:7777/agents/hitl-agent/runs \
+  -F 'message=Please clean up the directory /tmp/scratch.' \
+  -F background=true -F stream=false
+```
+
+Set `RUN_ID` and `SESSION_ID` from the response. Repeat the first request below until you see `PAUSED`. Inspect the pending tool's name and directory and check the job with the same ID.
+
+```bash
+curl "http://127.0.0.1:7777/agents/hitl-agent/runs/$RUN_ID?session_id=$SESSION_ID"
+curl "http://127.0.0.1:7777/queue/jobs/$RUN_ID"
+```
+
+To approve the simulation, replace `CALL_ID` with the pending tool's `tool_call_id` and send the decision to the queue.
+
+```bash
+curl "http://127.0.0.1:7777/agents/hitl-agent/runs/$RUN_ID/continue" \
+  -F "session_id=$SESSION_ID" -F background=true -F stream=false \
+  -F 'tools=[{"tool_call_id":"CALL_ID","tool_name":"delete_temp_files","confirmed":true}]'
+```
+
+Poll the same run and job again. Look for `COMPLETED` and the simulation result. A continuation grants one more attempt on the same job. If the worker crashes after claiming it, check what happened before requeuing. Stop with Ctrl+C.
+
+## What happens after a worker crashes?
 
 If a worker dies after claiming a job, a live worker can recover it after
 `lock_grace_seconds`. Restart the demo with the same database to inspect

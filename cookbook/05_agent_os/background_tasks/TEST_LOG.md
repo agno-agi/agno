@@ -1,6 +1,12 @@
 # Test Log: background_tasks
 
-> Tests not yet run. Run each file and update this log.
+### durable_continue.py · 2026-12-24
+
+**Status:** PASS (offline)
+
+**Description:** Twice per environment, intercepted server startup and checked the durable queue, dedicated database URL, loopback address and continuation route. Ran the agent with in-memory storage and simulated Responses calls.
+
+**Result:** The agent paused for confirmation, resumed with the original ID and returned the simulation result without changing files. OpenAPI emitted the existing duplicate get_config warning. No server, live queue, PostgreSQL or model service was used. Earlier runs below refer to previous versions.
 
 ### background_evals_example.py
 
