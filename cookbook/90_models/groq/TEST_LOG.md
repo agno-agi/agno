@@ -65,3 +65,12 @@ raw API calls, two full cookbook runs).
 | Script | Status | Observed offline |
 | --- | --- | --- |
 | `metrics.py` | PASS | The tool request and answer each reported 18 synthetic tokens. The run reported 36. |
+
+## 2026-12-24 · Recording tools
+
+**Offline** · Ran both [recording examples](README.md#transcribe-or-translate-a-recording) twice with simulated OpenAI and Groq responses and placeholder bytes. Each used a single OpenAI tool request. HTTP 400s, skipped tools, provider errors and empty text each stopped the script. No live downloads, uploads, transcription or translation.
+
+| Script | Status | Observed offline |
+| --- | --- | --- |
+| `transcription_agent.py` | PASS | The Groq transcription request included the sample URL. The script printed the simulated text. |
+| `translation_agent.py` | PASS | Only the chosen file reached the translation request. A missing path stopped before either provider was contacted. |

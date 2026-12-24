@@ -70,3 +70,12 @@
 | `image_generation.py` | PASS | Checked image and text modalities, intercepted the output write and rejected an empty image result. |
 | `parallel_grounding.py` | PASS | Vertex AI request configuration included the Parallel search tool. |
 | `text_to_speech.py` | PASS | Checked audio modality and Kore voice. Intercepted conversion and output and rejected an empty response. |
+
+## 2026-12-24 · Gemini image tools
+
+**Offline** · Ran both [image tool examples](README.md#use-gemini-as-an-image-tool) twice with simulated OpenAI and Google responses. Imports made no requests. HTTP 400s, skipped tools, provider errors and missing image data each stopped the script without creating a file. Only placeholder bytes were used. No real generation, regional availability or credentials were tested.
+
+| Script | Status | Observed offline |
+| --- | --- | --- |
+| `imagen_tool.py` | PASS | The Gemini API client received the test key. PNG bytes reached separate files through the tool result. |
+| `imagen_tool_advanced.py` | PASS | Vertex AI received the configured project and location. JPEG bytes reached separate files through the tool result. |

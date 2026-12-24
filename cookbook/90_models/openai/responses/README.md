@@ -90,3 +90,17 @@ python cookbook/90_models/openai/responses/zdr_reasoning_agent.py
 ```
 
 The second uses three turns to plan seating. Agno replays the conversation from memory with `store=False`. That setting alone does not establish Zero Data Retention for an account. Change the initial guest count and check the final calculation.
+
+## Verbosity and token usage
+
+Install `openai` and set `OPENAI_API_KEY`. These examples make paid requests.
+
+- Compare low and high verbosity on the same library question. Change the question to see how the level affects a different answer.
+- Watch a story stream, then read the saved run's input, output and total token counts. Ask for a longer story and compare the numbers.
+- Follow the token counts for a local tool call and the final answer. The tool reports 14 seats, so six bookings should leave eight.
+
+```shell
+python cookbook/90_models/openai/responses/verbosity_control.py
+python cookbook/90_models/openai/responses/basic_stream_metrics.py
+python cookbook/90_models/openai/responses/metrics.py
+```

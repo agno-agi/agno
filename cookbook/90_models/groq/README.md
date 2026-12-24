@@ -88,3 +88,22 @@ Model requests can incur charges. A local tool returns 14 available seats. Compa
 ```shell
 python cookbook/90_models/groq/metrics.py
 ```
+
+## Transcribe or translate a recording
+
+Set `GROQ_API_KEY` and `OPENAI_API_KEY`. Both providers can incur charges. OpenAI selects the tool. The tool uses the recording selected in the script and prints Groq's answer directly.
+
+Transcribe the public conversation in its original language. Groq reads the sample URL.
+
+```shell
+uv pip install openai groq agno
+python cookbook/90_models/groq/transcription_agent.py
+```
+
+To translate a recording to English, replace the sample path with a non-English recording you can share with Groq. The script uploads that file to Groq and prints the English text.
+
+```shell
+python cookbook/90_models/groq/translation_agent.py path/to/recording.mp3
+```
+
+Try a second recording and compare the English translations.

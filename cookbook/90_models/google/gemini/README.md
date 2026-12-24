@@ -235,3 +235,21 @@ For Parallel web search, configure Google Cloud application default credentials,
 ```shell
 python cookbook/90_models/google/gemini/parallel_grounding.py
 ```
+
+## Use Gemini as an image tool
+
+An OpenAI Responses agent calls a Gemini image agent once. Both services can incur charges. Install `openai` and `google-genai`, set `OPENAI_API_KEY` and choose a Google account with access to `gemini-3.1-flash-image`. The scripts keep their original filenames and use Gemini's native image output.
+
+For the Gemini API, set `GOOGLE_API_KEY` and leave `GOOGLE_GENAI_USE_VERTEXAI` unset.
+
+```shell
+python cookbook/90_models/google/gemini/imagen_tool.py
+```
+
+For Vertex AI, configure Application Default Credentials and set `GOOGLE_CLOUD_PROJECT` and `GOOGLE_CLOUD_LOCATION` for your project.
+
+```shell
+python cookbook/90_models/google/gemini/imagen_tool_advanced.py
+```
+
+Open the printed path in the system temporary directory. Change the subject and rerun. The script keeps each result in a new file.

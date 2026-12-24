@@ -103,3 +103,13 @@ encrypted reasoning plus tool-call replay.
 | --- | --- | --- |
 | `image_agent_file.py` | PASS | Both MIME settings produced identical JPEG data in the two requests. No file was downloaded or saved. |
 | `zdr_reasoning_agent.py` | PASS | All three requests used store=False and requested encrypted reasoning. The last request included conversation history and omitted the previous response ID. |
+
+## 2026-12-24 · Verbosity and token usage
+
+**Offline** · Ran the [three examples](README.md#verbosity-and-token-usage) with the OpenAI SDK and simulated HTTP responses. Imports made no requests. A separate HTTP 400 on each first request stopped the example. No live model was tested.
+
+| Script | Status | Observed offline |
+| --- | --- | --- |
+| `verbosity_control.py` | PASS | Sent identical input with low and high verbosity in the Responses text options. |
+| `basic_stream_metrics.py` | PASS | The streamed answer was saved with 11 input, seven output and 18 total tokens. |
+| `metrics.py` | PASS | The local tool returned 14. Each model response reported 18 tokens and the run reported 36. |
