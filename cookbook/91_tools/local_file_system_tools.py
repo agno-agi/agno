@@ -1,49 +1,40 @@
-"""
-Local File System Tools
-========================
+"""Write workshop notes and read them back from a temporary directory."""
 
-Demonstrates local file system tools for reading from and writing to files.
-The agent can create files and read their contents using the local file system.
-"""
+from argparse import ArgumentParser
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
 from agno.tools.local_file_system import LocalFileSystemTools
 
-# ---------------------------------------------------------------------------
-# Create Agents
-# ---------------------------------------------------------------------------
-
-# Example 1: Read and write files (default)
-agent = Agent(
-    model=OpenAIResponses(id="gpt-5.5"),
-    tools=[LocalFileSystemTools(target_directory="tmp/local_file_system")],
-    markdown=True,
-)
-
-# Example 2: Write-only mode (disable read_file)
-write_only_agent = Agent(
-    model=OpenAIResponses(id="gpt-5.5"),
-    tools=[
-        LocalFileSystemTools(
-            target_directory="tmp/local_file_system", enable_read_file=False
-        )
-    ],
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # Write a file and then read it back
-    agent.print_response(
-        "Write a short poem about programming to a file named poem.txt, then read it back to me.",
-        stream=True,
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--write-only", action="store_true", help="Give the agent only the write tool."
     )
+    args = parser.parse_args()
 
-    # Write-only agent: generate code and save it to disk
-    # write_only_agent.print_response(
-    #     "Write a Python function that calculates fibonacci numbers and save it to tmp/local_file_system/fib.py",
-    #     stream=True,
-    # )
+    with TemporaryDirectory() as folder:
+        agent = Agent(
+            model="openai:gpt-6.1-terra",
+            tools=[
+                LocalFileSystemTools(
+                    target_directory=folder, enable_read_file=not args.write_only
+                )
+            ],
+            instructions="""\
+Save the notes as workshop.txt using the write tool.
+If the read tool is available, read the file back and summarize it.
+Otherwise, report whether the write succeeded.
+""",
+        )
+        agent.print_response(
+            "Maya will book the room by Tuesday. Luis will send the agenda on Wednesday.",
+            stream=True,
+        )
+
+        notes = Path(folder) / "workshop.txt"
+        if not notes.is_file():
+            raise SystemExit("No workshop.txt was created.")
+        print("Saved text before the temporary folder closes:")
+        print(notes.read_text(encoding="utf-8"))

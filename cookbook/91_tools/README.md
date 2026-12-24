@@ -11,6 +11,17 @@ Examples for using and creating tools in Agno.
 | **MCP Tools** | Model Context Protocol servers |
 | **Async Tools** | Async tool execution |
 
+## Write and read files
+
+Install `agno`, `openai` and `reportlab` and set `OPENAI_API_KEY`. Model calls can incur charges. The notes example uses a new temporary directory. The PDF stays in memory unless you add `--save`, which keeps a copy in a new `workshop-*` directory under the working directory.
+
+```bash
+python cookbook/91_tools/local_file_system_tools.py
+python cookbook/91_tools/file_generation_tools.py
+```
+
+Look for the saved text and PDF size. Try `--write-only` on the [notes example](local_file_system_tools.py). Python still prints the file while the agent can only write. Run the [agenda example](file_generation_tools.py) with `--save` to see its local path.
+
 ## Search the web or read a page
 
 Run from the repository root with `OPENAI_API_KEY` set. Model calls and hosted tools can incur charges. Each script sends its question or URL to the relevant provider. Use public pages you have permission to read.

@@ -1,5 +1,25 @@
 # Test Log
 
+### local_file_system_tools.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/91_tools/local_file_system_tools.py`. Write meeting notes and read them back.
+
+**Result:** Two runs per mode in each environment used scripted responses and real files. UTF-8 text survived the round trip, `--write-only` hid the read tool and temporary files were removed. A missing write stopped the example.
+
+---
+
+### file_generation_tools.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/91_tools/file_generation_tools.py`. Generate a PDF in memory and optionally keep a copy with `--save`.
+
+**Result:** Two runs per mode in each environment used scripted model responses and real ReportLab output. The PDF bytes matched the saved files in separate directories. The missing dependency and missing artifact paths stopped with a message. Development used the demo ReportLab package.
+
+---
+
 ## Search and page extraction, 24 December 2026
 
 In development and demo, the examples used real Agno toolkits with simulated services and streamed model responses. Each run verified the selected tool, the data sent back to the model and the visible answer. The eight keyed examples also stopped on missing credentials. No live service, provider, browser or external page was tested.
