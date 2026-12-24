@@ -50,5 +50,5 @@ same incident, then a genuinely new issue. Look for one existing task
 updated with new evidence and one new proposal.
 
 Restarting preserves saved instructions and decisions. To change an existing
-Routine, [update its saved instructions](../../../05_agent_os/30_company/README.md#update-saved-routine-instructions).
+Routine, [update its saved instructions](../../05_sources/reference.md#update-saved-routine-instructions).
 Pause daily reviews in the UI and stop the server with Ctrl+C.

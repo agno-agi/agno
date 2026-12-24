@@ -38,4 +38,21 @@ Run `manage_tasks.py` separately because it constructs an agent.
 python cookbook/scripts/cookbook_runner.py cookbook/08_company_os -r --batch
 ```
 
-For more on task execution and sources, see [Company in AgentOS](../05_agent_os/30_company/).
+## Reference
+
+| Topic | Details |
+| --- | --- |
+| [Goal declarations and access](02_goals/reference.md) | Declare Goals, assign permissions and upgrade older deployments |
+| [Weekly Mini Agent review](06_routines/mini_agent.md) | Choose the executor and authorize a scheduled review |
+| [Project and task records](03_projects/work_records.md) | Understand ownership, states and transitions |
+| [Playbook and Super Agent](09_files/playbook.md) | Record company decisions and share guidance |
+| [Task execution and chat decisions](04_tasks/execution.md) | Run work on the queue and review it from chat |
+| [Archive and restore](02_goals/archive.md) | Keep previously archived work separate during restore |
+| [Heartbeat and Source readers](05_sources/reference.md) | Inspect activity and edit saved instructions |
+| [Automated work and retention](06_routines/automation.md) | Schedule pickup and manage execution history |
+| [Automatic acceptance and its limits](06_routines/acceptance.md) | Limit which proposals can become active work |
+| [Custom Routines and discovered websites](06_routines/custom.md) | Customize discovery and reporting |
+| [Routine controls and on-demand work](06_routines/controls.md) | Start, pause or resume a Routine |
+| [Manager method arguments](01_getting_started/manager.md) | Use named arguments with synchronous and asynchronous managers |
+| [Findings](07_findings/reference.md) | Cite evidence and manage acknowledgement and delivery |
+| [File tree](09_files/reference.md) | Set permissions and choose task context |

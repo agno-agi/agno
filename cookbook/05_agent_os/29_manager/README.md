@@ -17,7 +17,7 @@ agent_os = AgentOS(
 
 Ask Super Agent to "Create a Goal to improve our documentation." Start a new
 chat and ask which Goals you're working on. On SQLite and PostgreSQL, Goals
-use the AgentOS database by default. You can also [declare Goals in code](../30_company/README.md).
+use the AgentOS database by default. You can also [declare Goals in code](../../08_company_os/02_goals/reference.md).
 
 **Upgrading an existing manager?** By default, your deployment now serves
 `/company` routes and gives Super Agent tools for Goals, Tasks and shared files.
@@ -242,7 +242,7 @@ Super Agent holds these tools:
   starts the run and doesn't wait for it to end. A paused Routine is not run.
 - Docs tools when `access_docs` is on, and `list_files`, `read_file`, `search_content` when `root` is set.
 - Tools for Goals, Projects, Tasks, Sources, the playbook, Routines and company
-  details unless you set `goals=False`. See `30_company`.
+  details unless you set `goals=False`. See [Company OS](../../08_company_os/).
 - Anything passed in `OSManager(tools=...)`.
 
 Its context lists up to 20 components the caller may read and run. Its one

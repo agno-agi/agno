@@ -1,5 +1,7 @@
 # Company OS checks
 
+[Earlier checks](HISTORY.md) use the previous AgentOS filenames. They describe the versions tested at the time.
+
 24 December 2026
 
 | Lesson | Result | Environment |

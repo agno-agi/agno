@@ -38,6 +38,8 @@ Pass `docs_enabled=False` to `AgentOS` to turn off the
 | `TEST_PROMPT.md` | Defines the repeatable live-testing workflow for this cookbook. |
 | `TEST_LOG.md` | Records dated, observed results for the root example. |
 
+For Goals, Projects, Tasks, Sources and Routines, start with [Company OS](../08_company_os/).
+
 ## Learning path
 
 | Lesson | What it teaches |
