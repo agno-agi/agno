@@ -2,18 +2,18 @@
 
 from pathlib import Path
 
-from agno.agent import Agent
-from agno.media import File
-from agno.models.anthropic import Claude
-
 if __name__ == "__main__":
+    from agno.agent import Agent
+    from agno.media import File
+    from agno.models.anthropic import Claude
+
     itinerary = (
         Path(__file__).resolve().parents[2] / "99_docs/sample_files/itinerary.md"
     )
-    agent = Agent(model=Claude(id="claude-sonnet-4-20250514"))
+    agent = Agent(model=Claude(id="claude-sonnet-4-6"))
 
     agent.print_response(
-        "When do we meet, and how much time is there before the return train leaves?",
+        "On which day and at what time do we meet? How long until the return train?",
         files=[File(filepath=itinerary, mime_type="text/markdown")],
         stream=True,
     )

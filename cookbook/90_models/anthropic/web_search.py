@@ -1,12 +1,19 @@
 """Use Claude's built-in web search and inspect server-side tool usage."""
 
-from agno.agent import Agent
-from agno.models.anthropic import Claude
-
 if __name__ == "__main__":
+    from agno.agent import Agent
+    from agno.models.anthropic import Claude
+
     agent = Agent(
-        model=Claude(id="claude-sonnet-4-20250514"),
-        tools=[{"type": "web_search_20250305", "name": "web_search", "max_uses": 5}],
+        model=Claude(id="claude-sonnet-4-6"),
+        tools=[
+            {
+                "type": "web_search_20250305",
+                "name": "web_search",
+                "max_uses": 2,
+                "allowed_domains": ["python.org"],
+            }
+        ],
     )
 
     response = agent.run(

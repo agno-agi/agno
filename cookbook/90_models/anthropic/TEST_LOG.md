@@ -121,3 +121,24 @@ Each script imported without side effects and ran twice in isolated development 
 
 Retrieval ran in the development environment. The demo environment lacks LanceDB, so it only imported the retrieval examples.
 Session examples ran in both environments.
+
+## 2026-12-24 · Provider requests and tools
+
+**Status:** PASS offline. Imported without credentials and ran each example twice in development and demo. Provider SDK requests used a local test transport with simulated responses. Network access was blocked. Live provider access, tool availability and answer quality remain unverified. External data used fixtures.
+
+- `python cookbook/90_models/anthropic/basic_with_timeout.py` — Captured the default 15-second timeout. A simulated one-second timeout made one request and raised a run error. Zero seconds failed before any request.
+- `python cookbook/90_models/anthropic/code_execution.py` — Captured the hosted execution tool and matching beta header. No remote code ran.
+- `python cookbook/90_models/anthropic/context_management.py` — Ran all three local seat lookups. Simulated context edits printed two cleared results and eleven tokens. The no-edit case also printed an explanation.
+- `python cookbook/90_models/anthropic/csv_input.py` — The Claude request included the local receipts CSV as a plain-text document.
+- `python cookbook/90_models/anthropic/financial_analyst_thinking.py` — Verified the thinking budget and interleaving header. Two fixture quotes and the real calculator result reached the next request.
+- `python cookbook/90_models/anthropic/image_input_url.py` — Stubbed the image download with inert bytes. The adapter sent a base64 JPEG content block to the test transport.
+- `python cookbook/90_models/anthropic/markdown_input.py` — The Claude request included the exact workshop itinerary as a plain-text document.
+- `python cookbook/90_models/anthropic/mcp_connector.py` — The MCP toolset matched the DeepWiki server name and connector beta header. No server was contacted.
+- `python cookbook/90_models/anthropic/pdf_input_url.py` — The adapter preserved the public PDF URL in a document block without downloading it.
+- `python cookbook/90_models/anthropic/prompt_caching.py` — Both requests used the same cacheable system block. Simulated cache writes and reads reached the output.
+- `python cookbook/90_models/anthropic/prompt_caching_extended.py` — Both requests used the same system prefix with a one-hour TTL. The fixture reported separate cache reads and writes.
+- `python cookbook/90_models/anthropic/prompt_caching_multi_block.py` — Verified separate tool and system breakpoints, an uncached preference and the local calculator result. The one-hour variation removed the separate tool breakpoint.
+- `python cookbook/90_models/anthropic/prompt_caching_with_dynamic_block.py` — The stable prefix stayed identical. The uncached UTC timestamp changed between requests.
+- `python cookbook/90_models/anthropic/structured_output_strict_tools.py` — Captured a strict tool with required city and unit, exercised the local tool and parsed the typed answer at 22 degrees Celsius.
+- `python cookbook/90_models/anthropic/web_fetch.py` — Captured the hosted web fetch tool with a one-use limit.
+- `python cookbook/90_models/anthropic/web_search.py` — Captured a python.org search restriction. Both a reported search count and missing usage were handled.

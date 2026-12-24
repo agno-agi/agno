@@ -6,11 +6,10 @@ The callback adds an uncached block after the cached system message.
 from datetime import datetime, timezone
 from pathlib import Path
 
-from agno.agent import Agent
-from agno.models.anthropic import Claude, SystemPromptBlock
 
+def build_request_blocks():
+    from agno.models.anthropic import SystemPromptBlock
 
-def build_request_blocks() -> list[SystemPromptBlock]:
     timestamp = datetime.now(timezone.utc).isoformat()
     return [
         SystemPromptBlock(
@@ -20,6 +19,9 @@ def build_request_blocks() -> list[SystemPromptBlock]:
 
 
 if __name__ == "__main__":
+    from agno.agent import Agent
+    from agno.models.anthropic import Claude
+
     cookbook = Path(__file__).resolve().parents[2]
     guide = (cookbook / "STYLE_GUIDE.md").read_text(encoding="utf-8")
     overview = (cookbook / "README.md").read_text(encoding="utf-8")
@@ -36,6 +38,7 @@ if __name__ == "__main__":
         "How do I run a cookbook from the repository root?",
         "What should a cookbook test log include?",
     ):
+        print(question)
         response = agent.run(question)
         response.raise_for_status()
         print(response.content)

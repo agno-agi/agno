@@ -84,7 +84,9 @@ python cookbook/90_models/anthropic/image_input_url.py
 python cookbook/90_models/anthropic/thinking.py
 ```
 
-### 12. Run Agent with Interleaved Thinking
+### 12. Use interleaved thinking
+
+Claude uses a calculator and two Yahoo Finance quotes to work through a hypothetical portfolio. Quotes can be delayed. If both prices rise by 15%, a $50,000 portfolio should be worth $57,500 before fees. Try a different percentage.
 
 ```shell
 python cookbook/90_models/anthropic/financial_analyst_thinking.py
@@ -115,26 +117,62 @@ model = Claude(
 - `"high"` - Default, high capability for complex reasoning
 - `"max"` - Absolute maximum capability (Opus 4.6 only)
 
-## Read a Markdown itinerary
+## Set a timeout or require a typed result
 
-With `ANTHROPIC_API_KEY` set, this paid request sends the [workshop itinerary](../../99_docs/sample_files/itinerary.md) as Markdown. Check that the answer gives the meeting time and the interval before the return train. Try asking which day the workshop takes place.
+Use `ANTHROPIC_API_KEY` for these examples. Model calls and hosted tool use can incur charges. Run commands from the repository root.
 
 ```shell
-python cookbook/90_models/anthropic/markdown_input.py
+python cookbook/90_models/anthropic/basic_with_timeout.py
+python cookbook/90_models/anthropic/structured_output_strict_tools.py
 ```
 
-## Inspect context, caching and search
+- The timeout example disables SDK retries and sets a 15-second network timeout. Add `--timeout 1` to try a shorter value. A timeout can interrupt the request.
+- The weather example validates both the tool arguments and the answer. The local tool returns fixed sample data. Ask for Fahrenheit and compare the JSON.
 
-These examples use `ANTHROPIC_API_KEY` and can incur charges. The cache examples send the cookbook README and style guide to Claude. The last script also uses Anthropic web search.
+## Read attachments
+
+These requests send the selected content to Anthropic. The image example above downloads the picture before sending it. Claude can fetch the PDF from its public URL. The other examples read [travel receipts](../../99_docs/sample_files/receipts.csv) and [a workshop itinerary](../../99_docs/sample_files/itinerary.md) from this checkout.
+
+```shell
+python cookbook/90_models/anthropic/csv_input.py
+python cookbook/90_models/anthropic/markdown_input.py
+python cookbook/90_models/anthropic/pdf_input_url.py
+```
+
+Look for £54 in total, including £42 for the train. The workshop starts with a station meeting at 09:00 on Friday, 8 hours and 10 minutes before the return train. Check the quantities in the PDF against the selected recipe.
+
+## Manage context and compare cache usage
+
+The first script asks Claude to clear earlier studio lookups while keeping one recent result. Birch has 18 seats. Look for three spare seats and compare the reported context edits. Claude can batch lookups or report no edits.
 
 ```shell
 python cookbook/90_models/anthropic/context_management.py
+```
+
+Each cache example sends this checkout’s cookbook README and style guide to Claude twice. Check your local changes before sharing them. Compare the printed cache write and read token counts. An eligible prefix can be reused, but zero counts are possible. Cache writes and reads have separate pricing.
+
+```shell
+python cookbook/90_models/anthropic/prompt_caching.py
+python cookbook/90_models/anthropic/prompt_caching_extended.py
 python cookbook/90_models/anthropic/prompt_caching_multi_block.py
 python cookbook/90_models/anthropic/prompt_caching_with_dynamic_block.py
+```
+
+- Compare the default cache duration with an explicit one-hour request.
+- The multi-block example sets separate breakpoints for tools and system text. Set `cache_tools = False` to try one-hour system blocks without a separate tool breakpoint. A one-hour breakpoint must come before any five-minute breakpoint.
+- The dynamic example adds an uncached UTC timestamp after the stable guide. Compare the times in the two answers.
+
+## Run hosted tools
+
+Anthropic hosts these tools. Check that your account supports them. The MCP example lets Anthropic contact the public DeepWiki server about the Agno repository.
+
+```shell
+python cookbook/90_models/anthropic/code_execution.py
+python cookbook/90_models/anthropic/mcp_connector.py
+python cookbook/90_models/anthropic/web_fetch.py
 python cookbook/90_models/anthropic/web_search.py
 ```
 
-- The studio lookup runs local tools. Look for the number of results Claude clears, which can vary with the tool calls.
-- The multi-block example uses a five-minute tool cache. Set `cache_tools = False` to try one-hour system blocks. A one-hour block must precede any five-minute block.
-- The dynamic example refreshes a UTC timestamp on every request. Compare cache reads and writes. A request may report zero cached tokens.
-- The search example asks about a Python release and prints the reported search count when available.
+- Ask for the population standard deviation of the numbers 1 through 10. It rounds to 2.872. The mean is 5.5.
+- Check the file link returned by DeepWiki. Keep the MCP server name and toolset name in sync.
+- Compare fetching one specified Wikipedia page with searching python.org for release notes. The search script prints the reported search count when available.

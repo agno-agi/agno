@@ -2,17 +2,18 @@
 
 from pathlib import Path
 
-from agno.agent import Agent
-from agno.media import File
-from agno.models.anthropic import Claude
-
 if __name__ == "__main__":
+    from agno.agent import Agent
+    from agno.media import File
+    from agno.models.anthropic import Claude
+
     cookbook = Path(__file__).resolve().parents[2]
     csv_path = cookbook / "99_docs/sample_files/receipts.csv"
 
-    agent = Agent(model=Claude(id="claude-sonnet-4-20250514"))
+    agent = Agent(model=Claude(id="claude-sonnet-4-6"))
 
     agent.print_response(
         "Sum the amount_gbp column and identify the largest expense.",
         files=[File(filepath=csv_path, mime_type="text/csv")],
+        stream=True,
     )

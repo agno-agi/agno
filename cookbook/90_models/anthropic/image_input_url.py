@@ -1,11 +1,11 @@
 """Identify a landmark from an image URL."""
 
-from agno.agent import Agent
-from agno.media import Image
-from agno.models.anthropic import Claude
-
 if __name__ == "__main__":
-    agent = Agent(model=Claude(id="claude-sonnet-4-20250514"))
+    from agno.agent import Agent
+    from agno.media import Image
+    from agno.models.anthropic import Claude
+
+    agent = Agent(model=Claude(id="claude-sonnet-4-6"))
 
     agent.print_response(
         "Which bridge is this? Point out two visible clues that support your answer.",

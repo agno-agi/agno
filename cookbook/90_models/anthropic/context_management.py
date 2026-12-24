@@ -3,16 +3,18 @@
 The model can group tool calls, so the number of edits may vary.
 """
 
-from agno.agent import Agent
-from agno.models.anthropic import Claude
+from typing import Literal
 
 
-def seats_available(studio: str) -> int:
+def seats_available(studio: Literal["Cedar", "Birch", "Elm"]) -> int:
     """Look up the seats left in one studio. Use Cedar, Birch or Elm."""
-    return {"cedar": 12, "birch": 18, "elm": 9}[studio.lower()]
+    return {"Cedar": 12, "Birch": 18, "Elm": 9}[studio]
 
 
 if __name__ == "__main__":
+    from agno.agent import Agent
+    from agno.models.anthropic import Claude
+
     agent = Agent(
         model=Claude(
             id="claude-sonnet-4-5",
@@ -33,7 +35,7 @@ if __name__ == "__main__":
     response = agent.run(
         "Check seats in Cedar, Birch and Elm one at a time. "
         "After each lookup, note whether the studio can host 15 people. "
-        "Which studio should I book?"
+        "Which studio should I book, and how many seats will be empty?"
     )
     response.raise_for_status()
     print(response.content)

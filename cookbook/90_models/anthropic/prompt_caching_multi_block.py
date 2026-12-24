@@ -6,16 +6,16 @@ prefix is long enough to cache.
 
 from pathlib import Path
 
-from agno.agent import Agent
-from agno.models.anthropic import Claude, SystemPromptBlock
-from agno.tools.calculator import CalculatorTools
-
 if __name__ == "__main__":
+    from agno.agent import Agent
+    from agno.models.anthropic import Claude, SystemPromptBlock
+    from agno.tools.calculator import CalculatorTools
+
     cookbook = Path(__file__).resolve().parents[2]
     guide = (cookbook / "STYLE_GUIDE.md").read_text(encoding="utf-8")
 
     # A one-hour cache cannot follow a five-minute tool cache.
-    # Set this to False to try one-hour system blocks without caching tools.
+    # Set this to False to try one-hour system blocks without a separate tool breakpoint.
     cache_tools = True
     agent = Agent(
         model=Claude(
@@ -28,7 +28,7 @@ if __name__ == "__main__":
                     text=guide, cache=True, ttl="5m" if cache_tools else "1h"
                 ),
                 SystemPromptBlock(
-                    text="The reader prefers short Python examples.", cache=False
+                    text="Use short Python examples for this reader.", cache=False
                 ),
             ],
         ),
@@ -40,6 +40,7 @@ if __name__ == "__main__":
         "How should I write agent instructions in a cookbook?",
         "If I review 4 scripts a day for 8 days, how many scripts is that? Use the calculator.",
     ):
+        print(question)
         response = agent.run(question)
         response.raise_for_status()
         print(response.content)
