@@ -5,9 +5,13 @@ summaries until the script exits. These features can make extra model calls.
 """
 
 from contextlib import closing
+from os import getenv
 from tempfile import TemporaryDirectory
 
 if __name__ == "__main__":
+    if getenv("OLLAMA_API_KEY"):
+        raise SystemExit("Unset OLLAMA_API_KEY for this local example.")
+
     from agno.agent import Agent
     from agno.db.sqlite import SqliteDb
     from agno.models.ollama import Ollama
@@ -17,7 +21,7 @@ if __name__ == "__main__":
         closing(SqliteDb(db_file=f"{directory}/chat.db")) as db,
     ):
         agent = Agent(
-            model=Ollama(id="qwen2.5:latest"),
+            model=Ollama(host="http://localhost:11434", id="qwen2.5:latest"),
             db=db,
             user_id="sam",
             update_memory_on_run=True,

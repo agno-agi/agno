@@ -1,38 +1,31 @@
-"""
-Ollama Basic
-============
+"""Ask the local Ollama chat API for a two-sentence story."""
 
-Cookbook example for `ollama/chat/basic.py`.
-"""
-
-from agno.agent import Agent, RunOutput  # noqa
-from agno.models.ollama import Ollama
 import asyncio
+from argparse import ArgumentParser
+from os import getenv
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(model=Ollama(id="llama3.1:8b"), markdown=True)
-
-# Get the response in a variable
-# run: RunOutput = agent.run("Share a 2 sentence horror story")
-# print(run.content)
-
-# Print the response in the terminal
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Sync ---
-    agent.print_response("Share a 2 sentence horror story")
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--stream", action="store_true", help="Print the answer as it arrives."
+    )
+    parser.add_argument(
+        "--async", dest="use_async", action="store_true", help="Use the async client."
+    )
+    args = parser.parse_args()
 
-    # --- Sync + Streaming ---
-    agent.print_response("Share a 2 sentence horror story", stream=True)
+    if getenv("OLLAMA_API_KEY"):
+        raise SystemExit("Unset OLLAMA_API_KEY for this local example.")
 
-    # --- Async ---
-    asyncio.run(agent.aprint_response("Share a breakfast recipe.", markdown=True))
+    from agno.agent import Agent
+    from agno.models.ollama import Ollama
 
-    # --- Async + Streaming ---
-    asyncio.run(agent.aprint_response("Share a 2 sentence horror story", stream=True))
+    agent = Agent(
+        model=Ollama(id="llama3.1:8b", host="http://localhost:11434"),
+    )
+    prompt = "Write a two-sentence mystery set in a greenhouse."
+
+    if args.use_async:
+        asyncio.run(agent.aprint_response(prompt, stream=args.stream))
+    else:
+        agent.print_response(prompt, stream=args.stream)

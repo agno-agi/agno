@@ -1,5 +1,26 @@
 # TEST_LOG
 
+## 2026-12-24 · Local model examples
+
+**Status:** PASS for offline checks in development and demo.
+
+**Description:** Imported every listed script in an empty directory without credentials. No requests, output or working-directory files on import. Ran the main blocks with test credentials and intercepted HTTP requests. No local model server, hosted service or external tool was contacted.
+
+**Result:**
+
+- `basic.py` and `tool_use.py` selected one mode per invocation. Each exercised sync, async and both streaming options. A fixture search result appeared in the follow-up request.
+- `set_client.py` used the supplied client’s 60-second timeout. `set_temperature.py` made two requests with temperatures 0.1 and 0.9.
+- `demo_phi4.py` and `demo_deepseek_r1.py` reached the native Chat endpoint. No generated code was executed. `demo_qwen.py` included fixture price and fundamentals results after two Yahoo Finance tool calls.
+- `demo_gemma.py` and `image_agent.py` sent fixture PNG bytes.
+- `db.py` ran twice with fresh temporary SQLite databases. Each second request included the room and the first reply. Both turns were saved.
+- `memory.py` created a lunch summary and saved a food preference through a tool call. Dinner received the preference without the lunch transcript. Temporary SQLite state disappeared on exit.
+- `knowledge.py` used `/api/embed` for fixture vectors, stored a recipe in temporary LanceDB and passed the retrieved cooking time and rice pairing to the model. Demo used development’s LanceDB.
+- `structured_output.py` parsed a typed movie script and rejected malformed output and a simulated request failure.
+- `retry.py` passed the chosen model ID and configured three retries or none. These checks covered a successful first call. The cloud flag required a key.
+- `ollama_cloud.py` selected the direct cloud endpoint with a fixture key for both streaming and non-streaming requests. All 14 local paths rejected a cloud key. A different `OLLAMA_HOST` did not redirect local requests.
+
+The Ollama SDK came from the local wheel cache (0.6.5).
+
 ## 2026-12-24 · Offline checks
 
 `python cookbook/scripts/check_cookbook_pattern.py --base-dir cookbook/90_models/ollama --recursive` passed. Ruff and mypy passed for the examples below.

@@ -4,9 +4,13 @@ Install lancedb and pull llama3.2 for both chat and embeddings.
 Leave OLLAMA_API_KEY unset to run locally.
 """
 
+from os import getenv
 from tempfile import TemporaryDirectory
 
 if __name__ == "__main__":
+    if getenv("OLLAMA_API_KEY"):
+        raise SystemExit("Unset OLLAMA_API_KEY for this local example.")
+
     from agno.agent import Agent
     from agno.knowledge.embedder.ollama import OllamaEmbedder
     from agno.knowledge.knowledge import Knowledge
@@ -18,7 +22,9 @@ if __name__ == "__main__":
             vector_db=LanceDb(
                 uri=f"{directory}/index",
                 table_name="recipes",
-                embedder=OllamaEmbedder(id="llama3.2", dimensions=3072),
+                embedder=OllamaEmbedder(
+                    host="http://localhost:11434", id="llama3.2", dimensions=3072
+                ),
             ),
         )
 
@@ -35,7 +41,7 @@ if __name__ == "__main__":
             )
 
         agent = Agent(
-            model=Ollama(id="llama3.2"),
+            model=Ollama(host="http://localhost:11434", id="llama3.2"),
             knowledge=knowledge,
             search_knowledge=True,
             instructions="""\

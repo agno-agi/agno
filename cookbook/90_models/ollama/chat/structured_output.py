@@ -1,5 +1,7 @@
 """Turn a story idea into a typed movie script with Ollama."""
 
+from os import getenv
+
 from agno.agent import Agent
 from pydantic import BaseModel, Field
 
@@ -14,10 +16,13 @@ class MovieScript(BaseModel):
 
 
 if __name__ == "__main__":
+    if getenv("OLLAMA_API_KEY"):
+        raise SystemExit("Unset OLLAMA_API_KEY for this local example.")
+
     from agno.models.ollama import Ollama
 
     agent = Agent(
-        model=Ollama(id="llama3.2"),
+        model=Ollama(host="http://localhost:11434", id="llama3.2"),
         instructions="Write a movie script based on the user's story idea.",
         output_schema=MovieScript,
     )
