@@ -72,6 +72,10 @@ Plain `mcp=True` exposes eight tools:
 | `session` | `get_sessions`, `get_session_runs` |
 | `lifecycle` | `continue_run`, `cancel_run` (also tagged `core`) -- opt in alongside exposed components with `lifecycle_tools=True`; use `default_tools=True, include_tags={"lifecycle"}` to serve just the pair |
 
+Set `OPENAI_API_KEY` on the server. The client uses FastMCP and defaults to
+`http://127.0.0.1:7777/mcp`. Leave `AGENTOS_MCP_URL` unset for this example.
+Each run can incur model charges. The server stores sessions in `tmp/mcp_basic.db`.
+
 Run the server and client in separate terminals:
 
 ```bash
@@ -79,8 +83,17 @@ Run the server and client in separate terminals:
 .venvs/demo/bin/python cookbook/05_agent_os/14_mcp/mcp_client.py
 ```
 
-The client calls the tools directly. It continues one confirmation-required
-run, cancels a second paused run, and reads the continued session from SQLite.
+The client lists tools and agents, then requests a simulated billing restart.
+Watch for `PAUSED`. It approves only that tool and service, prints the result
+and reads the saved run back. No service is restarted.
+
+Try a fresh run and request cancellation at the pause. The acknowledgement
+means the server received the request. Stop the server with Ctrl+C.
+
+```bash
+.venvs/demo/bin/python cookbook/05_agent_os/14_mcp/mcp_client.py --cancel
+```
+
 Run tools return a trimmed result by default: answer content plus
 `run_id`, `session_id`, `status`, and unresolved requirements when paused.
 
@@ -343,9 +356,13 @@ in a `finally` block. If interrupted before cleanup, the token expires in a day.
 .venvs/demo/bin/python cookbook/05_agent_os/14_mcp/secure_mcp.py --client
 ```
 
-The client targets `127.0.0.1:7777`. Look for HTTP 401 for the root key at
-`/mcp`, HTTP 400 for an untrusted host, the scoped tool names, a completed
-run and confirmation of revocation. Stop the server with Ctrl+C.
+The client targets `127.0.0.1:7777`. Look for the service principal,
+six tool names without session access, a message count, an answer and
+confirmation of revocation. Stop the server with Ctrl+C.
+
+You may see a startup warning about `authorization=False`. The service
+account middleware supplies the principal for this example without JWT
+authorization.
 
 The client authenticates `POST /service-accounts` with `OS_SECURITY_KEY`,
 receives the one-time `agno_pat_` value, and passes it to FastMCP as a bearer

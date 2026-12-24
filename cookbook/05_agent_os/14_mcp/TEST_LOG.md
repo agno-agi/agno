@@ -1,5 +1,35 @@
 # Test Log: 14_mcp
 
+### basic.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/14_mcp/basic.py`. Start the local MCP server and request a simulated billing restart.
+
+**Result:** Both environments paused before tool execution with temporary SQLite and simulated model responses. After confirmation the real tool returned its simulation result to the model.
+
+---
+
+### mcp_client.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/14_mcp/mcp_client.py`. Connect to basic.py and repeat with `--cancel`.
+
+**Result:** FastMCP discovered the agent, continued one paused run, read one saved run and acknowledged cancellation on a fresh run in both environments. Five nonmatching confirmation inputs were refused.
+
+---
+
+### secure_mcp.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/14_mcp/secure_mcp.py`. Start the protected server, then repeat the command with `--client`.
+
+**Result:** In both environments the local server rejected the root key at MCP and an untrusted host. A temporary account saw six tools and received a full run with messages. Revocation succeeded after both the simulated answer and a forced client error. No live model requests.
+
+---
+
 Tested on 2026-07-24 against Agno source commit
 `a463d3be3563d30d11d32d4f0f9dc23ccefdb4d2`.
 `agents_as_tools.py` first tested LIVE on 2026-08-27 on the
