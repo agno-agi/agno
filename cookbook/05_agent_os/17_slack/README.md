@@ -73,8 +73,10 @@ threads. The interface:
 - sets suggested prompts on the Messages tab when it opens (`app_home_opened`),
   when the app's Slack settings allow it (see Limits);
 - streams replies with task cards and status messages;
-- names a direct-message thread from its first message, once, so a title the
-  user changes is kept (Slack has thread titles only in direct messages);
+- names a direct-message thread from its first message on one line,
+  ending at a whole word within 50 characters, or from the file's name when the
+  message is only a file; once, so a title the user changes is kept (Slack has
+  thread titles only in direct messages);
 - stops a run when the user presses Stop (`agent_session_stopped`).
 
 Apps built on the older assistant view keep working. Keep the `assistant_view`

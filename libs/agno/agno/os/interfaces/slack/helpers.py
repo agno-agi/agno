@@ -1,3 +1,4 @@
+import re
 import time
 from collections import OrderedDict
 from ssl import SSLContext
@@ -22,6 +23,8 @@ REJECTED_LAYOUT_CODES = frozenset(
 )
 # Slack's streaming_state of a message whose stream is still open
 _STREAMING = "in_progress"
+# Slack markup in message text: <@U1>, <#C1|name>, <!here>, <!subteam^S1|@team>, <https://x|label>
+_SLACK_MARKUP = re.compile(r"<(?P<target>[^<>|]+)(?:\|(?P<label>[^<>]*))?>")
 
 
 def slack_error_code(exc: BaseException) -> Optional[str]:
@@ -700,8 +703,31 @@ async def stop_streams(async_client: Any, channel: str, messages: List[Dict[str,
                 pass
 
 
+def plain_text(text: str) -> str:
+    """A message's text for a title: markup is its label, but a mention without one stays, as Slack shows its name."""
+
+    def plain(match: "re.Match[str]") -> str:
+        target, label = match["target"], match["label"]
+        if target.startswith(("@", "#", "!subteam^")):
+            return label or f"<{target}>"
+        if target.startswith("!"):
+            return label or target[1:]
+        return label or target
+
+    # Slack escapes &, < and > in message text and reads them back in a title, so typed ones stay escaped
+    return _SLACK_MARKUP.sub(plain, text)
+
+
 async def set_title(async_client: Any, channel: str, thread_ts: str, text: str) -> None:
-    title = text[:50].strip() or "New conversation"
+    # The message, on one line, names the thread; a longer one ends at its last whole word
+    title = " ".join(text.replace("```", " ").split())
+    if len(title) > 50:
+        # The ellipsis counts toward the 50; a first word break too early would leave almost nothing
+        whole = title[:50].rpartition(" ")[0]
+        # A mention or an escaped character cut in half would show as raw markup
+        cut = whole if len(whole) >= 25 else re.sub(r"(<[^<>]*|&\w*)$", "", title[:49])
+        title = cut.rstrip() + "…"
+    title = title or "New conversation"
     try:
         await async_client.assistant_threads_setTitle(channel_id=channel, thread_ts=thread_ts, title=title)
     except Exception:

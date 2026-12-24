@@ -594,7 +594,7 @@ def test_slack_background_notices_and_status_replies(system, monkeypatch, case):
                 client = make_client()
                 stream = SlackStream(client, event, ctx)
                 state = StreamState(entity_type="team")
-                await _render(events(), event, client, ctx, state, stream, set_thread_title=False)
+                await _render(events(), event, client, ctx, state, stream)
                 await _finish(event, client, ctx, state, stream)
                 assert stream.ended
             elif case == "failed_reply":
