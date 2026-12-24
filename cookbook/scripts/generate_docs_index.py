@@ -43,6 +43,12 @@ MOVED_PREFIXES = {
     "cookbook/11_memory/": "cookbook/14_memory/",
     "cookbook/93_components/": "cookbook/05_agent_os/34_components/",
     "cookbook/data_labeling/": "cookbook/23_data_labeling/",
+    "cookbook/frameworks/00_quickstart/": "cookbook/93_frameworks/00_quickstart/",
+    "cookbook/frameworks/dspy/": "cookbook/93_frameworks/dspy/",
+    "cookbook/frameworks/langgraph/": "cookbook/93_frameworks/langgraph/",
+    "cookbook/frameworks/antigravity/": "cookbook/06_coding_agents/antigravity/",
+    "cookbook/frameworks/claude-agent-sdk/": "cookbook/06_coding_agents/claude-agent-sdk/",
+    "cookbook/frameworks/codex/": "cookbook/06_coding_agents/codex/",
     "cookbook/integrations/": "cookbook/92_integrations/",
     "cookbook/observability/": "cookbook/24_observability/",
 }

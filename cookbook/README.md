@@ -84,8 +84,11 @@ Try the [metrics desk](./01_examples/metrics_desk), give an agent
 ### Data Labeling
 [23_data_labeling](./23_data_labeling) — Agents for labeling, classification, and synthetic data generation, from single-label prompts to juries and DPO pair generation.
 
-### Harnesses and Other Frameworks
-[frameworks](./frameworks) — Run Claude, Codex, LangGraph, DSPy and Antigravity through Agno and AgentOS. Each integration keeps its starting examples, advanced patterns and test results together.
+### Coding agents
+[06_coding_agents](./06_coding_agents) — Use Claude, Codex or Antigravity to review a sample project. Then try coding agents in teams, workflows and AgentOS.
+
+### Other frameworks
+[93_frameworks](./93_frameworks) — Run LangGraph and DSPy components through Agno and AgentOS.
 
 ### Integrations
 [92_integrations](./92_integrations) — Partner integrations. [Parallel](https://parallel.ai) for web-scale search, extraction, and deep research; SurrealDB for agent memory.
