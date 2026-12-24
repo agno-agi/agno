@@ -1,50 +1,32 @@
-"""
-Openai Audio Output Agent
-=========================
+"""Keep a two-turn conversation in memory and save each reply separately."""
 
-Cookbook example for `openai/chat/audio_output_agent.py`.
-"""
+from base64 import b64decode
+from tempfile import NamedTemporaryFile
 
-from agno.agent import Agent, RunOutput  # noqa
-from agno.models.openai import OpenAIChat
-from agno.utils.audio import write_audio_to_file
+from agno.agent import Agent
 from agno.db.in_memory import InMemoryDb
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-# Provide the agent with the audio file and audio configuration and get result as text + audio
-agent = Agent(
-    model=OpenAIChat(
-        id="gpt-audio",
-        modalities=["text", "audio"],
-        audio={"voice": "sage", "format": "wav"},
-    ),
-    db=InMemoryDb(),
-    add_history_to_context=True,
-    markdown=True,
-)
-run_output: RunOutput = agent.run("Tell me a 5 second scary story")
-
-# Save the response audio to a file
-if run_output.response_audio:
-    write_audio_to_file(
-        audio=run_output.response_audio.content, filename="tmp/scary_story.wav"
-    )
-
-run_output: RunOutput = agent.run("What would be in a sequal of this story?")
-
-# Save the response audio to a file
-if run_output.response_audio:
-    write_audio_to_file(
-        audio=run_output.response_audio.content,
-        filename="tmp/scary_story_sequal.wav",
-    )
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
+from agno.models.openai import OpenAIChat
 
 if __name__ == "__main__":
-    pass
+    agent = Agent(
+        model=OpenAIChat(
+            id="gpt-audio",
+            modalities=["text", "audio"],
+            audio={"voice": "sage", "format": "wav"},
+        ),
+        db=InMemoryDb(),
+        add_history_to_context=True,
+    )
+    prompts = ("Tell me a five-second scary story.", "What happens in the sequel?")
+    for turn, prompt in enumerate(prompts, start=1):
+        reply = agent.run(prompt)
+        reply.raise_for_status()
+        if not reply.response_audio or not reply.response_audio.content:
+            raise RuntimeError(f"No audio returned for turn {turn}.")
+
+        data = b64decode(reply.response_audio.content, validate=True)
+        with NamedTemporaryFile(
+            prefix=f"story-{turn}-", suffix=".wav", delete=False
+        ) as output:
+            output.write(data)
+        print(f"Turn {turn} saved to {output.name}")

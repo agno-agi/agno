@@ -118,10 +118,16 @@ python cookbook/90_models/openai/chat/audio_input_agent.py recording.wav
 python cookbook/90_models/openai/chat/audio_input_and_output_multi_turn.py recording.wav
 ```
 
-### 13. Run Agent that generates audio
+### 13. Inspect spoken replies
+
+Both scripts use `gpt-audio` through Chat Completions and can incur charges.
+They print new WAV paths in the system temporary directory. The first script
+saves a story and its sequel separately. The second prints the transcript
+as it arrives, then shows the run metrics and saves the completed reply.
 
 ```shell
 python cookbook/90_models/openai/chat/audio_output_agent.py
+python cookbook/90_models/openai/chat/audio_output_stream.py
 ```
 
 ### 14. Run Agent that returns web search citations

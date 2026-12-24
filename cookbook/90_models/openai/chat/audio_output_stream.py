@@ -1,73 +1,46 @@
-"""
-Openai Audio Output Stream
-==========================
+"""Print the spoken transcript as it arrives and save the completed reply."""
 
-Cookbook example for `openai/chat/audio_output_stream.py`.
-"""
+from base64 import b64decode
+from tempfile import NamedTemporaryFile
 
-import base64
-import wave
-from typing import Iterator
-
-from agno.agent import Agent, RunOutputEvent  # noqa
-from agno.db.in_memory import InMemoryDb
+from agno.agent import Agent
 from agno.models.openai import OpenAIChat
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-# Audio Configuration
-SAMPLE_RATE = 24000  # Hz (24kHz)
-CHANNELS = 1  # Mono (Change to 2 if Stereo)
-SAMPLE_WIDTH = 2  # Bytes (16 bits)
-
-# Provide the agent with the audio file and audio configuration and get result as text + audio
-agent = Agent(
-    model=OpenAIChat(
-        id="gpt-audio",
-        modalities=["text", "audio"],
-        audio={
-            "voice": "alloy",
-            "format": "pcm16",
-        },  # Only pcm16 is supported with streaming
-    ),
-    db=InMemoryDb(),
-)
-output_stream: Iterator[RunOutputEvent] = agent.run(
-    "Tell me a 10 second story", stream=True
-)
-
-filename = "tmp/response_stream.wav"
-
-# Open the file once in append-binary mode
-with wave.open(str(filename), "wb") as wav_file:
-    wav_file.setnchannels(CHANNELS)
-    wav_file.setsampwidth(SAMPLE_WIDTH)
-    wav_file.setframerate(SAMPLE_RATE)
-
-    # Iterate over generated audio
-    for response in output_stream:
-        response_audio = response.response_audio  # type: ignore
-        if response_audio:
-            if response_audio.transcript:
-                print(response_audio.transcript, end="", flush=True)
-            if response_audio.content:
-                try:
-                    pcm_bytes = response_audio.content
-                    pcm_bytes = base64.b64decode(pcm_bytes)
-                    wav_file.writeframes(pcm_bytes)
-                except Exception as e:
-                    print(f"Error decoding audio: {e}")
-print()
-print(f"Saved audio to {filename}")
-
-print("Metrics:")
-print(agent.get_last_run_output().metrics)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
+from agno.run.agent import RunCompletedEvent, RunContentEvent, RunErrorEvent
+from agno.utils.audio import pcm_to_wav_bytes
 
 if __name__ == "__main__":
-    pass
+    agent = Agent(
+        model=OpenAIChat(
+            id="gpt-audio",
+            modalities=["text", "audio"],
+            audio={"voice": "alloy", "format": "pcm16"},
+        ),
+    )
+    frames = bytearray()
+    for event in agent.run(
+        "Tell me a ten-second story.", stream=True, stream_events=True
+    ):
+        if isinstance(event, RunErrorEvent):
+            raise SystemExit(event.content or "The request failed.")
+        if isinstance(event, RunCompletedEvent) and event.metrics:
+            print("\nRun metrics", event.metrics)
+        if not isinstance(event, RunContentEvent) or not event.response_audio:
+            continue
+
+        chunk = event.response_audio
+        if chunk.transcript:
+            print(chunk.transcript, end="", flush=True)
+        if chunk.content:
+            frames.extend(b64decode(chunk.content, validate=True))
+    print()
+
+    if not frames:
+        raise RuntimeError("The stream returned no audio.")
+
+    # Wrap the short PCM stream once, after the request has finished.
+    data = pcm_to_wav_bytes(bytes(frames), channels=1, sample_width=2, rate=24000)
+    with NamedTemporaryFile(
+        prefix="story-stream-", suffix=".wav", delete=False
+    ) as output:
+        output.write(data)
+    print("Saved reply", output.name)

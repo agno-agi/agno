@@ -1,5 +1,25 @@
 # TEST_LOG
 
+### audio_output_agent.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Save a short story and its sequel separately. Run from the repository root with `.venvs/demo/bin/python cookbook/90_models/openai/chat/audio_output_agent.py`.
+
+**Result:** Two offline runs each sent the first reply reference with the follow-up and routed the two placeholder responses to separate destinations. Both environments used simulated HTTP, conversion and file output. Missing or invalid data and a provider error stopped before writing. No audio was generated or played.
+
+---
+
+### audio_output_stream.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Inspect a transcript while a reply streams. Run from the repository root with `.venvs/demo/bin/python cookbook/90_models/openai/chat/audio_output_stream.py`.
+
+**Result:** Two offline runs printed transcript fragments and metrics. The simulated converter received the two placeholder chunks in order and the script reported one destination. Both environments used simulated HTTP, conversion and file output. Missing or invalid data and a provider error stopped before writing. No audio was generated or played.
+
+---
+
 ### agent_flex_tier.py
 
 **Status:** PASS (offline, 24 December 2026)
