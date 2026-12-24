@@ -1,29 +1,24 @@
-"""Seltz Tools Example.
+"""Compare museum opening hours using Seltz results."""
 
-Run `pip install seltz agno openai python-dotenv` to install dependencies.
-"""
+from os import environ
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
-from agno.tools.seltz import SeltzTools
-from dotenv import load_dotenv
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-
-load_dotenv()
-
-agent = Agent(
-    model=OpenAIResponses(id="gpt-5.2"),
-    tools=[SeltzTools(show_results=True)],
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    agent.print_response("Search for current AI safety reports", markdown=True)
+    from agno.tools.seltz import SeltzTools
+
+    if not environ.get("SELTZ_API_KEY"):
+        raise SystemExit("Set SELTZ_API_KEY before running this example.")
+
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        tools=[SeltzTools(max_results=5, show_results=True)],
+        instructions="""\
+Search for official museum pages. Give each museum's Saturday hours and source URL.
+Flag missing or ambiguous hours instead of guessing.
+""",
+    )
+    agent.print_response(
+        "Can I visit both the Science Museum and the V&A in London on Saturday afternoon?",
+        stream=True,
+    )

@@ -1,5 +1,129 @@
 # Test Log
 
+## Search and page extraction, 24 December 2026
+
+In development and demo, the examples used real Agno toolkits with simulated services and streamed model responses. Each run verified the selected tool, the data sent back to the model and the visible answer. The eight keyed examples also stopped on missing credentials. No live service, provider, browser or external page was tested.
+
+### duckduckgo_tools.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/91_tools/duckduckgo_tools.py`. Find the official Python tutorial with three DuckDuckGo results.
+
+**Result:** The web search kept the three-result limit even when asked for more.
+
+---
+
+### duckduckgo_tools_advanced.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/91_tools/duckduckgo_tools_advanced.py`. Search UK news from the past week for rail projects.
+
+**Result:** The news request used the UK region and weekly window and kept its four-result limit.
+
+---
+
+### linkup_tools.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/91_tools/linkup_tools.py`. Collect sources about swimming in the Seine.
+
+**Result:** The Linkup adapter received the key, standard depth and searchResults option. The Linkup SDK was simulated.
+
+---
+
+### searchapi_tools.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/91_tools/searchapi_tools.py`. Compare a web guide with a YouTube tutorial on the same topic.
+
+**Result:** The default used Google. With `--video` the YouTube tool returned three of five results. A request error reached the second model call.
+
+---
+
+### seltz_tools.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/91_tools/seltz_tools.py`. Compare museum opening hours using Seltz results.
+
+**Result:** The Seltz request asked for five results. The model received the parsed document.
+
+---
+
+### valyu_tools.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/91_tools/valyu_tools.py`. Find research on attention or look inside a single paper.
+
+**Result:** Verified academic source filters and `--paper` with a single arXiv URL.
+
+---
+
+### agentql_tools.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/91_tools/agentql_tools.py`. Read the visible text on a sample page in Chromium.
+
+**Result:** A simulated browser visited the requested page. The adapter extracted text and handled a navigation failure.
+
+---
+
+### brightdata_tools.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/91_tools/brightdata_tools.py`. Fetch a single page as Markdown through a Bright Data Web Unlocker zone.
+
+**Result:** The request used the Markdown format and the default Web Unlocker zone. Only the Markdown tool was exposed.
+
+---
+
+### crawl4ai_tools.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/91_tools/crawl4ai_tools.py`. Compare the same page with and without content pruning.
+
+**Result:** Compared pruning and `--raw` using the real browser configuration and a simulated crawler. Checked truncation and a page failure.
+
+---
+
+### firecrawl_tools.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/91_tools/firecrawl_tools.py`. Scrape a single page or opt in to a small crawl.
+
+**Result:** The default scraped a single page. With `--crawl` the fixture received a two-page limit.
+
+---
+
+### scrapegraph_tools.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/91_tools/scrapegraph_tools.py`. Read the same heading from structured data, Markdown or HTML.
+
+**Result:** Fields, Markdown and HTML exposed one tool each. The fields tool also reported a simulated failure.
+
+---
+
+### trafilatura_tools.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/91_tools/trafilatura_tools.py`. Compare clean article text with an extraction that includes metadata.
+
+**Result:** The real parser processed local HTML. The `--metadata` run included the author and the text run omitted it.
+
+---
+
 ### scheduler_tools.py
 
 **Status:** PASS (offline, 24 December 2026)

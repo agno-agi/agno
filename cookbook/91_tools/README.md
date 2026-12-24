@@ -11,6 +11,32 @@ Examples for using and creating tools in Agno.
 | **MCP Tools** | Model Context Protocol servers |
 | **Async Tools** | Async tool execution |
 
+## Search the web or read a page
+
+Run from the repository root with `OPENAI_API_KEY` set. Model calls and hosted tools can incur charges. Each script sends its question or URL to the relevant provider. Use public pages you have permission to read.
+
+```bash
+uv pip install agno openai ddgs
+python cookbook/91_tools/duckduckgo_tools.py
+```
+
+Look for a link to the official Python tutorial. Change the question to look for a different language. For the other examples, install the listed packages alongside `agno` and `openai`. Set any additional key in the environment.
+
+| Example | Packages | Additional key | What to try |
+| --- | --- | --- | --- |
+| [Find a Python tutorial](duckduckgo_tools.py) | `ddgs` | None | Look for a link to the official Python tutorial. Try changing the programming language. |
+| [Filter recent news](duckduckgo_tools_advanced.py) | `ddgs` | None | Compare the weekly results with a one-day window by changing `timelimit` to `d`. |
+| [Find sources with Linkup](linkup_tools.py) | `linkup-sdk` | `LINKUP_API_KEY` | Look for a source next to each claim. Try changing the question to ask about river water monitoring. |
+| [Choose a SearchAPI engine](searchapi_tools.py) | `requests` | `SEARCHAPI_API_KEY` | Run again with `--video` to replace Google web search with YouTube. The agent gets one search tool per run. |
+| [Read Seltz results](seltz_tools.py) | `seltz` | `SELTZ_API_KEY` | Compare the logged search results with the answer. Change the day and check whether both pages cover it. |
+| [Search papers with Valyu](valyu_tools.py) | `valyu` | `VALYU_API_KEY` | Run with `--paper` to ask about multi-head attention within a specific paper. |
+| [Read a page with AgentQL](agentql_tools.py) | `agentql playwright` | `AGENTQL_API_KEY` | Install Chromium with `python -m playwright install chromium`. This opens a visible browser. Look for the Example Domain heading. |
+| [Read Markdown with Bright Data](brightdata_tools.py) | `requests` | `BRIGHT_DATA_API_KEY` | Use an active Web Unlocker zone. Set `BRIGHT_DATA_WEB_UNLOCKER_ZONE` if its name differs from `web_unlocker1`. Check the link in the answer against the page. |
+| [Trim a page with Crawl4AI](crawl4ai_tools.py) | `crawl4ai playwright` | None | Install Chromium with `python -m playwright install chromium`. Try `--raw` to disable pruning while keeping the same character limit. |
+| [Read one page with Firecrawl](firecrawl_tools.py) | `firecrawl-py` | `FIRECRAWL_API_KEY` | The default reads one page. `--crawl` submits a crawl with a requested limit of two pages and can consume extra credits. |
+| [Choose an extraction format](scrapegraph_tools.py) | `scrapegraph-py` | `SGAI_API_KEY` | Compare the default structured fields with `--format markdown` or `--format html`. Check that each format yields the same heading. |
+| [Extract article text with Trafilatura](trafilatura_tools.py) | `trafilatura` | None | Use `--metadata` for JSON with metadata. Compare the details available in each result. |
+
 ## Write a tool or use a toolkit
 
 Install `agno`, `openai` and `httpx` and set `OPENAI_API_KEY`. Run from the repository root. Model calls can incur charges. The examples read public Hacker News stories.

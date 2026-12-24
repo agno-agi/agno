@@ -1,50 +1,40 @@
-"""
-This cookbook demonstrates how to use the Valyu Toolkit for academic and web search.
+"""Find research on attention or look inside a single paper."""
 
-Prerequisites:
-- Install: uv pip install valyu
-- Get API key: https://platform.valyu.network
-- Set environment variable: export VALYU_API_KEY with your api key or pass the api key while initializing the toolkit
-"""
+from argparse import ArgumentParser
+from os import environ
 
 from agno.agent import Agent
-from agno.tools.valyu import ValyuTools
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-
-agent = Agent(
-    tools=[ValyuTools()],
-    markdown=True,
-)
-
-# Example 1: Basic Academic Paper Search
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    agent.print_response(
-        "What are the latest safety mechanisms and mitigation strategies for CRISPR off-target effects?",
-        markdown=True,
-    )
+    from agno.tools.valyu import ValyuTools
 
-    # Example 2: Focused ArXiv Search with Date Filtering
-    agent.print_response(
-        "Search for transformer architecture papers published between June 2023 and January 2024, focusing on attention mechanisms",
-        markdown=True,
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--paper", action="store_true", help="Search inside Attention Is All You Need."
     )
+    args = parser.parse_args()
 
-    # Example 3: Search Within Specific Paper
-    agent.print_response(
-        "Search within the paper https://arxiv.org/abs/1706.03762 for details about the multi-head attention mechanism architecture",
-        markdown=True,
+    if not environ.get("VALYU_API_KEY"):
+        raise SystemExit("Set VALYU_API_KEY before running this example.")
+
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        tools=[
+            ValyuTools(
+                enable_academic_search=not args.paper,
+                enable_web_search=False,
+                enable_paper_search=args.paper,
+                max_results=3,
+            )
+        ],
+        instructions="""\
+Use the available research tool and support the answer with the returned paper links.
+If the search fails, explain what you could not check.
+""",
     )
-
-    # Example 4: Search Web
     agent.print_response(
-        "What are the main developments in large language model reasoning capabilities published in 2024?",
-        markdown=True,
+        "How does multi-head attention work in https://arxiv.org/abs/1706.03762?"
+        if args.paper
+        else "Find three papers about attention mechanisms in machine translation.",
+        stream=True,
     )
