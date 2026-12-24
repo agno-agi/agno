@@ -1,5 +1,15 @@
 # Test Log -- 08_guardrails
 
+### prompt_injection.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/02_agents/08_guardrails/prompt_injection.py`. Run the default example, then append `"Why is the sky blue?"`.
+
+**Result:** In both environments, four matching phrases stopped before any model request. With simulated model responses, the clean question returned a science explanation.
+
+---
+
 **Tested:** 2026-02-13
 **Environment:** .venvs/demo/bin/python, pgvector: running
 

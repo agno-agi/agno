@@ -1,3 +1,15 @@
+# Team guardrails
+
+### prompt_injection.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/03_teams/18_guardrails/prompt_injection.py`. Run the default example, then append `"Why is the sky blue?"`.
+
+**Result:** In both environments, four matching phrases stopped before any model request. With simulated model responses, the leader delegated to the teacher and used its response.
+
+---
+
 # Validation run 2026-02-15T00:42:44
 
 ## Pattern Check

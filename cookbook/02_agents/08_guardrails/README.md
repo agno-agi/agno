@@ -17,3 +17,17 @@ Examples for input/output safety checks and policy enforcement.
 
 ## Run
 - `.venvs/demo/bin/python cookbook/02_agents/<directory>/<file>.py`
+
+## Check a question for prompt injection
+
+Check a science question before the model runs.
+
+Set `OPENAI_API_KEY` in an activated environment. The default question matches a configured phrase. The second command can incur model charges.
+
+```bash
+uv pip install -U agno openai
+python cookbook/02_agents/08_guardrails/prompt_injection.py
+python cookbook/02_agents/08_guardrails/prompt_injection.py "Why is the sky blue?"
+```
+
+Look for a rejected run followed by a short explanation. The guardrail checks input for literal phrases. It can flag harmless questions and miss differently worded requests.
