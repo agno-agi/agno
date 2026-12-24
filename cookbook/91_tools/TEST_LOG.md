@@ -1,5 +1,15 @@
 # Test Log
 
+### scheduler_tools.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/91_tools/scheduler_tools.py`. Identify a paused routine with `list_schedules`.
+
+**Result:** Two runs in development and two in demo read the disabled Friday recap from separate temporary databases. Only the list tool was exposed to the scripted model. No live OpenAI request or scheduled dispatch.
+
+---
+
 ## Read-only integration defaults, 24 December 2026
 
 Each example imported without credentials and ran twice per scenario in both environments with scripted model responses. No external service was contacted.

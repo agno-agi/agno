@@ -15,6 +15,16 @@ Examples for using and creating tools in Agno.
 
 Install `agno`, `openai` and `httpx` and set `OPENAI_API_KEY`. Run from the repository root. Model calls can incur charges. The examples read public Hacker News stories.
 
+### [Review paused schedules](scheduler_tools.py)
+
+Install `agno[scheduler]` and `sqlalchemy` too. Ask an agent to inspect a paused Friday recap in temporary SQLite. Its only tool lists schedules. The model call can incur charges. No scheduler runs.
+
+```bash
+python cookbook/91_tools/scheduler_tools.py
+```
+
+Look for Friday at 16:00 UTC. Change the cron expression to try another time. To create a schedule from a request, run the [AgentOS scheduling preview](../05_agent_os/12_scheduler/README.md#schedulertools).
+
 ### [Use a Python function as a tool](python_function_as_tool.py)
 
 Agno exposes the function signature and docstring to the model. The function limits each lookup to five stories and links to the discussions. Try asking for two.
