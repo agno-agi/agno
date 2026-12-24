@@ -124,5 +124,5 @@ Use learned knowledge for:
 - Insights that should transfer across users
 
 For user profiles, entity memory, decision logs, and custom learning stores,
-continue with cookbook/08_learning.
+continue with cookbook/15_learning.
 """

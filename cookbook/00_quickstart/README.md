@@ -181,5 +181,5 @@ Use [`TEST_PROMPT.md`](TEST_PROMPT.md) for the live behavioral test plan and
 - [Workflows](../04_workflows) — conditions, loops, routers, and parallel steps
 - [AgentOS](../05_agent_os) — production runtime, interfaces, and deployment
 - [Knowledge](../07_knowledge) — readers, chunking, embedders, and vector databases
-- [Learning](../08_learning) — profiles, entity memory, learned knowledge, and decision logs
+- [Learning](../15_learning) — profiles, entity memory, learned knowledge, and decision logs
 - [Agno documentation](https://docs.agno.com)

@@ -10,7 +10,7 @@ Give the reader one useful thing to try. They should be able to run the file, se
 | [Team](03_teams/01_quickstart/01_basic_coordination.py) | How a planner and a writer collaborate on a workshop invitation |
 | [Workflow](04_workflows/01_basic_workflows/01_sequence_of_steps/sequence_of_steps.py) | How the first step selects changes and the second writes release notes |
 | [AgentOS](05_agent_os/basic.py) | How to serve a documentation agent and find it in `/config` |
-| [Learning](08_learning/00_quickstart/01_always_learn.py) | What the agent saves and recalls across two sessions |
+| [Learning](15_learning/00_quickstart/01_always_learn.py) | What the agent saves and recalls across two sessions |
 
 ## Write the script
 

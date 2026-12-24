@@ -46,7 +46,7 @@ Try the [metrics desk](./01_examples/metrics_desk), give an agent
 [07_knowledge](./07_knowledge) — Give your agents information to search at runtime. Covers chunking strategies (semantic, recursive, agentic), embedders, vector databases, hybrid search, and loading from URLs, S3, GCS, YouTube, PDFs, and more.
 
 ### Learning
-[08_learning](./08_learning) — Unified learning system for agents. Decision logging, preference tracking, and continuous improvement.
+[15_learning](./15_learning) — Unified learning system for agents. Decision logging, preference tracking, and continuous improvement.
 
 ### Evals
 [09_evals](./09_evals) — Measure what matters: accuracy (LLM-as-judge), performance (latency, memory), reliability (expected tool calls), and agent-as-judge patterns.

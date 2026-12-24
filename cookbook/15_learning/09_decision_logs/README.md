@@ -1,0 +1,21 @@
+# Decision logs
+
+Inspect the recommendation, alternatives and reasoning. The second example searches for an earlier decision before attaching the outcome.
+
+From the repository root, follow the [setup guide](../README.md#setup) and set `OPENAI_API_KEY`. Pick a script to run.
+
+### [01_basic_decision_log.py](01_basic_decision_log.py)
+
+Ask the agent to log a recommendation and compare the alternatives.
+
+```bash
+.venvs/demo/bin/python cookbook/15_learning/09_decision_logs/01_basic_decision_log.py
+```
+
+### [02_record_outcomes.py](02_record_outcomes.py)
+
+Record an engineering decision and attach its outcome in another session.
+
+```bash
+.venvs/demo/bin/python cookbook/15_learning/09_decision_logs/02_record_outcomes.py
+```
