@@ -40,6 +40,24 @@ The examples use the current `mcp=` / `MCPConfig` API. The deprecated
 spellings (`mcp_server=`, `MCPServerConfig`, `enable_builtin_tools`) are still
 accepted as silent aliases.
 
+## Inspect an order tool over HTTP
+
+[Inspect tools](inspect_tools.py) serves one local function with two sample orders. It needs the MCP dependencies. No model key or order service is needed.
+
+```bash
+uv pip install -e 'libs/agno[os,mcp]' httpx
+python cookbook/05_agent_os/14_mcp/inspect_tools.py
+```
+
+In a second terminal, leave `AGENTOS_URL` unset. Get the input schema from the server card and run the tool over HTTP.
+
+```bash
+python cookbook/05_agent_os/14_mcp/inspect_tools.py --client
+python cookbook/05_agent_os/14_mcp/inspect_tools.py --client --order A102
+```
+
+Look for the required `order_id`, then compare “Out for delivery” with “Arrives Friday”. Try an unknown order. Stop the server with Ctrl+C.
+
 ## Default MCP tools
 
 When MCP is enabled, the startup panel shows its endpoint below the OS address.

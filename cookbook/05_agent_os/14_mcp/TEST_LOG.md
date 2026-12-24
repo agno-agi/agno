@@ -548,3 +548,13 @@ Example command `.venvs/demo/bin/python cookbook/05_agent_os/14_mcp/secure_mcp.p
 **Result:** The key alone received 401 at /mcp. An untrusted host received 400. A temporary principal accessed six core tools and a full result. Revocation was verified in the account list after success and an injected failure. No listener opened.
 
 ---
+
+### inspect_tools.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/05_agent_os/14_mcp/inspect_tools.py` on loopback and through the local app in both environments.
+
+**Result:** The card listed order_id. A101 and A102 returned distinct results. An unknown order returned a friendly message. No external service or model was used. The framework tests cover malformed requests, tool errors and timeouts.
+
+---
