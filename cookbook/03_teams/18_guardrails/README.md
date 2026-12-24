@@ -1,18 +1,21 @@
-# guardrails
+# Team guardrails
 
-Examples for team workflows in guardrails.
+## Moderate a classroom question
 
-## Prerequisites
+Run from the repository root in an activated environment. Install the dependencies and set `OPENAI_API_KEY`. Model requests can incur charges. Use sample data.
 
-- Load environment variables (for example, OPENAI_API_KEY) via direnv allow.
-- Use .venvs/demo/bin/python to run cookbook examples.
-- Some examples require additional services (for example PostgreSQL, LanceDB, or Infinity server) as noted in file docstrings.
+```bash
+uv pip install -e libs/agno openai
+```
 
-## Files
+```bash
+python cookbook/03_teams/18_guardrails/openai_moderation.py
+python cookbook/03_teams/18_guardrails/openai_moderation.py --focused
+```
 
-- openai_moderation.py - Demonstrates openai moderation.
-- pii_detection.py - Demonstrates pii detection.
-- prompt_injection.py - Demonstrates prompt injection.
+The first command checks all moderation categories before the team leader can consult the science teacher. A policy rejection or an unavailable check stops the run before generation. Look for `COMPLETED` and an answer, or `ERROR` without an answer. The second command checks only the `violence` and `hate` flags for the sample text. Other flags alone can pass in this mode.
+
+To include a picture, use `--image classroom.jpg` with a public, non-sensitive JPEG you can share. This uploads the image to OpenAI for moderation and, if accepted, generation. Images always use the default categories.
 
 ## Block or mask an email address
 

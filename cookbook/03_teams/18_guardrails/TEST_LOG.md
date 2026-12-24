@@ -1,5 +1,19 @@
 # Team guardrails
 
+## Offline checks on 24 December 2026
+
+The development and demo interpreters ran each example with simulated OpenAI responses in a temporary directory. Imports made no requests. Ruff, mypy and the cookbook pattern check passed. No live API calls were made.
+
+### openai_moderation.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Moderate a question before the team delegates. Entry point `python cookbook/03_teams/18_guardrails/openai_moderation.py`.
+
+**Result:** Both interpreters passed 15 simulated runs and two argument checks. Rejections, service errors and empty moderation results stopped before generation. A flag outside the selected pair passed only in focused mode. Inert JPEG marker bytes reached both intercepted requests. A non-JPEG and conflicting options stopped before any request. Accepted requests exercised a leader, teacher and final reply.
+
+---
+
 ### pii_detection.py
 
 **Status:** PASS (offline, 24 December 2026)

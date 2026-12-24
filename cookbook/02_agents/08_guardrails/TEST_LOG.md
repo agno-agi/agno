@@ -1,5 +1,29 @@
 # Test Log -- 08_guardrails
 
+## Offline checks on 24 December 2026
+
+The development and demo interpreters ran each example with simulated OpenAI responses in a temporary directory. Imports made no requests. Ruff, mypy and the cookbook pattern check passed. No live API calls were made.
+
+### openai_moderation.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Moderate a question before asking the agent. Entry point `python cookbook/02_agents/08_guardrails/openai_moderation.py`.
+
+**Result:** Both interpreters passed 15 simulated runs and two argument checks. Rejections, service errors and empty moderation results stopped before generation. A flag outside the selected pair passed only in focused mode. Inert JPEG marker bytes reached both intercepted requests. A non-JPEG and conflicting options stopped before any request.
+
+---
+
+### mixed_hooks.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Log only request length before checking for personal details. Entry point `python cookbook/02_agents/08_guardrails/mixed_hooks.py`.
+
+**Result:** The email stopped the run without a model request. The clean question reached the model. A simulated generation failure returned ERROR without a reply. The synthetic address stayed out of captured output and requests.
+
+---
+
 ### pii_detection.py
 
 **Status:** PASS (offline, 24 December 2026)
