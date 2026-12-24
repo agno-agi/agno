@@ -34,8 +34,7 @@ Present both with sources. Report missing information and avoid investment advic
     show_members_responses=True,
 )
 
-question = "Show the latest available NVDA price and one recent headline about the "
-"company."
+question = "Show the latest NVDA price and a recent headline about NVIDIA."
 
 
 async def render_stream() -> None:

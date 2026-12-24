@@ -28,7 +28,7 @@ Imports, Ruff formatting, lint, import order, scoped mypy and the cookbook patte
 
 `python cookbook/03_teams/08_streaming/team_streaming.py events`
 
-**Result:** Sync, async and event modes each invoked the two fixture tools and displayed both chunks. A simulated provider failure in event mode raised a runtime error.
+**Result:** After correcting the split question, all three modes sent the full request for the NVDA price and a headline about NVIDIA. Sync, async and event modes each invoked the two fixture tools and displayed both chunks. A simulated provider failure in event mode raised a runtime error.
 
 ## Earlier checks
 
