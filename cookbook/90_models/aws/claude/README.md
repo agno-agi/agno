@@ -1,100 +1,46 @@
-# AWS Bedrock Anthropic Claude
+# Claude on Amazon Bedrock
 
-[Models overview](https://docs.anthropic.com/claude/docs/models-overview)
+`Claude` from `agno.models.aws` uses the Anthropic Bedrock client. The basic and search examples select a global Claude Sonnet inference profile. Check [AWS credentials and region](../README.md) before running these commands from the repository root. Model calls can incur charges.
 
-> Note: Fork and clone this repository if needed
+## Ask for a story
 
-### 1. Create and activate a virtual environment
-
-```shell
-python3 -m venv ~/.venvs/aienv
-source ~/.venvs/aienv/bin/activate
-```
-
-### 2. Export your AWS Credentials
-
-```shell
-export AWS_ACCESS_KEY_ID=***
-export AWS_SECRET_ACCESS_KEY=***
-export AWS_REGION=***
-```
-
-Alternatively, you can use an AWS profile:
-
-```python
-import boto3
-session = boto3.Session(profile_name='MY-PROFILE')
-agent = Agent(
-    model=Claude(id="anthropic.claude-3-5-sonnet-20240620-v1:0", session=session),
-    markdown=True
-)
-```
-
-### 3. Install libraries
-
-```shell
-uv pip install -U anthropic ddgs agno
-```
-
-### 4. Run basic agent
-
-```shell
+```bash
+uv pip install agno 'anthropic[bedrock]' boto3
 python cookbook/90_models/aws/claude/basic.py
 ```
 
-### 5. Run Agent with Tools
+Run one mode at a time. Add `--stream` to print text as it arrives,
+`--async` to use the async client or both to stream asynchronously.
 
-- DuckDuckGo Search
+## Search or request a typed response
 
-```shell
-python cookbook/90_models/aws/claude/tool_use.py
-```
+[tool_use.py](tool_use.py) can send search queries to external services using `ddgs`.
+Check the sources it cites. [structured_output.py](structured_output.py) validates a film idea and prints JSON.
 
-### 6. Run Agent that returns structured output
-
-```shell
+```bash
+uv pip install ddgs
+python cookbook/90_models/aws/claude/tool_use.py --stream
 python cookbook/90_models/aws/claude/structured_output.py
 ```
 
-### 7. Run Agent that uses storage
+## Try a follow-up or a knowledge lookup
 
-Use a temporary SQLite database to keep a workshop conversation together. Change the room in the first prompt and check the answer to the second.
+[db.py](db.py) saves two turns in a temporary SQLite database. Change the room in the first turn and check the answer to the second. The script removes its database when it exits.
 
-```shell
+```bash
 uv pip install sqlalchemy
 python cookbook/90_models/aws/claude/db.py
 ```
 
-### 8. Run Agent that uses knowledge
+[knowledge.py](knowledge.py) indexes a short recipe in a temporary LanceDB directory. Set `OPENAI_API_KEY` for the OpenAI embedder. The recipe and question go to OpenAI for embedding and the retrieved text goes to Bedrock. Both services may charge for requests. Look for an eleven-minute simmer and lime zest added off the heat.
 
-Set `OPENAI_API_KEY` for the OpenAI embedder. Embedding and model requests can incur charges. The script indexes a short curry recipe in a temporary LanceDB folder. Change the cooking time and check the answer.
-
-```shell
+```bash
 uv pip install lancedb openai
 python cookbook/90_models/aws/claude/knowledge.py
 ```
 
-### 9. Adaptive Thinking with `output_config`
+## Other Claude features
 
-For Claude 4.6 Bedrock models that support adaptive thinking, use `output_config` to control thinking depth via the `effort` parameter:
-
-```shell
-python cookbook/90_models/aws/claude/adaptive_thinking.py
-```
-
-```python
-from agno.models.aws import Claude
-
-model = Claude(
-    id="anthropic.claude-sonnet-4-6-20250514-v1:0",
-    max_tokens=4096,
-    thinking={"type": "adaptive"},
-    output_config={"effort": "high"},
-)
-```
-
-**Valid effort values:**
-- `"low"` - Most efficient, significant token savings
-- `"medium"` - Balanced approach with moderate savings
-- `"high"` - Default, high capability for complex reasoning
-- `"max"` - Absolute maximum capability (Opus 4.6 only)
+To try adaptive thinking, see [adaptive_thinking.py](adaptive_thinking.py).
+Check the model ID, region and supported effort levels for your account before running.
+[image_agent.py](image_agent.py) sends a sample receipt to Bedrock. Review the file first.
