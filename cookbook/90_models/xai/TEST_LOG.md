@@ -20,6 +20,8 @@
 | [Chat sign-in](oauth_chat_signin.py) | Missing OpenAI credentials stopped setup. Pending and denied approvals sent no story. A second run reused the stored session. |
 | [Per-user sign-in](oauth_multi_user.py) | The simulated xAI endpoint received Alice’s token, Bob’s token and then Alice’s again. An unsigned third user had no access. |
 
+Additional error checks confirmed that empty results or failed sign-in tools stop both chat examples before a story request.
+
 No real account, browser approval, refresh, model access or billing was tested.
 
 ## Earlier results

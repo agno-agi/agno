@@ -51,7 +51,10 @@ Use the existing account if available. Leave force set to false.""",
             turn.raise_for_status()
             if not turn.tools or turn.tools[-1].tool_name != action:
                 raise RuntimeError(f"The sign-in agent did not call {action}.")
-            result = json.loads(turn.tools[-1].result)
+            tool = turn.tools[-1]
+            if tool.tool_call_error or not tool.result:
+                raise RuntimeError(f"No usable result from {action}.")
+            result = json.loads(tool.result)
             if "error" in result:
                 raise RuntimeError(result["error"])
             print(result["message"])
