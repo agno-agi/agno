@@ -1,5 +1,20 @@
 # suite test log
 
+## 2026-12-24 · Guide examples
+
+**Status:** PASS offline in both development and demo environments.
+
+**Description:** Ran with empty working directories and network access blocked.
+The examples imported without output, files in those directories, environment
+changes or model calls. All state was temporary.
+
+**Result:** Listed seven text cases across [suite_basic.py](suite_basic.py),
+[suite_session.py](suite_session.py) and [suite_team_scoring.py](suite_team_scoring.py).
+All seven passed with fixture model and judge replies. The calculator ran real
+arithmetic, the booking case used the previous turn and the team report included
+the delegated multiplication and a passing score of seven. The optional image
+case appeared only when enabled. No image was read and no provider was called.
+
 ## 2026-12-24 · Offline checks
 
 Used the demo environment with a temporary working directory, network access blocked and provider keys unset. Paid paths used simulated model responses. Database writes stayed in temporary SQLite files.

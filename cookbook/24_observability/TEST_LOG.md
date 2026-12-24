@@ -1,5 +1,39 @@
 # Verification
 
+## 2026-12-24 · Guide examples
+
+**Status:** PASS offline in both development and demo environments.
+
+**Description:** Ran with empty working directories and network access blocked.
+The examples imported without output, files in those directories, environment
+changes or model calls. All state was temporary.
+
+**Result:**
+
+- [trace_to_database.py](trace_to_database.py) saved two distinct four-span traces
+  to one SQLite database with real OpenInference instrumentation. Each run printed
+  its own agent, model and tool spans. No raw fixture tool result appeared in the
+  summary. Missing traces, empty span lists and failed runs raised errors.
+- [maxim_ops.py](maxim_ops.py) delegated to the finance agent. A second question
+  saw the prior answer. Blank input and both exit commands made no model calls.
+- [traceloop_op.py](traceloop_op.py) registered the named workflow.
+  It, Maxim, [agent_ops.py](agent_ops.py) and [weave_op.py](weave_op.py)
+  surfaced failed runs and printed successful replies.
+- [langtrace_op.py](langtrace_op.py) initialized before the stock query.
+  The [cloud](arize_phoenix_via_openinference.py) and
+  [local](arize_phoenix_via_openinference_local.py) Phoenix examples selected
+  different projects. Missing cloud configuration stopped the run.
+- [Logfire](logfire_via_openinference.py), [Langfuse OpenInference](langfuse_via_openinference.py)
+  and [Langfuse OpenLIT](langfuse_via_openlit.py) rejected missing credentials.
+  Intercepted five OTLP HTTP requests per environment and checked destinations,
+  authentication headers and Langfuse ingestion settings. The OpenLIT case
+  used an explicit test span.
+
+Model replies and Hacker News data were fixtures. AgentOps, Maxim, Weave,
+Traceloop, Langtrace, Phoenix and OpenLIT used stand-ins. OpenTelemetry HTTP
+exporters came from the local package cache and matched the installed SDKs
+(1.45.3 and 1.44.0). No live dashboards or provider accounts were checked.
+
 ## 2026-12-24 provider configuration
 
 **Status:** PASS for offline checks.

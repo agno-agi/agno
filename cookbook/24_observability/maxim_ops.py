@@ -1,71 +1,51 @@
-"""
-Maxim Integration
-=================
-
-Demonstrates using Maxim to trace and log Agno agent and team calls.
-"""
+"""Trace delegated news and market data requests in Maxim."""
 
 if __name__ == "__main__":
     from agno.agent import Agent
+    from agno.db.in_memory import InMemoryDb
     from agno.team import Team
     from agno.tools.websearch import WebSearchTools
     from agno.tools.yfinance import YFinanceTools
+    from maxim import Maxim
+    from maxim.logger.agno import instrument_agno
 
-    try:
-        from maxim import Maxim
-        from maxim.logger.agno import instrument_agno
-    except ImportError:
-        raise ImportError(
-            "`maxim` not installed. Please install using `uv pip install maxim-py`"
-        )
-
-    # Instrument Agno with Maxim for automatic tracing and logging
+    # Maxim instruments the member agents. Look for their delegated tasks.
     instrument_agno(Maxim().logger())
 
-    # Web Search Agent: Fetches financial information from the web
-    web_search_agent = Agent(
+    researcher = Agent(
         name="Web Agent",
+        role="Search the web for company news.",
         model="openai:gpt-6.1-terra",
         tools=[WebSearchTools()],
-        instructions="Always include sources",
+        instructions="Always include sources.",
     )
-
-    # Finance Agent: Gets financial data using YFinance tools
-    finance_agent = Agent(
+    analyst = Agent(
         name="Finance Agent",
+        role="Look up stock prices and financial data.",
         model="openai:gpt-6.1-terra",
         tools=[YFinanceTools()],
-        instructions="Use tables to display data",
+        instructions="Use tables to display data.",
     )
 
-    # Aggregate both agents into a multi-agent system
-    multi_ai_team = Team(
-        members=[web_search_agent, finance_agent],
+    team = Team(
         model="openai:gpt-6.1-terra",
-        instructions="You are a helpful financial assistant. Answer user questions about stocks, companies, and financial data.",
+        members=[researcher, analyst],
+        db=InMemoryDb(),
+        add_history_to_context=True,
+        instructions="""\
+Delegate news questions to the Web Agent and market data requests to the Finance Agent.
+Use their findings to answer the question and include the sources.
+""",
     )
 
-    print("Welcome to the Financial Conversational Agent! Type 'exit' to quit.")
-    messages = []
+    print("Ask about a public company. Type 'exit' or 'quit' to stop.")
     while True:
-        print("********************************")
-        user_input = input("You: ")
-        if user_input.strip().lower() in ["exit", "quit"]:
-            print("Goodbye!")
+        question = input("You: ").strip()
+        if question.lower() in {"exit", "quit"}:
             break
-        messages.append({"role": "user", "content": user_input})
-        conversation = "\n".join(
-            [
-                ("User: " + m["content"])
-                if m["role"] == "user"
-                else ("Agent: " + m["content"])
-                for m in messages
-            ]
-        )
-        response = multi_ai_team.run(
-            f"Conversation so far:\n{conversation}\n\nRespond to the latest user message."
-        )
-        agent_reply = getattr(response, "content", response)
-        print("---------------------------------")
-        print("Agent:", agent_reply)
-        messages.append({"role": "agent", "content": str(agent_reply)})
+        if not question:
+            continue
+
+        response = team.run(question, session_id="finance-demo")
+        response.raise_for_status()
+        print("Team:", response.content)

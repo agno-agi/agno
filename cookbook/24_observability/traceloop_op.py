@@ -21,6 +21,7 @@ if __name__ == "__main__":
     def analyze_data(query: str) -> str:
         """Custom workflow that wraps agent execution."""
         response = agent.run(query)
+        response.raise_for_status()
         return response.content
 
     # The workflow decorator creates a parent span

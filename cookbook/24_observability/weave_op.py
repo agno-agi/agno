@@ -15,7 +15,9 @@ if __name__ == "__main__":
 
     @weave.op()
     def run(content: str):
-        return agent.run(content)
+        response = agent.run(content)
+        response.raise_for_status()
+        return response
 
     response = run("Share a 2 sentence horror story")
     print(response.content)

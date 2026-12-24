@@ -17,8 +17,10 @@ uv pip install --python .venvs/demo/bin/python openinference-instrumentation-agn
 .venvs/demo/bin/python cookbook/24_observability/trace_to_database.py
 ```
 
-Look for the trace ID, duration and spans for this run. Change the question
-and compare the tool calls and elapsed time.
+Look for the trace ID and the model and tool calls under the agent span.
+Change the question and run the script again. Each run prints its own span
+tree. Earlier traces remain in SQLite, including any recorded prompts and
+tool results. Keep the database private.
 
 ## Choose an exporter
 
@@ -26,19 +28,44 @@ Run examples in separate processes. Several configure tracing globally for
 the duration of the process. Install the provider SDK and supply the credentials
 for a test project. Check the collector URL and region before sending data.
 Exporters may transmit prompts, tool results and user identifiers.
+Use a clean shell for each project. Existing OTLP trace settings can
+override a script’s collector or headers. Keep cloud credentials out of
+the local Phoenix example.
 
 | Destination | Example and configuration |
 | --- | --- |
 | Arize Phoenix | [Local collector](arize_phoenix_via_openinference_local.py) on port 6006, [cloud collector](arize_phoenix_via_openinference.py) or [multiple projects](arize_phoenix_moving_traces_to_different_projects.py). For cloud, set `PHOENIX_API_KEY` and `PHOENIX_COLLECTOR_ENDPOINT`. |
-| Langfuse | [OpenInference](langfuse_via_openinference.py), [structured output](langfuse_via_openinference_response_model.py) or [OpenLIT](langfuse_via_openlit.py). Set `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY`. Check the region in each script. The OTLP headers request Langfuse v4 ingestion. |
+| Langfuse | [OpenInference](langfuse_via_openinference.py), [structured output](langfuse_via_openinference_response_model.py) or [OpenLIT](langfuse_via_openlit.py). Set `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY`. The linked OpenInference example uses the EU endpoint and OpenLIT uses the US endpoint. Choose the endpoint for your project. The OTLP headers request Langfuse v4 ingestion. |
 | MLflow | [Autolog](mlflow_via_autolog.py) or [OpenInference](mlflow_via_openinference.py) with a local tracking server on port 5000. For OTLP, use MLflow 3.6 or later with a SQL-backed store and experiment 0. |
 | LangSmith | [OpenInference](langsmith_via_openinference.py) uses `LANGSMITH_API_KEY` and `LANGSMITH_PROJECT`. |
 | Latitude | [OpenInference](latitude_via_openinference.py) uses `LATITUDE_API_KEY` and `LATITUDE_PROJECT`. |
-| Logfire | [OpenInference](logfire_via_openinference.py) uses `LOGFIRE_WRITE_TOKEN`. |
+| Logfire | [OpenInference](logfire_via_openinference.py) uses `LOGFIRE_WRITE_TOKEN` and the EU endpoint. |
 | Opik | [OpenInference](opik_via_openinference.py) reads your OTLP exporter configuration. |
 | Provider SDKs | [AgentOps](agent_ops.py), [Confident AI](confident_ai.py), [Langtrace](langtrace_op.py), [LangWatch](langwatch_op.py), [Maxim](maxim_ops.py), [The Context Company](the_context_company.py), [Traceloop](traceloop_op.py) and [Weave](weave_op.py). |
 
-The [Atla example](https://github.com/agno-agi/agno/blob/8f36eaf2d18e91afa7b327eec66a3cd3685dcb87/cookbook/observability/atla_op.py) is retained for historical reference.
-The hosted service has shut down. Run [the local trace example](trace_to_database.py) instead.
+## Trace a workflow or a team
+
+For a single workflow, install `traceloop-sdk` and set `TRACELOOP_API_KEY`
+and `OPENAI_API_KEY`. Run the following command and look for the
+`data_analysis_pipeline` span in the `agno_workflows` application.
+
+```bash
+.venvs/demo/bin/python cookbook/24_observability/traceloop_op.py
+```
+
+For a conversation, install `maxim-py`, `ddgs` and `yfinance`. Set
+`MAXIM_API_KEY`, `MAXIM_LOG_REPO_ID` and `OPENAI_API_KEY`. Ask about a
+public company’s stock price, then ask for recent news about it. The team
+keeps the conversation in memory until you type `exit`. Look for the
+delegated agents’ calls in Maxim. A separate team leader span may be absent.
+
+```bash
+.venvs/demo/bin/python cookbook/24_observability/maxim_ops.py
+```
 
 For longer runs, compare [team traces](teams/) with [workflow traces](workflows/).
+
+## Historical example
+
+The [Atla example](https://github.com/agno-agi/agno/blob/8f36eaf2d18e91afa7b327eec66a3cd3685dcb87/cookbook/observability/atla_op.py) is retained for historical reference.
+The hosted service has shut down. Run [the local trace example](trace_to_database.py) instead.

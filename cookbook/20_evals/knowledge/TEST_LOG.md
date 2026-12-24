@@ -1,5 +1,17 @@
 # knowledge test log
 
+## 2026-12-24 · Guide examples
+
+**Status:** PASS offline in both development and demo environments.
+
+**Description:** Ran with empty working directories and network access blocked.
+The examples imported without output, files in those directories, environment
+changes or model calls. All state was temporary.
+
+**Result:** [history.py](history.py) passed both cases with and without
+`FULL_PAGE=1`. Expanding the local fixture page reduced the number of tool
+calls from one per case to zero. No API key or hosted model was used.
+
 ## 2026-12-24 · Offline checks
 
 Used the demo environment with a temporary working directory, network access blocked and provider keys unset. Paid paths used simulated model responses. Database writes stayed in temporary SQLite files.

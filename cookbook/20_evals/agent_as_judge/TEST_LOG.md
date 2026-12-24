@@ -1,5 +1,20 @@
 # agent_as_judge test log
 
+## 2026-12-24 · Guide examples
+
+**Status:** PASS offline in both development and demo environments.
+
+**Description:** Ran with empty working directories and network access blocked.
+The examples imported without output, files in those directories, environment
+changes or model calls. All state was temporary.
+
+**Result:** [agent_as_judge_binary.py](agent_as_judge_binary.py) printed pass
+and fail verdicts and wrote separate runs to temporary SQLite.
+[agent_as_judge_custom_evaluator.py](agent_as_judge_custom_evaluator.py) included
+its own rubric and passed a score of eight while rejecting seven. Both examples
+reported a missing verdict and stopped before grading an unsuccessful reply.
+All model and judge replies were fixtures.
+
 ## 2026-12-24 · Offline checks
 
 Used the demo environment with a temporary working directory, network access blocked and provider keys unset. Paid paths used simulated model responses. Database writes stayed in temporary SQLite files.
