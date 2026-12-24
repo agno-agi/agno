@@ -1,5 +1,19 @@
 # Sandbox cookbook test log
 
+## Offline verification · 2026-12-24
+
+Used the development and demo environments with temporary files, scripted runtime responses and isolated service substitutes. Imports produced no filesystem changes. Docker, database connections, AWS, model calls and native SDK processes were disabled. These results cover offline behavior only.
+
+### repository_workspace.py
+
+**Status:** PASS (offline)
+
+**Description:** Exercised `cookbook/06_coding_agents/sandbox/repository_workspace.py` with simulated compute.
+
+**Result:** Checked that missing opt-in and missing OpenAI credentials stop the script. Captured a Docker-only configuration, one public repository and only the expected model credential. A fresh session retired its computer on success and failure. Explicit session continuation kept its existing computer.
+
+---
+
 ## October 20, 2026: virtualenv links and uncheckpointable turns
 
 ### Checkpoint archive and transfer unit suites

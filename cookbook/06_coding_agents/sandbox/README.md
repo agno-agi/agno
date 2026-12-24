@@ -79,7 +79,7 @@ The store has no public API of its own, so these steps are walked against a real
 
 ## Session coordinator
 
-`SandboxCoordinator` runs a session's turns on sandbox computers with durable recovery. These three cookbooks use only its public API and the credential-free fixture runtime; build the runtime image and start pgvector first:
+`SandboxCoordinator` runs a session's turns on sandbox computers with durable recovery. Build the runtime image and start PostgreSQL for the following fixture examples.
 
 ```bash
 ./cookbook/scripts/run_pgvector.sh
@@ -88,8 +88,8 @@ The store has no public API of its own, so these steps are walked against a real
 
 | Cookbook | What it shows |
 |----------|---------------|
-| `session_computer.py` | Several turns of one session: turn 2 resumes turn 1's computer from its pause, a later turn after the warm window runs on a fresh computer restored from the checkpoint; retrying a finished run returns its stored result |
-| `resume_after_disconnect.py` | The caller drops mid-turn, the turn keeps running in its container, and another coordinator reattaches to it |
+| [session_computer.py](docker/session_computer.py) | Compare warm reuse, a retry with the same run ID and a cold restore after retiring the computer. |
+| [resume_after_disconnect.py](docker/resume_after_disconnect.py) | The caller drops mid-turn, the turn keeps running in its container, and another coordinator reattaches to it |
 | `cancel_turn.py` | A cancelled turn publishes nothing; the next turn continues from the last completed one |
 | `open_checkpoint.py` | A completed run's checkpoint opened on the host through the agent (`checkpoint_store`, `open_run_checkpoint`) and restored to a directory; unknown, unfinished and other agents' runs are refused |
 | `warm_turns.py` | Four turns on Docker or AgentCore (`--provider agentcore`): which path each takes, what it costs, and the cold fallback after the warm window; counts create and restore on the provider rather than guessing from timing |
@@ -116,7 +116,7 @@ Provider mutation operations hold the session ownership rows until their bounded
 
 Each active turn costs the database: one held connection during a provider call, a lease check per poll page, and a heartbeat renewal every third of the lease. Polls long-poll inside the container for up to `poll_wait` seconds (default 5) and return as soon as there are events, so an idle turn makes about one poll and one lease check per `poll_wait`. `poll_wait` also bounds how long a cancellation can go unnoticed while a turn emits nothing. Size the `PostgresDb` connection pool for the number of concurrently active sessions plus the rest of the application; the default pool is small.
 
-Use deployment storage accessible to every coordinator replica for checkpoint bytes. The local directory store in these examples is temporary and does not certify host-loss recovery. Workspace and native files restore; live processes restart, and remote MCP/tool effects are not rolled back. Direct stream reconnection may repeat provisional events; durable event transport remains an AgentOS integration responsibility.
+Use storage accessible to every coordinator replica for checkpoint bytes. The session and disconnect examples persist checkpoints in `~/.agno/sandbox/checkpoints`. That directory is local to one machine. Restoring a workspace recovers files and native state. It cannot reverse remote effects or recover a running process. Direct stream reconnection can repeat provisional events.
 
 
 ## Repository workspaces
@@ -134,17 +134,19 @@ restoring a checkpoint on a replacement computer. A session keeps what it was gi
 changing the list affects new sessions. Passing `repository=` to `run()` or `arun()` is
 refused.
 
-It runs as is against the public `octocat/Hello-World`. Optionally set `REPOSITORY_URL`,
-`REPOSITORY_BRANCH`, `ENGINEER_SESSION_ID` to continue a session, `SANDBOX_DATABASE_URL`,
-`SANDBOX_IMAGE` and `SANDBOX_CHECKPOINTS`, then run:
+### Inspect a public checkout with Codex
+
+Use [repository_workspace.py](repository_workspace.py) only with a trusted public repository and trusted Docker image. Build the runtime image, start a dedicated PostgreSQL database and export a limited `OPENAI_API_KEY`. Docker provides the isolation boundary. The example forwards the model key to that container and supplies no GitHub token. The container can reach external services.
+
+The `--allow-container-commands` flag explicitly grants Codex command access inside Docker. This runtime cannot create the Linux namespaces required by the nested Codex command sandbox. The script therefore uses `sandbox_mode="full-access"` inside Docker and denies approval requests. Its prompt asks for read-only inspection of the README and Git metadata. That request cannot prevent file changes, commands or network use. Keep sensitive files and credentials out of the image and repository. There is no host execution fallback.
 
 ```bash
-.venvs/demo/bin/python cookbook/06_coding_agents/sandbox/repository_workspace.py
+python cookbook/06_coding_agents/sandbox/build_image.py --tag agno-sandbox:local
+./cookbook/scripts/run_pgvector.sh
+python cookbook/06_coding_agents/sandbox/repository_workspace.py --allow-container-commands
 ```
 
-A Codex agent in a sandbox uses `sandbox_mode="full-access"`: Codex's own command sandbox needs
-Linux namespaces, which cannot be created inside the sandbox container, so the container is the
-boundary. With `workspace-write`, every command waits for an approval to run outside it.
+Expect a summary and the checkout's branch and commit. The default is `https://github.com/octocat/Hello-World`. Set `REPOSITORY_URL` and optionally `REPOSITORY_BRANCH` for a different public repository. Use `SANDBOX_DATABASE_URL`, `SANDBOX_IMAGE` and `SANDBOX_CHECKPOINTS` to change storage or image. Checkpoints remain in `tmp/repository-workspace` by default. The example retires its own new session's warm container on exit. Set `ENGINEER_SESSION_ID` to continue an existing session you control, which can keep its computer warm for the next turn.
 
 ### Inspect a repository through Super Agent's tools
 
