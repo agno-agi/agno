@@ -132,18 +132,14 @@ Look for the schedule run ID and the underlying agent run ID. The observer ignor
 
 ## Python management
 
-Run the standalone manager walkthrough:
+Use a dedicated PostgreSQL database without a scheduler polling it. These commands create temporary schedules and leave the tables in place. No API key is needed.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/12_scheduler/03_manage_with_python.py
+python cookbook/05_agent_os/12_scheduler/03_manage_with_python.py
+python cookbook/05_agent_os/12_scheduler/03_manage_with_python.py --async --cron "30 11 * * 1-5"
 ```
 
-`ScheduleManager.create()` and `ScheduleManager.update()` both take `cron`,
-and the returned `Schedule` holds the value as `cron`. The example disables the
-row, updates `cron`, and enables it again so `next_run_at` is recomputed.
-The synchronous and asynchronous examples use distinct temporary owners.
-Each lists its own schedules and deletes only the IDs it created. No
-scheduler service is needed for this walkthrough.
+The first command lists two pages and moves a weekday digest from 07:00 to 08:00 New York time. The second uses the asynchronous driver and moves a new digest to 11:30. Both disable the digest before changing its cron expression, then enable it to compute the next run. Each command uses a fresh owner and deletes only its own IDs, even if you try an invalid cron expression.
 
 ## SchedulerTools
 

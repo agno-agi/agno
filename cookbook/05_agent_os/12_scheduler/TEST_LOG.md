@@ -1,5 +1,15 @@
 # Test Log: 12_scheduler
 
+### 03_manage_with_python.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/12_scheduler/03_manage_with_python.py`. Run with a dedicated test database, then repeat with `--async`.
+
+**Result:** Both interpreters used real PostgreSQL 18.1 and psycopg. Both modes moved the digest to 08:00 and to 11:30, showed an empty run history and rejected an invalid cron. Every run cleaned up its schedules while retaining another owner's disabled schedule of the same name. The synchronous example showed two pages. No scheduler or model ran.
+
+---
+
 ### 04_scheduler_tools_agent.py
 
 **Status:** PASS (offline, 24 December 2026)
