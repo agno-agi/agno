@@ -1,6 +1,8 @@
 # Mode, path relative to cookbook/, and expected effects. Review before adding.
 local 08_company_os/02_goals/manage_goals.py Temporary SQLite database
 local 08_company_os/03_projects/manage_projects.py Temporary SQLite database
+local 08_company_os/09_files/manage_playbook.py Temporary SQLite database
+local 08_company_os/09_files/resolve_edit_conflict.py Temporary SQLite database with aiosqlite
 model 02_agents/01_quickstart/agent_with_instructions.py OpenAI response
 model 02_agents/01_quickstart/basic_agent.py OpenAI response
 model 07_knowledge/01_getting_started/01_basic_rag.py In-memory Qdrant, OpenAI embeddings and response

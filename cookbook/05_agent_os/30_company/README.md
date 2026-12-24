@@ -486,7 +486,7 @@ run the Routine can trigger it.
 | File | Demonstrates |
 | --- | --- |
 | [Manage Projects](../../08_company_os/03_projects/) | Goal-contained Projects, owner filtering, explicit transitions, soft delete and restore. |
-| `03_manage_tasks.py` | Backlog proposals, executor acceptance, frozen scope, rescoping, review and completion. |
+| [Manage Tasks](../../08_company_os/04_tasks/) | Assign an executor and track a guide update from proposal to approval. |
 | `18_work_without_a_goal.py` | A Task with no Goal in the Default Project, a Project with no Goal, and what the Default Project refuses. |
 | `20_task_handoff.py` | One Task hands its work to the next: a handoff note in its folder, and the next Task created with the first attached. No model call. |
 | `09_sandboxed_engineers.py` | Claude and Codex execute a Task from a public repository in Docker, with durable checkpoints and checkout pinning. |
@@ -595,7 +595,7 @@ methods retain explicit owner filters for direct callers.
 
 | File | Demonstrates |
 | --- | --- |
-| `04_manage_playbook.py` | Sync/async wiki pages, atomic page creation, version conflicts and the learning decision log without a model. |
+| [Manage a playbook](../../08_company_os/09_files/) | Record a decision, create a wiki page and resolve a conflicting edit with the async manager. |
 | `05_super_agent_company.py` | Company work through Super Agent's Company tools: company details, a Goal with a Routine on Mini Agent, a proposal, status and a decision, without a model call. |
 | `16_company_file_tree.py` | The file tree through Super Agent's tools, without a model call: a confirmed company page, a confirmed change to a Goal's objective, a Goal page, a Task file, a note, and what a Task's input holds before and after a page is attached. |
 
