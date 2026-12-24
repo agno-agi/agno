@@ -1,6 +1,6 @@
 # xAI
 
-Install `openai` and `yfinance` and set `XAI_API_KEY`. This example requests data from Yahoo Finance. Model calls can incur charges.
+Confirm access to `grok-3-mini-fast` with the `high` reasoning effort setting. Install `openai` and `yfinance` and set `XAI_API_KEY`. This example requests data from Yahoo Finance. Model calls can incur charges.
 
 From the repository root, use the [demo environment](../../README.md).
 

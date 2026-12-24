@@ -10,6 +10,12 @@ From the repository root, use the [demo environment](../../README.md).
 
 Check that the proposed stops keep driving stretches below two hours. Try adding a fixed arrival time.
 
+For the [ethics example](ethical_dilemma.py), check how changing the assumptions changes the choice. GPT-6.1 Terra writes the final answer. Look for warnings because a failed first stage can still produce a final answer.
+
+```bash
+.venvs/demo/bin/python cookbook/16_reasoning/models/deepseek/ethical_dilemma.py
+```
+
 ## Examples
 
 - [ethical_dilemma.py](ethical_dilemma.py) — Weigh two options when the brakes fail.

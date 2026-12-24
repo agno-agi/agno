@@ -10,6 +10,20 @@ From the repository root, use the [demo environment](../../README.md).
 
 Check that the flashlight returns after every outbound trip except the last. The shortest schedule takes 17 minutes. Change the slowest crossing time and compare. A reasoning summary depends on the model and account.
 
+## Compare effort with GPT-5 mini
+
+[Start with a business comparison](gpt_5_mini.py). This call has no live market data. Check which company filings the answer suggests reading.
+
+```bash
+.venvs/demo/bin/python cookbook/16_reasoning/models/openai/gpt_5_mini.py
+```
+
+[Ask for five Hacker News stories](gpt_5_mini_with_tools.py). The tool sends requests to Hacker News, then shares the returned stories with OpenAI. Add `--high-effort` to request more reasoning. Check the links and topics. Top stories can change between runs.
+
+```bash
+.venvs/demo/bin/python cookbook/16_reasoning/models/openai/gpt_5_mini_with_tools.py --high-effort
+```
+
 ## Examples
 
 - [gpt_5_6_sol.py](gpt_5_6_sol.py) — Ask GPT-5.6 Sol to analyze a trolley problem.

@@ -2,13 +2,16 @@
 
 from agno.agent import Agent
 from agno.models.anthropic import Claude
-from agno.models.groq import Groq
 
 if __name__ == "__main__":
+    from agno.models.groq import Groq
+
     agent = Agent(
         model=Claude(id="claude-sonnet-4-6"),
         reasoning_model=Groq(
-            id="openai/gpt-oss-120b", temperature=0.6, max_tokens=1024, top_p=0.95
+            id="openai/gpt-oss-120b",
+            max_tokens=1024,
+            request_params={"reasoning_effort": "medium", "include_reasoning": True},
         ),
     )
     agent.print_response(

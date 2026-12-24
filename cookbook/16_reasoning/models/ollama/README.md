@@ -10,6 +10,12 @@ From the repository root, use the [demo environment](../../README.md).
 
 Check both answers against 1081. Repeat after the models load to see how startup affects timing. In the two-stage example Agno can fall back to the first model's answer text.
 
+Try the [two-stage dilemma](reasoning_model_deepseek.py) with both local models available. Check which assumptions the answer makes about each option.
+
+```bash
+.venvs/demo/bin/python cookbook/16_reasoning/models/ollama/reasoning_model_deepseek.py
+```
+
 ## Examples
 
 - [local_reasoning.py](local_reasoning.py) — Time two local Ollama models on the same problem.

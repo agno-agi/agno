@@ -1,5 +1,20 @@
 # Openai test log
 
+## 2026-12-24 · SDK request checks
+
+**PASS** in both development and demo environments with temporary state. Each import ran with credentials unset. HTTP fixtures intercepted SDK requests. No live model, search, pricing or account access was tested.
+
+From the repository root, run `.venvs/demo/bin/python cookbook/16_reasoning/models/openai/<file>` after checking [setup and costs](README.md).
+
+| File | Offline result |
+| --- | --- |
+| [gpt_5_mini.py](gpt_5_mini.py) | GPT-5 mini sent one Responses request with no tools. A simulated HTTP 400 returned no answer. |
+| [gpt_5_mini_with_tools.py](gpt_5_mini_with_tools.py) | The tool retrieved five simulated stories and returned them to the model. Verified both the default and `--high-effort` request bodies. |
+| [reasoning_model_gpt_4_1.py](reasoning_model_gpt_4_1.py) | GPT-6.1 Terra received medium effort and automatic summary. Both streamed summary and answer text reached GPT-4.1. |
+| [reasoning_summary.py](reasoning_summary.py) | The Responses request asked for an automatic summary and registered web search without news search. |
+
+A simulated failure in the separate reasoning stage still allowed the answer model to respond. Check both stages when evaluating the result.
+
 ## 2026-12-24 · Offline checks
 
 **PASS** Imported every script in a fresh working directory with credentials unset. No files appeared. The entry point checks used the demo interpreter with simulated model responses and embeddings. No live providers or external tools were called.
