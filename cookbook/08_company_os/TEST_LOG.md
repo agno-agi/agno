@@ -10,6 +10,7 @@
 | [Manage Tasks](04_tasks/TEST_LOG.md) | PASS | Offline SQLite with a registered writer |
 | [Archive related work](02_goals/TEST_LOG.md) | PASS | Offline SQLite |
 | [Work without a Goal and handoffs](04_tasks/TEST_LOG.md) | PASS | Offline SQLite |
+| [Read a release twice](05_sources/TEST_LOG.md) | PASS | Offline SQLite and Markdown |
 | [Review a release](06_routines/TEST_LOG.md) | PASS | Local HTTP, SQLite and one live OpenAI review |
 | [Weekly review](06_routines/TEST_LOG.md) | PASS | Local pause, resume and restart without model calls |
 | [Manage a playbook](09_files/TEST_LOG.md) | PASS | Offline SQLite and aiosqlite |

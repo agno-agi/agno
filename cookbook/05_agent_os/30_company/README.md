@@ -6,7 +6,7 @@ PostgreSQL is supported for production, with the same sync and async methods.
 | File | What it teaches |
 | --- | --- |
 | [Manage Goals](../../08_company_os/02_goals/) | Create two owners' Goals, list unscoped or by owner, soft-delete, inspect and restore. |
-| [`07_heartbeat.py`](07_heartbeat.py) | Read a Source, check its last read time and deduplicate a Task across scans without a model call. |
+| [Read a release twice](../../08_company_os/05_sources/) | Read a Markdown Source and deduplicate a Task across scans without a model call. |
 | [`10_customer_feedback/`](10_customer_feedback/README.md) | Live GPT-6.1 Sol feedback review, human acceptance, and a saved product brief through the AgentOS UI. |
 | `21_github_source.py` | A GitHub repository's issues as a Source: a Routine on Mini Agent proposes Tasks with an issue link as evidence, and a second run proposes nothing twice. With `--chat`, a person asks Super Agent to monitor the repository and it creates the Goal, the Source and the Routine. Needs PostgreSQL and `OPENAI_API_KEY`. |
 | [`23_findings.py`](23_findings.py) | Connect two pilot updates, inspect the evidence, acknowledge a Finding and scan again. Uses temporary SQLite and `OPENAI_API_KEY`. |
@@ -110,7 +110,7 @@ To see one Routine's work across all its runs, use its ID from `GET /company/rou
 
 The filter applies before pagination and combines with `status` for Tasks or
 `acknowledged` for Findings. Repeated reports of the same record appear once.
-See [the heartbeat example](07_heartbeat.py) for both requests.
+Try these filters with the [weekly review](../../08_company_os/06_routines/#review-a-goal-on-a-schedule) after running it.
 
 With `findings:read` and `findings:write`, an agent or Routine can call
 `acknowledge_goal_findings(goal_id="pilots", finding_id="...")` for one Finding
@@ -1333,7 +1333,7 @@ and table names if you configured a custom database schema or Goals table.
 
 | File | Demonstrates |
 | --- | --- |
-| `07_heartbeat.py` | Code-declared Goals, a reader Source, an Intake Skill, scheduler rows and duplicate-free scans without a model call. |
+| [Read a release twice](../../08_company_os/05_sources/) | Use a stable proposal key to avoid duplicate work when a local Source changes. |
 | [Paused weekly review](../../08_company_os/06_routines/#review-a-goal-on-a-schedule) | A visible, initially disabled Routine that a human enables through the API used by the UI; activation survives restart. |
 
 Import `Goal`, `Source` and `Routine` from `agno.goals` and pass `goals=[...]` to
