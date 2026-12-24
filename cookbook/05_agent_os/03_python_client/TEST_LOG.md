@@ -200,3 +200,13 @@ The checks used temporary SQLite, an in-process AgentOS app, a scripted local mo
 **Result:** A missing key stopped the script. The secured server returned 401 without a header. The authenticated client read the configuration and completed a run.
 
 ---
+
+### 08_background_team.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/05_agent_os/03_python_client/08_background_team.py` in both environments through the in-process app from `_server.py` with temporary SQLite and Chroma storage and simulated model replies.
+
+**Result:** The default run and submit-only run each returned HTTP 202. Resuming by ID retrieved the result without submitting another run. Separate HTTP fixtures checked invalid tickets and failed runs. No live server or provider traffic.
+
+---

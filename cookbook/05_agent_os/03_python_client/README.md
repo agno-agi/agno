@@ -120,6 +120,19 @@ Start the server without a security key for examples 07 through 09.
 Use `background=True` to get a ticket immediately. Save its `run_id` and
 `session_id` to retrieve the run later with the same credentials.
 
+To try this across two processes, start `_server.py` without `OS_SECURITY_KEY`
+and keep it running. From the repository root, submit one run and copy the
+two printed IDs into the second command. The first command can incur charges.
+The second retrieves the existing run.
+
+```bash
+python cookbook/05_agent_os/03_python_client/08_background_team.py --submit-only
+python cookbook/05_agent_os/03_python_client/08_background_team.py --resume RUN_ID SESSION_ID
+```
+
+The reader prints the current status and waits for the reply. If the wait
+times out, repeat just the second command.
+
 Pass `background=Wait(...)` to submit once and poll until the run stops
 or pauses. The same option works for agents, teams and workflows.
 
