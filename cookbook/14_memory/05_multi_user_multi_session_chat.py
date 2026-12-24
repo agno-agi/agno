@@ -5,13 +5,13 @@ from uuid import uuid4
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
 
-agent = Agent(
-    model="openai:gpt-6.1-terra",
-    db=SqliteDb(db_file="tmp/weekend_chat.db"),
-    update_memory_on_run=True,
-)
-
 if __name__ == "__main__":
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        db=SqliteDb(db_file="tmp/weekend_chat.db"),
+        update_memory_on_run=True,
+    )
+
     run_id = uuid4().hex
     profiles = {
         "Mark": "I collect manga and love puzzle games.",
@@ -26,7 +26,8 @@ if __name__ == "__main__":
 
     for name in profiles:
         user_id = f"{run_id}-{name}"
-        print(name, agent.get_user_memories(user_id=user_id))
+        memories = agent.get_user_memories(user_id=user_id) or []
+        print(name, [item.memory for item in memories])
         agent.print_response(
             "Suggest a weekend activity that fits my interests.",
             user_id=user_id,

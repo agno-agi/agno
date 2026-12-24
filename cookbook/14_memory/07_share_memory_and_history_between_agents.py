@@ -5,25 +5,29 @@ from uuid import uuid4
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
 
-db = SqliteDb(db_file="tmp/shared_trip.db")
-planner = Agent(
-    name="Planner",
-    model="openai:gpt-6.1-terra",
-    instructions="Suggest two activities that fit the traveler's preferences.",
-    db=db,
-    add_history_to_context=True,
-    update_memory_on_run=True,
-)
-editor = Agent(
-    name="Editor",
-    model="openai:gpt-6.1-terra",
-    instructions="Turn earlier suggestions into a concise plan.",
-    db=db,
-    add_history_to_context=True,
-    update_memory_on_run=True,
-)
-
 if __name__ == "__main__":
+    db = SqliteDb(db_file="tmp/shared_trip.db")
+    planner = Agent(
+        name="Planner",
+        model="openai:gpt-6.1-terra",
+        instructions="""\
+Suggest two activities that fit the traveler's preferences.
+""",
+        db=db,
+        add_history_to_context=True,
+        update_memory_on_run=True,
+    )
+    editor = Agent(
+        name="Editor",
+        model="openai:gpt-6.1-terra",
+        instructions="""\
+Turn earlier suggestions into a concise plan.
+""",
+        db=db,
+        add_history_to_context=True,
+        update_memory_on_run=True,
+    )
+
     user_id = f"traveler-{uuid4()}"
     session_id = str(uuid4())
     planner.print_response(
@@ -44,4 +48,5 @@ if __name__ == "__main__":
         user_id=user_id,
         stream=True,
     )
-    print("Saved preferences", planner.get_user_memories(user_id=user_id))
+    memories = planner.get_user_memories(user_id=user_id) or []
+    print("Saved preferences", [item.memory for item in memories])

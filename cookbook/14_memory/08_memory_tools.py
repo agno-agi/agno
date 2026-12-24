@@ -7,18 +7,18 @@ from agno.db.sqlite import SqliteDb
 from agno.tools.memory import MemoryTools
 from agno.tools.websearch import WebSearchTools
 
-db = SqliteDb(db_file="tmp/travel_memory.db")
-agent = Agent(
-    model="openai:gpt-6.1-terra",
-    tools=[MemoryTools(db=db, enable_delete_memory=False), WebSearchTools()],
-    instructions="""\
+if __name__ == "__main__":
+    db = SqliteDb(db_file="tmp/travel_memory.db")
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        tools=[MemoryTools(db=db, enable_delete_memory=False), WebSearchTools()],
+        instructions="""\
 Use memory tools to save travel preferences and recall them before planning.
 Use web search to verify activities. Cite the sources for your suggestions.
 State any assumptions about dates or prices.
 """,
-)
+    )
 
-if __name__ == "__main__":
     user_id = f"traveler-{uuid4()}"
     agent.print_response(
         "Remember that I like hiking and local history. I'm visiting Cape Town in December.",

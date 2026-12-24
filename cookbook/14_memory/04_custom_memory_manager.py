@@ -6,23 +6,23 @@ from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
 from agno.memory import MemoryManager
 
-db = SqliteDb(db_file="tmp/preference_memory.db")
-manager = MemoryManager(
-    model="openai:gpt-6.1-terra",
-    db=db,
-    additional_instructions="""\
+if __name__ == "__main__":
+    db = SqliteDb(db_file="tmp/preference_memory.db")
+    manager = MemoryManager(
+        model="openai:gpt-6.1-terra",
+        db=db,
+        additional_instructions="""\
 Capture sports preferences and update them when they change.
 Refer to the person as "the user" and leave their name out of each memory.
 """,
-)
-agent = Agent(
-    model="openai:gpt-6.1-terra",
-    db=db,
-    memory_manager=manager,
-    update_memory_on_run=True,
-)
+    )
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        db=db,
+        memory_manager=manager,
+        update_memory_on_run=True,
+    )
 
-if __name__ == "__main__":
     user_id = f"athlete-{uuid4()}"
     agent.print_response(
         "I'm Sam. I enjoy swimming and soccer.", user_id=user_id, stream=True
