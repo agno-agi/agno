@@ -1,129 +1,69 @@
-"""
-Run a served Workflow over HTTP
-===============================
+"""Ask basic.py for one release note, optionally streaming progress with --stream."""
 
-Call basic.py through raw HTTP: create a non-streaming run, consume an SSE
-event stream, and list the persisted runs for the shared workflow session.
-
-Prerequisites: basic.py running on http://localhost:7777
-Run: .venvs/demo/bin/python cookbook/05_agent_os/09_serving_workflows/run_over_api.py
-Try: Compare these calls with the workflow routes at http://localhost:7777/docs
-"""
-
+import argparse
 import json
 import os
-from typing import Any
+from uuid import uuid4
 
 import httpx
 
-# ---------------------------------------------------------------------------
-# Create Workflow API Helpers
-# ---------------------------------------------------------------------------
-
-BASE_URL = os.getenv("AGENT_OS_BASE_URL", "http://localhost:7777")
-WORKFLOW_ID = "release-notes-workflow"
-SESSION_ID = "workflow-http-session"
+BASE_URL = os.getenv("AGENT_OS_BASE_URL", "http://127.0.0.1:7777")
+RUNS = "/workflows/release-notes-workflow/runs"
 
 
-def create_run(client: httpx.Client) -> dict[str, Any]:
-    """Create one complete, non-streaming workflow run."""
-    response = client.post(
-        f"/workflows/{WORKFLOW_ID}/runs",
-        data={
-            "message": "Document a faster AgentOS startup and clearer health checks.",
-            "stream": "false",
-            "session_id": SESSION_ID,
-        },
-    )
-    response.raise_for_status()
-    result = response.json()
-    if result["status"] != "COMPLETED":
-        raise RuntimeError(f"Non-streaming run ended with {result['status']}")
-    return result
+def read_stream(response: httpx.Response) -> dict:
+    if "text/event-stream" not in response.headers.get("content-type", ""):
+        raise RuntimeError("The workflow did not return an event stream.")
+
+    # Finish reading the stream so the server can persist the run.
+    completed = None
+    for line in response.iter_lines():
+        if not line.startswith("data:"):
+            continue
+        event = json.loads(line[5:])
+        if event["event"] == "StepStarted":
+            print(f"Working on {event['step_name']}")
+        elif event["event"] == "WorkflowCompleted":
+            completed = event
+        elif event["event"] in {"WorkflowCancelled", "WorkflowError"}:
+            raise RuntimeError(
+                event.get("error") or event.get("reason") or event["event"]
+            )
+    if completed is None:
+        raise RuntimeError("The stream closed before the workflow finished.")
+    return completed
 
 
-def stream_run(client: httpx.Client) -> tuple[str, list[str]]:
-    """Create a workflow run and consume its server-sent events."""
-    event_types: list[str] = []
-    run_id: str | None = None
-
-    with client.stream(
-        "POST",
-        f"/workflows/{WORKFLOW_ID}/runs",
-        data={
-            "message": "Document a safer deployment check and concise failure output.",
-            "stream": "true",
-            "session_id": SESSION_ID,
-        },
-    ) as response:
+def write_release_note(client: httpx.Client, stream: bool) -> None:
+    session_id = str(uuid4())
+    data = {
+        "message": "AgentOS now starts faster and explains failed health checks.",
+        "session_id": session_id,
+        "stream": str(stream).lower(),
+    }
+    if stream:
+        with client.stream("POST", RUNS, data=data) as response:
+            response.raise_for_status()
+            result = read_stream(response)
+    else:
+        response = client.post(RUNS, data=data)
         response.raise_for_status()
-        if "text/event-stream" not in response.headers.get("content-type", ""):
-            raise RuntimeError("Expected a text/event-stream response")
+        result = response.json()
+        if result["status"] != "COMPLETED":
+            raise RuntimeError(f"Workflow stopped: {result['status']}")
 
-        event_name = "message"
-        for line in response.iter_lines():
-            if line.startswith("event: "):
-                event_name = line[7:]
-                continue
-            if not line.startswith("data: "):
-                continue
+    print(result["content"])
+    history = client.get(RUNS, params={"session_id": session_id})
+    history.raise_for_status()
+    for run in history.json():
+        print(f"Saved run: {run['run_id']}")
 
-            payload = json.loads(line[6:])
-            event_types.append(event_name)
-            run_id = run_id or payload.get("run_id")
-
-            if event_name == "WorkflowCompleted":
-                break
-            if event_name in {"WorkflowCancelled", "WorkflowError"}:
-                raise RuntimeError(f"Stream ended with {event_name}: {payload}")
-
-    if not run_id:
-        raise RuntimeError("The workflow stream did not include a run_id")
-    if "WorkflowCompleted" not in event_types:
-        raise RuntimeError("The workflow stream did not complete")
-    return run_id, event_types
-
-
-def list_runs(client: httpx.Client) -> list[dict[str, Any]]:
-    """List persisted runs for the workflow session."""
-    response = client.get(
-        f"/workflows/{WORKFLOW_ID}/runs",
-        params={"session_id": SESSION_ID},
-    )
-    response.raise_for_status()
-    return response.json()
-
-
-# ---------------------------------------------------------------------------
-# Run Workflow API Demo
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    with httpx.Client(base_url=BASE_URL, timeout=180.0) as http_client:
-        health_response = http_client.get("/health")
-        health_response.raise_for_status()
-
-        config_response = http_client.get("/config")
-        config_response.raise_for_status()
-        workflow_ids = {
-            workflow["id"] for workflow in config_response.json()["workflows"]
-        }
-        if WORKFLOW_ID not in workflow_ids:
-            raise RuntimeError(f"Workflow {WORKFLOW_ID} was not discovered")
-
-        completed_run = create_run(http_client)
-        streamed_run_id, streamed_events = stream_run(http_client)
-        stored_runs = list_runs(http_client)
-
-    stored_run_ids = {run["run_id"] for run in stored_runs}
-    expected_run_ids = {completed_run["run_id"], streamed_run_id}
-    if not expected_run_ids.issubset(stored_run_ids):
-        raise RuntimeError("Run listing did not include both new workflow runs")
-
-    print(f"Health: {health_response.json()['status']}")
-    print(f"Non-streaming run: {completed_run['run_id']}")
-    print(f"Non-streaming result: {completed_run['content']}")
-    print(f"Streamed run: {streamed_run_id}")
-    print(f"Stream event count: {len(streamed_events)}")
-    print(f"Stream event types: {list(dict.fromkeys(streamed_events))}")
-    print(f"Stored runs in session: {len(stored_runs)}")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--stream", action="store_true", help="Show each step as it starts."
+    )
+    args = parser.parse_args()
+    with httpx.Client(base_url=BASE_URL, timeout=180.0) as client:
+        write_release_note(client, args.stream)

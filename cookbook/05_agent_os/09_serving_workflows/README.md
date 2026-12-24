@@ -20,40 +20,27 @@ Set `OPENAI_API_KEY` for the live Workflow, WebSocket, and WorkflowAgent
 clients. Inspecting the served input schema does not call a model and needs no
 external credentials.
 
-## What serving adds
+## Write release notes
 
-Running `basic.py` registers `release-notes-workflow` and exposes:
-
-- `GET /config` and `GET /workflows` for discovery;
-- `GET /workflows/{workflow_id}` for detailed workflow configuration;
-- `POST /workflows/{workflow_id}/runs` for non-streaming or SSE execution;
-- `GET /workflows/{workflow_id}/runs?session_id=...` for persisted run history;
-- `GET /workflows/{workflow_id}/runs/{run_id}?session_id=...` for one run;
-- `/workflows/ws` for bidirectional WebSocket execution and reconnection.
-
-Start the server:
+`basic.py` serves a two-step workflow at `http://127.0.0.1:7777`. Each request makes paid model calls to draft and edit a note. The server saves runs in `tmp/serving_workflows.db`. Install `agno`, `fastapi[standard]`, `sqlalchemy`, `openai`, `httpx` and `websockets` in your active environment.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/09_serving_workflows/basic.py
+python cookbook/05_agent_os/09_serving_workflows/basic.py
 ```
 
-Then exercise both network clients:
+Open [the API reference](http://127.0.0.1:7777/docs) to inspect the workflow. In a second terminal run **one** of these commands. Each starts a fresh session.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/09_serving_workflows/run_over_api.py
-.venvs/demo/bin/python cookbook/05_agent_os/09_serving_workflows/ws_stream.py
+python cookbook/05_agent_os/09_serving_workflows/run_over_api.py
+python cookbook/05_agent_os/09_serving_workflows/run_over_api.py --stream
+python cookbook/05_agent_os/09_serving_workflows/ws_stream.py
 ```
 
-`run_over_api.py` posts form fields because the AgentOS run route accepts
-`message`, `stream`, and `session_id` as form data. It performs one complete
-JSON run, one SSE run, and verifies that both IDs appear in the session's run
-listing.
+The HTTP client sends form fields to `POST /workflows/release-notes-workflow/runs`. Look for the edited note and a saved run ID from the session history. With `--stream`, each step appears as it starts. Let the stream finish before reading the history.
 
-`ws_stream.py` uses the WebSocket protocol rather than an HTTP stream with a
-misleading name. It connects to `/workflows/ws`, sends the
-`start-workflow` action, and consumes indexed events through
-`WorkflowCompleted`. Agent and Team run routes stream with SSE; this WebSocket
-surface is workflow-only.
+The WebSocket client connects to `/workflows/ws`, sends `start-workflow` and prints the event index at the start of each step. It prints the edited note and the completed run ID. A normal socket closure can produce a server log with code 1000 after the result.
+
+To try another release, change the message in your chosen client. Stop the server with Ctrl+C before running another example.
 
 ## WorkflowAgent
 

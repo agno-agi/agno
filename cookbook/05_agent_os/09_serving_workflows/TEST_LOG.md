@@ -1,5 +1,37 @@
 # Test Log: 09_serving_workflows
 
+### basic.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/09_serving_workflows/basic.py`. Start the local two-step workflow server.
+
+**Result:** Development and demo served six runs each over loopback with temporary SQLite and twelve intercepted model requests per environment. Each editor received its draft. Imports left no database behind. No live OpenAI calls.
+
+---
+
+### run_over_api.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/09_serving_workflows/run_over_api.py`. Run once as shown or add `--stream` for server-sent events.
+
+**Result:** Both modes ran twice per environment. Every command showed the edited note and its own saved run. Draining the stream fixed a missing history entry seen when the client stopped early. Simulated errors, cancellation and early EOF were surfaced.
+
+---
+
+### ws_stream.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/09_serving_workflows/ws_stream.py`. Start one workflow over WebSocket.
+
+**Result:** Two runs per environment showed both indexed steps, the final note and a distinct run ID. Authentication required, cancellation and server errors stopped the client. The framework logged WebSocketDisconnect code 1000 after successful client closure.
+
+---
+
+## Earlier versions
+
 Tested on 2026-07-24 against Agno source commit
 `37496c5ccd3be632cdbb97a9111a4a09999850fb`.
 
