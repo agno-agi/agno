@@ -1,6 +1,6 @@
 # Vector databases
 
-Set `OPENAI_API_KEY` for embeddings. Examples 03, 05, 06 and the Elasticsearch
+Set `OPENAI_API_KEY` for embeddings. Examples 03, 05, 06, 08–11 and the Elasticsearch
 scripts also use an OpenAI agent. These calls can incur charges. Use development
 services and install the packages listed for the script you choose.
 
@@ -63,6 +63,80 @@ Substitute `lancedb` or `qdrant` for `chroma` to try another store. The first
 command removes Draft curry by name. The second removes both drafts by edition.
 Published curry stays searchable and the catalog keeps all three entries
 until the temporary directory closes.
+
+## Ask a PgVector agent
+
+Use a disposable PostgreSQL server for examples 08 and 09. Install
+`openai`, `pgvector`, `sqlalchemy` and `psycopg[binary]`. Start the server in a
+separate terminal with port 5532 free. Wait until it accepts connections.
+Stop it with Ctrl+C after the examples. This removes its temporary data.
+
+```bash
+docker run --rm --tmpfs /var/lib/postgresql:rw \
+  -e POSTGRES_USER=ai -e POSTGRES_PASSWORD=ai -e POSTGRES_DB=ai \
+  -p 127.0.0.1:5532:5432 agnohq/pgvector:18
+```
+
+Run [PgVector search](08_pgvector_search.py) from the repository root.
+Start with the first command and choose a variation.
+
+```bash
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/08_pgvector_search.py
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/08_pgvector_search.py --async
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/08_pgvector_search.py --hybrid
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/08_pgvector_search.py --remove-by name
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/08_pgvector_search.py --remove-by metadata
+```
+
+Look for the search query and the ingredients for Massaman curry.
+`--async` awaits ingestion and the agent call. Some database writes still
+run synchronously. `--hybrid` combines 70% vector similarity with 30%
+normalized PostgreSQL text rank.
+
+The sample includes a curry recipe and a tea recipe. Name removal leaves
+the tea. Metadata removal matches both Thai recipes and leaves zero rows.
+To replace the curry note, install `pypdf` and add `--pdf recipes.pdf` with
+a text PDF containing a Massaman curry recipe. Use a file you can share
+with OpenAI.
+
+[Recall the first question](09_pgvector_history.py) uses the same PostgreSQL
+server for hybrid retrieval and two agent runs. Look for a recipe answer,
+then the earlier question from the `soup` session.
+
+```bash
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/09_pgvector_history.py
+```
+
+Both examples create a separate vector table per run and try to remove
+it on exit. A failed setup or cleanup can leave a table behind. On a
+persistent server, the vector extension and schemas can remain. **Example
+09 retains the conversation and run records** in the printed schema until
+the disposable server stops. Use a dedicated development database.
+
+## Query a retriever built outside Agno
+
+Run one of the following commands after installing `openai` and its
+additional packages. Both examples index the [included sample](../../testing_resources/state_of_the_union.txt)
+and ask about the first radio and television broadcasts. Look for the
+search query and the years 1923 and 1947. OpenAI receives the text and query.
+
+| Example | Additional packages | What owns the index |
+| --- | --- | --- |
+| [LangChain](10_langchain_retriever.py) | `langchain-chroma`, `langchain-openai`, `langchain-text-splitters` | LangChain builds and reopens a temporary Chroma collection. |
+| [LlamaIndex](11_llamaindex_retriever.py) | `llama-index-core`, `llama-index-embeddings-openai` | LlamaIndex splits a text file and builds an in-memory index. |
+
+```bash
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/10_langchain_retriever.py
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/11_llamaindex_retriever.py
+```
+
+Both wrappers use synchronous retrieval even when you add `--async` to await
+the agent. The wrapper can warn about an unsupported existence check.
+The external library owns ingestion, filtering and access control.
+
+With LangChain, try `--vectorstore` to let Agno create the retriever.
+With LlamaIndex, use `--essay essay.txt` to ask about “low end eats the
+high end” in a local UTF-8 essay you can share with OpenAI.
 
 ## Try a server
 

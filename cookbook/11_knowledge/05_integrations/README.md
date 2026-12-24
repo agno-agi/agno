@@ -48,6 +48,12 @@ See [setup and storage details](vector_dbs/README.md) before starting a server.
 | [vector_dbs/03_managed.py](./vector_dbs/03_managed.py) | Pinecone namespaces |
 | [vector_dbs/04_pgvector.py](./vector_dbs/04_pgvector.py) | PgVector (PostgreSQL) |
 | [vector_dbs/05_scylladb.py](./vector_dbs/05_scylladb.py) | ScyllaDB |
+| [vector_dbs/06_local_agent.py](./vector_dbs/06_local_agent.py) | Chroma, LanceDB or Qdrant search with an agent |
+| [vector_dbs/07_remove_vectors.py](./vector_dbs/07_remove_vectors.py) | Keep the catalog while removing draft vectors |
+| [vector_dbs/08_pgvector_search.py](./vector_dbs/08_pgvector_search.py) | PgVector sync, async and weighted hybrid search |
+| [vector_dbs/09_pgvector_history.py](./vector_dbs/09_pgvector_history.py) | PgVector retrieval and PostgreSQL session history |
+| [vector_dbs/10_langchain_retriever.py](./vector_dbs/10_langchain_retriever.py) | LangChain and Chroma |
+| [vector_dbs/11_llamaindex_retriever.py](./vector_dbs/11_llamaindex_retriever.py) | LlamaIndex in-memory retrieval |
 | [Elasticsearch](vector_dbs/elasticsearch/README.md) | Vector, async and hybrid recipe search |
 
 ## Running

@@ -1,3 +1,62 @@
+## 2026-12-24 · PgVector and external retrievers
+
+All four scripts passed credential-free imports and pattern checks in both
+development and demo. The checks used simulated OpenAI HTTP responses and
+disabled outbound access. No live model, embedding quality, remote data or
+hosted database was tested.
+
+### 08_pgvector_search.py
+
+**Status:** PASS (isolated PostgreSQL 18)
+
+**Description:** Ran 24 combinations per interpreter covering both API modes,
+vector and weighted hybrid queries, sample notes and a generated text PDF,
+with no removal, name removal or metadata removal.
+
+**Result:** Verified the returned passage, metadata, query, SQL ranking
+expressions and row counts. Name removal left one row and metadata removal
+left none. Six failure checks covered missing input, an existing table,
+missing indexed content, refused removal, a skipped search and a model error.
+The existing table and its row survived all cases. Each new index was removed.
+
+### 09_pgvector_history.py
+
+**Status:** PASS (isolated PostgreSQL 18)
+
+**Description:** Checked two calls in a single session, a skipped recipe search,
+a model error and a skipped history lookup.
+
+**Result:** The first call searched the recipe and the second retrieved the
+original question. PostgreSQL retained both matching run IDs in one session
+after the vector table was removed. Failure cases stopped without printing
+a history answer. Each interpreter used a separate disposable cluster.
+
+### 10_langchain_retriever.py
+
+**Status:** PASS (local Chroma, cached optional packages)
+
+**Description:** Ran sync and async agent calls with an explicit retriever
+and a vector store. Also simulated a skipped search and a model error.
+
+**Result:** LangChain indexed five passages and retrieved one with both
+broadcast dates and the source filename. Both agent modes used synchronous
+retrieval. All temporary collections were removed. The replay loaded
+LangChain Chroma and text splitters from the local wheel cache.
+
+### 11_llamaindex_retriever.py
+
+**Status:** PASS (in memory, cached optional packages)
+
+**Description:** Ran sync and async agent calls with the included text and
+a short local essay fixture. Checked a missing file, skipped search and model
+error. The replay loaded LlamaIndex and missing dependencies from cached wheels.
+
+**Result:** Each successful call supplied one matching passage with the
+source filename. Both agent modes used synchronous retrieval. The missing
+file stopped the example before embedding. Neither failure printed an answer.
+
+---
+
 ## 2026-12-24 · Local recipe indexes
 
 Both scripts passed credential-free import checks in development and demo.
