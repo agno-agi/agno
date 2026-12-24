@@ -1,5 +1,13 @@
 # Test log: Docker sandbox cookbooks
 
+### checkpoint_files.py · 2026-12-24
+
+**PASS local** — Ran `python cookbook/frameworks/sandbox/docker/checkpoint_files.py` twice in each environment. A new store instance restored a real archive after the original temporary folder closed. The ignored file, transcript and metadata survived. The placeholder credential stayed excluded.
+
+### runtime_resilience.py · 2026-12-24
+
+**PASS simulated** — Exercised the entry point for `python cookbook/frameworks/sandbox/docker/runtime_resilience.py` with stand-ins for Docker, the runtime client and HTTP in both environments. Repeated a failed poll and recovery, checked the missing runtime key and vanished container paths and verified the polling deadline. No subprocess or network was allowed. Real container restart and cleanup remain untested in this pass.
+
 ### docker_execution.py
 
 **Status:** PASS

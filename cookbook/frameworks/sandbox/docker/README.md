@@ -92,6 +92,8 @@ Every container gets its own bearer token, generated at create, delivered throug
 
 With `runtime_port` set, the container's main process is a supervisor (`python -m agno.sandbox.runtime supervise`) under Docker's init. It runs the HTTP server as a child and restarts it with backoff if it exits; workers run detached, so a server crash does not touch a turn, and the host sees at most a short gap that the cursor-based reconnect absorbs. `SIGTERM`, which Docker sends on `stop`, ends the server and the supervisor.
 
+Use a disposable Docker environment with the local sandbox image. The script creates two temporary sandboxes in sequence and deliberately interrupts the first runtime. Polling gives up after a minute and cleanup runs on failure.
+
 ```bash
 .venv/bin/python cookbook/frameworks/sandbox/docker/runtime_resilience.py
 ```

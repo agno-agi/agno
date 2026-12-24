@@ -35,6 +35,16 @@ export CLAUDE_CODE_OAUTH_TOKEN=... # or ANTHROPIC_API_KEY, for Claude Code
 
 Each cookbook works on a temporary copy of the [sample project](../sample_project/README.md), since Claude edits files there. The sandboxed cookbook also needs the runtime image and Postgres (see its docstring and the [sandbox README](../sandbox/README.md)).
 
+## Stop a loop after a passing test report
+
+[loop_until_green.py](loop_until_green.py) copies the shipping project to a temporary folder. Claude can read and edit files and run `pytest -q`. Use a disposable development environment with pytest installed. Editing tests and executing them can run arbitrary code. A working directory alone does not isolate the SDK. Each iteration can incur model charges.
+
+```bash
+.venvs/demo/bin/python cookbook/frameworks/harness_workflows/loop_until_green.py
+```
+
+Look for a corrected threshold of 100 in the final test. The loop stops when the engineer reports `ALL TESTS PASS` on its own final line or after three iterations. The condition checks the report. Inspect the pytest output to verify the result. The temporary project and database are discarded on exit.
+
 ## How a harness step works
 
 - **Sessions.** A workflow runs every step under the workflow's session id, and that session row belongs to the workflow. A harness step keeps its native conversation (the Claude session id, the Codex thread id) in a session of its own named `<workflow session id>:<agent id>`, so the workflow's session is never overwritten and two different harness agents never share a conversation. The workflow stores the step's run with its other step runs, as it does for an Agno agent.

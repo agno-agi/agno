@@ -1,25 +1,29 @@
-"""Credential-free filesystem checkpoint/recovery; no running process is captured."""
+"""Restore a workspace and conversation while leaving credentials behind."""
 
-import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from agno.sandbox.checkpoint import CheckpointArchive, FileCheckpointStore
+from agno.sandbox.checkpoint import (
+    CheckpointArchive,
+    CheckpointRef,
+    FileCheckpointStore,
+)
 
-with TemporaryDirectory() as directory:
-    root = Path(directory)
-    workspace, native = root / "workspace", root / "native"
+
+def save_checkpoint(root: Path, objects: Path) -> CheckpointRef:
+    workspace = root / "workspace"
+    native = root / "native"
     workspace.mkdir()
     native.mkdir()
     (workspace / ".gitignore").write_text("ignored.txt\n")
     (workspace / "ignored.txt").write_text("preserve me")
     (native / "transcript.jsonl").write_text('{"message":"remember this"}\n')
-    (native / "auth.json").write_text("do not checkpoint credentials")
+    (native / "auth.json").write_text("placeholder")
 
-    archive = CheckpointArchive()
-    archive.capture(
+    archive = root / "checkpoint.tar"
+    CheckpointArchive().capture(
         {"workspace": workspace, "native": native},
-        root / "checkpoint.tar",
+        archive,
         state={
             "run_id": "example",
             "native_id": "native-example",
@@ -27,21 +31,30 @@ with TemporaryDirectory() as directory:
         },
         exclude=["native/auth.json"],
     )
-    store = FileCheckpointStore(root / "objects")
-    reference = store.put(root / "checkpoint.tar")
-    shutil.rmtree(workspace)
-    shutil.rmtree(native)
-    (root / "checkpoint.tar").unlink()
+    return FileCheckpointStore(objects).put(archive)
 
-    # Another coordinator instance uses the same durable object directory.
-    recovered_store = FileCheckpointStore(root / "objects")
-    state = recovered_store.restore(reference, root / "replacement")
-    assert (root / "replacement/workspace/ignored.txt").read_text() == "preserve me"
-    assert (
-        root / "replacement/native/transcript.jsonl"
-    ).read_text() == '{"message":"remember this"}\n'
-    assert not (root / "replacement/native/auth.json").exists()
-    assert state["conversation"] == ["remember this"]
-    print(
-        "Restored conversation metadata, native files and ignored workspace data from one immutable checkpoint."
-    )
+
+def main() -> None:
+    with TemporaryDirectory() as folder:
+        objects = Path(folder) / "objects"
+        with TemporaryDirectory() as original:
+            reference = save_checkpoint(Path(original), objects)
+
+        # The original workspace is gone. Open the same store from a new instance.
+        replacement = Path(folder) / "replacement"
+        state = FileCheckpointStore(objects).restore(reference, replacement)
+        if (replacement / "native/auth.json").exists():
+            raise RuntimeError("The credential placeholder should have been excluded.")
+        print("Restored conversation", state["conversation"])
+        print(
+            "Restored transcript",
+            (replacement / "native/transcript.jsonl").read_text().strip(),
+        )
+        print(
+            "Restored ignored file", (replacement / "workspace/ignored.txt").read_text()
+        )
+        print("The credential placeholder was excluded.")
+
+
+if __name__ == "__main__":
+    main()

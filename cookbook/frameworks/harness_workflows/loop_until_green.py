@@ -1,83 +1,73 @@
-"""
-Claude Code in a Loop Until the Tests Pass
-==========================================
-A Loop runs a Claude Code step until it reports that every test passes, up to three
-times. Claude often fixes the failing test and re-runs pytest in one turn; when it needs
-another iteration, that iteration resumes the same Claude conversation, so Claude builds
-on what it already did instead of starting over.
-
-    .venvs/demo/bin/python cookbook/frameworks/harness_workflows/loop_until_green.py
-
-Requires ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN (Claude Code). See README.md.
-"""
+"""Let Claude correct a failing shipping test in a temporary project."""
 
 import shutil
-import tempfile
+from contextlib import closing
 from pathlib import Path
-from typing import List
-from uuid import uuid4
+from tempfile import TemporaryDirectory
 
 from agno.agents.claude import ClaudeAgent
 from agno.db.sqlite import SqliteDb
 from agno.workflow import Loop, Step, StepOutput, Workflow
 
-# ---------------------------------------------------------------------------
-# Configure the Example
-# ---------------------------------------------------------------------------
-workspace = Path(tempfile.mkdtemp(prefix="loop-until-green-"))
-shutil.copytree(
-    Path(__file__).resolve().parents[1] / "sample_project",
-    workspace,
-    dirs_exist_ok=True,
-)
-# A failing test for Claude to fix: the free-shipping threshold is 100, not 50.
-(workspace / "test_threshold.py").write_text(
-    "from shipping import shipping_fee\n\n\n"
-    "def test_free_shipping_starts_at_the_threshold():\n"
-    "    assert shipping_fee(50) == 0\n"
-)
-db = SqliteDb(db_file=str(workspace / "workflow.db"))
 
-# ---------------------------------------------------------------------------
-# Create the Workflow
-# ---------------------------------------------------------------------------
-engineer = ClaudeAgent(
-    id="claude-engineer",
-    name="Claude Engineer",
-    model="claude-sonnet-4-6",
-    cwd=str(workspace),
-    permission_mode="bypassPermissions",
-    db=db,
-)
+def tests_pass(outputs: list[StepOutput]) -> bool:
+    """Stop when the engineer reports a successful test run."""
+    return any(
+        str(output.content).strip().split("\n")[-1] == "ALL TESTS PASS"
+        for output in outputs
+    )
 
 
-def tests_pass(outputs: List[StepOutput]) -> bool:
-    """End the loop once the engineer reports a green test run."""
-    return any("ALL TESTS PASS" in str(output.content) for output in outputs)
+def run(workspace: Path, db: SqliteDb) -> None:
+    shutil.copytree(Path(__file__).resolve().parents[1] / "sample_project", workspace)
+    # Free shipping starts at 100. The new test expects it too early.
+    (workspace / "test_threshold.py").write_text(
+        "from shipping import shipping_fee\n\n\n"
+        "def test_free_shipping_starts_at_the_threshold():\n"
+        "    assert shipping_fee(50) == 0\n"
+    )
 
-
-workflow = Workflow(
-    id="loop-until-green",
-    name="Loop Until Green",
-    steps=[
-        Loop(
-            name="fix-tests",
-            steps=[Step(name="engineer", agent=engineer)],
-            end_condition=tests_pass,
-            max_iterations=3,
-        )
-    ],
-    db=db,
-)
-
-# ---------------------------------------------------------------------------
-# Run the Workflow
-# ---------------------------------------------------------------------------
-if __name__ == "__main__":
+    engineer = ClaudeAgent(
+        id="claude-engineer",
+        name="Claude Engineer",
+        model="claude-sonnet-5-5",
+        cwd=str(workspace),
+        tools=["Read", "Edit", "Bash"],
+        allowed_tools=["Read", "Edit", "Bash(pytest -q)"],
+        permission_mode="dontAsk",
+        setting_sources=[],
+        strict_mcp_config=True,
+        db=db,
+    )
+    workflow = Workflow(
+        id="loop-until-green",
+        name="Loop Until Green",
+        steps=[
+            Loop(
+                name="fix-tests",
+                steps=[Step(name="engineer", agent=engineer)],
+                end_condition=tests_pass,
+                max_iterations=3,
+            )
+        ],
+        db=db,
+    )
     workflow.print_response(
-        "Run pytest. If a test is wrong about the shipping policy in shipping.py, fix the test, "
-        "not shipping.py, and run pytest again. End your reply with ALL TESTS PASS only when "
-        "pytest passes.",
-        session_id="loop-until-green-" + uuid4().hex[:8],
+        """\
+Run pytest -q. Compare test_threshold.py with the shipping policy in shipping.py.
+Correct only the test if it expects the wrong threshold. Run pytest -q again.
+Only after the tests pass, write ALL TESTS PASS on its own final line.
+""",
+        session_id="loop-until-green",
         stream=True,
     )
+    print("Final test")
+    print((workspace / "test_threshold.py").read_text())
+
+
+if __name__ == "__main__":
+    with (
+        TemporaryDirectory() as folder,
+        closing(SqliteDb(db_file=f"{folder}/workflow.db")) as db,
+    ):
+        run(Path(folder) / "project", db)

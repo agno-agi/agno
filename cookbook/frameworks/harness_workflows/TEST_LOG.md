@@ -1,5 +1,9 @@
 # Test log: harness agents as workflow steps
 
+### loop_until_green.py · 2026-12-24
+
+**PASS offline** — Exercised `python cookbook/frameworks/harness_workflows/loop_until_green.py` with temporary projects, real workflow and SQLite, and scripted Claude turns in development and demo. A first-turn success stopped after one step. A second-turn success resumed the original conversation. Three negative reports exhausted the loop. The script imported without creating files. The live agent and its tool commands were not run.
+
 ### claude_step.py
 
 **Status:** PASS (claude-sonnet-4-6 step, gpt-5.6-luna summary)
