@@ -33,7 +33,7 @@ Ignore names, hobbies and other personal interests.
 
     # Use default memory manager
     jane_memory_manager = MemoryManager(
-        model=Claude(id="claude-3-5-sonnet-latest"),
+        model=Claude(id="claude-sonnet-4-6"),
         db=memory_db,
     )
 

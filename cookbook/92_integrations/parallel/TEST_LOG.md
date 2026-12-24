@@ -1,5 +1,15 @@
 # Parallel — Test Log
 
+## 2026-12-24 provider configuration
+
+**Status:** PASS for offline checks.
+
+**Description:** Exercised local configuration with test values and network access blocked.
+
+**Result:** Imported `09_agent_os_app.py` with placeholder keys and an isolated directory.
+An in-process GET to `/config` returned HTTP 200 and listed the research
+agent. No external API or browser session was used.
+
 ## 2026-12-24
 
 **Status:** PASS for offline checks.

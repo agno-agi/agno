@@ -36,5 +36,5 @@ Set `OPENAI_API_KEY` for these examples. Model calls can incur charges.
 - [Search memories](memory_search_surreal.py) by recency and with an agent.
 - [Give an agent memory tools](db_tools_control.py) and change a user's hobby.
 - [Customize extraction](custom_memory_instructions.py) to focus on academic
-  interests. The comparison uses Claude and also needs `anthropic` and
+  interests. The comparison uses Claude Sonnet 4.6 and also needs `anthropic` and
   `ANTHROPIC_API_KEY`.

@@ -30,12 +30,15 @@ Exporters may transmit prompts, tool results and user identifiers.
 | Destination | Example and configuration |
 | --- | --- |
 | Arize Phoenix | [Local collector](arize_phoenix_via_openinference_local.py) on port 6006, [cloud collector](arize_phoenix_via_openinference.py) or [multiple projects](arize_phoenix_moving_traces_to_different_projects.py). For cloud, set `PHOENIX_API_KEY` and `PHOENIX_COLLECTOR_ENDPOINT`. |
-| Langfuse | [OpenInference](langfuse_via_openinference.py), [structured output](langfuse_via_openinference_response_model.py) or [OpenLIT](langfuse_via_openlit.py). Set `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY`. Check the region in each script. |
-| MLflow | [Autolog](mlflow_via_autolog.py) or [OpenInference](mlflow_via_openinference.py) with a local tracking server on port 5000. |
+| Langfuse | [OpenInference](langfuse_via_openinference.py), [structured output](langfuse_via_openinference_response_model.py) or [OpenLIT](langfuse_via_openlit.py). Set `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY`. Check the region in each script. The OTLP headers request Langfuse v4 ingestion. |
+| MLflow | [Autolog](mlflow_via_autolog.py) or [OpenInference](mlflow_via_openinference.py) with a local tracking server on port 5000. For OTLP, use MLflow 3.6 or later with a SQL-backed store and experiment 0. |
 | LangSmith | [OpenInference](langsmith_via_openinference.py) uses `LANGSMITH_API_KEY` and `LANGSMITH_PROJECT`. |
 | Latitude | [OpenInference](latitude_via_openinference.py) uses `LATITUDE_API_KEY` and `LATITUDE_PROJECT`. |
 | Logfire | [OpenInference](logfire_via_openinference.py) uses `LOGFIRE_WRITE_TOKEN`. |
 | Opik | [OpenInference](opik_via_openinference.py) reads your OTLP exporter configuration. |
-| Provider SDKs | [AgentOps](agent_ops.py), [Atla](atla_op.py), [Confident AI](confident_ai.py), [Langtrace](langtrace_op.py), [LangWatch](langwatch_op.py), [Maxim](maxim_ops.py), [The Context Company](the_context_company.py), [Traceloop](traceloop_op.py) and [Weave](weave_op.py). |
+| Provider SDKs | [AgentOps](agent_ops.py), [Confident AI](confident_ai.py), [Langtrace](langtrace_op.py), [LangWatch](langwatch_op.py), [Maxim](maxim_ops.py), [The Context Company](the_context_company.py), [Traceloop](traceloop_op.py) and [Weave](weave_op.py). |
+
+The [Atla example](https://github.com/agno-agi/agno/blob/8f36eaf2d18e91afa7b327eec66a3cd3685dcb87/cookbook/observability/atla_op.py) is retained for historical reference.
+The hosted service has shut down. Run [the local trace example](trace_to_database.py) instead.
 
 For longer runs, compare [team traces](teams/) with [workflow traces](workflows/).

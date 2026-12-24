@@ -1,5 +1,15 @@
 # Verification
 
+## 2026-12-24 provider configuration
+
+**Status:** PASS for offline checks.
+
+**Description:** Exercised local configuration with test values and network access blocked.
+
+**Result:** The team exporter constructed a request to the Langfuse OTLP trace endpoint
+with the expected Basic header and ingestion version 4. The HTTP request was
+intercepted before transmission. No model or live exporter ran.
+
 ## 2026-12-24
 
 **Status:** PASS for offline checks.

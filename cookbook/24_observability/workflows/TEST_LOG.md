@@ -1,5 +1,16 @@
 # Verification
 
+## 2026-12-24 provider configuration
+
+**Status:** PASS for offline checks.
+
+**Description:** Exercised local configuration with test values and network access blocked.
+
+**Result:** Captured the Langfuse OTLP request before transmission and checked version 4
+and Basic authentication. The Phoenix workflow refused missing settings.
+With test values, Phoenix OTEL 0.9.2 read the expected bearer token and
+collector endpoint. Registration and workflow execution were replaced.
+
 ## 2026-12-24
 
 **Status:** PASS for offline checks.

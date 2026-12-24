@@ -1,5 +1,16 @@
 # Verification
 
+## 2026-12-24 provider configuration
+
+**Status:** PASS for offline checks.
+
+**Description:** Exercised local configuration with test values and network access blocked.
+
+**Result:** Constructed both memory managers in `custom_memory_instructions.py` with
+in-memory storage. The second selected the Claude adapter and
+`claude-sonnet-4-6`. Extraction calls were intercepted. No service or live
+model availability was tested.
+
 ## 2026-12-24
 
 **Status:** PASS for offline checks.

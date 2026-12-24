@@ -1,5 +1,15 @@
 # Test Log: Discord Integration
 
+## 2026-12-24 provider configuration
+
+**Status:** PASS for offline checks.
+
+**Description:** Exercised local configuration with test values and network access blocked.
+
+**Result:** With discord.py 2.7.1, the example registered a client with Message Content
+enabled and Server Members disabled. Replacing `Client.run` verified the
+placeholder token handoff without connecting to Discord. No message was sent.
+
 ## 2026-12-24
 
 **Status:** PASS for offline checks.

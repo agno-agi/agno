@@ -23,7 +23,8 @@ The [Langfuse example](langfuse_via_openinference_workflows.py) needs
 
 The [Phoenix example](arize_phoenix_via_openinference_workflow.py) needs
 `arize-phoenix-otel`, `ARIZE_PHOENIX_API_KEY` and your organization's
-`PHOENIX_COLLECTOR_ENDPOINT`.
+`PHOENIX_COLLECTOR_ENDPOINT`. The script sets `PHOENIX_API_KEY` from
+`ARIZE_PHOENIX_API_KEY` for this process before registering the exporter.
 
 ```bash
 .venvs/demo/bin/python cookbook/24_observability/workflows/arize_phoenix_via_openinference_workflow.py

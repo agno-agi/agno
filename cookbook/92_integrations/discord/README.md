@@ -27,3 +27,8 @@ uv pip install --python .venvs/demo/bin/python discord.py
 Send the bot a direct message or mention it in a test channel. Try a
 follow-up in the same thread, then start a new thread. The client uses
 the thread ID as its agent session ID. Stop the bot with Ctrl+C.
+
+The sample has no database, so a session ID alone does not retain previous
+turns. To keep the last three runs available during this process, import
+`InMemoryDb` from `agno.db.in_memory` and pass `db=InMemoryDb()` to the
+`Agent` inside the main guard. Stop the bot to discard the in-memory data.

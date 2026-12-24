@@ -1,14 +1,10 @@
-"""
-MLflow Via OpenInference
-========================
+"""Send Agno spans to MLflow over OTLP HTTP.
 
-Demonstrates instrumenting an Agno agent with OpenInference and sending traces to MLflow.
+Use MLflow 3.6 or later with a SQL-backed tracking store. Install
+openinference-instrumentation-agno and opentelemetry-exporter-otlp-proto-http.
+Start a local server in a separate terminal.
 
-Requirements:
-    pip install -U mlflow opentelemetry-exporter-otlp-proto-http openinference-instrumentation-agno
-
-Start MLflow with OTLP tracing enabled:
-    mlflow server --host 127.0.0.1 --port 5000
+    mlflow server --backend-store-uri sqlite:///mlflow.db --host 127.0.0.1 --port 5000
 """
 
 import asyncio
@@ -26,7 +22,7 @@ async def main() -> None:
 
     MLFLOW_TRACKING_URI = os.getenv("MLFLOW_TRACKING_URI", "http://127.0.0.1:5000")
 
-    endpoint = f"{MLFLOW_TRACKING_URI}/api/2.0/mlflow/traces"
+    endpoint = f"{MLFLOW_TRACKING_URI.rstrip('/')}/v1/traces"
 
     tracer_provider = TracerProvider()
     tracer_provider.add_span_processor(

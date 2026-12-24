@@ -16,15 +16,18 @@ if __name__ == "__main__":
     from agno.workflow.workflow import Workflow
     from phoenix.otel import register
 
-    os.environ["PHOENIX_CLIENT_HEADERS"] = (
-        f"api_key={os.environ['ARIZE_PHOENIX_API_KEY']}"
-    )
+    if not os.getenv("ARIZE_PHOENIX_API_KEY"):
+        raise ValueError(
+            "Set ARIZE_PHOENIX_API_KEY before starting the Phoenix exporter."
+        )
     if not os.getenv("PHOENIX_COLLECTOR_ENDPOINT"):
         raise ValueError(
             "Set PHOENIX_COLLECTOR_ENDPOINT to your Phoenix organization URL."
         )
 
-    # Configure the Phoenix tracer
+    # Phoenix reads its bearer token from PHOENIX_API_KEY.
+    os.environ["PHOENIX_API_KEY"] = os.environ["ARIZE_PHOENIX_API_KEY"]
+
     tracer_provider = register(
         project_name="default",  # Default is 'default'
         auto_instrument=True,  # Automatically use the installed OpenInference instrumentation

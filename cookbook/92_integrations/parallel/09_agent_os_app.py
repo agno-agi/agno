@@ -1,17 +1,9 @@
-"""
-AgentOS Research App - Deploy Your Parallel Agent
-=================================================
+"""Serve a Parallel research agent through a local AgentOS API.
 
-Wrap a Parallel-powered research agent in AgentOS to get a production API
-and the AgentOS control plane in a few lines. Run this file and open
-http://localhost:7777 to chat with the agent or call its REST API.
-
-Because this filename starts with a number, we pass the FastAPI app object to
-serve() directly (live reload would need an importable "module:app" string).
-
-Prerequisites:
-- pip install parallel-web
-- Set PARALLEL_API_KEY and OPENAI_API_KEY.
+Set PARALLEL_API_KEY and OPENAI_API_KEY and install parallel-web.
+Run this script, then open http://localhost:7777/docs to send a request.
+To chat, connect this server to the AgentOS control plane.
+The local example uses SQLite and does not configure authentication.
 """
 
 from agno.agent import Agent

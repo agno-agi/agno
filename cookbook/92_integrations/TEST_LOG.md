@@ -1,5 +1,15 @@
 # Integrations — Test Log
 
+## 2026-12-24 provider configuration
+
+**Status:** PASS for offline checks.
+
+**Description:** Exercised local configuration with test values and network access blocked.
+
+**Result:** Rechecked the Parallel app configuration in process and exercised Discord
+client setup and the Claude comparison with test inputs. No network requests
+were allowed. See the individual folders for the checks and limits.
+
 ## 2026-12-24
 
 **Status:** PASS for offline checks.

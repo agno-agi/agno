@@ -1,5 +1,18 @@
 # Verification
 
+## 2026-12-24 provider configuration
+
+**Status:** PASS for offline checks.
+
+**Description:** Exercised local configuration with test values and network access blocked.
+
+**Result:** An OpenTelemetry 1.45.3 HTTP exporter constructed five Langfuse requests
+with the expected regional path, Basic header and ingestion version 4. The
+MLflow request used `/v1/traces` with experiment 0 even when the base URL
+had a trailing slash. Requests were intercepted before network I/O. A
+stand-in recorded the OpenLIT initialization flags. No live provider, MLflow
+server or installed OpenLIT SDK was exercised.
+
 ## 2026-12-24
 
 **Status:** PASS for offline checks.

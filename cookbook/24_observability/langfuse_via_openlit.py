@@ -22,7 +22,9 @@ if __name__ == "__main__":
     # os.environ["OTEL_EXPORTER_OTLP_ENDPOINT"] = "https://cloud.langfuse.com/api/public/otel"  # EU data region
     # os.environ["OTEL_EXPORTER_OTLP_ENDPOINT"] = "http://localhost:3000/api/public/otel"  # Local deployment (>= v3.22.0)
 
-    os.environ["OTEL_EXPORTER_OTLP_HEADERS"] = f"Authorization=Basic {LANGFUSE_AUTH}"
+    os.environ["OTEL_EXPORTER_OTLP_HEADERS"] = (
+        f"Authorization=Basic {LANGFUSE_AUTH},x-langfuse-ingestion-version=4"
+    )
 
     from opentelemetry.exporter.otlp.proto.http.trace_exporter import (
         OTLPSpanExporter,
@@ -38,13 +40,10 @@ if __name__ == "__main__":
 
     trace.set_tracer_provider(trace_provider)
 
-    # Creates a tracer from the global tracer provider
-    tracer = trace.get_tracer(__name__)
-
     import openlit
 
-    # Initialize OpenLIT instrumentation. The disable_batch flag is set to true to process traces immediately.
-    openlit.init(tracer=tracer, disable_batch=True)
+    # Reuse the global provider and send only traces to Langfuse.
+    openlit.init(disable_batch=True, disable_metrics=True, disable_events=True)
 
     agent = Agent(
         model="openai:gpt-6.1-terra",
