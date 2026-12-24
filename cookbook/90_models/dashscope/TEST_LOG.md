@@ -1,5 +1,15 @@
 # TEST_LOG
 
+### basic.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/90_models/dashscope/basic.py` with either client and either output mode.
+
+**Result:** Import made no call. Each mode ran twice in both environments. The SDK sent one request per launch to the DashScope route with `qwen-plus` and temperature 0.5. The async stream consumed the simulated response. No live request was made.
+
+---
+
 ### 2026-12-24 · `retry.py`
 
 **PASS** for [offline retry checks](../TEST_LOG.md). Import made no request. HTTP 400 and 404 stopped immediately, transient failures recovered, and repeated 503s exhausted three retries. The check used the provider model class with simulated responses. No live calls.

@@ -21,7 +21,9 @@ export DASHSCOPE_API_KEY=***
 uv pip install -U openai ddgs agno
 ```
 
-### 4. Run basic Agent
+### 4. Write a two-sentence story
+
+Run [basic.py](basic.py) from the repository root. Each launch requests one story from Qwen Plus and can incur charges. The default streams the story. Append `--async` to run the asynchronous client or `--no-stream` to wait for a complete response. Combine both flags for a non-streaming async request. Change the setting in the prompt and compare the next story.
 
 ```shell
 python cookbook/90_models/dashscope/basic.py

@@ -1,44 +1,24 @@
-"""
-Dashscope Basic
-===============
+"""Write one two-sentence story with Qwen Plus and choose how to receive it."""
 
-Cookbook example for `dashscope/basic.py`.
-"""
-
-from agno.agent import Agent, RunOutput  # noqa
-from agno.models.dashscope import DashScope
 import asyncio
+from argparse import ArgumentParser
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
+from agno.agent import Agent
+from agno.models.dashscope import DashScope
 
-agent = Agent(model=DashScope(id="qwen-plus", temperature=0.5), markdown=True)
-
-# Get the response in a variable
-# run: RunOutput = agent.run("Share a 2 sentence horror story")
-# print(run.content)
-
-# Print the response in the terminal
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Sync ---
-    agent.print_response("Share a 2 sentence horror story")
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--async", dest="use_async", action="store_true", help="Use the async client."
+    )
+    parser.add_argument(
+        "--no-stream", action="store_true", help="Wait for the complete story."
+    )
+    args = parser.parse_args()
 
-    # --- Sync + Streaming ---
-    agent.print_response("Share a 2 sentence horror story", stream=True)
-
-    # --- Async ---
-    asyncio.run(agent.aprint_response("Share a 2 sentence horror story"))
-
-    # --- Async + Streaming ---
-    async def main():
-        # Get the response in a variable
-        # async for chunk in agent.arun("Share a 2 sentence horror story", stream=True):
-        #     print(chunk.content, end="", flush=True)
-
-        # Print the response in the terminal
-        await agent.aprint_response("Share a 2 sentence horror story", stream=True)
+    agent = Agent(model=DashScope(id="qwen-plus", temperature=0.5))
+    prompt = "Write a two-sentence ghost story set in an empty train station."
+    if args.use_async:
+        asyncio.run(agent.aprint_response(prompt, stream=not args.no_stream))
+    else:
+        agent.print_response(prompt, stream=not args.no_stream)
