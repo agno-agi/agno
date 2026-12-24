@@ -17,6 +17,14 @@ and set `OPENAI_API_KEY`. OpenAI embeddings and model responses can incur charge
 | [Prefix search](06_prefix_search.py) | Compare standard and prefix keyword matches in the same temporary PgVector table. |
 | [Per-user isolation](07_per_user_isolation/README.md) | Compare private and shared notes with an unscoped search across 18 vector backends. |
 
+## Follow a chunk back to its paragraph
+
+```bash
+.venv/bin/python cookbook/11_knowledge/04_advanced/02_custom_chunking.py
+```
+
+Look for `HR paragraph 2` and the expense approval rule. The custom splitter copies the department into every chunk and adds a paragraph number. This example uses an in-memory Qdrant collection and OpenAI embeddings.
+
 ## Setup by example
 
 - 02 and 04 use `qdrant-client` in memory. The local client may warn that payload indexes have no effect.

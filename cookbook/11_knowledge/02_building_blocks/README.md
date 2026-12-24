@@ -6,12 +6,23 @@ Core components you can configure to customize knowledge behavior.
 
 ```bash
 .venv/bin/python cookbook/11_knowledge/02_building_blocks/01_chunking_strategies.py
+.venv/bin/python cookbook/11_knowledge/02_building_blocks/01_chunking_strategies.py --size 150
 ```
 
 The default run compares three strategies on the [coffee guide](../testing_resources/coffee.md)
-with no database or model calls. Use `--markdown` with `unstructured` and `markdown`,
+with no database or model calls. Compare the first and last words of each preview. The default target is 300 characters. Try 150 or 600 to move the boundaries. The agentic splitter uses the same character limit. Semantic and Markdown modes use their own settings.
+
+Use `--markdown` with `unstructured` and `markdown`,
 `--semantic` with `chonkie[semantic]` and `numpy`, or `--agentic` to ask a model
 where to split. The last two options use OpenAI.
+
+## Trace CSV records to their source
+
+Install `aiofiles` and read the sample menu. The latte description contains a comma and a newline in one quoted field. Look for two records with logical row numbers 2 and 3. The header stays out of the results.
+
+```bash
+.venv/bin/python cookbook/11_knowledge/02_building_blocks/14_csv_rows.py
+```
 
 ## Setup for the other examples
 
@@ -44,6 +55,7 @@ Provider calls may incur charges. Use development databases.
 | [11_recency_boost.py](./11_recency_boost.py) | How a revised expense policy moves up the results |
 | [12_hyde_query_transformer.py](./12_hyde_query_transformer.py) | Comparing a question with a hypothetical answer as a query |
 | [13_hyde_with_hybrid_search.py](./13_hyde_with_hybrid_search.py) | Keeping the original question in hybrid search |
+| [14_csv_rows.py](./14_csv_rows.py) | Keep quoted fields together and skip the header |
 
 Compare 03 and 07 to see where reranking runs. In 07, two requested
 results and a multiplier of three let the reranker consider up to six candidates.

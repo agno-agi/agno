@@ -1,3 +1,13 @@
+### 02_custom_chunking.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Search a handbook split by paragraph. Entry point `python cookbook/11_knowledge/04_advanced/02_custom_chunking.py`.
+
+**Result:** Both interpreters returned the expense rule with HR and paragraph 2 in the printed output. Used in-memory Qdrant and deterministic OpenAI embedding fixtures. The development interpreter used the demo Qdrant package. No live services.
+
+---
+
 ## 2026-12-24 · Offline verification
 
 **Status:** PASS (offline imports)

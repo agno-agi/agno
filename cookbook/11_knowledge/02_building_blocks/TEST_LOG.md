@@ -1,3 +1,33 @@
+### 01_chunking_strategies.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Compare chunk boundaries in the coffee guide. Entry point `python cookbook/11_knowledge/02_building_blocks/01_chunking_strategies.py`.
+
+**Result:** Both environments produced 6 fixed, 7 recursive and 6 document chunks at the default size. A target of 150 produced 11, 14 and 14. A target of 600 produced 3 of each. Simulated agentic breakpoints and invalid-response fallback passed. Markdown and semantic dependencies were unavailable. No live calls.
+
+---
+
+### 14_csv_rows.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Keep a quoted multiline field together. Entry point `python cookbook/11_knowledge/02_building_blocks/14_csv_rows.py`.
+
+**Result:** Both environments read exactly two records at logical rows 2 and 3. Neither record contained the header. No provider calls.
+
+---
+
+### 07_knowledge_level_reranking.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Inspect a candidate pool before and after reranking. Entry point `python cookbook/11_knowledge/02_building_blocks/07_knowledge_level_reranking.py`.
+
+**Result:** With local Qdrant, synthetic OpenAI responses and a stand-in for the missing Cohere SDK, both direct and agentic searches reranked six candidates and returned two. Missing scores stopped the script before the agent ran. The development interpreter borrowed the demo Qdrant package. No live services.
+
+---
+
 ## 2026-12-24 · Offline verification
 
 **Status:** PASS (offline imports)
