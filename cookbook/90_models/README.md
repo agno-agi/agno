@@ -37,6 +37,8 @@ The agent should answer the question on the first attempt. If the provider repor
 
 For the other providers, pass a model ID your account or local server supports. Use the provider’s client package and credentials. Hosted requests can incur charges. The script asks for one workshop title. Most successful calls finish on the first attempt. The optional `--no-retries` flag disables Agno’s retries. Provider SDKs and gateways can also retry requests.
 
+For [SiliconFlow](siliconflow/), also pass `--region global` or `--region china` to match the region that issued your key.
+
 For example, install `anthropic` and set `ANTHROPIC_API_KEY`. Both commands below send a request to Claude.
 
 ```bash
