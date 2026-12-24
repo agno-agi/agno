@@ -1,50 +1,28 @@
-"""
-Google Image Editing
-====================
+"""Recolor a workflow diagram with Gemini and save the edited image."""
 
-Cookbook example for `google/gemini/image_editing.py`.
-"""
+from mimetypes import guess_extension
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 
-from io import BytesIO
-
-from agno.agent import Agent, RunOutput  # noqa
+from agno.agent import Agent
 from agno.media import Image
 from agno.models.google import Gemini
-from PIL import Image as PILImage
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-# No system message should be provided (Gemini requires only the image)
-agent = Agent(
-    model=Gemini(
-        id="gemini-3.7-flash",
-        response_modalities=["Text", "Image"],
-    )
-)
-
-# Print the response in the terminal
-response = agent.run(
-    "Can you add a Llama in the background of this image?",
-    images=[Image(filepath="tmp/test_photo.png")],
-)
-
-# Retrieve and display generated images using get_last_run_output
-run_response = agent.get_last_run_output()
-if run_response and isinstance(run_response, RunOutput) and run_response.images:
-    for image_response in run_response.images:
-        image_bytes = image_response.content
-        if image_bytes:
-            image = PILImage.open(BytesIO(image_bytes))
-            image.show()
-            # Save the image to a file
-            # image.save("generated_image.png")
-else:
-    print("No images found in run response")
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    pass
+    cookbook = Path(__file__).resolve().parents[3]
+    diagram = cookbook / "04_workflows/assets/parallel_steps.png"
+
+    agent = Agent(
+        model=Gemini(id="gemini-3.7-flash", response_modalities=["Text", "Image"])
+    )
+    response = agent.run(
+        "Highlight parallel branches with different colors. Preserve all text, connections and layout.",
+        images=[Image(filepath=diagram)],
+    )
+    if not response.images or not response.images[0].content:
+        raise RuntimeError(response.content or "The model returned no image.")
+
+    suffix = guess_extension(response.images[0].mime_type or "image/png") or ".bin"
+    with NamedTemporaryFile(prefix="agno-", suffix=suffix, delete=False) as output:
+        output.write(response.images[0].content)
+    print("Saved to", output.name)

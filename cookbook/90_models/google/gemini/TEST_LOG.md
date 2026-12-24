@@ -28,3 +28,30 @@
 | `gemini_3_pro.py` | PASS | The async follow-up included the streamed first turn. |
 | `knowledge.py` | PASS | One recipe was indexed. The retrieved 11-minute simmer time reached the model prompt. |
 | `storage_and_memory.py` | PASS | The search tool retrieved the recipe from LanceDB. The next turn included the earlier answer. |
+
+## 2026-12-24 · Media and files
+
+[Offline checks](../../TEST_LOG.md) imported each script and ran its main block with network access blocked. The real provider model class was available. Live service behavior remains unverified.
+
+| Script | Status | Observed offline |
+| --- | --- | --- |
+| `audio_input_bytes_content.py` | PASS | Checked audio bytes in the agent input. |
+| `audio_input_file_upload.py` | PASS | Checked upload, activation, processing failure, timeout and cleanup. |
+| `audio_input_local_file_upload.py` | PASS | Verified that Gemini sent the local MP3 inline as audio/mpeg. |
+| `csv_input.py` | PASS | Built the request from the sample travel expense CSV. |
+| `external_url_input.py` | PASS | Checked image URL in the agent input. |
+| `file_search_advanced.py` | PASS | Tested filtered and unfiltered queries and cleanup after partial store creation. |
+| `file_search_basic.py` | PASS | Simulated indexing, query and store cleanup, including failed requests. |
+| `file_search_image_upload.py` | PASS | Simulated indexing, query and store cleanup, including failed requests. |
+| `gcs_file_input.py` | PASS | Built a Gemini file part for the sample GCS URI. |
+| `image_editing.py` | PASS | Intercepted a file write with sample bytes. Empty responses raised an error. |
+| `image_input.py` | PASS | Checked image path in the agent input. |
+| `image_input_file_upload.py` | PASS | Checked upload, activation, processing failure, timeout and cleanup. |
+| `pdf_input_file_upload.py` | PASS | Checked upload, activation, processing failure, timeout and cleanup. Verified follow-up history. |
+| `pdf_input_local.py` | PASS | Checked PDF path in the agent input. The follow-up included the first answer. |
+| `pdf_input_url.py` | PASS | Checked PDF URL in the agent input. The follow-up included the first answer. |
+| `s3_url_file_input.py` | PASS | Verified S3 signing parameters with a stand-in and passed the sample URL to Gemini. |
+| `video_input_bytes_content.py` | PASS | Checked video bytes in the agent input. |
+| `video_input_file_upload.py` | PASS | Checked upload, activation, processing failure, timeout and cleanup. |
+| `video_input_local_file_upload.py` | PASS | Verified that Gemini sent the local MP4 inline as video/mp4. |
+| `video_input_youtube.py` | PASS | Checked video URL in the agent input. |

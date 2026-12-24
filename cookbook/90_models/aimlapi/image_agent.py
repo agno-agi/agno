@@ -1,36 +1,19 @@
-"""
-Aimlapi Image Agent
-===================
+"""Extract line items and the total from a restaurant receipt."""
 
-Cookbook example for `aimlapi/image_agent.py`.
-"""
+from pathlib import Path
 
 from agno.agent import Agent
 from agno.media import Image
 from agno.models.aimlapi import AIMLAPI
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=AIMLAPI(id="gpt-5.6-luna"),
-    markdown=True,
-)
-
-agent.print_response(
-    "Tell me about this image",
-    images=[
-        Image(
-            url="https://upload.wikimedia.org/wikipedia/commons/0/0c/GoldenGateBridge-001.jpg"
-        )
-    ],
-    stream=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
-    pass
+    cookbook = Path(__file__).resolve().parents[2]
+    image_path = cookbook / "07_knowledge/testing_resources/restaurant_invoice.jpeg"
+
+    agent = Agent(model=AIMLAPI(id="gpt-5.6-luna"))
+
+    agent.print_response(
+        "List the items and prices on this receipt. What total did the customer pay?",
+        images=[Image(filepath=image_path)],
+        stream=True,
+    )

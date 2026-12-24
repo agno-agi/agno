@@ -1,40 +1,28 @@
-"""
-Together Image Agent With Memory
-================================
+"""Ask a follow-up question without attaching the receipt again."""
 
-Cookbook example for `together/image_agent_with_memory.py`.
-"""
+from pathlib import Path
 
 from agno.agent import Agent
+from agno.db.in_memory import InMemoryDb
 from agno.media import Image
 from agno.models.together import Together
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=Together(id="meta-llama/Llama-Vision-Free"),
-    markdown=True,
-    add_history_to_context=True,
-    num_history_runs=3,
-)
-
-agent.print_response(
-    "Tell me about this image",
-    images=[
-        Image(
-            url="https://upload.wikimedia.org/wikipedia/commons/0/0c/GoldenGateBridge-001.jpg"
-        )
-    ],
-    stream=True,
-)
-
-agent.print_response("Tell me where I can get more images?")
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
-    pass
+    cookbook = Path(__file__).resolve().parents[2]
+    image_path = cookbook / "07_knowledge/testing_resources/restaurant_invoice.jpeg"
+
+    agent = Agent(
+        model=Together(id="meta-llama/Llama-Vision-Free"),
+        num_history_runs=3,
+        db=InMemoryDb(),
+        add_history_to_context=True,
+    )
+
+    agent.print_response(
+        "List the items and prices on this receipt. What total did the customer pay?",
+        images=[Image(filepath=image_path)],
+        stream=True,
+    )
+    agent.print_response(
+        "Divide that total equally among three people. Show the calculation."
+    )

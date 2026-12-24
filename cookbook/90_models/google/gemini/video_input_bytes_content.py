@@ -1,38 +1,20 @@
-"""
-Google Video Input Bytes Content
-================================
+"""Find a key moment in a video from MP4 bytes."""
 
-Cookbook example for `google/gemini/video_input_bytes_content.py`.
-"""
+from pathlib import Path
 
-import requests
 from agno.agent import Agent
 from agno.media import Video
 from agno.models.google import Gemini
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=Gemini(id="gemini-3.7-flash"),
-    markdown=True,
-)
-
-url = "https://videos.pexels.com/video-files/5752729/5752729-uhd_2560_1440_30fps.mp4"
-
-# Download the video file from the URL as bytes
-response = requests.get(url)
-video_content = response.content
-
-agent.print_response(
-    "Tell me about this video",
-    videos=[Video(content=video_content)],
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
-    pass
+    cookbook = Path(__file__).resolve().parents[3]
+    video_path = cookbook / "07_knowledge/testing_resources/agno_description.mp4"
+
+    agent = Agent(model=Gemini(id="gemini-3.7-flash"))
+
+    agent.print_response(
+        "Summarize this video and give the timestamp of one key moment.",
+        videos=[
+            Video(content=video_path.read_bytes(), format="mp4", mime_type="video/mp4")
+        ],
+    )

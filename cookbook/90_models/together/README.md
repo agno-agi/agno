@@ -40,19 +40,19 @@ python cookbook/90_models/together/tool_use.py
 python cookbook/90_models/together/structured_output.py
 ```
 
-### 7. Run Agent with Image URL Input
+### 7. Read a local receipt image
 
 ```shell
 python cookbook/90_models/together/image_agent.py
 ```
 
-### 8. Run Agent with Image Input
+### 8. Read the same receipt from image bytes
 
 ```shell
 python cookbook/90_models/together/image_agent_bytes.py
 ```
 
-### 9. Run Agent with Image Input and Memory
+### 9. Split the receipt total in a follow-up question
 
 ```shell
 python cookbook/90_models/together/image_agent_with_memory.py

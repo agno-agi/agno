@@ -28,3 +28,25 @@ These checks cover Agno's retry policy. Provider error mapping, authentication, 
 - A Python 3.12 check used `runpy.run_path` to import each example and run its main block twice. The Agno agent processed 156 turns in 98 runs. Each run used a distinct temporary directory that was removed on exit.
 - Thirty scripts used real SQLite storage. Twenty used real LanceDB insertion and retrieval. The Gemini storage and memory example used both and exercised the recipe search tool.
 - The check substituted model responses, memory extraction, summary generation and embeddings. It used the installed model classes for construction in 24 examples and substitutes for 25 with unavailable provider SDKs. All original model IDs were retained.
+
+## 2026-12-24 · Media and files
+
+**PASS** for 81 scripts in 22 folders. The per-folder logs list the scripts and dependencies. No provider requests, downloads, media generation or playback took place.
+
+- Ruff lint, import sorting, formatting, mypy, Python 3.9 syntax parsing and the cookbook pattern checker passed. All 81 model IDs matched their original scripts.
+- A network-blocked Python 3.12 check ran `runpy.run_path` from temporary working directories. Imports triggered no requests. Main blocks submitted 94 prompts to intercepted agent methods. Real provider model classes were available for 53 scripts. The remaining 28 used stand-ins.
+- Request formatting checks covered 17 Gemini examples, 13 Claude examples, four OpenAI Responses examples and 11 OpenAI-compatible examples. Shared formatters also checked two MP3 and two PDF inputs for LiteLLM. URL examples used sample data or inspected the URL.
+- Nine examples carried prior answers into follow-up prompts with a local model. Two research scripts saved simulated reports in temporary directories. Search tools and S3 signing used stand-ins.
+- Simulated cleanup removed six explicit uploads and four search stores. Another 24 checks covered nine request errors, four processing failures, four timeouts, three indexing failures, a partial store setup and three empty media responses. Output file tests used fake bytes and intercepted writes.
+- All 41 selected model unit tests passed with network access blocked.
+
+```bash
+python -m pytest -q -p no:cacheprovider \
+  libs/agno/tests/unit/models/openai/test_openai_responses_input_file.py \
+  libs/agno/tests/unit/models/google/test_gemini.py::TestFormatFileForMessage \
+  libs/agno/tests/unit/models/google/test_gemini.py::TestFileSearchStoreCreate \
+  libs/agno/tests/unit/models/google/test_gemini.py::TestFileSearchStoreUpload \
+  libs/agno/tests/unit/models/google/test_gemini.py::TestFileSearchToolWiring
+```
+
+Live model availability, URL reachability, response quality, caching, actual uploads and remote cleanup remain unverified.

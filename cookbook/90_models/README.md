@@ -70,6 +70,21 @@ python cookbook/90_models/openai/responses/knowledge.py
 
 These three scripts remove their temporary local data on exit. Other examples may use persistent storage. Check each provider's setup first.
 
+## Compare local files and uploads
+
+The examples send the selected data to the provider and can incur charges. Use the supplied samples first. Check what a file contains before substituting your own.
+
+With `ANTHROPIC_API_KEY` set, compare a file path, raw bytes and a file ID. Each command should return the items and total from the same restaurant receipt.
+
+```bash
+uv pip install agno anthropic
+python cookbook/90_models/anthropic/image_input_local_file.py
+python cookbook/90_models/anthropic/image_input_bytes.py
+python cookbook/90_models/anthropic/image_input_file_upload.py
+```
+
+The third script creates an upload and requests its deletion in a `finally` block. The [Gemini File Search examples](google/gemini/README.md#search-the-sample-files) also create temporary remote stores. If cleanup fails or you interrupt a script, check your provider account for remaining resources.
+
 ## Other examples
 
 Examples that use web search, finance tools or a remote MCP server can send data to those services. The [OpenAI search example](openai/responses/websearch_builtin_tool.py) gives the agent a save tool in a new temporary folder and prints the folder path.

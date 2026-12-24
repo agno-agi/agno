@@ -47,3 +47,13 @@ raw API calls, two full cookbook runs).
 | --- | --- | --- |
 | `db.py` | PASS | SQLite held two turns. The follow-up included the first answer. |
 | `knowledge.py` | PASS | One recipe was indexed. The retrieved 11-minute simmer time reached the model prompt. |
+
+## 2026-12-24 · Media and files
+
+[Offline checks](../TEST_LOG.md) imported each script and ran its main block with network access blocked. A stand-in replaced the unavailable provider SDK. Live service behavior remains unverified.
+
+| Script | Status | Observed offline |
+| --- | --- | --- |
+| `image_agent.py` | PASS | Checked image path in the agent input. |
+| `research_agent_exa.py` | PASS | Used a search stand-in and verified Agno saved a simulated report. |
+| `research_agent_seltz.py` | PASS | Used a search stand-in and verified Agno saved a simulated report. |

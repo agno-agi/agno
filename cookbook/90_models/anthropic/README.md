@@ -70,7 +70,9 @@ uv pip install sqlalchemy
 python cookbook/90_models/anthropic/memory.py
 ```
 
-### 10. Run Agent that analyzes an image
+### 10. Read an image
+
+The URL example asks Claude for two clues to the identity of a bridge. Compare that with [the local receipt examples](../README.md#compare-local-files-and-uploads). Each request sends the image to Anthropic and can incur charges.
 
 ```shell
 python cookbook/90_models/anthropic/image_input_url.py

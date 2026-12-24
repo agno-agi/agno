@@ -71,13 +71,17 @@ uv pip install lancedb
 python cookbook/90_models/google/gemini/knowledge.py
 ```
 
-### 9. Run Agent that interprets an audio file
+### 9. Transcribe an audio clip
+
+The examples below send the supplied samples to Google and can incur charges. Compare [a local attachment](audio_input_local_file_upload.py), [an explicit upload](audio_input_file_upload.py) and the raw bytes below. The explicit upload examples use the Gemini Files API and request deletion of the uploaded file after use.
 
 ```shell
 python cookbook/90_models/google/gemini/audio_input_bytes_content.py
 ```
 
-### 10. Run Agent that analyzes an image
+### 10. Read a receipt
+
+Compare the total from a local image with the result from an explicit upload.
 
 ```shell
 python cookbook/90_models/google/gemini/image_input.py
@@ -89,11 +93,25 @@ or
 python cookbook/90_models/google/gemini/image_input_file_upload.py
 ```
 
-### 11. Run Agent that analyzes a video
+### 11. Find a key moment in a video
+
+Compare the timestamp from the video bytes with the [local attachment](video_input_local_file_upload.py) or the [explicit upload](video_input_file_upload.py).
 
 ```shell
 python cookbook/90_models/google/gemini/video_input_bytes_content.py
 ```
+
+### Search the sample files
+
+Use a Gemini API key with access to File Search. Uploads, indexing and queries can incur charges. The scripts create remote stores, then ask Gemini to remove those stores and their contents on exit. Check your account if cleanup fails.
+
+```shell
+python cookbook/90_models/google/gemini/file_search_basic.py
+python cookbook/90_models/google/gemini/file_search_advanced.py
+python cookbook/90_models/google/gemini/file_search_image_upload.py
+```
+
+Start with the [manual](documents/technical_manual.md) and check the instructions for an amber light. The second script searches two stores. Its first question uses a metadata filter to select technical material. The second asks about both pairing and color options. The receipt example requires access to the multimodal embedding model `models/gemini-embedding-2`.
 
 ### 12. Run Agent with thinking budget configuration
 

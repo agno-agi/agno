@@ -21,3 +21,15 @@
 | Script | Status | Observed offline |
 | --- | --- | --- |
 | `memory.py` | PASS | The lunch summary was saved. The dinner prompt included the stored preference. |
+
+## 2026-12-24 · Media and files
+
+[Offline checks](../TEST_LOG.md) imported each script and ran its main block with network access blocked. A stand-in replaced the unavailable provider SDK. Live service behavior remains unverified.
+
+| Script | Status | Observed offline |
+| --- | --- | --- |
+| `image_bytes_input_agent.py` | PASS | Checked image bytes in the agent input. |
+| `image_compare_agent.py` | PASS | Both local workflow diagram paths resolved. |
+| `image_file_input_agent.py` | PASS | Checked image path in the agent input. |
+| `image_ocr_with_structured_output.py` | PASS | Validated sample receipt data against the output schema. |
+| `image_transcribe_document_agent.py` | PASS | Checked image path in the agent input. |

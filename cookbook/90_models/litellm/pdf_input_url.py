@@ -1,32 +1,24 @@
-"""
-Litellm Pdf Input Url
-=====================
-
-Cookbook example for `litellm/pdf_input_url.py`.
-"""
+"""Read a cookbook from a public PDF URL."""
 
 from agno.agent import Agent
+from agno.db.in_memory import InMemoryDb
 from agno.media import File
 from agno.models.litellm import LiteLLM
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=LiteLLM(id="gpt-5.6-luna"),
-    markdown=True,
-    add_history_to_context=True,
-)
-
-agent.print_response(
-    "Suggest me a recipe from the attached file.",
-    files=[File(url="https://agno-public.s3.amazonaws.com/recipes/ThaiRecipes.pdf")],
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
-    pass
+    agent = Agent(
+        model=LiteLLM(id="gpt-5.6-luna"), db=InMemoryDb(), add_history_to_context=True
+    )
+
+    agent.print_response(
+        "Pick a recipe from the PDF and list its ingredients.",
+        files=[
+            File(
+                url="https://agno-public.s3.amazonaws.com/recipes/ThaiRecipes.pdf",
+                mime_type="application/pdf",
+            )
+        ],
+    )
+    agent.print_response(
+        "Turn those ingredients into a shopping list grouped by grocery aisle."
+    )

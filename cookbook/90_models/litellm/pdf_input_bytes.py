@@ -1,44 +1,24 @@
-"""
-Litellm Pdf Input Bytes
-=======================
-
-Cookbook example for `litellm/pdf_input_bytes.py`.
-"""
+"""Summarize a sample CV from PDF bytes."""
 
 from pathlib import Path
 
 from agno.agent import Agent
 from agno.media import File
 from agno.models.litellm import LiteLLM
-from agno.utils.media import download_file
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-pdf_path = Path(__file__).parent.joinpath("ThaiRecipes.pdf")
-
-download_file(
-    "https://agno-public.s3.amazonaws.com/recipes/ThaiRecipes.pdf", str(pdf_path)
-)
-
-agent = Agent(
-    model=LiteLLM(id="openai/gpt-5.6-luna"),
-    markdown=True,
-)
-
-agent.print_response(
-    "Summarize the contents of the attached file.",
-    files=[
-        File(
-            content=pdf_path.read_bytes(),
-        ),
-    ],
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    pass
+    cookbook = Path(__file__).resolve().parents[2]
+    pdf_path = cookbook / "07_knowledge/testing_resources/cv_1.pdf"
+
+    agent = Agent(model=LiteLLM(id="openai/gpt-5.6-luna"))
+
+    agent.print_response(
+        "Summarize the candidate's work experience and name two skills supported by the PDF.",
+        files=[
+            File(
+                content=pdf_path.read_bytes(),
+                mime_type="application/pdf",
+                filename=pdf_path.name,
+            )
+        ],
+    )

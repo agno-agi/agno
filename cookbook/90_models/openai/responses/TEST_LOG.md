@@ -82,3 +82,15 @@ encrypted reasoning plus tool-call replay.
 | `knowledge.py` | PASS | One recipe was indexed. The retrieved 11-minute simmer time reached the model prompt. |
 | `memory.py` | PASS | The lunch summary was saved. The dinner prompt included the stored preference. |
 | `pdf_input_url.py` | PASS | The stored run returned a sample web citation. No PDF or web fetch ran. |
+
+## 2026-12-24 · Media and files
+
+[Offline checks](../../TEST_LOG.md) imported each script and ran its main block with network access blocked. The real provider model class was available. Live service behavior remains unverified.
+
+| Script | Status | Observed offline |
+| --- | --- | --- |
+| `image_agent.py` | PASS | Checked image path in the agent input. |
+| `image_agent_bytes.py` | PASS | Checked image bytes in the agent input. |
+| `image_agent_with_memory.py` | PASS | Checked image path in the agent input. The follow-up included the first answer. |
+| `image_generation_agent.py` | PASS | Intercepted a file write with sample bytes. Empty responses raised an error. |
+| `pdf_input_local.py` | PASS | Checked PDF path in the agent input. The follow-up included the first answer. |

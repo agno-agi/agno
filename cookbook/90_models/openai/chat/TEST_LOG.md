@@ -43,3 +43,11 @@
 ### 2026-12-24 · `retry.py` and `with_retries.py`
 
 **PASS** for [offline retry checks](../../TEST_LOG.md). Import made no request. HTTP 400 and 404 stopped immediately, transient failures recovered, and repeated 503s exhausted three retries. The check used the provider model class with simulated responses. No live calls.
+
+## 2026-12-24 · Media and files
+
+[Offline checks](../../TEST_LOG.md) imported each script and ran its main block with network access blocked. The real provider model class was available. Live service behavior remains unverified.
+
+| Script | Status | Observed offline |
+| --- | --- | --- |
+| `text_to_speech_agent.py` | PASS | Intercepted a file write with sample bytes. Empty responses raised an error. |

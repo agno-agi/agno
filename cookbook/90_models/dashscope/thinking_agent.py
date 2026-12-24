@@ -1,33 +1,19 @@
-"""
-Dashscope Thinking Agent
-========================
+"""Use visual reasoning to reconcile the total on a receipt."""
 
-Cookbook example for `dashscope/thinking_agent.py`.
-"""
+from pathlib import Path
 
 from agno.agent import Agent
 from agno.media import Image
 from agno.models.dashscope import DashScope
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=DashScope(id="qvq-max", enable_thinking=True),
-)
-
-image_url = "https://img.alicdn.com/imgextra/i1/O1CN01gDEY8M1W114Hi3XcN_!!6000000002727-0-tps-1024-406.jpg"
-
-agent.print_response(
-    "How do I solve this problem? Please think through each step carefully.",
-    images=[Image(url=image_url)],
-    stream=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
-    pass
+    cookbook = Path(__file__).resolve().parents[2]
+    image_path = cookbook / "07_knowledge/testing_resources/restaurant_invoice.jpeg"
+
+    agent = Agent(model=DashScope(id="qvq-max", enable_thinking=True))
+
+    agent.print_response(
+        "Add up the line items. Can you reconcile that sum with the printed total? Explain any difference.",
+        images=[Image(filepath=image_path)],
+        stream=True,
+    )

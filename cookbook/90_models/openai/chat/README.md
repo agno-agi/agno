@@ -98,3 +98,12 @@ python cookbook/90_models/openai/chat/audio_output_agent.py
 ```shell
 python cookbook/90_models/openai/chat/citations.py
 ```
+
+## Save a spoken announcement
+
+Set `GOOGLE_API_KEY` and `OPENAI_API_KEY`. This example uses Gemini to call the OpenAI speech tool. Both services can incur charges. It writes an MP3 file in the system temporary directory and prints its path. Change the announcement and compare the two files.
+
+```shell
+uv pip install google-genai openai
+python cookbook/90_models/openai/chat/text_to_speech_agent.py
+```

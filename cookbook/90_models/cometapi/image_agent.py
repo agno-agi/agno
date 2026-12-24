@@ -1,34 +1,19 @@
-"""
-Image analysis example using CometAPI with vision models.
-"""
+"""Extract line items and the total from a restaurant receipt."""
+
+from pathlib import Path
 
 from agno.agent import Agent
 from agno.media import Image
 from agno.models.cometapi import CometAPI
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-# Use a vision-capable model from CometAPI
-agent = Agent(
-    model=CometAPI(id="gpt-5.6-luna"),  # gpt-5.6-luna has vision capabilities
-    markdown=True,
-)
-
-agent.print_response(
-    "Describe this image in detail and tell me what you can see",
-    images=[
-        Image(
-            url="https://httpbin.org/image/png"  # Reliable test image
-        )
-    ],
-    stream=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
-    pass
+    cookbook = Path(__file__).resolve().parents[2]
+    image_path = cookbook / "07_knowledge/testing_resources/restaurant_invoice.jpeg"
+
+    agent = Agent(model=CometAPI(id="gpt-5.6-luna"))
+
+    agent.print_response(
+        "List the items and prices on this receipt. What total did the customer pay?",
+        images=[Image(filepath=image_path)],
+        stream=True,
+    )

@@ -1,43 +1,37 @@
-"""
-Google Image Input File Upload
-==============================
-
-Cookbook example for `google/gemini/image_input_file_upload.py`.
-"""
+"""Upload a local image file to Gemini and remove it after use."""
 
 from pathlib import Path
+from time import sleep
 
 from agno.agent import Agent
-from agno.media import Image
+from agno.media import File
 from agno.models.google import Gemini
-from agno.tools.websearch import WebSearchTools
-from google.generativeai import upload_file
-from google.generativeai.types import file_types
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=Gemini(id="gemini-3.7-flash"),
-    tools=[WebSearchTools()],
-    markdown=True,
-)
-# Please download the image using
-# wget https://upload.wikimedia.org/wikipedia/commons/b/bf/Krakow_-_Kosciol_Mariacki.jpg
-image_path = Path(__file__).parent.joinpath("Krakow_-_Kosciol_Mariacki.jpg")
-image_file: file_types.File = upload_file(image_path)
-print(f"Uploaded image: {image_file}")
-
-agent.print_response(
-    "Tell me about this image and give me the latest news about it.",
-    images=[Image(content=image_file)],
-    stream=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
+from google.genai.types import FileState
 
 if __name__ == "__main__":
-    pass
+    cookbook = Path(__file__).resolve().parents[3]
+    path = cookbook / "07_knowledge/testing_resources/restaurant_invoice.jpeg"
+
+    model = Gemini(id="gemini-3.7-flash")
+    agent = Agent(model=model)
+    files = model.get_client().files
+    uploaded = files.upload(file=path)
+    if not uploaded.name:
+        raise RuntimeError("Gemini returned no file name.")
+
+    name = uploaded.name
+    try:
+        for _ in range(30):
+            if uploaded.state != FileState.PROCESSING:
+                break
+            sleep(1)
+            uploaded = files.get(name=name)
+        if uploaded.state != FileState.ACTIVE:
+            raise RuntimeError(f"Upload did not become active ({uploaded.state}).")
+
+        agent.print_response(
+            "List the items and prices on this receipt. What total did the customer pay?",
+            files=[File(external=uploaded)],
+        )
+    finally:
+        files.delete(name=name)

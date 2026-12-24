@@ -1,48 +1,23 @@
-"""
-In this example, we upload a PDF file to Anthropic directly and then use it as an input to an agent.
-"""
+"""Use a temporary Anthropic file ID to analyze a sample CV."""
 
 from pathlib import Path
 
 from agno.agent import Agent
 from agno.media import File
 from agno.models.anthropic import Claude
-from agno.utils.media import download_file
-from anthropic import Anthropic
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-pdf_path = Path(__file__).parent.joinpath("ThaiRecipes.pdf")
-
-# Download the file using the download_file function
-download_file(
-    "https://agno-public.s3.amazonaws.com/recipes/ThaiRecipes.pdf", str(pdf_path)
-)
-
-# Initialize Anthropic client
-client = Anthropic()
-
-# Upload the file to Anthropic
-uploaded_file = client.beta.files.upload(
-    file=Path(pdf_path),
-)
-
-if uploaded_file is not None:
-    agent = Agent(
-        model=Claude(id="claude-opus-4-20250514", betas=["files-api-2025-04-14"]),
-        markdown=True,
-    )
-
-    agent.print_response(
-        "Summarize the contents of the attached file.",
-        files=[File(external=uploaded_file)],
-    )
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    pass
+    cookbook = Path(__file__).resolve().parents[2]
+    path = cookbook / "07_knowledge/testing_resources/cv_1.pdf"
+
+    model = Claude(id="claude-opus-4-20250514", betas=["files-api-2025-04-14"])
+    agent = Agent(model=model)
+    files = model.get_client().beta.files
+    uploaded = files.upload(file=path)
+    try:
+        agent.print_response(
+            "Summarize the candidate's work experience and name two skills supported by the PDF.",
+            files=[File(external=uploaded)],
+        )
+    finally:
+        files.delete(uploaded.id)

@@ -35,10 +35,20 @@ python cookbook/90_models/groq/basic.py
 python cookbook/90_models/groq/tool_use.py
 ```
 
-- Research using Exa
+The research examples send queries to Groq and a search provider. Both can incur charges. Each script saves a report in a new temporary directory and prints its path. Compare the sources or change the topic to your city.
+
+For Exa, set `EXA_API_KEY`.
 
 ```shell
+uv pip install exa-py
 python cookbook/90_models/groq/research_agent_exa.py
+```
+
+For Seltz, set `SELTZ_API_KEY`.
+
+```shell
+uv pip install seltz
+python cookbook/90_models/groq/research_agent_seltz.py
 ```
 
 ### 6. Run Agent that returns structured output

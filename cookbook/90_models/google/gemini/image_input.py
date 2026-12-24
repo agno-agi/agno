@@ -1,37 +1,18 @@
-"""
-Google Image Input
-==================
+"""Extract line items and the total from a restaurant receipt."""
 
-Cookbook example for `google/gemini/image_input.py`.
-"""
+from pathlib import Path
 
 from agno.agent import Agent
 from agno.media import Image
 from agno.models.google import Gemini
-from agno.tools.websearch import WebSearchTools
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=Gemini(id="gemini-3.7-flash"),
-    tools=[WebSearchTools()],
-    markdown=True,
-)
-
-agent.print_response(
-    "Tell me about this image and give me the latest news about it.",
-    images=[
-        Image(
-            url="https://upload.wikimedia.org/wikipedia/commons/b/bf/Krakow_-_Kosciol_Mariacki.jpg"
-        ),
-    ],
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    pass
+    cookbook = Path(__file__).resolve().parents[3]
+    image_path = cookbook / "07_knowledge/testing_resources/restaurant_invoice.jpeg"
+
+    agent = Agent(model=Gemini(id="gemini-3.7-flash"))
+
+    agent.print_response(
+        "List the items and prices on this receipt. What total did the customer pay?",
+        images=[Image(filepath=image_path)],
+    )

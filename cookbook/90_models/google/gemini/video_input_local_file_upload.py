@@ -1,33 +1,22 @@
-"""
-Google Video Input Local File Upload
-====================================
+"""Send a short local video file to Gemini as an inline attachment.
 
-Cookbook example for `google/gemini/video_input_local_file_upload.py`.
+For a separate upload with a reusable file ID, see video_input_file_upload.py.
 """
 
 from pathlib import Path
 
 from agno.agent import Agent
-from agno.media import Video
+from agno.media import File
 from agno.models.google import Gemini
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=Gemini(id="gemini-3.7-flash"),
-    markdown=True,
-)
-
-# Get sample videos from https://www.pexels.com/search/videos/sample/
-video_path = Path(__file__).parent.joinpath("sample_video.mp4")
-
-agent.print_response("Tell me about this video?", videos=[Video(filepath=video_path)])
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
-    pass
+    cookbook = Path(__file__).resolve().parents[3]
+    video_path = cookbook / "07_knowledge/testing_resources/agno_description.mp4"
+
+    agent = Agent(model=Gemini(id="gemini-3.7-flash"))
+
+    agent.print_response(
+        "Summarize this video and give the timestamp of one key moment.",
+        files=[File(filepath=video_path)],
+        stream=True,
+    )

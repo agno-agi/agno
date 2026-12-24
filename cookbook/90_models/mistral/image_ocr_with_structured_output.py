@@ -1,50 +1,32 @@
-"""
-Mistral Image Ocr With Structured Output
-========================================
+"""Extract a typed list of charges from a receipt."""
 
-Cookbook example for `mistral/image_ocr_with_structured_output.py`.
-"""
-
-from typing import List
+from pathlib import Path
+from typing import Optional
 
 from agno.agent import Agent
 from agno.media import Image
 from agno.models.mistral.mistral import MistralChat
 from pydantic import BaseModel
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
 
-
-class GroceryItem(BaseModel):
-    item_name: str
+class LineItem(BaseModel):
+    name: str
     price: float
 
 
-class GroceryListElements(BaseModel):
-    bill_number: str
-    items: List[GroceryItem]
+class Receipt(BaseModel):
+    bill_number: Optional[str] = None
+    items: list[LineItem]
     total_price: float
 
 
-agent = Agent(
-    model=MistralChat(id="pixtral-12b-2409"),
-    instructions=[
-        "Extract the text elements described by the user from the picture",
-    ],
-    output_schema=GroceryListElements,
-    markdown=True,
-)
-
-agent.print_response(
-    "From this restaurant bill, extract the bill number, item names and associated prices, and total price and return it as a string in a Json object",
-    images=[Image(url="https://i.imghippo.com/files/kgXi81726851246.jpg")],
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
-    pass
+    cookbook = Path(__file__).resolve().parents[2]
+    image_path = cookbook / "07_knowledge/testing_resources/restaurant_invoice.jpeg"
+
+    agent = Agent(model=MistralChat(id="pixtral-12b-2409"), output_schema=Receipt)
+
+    agent.print_response(
+        "Extract the line items, total and bill number if present. Use the printed line totals for prices.",
+        images=[Image(filepath=image_path)],
+    )

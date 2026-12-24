@@ -72,13 +72,13 @@ python cookbook/90_models/litellm/knowledge.py
 
 ### 10. Run Agent that analyzes images
 
-- URL-based image
+- Read the sample receipt by file path.
 
 ```shell
 python cookbook/90_models/litellm/image_agent.py
 ```
 
-- Byte-based image
+- Compare the total with the same image sent as raw bytes.
 
 ```shell
 python cookbook/90_models/litellm/image_agent_bytes.py

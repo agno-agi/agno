@@ -19,3 +19,11 @@
 | Script | Status | Observed offline |
 | --- | --- | --- |
 | `image_agent_with_memory.py` | PASS | The local receipt existed and the follow-up included the first answer. |
+
+## 2026-12-24 · Media and files
+
+[Offline checks](../TEST_LOG.md) imported each script and ran its main block with network access blocked. The real provider model class was available. Live service behavior remains unverified.
+
+| Script | Status | Observed offline |
+| --- | --- | --- |
+| `image_agent.py` | PASS | Checked image path in the agent input. |

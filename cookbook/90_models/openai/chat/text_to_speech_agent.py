@@ -1,45 +1,28 @@
-"""Example: Using the OpenAITools Toolkit for Text-to-Speech
+"""Use Gemini and the OpenAI speech tool to save a spoken announcement."""
 
-This script demonstrates how to use an agent to generate speech from a given text input and optionally save it to a specified audio file.
-
-Run `uv pip install openai agno` to install the necessary dependencies.
-"""
-
-import base64
-from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 from agno.agent import Agent
 from agno.models.google import Gemini
 from agno.tools.openai import OpenAITools
-from agno.utils.media import save_base64_data
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-output_file: str = str(Path("tmp/speech_output.mp3"))
-
-agent: Agent = Agent(
-    model=Gemini(id="gemini-2.5-pro"),
-    tools=[OpenAITools(enable_speech_generation=True)],
-    markdown=True,
-)
-
-# Ask the agent to generate speech, but not save it
-response = agent.run(
-    'Please generate speech for the following text: "Hello from Agno! This is a demonstration of the text-to-speech capability using OpenAI"'
-)
-
-print(f"Agent response: {response.get_content_as_string()}")
-
-if response.audio:
-    base64_audio = base64.b64encode(response.audio[0].content).decode("utf-8")
-    save_base64_data(base64_audio, output_file)
-    print(f"Successfully saved generated speech to{output_file}")
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    pass
+    agent = Agent(
+        model=Gemini(id="gemini-2.5-pro"),
+        tools=[
+            OpenAITools(
+                enable_transcription=False,
+                enable_image_generation=False,
+                enable_speech_generation=True,
+            )
+        ],
+    )
+    response = agent.run(
+        'Read this announcement aloud with the speech tool. "The library will close in fifteen minutes."'
+    )
+    if not response.audio or not response.audio[0].content:
+        raise RuntimeError(response.content or "The model returned no MP3 data.")
+
+    with NamedTemporaryFile(prefix="agno-", suffix=".mp3", delete=False) as output:
+        output.write(response.audio[0].content)
+    print("Saved to", output.name)

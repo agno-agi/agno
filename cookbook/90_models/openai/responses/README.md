@@ -70,3 +70,12 @@ The model reads a public recipe PDF and searches the web for a variation. Look f
 uv pip install sqlalchemy
 python cookbook/90_models/openai/responses/pdf_input_url.py
 ```
+
+## Read a receipt or create an illustration
+
+Set `OPENAI_API_KEY`. Both examples send paid requests. The first sends a sample receipt with a follow-up question. Change the number of diners and check the arithmetic. The second creates a new image file in the system temporary directory and prints the path.
+
+```shell
+python cookbook/90_models/openai/responses/image_agent_with_memory.py
+python cookbook/90_models/openai/responses/image_generation_agent.py
+```

@@ -1,45 +1,18 @@
-"""
-Google Csv Input
-================
-
-Cookbook example for `google/gemini/csv_input.py`.
-"""
+"""Calculate a travel expense total from an attached CSV."""
 
 from pathlib import Path
 
 from agno.agent import Agent
 from agno.media import File
 from agno.models.google import Gemini
-from agno.utils.media import download_file
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-csv_path = Path(__file__).parent.joinpath("IMDB-Movie-Data.csv")
-
-download_file(
-    "https://agno-public.s3.amazonaws.com/demo_data/IMDB-Movie-Data.csv", str(csv_path)
-)
-
-agent = Agent(
-    model=Gemini(id="gemini-3.7-flash"),
-    markdown=True,
-)
-
-agent.print_response(
-    "Analyze the top 10 highest-grossing movies in this dataset. Which genres perform best at the box office?",
-    files=[
-        File(
-            filepath=csv_path,
-            mime_type="text/csv",
-        ),
-    ],
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    pass
+    cookbook = Path(__file__).resolve().parents[3]
+    csv_path = cookbook / "99_docs/sample_files/receipts.csv"
+
+    agent = Agent(model=Gemini(id="gemini-3.7-flash"))
+
+    agent.print_response(
+        "Sum the amount_gbp column and identify the largest expense.",
+        files=[File(filepath=csv_path, mime_type="text/csv")],
+    )

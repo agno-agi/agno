@@ -1,30 +1,18 @@
-"""
-This agent transcribes an old written document from an image.
-"""
+"""Transcribe a receipt while preserving its layout."""
+
+from pathlib import Path
 
 from agno.agent import Agent
 from agno.media import Image
 from agno.models.mistral.mistral import MistralChat
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=MistralChat(id="pixtral-12b-2409"),
-    markdown=True,
-)
-
-agent.print_response(
-    "Transcribe this document.",
-    images=[
-        Image(url="https://ciir.cs.umass.edu/irdemo/hw-demo/page_example.jpg"),
-    ],
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
-    pass
+    cookbook = Path(__file__).resolve().parents[2]
+    image_path = cookbook / "07_knowledge/testing_resources/restaurant_invoice.jpeg"
+
+    agent = Agent(model=MistralChat(id="pixtral-12b-2409"))
+
+    agent.print_response(
+        "Transcribe this receipt line by line. Use [unclear] for any text you cannot read.",
+        images=[Image(filepath=image_path)],
+    )

@@ -1,9 +1,4 @@
-"""
-Together Image Agent Bytes
-==========================
-
-Cookbook example for `together/image_agent_bytes.py`.
-"""
+"""Read a restaurant receipt from image bytes."""
 
 from pathlib import Path
 
@@ -11,31 +6,18 @@ from agno.agent import Agent
 from agno.media import Image
 from agno.models.together import Together
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=Together(id="meta-llama/Llama-Vision-Free"),
-    markdown=True,
-)
-
-image_path = Path(__file__).parent.joinpath("sample.jpg")
-
-# Read the image file content as bytes
-image_bytes = image_path.read_bytes()
-
-agent.print_response(
-    "Tell me about this image",
-    images=[
-        Image(content=image_bytes),
-    ],
-    stream=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
-    pass
+    cookbook = Path(__file__).resolve().parents[2]
+    image_path = cookbook / "07_knowledge/testing_resources/restaurant_invoice.jpeg"
+
+    agent = Agent(model=Together(id="meta-llama/Llama-Vision-Free"))
+
+    agent.print_response(
+        "List the items and prices on this receipt. What total did the customer pay?",
+        images=[
+            Image(
+                content=image_path.read_bytes(), format="jpeg", mime_type="image/jpeg"
+            )
+        ],
+        stream=True,
+    )

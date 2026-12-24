@@ -35,19 +35,19 @@ python cookbook/90_models/xai/basic.py
 python cookbook/90_models/xai/tool_use.py
 ```
 
-### 6. Run Agent with Image URL Input
+### 6. Read a local receipt image
 
 ```shell
 python cookbook/90_models/xai/image_agent.py
 ```
 
-### 7. Run Agent with Image Input
+### 7. Read the same receipt from image bytes
 
 ```shell
 python cookbook/90_models/xai/image_agent_bytes.py
 ```
 
-### 8. Run Agent with Image Input and Memory
+### 8. Split the receipt total in a follow-up question
 
 ```shell
 python cookbook/90_models/xai/image_agent_with_memory.py
