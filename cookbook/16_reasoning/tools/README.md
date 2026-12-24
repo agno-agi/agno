@@ -10,6 +10,21 @@ From the repository root, use the [demo environment](../README.md).
 
 The farmer must take the chicken across first. Ask what happens if the grain goes first. In the two capture examples, look for the length of the returned reasoning text in both delivery modes. A tool call can complete with no reasoning content.
 
+## Compare tools with a separate model
+
+[Check the historical argument](check_history.py) for claims that need evidence. The agent has no source retrieval. In [the Fibonacci example](check_fibonacci.py), GPT-4.1 can call explicit planning tools. Verify that the sequence for seven terms ends in 8.
+
+```bash
+.venvs/demo/bin/python cookbook/16_reasoning/tools/check_history.py
+.venvs/demo/bin/python cookbook/16_reasoning/tools/check_fibonacci.py
+```
+
+The [capture example](capture_reasoning_content_reasoning_tools.py) asks for the same sum twice, once normally and once with streamed events. Expect 55. By default it uses reasoning tools. Add `--separate-stage` to have GPT-6.1 Terra work first and GPT-4.1 write the answer. This requires access to both models and makes two requests per run. Check warnings for a failed first pass. The counts describe available text, which may include the first answer.
+
+```bash
+.venvs/demo/bin/python cookbook/16_reasoning/tools/capture_reasoning_content_reasoning_tools.py --separate-stage
+```
+
 ## Other requirements
 
 | Example or provider | Packages and access |
@@ -24,9 +39,18 @@ The farmer must take the chicken across first. Ask what happens if the grain goe
 | Groq | `groq`, `ddgs` and `GROQ_API_KEY`. |
 | IBM watsonx.ai | `ibm-watsonx-ai`, `IBM_WATSONX_API_KEY`, `IBM_WATSONX_PROJECT_ID` and `IBM_WATSONX_URL` for your region. |
 | Llama | `llama-api-client`, `yfinance` and `LLAMA_API_KEY`. |
-| Ollama | `ollama`, `ddgs` and a [local server](../models/ollama/) with `llama3.2:latest`. Web search still leaves your machine. |
+| Ollama | `ollama`, `ddgs` and a [local server](../models/ollama/) with `llama3.2:latest`. For `--news`, use Hacker News instead of web search. Both contact external services. |
 
 The former Vercel v0 example is in the [historical collection](../../90_models/vercel/).
+
+## Change the model or source
+
+Use [Groq](groq_finance_agent.py) with GPT-OSS for the same comparison as Qwen. Or have [local Llama](ollama_reasoning_tools.py) request five stories from Hacker News. Check the returned links.
+
+```bash
+.venvs/demo/bin/python cookbook/16_reasoning/tools/groq_finance_agent.py --model openai/gpt-oss-120b
+.venvs/demo/bin/python cookbook/16_reasoning/tools/ollama_reasoning_tools.py --news
+```
 
 ## Examples
 
@@ -37,12 +61,12 @@ The former Vercel v0 example is in the [historical collection](../../90_models/v
 - [claude_reasoning_tools.py](claude_reasoning_tools.py) — Use reasoning tools with Claude to check market data.
 - [gemini_finance_agent.py](gemini_finance_agent.py) — Use reasoning tools with Gemini Flash to check market data.
 - [gemini_reasoning_tools.py](gemini_reasoning_tools.py) — Use reasoning tools with Gemini Pro to check market data.
-- [groq_finance_agent.py](groq_finance_agent.py) — Use reasoning tools with Qwen on Groq to check market data.
+- [groq_finance_agent.py](groq_finance_agent.py) — Use reasoning tools with Qwen or GPT-OSS on Groq to check market data.
 - [ibm_watsonx_reasoning_tools.py](ibm_watsonx_reasoning_tools.py) — Use reasoning tools with Llama on watsonx.ai to solve a river crossing.
 - [knowledge_tools.py](knowledge_tools.py) — Check a workshop booking against a short note in memory.
 - [llama_reasoning_tools.py](llama_reasoning_tools.py) — Use reasoning tools with Llama to check market data.
 - [memory_tools.py](memory_tools.py) — Recall a travel preference in a second session with memory tools.
-- [ollama_reasoning_tools.py](ollama_reasoning_tools.py) — Use reasoning tools with Ollama to check market data.
+- [ollama_reasoning_tools.py](ollama_reasoning_tools.py) — Use Ollama to check market data or compare Hacker News stories.
 - [openai_reasoning_tools.py](openai_reasoning_tools.py) — Use reasoning tools with OpenAI to check market data.
 - [reasoning_tools.py](reasoning_tools.py) — Use reasoning tools with OpenAI to solve a river crossing.
 - [workflow_tools.py](workflow_tools.py) — Run a research and writing workflow as an agent tool.

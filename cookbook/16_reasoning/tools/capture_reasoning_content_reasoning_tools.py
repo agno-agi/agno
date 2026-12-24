@@ -1,15 +1,38 @@
 """Measure reasoning content in a run and the final stream event."""
 
+from argparse import ArgumentParser
+
 from agno.agent import Agent
-from agno.run.agent import RunEvent
+from agno.models.openai import OpenAIResponses
+from agno.run.agent import (
+    RunCancelledEvent,
+    RunCompletedEvent,
+    RunContentEvent,
+    RunErrorEvent,
+)
 from agno.tools.reasoning import ReasoningTools
 
 if __name__ == "__main__":
-    agent = Agent(
-        model="openai:gpt-6.1-terra",
-        tools=[ReasoningTools(add_instructions=True)],
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--separate-stage",
+        action="store_true",
+        help="Use a separate reasoning model before GPT-4.1 instead of tools.",
     )
-    question = "Use the tools to check the sum of the integers from 1 to 10."
+    if parser.parse_args().separate_stage:
+        agent = Agent(
+            model=OpenAIResponses(id="gpt-4.1"),
+            reasoning_model=OpenAIResponses(
+                id="gpt-6.1-terra", reasoning_effort="medium", reasoning_summary="auto"
+            ),
+        )
+        question = "Check the sum of the integers from 1 to 10."
+    else:
+        agent = Agent(
+            model="openai:gpt-6.1-terra",
+            tools=[ReasoningTools(add_instructions=True)],
+        )
+        question = "Use the tools to check the sum of the integers from 1 to 10."
 
     print("Single response")
     response = agent.run(question)
@@ -19,13 +42,16 @@ if __name__ == "__main__":
 
     print("Streamed response")
     for event in agent.run(question, stream=True, stream_events=True):
-        if event.event == RunEvent.run_error:
+        if isinstance(event, RunErrorEvent):
             raise RuntimeError(event.content)
-        if event.event == RunEvent.run_cancelled:
+        if isinstance(event, RunCancelledEvent):
             raise RuntimeError(event.reason)
-        if event.event == RunEvent.run_content and event.content:
+        if isinstance(event, RunContentEvent) and event.content:
             print(event.content, end="", flush=True)
-        if event.event == RunEvent.run_completed:
+        if isinstance(event, RunCompletedEvent):
             print(
                 "\nReasoning characters returned:", len(event.reasoning_content or "")
             )
+            break
+    else:
+        raise RuntimeError("The stream ended without a completion event.")
