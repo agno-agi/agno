@@ -21,6 +21,18 @@ def test_llmman_guide_uses_related_file_until_source_is_declared(lesson: str) ->
     assert index.references(route, {"source": path}, "") == ([path], "")
 
 
+@pytest.mark.parametrize(
+    "route", ["examples/tools/docling-tools", "tools/toolkits/others/docling"]
+)
+def test_docling_keeps_both_conversion_and_ocr_examples(route: str) -> None:
+    root = "cookbook/91_tools/docling_tools"
+    page = f'```python title="{root}/ocr_example.py"\n```'
+    assert index.references(route, {}, page) == (
+        [f"{root}/basic_examples.py", f"{root}/ocr_example.py"],
+        "related",
+    )
+
+
 def test_checked_in_index_links_resolve_locally() -> None:
     """Catch moved scripts in CI without needing the companion docs checkout."""
     content = index.INDEX.read_text(encoding="utf-8")

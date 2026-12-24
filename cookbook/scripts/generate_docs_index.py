@@ -71,6 +71,12 @@ RELATED = {
     "examples/storage/mongo/mongodb-for-agent": [
         "cookbook/10_storage/mongo/mongodb_for_agent.py"
     ],
+    "examples/tools/docling-tools": [
+        "cookbook/91_tools/docling_tools/basic_examples.py"
+    ],
+    "tools/toolkits/others/docling": [
+        "cookbook/91_tools/docling_tools/basic_examples.py"
+    ],
     "examples/tools/mcp/parallel": ["cookbook/91_tools/mcp/parallel.py"],
 }
 
