@@ -1,5 +1,15 @@
 # Documentation guide runs
 
+### Toolkits, workflows, tracing and vector stores · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Checked the generated index at documentation revision `d523a641af`. Rebuilt it from a separate export with proposed guide changes applied.
+
+**Result:** Added 53 guides and 70 script references. Both versions resolved 2,866 pages to 1,996 distinct paths. The updated guides supplied every new reference directly. All 1,788 primary Python blocks matched their source files. The 87 revised pages added no unresolved links to local pages or headings. The full site build remains unverified.
+
+---
+
 ### MCP, memory, workflows and retrieval · 24 December 2026
 
 **Status:** PASS (offline)
