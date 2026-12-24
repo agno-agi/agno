@@ -1,5 +1,18 @@
 # TEST_LOG
 
+## 2026-12-24 · Hugging Face examples
+
+**Status:** PASS for offline checks in development and demo.
+
+**Description:** Imported every script below in an empty directory without credentials, output or working-directory files. Exercised the [README](README.md) entry points with real adapters, test credentials and intercepted requests. No gateway, external service or search engine was contacted.
+
+**Result:** The two installed huggingface_hub versions, 2.8.0 in development and 1.29.0 in demo, prepared requests for GPT-OSS with the fixture bearer token and parsed simulated replies. Neither made a network request.
+
+- [basic.py](basic.py) Sync and async calls, each with and without streaming, made one request per invocation.
+- [tool_use.py](tool_use.py) Both sync modes offered only web search. The tool requested up to three results and sent the fixture result back to the model. In a separate test, both tool calls in a single response or streamed delta reached the follow-up request.
+- [llama_essay_writer.py](llama_essay_writer.py) Verified the 300-word instruction and 4,096-token budget in a streaming request.
+- [retry.py](retry.py) Verified the supplied model ID and three configured retries or none. The first success used one request.
+
 ## 2026-12-24 · Offline provider examples
 
 Imported each script without credentials and ran it twice with fixtures in both Python environments. No live requests. The installed Hugging Face SDK parsed simulated replies, including streamed chunks.
