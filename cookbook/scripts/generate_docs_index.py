@@ -22,7 +22,11 @@ COOKBOOK = Path(__file__).resolve().parents[1]
 INDEX = COOKBOOK / "99_docs/INDEX.md"
 DOCS_REF = "d523a641af575dcff4f785085b50a51c4e4aa2ac"
 
-# Remove each one-way mapping when the pinned docs use the new folder.
+# Remove each one-way mapping when the pinned docs use the new paths.
+MOVED_FILES = {
+    f"cookbook/90_models/openai/chat/{name}": f"cookbook/90_models/openai/responses/{name}"
+    for name in ("metrics.py", "basic_stream_metrics.py")
+}
 MOVED_PREFIXES = {
     "cookbook/02_agents/16_skills/": "cookbook/17_skills/",
     "cookbook/11_memory/": "cookbook/14_memory/",
@@ -110,12 +114,17 @@ def script_link(route: str, path: str, moves: Counter[str]) -> tuple[str, bool]:
         raise ValueError(f"{route} has an invalid cookbook path {path!r}")
     source = COOKBOOK.parent / path
     if not source.exists() and not source.is_symlink():
-        for old, new in MOVED_PREFIXES.items():
-            if path.startswith(old):
-                source = COOKBOOK.parent / (new + path.removeprefix(old))
-                if source.is_file():
-                    moves[old] += 1
-                break
+        if path in MOVED_FILES:
+            source = COOKBOOK.parent / MOVED_FILES[path]
+            if source.is_file():
+                moves[path] += 1
+        else:
+            for old, new in MOVED_PREFIXES.items():
+                if path.startswith(old):
+                    source = COOKBOOK.parent / (new + path.removeprefix(old))
+                    if source.is_file():
+                        moves[old] += 1
+                    break
     if source.is_file() and source.resolve().is_relative_to(COOKBOOK):
         target = os.path.relpath(source, INDEX.parent).replace(os.sep, "/")
         archived = False
@@ -156,8 +165,9 @@ def render(repo: Path, revision: str) -> str:
         groups[group].append((route, row))
 
     for old, count in sorted(moves.items()):
+        new = MOVED_FILES.get(old) or MOVED_PREFIXES[old]
         print(
-            f"Resolved {count} docs links from {old} to {MOVED_PREFIXES[old]}",
+            f"Resolved {count} docs links from {old} to {new}",
             file=sys.stderr,
         )
     if not groups:

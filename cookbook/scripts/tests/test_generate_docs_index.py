@@ -238,3 +238,32 @@ def test_retired_integration_is_not_reported_as_a_folder_move(
 
     stub_archive(monkeypatch, {"examples/other": f"---\nsource: {path}\n---\n"})
     assert index.main() == 1
+
+
+@pytest.mark.parametrize("name", ["metrics.py", "basic_stream_metrics.py"])
+def test_metrics_moves_only_match_explicit_files(
+    cookbook: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    old = f"90_models/openai/chat/{name}"
+    new = f"90_models/openai/responses/{name}"
+    target = cookbook / new
+    target.parent.mkdir(parents=True)
+    target.touch()
+    stub_archive(monkeypatch, {"examples/demo": f"---\nsource: cookbook/{old}\n---\n"})
+    assert index.main() == 0
+    assert f"](../{new})" in index.INDEX.read_text()
+
+    original = cookbook / old
+    original.parent.mkdir(parents=True)
+    original.touch()
+    assert index.main() == 0
+    assert f"](../{old})" in index.INDEX.read_text()
+
+    target.with_name("other.py").touch()
+    stub_archive(
+        monkeypatch,
+        {
+            "examples/demo": "---\nsource: cookbook/90_models/openai/chat/other.py\n---\n"
+        },
+    )
+    assert index.main() == 1
