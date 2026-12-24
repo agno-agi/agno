@@ -1,111 +1,37 @@
-# Ollama Cookbook
+# Ollama
 
-> Note: Fork and clone this repository if needed
+Choose a protocol and run one example from the Agno repository root. Start [Ollama](https://ollama.com/) on `http://localhost:11434` for local use. Pulling a model downloads weights and can require several gigabytes of disk space.
 
-## Setup
+## Native chat
 
-### 1. Install Ollama
+From an activated Python environment, ask Llama for a two-sentence mystery.
 
-[Install Ollama](https://github.com/ollama/ollama?tab=readme-ov-file#macos) and pull a model:
-
-```shell
+```sh
+uv pip install agno ollama
+unset OLLAMA_API_KEY
+export OLLAMA_HOST="http://localhost:11434"
 ollama pull llama3.1:8b
+python cookbook/90_models/ollama/chat/basic.py --stream
 ```
 
-### 2. Create and activate a virtual environment
+[Chat examples](chat/README.md) use `/api/chat`. Try a tool, a vision model or a two-turn conversation. History and memory use temporary SQLite databases. Recipe retrieval uses local embeddings and a temporary LanceDB index.
 
-```shell
-python3 -m venv ~/.venvs/aienv
-source ~/.venvs/aienv/bin/activate
-```
+## Responses
 
-### 3. Install libraries
+[Responses examples](responses/README.md) use `/v1/responses` through Ollama’s OpenAI-compatible API. Start Ollama 0.13.3 or later and check that you have enough memory to run `gpt-oss:20b`.
 
-```shell
-pip install -U ollama agno openai ddgs
-```
-
-Leave `OLLAMA_API_KEY` unset for local use. Setting it can send requests to Ollama Cloud and incur charges. See the [Chat](chat/README.md) and [Responses](responses/README.md) guides for model and package requirements.
-
----
-
-## Chat API Examples
-
-The `chat/` folder contains examples using the native Ollama Chat API.
-
-### Basic Usage
-
-```shell
-python cookbook/90_models/ollama/chat/basic.py
-```
-
-### Tools and Structured Output
-
-The tool example can search the web.
-
-```shell
-ollama pull llama3.2
-# Tool use
-python cookbook/90_models/ollama/chat/tool_use.py
-
-# Structured output
-python cookbook/90_models/ollama/chat/structured_output.py
-```
-
-### Storage and Memory
-
-Follow the [storage setup](chat/README.md#storage-and-search) first. These examples write to PostgreSQL. The knowledge example downloads a PDF and the database example can search the web.
-
-```shell
-# Database storage
-python cookbook/90_models/ollama/chat/db.py
-
-# Knowledge base
-python cookbook/90_models/ollama/chat/knowledge.py
-
-# Memory
-python cookbook/90_models/ollama/chat/memory.py
-```
-
-### Vision
-
-```shell
-# Pull vision model first
-ollama pull llama3.2-vision
-
-python cookbook/90_models/ollama/chat/image_agent.py
-```
-
-### Model Demos
-
-Pull each script's model first. The Qwen script needs `yfinance` and fetches market data from Yahoo Finance.
-
-```shell
-python cookbook/90_models/ollama/chat/demo_deepseek_r1.py
-python cookbook/90_models/ollama/chat/demo_qwen.py
-python cookbook/90_models/ollama/chat/demo_phi4.py
-```
-
----
-
-## Responses API Examples
-
-The `responses/` folder contains examples using the OpenAI-compatible Responses API (requires Ollama v0.13.3+).
-
-### Basic Usage
-
-```shell
+```sh
+uv pip install agno ollama openai
+unset OLLAMA_API_KEY
+export OLLAMA_HOST="http://localhost:11434"
 ollama pull gpt-oss:20b
-# Basic
-python cookbook/90_models/ollama/responses/basic.py
+python cookbook/90_models/ollama/responses/basic.py --stream
 ```
 
-### Tools and Structured Output
+In both basic examples, remove `--stream` to print the completed answer or add `--async` to use the asynchronous client.
 
-```shell
-# Tool use
-python cookbook/90_models/ollama/responses/tool_use.py
+## What can leave your machine
 
-# Structured output
-python cookbook/90_models/ollama/responses/structured_output.py
-```
+[Ollama Cloud](chat/README.md#use-ollama-cloud) receives prompts and can incur charges. Use a separate shell with the cloud key. For local inference, use installed local weights. A cloud-backed model on a signed-in server can still send data to a hosted service.
+
+The [chat search](chat/tool_use.py) and [Responses search](responses/tool_use.py) examples send queries to external search services. The [Qwen example](chat/demo_qwen.py) requests a quote from Yahoo Finance.

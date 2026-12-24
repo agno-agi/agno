@@ -17,7 +17,9 @@ if __name__ == "__main__":
     from agno.models.ollama import OllamaResponses
 
     agent = Agent(
-        model=OllamaResponses(id="gpt-oss:20b"),
+        model=OllamaResponses(
+            id="gpt-oss:20b", host="http://localhost:11434", api_key=None
+        ),
         instructions="Write a movie script based on the user's story idea.",
         output_schema=MovieScript,
     )

@@ -1,5 +1,19 @@
 # TEST_LOG
 
+## 2026-12-24 · Local model examples
+
+**Status:** PASS for offline checks in development and demo.
+
+**Description:** Imported every listed script in an empty directory without credentials. No requests, output or working-directory files on import. Ran the main blocks with test credentials and intercepted HTTP requests. No local model server, hosted service or external tool was contacted.
+
+**Result:**
+
+- `basic.py` selected one mode per invocation across sync, async and both streaming options. Cloud mode required a key. Verified local, custom and cloud URLs, the mutually exclusive flags and the absence of the cloud credential on local and custom requests.
+- `tool_use.py` sent the DuckDuckGo fixture result back to the model in both regular and streaming modes.
+- `structured_output.py` parsed a typed movie script and rejected malformed output and a simulated request failure.
+
+Requests used `/v1/responses` without stored conversations or previous response IDs. OpenAI SDK 3.76.1 in development and 3.6.0 in demo. The Ollama SDK came from the local wheel cache (0.6.5).
+
 ## 2026-12-24 · Offline checks
 
 `python cookbook/scripts/check_cookbook_pattern.py --base-dir cookbook/90_models/ollama --recursive` passed. Ruff and mypy passed for the examples below.
