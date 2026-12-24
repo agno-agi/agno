@@ -1,69 +1,60 @@
-"""
-Xai SuperGrok Chat Sign-In
-==========================
+"""Use one agent to sign in to SuperGrok and another to write a story."""
 
-Sign in with a SuperGrok subscription from inside the conversation. Two agents
-share one token manager: a sign-in agent carries the XAIAuth toolkit and walks
-the user through the approval link, and a Grok agent spends the subscription
-once the sign-in lands. Use this shape for chatbots and web UIs, where the
-terminal device flow in oauth_device_login.py will not work.
-
-The split is not stylistic. An agent cannot sign in to the model it is running
-on: reaching the sign-in tool takes an inference call, and that call is the one
-with no credential yet.
-
-Requires OPENAI_API_KEY (for the sign-in agent) and XAI_TOKEN_ENCRYPTION_KEY.
-Generate an encryption key with:
-python -c "from agno.utils.encryption import generate_encryption_key; print(generate_encryption_key())"
-"""
+import json
+import os
+from contextlib import closing
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
 from agno.models.xai import xAIResponses
 from agno.models.xai.oauth import XAITokenManager
 from agno.tools.xai_auth import XAIAuth
+from cryptography.fernet import Fernet
 
-# SqliteDb is for local development only; use PostgresDb in production
-db = SqliteDb(db_file="tmp/xai_oauth.db")
-
-# One manager for both roles: the toolkit signs in, the Grok agent spends the session
-token_manager = XAITokenManager(db=db)
-
-# ---------------------------------------------------------------------------
-# Create Agents
-# ---------------------------------------------------------------------------
-
-# Not an xAI model: this agent runs the sign-in, so it cannot depend
-# on the SuperGrok session it is about to create.
-signin_agent = Agent(
-    model=OpenAIResponses(id="gpt-5.5"),
-    tools=[XAIAuth(token_manager=token_manager)],
-    db=db,
-    # The second turn refers back to the link handed out on the first
-    add_history_to_context=True,
-    markdown=True,
-)
-
-grok_agent = Agent(model=xAIResponses(token_manager=token_manager), markdown=True)
-
-# ---------------------------------------------------------------------------
-# Run Agents
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Turn 1: the sign-in agent hands back the approval link and the code ---
-    signin_agent.print_response("Sign me in with SuperGrok")
+    if os.getenv("XAI_API_KEY"):
+        raise SystemExit("Unset XAI_API_KEY to rule out fallback to API billing.")
+    if not os.getenv("OPENAI_API_KEY"):
+        raise SystemExit("Set OPENAI_API_KEY for the sign-in agent.")
+    key = os.getenv("XAI_TOKEN_ENCRYPTION_KEY")
+    if not key:
+        raise SystemExit("Set XAI_TOKEN_ENCRYPTION_KEY as shown in the README.")
+    Fernet(key.encode())  # Validate the key before requesting a login.
 
-    input("Approve the sign-in in your browser, then press Enter to continue...")
+    with closing(SqliteDb(db_file="tmp/xai_chat_signin.db")) as db:
+        manager = XAITokenManager(db=db)
+        # Stop after each tool call so the model need not see the approval URL.
+        auth = XAIAuth(
+            token_manager=manager,
+            stop_after_tool_call_tools=[
+                "sign_in_with_supergrok",
+                "check_supergrok_login",
+            ],
+        )
+        signin = Agent(
+            model="openai:gpt-6.1-terra",
+            tools=[auth],
+            instructions="""Call only the requested tool.
+Use the existing account if available. Leave force set to false.""",
+        )
+        for action in ("sign_in_with_supergrok", "check_supergrok_login"):
+            turn = signin.run(f"Call {action}.", session_id="signin")
+            turn.raise_for_status()
+            if not turn.tools or turn.tools[-1].tool_name != action:
+                raise RuntimeError(f"The sign-in agent did not call {action}.")
+            result = json.loads(turn.tools[-1].result)
+            if "error" in result:
+                raise RuntimeError(result["error"])
+            print(result["message"])
+            if "url" not in result:
+                break
+            print(result["url"])
+            input("Check the code, approve in your browser, then press Enter...")
 
-    # --- Turn 2: the sign-in agent finishes the sign-in and stores the token ---
-    signin_agent.print_response("Done, I approved it")
+        # A pending or unsuccessful approval must stop before the story request.
+        manager.get_access_token()
 
-    # --- Turn 3: the Grok agent answers on the subscription just signed into ---
-    grok_agent.print_response("Share a 2 sentence horror story")
-
-    # --- String syntax ---
-    grok_agent = Agent(model="xai-responses:grok-4.3", markdown=True)
-    # Attach the SuperGrok session to the model the string resolved to
-    grok_agent.model.token_manager = token_manager
-    grok_agent.print_response("Share a 2 sentence horror story")
+        grok = Agent(model=xAIResponses(id="grok-4.3", token_manager=manager))
+        story = grok.run("Tell me a two-sentence ghost story.")
+        story.raise_for_status()
+        print(story.content)

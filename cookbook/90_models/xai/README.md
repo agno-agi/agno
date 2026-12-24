@@ -49,51 +49,44 @@ python cookbook/90_models/xai/image_agent_bytes.py
 python cookbook/90_models/xai/image_agent_with_memory.py
 ```
 
-## Run Agent with SuperGrok sign-in (no API key)
+## Sign in with SuperGrok
 
-Sign in with a SuperGrok subscription through the OAuth device flow instead of
-setting `XAI_API_KEY`. The device flow stores the encrypted token in SQLite under `tmp/`. Install `sqlalchemy` and `cryptography` and keep the same encryption key across runs.
+Use an eligible subscription with access to Grok 4.3. In a separate terminal, activate your Python environment at the repository root. Leave `XAI_API_KEY` unset to prevent fallback to API billing. Generate a key once and keep it in your secret store.
 
-```shell
-export XAI_TOKEN_ENCRYPTION_KEY="your-encryption-key"
+```bash
+uv pip install -e libs/agno openai sqlalchemy cryptography
+unset XAI_API_KEY
+export XAI_TOKEN_ENCRYPTION_KEY="$(python -c 'from agno.utils.encryption import generate_encryption_key; print(generate_encryption_key())')"
 ```
 
-Generate a key with `python -c "from agno.utils.encryption import generate_encryption_key; print(generate_encryption_key())"`
+Restore that key in later shells. Each script uses its own local SQLite file under `tmp/`. Keep the key, database, approval link and code private. Approve only the request you initiated, after checking the displayed code against your browser.
 
-```shell
+### Approve from a terminal
+
+[Device login](oauth_device_login.py) starts a fresh approval each time. It polls until you approve, decline or the code expires. After approval Grok writes one two-sentence story.
+
+```bash
 python cookbook/90_models/xai/oauth_device_login.py
 ```
 
-## Run Agent with SuperGrok sign-in from chat
+### Sign in from a conversation
 
-Sign in from inside the conversation instead of the terminal: a sign-in agent
-hands the user an approval link on one turn and finishes the sign-in on the
-next, and a Grok agent then answers on the subscription. Two agents, because an
-agent cannot sign in to the model it is already running on - so the sign-in
-agent runs on a model that does not need the SuperGrok session. Use this for
-chatbots and web UIs.
+Set `OPENAI_API_KEY` for access to `gpt-6.1-terra` before running either example below. OpenAI runs the sign-in tool calls, which can incur charges. Grok writes the story. The sign-in agent stops after each tool call and displays the result directly. Press Enter after approval. A valid stored session skips that prompt.
 
-```shell
-export OPENAI_API_KEY="your-api-key"
-export XAI_TOKEN_ENCRYPTION_KEY="your-encryption-key"
-```
-
-```shell
+```bash
 python cookbook/90_models/xai/oauth_chat_signin.py
 ```
 
-## Run Agents with per-user SuperGrok sign-in
+### Keep two accounts separate
 
-Several people share one deployment and each spends their own subscription. The
-token is stored under the user_id the run carries, and the model resolves that
-user's token per request. A user who has not signed in falls back to the
-deployment's own session; `require_user_token=True` on the model refuses that
-fallback and requires everyone to sign in first. Per-user tokens need a
-database - one token file cannot hold a session each. Same two keys as above:
+[Per-user sign-in](oauth_multi_user.py) uses separate sign-in and story sessions per user. Run one account at a time. Choose the matching browser account for each approval. Rerun Alice’s command to try her saved token.
 
-```shell
-python cookbook/90_models/xai/oauth_multi_user.py
+```bash
+python cookbook/90_models/xai/oauth_multi_user.py alice
+python cookbook/90_models/xai/oauth_multi_user.py bob
 ```
+
+The names are local examples. A deployed application must authenticate its users and pass a trusted, nonempty `user_id`. For identified users, `require_user_token=True` prevents fallback to a shared subscription.
 
 ## Search the web with xAI Responses
 
@@ -117,3 +110,11 @@ python cookbook/90_models/xai/reasoning_agent.py
 ```
 
 The [first example](finance_agent.py) streams a briefing. The [second](reasoning_agent.py) gives the model planning and analysis tools and prints the names of the tools it used. Change the ticker and compare the calls.
+
+## Limit retries
+
+Use your API key in the original terminal. The [retry example](retry.py) asks for a workshop title. It disables SDK retries and lets Agno retry temporary errors after one, two and four seconds. Add `--no-retries` to allow a single attempt.
+
+```bash
+python cookbook/90_models/xai/retry.py grok-4.5
+```

@@ -1,84 +1,77 @@
-"""
-Xai SuperGrok Per-User Sign-In
-==============================
+"""Keep Alice's and Bob's SuperGrok subscriptions separate on the same deployment."""
 
-Several people share one deployment and each spends their own SuperGrok
-subscription. The token is stored under the user_id the run carries, and the
-xAI model resolves that user's token per request, so two users on the same
-agent never share a credential.
-
-A user who has not signed in falls back to the deployment's own SuperGrok
-session - the shared slot a script or an operator signs in to - which is what a
-single-subscription deployment wants. Pass require_user_token=True to the model
-to refuse that fallback and require every identified user to sign in first.
-
-This script starts from an empty store, so there is no deployment session to
-fall back to and the second user is asked to sign in instead. Sign in once
-without a user_id, through oauth_device_login.py, to watch the fallback serve
-somebody who never signed in.
-
-user_id is passed directly here so the recipe runs without a server. In
-production it arrives the same way from AgentOS, off the authenticated request.
-
-Requires OPENAI_API_KEY (for the sign-in agent) and XAI_TOKEN_ENCRYPTION_KEY.
-Generate an encryption key with:
-python -c "from agno.utils.encryption import generate_encryption_key; print(generate_encryption_key())"
-"""
+import json
+import os
+from argparse import ArgumentParser
+from contextlib import closing
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
 from agno.models.xai import xAIResponses
 from agno.models.xai.oauth import XAITokenManager
 from agno.tools.xai_auth import XAIAuth
+from cryptography.fernet import Fernet
 
-# SqliteDb is for local development only; use PostgresDb in production.
-# Per-user tokens need a database: one token file cannot hold one session each.
-db = SqliteDb(db_file="tmp/xai_oauth.db")
-
-token_manager = XAITokenManager(db=db)
-
-# ---------------------------------------------------------------------------
-# Create Agents
-# ---------------------------------------------------------------------------
-
-# Not an xAI model: this agent runs the sign-in, so it cannot depend
-# on the SuperGrok session it is about to create.
-signin_agent = Agent(
-    model=OpenAIResponses(id="gpt-5.5"),
-    tools=[XAIAuth(token_manager=token_manager)],
-    db=db,
-    # The second turn refers back to the link handed out on the first
-    add_history_to_context=True,
-    markdown=True,
-)
-
-grok_agent = Agent(
-    model=xAIResponses(token_manager=token_manager), db=db, markdown=True
-)
-
-# ---------------------------------------------------------------------------
-# Run Agents
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Alice signs in; the token is stored under her user_id ---
-    signin_agent.print_response("Sign me in with SuperGrok", user_id="alice")
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("user", choices=["alice", "bob"])
+    # In an application, use the authenticated user's ID.
+    user_id = parser.parse_args().user
 
-    input("Approve Alice's sign-in in your browser, then press Enter to continue...")
+    if os.getenv("XAI_API_KEY"):
+        raise SystemExit("Unset XAI_API_KEY to rule out fallback to API billing.")
+    if not os.getenv("OPENAI_API_KEY"):
+        raise SystemExit("Set OPENAI_API_KEY for the sign-in agent.")
+    key = os.getenv("XAI_TOKEN_ENCRYPTION_KEY")
+    if not key:
+        raise SystemExit("Set XAI_TOKEN_ENCRYPTION_KEY as shown in the README.")
+    Fernet(key.encode())  # Validate the key before requesting a login.
 
-    signin_agent.print_response("Done, I approved it", user_id="alice")
+    with closing(SqliteDb(db_file="tmp/xai_multi_user.db")) as db:
+        manager = XAITokenManager(db=db)
+        # Stop after each tool call so the model need not see the approval URL.
+        auth = XAIAuth(
+            token_manager=manager,
+            stop_after_tool_call_tools=[
+                "sign_in_with_supergrok",
+                "check_supergrok_login",
+            ],
+        )
+        signin = Agent(
+            model="openai:gpt-6.1-terra",
+            tools=[auth],
+            instructions="""Call only the requested tool.
+Use the existing account if available. Leave force set to false.""",
+        )
+        print("Signing in as", user_id)
+        for action in ("sign_in_with_supergrok", "check_supergrok_login"):
+            turn = signin.run(
+                f"Call {action}.", user_id=user_id, session_id=f"{user_id}-signin"
+            )
+            turn.raise_for_status()
+            if not turn.tools or turn.tools[-1].tool_name != action:
+                raise RuntimeError(f"The sign-in agent did not call {action}.")
+            result = json.loads(turn.tools[-1].result)
+            if "error" in result:
+                raise RuntimeError(result["error"])
+            print(result["message"])
+            if "url" not in result:
+                break
+            print(result["url"])
+            input("Check the code, approve in your browser, then press Enter...")
 
-    # --- Alice's question runs on Alice's subscription ---
-    grok_agent.print_response("Share a 2 sentence horror story", user_id="alice")
+        # A pending or unsuccessful approval must stop before the story request.
+        manager.get_access_token(user_id=user_id)
 
-    # --- Bob has not signed in: the deployment's shared session answers him,
-    #     or he is told to sign in when the deployment has no session either ---
-    grok_agent.print_response("Share a 2 sentence horror story", user_id="bob")
-
-    # --- Bob signs in, and his requests carry his own subscription ---
-    signin_agent.print_response("Sign me in with SuperGrok", user_id="bob")
-
-    input("Approve Bob's sign-in in your browser, then press Enter to continue...")
-
-    signin_agent.print_response("Done, I approved it", user_id="bob")
-    grok_agent.print_response("Share a 2 sentence horror story", user_id="bob")
+        grok = Agent(
+            model=xAIResponses(
+                id="grok-4.3", token_manager=manager, require_user_token=True
+            )
+        )
+        story = grok.run(
+            "Tell me a two-sentence ghost story.",
+            user_id=user_id,
+            session_id=f"{user_id}-story",
+        )
+        story.raise_for_status()
+        print(story.content)

@@ -1,5 +1,29 @@
 # TEST_LOG
 
+### 2026-12-24 · [Retry limits](retry.py)
+
+**Status:** PASS (offline, development and demo)
+
+**Description:** Counted serialized SDK requests at the HTTP transport. Import and `--help` made no requests. Delays were simulated.
+
+**Result:** Persistent HTTP 503s previously made 12 requests, or three with `--no-retries`. With SDK retries disabled the counts were four and one. Success and HTTP 400 each took one attempt. A 503 followed by success took two. No live request was sent.
+
+### 2026-12-24 · SuperGrok sign-in
+
+**Status:** PASS (offline, development and demo)
+
+**Description:** Intercepted device login, token exchange and Responses requests with simulated credentials and a temporary SQLite directory. Imports wrote no files. Missing or invalid encryption keys and a configured xAI API key stopped the scripts before login.
+
+| Script | Observed |
+| --- | --- |
+| [Device login](oauth_device_login.py) | Denial stopped the run. Approval made one story request and a fresh token manager could read the saved session. |
+| [Chat sign-in](oauth_chat_signin.py) | Missing OpenAI credentials stopped setup. Pending and denied approvals sent no story. A second run reused the stored session. |
+| [Per-user sign-in](oauth_multi_user.py) | The simulated xAI endpoint received Alice’s token, Bob’s token and then Alice’s again. An unsigned third user had no access. |
+
+No real account, browser approval, refresh, model access or billing was tested.
+
+## Earlier results
+
 ### oauth_device_login.py
 
 **Status:** PASS
