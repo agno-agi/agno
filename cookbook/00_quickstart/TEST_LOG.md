@@ -1,6 +1,142 @@
 # Test Log: cookbook/00_quickstart
 
-## Latest Verification — 2026-07-23
+## 24 December 2026
+
+The development and demo interpreters used the local framework. A clean Python 3.12 environment used the quickstart lock with Agno 3.3.6. The same checks passed in all three. The SDK received simulated model and embedding responses. Yahoo Finance used sample records. No live model, embedding or market data requests ran.
+
+Every standalone lesson ran twice with temporary local data. An additional simulated HTTP 400 stopped each script. Importing the lessons made no requests or database directories. The AgentOS check ran its application lifecycle in process.
+
+### agent_with_tools.py
+
+**Status:** PASS (offline)
+
+**Description:** Look up a stock price. Run `python cookbook/00_quickstart/agent_with_tools.py` from the repository root.
+
+**Result:** The price function received AAPL. Its sample result reached the model and the script printed the function name and answer.
+
+---
+
+### agent_with_structured_output.py
+
+**Status:** PASS (offline)
+
+**Description:** Use a typed quote. Run `python cookbook/00_quickstart/agent_with_structured_output.py` from the repository root.
+
+**Result:** The SDK sent the JSON schema, parsed a typed result and calculated $123.46 from the sample price.
+
+---
+
+### agent_with_typed_input_output.py
+
+**Status:** PASS (offline)
+
+**Description:** Validate both sides of a request. Run `python cookbook/00_quickstart/agent_with_typed_input_output.py` from the repository root.
+
+**Result:** Both input forms produced a ResearchReport. Malformed JSON, two invalid tickers and an unknown analysis type each failed before any model call.
+
+---
+
+### agent_with_storage.py
+
+**Status:** PASS (offline)
+
+**Description:** Continue a conversation after a restart. Run `python cookbook/00_quickstart/agent_with_storage.py` from the repository root.
+
+**Result:** The second invocation loaded the opening question from SQLite and sent it with the follow-up. The SDK used no stored response ID.
+
+---
+
+### agent_with_memory.py
+
+**Status:** PASS (offline)
+
+**Description:** Carry preferences across sessions. Run `python cookbook/00_quickstart/agent_with_memory.py` from the repository root.
+
+**Result:** The memory tool stored the supplied preference in SQLite. A fresh session for the same user received that preference without the teaching message.
+
+---
+
+### agent_with_state_management.py
+
+**Status:** PASS (offline)
+
+**Description:** Manage a watchlist with tools. Run `python cookbook/00_quickstart/agent_with_state_management.py` from the repository root.
+
+**Result:** The add and remove tools wrote the expected watchlist to SQLite. A second agent restored NVDA without duplicating it.
+
+---
+
+### agent_search_over_knowledge.py
+
+**Status:** PASS (offline)
+
+**Description:** Answer from a local document. Run `python cookbook/00_quickstart/agent_search_over_knowledge.py` from the repository root.
+
+**Result:** A real local Chroma collection indexed the overview with synthetic embeddings. The search tool returned the workflow passage. A repeat run reused the index.
+
+---
+
+### agent_with_learning.py
+
+**Status:** PASS (offline)
+
+**Description:** Share a research method across users. Run `python cookbook/00_quickstart/agent_with_learning.py` from the repository root.
+
+**Result:** The first user searched and saved one rule. The second user retrieved it by tool call. A repeat search found the saved rule without a new insert.
+
+---
+
+### agent_with_guardrails.py
+
+**Status:** PASS (offline)
+
+**Description:** Check requests before using a model. Run `python cookbook/00_quickstart/agent_with_guardrails.py` from the repository root.
+
+**Result:** The normal question reached the model. Built-in checks rejected the synthetic identifier and injection example. The custom check stopped the spam message.
+
+---
+
+### human_in_the_loop.py
+
+**Status:** PASS (offline)
+
+**Description:** Review a brief before publication. Run `python cookbook/00_quickstart/human_in_the_loop.py` from the repository root.
+
+**Result:** A simulated publication ran after approval. Pressing Enter rejected the second draft and no tool result claimed a publication.
+
+---
+
+### multi_agent_team.py
+
+**Status:** PASS (offline)
+
+**Description:** Compare two analysts’ findings. Run `python cookbook/00_quickstart/multi_agent_team.py` from the repository root.
+
+**Result:** The leader delegated to both analysts. Each called the sample fundamentals tool and sent a distinct finding to the leader.
+
+---
+
+### sequential_workflow.py
+
+**Status:** PASS (offline)
+
+**Description:** Write a report in three steps. Run `python cookbook/00_quickstart/sequential_workflow.py` from the repository root.
+
+**Result:** The gatherer’s figures reached the analyst and its analysis reached the editor. A simulated failure in the first step stopped execution after one model request.
+
+---
+
+### run.py
+
+**Status:** PASS (offline)
+
+**Description:** Serve the quickstart in AgentOS. Run `python cookbook/00_quickstart/run.py` from the repository root.
+
+**Result:** The app started and shut down locally. Health returned ok. All twelve prompt IDs matched configuration. Quote and typed requests completed and a simulated publication paused for review.
+
+---
+
+## Previous verification — 2026-07-23
 
 **Environment:** `.venvs/quickstart/bin/python` (Python 3.12.8)
 

@@ -1,185 +1,89 @@
-# Build an Agent That Can Act, Remember, and Improve
+# Build a market research agent
 
-Start with one useful Gemini-powered agent. Add typed outputs, sessions,
-memory, state, knowledge, learning, safety, teams, and workflows. Then launch
-the whole system in AgentOS.
+Start with a question about a stock price. Add a typed response, save a conversation, and let two analysts compare their findings. The last example serves all twelve lessons in AgentOS.
 
-**One API key. No Docker. Every example runs independently.**
+## Run the first example
 
-This is a capability ladder, not a collection of unrelated demos. Each file
-upgrades the same market-research partner and ends with something you can
-inspect: a tool call, typed object, stored session, recalled memory, state
-change, knowledge result, learning, blocked request, approval, team response,
-or workflow output.
+Use Python 3.12 and [uv](https://docs.astral.sh/uv/). Set `OPENAI_API_KEY` in your shell. Each script can make paid model requests. Market lookups also send ticker symbols to Yahoo Finance. Use sample data in the learning and memory examples.
 
-## Start Here
-
-From the repository root:
+From the repository root, run
 
 ```bash
 uv venv .venvs/quickstart --python 3.12
 source .venvs/quickstart/bin/activate
 uv pip install -r cookbook/00_quickstart/requirements.txt
-export GOOGLE_API_KEY=your-google-api-key
 python cookbook/00_quickstart/agent_with_tools.py
 ```
 
-The first example is the complete minimum:
+Look for `get_current_stock_price` and a quote for AAPL. The number can change. Try asking about a company's sector and compare which tool runs.
 
-```python
-from agno.agent import Agent
-from agno.models.google import Gemini
-from agno.tools.yfinance import YFinanceTools
+## Choose a lesson
 
-agent = Agent(
-    model=Gemini(id="gemini-3.6-flash"),
-    tools=[YFinanceTools()],
-)
+Each lesson runs independently. Use the same command with a different filename. The examples teach how to build agents. Market data can be delayed or unavailable.
 
-agent.print_response("What's AAPL's current price?", stream=True)
-```
+### Call a tool and validate the result
 
-Gemini 3.6 Flash is the stable default for this quickstart. It supports the
-tool calling, structured output, and multi-step agent work used throughout
-the folder. See the [official model page](https://ai.google.dev/gemini-api/docs/models/gemini-3.6-flash).
+| Example | What to try |
+| --- | --- |
+| [Look up a stock price](agent_with_tools.py) | Try asking about a sector. Compare the tool name with the first run. |
+| [Use a typed quote](agent_with_structured_output.py) | Compare the validated NVDA price with the cost of ten shares calculated in Python. |
+| [Validate both sides of a request](agent_with_typed_input_output.py) | Compare a quick AAPL request with a deep NVDA report. Try an invalid ticker. |
 
-## The Capability Ladder
+### Choose what persists
 
-Follow the files in order for the full journey, or jump directly to the
-capability you need. Every example is standalone.
+| Example | What to try |
+| --- | --- |
+| [Continue a conversation after a restart](agent_with_storage.py) | Run the same script twice. The follow-up remembers both companies. |
+| [Carry preferences across sessions](agent_with_memory.py) | Start a second session with the same user ID to recall a saved formatting preference. |
+| [Manage a watchlist with tools](agent_with_state_management.py) | Add two tickers, remove one and inspect the restored list on a second run. |
+| [Answer from a local document](agent_search_over_knowledge.py) | Search the bundled Agno overview for guidance on choosing a workflow. |
+| [Share a research method across users](agent_with_learning.py) | Check whether a second user can retrieve the first user’s research rule. |
 
-### 1. Core — Make the Agent Useful
+### Check inputs and review actions
 
-| # | Cookbook | What You Add | Proof |
-|---:|:---------|:-------------|:------|
-| 01 | [`agent_with_tools.py`](agent_with_tools.py) | Live tools | The agent chooses and calls Yahoo Finance tools |
-| 02 | [`agent_with_structured_output.py`](agent_with_structured_output.py) | Typed output | The run returns a validated Pydantic object |
-| 03 | [`agent_with_typed_input_output.py`](agent_with_typed_input_output.py) | Input and output contracts | Both sides of the agent boundary are validated |
+| Example | What to try |
+| --- | --- |
+| [Check requests before using a model](agent_with_guardrails.py) | Compare a normal question with three messages that stop before the model call. |
+| [Review a brief before publication](human_in_the_loop.py) | Review the proposed brief. Type `y` to approve the simulation or press Enter to decline. Nothing is published. |
 
-### 2. Context — Make It Durable
+### Coordinate several agents
 
-| # | Cookbook | What You Add | Proof |
-|---:|:---------|:-------------|:------|
-| 04 | [`agent_with_storage.py`](agent_with_storage.py) | Conversation storage | A fixed session continues across runs |
-| 05 | [`agent_with_memory.py`](agent_with_memory.py) | User memory | Preferences survive across sessions |
-| 06 | [`agent_with_state_management.py`](agent_with_state_management.py) | Structured state | The agent updates and restores a watchlist |
-| 07 | [`agent_search_over_knowledge.py`](agent_search_over_knowledge.py) | Searchable knowledge | The answer is grounded in a versioned local Agno overview |
-| 08 | [`agent_with_learning.py`](agent_with_learning.py) | Shared learned knowledge | One user teaches a rule another user can reuse |
+| Example | What to try |
+| --- | --- |
+| [Compare two analysts’ findings](multi_agent_team.py) | See what the bull and bear analysts contribute to the leader’s response. |
+| [Write a report in three steps](sequential_workflow.py) | Follow the data, analysis and writing steps in order. |
 
-### 3. Trust — Keep the Human in Control
+## Where the data goes
 
-| # | Cookbook | What You Add | Proof |
-|---:|:---------|:-------------|:------|
-| 09 | [`agent_with_guardrails.py`](agent_with_guardrails.py) | Built-in and custom guardrails | PII, injection, and spam inputs end with `RunStatus.error` |
-| 10 | [`human_in_the_loop.py`](human_in_the_loop.py) | Approval gates | The run pauses before a simulated publish action |
+SQLite saves the conversation, user preferences and watchlist in separate databases under `tmp/quickstart/openai/`. Chroma saves document embeddings and shared lessons in separate collections there. The knowledge and learning scripts use `text-embedding-3-small` with the same API key. They send the source text and search queries to OpenAI.
 
-### 4. Scale — Move Beyond One Agent
+The storage example turns off provider response chaining so you can inspect what persists locally. It still sends prior messages with the next model request. A new session starts a new conversation. A new user ID selects a different personal memory. Shared lessons remain available across users.
 
-| # | Cookbook | What You Add | Proof |
-|---:|:---------|:-------------|:------|
-| 11 | [`multi_agent_team.py`](multi_agent_team.py) | Dynamic collaboration | Bull and bear researchers are coordinated by a leader |
-| 12 | [`sequential_workflow.py`](sequential_workflow.py) | Explicit orchestration | Gather, analyze, and write steps run in order |
+For a clean run, stop any running examples and use a fresh working directory with the same virtual environment and absolute script paths. Older quickstart data stays separate.
 
-### 5. Ship — Run the Complete System
+## Serve all the examples
 
-[`run.py`](run.py) registers every agent, the team, and the workflow in one
-AgentOS runtime. [`config.yaml`](config.yaml) adds ready-to-run prompts for the
-AgentOS chat interface.
-
-## The Mental Model
-
-These concepts sound similar until you ask what each one owns:
-
-| Concept | What It Owns | Use It For |
-|:--------|:-------------|:-----------|
-| **Tools** | Actions the model can choose | APIs, search, code, database operations |
-| **Structured output** | The response contract | Pipelines, APIs, UIs, reliable parsing |
-| **Storage** | The conversation record | Continue the same thread later |
-| **Memory** | Durable facts about a user | Preferences and personalization |
-| **State** | Mutable structured data | Lists, counters, carts, task progress |
-| **Knowledge** | Information the agent can search | Docs, policies, product data, RAG |
-| **Learning** | Reusable lessons from prior work | Shared heuristics and better future behavior |
-| **Guardrails** | Input and output boundaries | Privacy, policy, and validation |
-| **Human in the loop** | Approval for a pending action | Publishing, writes, payments, deployments |
-| **Team** | Dynamic delegation between agents | Multiple perspectives or specialists |
-| **Workflow** | Explicit execution order | Repeatable multi-step processes |
-
-Start with one agent. Add a team only when independent specialists improve the
-answer. Add a workflow when the order of operations must be predictable.
-
-## Run the Complete System in AgentOS
-
-Load the local Agno overview used by the knowledge agent once:
+Run the knowledge lesson once to index the [bundled overview](data/agno_overview.md), then start the local server from the same directory.
 
 ```bash
 python cookbook/00_quickstart/agent_search_over_knowledge.py
-```
-
-Start AgentOS:
-
-```bash
 python cookbook/00_quickstart/run.py
 ```
 
-Open [os.agno.com](https://os.agno.com), add
-`http://localhost:7777` as an endpoint, and choose any quickstart agent, team,
-or workflow. You can chat, inspect sessions, view traces, and explore memory
-and knowledge from the same interface.
-
-https://github.com/user-attachments/assets/aae0086b-86f6-4939-a0ce-e1ec9b87ba1f
-
-## Why Market Research?
-
-The scenario makes agent behavior visible: facts change, tools matter,
-comparisons benefit from structure, and opposing researchers have a real
-reason to collaborate. Yahoo Finance also works without a second API key.
-
-The examples teach agent architecture, not investment advice. Replace the
-tools and instructions with your own domain while keeping the same patterns.
-
-## Swap Models
-
-Each file declares its own model so it stays copy-pasteable:
-
-```python
-from agno.models.google import Gemini
-
-model = Gemini(id="gemini-3.6-flash")
-```
-
-Replace that model in the example you are using. The memory example also has a
-dedicated memory model, while the knowledge and learning examples use
-`GeminiEmbedder`; those components can be configured independently.
-
-Browse [`cookbook/90_models/`](../90_models) for other providers and
-provider-specific capabilities.
-
-## Local State
-
-Persistent examples write only to `tmp/quickstart/`, with a separate SQLite
-database or Chroma collection per capability. This keeps examples independent
-and prevents one run from contaminating another. Delete that directory when
-you want a completely fresh start.
-
-## Verify the Folder
-
-Check the cookbook structure and compile every file:
+In a second terminal, check the server and send a question. The final command makes a model request.
 
 ```bash
-python3 cookbook/scripts/check_cookbook_pattern.py \
-  --base-dir cookbook/00_quickstart
-python -m compileall -q cookbook/00_quickstart
+curl -fsS http://127.0.0.1:7777/health
+curl -fsS http://127.0.0.1:7777/config
+curl -fsS http://127.0.0.1:7777/agents/agent-with-tools/runs \
+  -F 'message=What is the latest price for AAPL?' -F 'stream=false'
 ```
 
-Use [`TEST_PROMPT.md`](TEST_PROMPT.md) for the live behavioral test plan and
-[`TEST_LOG.md`](TEST_LOG.md) for the latest verified results.
+The server registers ten agents, one team and one workflow. Connect [AgentOS](https://os.agno.com) to `http://127.0.0.1:7777` to try the [sample prompts](config.yaml). Tracing is enabled. Use test data and keep this server on your machine. Stop it with Ctrl+C.
 
-## Go Deeper
+## Next steps
 
-- [Agents](../02_agents) — tools, multimodal input, reasoning, hooks, and advanced patterns
-- [Teams](../03_teams) — delegation, collaboration, and team coordination
-- [Workflows](../04_workflows) — conditions, loops, routers, and parallel steps
-- [AgentOS](../05_agent_os) — production runtime, interfaces, and deployment
-- [Knowledge](../11_knowledge) — readers, chunking, embedders, and vector databases
-- [Learning](../15_learning) — profiles, entity memory, learned knowledge, and decision logs
-- [Agno documentation](https://docs.agno.com)
+- Explore [Agents](../02_agents), [Teams](../03_teams), [Workflows](../04_workflows) and [AgentOS](../05_agent_os).
+- Compare [Knowledge](../11_knowledge), [Memory](../14_memory) and [Learning](../15_learning).
+- Switch [model providers](../90_models). If you also change the embedder, use fresh collections.
+- See the [verification plan](TEST_PROMPT.md) and [test results](TEST_LOG.md).

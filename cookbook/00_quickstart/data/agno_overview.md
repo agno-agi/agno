@@ -15,21 +15,6 @@ platforms.
 Agno is model-agnostic. An agent combines a model with instructions, tools, and
 optional context such as knowledge or memory.
 
-## Minimal Tool-Using Agent
-
-```python
-from agno.agent import Agent
-from agno.models.google import Gemini
-from agno.tools.yfinance import YFinanceTools
-
-agent = Agent(
-    model=Gemini(id="gemini-3.6-flash"),
-    tools=[YFinanceTools()],
-)
-
-agent.print_response("What's AAPL's current price?", stream=True)
-```
-
 ## Choosing a Building Block
 
 - Start with an **Agent** for one coherent job.
@@ -37,6 +22,10 @@ agent.print_response("What's AAPL's current price?", stream=True)
   result enough to justify extra latency and cost.
 - Use a **Workflow** when steps must execute in an explicit, repeatable order.
 - Use **AgentOS** to run and inspect the complete system.
+
+For a market research brief, a workflow can gather company figures, analyze
+the available evidence and write a report in that order. A team is useful
+when two reviewers should assess the same figures independently.
 
 ## Data Ownership
 
