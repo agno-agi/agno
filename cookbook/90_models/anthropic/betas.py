@@ -1,32 +1,37 @@
-"""Example demonstrating how to use Anthropic beta features.
+"""Pair a Claude beta header with its context editing configuration."""
 
-Beta features are experimental capability extensions for Anthropic models.
-You can use them with the `betas` parameter of the Agno Claude model class.
-"""
+from typing import Literal
 
-import anthropic
-from agno.agent import Agent
-from agno.models.anthropic import Claude
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-# Setup the beta features we want to use
-betas = ["context-1m-2025-08-07"]
-model = Claude(betas=betas)
+def lookup_temperature(city: Literal["London", "Paris", "Tokyo"]) -> str:
+    """Return a sample temperature for one city."""
+    return {"London": "18 C", "Paris": "21 C", "Tokyo": "25 C"}[city]
 
-# Note: you can see all beta features available in your Anthropic version like this:
-all_betas = anthropic.types.AnthropicBetaParam
-agent = Agent(model=model)
 
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
-# The beta features are now activated, the model will have access to use them.
 if __name__ == "__main__":
-    print("\n=== All available Anthropic beta features ===")
-    beta_lines = "\n- ".join(str(b) for b in all_betas.__args__[1].__args__)
-    print(f"- {beta_lines}")
-    print("=============================================\n")
+    from agno.agent import Agent
+    from agno.models.anthropic import Claude
 
-    agent.print_response("What is the weather in Tokyo?")
+    agent = Agent(
+        model=Claude(
+            id="claude-sonnet-4-5-20250929",
+            betas=["context-management-2025-06-27"],
+            context_management={
+                "edits": [
+                    {
+                        "type": "clear_tool_uses_20250919",
+                        "trigger": {"type": "tool_uses", "value": 2},
+                        "keep": {"type": "tool_uses", "value": 1},
+                    }
+                ]
+            },
+        ),
+        tools=[lookup_temperature],
+    )
+
+    response = agent.run(
+        "Call lookup_temperature separately for London, Paris and Tokyo. "
+        "Which of the three cities has the highest sample temperature?"
+    )
+    response.raise_for_status()
+    print(response.content)

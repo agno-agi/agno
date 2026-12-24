@@ -1,5 +1,38 @@
 # TEST_LOG
 
+## 2026-12-24 · Provider guides
+
+**Status:** PASS for the offline checks below in development and demo.
+
+**Description:** Imported each listed file from an empty directory with
+credentials removed and network access blocked. No import started a model
+request or wrote to the working directory. Runs used temporary state,
+test credentials and fixture replies. No live model or service was tested.
+
+**Result:**
+
+- `basic.py` and `tool_use.py` exercised sync, async and both streaming
+  modes. Each invocation ran one mode. Tool requests used a local search
+  fixture and passed the result back for the answer.
+- `knowledge.py` retrieved the cooking time and rice pairing from a real
+  temporary LanceDB index with fixture vectors. The demo run loaded LanceDB
+  from the development environment.
+- `structured_output.py` accepted a typed movie and rejected invalid and
+  failed replies. `structured_output_stream.py` printed the Kyoto plan after
+  one buffered provider request. `structured_output_strict_tools.py` sent a
+  strict weather tool, called it and validated the temperature.
+- `betas.py` and `context_management.py` sent the context editing beta and
+  matching request settings. Each ran three local lookups. The context
+  example showed both a reported edit and the absence of edits.
+- `code_execution.py` requested the hosted execution tool. No code ran on
+  the service. `prompt_caching.py` reused the system prefix and displayed
+  simulated write and read counters.
+- `image_input_url.py` and `image_input_bytes.py` produced image blocks.
+  `pdf_input_local.py` and `pdf_input_bytes.py` encoded PDF bytes.
+  `pdf_input_url.py` supplied a URL. All file payloads were fixtures.
+
+Intercepted HTTP requests from Anthropic SDK 2.25.0 in development and 1.2.0 in demo.
+
 ### thinking.py
 
 **Status:** PASS

@@ -1,49 +1,53 @@
 # Anthropic Claude
 
-[Models overview](https://docs.anthropic.com/claude/docs/models-overview)
+Activate your Python environment, set `ANTHROPIC_API_KEY` and run these commands
+from the repository root. Each model request can incur charges. For AWS credentials,
+use [Claude on Bedrock](../aws/claude/).
 
-> Note: Fork and clone this repository if needed
+## Ask for a story
 
-### 1. Create and activate a virtual environment
-
-```shell
-python3 -m venv ~/.venvs/aienv
-source ~/.venvs/aienv/bin/activate
-```
-
-### 2. Set your `ANTHROPIC_API_KEY`
-
-```shell
-export ANTHROPIC_API_KEY=xxx
-```
-
-### 3. Install libraries
-
-```shell
-uv pip install -U anthropic ddgs duckdb yfinance agno
-```
-
-### 4. Run basic Agent
-
-```shell
+```bash
+uv pip install agno anthropic
 python cookbook/90_models/anthropic/basic.py
 ```
 
-### 5. Run Agent with Tools
+The default prints the finished answer. Add `--stream` to see the response as
+it arrives or `--async` to use the async client. Combine both flags for async
+streaming. Each invocation runs one mode.
 
-- DuckDuckGo Search
+## Search the web
 
-```shell
-python cookbook/90_models/anthropic/tool_use.py
+This agent uses `ddgs` to search external sites for recent news. Check the
+sources in the answer. The same two flags work here.
+
+```bash
+uv pip install ddgs
+python cookbook/90_models/anthropic/tool_use.py --stream
 ```
 
-### 6. Run Agent that returns structured output
+## Validate a structured answer
 
-```shell
+The first script validates a film idea and prints JSON. The second prints a
+travel plan through the streaming interface. Agno waits for the complete
+response before validating and displaying it.
+
+```bash
 python cookbook/90_models/anthropic/structured_output.py
+python cookbook/90_models/anthropic/structured_output_stream.py
 ```
 
-### 7. Run Agent that uses storage
+## Try a beta or a hosted skill
+
+[betas.py](betas.py) pairs the context editing header with a configuration and
+a local temperature lookup. Compare it with [context_management.py](context_management.py)
+to inspect edits Claude actually reports. For generated files, see the
+[Claude Skills examples](skills/).
+
+```bash
+python cookbook/90_models/anthropic/betas.py
+```
+
+## Run Agent that uses storage
 
 Use a temporary SQLite database to keep a workshop conversation together. Change the room in the first prompt and check the answer to the second.
 
@@ -52,7 +56,7 @@ uv pip install sqlalchemy
 python cookbook/90_models/anthropic/db.py
 ```
 
-### 8. Run Agent that uses knowledge
+## Run Agent that uses knowledge
 
 Set `AZURE_EMBEDDER_OPENAI_API_KEY`, `AZURE_EMBEDDER_OPENAI_ENDPOINT` and `AZURE_EMBEDDER_DEPLOYMENT` for an Azure OpenAI deployment of `text-embedding-3-small`. Embedding and model requests can incur charges. The script indexes a short curry recipe in a temporary LanceDB folder. Change the cooking time and check the answer.
 
@@ -61,7 +65,7 @@ uv pip install lancedb openai
 python cookbook/90_models/anthropic/knowledge.py
 ```
 
-### 9. Run Agent that uses memory
+## Run Agent that uses memory
 
 The agent uses saved preferences from one session in another. Memories and summaries can trigger extra model calls. The temporary SQLite database is removed when the script exits.
 
@@ -70,7 +74,7 @@ uv pip install sqlalchemy
 python cookbook/90_models/anthropic/memory.py
 ```
 
-### 10. Read an image
+## Read an image
 
 The URL example asks Claude for two clues to the identity of a bridge. Compare that with [the local receipt examples](../README.md#compare-local-files-and-uploads). Each request sends the image to Anthropic and can incur charges.
 
@@ -78,13 +82,15 @@ The URL example asks Claude for two clues to the identity of a bridge. Compare t
 python cookbook/90_models/anthropic/image_input_url.py
 ```
 
-### 11. Run Agent with Thinking enabled
+## Run Agent with Thinking enabled
 
 ```shell
 python cookbook/90_models/anthropic/thinking.py
 ```
 
-### 12. Use interleaved thinking
+## Use interleaved thinking
+
+Install `yfinance` for the market data tool.
 
 Claude uses a calculator and two Yahoo Finance quotes to work through a hypothetical portfolio. Quotes can be delayed. If both prices rise by 15%, a $50,000 portfolio should be worth $57,500 before fees. Try a different percentage.
 
@@ -92,7 +98,7 @@ Claude uses a calculator and two Yahoo Finance quotes to work through a hypothet
 python cookbook/90_models/anthropic/financial_analyst_thinking.py
 ```
 
-### 13. Adaptive Thinking with `output_config`
+## Adaptive Thinking with `output_config`
 
 For Claude 4.6 models that support adaptive thinking, use `output_config` to control thinking depth via the `effort` parameter. Keep `thinking` and `output_config` as separate top-level parameters:
 
