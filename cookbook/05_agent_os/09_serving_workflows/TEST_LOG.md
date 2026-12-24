@@ -1,5 +1,7 @@
 # Test Log: 09_serving_workflows
 
+Offline recheck on 24 December 2026 passed in both environments. The WebSocket parser also accepted binary frames carrying both JSON and SSE messages.
+
 ### basic.py
 
 **Status:** PASS (offline, 24 December 2026)

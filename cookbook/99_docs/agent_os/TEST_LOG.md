@@ -1,5 +1,7 @@
 # AgentOS guide checks
 
+Offline recheck on 24 December 2026 passed in both environments. The explicit required approval paused the deletion simulation and both resolutions passed.
+
 ## Local API guides, 24 December 2026
 
 These checks ran in both development and demo with temporary SQLite files and intercepted OpenAI requests. Live model responses and the hosted control plane remain unverified.

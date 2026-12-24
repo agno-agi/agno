@@ -1,5 +1,7 @@
 # Test Log: 05_human_in_the_loop
 
+Offline recheck on 24 December 2026 passed in both environments. Both workflow decisions passed with the dictionary input schema. Both deployment decisions passed with an explicit required approval.
+
 ### with_approval_record.py
 
 **Status:** PASS (offline, 24 December 2026)

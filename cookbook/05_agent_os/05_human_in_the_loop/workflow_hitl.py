@@ -11,7 +11,7 @@ from agno.db.sqlite import SqliteDb
 from agno.os import AgentOS
 from agno.workflow import HumanReview, OnReject
 from agno.workflow.step import Step
-from agno.workflow.types import StepInput, StepOutput, UserInputField
+from agno.workflow.types import StepInput, StepOutput
 from agno.workflow.workflow import Workflow
 from fastapi import FastAPI
 
@@ -69,13 +69,11 @@ def app() -> FastAPI:
                     requires_user_input=True,
                     user_input_message="Choose the deployment environment.",
                     user_input_schema=[
-                        UserInputField(
-                            name="environment",
-                            field_type="str",
-                            description="Deployment environment",
-                            required=True,
-                            allowed_values=["staging", "production"],
-                        )
+                        {
+                            "name": "environment",
+                            "description": "Deployment environment",
+                            "allowed_values": ["staging", "production"],
+                        }
                     ],
                 ),
             ),

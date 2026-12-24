@@ -10,8 +10,10 @@ import websockets
 WS_URL = os.getenv("AGENT_OS_WS_URL", "ws://127.0.0.1:7777/workflows/ws")
 
 
-def parse_message(message: str) -> dict:
+def parse_message(message: str | bytes) -> dict:
     """Control messages are JSON. Workflow events can use SSE framing."""
+    if isinstance(message, bytes):
+        message = message.decode("utf-8")
     for line in message.splitlines():
         if line.startswith("data:"):
             return json.loads(line[5:])

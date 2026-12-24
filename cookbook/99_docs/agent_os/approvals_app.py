@@ -9,7 +9,7 @@ from agno.tools import tool
 from fastapi import FastAPI
 
 
-@approval
+@approval(type="required")
 @tool(requires_confirmation=True)
 def delete_user_data(user_id: str) -> str:
     """Simulate a deletion for a test account without changing any data."""

@@ -17,7 +17,7 @@ BASE_URL = os.getenv("AGENT_OS_BASE_URL", "http://127.0.0.1:7777")
 AGENT_ID = "approval-record-agent"
 
 
-@approval
+@approval(type="required")
 @tool()
 def deploy_release(service: str, version: str) -> str:
     """Simulate a release without contacting a deployment service."""
