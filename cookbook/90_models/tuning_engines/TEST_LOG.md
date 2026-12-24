@@ -1,5 +1,15 @@
 # TEST_LOG
 
+## 2026-12-24 · Offline request checks
+
+**Status:** PASS in development and demo environments.
+
+**Description:** Imported the scripts from empty directories without credentials or local writes. Ran the examples with the OpenAI SDK and intercepted requests before transmission.
+
+**Result:** Verified the endpoint, model and response handling with simulated replies. Missing API keys did not trigger any request. Live model access and answer quality remain unverified.
+
+- [basic.py](basic.py) used the configured alias with the default URL and a custom URL. Missing and empty aliases stopped before any request.
+
 ## 2026-12-24 · Import and provider checks
 
 [Offline checks](../TEST_LOG.md) used simulated responses and blocked network access. Both normal execution and a request failure were exercised. Live behavior remains unverified.
