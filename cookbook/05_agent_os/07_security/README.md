@@ -1,81 +1,51 @@
 # AgentOS Security
 
-This lesson secures AgentOS from the outside in: authenticate a caller, verify
-that the token was issued for this AgentOS, authorize the requested route, and
-isolate user-owned data. It also covers cookie transport, trusted claim
-plumbing, machine identities, and a bring-your-own token issuer.
+Start with [basic scopes](#check-scopes-and-audience) to compare a reader and a runner. Then try access to a single resource, user isolation or service accounts. Each script runs its own server.
 
-## Prerequisites
+## Run locally
 
-The local JWT, scope, isolation, and service-account smokes need no external
-credentials. Set `OPENAI_API_KEY` only for model-backed agent or team runs.
-The WorkOS example additionally needs `WORKOS_CLIENT_ID`, `WORKOS_API_KEY`,
-and the `workos` package for live issuer provisioning; without them it runs
-the documented construction smoke.
+Use a fresh interactive shell without other JWT or AgentOS security settings. The server listens on `127.0.0.1:7777`. Run one example at a time, wait for Uvicorn to start, then send the requests in the same shell. Use `fg` and Ctrl+C to stop the server. Close the shell to discard temporary credentials. The requests below need no model key.
 
-## Files
-
-| File | Lesson |
-|---|---|
-| `basic_scopes.py` | HS256 JWT authentication, default scopes, admin bypass, and real audience rejection |
-| `asymmetric_keys.py` | RS256 signing and the production private-key/public-key boundary |
-| `multiple_verification_keys.py` | Several comma-separated public keys in `JWT_VERIFICATION_KEY`, so one AgentOS accepts tokens from several issuers |
-| `per_resource_scopes.py` | Wildcard and per-id scopes for agents, teams, and workflows |
-| `custom_scope_mappings.py` | Add or override route-to-scope mappings |
-| `excluded_routes.py` | Mark custom routes as public using fnmatch patterns |
-| `cookie_auth.py` | Read a JWT from a secure HTTP-only cookie |
-| `jwt_claims.py` | Move trusted claims through request state into agent dependencies |
-| `user_isolation.py` | Restrict sessions and other user-owned data to the JWT subject |
-| `user_isolation_knowledge.py` | Read shared and owned knowledge content, but modify only owned rows |
-| [`declared_service_accounts.py`](declared_service_accounts.py) | Issue an expiring credential for a code-declared account and run a private workflow |
-| [`declared_service_accounts_server.py`](declared_service_accounts_server.py) | Manage named credentials from the AgentOS UI on a persistent local server |
-| `service_accounts.py` | Mint, use, list, and revoke opaque `agno_pat_` machine credentials |
-| `workos_byot.py` | Verify WorkOS JWKS tokens and read scopes from `permissions` |
-| [workflow_scopes.py](workflow_scopes.py) | Compare read and run permissions on a local workflow |
-
-## Give one caller permission to run a workflow
-
-[workflow_scopes.py](workflow_scopes.py) lists an agent, a team and a local release note workflow. A reader can discover the workflow. A runner can execute it too. These requests use no model and need no external credentials. AgentOS stores the results in `tmp/workflow_scopes.db`.
-
-From the repository root, start the server in a fresh terminal with an ephemeral development key.
+From the repository root with the demo dependencies installed, prepare a local signing key and a helper for 15-minute tokens. Pass the audience, subject and scopes in that order. Use the helper only for local development. The RSA, cookie and WorkOS examples use separate keys.
 
 ```bash
-export JWT_VERIFICATION_KEY="$(.venvs/demo/bin/python -c 'import secrets; print(secrets.token_hex(32))')"
-.venvs/demo/bin/python cookbook/05_agent_os/07_security/workflow_scopes.py &
-```
-
-When the server is ready, create two local tokens in the same shell and compare the responses.
-
-```bash
-workflow_token() {
-  .venvs/demo/bin/python -c '
+source .venvs/demo/bin/activate
+examples=cookbook/05_agent_os/07_security
+base=http://127.0.0.1:7777
+export DEMO_SIGNING_KEY="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+demo_token() {
+  python -c '
 import os, sys
 from agno.os import create_dev_token
-print(create_dev_token(sys.argv[1], secret=os.environ["JWT_VERIFICATION_KEY"], audience="release-os", scopes=sys.argv[2:]))
+print(create_dev_token(sys.argv[2], secret=os.environ["DEMO_SIGNING_KEY"],
+                       audience=sys.argv[1], scopes=sys.argv[3:], expires_in=900))
 ' "$@"
 }
-reader="$(workflow_token reader workflows:read)"
-runner="$(workflow_token runner workflows:read workflows:run)"
-base=http://127.0.0.1:7777/workflows
-curl -i "$base" -H "Authorization: Bearer $reader"
-curl -i "$base/release-note/runs" -H "Authorization: Bearer $reader" \
-  -F 'message=Exports now include the timezone.' -F 'stream=false'
-curl -i "$base/release-note/runs" -H "Authorization: Bearer $runner" \
-  -F 'message=Exports now include the timezone.' -F 'stream=false'
 ```
 
-The reader gets HTTP 200 for the list and HTTP 403 for the run. The runner receives `Release note: Exports now include the timezone.` in `content`. Try changing the audience in the token helper and issuing a new token. The server should reject it with HTTP 401.
+## Check scopes and audience
 
-Use `fg` and Ctrl+C to stop the server. Clear the development key and tokens with `unset JWT_VERIFICATION_KEY reader runner` before starting another server.
-
-## Try the basic server
+[basic_scopes.py](basic_scopes.py) — Compare a reader, a runner and an administrator on one AgentOS.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/07_security/basic_scopes.py
+python "$examples/basic_scopes.py" &
 ```
 
-The file performs a local smoke test before serving on port 7777. It prints
-reader, runner, and admin tokens that can be used with the REST API.
+When the server is ready, try these requests.
+
+```bash
+reader="Authorization: Bearer $(demo_token security-demo alice agents:read)"
+runner="Authorization: Bearer $(demo_token security-demo sam agents:read agents:run)"
+admin="Authorization: Bearer $(demo_token security-demo operator agent_os:admin)"
+wrong="Authorization: Bearer $(demo_token another-os alice agents:read)"
+curl -i "$base/agents" -H "$reader"
+curl -i "$base/agents/security-agent/runs" -H "$reader" -F message=Demo -F stream=false
+curl -i "$base/agents" -H "$runner"
+curl -i "$base/config" -H "$admin"
+curl -i "$base/agents" -H "$wrong"
+```
+
+The reader can list agents (200) but cannot run one (403). The runner can list agents and the admin can read the configuration. A token issued for another audience gets 401. To try a model call, set `OPENAI_API_KEY` before starting the server and repeat the run with the runner's header. This can incur charges.
 
 ## Authentication and Authorization
 
@@ -84,7 +54,7 @@ Authorization answers "may that identity perform this operation?" Set
 `authorization=True` to enforce scopes. Without it, valid JWTs are
 authenticated but their scopes are not used to protect routes.
 
-The default scope vocabulary includes:
+These are some common scopes.
 
 ```text
 agent_os:admin
@@ -117,143 +87,324 @@ and run dependencies, so retain the matching resource scope when adding an
 extra application-specific requirement. For example, the custom lesson makes
 an agent run require both `agents:run` and `app:execute`.
 
-## Audience Verification
+## Limit access to one resource
 
-`basic_scopes.py` enables `verify_audience=True`. Its valid tokens carry
-`aud="security-demo"` and receive 200 on an allowed route. The in-file smoke
-also mints a token for `another-agent-os` and observes a 401 rejection. The
-other JWT examples that mint tokens follow the same audience-bound pattern.
-
-If one issuer serves several AgentOS instances, pass an explicit `audience`.
-Otherwise, audience verification uses the AgentOS id.
-
-## Excluded Routes
-
-Some routes should be public even when JWT authentication is enabled. Use
-`Authorization(excluded_route_paths=[...])` to mark them:
-
-```python
-from agno.os import Authorization
-
-AgentOS(
-    authorization=Authorization(
-        verification_keys=[JWT_SECRET],
-        excluded_route_paths=[
-            "/public/*",     # Wildcard: matches /public/anything
-            "/webhooks/*",   # External webhooks with their own auth
-        ],
-    ),
-)
-```
-
-Patterns use `fnmatch` syntax - `*` matches any characters including `/`. Note
-that `/public/*` does not match the bare `/public` path; list both if needed.
-The default exclusions (`/`, `/health`, `/info`, `/docs`, `/redoc`,
-`/openapi.json`) are always preserved; custom paths are additive. Use this for
-webhooks, login flows, or any route that handles authentication differently.
-
-## Cookies and Trusted Claims
-
-`cookie_auth.py` changes only the credential transport. Scopes and audience
-checks remain the same. Production cookies should be secure, HTTP-only, and
-paired with an appropriate CSRF defense.
-
-`jwt_claims.py` is intentionally separate from RBAC. It demonstrates:
-
-```text
-signed JWT claims
-  -> request.state
-  -> session_state and dependencies
-  -> agent tool arguments
-```
-
-Only extract claims from a verified token or a trusted upstream identity
-layer. Do not use `validate=False` for internet-facing applications.
-
-## User Isolation
-
-RBAC controls routes; `user_isolation=True` also scopes user-owned database
-operations. A non-admin JWT caller is pinned to its `sub` value for session
-reads and writes. The configured admin scope bypasses isolation. Unauthenticated
-requests remain rejected because the example enables JWT authentication.
-
-Knowledge content adds a shared arm on top of that pinning: a content row with
-no owner is org-wide. A non-admin reads their own rows plus the shared ones but
-may only modify or delete rows they own, so a scoped `PATCH` or `DELETE` on
-shared content returns 403 and a bulk delete clears only the caller's own rows.
-Another user's row is invisible, so acting on it returns 404. Only an admin can
-remove shared content.
-
-Metrics are stored one bucket per user, with the empty string as the bucket for
-unowned sessions. A scoped caller reads only its own bucket. An unscoped read
-folds every bucket into one row per date and aggregation period, returned under
-a synthesised `{date}_{period}` id.
-
-Schedules have a nullable owner but no shared arm: a scoped caller sees,
-updates, and deletes only the schedules it owns, and a schedule name is unique
-per owner rather than globally. An unowned schedule is invisible to every
-scoped caller but still fires, because the poller claims due schedules across
-all users.
-
-## Service Accounts
-
-Service accounts are first-party machine identities. Their plaintext
-`agno_pat_` token is returned once, while AgentOS stores only its hash. The
-current default scopes are:
-
-```text
-agents:run
-teams:run
-workflows:run
-sessions:read
-config:read
-```
-
-The default expiry is 90 days. Successful verification is cached for 30
-seconds by default. Revocation evicts the token immediately on the worker that
-handles it; other workers converge when their cache entry expires. Set
-`service_account_cache_ttl_seconds=0` when every request must check storage.
-
-Write, delete, admin, and service-account-management scopes are privileged.
-Minting them requires `allow_privileged_scopes=true`, and a scoped minter may
-grant only scopes it already holds.
-
-## WorkOS BYOT
-
-`workos_byot.py` keeps the AgentOS integration small:
-
-1. Download the WorkOS JWKS to a local file.
-2. Set `scopes_claim="permissions"`.
-3. Enable authorization and audience verification.
-4. Use the WorkOS client id as the expected audience.
-
-The optional demo provisioning ceremony is isolated in
-`provision_demo_tokens()`. Without WorkOS credentials, the file constructs an
-equivalent local JWKS, builds the protected app, and asserts `/health`,
-`/config`, and `/agents` are mounted. A live WorkOS run additionally needs
-`WORKOS_CLIENT_ID`, `WORKOS_API_KEY`, and the `workos` Python package.
-
-## Validation
-
-Run the folder checks with:
+[per_resource_scopes.py](per_resource_scopes.py) — Compare a named agent with a wildcard and run one local workflow.
 
 ```bash
-.venv/bin/python cookbook/scripts/check_cookbook_pattern.py \
-  --base-dir cookbook/05_agent_os/07_security \
-  --recursive
-.venv/bin/pytest -q libs/agno/tests/integration/os/test_rbac_enforcement.py
+python "$examples/per_resource_scopes.py" &
 ```
 
-See `TEST_LOG.md` for the observed live and construction-smoke results.
+When the server is ready, try these requests.
+
+```bash
+named="Authorization: Bearer $(demo_token resource-scope-demo alice agents:research-agent:read teams:research-team:read workflows:review-workflow:read)"
+all="Authorization: Bearer $(demo_token resource-scope-demo sam 'agents:*:read')"
+review="Authorization: Bearer $(demo_token resource-scope-demo alice workflows:review-workflow:run)"
+curl -sS "$base/agents" -H "$named"
+curl -sS "$base/teams" -H "$named"
+curl -sS "$base/workflows" -H "$named"
+curl -sS "$base/agents" -H "$all"
+curl -sS "$base/workflows/review-workflow/runs" -H "$review" -F message=Demo -F stream=false
+```
+
+Alice sees the research agent, its team and the review workflow. Sam also sees the private agent. The workflow echoes `Ready for review: Demo` without using a model.
+
+## Customize route permissions
+
+[custom_scope_mappings.py](custom_scope_mappings.py) — Replace the default configuration scope and add an application permission to runs.
+
+```bash
+python "$examples/custom_scope_mappings.py" &
+```
+
+When the server is ready, try these requests.
+
+```bash
+default_scope="Authorization: Bearer $(demo_token custom-scope-demo alice config:read)"
+app_scope="Authorization: Bearer $(demo_token custom-scope-demo alice app:read)"
+runner="Authorization: Bearer $(demo_token custom-scope-demo sam agents:run)"
+curl -i "$base/config" -H "$default_scope"
+curl -i "$base/config" -H "$app_scope"
+curl -i "$base/agents/security-agent/runs" -H "$runner" -F message=Demo -F stream=false
+```
+
+Expect 403, 200 and 403. The run needs both `agents:run` and `app:execute`. To try the allowed request, set `OPENAI_API_KEY` before starting the server and issue a token with both scopes. This can incur charges.
+
+## Leave a status route public
+
+[excluded_routes.py](excluded_routes.py) — Expose a custom status page while requiring authentication for agent discovery.
+
+```bash
+python "$examples/excluded_routes.py" &
+```
+
+When the server is ready, try these requests.
+
+```bash
+reader="Authorization: Bearer $(demo_token excluded-routes-demo alice agents:read)"
+curl -i "$base/public/status"
+curl -i "$base/health"
+curl -i "$base/agents"
+curl -i "$base/agents" -H "$reader"
+```
+
+The public status and health endpoints return 200. Listing agents requires a token. Expect 401 followed by 200.
+
+## Verify a public key
+
+[asymmetric_keys.py](asymmetric_keys.py) — Sign a temporary reader token with a private key and give the verifier only the public key.
+
+The server prints a local reader token valid for 15 minutes. At the `read` prompt paste it, then send the requests. Keep the token out of logs.
+
+```bash
+python "$examples/asymmetric_keys.py" &
+```
+
+When the server is ready, try these requests.
+
+```bash
+read -r token
+curl -i "$base/agents" -H "Authorization: Bearer $token"
+curl -i "$base/config" -H "Authorization: Bearer $token"
+unset token
+```
+
+Expect 200 and 403. The token grants only agent discovery. The signing key stays in memory. In a deployment the issuer holds the private key.
+
+## Rotate public keys
+
+[multiple_verification_keys.py](multiple_verification_keys.py) — Accept signatures from two trusted keys and reject a third.
+
+The server prints three local reader tokens valid for 15 minutes. Run the `read` command separately, paste a token, then send the request. Keep these tokens out of logs.
+
+```bash
+python "$examples/multiple_verification_keys.py" &
+```
+
+When the server is ready, try these requests.
+
+```bash
+read -r token
+curl -i "$base/agents" -H "Authorization: Bearer $token"
+unset token
+```
+
+Repeat for each token in order. The first two keys are in `JWT_VERIFICATION_KEY` and return 200. The third key is outside that set and returns 401.
+
+## Set and clear a reader cookie
+
+[cookie_auth.py](cookie_auth.py) — Use a temporary local certificate and an HTTP-only cookie over HTTPS.
+
+Use OpenSSL with `-addext` support to make a one-day certificate for this local server.
+
+```bash
+cert_dir=$(mktemp -d)
+export DEMO_TLS_CERT="$cert_dir/tls.crt" DEMO_TLS_KEY="$cert_dir/tls.key"
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
+  -addext subjectAltName=IP:127.0.0.1 -keyout "$DEMO_TLS_KEY" -out "$DEMO_TLS_CERT"
+python "$examples/cookie_auth.py" &
+```
+
+When the server is ready, try these requests.
+
+```bash
+secure=https://127.0.0.1:7777
+jar="$cert_dir/cookies"
+curl --cacert "$DEMO_TLS_CERT" -i "$secure/agents"
+curl --cacert "$DEMO_TLS_CERT" -sS -X POST -c "$jar" "$secure/auth/cookie"
+curl --cacert "$DEMO_TLS_CERT" -i -b "$jar" "$secure/agents"
+curl --cacert "$DEMO_TLS_CERT" -sS -X DELETE -b "$jar" -c "$jar" "$secure/auth/cookie"
+curl --cacert "$DEMO_TLS_CERT" -i -b "$jar" "$secure/agents"
+```
+
+Listing agents returns 401, then 200, then 401. The demo sign-in grants read access to anyone on the local machine. Keep it local. In a real app issue the cookie after authentication. Discard the temporary directory after stopping the server.
+
+## Inspect trusted claims
+
+[jwt_claims.py](jwt_claims.py) — Read profile fields and organization membership from a verified token.
+
+```bash
+python "$examples/jwt_claims.py" &
+```
+
+When the server is ready, try these requests.
+
+```bash
+profile=$(python -c '
+import os
+from agno.os import create_dev_token
+print(create_dev_token("user-123", secret=os.environ["DEMO_SIGNING_KEY"],
+    audience="claims-security-demo", expires_in=900,
+    extra_claims={"name": "Ada Lovelace", "email": "ada@example.com",
+                  "roles": ["developer", "reviewer"], "organization_id": "org-456"}))
+')
+curl -sS "$base/whoami" -H "Authorization: Bearer $profile"
+```
+
+Look for the profile under `dependencies` and the organization ID under `session_state`. The agent tool reads the same profile fields from its run context. This endpoint demonstrates authentication alone. Enable authorization to enforce route scopes.
+
+## Separate users' sessions
+
+[user_isolation.py](user_isolation.py) — Create two sessions and compare what each verified subject can read.
+
+```bash
+python "$examples/user_isolation.py" &
+```
+
+When the server is ready, try these requests.
+
+```bash
+for person in alice bob; do
+  auth="Authorization: Bearer $(demo_token isolation-security-demo "$person" sessions:write sessions:read)"
+  curl -sS "$base/sessions?type=agent" -H "$auth" -H 'Content-Type: application/json' \
+    -d "{\"session_id\":\"$person-session\",\"agent_id\":\"isolation-agent\",\"user_id\":\"ignored\"}"
+  curl -sS "$base/sessions?type=agent" -H "$auth"
+done
+admin="Authorization: Bearer $(demo_token isolation-security-demo operator agent_os:admin)"
+curl -sS "$base/sessions?type=agent" -H "$admin"
+```
+
+The token subject determines ownership even when the request supplies a different user ID. Each person sees one session and the administrator sees both. Stopping the server discards the SQLite database.
+
+## Separate private and shared knowledge
+
+[user_isolation_knowledge.py](user_isolation_knowledge.py) — List personal notes beside a shared handbook and delete only the caller's notes.
+
+```bash
+python "$examples/user_isolation_knowledge.py" &
+```
+
+When the server is ready, try these requests.
+
+```bash
+alice="Authorization: Bearer $(demo_token knowledge-isolation-security-demo alice knowledge:read knowledge:write knowledge:delete)"
+bob="Authorization: Bearer $(demo_token knowledge-isolation-security-demo bob knowledge:read)"
+content="$base/knowledge/content"
+curl -sS "$content" -H "$alice"
+curl -i -X DELETE "$content/company-handbook" -H "$alice"
+curl -i -X DELETE "$content/bob-notes" -H "$alice"
+curl -i -X DELETE "$content" -H "$alice"
+curl -sS "$content" -H "$alice"
+curl -sS "$content" -H "$bob"
+```
+
+Use only this temporary demo database. Alice sees her notes and both shared entries. Attempts to delete a shared row and Bob's row return 403 and 404. After the bulk delete, both shared entries and Bob's notes remain. This example uses metadata only and skips embedding.
+
+## Service accounts
+
+[service_accounts.py](service_accounts.py) — Issue a machine credential, try its default permissions and revoke it.
+
+Install `jq` for the commands below. Run them in a private shell with command tracing off.
+
+```bash
+python "$examples/service_accounts.py" &
+```
+
+When the server is ready, try these requests.
+
+```bash
+admin="Authorization: Bearer $(demo_token service-account-security-demo operator agent_os:admin)"
+accounts="$base/service-accounts"
+account=$(curl -fsS "$accounts" -H "$admin" -H 'Content-Type: application/json' -d '{"name":"reporting"}')
+account_id=$(printf '%s' "$account" | jq -er .id)
+machine="Authorization: Bearer $(printf '%s' "$account" | jq -er .token)"
+curl -i "$base/config" -H "$machine"
+curl -i "$accounts" -H "$machine"
+curl -i -X DELETE "$accounts/$account_id" -H "$admin"
+curl -i "$base/config" -H "$machine"
+unset account machine admin
+```
+
+The machine can read the configuration (200). Listing accounts requires more permission (403). Revoking the account returns 204 and the old token gets 401. Use jq and keep the one-time secret out of logs. The local database disappears on shutdown.
+
+## Verify an existing WorkOS token
+
+[workos_byot.py](workos_byot.py) — Use a local copy of the issuer's public keys and read scopes from the permissions claim.
+
+Use an existing test application's trusted JWKS file. Set `WORKOS_JWKS_FILE` to its path, `WORKOS_ISSUER` to the exact issuer and `WORKOS_CLIENT_ID` to the expected audience. Use a test token issued for that audience in `WORKOS_ACCESS_TOKEN`. Obtain these values from the trusted application configuration. The script reads the file locally and makes no provisioning changes.
+
+```bash
+python "$examples/workos_byot.py" &
+```
+
+When the server is ready, try these requests.
+
+```bash
+curl -i "$base/health"
+curl -i "$base/agents"
+curl -i "$base/agents" -H "Authorization: Bearer $WORKOS_ACCESS_TOKEN"
+```
+
+Health is public. The agent list returns 401 without a token. A valid token with `agents:read` in `permissions` returns 200. Missing permission returns 403. An unexpected audience or issuer returns 401. Refresh the local JWKS when the issuer rotates keys.
+
+## Give one caller permission to run a workflow
+
+[workflow_scopes.py](workflow_scopes.py) lists an agent, a team and a local release note workflow. A reader can discover the workflow. A runner can execute it too. These requests use no model and need no external credentials. AgentOS stores the results in `tmp/workflow_scopes.db`.
+
+From the repository root, start the server in a fresh terminal with an ephemeral development key.
+
+```bash
+export JWT_VERIFICATION_KEY="$(.venvs/demo/bin/python -c 'import secrets; print(secrets.token_hex(32))')"
+.venvs/demo/bin/python cookbook/05_agent_os/07_security/workflow_scopes.py &
+```
+
+When the server is ready, create two local tokens in the same shell and compare the responses.
+
+```bash
+workflow_token() {
+  .venvs/demo/bin/python -c '
+import os, sys
+from agno.os import create_dev_token
+print(create_dev_token(sys.argv[1], secret=os.environ["JWT_VERIFICATION_KEY"], audience="release-os", scopes=sys.argv[2:]))
+' "$@"
+}
+reader="$(workflow_token reader workflows:read)"
+runner="$(workflow_token runner workflows:read workflows:run)"
+workflow_base=http://127.0.0.1:7777/workflows
+curl -i "$workflow_base" -H "Authorization: Bearer $reader"
+curl -i "$workflow_base/release-note/runs" -H "Authorization: Bearer $reader" \
+  -F 'message=Exports now include the timezone.' -F 'stream=false'
+curl -i "$workflow_base/release-note/runs" -H "Authorization: Bearer $runner" \
+  -F 'message=Exports now include the timezone.' -F 'stream=false'
+```
+
+The reader gets HTTP 200 for the list and HTTP 403 for the run. The runner receives `Release note: Exports now include the timezone.` in `content`. Try changing the audience in the token helper and issuing a new token. The server should reject it with HTTP 401.
+
+Use `fg` and Ctrl+C to stop the server. Clear the development key and tokens with `unset JWT_VERIFICATION_KEY reader runner` before starting another server.
 
 ## Credentials for declared service accounts
 
-[Run the example](declared_service_accounts.py) with a temporary SQLite database
-or set `PAGE_DEMO_DB_URL` to a dedicated PostgreSQL database to include public chat.
+[declared_service_accounts.py](declared_service_accounts.py) — Issue a named credential for a code-declared worker and run its private workflow.
+
+Install `jq` for the commands below. Run them in a private shell with command tracing off.
 
 ```bash
-.venv/bin/python cookbook/05_agent_os/07_security/declared_service_accounts.py
+python "$examples/declared_service_accounts.py" &
 ```
+
+When the server is ready, try these requests.
+
+```bash
+admin="Authorization: Bearer $(demo_token docs operator agent_os:admin)"
+accounts="$base/service-accounts"
+account_id=$(curl -fsS "$accounts" -H "$admin" | jq -er '.data[] | select(.name=="docs-sync-worker") | .id')
+tokens="$accounts/$account_id/tokens"
+credential=$(curl -fsS "$tokens" -H "$admin" -H 'Content-Type: application/json' \
+  -d '{"name":"github-actions","expires_in_days":90}')
+credential_id=$(printf '%s' "$credential" | jq -er .id)
+worker="Authorization: Bearer $(printf '%s' "$credential" | jq -er .token)"
+runs="$base/workflows/sync-docs/runs"
+result=$(curl -fsS "$runs" -H "$worker" -F 'message={"revision":"release-v1"}' -F stream=false)
+run_id=$(printf '%s' "$result" | jq -er .run_id)
+session_id=$(printf '%s' "$result" | jq -er .session_id)
+curl -sS "$runs/$run_id?session_id=$session_id" -H "$worker" | jq '{user_id, content}'
+curl -i -X DELETE "$tokens/$credential_id" -H "$admin"
+curl -i "$runs" -H "$worker" -F 'message={"revision":"release-v1"}' -F stream=false
+unset worker credential admin
+```
+
+Look for `sa:docs-sync-worker` and the revision `release-v1`. Revocation returns 204 and another run gets 401. The SQLite server discards its data on shutdown. The UI variant below uses persistent storage.
 
 Admins can use `GET /authz/scopes` to discover the `read` and `run` scopes for
 registered agents, teams and workflows. For example, a workflow with ID

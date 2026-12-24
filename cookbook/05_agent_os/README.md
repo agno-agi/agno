@@ -103,7 +103,7 @@ For Goals, Projects, Tasks, Sources and Routines, start with [Company OS](../08_
 | `04_run_lifecycle` | `OPENAI_API_KEY` | Local SQLite |
 | `05_human_in_the_loop` | `OPENAI_API_KEY` | Local SQLite for persistent approvals |
 | `06_customize` | `OPENAI_API_KEY`; optional `OS_SECURITY_KEY` | Local FastAPI app on port 7777 |
-| `07_security` | `OPENAI_API_KEY`; WorkOS values only for `workos_byot.py` | Local JWT keys and SQLite; WorkOS example may use construction smoke |
+| `07_security` | Local signing keys. WorkOS needs a trusted JWKS file, issuer and audience. | [Local requests](./07_security/README.md#run-locally) use no model key. |
 | `08_os_config` | `OPENAI_API_KEY` for agent runs | Python or YAML configuration on port 7777 |
 | `09_serving_workflows` | `OPENAI_API_KEY` | Local workflow server on port 7777 |
 | `10_knowledge` | `OPENAI_API_KEY` | Local SQLite and Chroma |

@@ -324,8 +324,8 @@ receives the one-time `agno_pat_` value, and passes it to FastMCP as a bearer
 token. The PAT resolves to `sa:<account-name>`; that verified identity is what
 the `authorize` callback sees. This uses a synchronous OS-level `SqliteDb`
 because service accounts live on `AgentOS(db=...)`, not merely on an
-agent-attached database. See `../07_security/service_accounts.py` for mint,
-scope, and revocation details.
+agent-attached database. See [Service accounts](../07_security/README.md#service-accounts)
+for issuance, default permissions and revocation.
 
 ## Paused runs and elicitation
 

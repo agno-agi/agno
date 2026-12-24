@@ -15,6 +15,7 @@ from os import getenv
 from pathlib import Path
 
 from agno.agent import Agent
+from agno.db.base import BaseDb
 from agno.db.sqlite import SqliteDb
 from agno.os import AgentOS
 from agno.os.authz import Authorization, Role, ServiceAccount
@@ -30,13 +31,19 @@ class Release(BaseModel):
 
 def sync(step_input: StepInput) -> StepOutput:
     """Echo the revision so the caller can verify the run without indexing real docs."""
-    return StepOutput(content={"synced": step_input.input.revision})
+    release = Release.model_validate(step_input.input)
+    return StepOutput(content={"synced": release.revision})
 
 
 def build_agent_os() -> AgentOS:
-    load_dotenv()
+    load_dotenv(dotenv_path=Path.cwd() / ".env")
+    if not getenv("JWT_VERIFICATION_KEY"):
+        raise ValueError(
+            "Set JWT_VERIFICATION_KEY to the public PEM from the connection settings."
+        )
 
-    docs = Agent(id="docs", name="Docs")
+    docs = Agent(id="docs", name="Docs", model="openai:gpt-6.1-terra")
+    db: BaseDb
     public = None
     if url := getenv("PAGE_DEMO_DB_URL"):
         from agno.db.postgres import PostgresDb

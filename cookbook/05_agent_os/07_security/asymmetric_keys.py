@@ -1,87 +1,51 @@
-"""
-JWT authentication with asymmetric keys
-=======================================
+"""Verify a local issuer's RS256 token using only its public key."""
 
-Use an RS256 private key only in the token issuer and give AgentOS only the
-public verification key. A local request proves signature and audience
-verification before the server starts.
+from os import environ
 
-Prerequisites: none for the smoke; OPENAI_API_KEY for live agent runs
-Run: .venvs/demo/bin/python cookbook/05_agent_os/07_security/asymmetric_keys.py
-Try: call GET /agents with the printed RS256 token
-"""
-
-from datetime import UTC, datetime, timedelta
-
-import jwt
+import uvicorn
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
-from agno.os import AgentOS, Authorization
+from agno.os import AgentOS, Authorization, create_dev_token
 from agno.utils.cryptography import generate_rsa_keys
-from fastapi.testclient import TestClient
-
-# ---------------------------------------------------------------------------
-# Create an RS256-protected AgentOS
-# ---------------------------------------------------------------------------
+from fastapi import FastAPI
 
 OS_ID = "asymmetric-security-demo"
-PRIVATE_KEY, PUBLIC_KEY = generate_rsa_keys()
 
-security_agent = Agent(
-    id="security-agent",
-    name="Security Agent",
-    model=OpenAIResponses(id="gpt-5.5"),
-)
 
-agent_os = AgentOS(
-    id=OS_ID,
-    agents=[security_agent],
-    authorization=Authorization(
-        verification_keys=[PUBLIC_KEY],
+def reader_token(private_key: str) -> str:
+    """Sign a temporary token on behalf of a local issuer."""
+    return create_dev_token(
+        "reader",
+        secret=private_key,
+        algorithm="RS256",
+        audience=OS_ID,
+        scopes=["agents:read"],
+        expires_in=900,
+    )
+
+
+def app(public_key: str) -> FastAPI:
+    agent = Agent(
+        id="security-agent", name="Security Agent", model="openai:gpt-6.1-terra"
+    )
+    authz = Authorization(
+        verification_keys=[public_key],
         algorithm="RS256",
         verify_audience=True,
-    ),
-)
-app = agent_os.get_app()
-
-
-def make_token(subject: str, scopes: list[str]) -> str:
-    """Sign a token as the example identity provider."""
-    now = datetime.now(UTC)
-    return jwt.encode(
-        {
-            "sub": subject,
-            "aud": OS_ID,
-            "scopes": scopes,
-            "iat": now,
-            "exp": now + timedelta(hours=1),
-        },
-        PRIVATE_KEY,
-        algorithm="RS256",
+        audience=OS_ID,
     )
 
+    agent_os = AgentOS(
+        id=OS_ID,
+        agents=[agent],
+        authorization=authz,
+    )
+    return agent_os.get_app()
 
-def run_smoke() -> int:
-    token = make_token("reader", ["agents:read"])
-    with TestClient(app) as client:
-        status_code = client.get(
-            "/agents", headers={"Authorization": f"Bearer {token}"}
-        ).status_code
-    assert status_code == 200, status_code
-    return status_code
-
-
-# ---------------------------------------------------------------------------
-# Run the smoke, then serve
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    observed_status = run_smoke()
-    print(f"RS256 GET /agents status: {observed_status}")
-    print("\nReader token:")
-    print(make_token("reader", ["agents:read"]))
-    print(
-        "\nProduction boundary: the issuer keeps the private key; "
-        "AgentOS receives only the public key."
-    )
-    agent_os.serve(app=app, port=7777)
+    if environ.get("JWT_VERIFICATION_KEY") or environ.get("JWT_JWKS_FILE"):
+        raise ValueError("Use a fresh shell without other JWT verification keys.")
+    private_key, public_key = generate_rsa_keys()
+    print("Temporary reader token")
+    print(reader_token(private_key))
+    uvicorn.run(app(public_key), host="127.0.0.1", port=7777)
