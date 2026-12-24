@@ -1,32 +1,15 @@
-"""
-Openai Pdf Input Url
-====================
-
-Cookbook example for `openai/chat/pdf_input_url.py`.
-"""
+"""Choose a recipe by passing a public PDF URL to OpenAI."""
 
 from agno.agent import Agent
 from agno.media import File
-from agno.models.openai import OpenAIChat
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    markdown=True,
-    add_history_to_context=True,
-)
-
-agent.print_response(
-    "Suggest me a recipe from the attached file.",
-    files=[File(url="https://agno-public.s3.amazonaws.com/recipes/ThaiRecipes.pdf")],
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    pass
+    agent = Agent(model="openai:gpt-6.1-terra")
+    reply = agent.run(
+        "Choose a recipe from this PDF that uses coconut milk. Give its name and page number.",
+        files=[
+            File(url="https://agno-public.s3.amazonaws.com/recipes/ThaiRecipes.pdf")
+        ],
+    )
+    reply.raise_for_status()
+    print(reply.content)

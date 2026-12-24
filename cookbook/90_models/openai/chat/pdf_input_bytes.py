@@ -1,36 +1,32 @@
-"""
-Openai Pdf Input Bytes
-=========================
-"""
+"""Summarize a PDF by passing its bytes and original filename."""
 
+from argparse import ArgumentParser
 from pathlib import Path
 
 from agno.agent import Agent
 from agno.media import File
-from agno.models.openai.chat import OpenAIChat
-from agno.utils.media import download_file
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
+if __name__ == "__main__":
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("document", type=Path, help="A local PDF document")
+    document = parser.parse_args().document
+    if (
+        not document.is_file()
+        or document.suffix.lower() != ".pdf"
+        or not document.stat().st_size
+    ):
+        parser.error("Provide a nonempty local PDF file.")
 
-pdf_path = Path(__file__).parent.joinpath("ThaiRecipes.pdf")
-
-# Download the file using the download_file function
-download_file(
-    "https://agno-public.s3.amazonaws.com/recipes/ThaiRecipes.pdf", str(pdf_path)
-)
-
-agent = Agent(
-    model=OpenAIChat(id="gpt-5-mini"),
-    markdown=True,
-)
-
-agent.print_response(
-    "Summarize the contents of the attached file.",
-    files=[
-        File(
-            content=pdf_path.read_bytes(),
-        ),
-    ],
-)
+    agent = Agent(model="openai:gpt-6.1-terra")
+    reply = agent.run(
+        "Give two key points from this PDF. Include a page reference for each.",
+        files=[
+            File(
+                content=document.read_bytes(),
+                filename=document.name,
+                mime_type="application/pdf",
+            )
+        ],
+    )
+    reply.raise_for_status()
+    print(reply.content)

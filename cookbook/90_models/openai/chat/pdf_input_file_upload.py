@@ -1,34 +1,25 @@
-"""
-In this example, we upload a PDF file to Google GenAI directly and then use it as an input to an agent.
-"""
+"""Ask about a PDF already uploaded to OpenAI using its file ID."""
 
-from pathlib import Path
+from argparse import ArgumentParser
 
 from agno.agent import Agent
 from agno.media import File
-from agno.models.openai import OpenAIChat
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-pdf_path = Path(__file__).parent.joinpath("ThaiRecipes.pdf")
-
-# Pass the local PDF file path directly; the client will inline small files or upload large files automatically
-agent = Agent(
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    markdown=True,
-    add_history_to_context=True,
-)
-
-agent.print_response(
-    "Suggest me a recipe from the attached file.",
-    files=[File(filepath=str(pdf_path))],
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    pass
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("file_id", help="The OpenAI file ID of an existing PDF")
+    file_id = parser.parse_args().file_id
+    if (
+        not file_id.startswith("file-")
+        or not file_id[5:].strip()
+        or any(char.isspace() for char in file_id)
+    ):
+        parser.error("Provide an existing PDF file ID starting with file-.")
+
+    agent = Agent(model="openai:gpt-6.1-terra")
+    reply = agent.run(
+        "Give the document title and one question this PDF can answer.",
+        files=[File(id=file_id)],
+    )
+    reply.raise_for_status()
+    print(reply.content)

@@ -76,20 +76,26 @@ OpenAI Responses calls the image tool once. The script retrieves the image from 
 python cookbook/90_models/openai/chat/generate_images.py
 ```
 
-### 11. Analyze a photo
+### 11. Compare attachments
 
-Compare how OpenAI Responses handles a JPEG with automatic and explicit MIME types. This sends the same file twice.
+Set `OPENAI_API_KEY`. Model calls can incur charges. Pass only files you have
+permission to share with OpenAI. Local examples send their contents in the
+request. Use an existing PDF file ID in place of `file-REPLACE_ME`.
 
-```shell
-python cookbook/90_models/openai/chat/image_agent_file.py photo.jpg
-```
+| Run from the repository root | What to look for |
+| --- | --- |
+| `python cookbook/90_models/openai/chat/image_agent.py` | Look for the name of the bridge and two visual clues. Change the URL to try another public landmark. |
+| `python cookbook/90_models/openai/chat/image_agent_bytes.py photo.jpg` | Try a different JPEG and compare the descriptions. The filename stays local. |
+| `python cookbook/90_models/openai/chat/image_agent_with_memory.py` | The second request refers to the original caption. Both turns share one in-memory session. |
+| `python cookbook/90_models/openai/chat/pdf_input_bytes.py report.pdf` | Look for two points supported by the document. This sends the filename and PDF contents in the request. |
+| `python cookbook/90_models/openai/chat/pdf_input_local.py report.pdf` | Compare the suggested starting point with the first page of the document. Agno sends the file contents inline. |
+| `python cookbook/90_models/openai/chat/pdf_input_file_upload.py file-REPLACE_ME` | Pass the ID of an existing PDF available to your project. The script references that file without uploading it again or deleting it. |
+| `python cookbook/90_models/openai/chat/pdf_input_url.py` | OpenAI retrieves the PDF from the URL. Change the ingredient and see which recipe the agent suggests. |
+| `python cookbook/90_models/openai/chat/audio_input_local_file_upload.py recording.mp3` | Use a short recording of speech. The agent sends the MP3 to gpt-audio through Chat Completions and prints a written summary. |
 
-You can also try the image and memory examples.
-
-```shell
-python cookbook/90_models/openai/chat/image_agent.py
-python cookbook/90_models/openai/chat/image_agent_with_memory.py
-```
+For a comparison of automatic and explicit MIME types, run
+`python cookbook/90_models/openai/chat/image_agent_file.py photo.jpg`.
+That example sends the JPEG twice.
 
 ### 12. Ask about a recording
 

@@ -1,5 +1,85 @@
 # TEST_LOG
 
+### image_agent.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Identify a landmark from a public image URL. Run from the repository root with `.venvs/demo/bin/python cookbook/90_models/openai/chat/image_agent.py`.
+
+**Result:** The request passed the public image URL through unchanged. Both environments used the real SDK with simulated HTTP success and failure. No media or network access.
+
+---
+
+### image_agent_bytes.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Write alt text for a local JPEG using its bytes. Run from the repository root with `.venvs/demo/bin/python cookbook/90_models/openai/chat/image_agent_bytes.py photo.jpg`.
+
+**Result:** The request carried the supplied bytes as image/jpeg without the local filename. Empty and missing files stopped locally. Both environments used the real SDK with simulated HTTP success and failure. No media or network access.
+
+---
+
+### image_agent_with_memory.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Use conversation history to revise a caption without attaching the photo again. Run from the repository root with `.venvs/demo/bin/python cookbook/90_models/openai/chat/image_agent_with_memory.py`.
+
+**Result:** The second request referred back to the first response and asked for an eight-word caption. A failed first response stopped the follow-up. Both environments used the real SDK with simulated HTTP success and failure. No media or network access.
+
+---
+
+### pdf_input_bytes.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Summarize a PDF by passing its bytes and original filename. Run from the repository root with `.venvs/demo/bin/python cookbook/90_models/openai/chat/pdf_input_bytes.py report.pdf`.
+
+**Result:** The request preserved the filename, supplied bytes and application/pdf type. Empty and missing files stopped locally. Both environments used the real SDK with simulated HTTP success and failure. No media or network access.
+
+---
+
+### pdf_input_local.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Ask for a reading guide by passing a local PDF path. Run from the repository root with `.venvs/demo/bin/python cookbook/90_models/openai/chat/pdf_input_local.py report.pdf`.
+
+**Result:** The local path became inline application/pdf content with the original filename. Empty and missing files stopped locally. Both environments used the real SDK with simulated HTTP success and failure. No media or network access.
+
+---
+
+### pdf_input_file_upload.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Ask about a PDF already uploaded to OpenAI using its file ID. Run from the repository root with `.venvs/demo/bin/python cookbook/90_models/openai/chat/pdf_input_file_upload.py file-REPLACE_ME`.
+
+**Result:** The input contained just the existing file reference. Missing and malformed IDs stopped locally. Both environments used the real SDK with simulated HTTP success and failure. No media or network access.
+
+---
+
+### pdf_input_url.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Choose a recipe by passing a public PDF URL to OpenAI. Run from the repository root with `.venvs/demo/bin/python cookbook/90_models/openai/chat/pdf_input_url.py`.
+
+**Result:** The request passed the public PDF URL to the provider without a local download. Both environments used the real SDK with simulated HTTP success and failure. No media or network access.
+
+---
+
+### audio_input_local_file_upload.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Summarize a local MP3 recording by passing its file path. Run from the repository root with `.venvs/demo/bin/python cookbook/90_models/openai/chat/audio_input_local_file_upload.py recording.mp3`.
+
+**Result:** The request encoded the supplied bytes as MP3 and printed the scripted transcript. Empty and missing files stopped locally. Both environments used the real SDK with simulated HTTP success and failure. No media or network access.
+
+---
+
 ### citations.py
 
 **Status:** PASS

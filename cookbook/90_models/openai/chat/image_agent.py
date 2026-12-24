@@ -1,38 +1,17 @@
-"""
-Openai Image Agent
-==================
-
-Cookbook example for `openai/chat/image_agent.py`.
-"""
+"""Identify a landmark from a public image URL."""
 
 from agno.agent import Agent
 from agno.media import Image
-from agno.models.openai import OpenAIChat
-from agno.tools.websearch import WebSearchTools
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    tools=[WebSearchTools()],
-    markdown=True,
-)
-
-agent.print_response(
-    "Tell me about this image and give me the latest news about it.",
-    images=[
-        Image(
-            url="https://upload.wikimedia.org/wikipedia/commons/0/0c/GoldenGateBridge-001.jpg"
-        )
-    ],
-    stream=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    pass
+    agent = Agent(model="openai:gpt-6.1-terra")
+    reply = agent.run(
+        "Identify the landmark and point out two visible clues.",
+        images=[
+            Image(
+                url="https://upload.wikimedia.org/wikipedia/commons/0/0c/GoldenGateBridge-001.jpg"
+            )
+        ],
+    )
+    reply.raise_for_status()
+    print(reply.content)

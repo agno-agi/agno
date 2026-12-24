@@ -1,49 +1,28 @@
-"""
-Openai Image Agent Bytes
-========================
+"""Write alt text for a local JPEG using its bytes."""
 
-Cookbook example for `openai/chat/image_agent_bytes.py`.
-"""
-
+from argparse import ArgumentParser
 from pathlib import Path
 
 from agno.agent import Agent
 from agno.media import Image
-from agno.models.openai import OpenAIChat
-from agno.tools.websearch import WebSearchTools
-from agno.utils.media import download_image
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    tools=[WebSearchTools()],
-    markdown=True,
-)
-
-image_path = Path(__file__).parent.joinpath("sample.jpg")
-
-download_image(
-    url="https://upload.wikimedia.org/wikipedia/commons/0/0c/GoldenGateBridge-001.jpg",
-    output_path=str(image_path),
-)
-
-# Read the image file content as bytes
-image_bytes = image_path.read_bytes()
-
-agent.print_response(
-    "Tell me about this image and give me the latest news about it.",
-    images=[
-        Image(content=image_bytes),
-    ],
-    stream=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    pass
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("photo", type=Path, help="A local JPEG photo")
+    photo = parser.parse_args().photo
+    if (
+        not photo.is_file()
+        or photo.suffix.lower() not in {".jpg", ".jpeg"}
+        or not photo.stat().st_size
+    ):
+        parser.error("Provide a nonempty local JPEG file.")
+
+    agent = Agent(model="openai:gpt-6.1-terra")
+    reply = agent.run(
+        "Write one sentence of alt text for this photo. Focus on what is visible.",
+        images=[
+            Image(content=photo.read_bytes(), format="jpeg", mime_type="image/jpeg")
+        ],
+    )
+    reply.raise_for_status()
+    print(reply.content)
