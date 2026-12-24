@@ -29,8 +29,11 @@ def test_guardrails_only_send_the_normal_question(invoke, capsys):
     run_example("agent_with_guardrails.py")
     invoke.assert_called_once()
     output = capsys.readouterr().out
-    assert output.count("[BLOCKED]") == 3
-    assert "[OK] Sample answer" in output
+    questions = [m.content for m in invoke.call_args.kwargs["messages"] if m.role == "user"]
+    assert questions == ["Give me two questions to ask about a quarterly report."]
+    assert "Research question: Sample answer" in output
+    for label in ("Personal information", "Prompt injection", "Spam"):
+        assert f"{label} (ERROR):" in output
 
 
 def test_storage_restores_the_question_in_a_new_agent(invoke):
