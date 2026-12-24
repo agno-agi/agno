@@ -278,7 +278,7 @@ class Steps:
             for i, step in enumerate(self.steps):
                 if workflow_run_response and workflow_run_response.run_id:
                     raise_if_cancelled(workflow_run_response.run_id)
-                step_name = getattr(step, "name", f"step_{i + 1}")
+                step_name = getattr(step, "name", None) or f"step_{i + 1}"
                 log_debug(f"Steps {self.name}: Executing step {i + 1}/{len(self.steps)} - {step_name}")
 
                 # Execute step
@@ -428,7 +428,7 @@ class Steps:
             for i, step in enumerate(self.steps):
                 if workflow_run_response and workflow_run_response.run_id:
                     raise_if_cancelled(workflow_run_response.run_id)
-                step_name = getattr(step, "name", f"step_{i + 1}")
+                step_name = getattr(step, "name", None) or f"step_{i + 1}"
                 log_debug(f"Steps {self.name}: Executing step {i + 1}/{len(self.steps)} - {step_name}")
 
                 step_outputs_for_step = []
@@ -584,7 +584,7 @@ class Steps:
             for i, step in enumerate(self.steps):
                 if workflow_run_response and workflow_run_response.run_id:
                     await araise_if_cancelled(workflow_run_response.run_id)
-                step_name = getattr(step, "name", f"step_{i + 1}")
+                step_name = getattr(step, "name", None) or f"step_{i + 1}"
                 log_debug(f"Steps {self.name}: Executing async step {i + 1}/{len(self.steps)} - {step_name}")
 
                 # Execute step
@@ -733,7 +733,7 @@ class Steps:
             for i, step in enumerate(self.steps):
                 if workflow_run_response and workflow_run_response.run_id:
                     await araise_if_cancelled(workflow_run_response.run_id)
-                step_name = getattr(step, "name", f"step_{i + 1}")
+                step_name = getattr(step, "name", None) or f"step_{i + 1}"
                 log_debug(f"Steps {self.name}: Executing async step {i + 1}/{len(self.steps)} - {step_name}")
 
                 step_outputs_for_step = []

@@ -711,7 +711,7 @@ class Router:
                 if isinstance(step_output, list):
                     all_results.extend(step_output)
                     if step_output:
-                        step_name = getattr(step, "name", f"step_{i}")
+                        step_name = getattr(step, "name", None) or f"step_{i}"
                         router_step_outputs[step_name] = step_output[-1]
 
                         if any(output.stop for output in step_output):
@@ -719,7 +719,7 @@ class Router:
                             break
                 else:
                     all_results.append(step_output)
-                    step_name = getattr(step, "name", f"step_{i}")
+                    step_name = getattr(step, "name", None) or f"step_{i}"
                     router_step_outputs[step_name] = step_output
 
                     if step_output.stop:
@@ -737,7 +737,7 @@ class Router:
                 # converting it to a failed StepOutput would let the run complete.
                 raise
             except Exception as e:
-                step_name = getattr(step, "name", f"step_{i}")
+                step_name = getattr(step, "name", None) or f"step_{i}"
                 logger.exception(f"Router step {step_name} failed")
                 error_output = StepOutput(
                     step_name=step_name,
@@ -806,7 +806,7 @@ class Router:
                 session_id=workflow_run_response.session_id or "",
                 step_name=self.name,
                 step_index=step_index,
-                selected_steps=[getattr(step, "name", f"step_{i}") for i, step in enumerate(steps_to_execute)],
+                selected_steps=[getattr(step, "name", None) or f"step_{i}" for i, step in enumerate(steps_to_execute)],
                 step_id=router_step_id,
                 parent_step_id=parent_step_id,
             )
@@ -866,7 +866,7 @@ class Router:
                         # Yield other events (streaming content, step events, etc.)
                         yield event
 
-                step_name = getattr(step, "name", f"step_{i}")
+                step_name = getattr(step, "name", None) or f"step_{i}"
                 log_debug(f"Router step {step_name} streaming completed")
 
                 # Check for executor HITL pause
@@ -911,7 +911,7 @@ class Router:
                 # converting it to a failed StepOutput would let the run complete.
                 raise
             except Exception as e:
-                step_name = getattr(step, "name", f"step_{i}")
+                step_name = getattr(step, "name", None) or f"step_{i}"
                 logger.exception(f"Router step {step_name} streaming failed")
                 error_output = StepOutput(
                     step_name=step_name,
@@ -933,7 +933,7 @@ class Router:
                 session_id=workflow_run_response.session_id or "",
                 step_name=self.name,
                 step_index=step_index,
-                selected_steps=[getattr(step, "name", f"step_{i}") for i, step in enumerate(steps_to_execute)],
+                selected_steps=[getattr(step, "name", None) or f"step_{i}" for i, step in enumerate(steps_to_execute)],
                 executed_steps=len(steps_to_execute),
                 step_results=all_results,
                 step_id=router_step_id,
@@ -1045,7 +1045,7 @@ class Router:
                 if isinstance(step_output, list):
                     all_results.extend(step_output)
                     if step_output:
-                        step_name = getattr(step, "name", f"step_{i}")
+                        step_name = getattr(step, "name", None) or f"step_{i}"
                         router_step_outputs[step_name] = step_output[-1]
 
                         if any(output.stop for output in step_output):
@@ -1053,14 +1053,14 @@ class Router:
                             break
                 else:
                     all_results.append(step_output)
-                    step_name = getattr(step, "name", f"step_{i}")
+                    step_name = getattr(step, "name", None) or f"step_{i}"
                     router_step_outputs[step_name] = step_output
 
                     if step_output.stop:
                         logger.info(f"Early termination requested by step {step_name}")
                         break
 
-                step_name = getattr(step, "name", f"step_{i}")
+                step_name = getattr(step, "name", None) or f"step_{i}"
                 log_debug(f"Router step {step_name} async completed")
 
                 current_step_input = self._update_step_input_from_outputs(
@@ -1074,7 +1074,7 @@ class Router:
                 # converting it to a failed StepOutput would let the run complete.
                 raise
             except Exception as e:
-                step_name = getattr(step, "name", f"step_{i}")
+                step_name = getattr(step, "name", None) or f"step_{i}"
                 logger.exception(f"Router step {step_name} async failed")
                 error_output = StepOutput(
                     step_name=step_name,
@@ -1145,7 +1145,7 @@ class Router:
                 session_id=workflow_run_response.session_id or "",
                 step_name=self.name,
                 step_index=step_index,
-                selected_steps=[getattr(step, "name", f"step_{i}") for i, step in enumerate(steps_to_execute)],
+                selected_steps=[getattr(step, "name", None) or f"step_{i}" for i, step in enumerate(steps_to_execute)],
                 step_id=router_step_id,
                 parent_step_id=parent_step_id,
             )
@@ -1207,7 +1207,7 @@ class Router:
                         # Yield other events (streaming content, step events, etc.)
                         yield event
 
-                step_name = getattr(step, "name", f"step_{i}")
+                step_name = getattr(step, "name", None) or f"step_{i}"
                 log_debug(f"Router step {step_name} async streaming completed")
 
                 # Check for executor HITL pause
@@ -1252,7 +1252,7 @@ class Router:
                 # converting it to a failed StepOutput would let the run complete.
                 raise
             except Exception as e:
-                step_name = getattr(step, "name", f"step_{i}")
+                step_name = getattr(step, "name", None) or f"step_{i}"
                 logger.exception(f"Router step {step_name} async streaming failed")
                 error_output = StepOutput(
                     step_name=step_name,
@@ -1274,7 +1274,7 @@ class Router:
                 session_id=workflow_run_response.session_id or "",
                 step_name=self.name,
                 step_index=step_index,
-                selected_steps=[getattr(step, "name", f"step_{i}") for i, step in enumerate(steps_to_execute)],
+                selected_steps=[getattr(step, "name", None) or f"step_{i}" for i, step in enumerate(steps_to_execute)],
                 executed_steps=len(steps_to_execute),
                 step_results=all_results,
                 step_id=router_step_id,
