@@ -1,5 +1,21 @@
 # TEST_LOG
 
+## 2026-12-24 · Cloud provider guides
+
+**Status:** PASS for offline checks in development and demo.
+
+**Description:** Imported the scripts listed below in empty working directories with credentials removed. No script wrote to its directory or started a request on import. Ran the main blocks with temporary state, fixture credentials and intercepted provider calls. No live service was tested.
+
+**Result:**
+
+- `basic.py` selected one call per invocation across sync, async and both streaming options.
+- `tool_use.py` requested a news search, included the fixture result in the next Azure request and printed the streamed reply. The API path used the named deployment.
+- `structured_output.py` accepted a valid movie and rejected both malformed and failed replies.
+- `db.py` saved two turns and included the room and prior answer on the second request. Repeated twice with fresh temporary SQLite databases.
+- `knowledge.py` retrieved the simmer time and rice pairing from a temporary LanceDB index with fixture vectors. Demo used the development installation of LanceDB.
+
+Intercepted HTTP requests with OpenAI SDK 3.76.1 in development and 3.6.0 in demo. The async knowledge example inserted and retrieved its recipe in one event loop.
+
 ### responses.py
 
 **Status:** PASS

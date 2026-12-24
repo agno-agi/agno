@@ -5,6 +5,7 @@ Both the model and embedding calls may incur charges.
 """
 
 import asyncio
+from os import environ
 from tempfile import TemporaryDirectory
 
 
@@ -37,7 +38,7 @@ async def main() -> None:
             )
 
         agent = Agent(
-            model=AzureOpenAI(id="gpt-5.2"),
+            model=AzureOpenAI(id=environ["AZURE_OPENAI_DEPLOYMENT"]),
             knowledge=knowledge,
             add_knowledge_to_context=True,
             search_knowledge=False,

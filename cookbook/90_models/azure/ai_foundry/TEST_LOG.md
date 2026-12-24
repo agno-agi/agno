@@ -1,5 +1,23 @@
 # TEST_LOG
 
+## 2026-12-24 · Cloud provider guides
+
+**Status:** PASS for offline checks in development and demo.
+
+**Description:** Imported the scripts listed below in empty working directories with credentials removed. No script wrote to its directory or started a request on import. Ran the main blocks with temporary state, fixture credentials and intercepted provider calls. No live service was tested.
+
+**Result:**
+
+- `basic.py` and `tool_use.py` each selected one mode per invocation across sync, async and both streaming options. The search fixture returned a source that reached the follow-up provider call.
+- `basic.py` and `tool_use.py` closed the classic client after each run. `image_agent.py` and `image_agent_bytes.py` both sent the fixture JPEG with high detail to the classic adapter.
+- `foundry_image.py` sent the same fixture to the OpenAI-compatible endpoint using the configured vision deployment. The OpenAI SDK used version 3.76.1 in development and 3.6.0 in demo.
+- `structured_output.py` accepted a valid movie and rejected both malformed and failed replies.
+- `db.py` saved two turns and included the room and prior answer on the second request. Repeated twice with fresh temporary SQLite databases.
+- `knowledge.py` retrieved the simmer time and rice pairing from a temporary LanceDB index with fixture vectors. Demo used the development installation of LanceDB.
+
+Loaded azure-ai-inference 1.0.0b9 and azure-core 1.41.0 from the local package cache. Intercepted classic client calls with typed fixture replies and captured OpenAI API requests at the HTTP transport.
+All image and document inputs used synthetic bytes.
+
 ## 2026-12-24 · Offline script checks
 
 [Import and execution checks](../../TEST_LOG.md) intercepted the calls before any external request. The optional SDK was unavailable, so a substitute model class captured the options. Live behavior remains unverified.

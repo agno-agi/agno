@@ -4,6 +4,7 @@ Install sqlalchemy. Both turns share a temporary database for this run.
 """
 
 from contextlib import closing
+from os import environ
 from tempfile import TemporaryDirectory
 
 if __name__ == "__main__":
@@ -16,7 +17,7 @@ if __name__ == "__main__":
         closing(SqliteDb(db_file=f"{directory}/chat.db")) as db,
     ):
         agent = Agent(
-            model=AzureOpenAI(id="gpt-5.2"),
+            model=AzureOpenAI(id=environ["AZURE_OPENAI_DEPLOYMENT"]),
             db=db,
             session_id="workshop",
             add_history_to_context=True,

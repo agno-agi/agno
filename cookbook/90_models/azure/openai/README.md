@@ -1,79 +1,53 @@
-# Azure OpenAI Cookbook
+# Azure OpenAI
 
-> Note: Fork and clone this repository if needed
+Run from the repository root with an activated Python environment. Set `AZURE_OPENAI_API_KEY` and `AZURE_OPENAI_ENDPOINT` for your Azure OpenAI resource. Use its root URL, such as `https://<your-resource>.openai.azure.com`. Set `AZURE_OPENAI_DEPLOYMENT` to the actual name of a Chat Completions deployment. Model, embedding and external search requests can incur charges.
 
-### 1. Create and activate a virtual environment
-
-```shell
-python3 -m venv ~/.venvs/aienv
-source ~/.venvs/aienv/bin/activate
+```bash
+uv pip install agno openai
+python cookbook/90_models/azure/openai/basic.py --stream
 ```
 
-### 2. Export environment variables
+Look for a two-sentence mystery. Remove `--stream` to wait for the full reply, or add `--async` to use the async client.
 
-Use your Azure resource endpoint and the name of your chat deployment for the tool, history and knowledge examples. The chat adapter reads `AZURE_OPENAI_DEPLOYMENT`. The Responses API example below uses its own deployment setting. Calls to Azure can incur charges.
+## Search the news
 
-```shell
-export AZURE_OPENAI_API_KEY=***
-export AZURE_OPENAI_ENDPOINT="https://<your-resource-name>.openai.azure.com"
-export AZURE_OPENAI_DEPLOYMENT="your-chat-deployment-name"
-```
+Choose a deployment that supports tool calls. The agent asks DDGS for up to five results from the past week. The search query goes to external providers. Check the source links and dates, then try another country.
 
-### 3. Install libraries
-
-```shell
-uv pip install -U openai ddgs duckdb yfinance agno
-```
-
-### 4. Run basic Agent
-
-```shell
-python cookbook/90_models/azure/openai/basic.py
-```
-
-### 5. Run Agent with Tools
-
-Use a deployment that supports tool calls. The agent asks DDGS for up to five news results from the past week, then summarizes two reports. Your query goes to a search provider as well as Azure. Check the dates and source links, then change the country.
-
-```shell
+```bash
+uv pip install ddgs
 python cookbook/90_models/azure/openai/tool_use.py
 ```
 
-### 6. Run Agent that returns structured output
+## Structure a reply
 
-```shell
+Use a deployment that supports structured output. [structured_output.py](structured_output.py) asks for a movie script and validates the reply against a Pydantic schema. Look for the title and characters in the printed JSON.
+
+```bash
 python cookbook/90_models/azure/openai/structured_output.py
 ```
 
-### 7. Run Agent that uses storage
+## Carry a detail into the next turn
 
-Use a temporary SQLite database to keep a workshop conversation together. Change the room in the first prompt and check the answer to the second.
+Both calls share a temporary SQLite database. Change the workshop room in the first prompt and check the answer to the second.
 
-```shell
+```bash
 uv pip install sqlalchemy
 python cookbook/90_models/azure/openai/db.py
 ```
 
-### 8. Run Agent that uses knowledge
+## Retrieve a recipe
 
-Set `AZURE_EMBEDDER_OPENAI_API_KEY`, `AZURE_EMBEDDER_OPENAI_ENDPOINT` and `AZURE_EMBEDDER_DEPLOYMENT` for an Azure OpenAI deployment of `text-embedding-3-small`. Embedding and model requests can incur charges. The script indexes a short curry recipe in a temporary LanceDB folder. Change the cooking time and check the answer.
+Set `AZURE_EMBEDDER_OPENAI_API_KEY`, `AZURE_EMBEDDER_OPENAI_ENDPOINT` and `AZURE_EMBEDDER_DEPLOYMENT` for a separate deployment of `text-embedding-3-small`. Azure OpenAI embeds the recipe and question. Check the simmer time retrieved from the temporary LanceDB index.
 
-```shell
-uv pip install lancedb openai
+```bash
+uv pip install lancedb
 python cookbook/90_models/azure/openai/knowledge.py
 ```
 
-### 9. Run Agent using the Responses API
+## Use the Responses API
 
-The Responses API example uses `AzureOpenAIResponses`. Set the resource endpoint and use your own deployment name. This paid request should explain a regression test. Try asking for a Python example.
+[responses.py](responses.py) uses `AzureOpenAIResponses` and reads its own deployment setting. Set `AZURE_DEPLOYMENT` for a compatible deployment. Set `OPENAI_API_VERSION` if you need to override the default of `2025-04-01-preview`. Try asking for a Python example by changing the prompt after reading the explanation of regression testing.
 
-```shell
-export AZURE_OPENAI_API_KEY=***
-export AZURE_OPENAI_ENDPOINT="https://<your-resource-name>.openai.azure.com"  # resource root, no path
-export AZURE_DEPLOYMENT="your-deployment-name"
-export OPENAI_API_VERSION="2025-04-01-preview"  # Optional, this is the default
-```
-
-```shell
+```bash
 python cookbook/90_models/azure/openai/responses.py
 ```

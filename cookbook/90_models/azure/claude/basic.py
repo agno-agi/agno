@@ -1,40 +1,27 @@
-"""
-Azure AI Foundry Claude Basic
-==============================
-
-Cookbook example for `azure/claude/basic.py`.
-
-Set the following environment variables:
-- ANTHROPIC_FOUNDRY_API_KEY: Your Azure AI Foundry API key
-- ANTHROPIC_FOUNDRY_RESOURCE: Your Azure resource name
-"""
+"""Ask Claude on Azure Foundry for a two-sentence story."""
 
 import asyncio
+from argparse import ArgumentParser
 
-from agno.agent import Agent
-from agno.models.azure.claude import Claude
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(model=Claude(id="claude-sonnet-4-6"), markdown=True)
-
-# String syntax alternative:
-# agent = Agent(model="azure-foundry-claude:claude-sonnet-4-5", markdown=True)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Sync ---
-    agent.print_response("Share a 2 sentence horror story")
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--stream", action="store_true", help="Print the answer as it arrives."
+    )
+    parser.add_argument(
+        "--async", dest="use_async", action="store_true", help="Use the async client."
+    )
+    args = parser.parse_args()
 
-    # --- Sync + Streaming ---
-    agent.print_response("Share a 2 sentence horror story", stream=True)
+    from agno.agent import Agent
+    from agno.models.azure.claude import Claude
 
-    # --- Async ---
-    asyncio.run(agent.aprint_response("Share a 2 sentence horror story"))
+    agent = Agent(
+        model=Claude(id="claude-sonnet-4-6"),
+    )
+    prompt = "Write a two-sentence mystery set in a greenhouse."
 
-    # --- Async + Streaming ---
-    asyncio.run(agent.aprint_response("Share a 2 sentence horror story", stream=True))
+    if args.use_async:
+        asyncio.run(agent.aprint_response(prompt, stream=args.stream))
+    else:
+        agent.print_response(prompt, stream=args.stream)

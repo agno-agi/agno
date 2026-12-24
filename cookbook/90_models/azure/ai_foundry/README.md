@@ -1,95 +1,48 @@
 # Azure AI Foundry
 
-## Run a Cohere or Mistral deployment
+Run one script from the repository root with an activated Python environment. Calls to deployed models, embeddings and external search providers can incur charges.
 
-The two story examples use Foundry’s OpenAI-compatible endpoint. Set `FOUNDRY_API_KEY` in your environment. Copy the endpoint and the exact chat deployment name from your resource. Calls to Azure can incur charges.
+## Foundry’s OpenAI-compatible API
 
-```shell
+For new work, start with a deployment that supports Chat Completions. Copy the deployment name and the endpoint for your resource. Set `FOUNDRY_API_KEY` in the environment.
+
+```bash
 uv pip install agno openai
 export FOUNDRY_BASE_URL="https://<your-resource>.services.ai.azure.com/openai/v1"
 export FOUNDRY_DEPLOYMENT="<your-cohere-deployment>"
 python cookbook/90_models/azure/ai_foundry/demo_cohere.py
 ```
 
-Choose a Mistral deployment for the second story. Update the key and endpoint too if it belongs to a different resource.
+Look for the solution to the mystery in the second sentence. To try another model, set `FOUNDRY_DEPLOYMENT` to your Mistral deployment, update the key and endpoint if needed, and run `python cookbook/90_models/azure/ai_foundry/demo_mistral.py`.
 
-```shell
-export FOUNDRY_DEPLOYMENT="<your-mistral-deployment>"
-python cookbook/90_models/azure/ai_foundry/demo_mistral.py
+### Read a receipt
+
+Select a deployment that accepts images. This sends the [sample receipt](../../../11_knowledge/testing_resources/restaurant_invoice.jpeg) to Foundry. Review it before running, then compare the line items and total with the image.
+
+```bash
+export FOUNDRY_DEPLOYMENT="<your-vision-deployment>"
+python cookbook/90_models/azure/ai_foundry/foundry_image.py
 ```
 
-Look for the solution to each mystery in the second sentence. Try the same prompt with both deployments.
+## Existing classic deployments
 
-## Azure AI Foundry (classic)
+Microsoft [retired the Azure AI Inference SDK](https://learn.microsoft.com/en-us/azure/foundry/how-to/navigate-from-classic#sdk-mapping). Use these `AzureAIFoundry` examples only with an existing compatible endpoint. Set `AZURE_API_KEY` and get the endpoint and deployment name from the [Foundry portal](https://ai.azure.com/). If required, set `AZURE_API_VERSION` for that endpoint.
 
-These examples use the legacy `azure-ai-inference` SDK. Use an existing compatible deployment and verify that it supports the requested inputs. The image examples send a sample receipt to Azure and can incur charges.
-
-Install `azure-ai-inference` and `aiohttp`. Set `AZURE_API_KEY` and point `AZURE_ENDPOINT` at the Llama 4 Scout deployment. Compare the total for [a path](image_agent.py) and [raw bytes](image_agent_bytes.py).
-
-```shell
-python cookbook/90_models/azure/ai_foundry/image_agent.py
+```bash
+uv pip install agno azure-ai-inference aiohttp
+export AZURE_ENDPOINT="https://<your-resource>.services.ai.azure.com/models"
+export AZURE_FOUNDRY_DEPLOYMENT="<your-chat-deployment>"
+python cookbook/90_models/azure/ai_foundry/basic.py --stream
 ```
 
-### 1. Create and activate a virtual environment
+Look for a two-sentence mystery. Remove `--stream` to wait for the full reply. Add `--async` to use the async client. The [search example](tool_use.py) accepts the same flags.
 
-```shell
-python3 -m venv ~/.venvs/aienv
-source ~/.venvs/aienv/bin/activate
-```
+| Example | What to try |
+| --- | --- |
+| [tool_use.py](tool_use.py) | Install `ddgs` and choose a deployment with tool calling. Search queries go to external providers. Check the linked reports on rail travel. |
+| [structured_output.py](structured_output.py) | Inspect a movie pitch validated locally against a Pydantic schema. |
+| [db.py](db.py) | Install `sqlalchemy`. Change the workshop room and check the follow-up. The temporary SQLite database lasts for this run. |
+| [knowledge.py](knowledge.py) | Install `lancedb openai`. Azure OpenAI embeds the recipe and question in a temporary LanceDB index. Check the simmer time in the answer. |
+| [image_agent.py](image_agent.py) and [image_agent_bytes.py](image_agent_bytes.py) | Use a vision deployment and review the sample receipt before sending it to Azure. Compare path and byte input. |
 
-### 2. Export environment variables
-
-Use an existing classic chat deployment that supports streaming. Set `AZURE_FOUNDRY_DEPLOYMENT` to the deployment name for history and knowledge examples. Requests can incur charges.
-
-```shell
-export AZURE_API_KEY=***
-export AZURE_FOUNDRY_DEPLOYMENT="your-chat-deployment-name"
-export AZURE_ENDPOINT="https://<your-host-name>.services.ai.azure.com/models"
-export AZURE_API_VERSION="2024-05-01-preview"
-```
-
-You can get the endpoint from the [Azure AI Foundry portal](https://ai.azure.com/). Click on the deployed model and copy the "Target URI"
-
-### 3. Install libraries
-
-```shell
-uv pip install -U azure-ai-inference aiohttp openai ddgs duckdb yfinance agno
-```
-
-### 4. Run basic Agent
-
-```shell
-python cookbook/90_models/azure/ai_foundry/basic.py
-```
-
-### 5. Run Agent with Tools
-
-- DuckDuckGo Search
-
-```shell
-python cookbook/90_models/azure/ai_foundry/tool_use.py
-```
-
-### 6. Run Agent that returns structured output
-
-```shell
-python cookbook/90_models/azure/ai_foundry/structured_output.py
-```
-
-### 7. Run Agent that uses storage
-
-Use a temporary SQLite database to keep a workshop conversation together. Change the room in the first prompt and check the answer to the second.
-
-```shell
-uv pip install sqlalchemy
-python cookbook/90_models/azure/ai_foundry/db.py
-```
-
-### 8. Run Agent that uses knowledge
-
-Set `AZURE_EMBEDDER_OPENAI_API_KEY`, `AZURE_EMBEDDER_OPENAI_ENDPOINT` and `AZURE_EMBEDDER_DEPLOYMENT` for an Azure OpenAI deployment of `text-embedding-3-small`. Embedding and model requests can incur charges. The script indexes a short curry recipe in a temporary LanceDB folder. Change the cooking time and check the answer.
-
-```shell
-uv pip install lancedb openai
-python cookbook/90_models/azure/ai_foundry/knowledge.py
-```
+For `knowledge.py`, set `AZURE_EMBEDDER_OPENAI_API_KEY`, `AZURE_EMBEDDER_OPENAI_ENDPOINT` and `AZURE_EMBEDDER_DEPLOYMENT` for a separate Azure OpenAI deployment of `text-embedding-3-small`.
