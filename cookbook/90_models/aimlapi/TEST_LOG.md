@@ -1,5 +1,20 @@
 # TEST_LOG
 
+## 2026-12-24 · Offline request checks
+
+**Status:** PASS in development and demo environments.
+
+**Description:** Imported the scripts from empty directories without credentials or local writes. Ran the examples with the OpenAI SDK and intercepted requests before transmission.
+
+**Result:** Verified the endpoint, model and response handling with simulated replies. Missing API keys did not trigger any request. Live model access and answer quality remain unverified.
+
+- [basic.py](basic.py) sent one request in each of the four combinations of sync, async and streaming. The SDK included all four attribution headers.
+- [tool_use.py](tool_use.py) returned a simulated web search result to the model in all four modes.
+- [structured_output.py](structured_output.py) requested a JSON object, parsed valid movie data and surfaced malformed responses and HTTP 400.
+- [image_agent.py](image_agent.py) sent placeholder bytes instead of the receipt. No image was read.
+- [image_agent_with_memory.py](image_agent_with_memory.py) ran twice with temporary SQLite. The second request contained the placeholder image and first answer. The temporary directory was removed on exit.
+- [retry.py](retry.py) lowered attempts on a repeated 503 from twelve to four and from three to one with `--no-retries`. A 503 followed by success took two requests. A 400 stopped immediately. Delays were simulated.
+
 ### 2026-12-24 · `retry.py`
 
 **PASS** for [offline retry checks](../TEST_LOG.md). Import made no request. HTTP 400 and 404 stopped immediately, transient failures recovered, and repeated 503s exhausted three retries. The check used the provider model class with simulated responses. No live calls.

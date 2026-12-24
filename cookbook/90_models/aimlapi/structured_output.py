@@ -17,7 +17,7 @@ if __name__ == "__main__":
     from agno.models.aimlapi import AIMLAPI
 
     agent = Agent(
-        model=AIMLAPI(id="gpt-5.2"),
+        model=AIMLAPI(id="openai/gpt-5-2"),
         output_schema=MovieScript,
         use_json_mode=True,
         instructions="Write a movie script and return a JSON object matching the schema.",
