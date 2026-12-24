@@ -1,5 +1,29 @@
 # Test Log
 
+## 24 December 2026
+
+Ran both environments with scripted responses and placeholder bytes. Each path ran twice and handled a simulated failure. No live providers, media generation or playback.
+
+### gemini_video_generation.py
+
+**Status:** PASS (offline)
+
+**Description:** Save a Vertex AI video with GeminiTools. Run `.venvs/demo/bin/python cookbook/91_tools/models/gemini_video_generation.py` from the repository root.
+
+**Result:** The fixture observed one video tool, the configured model and one polling cycle. The returned bytes matched the output file. An empty result stopped the script.
+
+---
+
+### openai_tools.py
+
+**Status:** PASS (offline)
+
+**Description:** Choose one OpenAI media tool. Run `.venvs/demo/bin/python cookbook/91_tools/models/openai_tools.py --audio recording.wav` from the repository root.
+
+**Result:** The transcription used the explicit fixture path and closed the file after success and failure. The image path saved the returned bytes once. Empty image results stopped the script.
+
+---
+
 ## Latest Verification — 2026-09-21
 
 **Environment:** `.venv/bin/python` (Python 3.13), editable `libs/agno` 3.0.10 on branch `feat/aimlapi-tools`

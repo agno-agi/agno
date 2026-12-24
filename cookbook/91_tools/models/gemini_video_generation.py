@@ -1,44 +1,40 @@
-"""Example: Using the GeminiTools Toolkit for Video Generation
+"""Give an agent one Vertex AI video tool and save the returned clip."""
 
-An Agent using the Gemini video generation tool.
-
-Video generation only works with Vertex AI.
-Make sure you have set the GOOGLE_CLOUD_PROJECT and GOOGLE_CLOUD_LOCATION environment variables.
-
-Example prompts to try:
-- "Generate a 5-second video of a kitten playing a piano"
-- "Create a short looping animation of a neon city skyline at dusk"
-
-Run `uv pip install google-genai agno` to install the necessary dependencies.
-"""
-
-from pathlib import Path
+import os
+from tempfile import NamedTemporaryFile
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIChat
 from agno.tools.models.gemini import GeminiTools
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-
-agent = Agent(
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    tools=[GeminiTools(vertexai=True)],  # Video Generation only works on VertexAI mode
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    agent.print_response(
-        "create a video of a cat driving at top speed",
+    for key in [
+        "OPENAI_API_KEY",
+        "GOOGLE_CLOUD_PROJECT",
+        "GOOGLE_CLOUD_LOCATION",
+        "VEO_MODEL_ID",
+    ]:
+        if not os.getenv(key):
+            raise SystemExit(f"Set {key} before running this example.")
+
+    tools = GeminiTools(
+        vertexai=True,
+        video_generation_model=os.environ["VEO_MODEL_ID"],
+        enable_generate_image=False,
+        stop_after_tool_call_tools=["generate_video"],
     )
-    response = agent.get_last_run_output()
-    if response and response.videos:
-        for video in response.videos:
-            if video.content:
-                output_path = Path(f"tmp/cat_driving_{video.id}.mp4")
-                output_path.parent.mkdir(parents=True, exist_ok=True)
-                output_path.write_bytes(video.content)
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        tools=[tools],
+        tool_choice="required",
+        tool_call_limit=1,
+        instructions="""Use generate_video once for the requested scene.
+Keep the camera still and the clip silent.""",
+    )
+    result = agent.run("Show a paper boat drifting under a stone bridge at sunrise.")
+    result.raise_for_status()
+    if not result.videos or not result.videos[0].content:
+        raise SystemExit(f"No video returned. {result.content}")
+
+    with NamedTemporaryFile(suffix=".mp4", delete=False) as output:
+        output.write(result.videos[0].content)
+    print("Video saved to", output.name)

@@ -94,6 +94,18 @@ commands print the Marengo model and vector size. Video embedding waits
 for the task to finish and lists the time range of each segment. The analysis
 agent uses Pegasus to describe the action in the video.
 
+## Smallest speech
+
+### Choose a Smallest voice for a greeting
+
+Install `agno openai`. Set `SMALLEST_API_KEY`. Set `OPENAI_API_KEY` only for the optional greeting. Requests can incur charges.
+
+```bash
+.venvs/demo/bin/python cookbook/91_tools/smallest_tools.py
+```
+
+Without arguments the script prints the voice catalog. Append `--voice` followed by a Pro voice ID from the catalog to have an agent request a museum greeting. Check the printed WAV path. The file stays in your temporary directory until removed.
+
 ## Workspace speech
 
 `sixtydb_tools.py` uses 60db workspace voices. Set `SIXTYDB_API_KEY` and the

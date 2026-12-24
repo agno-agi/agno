@@ -1,5 +1,19 @@
 # Test Log
 
+## 24 December 2026
+
+Ran both environments with scripted responses and placeholder bytes. Each path ran twice and handled a simulated failure. No live providers, media generation or playback.
+
+### smallest_tools.py
+
+**Status:** PASS (offline)
+
+**Description:** Choose a Smallest voice for a greeting. Run `.venvs/demo/bin/python cookbook/91_tools/smallest_tools.py` from the repository root.
+
+**Result:** The catalog path used no model. The agent path passed the selected voice to the Pro endpoint and saved the exact test bytes. Both paths stopped on simulated HTTP errors.
+
+---
+
 ### antigravity/antigravity_directory_tools.py
 
 **Status:** PASS (offline, 24 December 2026)
