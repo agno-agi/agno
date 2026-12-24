@@ -72,7 +72,7 @@ Each example prints a validated movie pitch. Install the provider client and set
 | --- | --- |
 | [Cloudflare](cloudflare/structured_output.py), [LangDB](langdb/structured_output.py), [LiteLLM](litellm/structured_output.py), [OpenRouter](openrouter/chat/structured_output.py) | Two requests compare JSON object mode and schema output. |
 | [Cohere](cohere/structured_output.py) and [Mistral](mistral/structured_output.py) | Synchronous and asynchronous movie pitches. Mistral can send queries to an external search service through `ddgs`. |
-| [Vertex AI](vertexai/claude/structured_output.py) | The second request streams run events. Agno waits for the complete response before parsing the pitch. |
+| [Vertex AI](vertexai/claude/structured_output.py) | Use `--stream` to see run events for one request. Agno validates the complete movie script before printing it. |
 | [Classic Azure AI Foundry](azure/ai_foundry/structured_output.py) | Set `AZURE_FOUNDRY_DEPLOYMENT` for your existing deployment. Agno describes the schema in the prompt and parses the response locally. |
 | [MiniMax](minimax/structured_output.py) | MiniMax returns text and Pydantic validates the JSON locally. |
 | [Nebius](nebius/structured_output.py) and [Together](together/structured_output.py) | Set `NEBIUS_MODEL_ID` for a model with schema support or `TOGETHER_STRUCTURED_MODEL_ID` for JSON object mode. |
@@ -120,7 +120,8 @@ Run from the repository root in the demo environment. These scripts use [bundled
 | [Anthropic](anthropic/image_input_bytes.py) | `anthropic` | Set `ANTHROPIC_API_KEY` for Claude Sonnet 4.6. |
 | [Amazon Bedrock](aws/bedrock/image_agent_bytes.py) | `boto3` | Set `AWS_REGION` and configure AWS credentials for a role with Bedrock model access. |
 | [Claude on Bedrock](aws/claude/image_agent.py) | `boto3 "anthropic[bedrock]"` | Set `AWS_REGION` and configure AWS credentials for a role that can invoke the Claude inference profile. |
-| [Azure AI Foundry (classic)](azure/ai_foundry/image_agent.py) | `azure-ai-inference aiohttp` | Use an existing classic deployment with the legacy SDK. Set `AZURE_API_KEY` and point `AZURE_ENDPOINT` at your Llama 4 Scout deployment. |
+| [Azure AI Foundry (classic)](azure/ai_foundry/image_agent.py) | `azure-ai-inference aiohttp` | Use an existing classic vision deployment. Set `AZURE_API_KEY`, `AZURE_ENDPOINT` and `AZURE_FOUNDRY_DEPLOYMENT`. |
+| [Foundry](azure/ai_foundry/foundry_image.py) | `openai` | Set `FOUNDRY_API_KEY`, `FOUNDRY_DEPLOYMENT` and `FOUNDRY_BASE_URL` for the OpenAI-compatible endpoint ending in `/openai/v1`. |
 | [Cohere](cohere/image_agent_bytes.py) | `cohere` | Set `CO_API_KEY` for Command A Vision. |
 | [CometAPI](cometapi/image_agent.py) | `openai` | Set `COMETAPI_KEY`. |
 | [DashScope](dashscope/image_agent_bytes.py) | `openai` | Set `DASHSCOPE_API_KEY` for the selected vision model. |
