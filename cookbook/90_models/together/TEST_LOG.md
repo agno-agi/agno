@@ -47,3 +47,18 @@ Each script imported without side effects and ran twice in isolated development 
 **Description:** Imported the script and used scripted replies in isolated development and demo interpreters. Both environments loaded the provider adapter. Intercepted SDK requests in the demo environment confirmed JSON object mode. A simulated HTTP 404 propagated.
 
 **Result:** A valid movie script printed as JSON. Incomplete fields and simulated model failures raised errors. Live model access and provider behavior remain unverified.
+
+## 2026-12-24 · Offline replay
+
+Both development and demo environments used real Agno adapters and SDKs with simulated HTTP responses. Network access was blocked. Optional packages came from the local cache. No live provider or model availability checks.
+
+| Script | Status | Observation |
+| --- | --- | --- |
+| `basic.py` | PASS | One request per mode. Verified the prompt and streaming flag. Checked sync and async with streaming on and off. Missing model ID stopped before the request. |
+| `tool_use.py` | PASS | The model called `web_search` and received the fixture result before answering. Checked sync and async with streaming on and off. Missing model ID stopped before the request. |
+| `structured_output.py` | PASS | Parsed the fixture response into a movie script and checked the printed JSON. |
+| `image_agent.py` | PASS | Verified the bundled JPEG in the model request. |
+| `image_agent_bytes.py` | PASS | Verified the bundled JPEG in the model request. |
+| `image_agent_with_memory.py` | PASS | Checked JPEG content and the first answer in the follow-up. |
+| `image_url.py` | PASS | Verified the URL and optional second turn with history. A missing vision model ID stopped before the request. |
+| `retry.py` | PASS | Ran both retry settings on successful requests. No delay or failure simulation. |

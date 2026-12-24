@@ -1,61 +1,31 @@
-# Together Cookbook
+# Together
 
-> Note: Fork and clone this repository if needed
-
-### 1. Create and activate a virtual environment
+From the repository root, activate a virtual environment and set `TOGETHER_API_KEY`. Model and embedding requests may incur charges.
 
 ```shell
-python3 -m venv ~/.venvs/aienv
-source ~/.venvs/aienv/bin/activate
+uv pip install -e libs/agno openai
 ```
 
-### 2. Export your `TOGETHER_API_KEY`
+Set `TOGETHER_MODEL_ID` to a chat model that supports your chosen mode and tool calls. For the image examples set `TOGETHER_VISION_MODEL_ID` to a vision model. For structured output set `TOGETHER_STRUCTURED_MODEL_ID` to a model that supports JSON mode.
 
-```shell
-export TOGETHER_API_KEY=***
-```
-
-### 3. Install libraries
-
-```shell
-uv pip install -U together openai ddgs duckdb yfinance agno
-```
-
-### 4. Run basic Agent
+`basic.py` and `tool_use.py` run synchronously by default. Add `--async`, `--stream`, or both to select one mode per run.
 
 ```shell
 python cookbook/90_models/together/basic.py
+python cookbook/90_models/together/basic.py --async --stream
 ```
 
-### 5. Run Agent with Tools
+## Examples
 
-- DuckDuckGo Search
-```shell
-python cookbook/90_models/together/tool_use.py
-```
+Run each command from the repository root. Install any extra packages in its row with `uv pip install`.
 
-### 6. Run Agent that returns structured output
-
-```shell
-python cookbook/90_models/together/structured_output.py
-```
-
-### 7. Read a local receipt image
-
-Set `TOGETHER_VISION_MODEL_ID` to a vision model available to your account. Each command below sends the bundled receipt to Together and can incur charges. Compare the total in both requests, then try splitting it among more diners.
-
-```shell
-python cookbook/90_models/together/image_agent.py
-```
-
-### 8. Read the same receipt from image bytes
-
-```shell
-python cookbook/90_models/together/image_agent_bytes.py
-```
-
-### 9. Split the receipt total in a follow-up question
-
-```shell
-python cookbook/90_models/together/image_agent_with_memory.py
-```
+| Command | Extra packages | What to check |
+| --- | --- | --- |
+| `python cookbook/90_models/together/basic.py` | — | Write a two-sentence story about a clock that stops at noon. Change the time and compare the ending. |
+| `python cookbook/90_models/together/tool_use.py` | `ddgs` | Use `ddgs` to find a recent rail story in France. Open the cited source to check the date. |
+| `python cookbook/90_models/together/structured_output.py` | — | Generate a mystery set in New York and print the validated movie pitch. Check the characters and ending. |
+| `python cookbook/90_models/together/image_agent.py` | — | Send the bundled receipt to the model. Compare the line items with the total. |
+| `python cookbook/90_models/together/image_agent_bytes.py` | — | Read the same receipt as bytes and send it to the model. Check the total against the receipt. |
+| `python cookbook/90_models/together/image_agent_with_memory.py` | — | Ask for the receipt total, then divide it among three diners. The second request includes conversation history. |
+| `python cookbook/90_models/together/image_url.py` | — | Send the model a public bridge URL. Use `--follow-up` for a second request that includes chat history and may send the URL again. |
+| `python cookbook/90_models/together/retry.py MODEL_ID` | — | Replace `MODEL_ID` with a model available to your account. Add `--no-retries` to turn off Agno retries. SDK retry settings can still apply. |
