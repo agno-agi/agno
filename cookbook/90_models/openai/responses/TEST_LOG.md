@@ -13,7 +13,7 @@ Replay the corresponding commands from the repository root with `python cookbook
 | [basic.py](basic.py) | PASS | All four flag combinations made one Responses request each. The transport matched sync or async and streaming options. Each request disabled response storage. |
 | [basic_stream_metrics.py](basic_stream_metrics.py) | PASS | The saved streamed run reported 10 input, four output and 14 total fixture tokens. |
 | [db.py](db.py) | PASS | The second prompt included the first workshop turn. Temporary SQLite stored two runs. |
-| [deep_research_agent.py](deep_research_agent.py) | PASS | The request allowed one built-in search call. Both a returned source and the no-citation branch were displayed. |
+| [deep_research_agent.py](deep_research_agent.py) | PASS | Both paths allowed one built-in tool call. The default sent `web_search`. A simulated deep-research model received `web_search_preview` automatically. Both a returned source and the no-citation branch were displayed. |
 | [file_input_direct.py](file_input_direct.py) | PASS | CSV bytes, a public PDF URL and a supplied local PDF path each produced one input file. Missing files and conflicting options stopped before transport. |
 | [image_agent.py](image_agent.py) | PASS | The receipt path resolved and its placeholder became a JPEG data URL. |
 | [image_agent_bytes.py](image_agent_bytes.py) | PASS | The supplied bytes and explicit MIME type produced the expected JPEG data URL. |

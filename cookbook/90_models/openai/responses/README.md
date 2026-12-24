@@ -44,7 +44,7 @@ python cookbook/90_models/openai/responses/structured_output.py
 | --- | --- |
 | [Service tier](agent_flex_tier.py) | See a streamed story with the Flex tier. This requires a model and project that support Flex. |
 | [Reasoning effort](reasoning_effort.py) | The bulb’s temperature helps identify the switch. Compare `xhigh` with `high`. |
-| [Cited research](deep_research_agent.py) | Inspect the dates and sources. The built-in web search has a one-call budget. |
+| [Cited research](deep_research_agent.py) | Inspect the dates and sources. The built-in web search has a one-call budget. Use `--model` to select a Responses model available to your project. For model IDs containing `deep-research`, Agno supplies the search tool automatically. |
 | [Save a web report](websearch_builtin_tool.py) | Open the printed path to `news.md` under a new temporary folder. The file remains after exit. |
 | [Structured output with tools](structured_output_with_tools.py) | Install `ddgs`. Check whether the setting uses a landmark found by the external search tool. |
 | [GPT-5](tool_use_gpt_5.py) and [o3](tool_use_o3.py) | Install `yfinance`. Both examples can send the ticker to Yahoo Finance. Quotes can be delayed. Set `cache_results=False` to bypass the tool cache. |
