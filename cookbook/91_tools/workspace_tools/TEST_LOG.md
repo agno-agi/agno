@@ -39,3 +39,12 @@ through the `active_requirements` API. After confirm, the edit applied:
 flow worked as expected.
 
 ---
+
+## 2026-12-24 · Temporary workspaces
+
+**Offline** · Ran the [workspace examples](README.md#run-the-examples) with simulated OpenAI replies, real file operations and a temporary SQLite database for confirmation. Imports had no file or network effects. Both scripts cleaned up after success and simulated HTTP 400s. No live model was tested.
+
+| Script | Status | Observed offline |
+| --- | --- | --- |
+| `basic_usage.py` | PASS | Two runs read the README, wrote NOTES.md and listed both files. The printed summary matched the file contents. |
+| `workspace_tools_with_confirmation.py` | PASS | The draft was unchanged at the prompt. Approving the edit corrected the typo. Rejecting it or pressing Enter preserved the original text. The database stayed outside the agent's directory. |

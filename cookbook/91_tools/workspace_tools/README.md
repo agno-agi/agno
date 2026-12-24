@@ -1,14 +1,20 @@
 # Workspace
 
-A polished local-machine toolkit. Read / write / edit / move / delete / search /
-shell, scoped to a `root` directory (paths that resolve outside it are rejected).
-Destructive operations require human confirmation by default — AgentOS renders
-these as approval cards in the run timeline; in a plain console you drive the
-loop yourself.
+Give the agent only the file operations it needs. By default it can read, list and search. It pauses for approval before writing, editing, moving or deleting files, or running shell commands.
 
-This is a path-scoping boundary, not a process sandbox — the agent can still
-read env vars, hit the network via shell, etc. For untrusted code, run the
-agent inside a real sandbox (container, VM, Daytona).
+Workspace checks paths against its root. A shell command runs with the host process's permissions. Both examples below leave shell access disabled.
+
+## Run the examples
+
+Install `openai` and `sqlalchemy`, then set `OPENAI_API_KEY`. Both examples make paid model requests and send sample file contents to OpenAI. Temporary files and the confirmation example's SQLite database are removed on exit.
+
+```shell
+python cookbook/91_tools/workspace_tools/basic_usage.py
+python cookbook/91_tools/workspace_tools/workspace_tools_with_confirmation.py
+```
+
+- [Write a summary](basic_usage.py) lets the agent read, write and list files. Check the printed notes for the workshop time and what to bring.
+- [Confirm an edit](workspace_tools_with_confirmation.py) lets the agent read the draft and ask permission to edit it. Inspect the proposed change and enter `y` to apply it. Rerun and press Enter to decline. Compare the final drafts.
 
 ## Quick reference
 
@@ -18,12 +24,12 @@ from agno.tools.workspace import Workspace
 # Default: reads auto-pass, writes/edits/moves/deletes/shell require confirmation.
 tools = [Workspace(".")]
 
-# Explicit partition for clarity (recommended for the homepage demo style):
+# Allow reads, request confirmation for edits and leave other tools out:
 tools = [
     Workspace(
         ".",
-        allowed=["read", "list", "search"],
-        confirm=["write", "edit", "delete", "shell"],
+        allowed=["read"],
+        confirm=["edit"],
     )
 ]
 
@@ -87,18 +93,4 @@ so the LLM tool spec is self-explanatory.
 ```python
 # Let the agent write the committed template while the real .env stays refused.
 tools = [Workspace(".", allow_paths=[".env.example"])]
-```
-
-## Examples in this folder
-
-- `basic_usage.py` — agent reads a tmp file and writes a summary, with
-  confirmations disabled so the demo runs end-to-end.
-- `with_confirmation.py` — same agent with the default safety on; you
-  approve each write at the console.
-
-## Running
-
-```bash
-.venvs/demo/bin/python cookbook/91_tools/workspace_tools/basic_usage.py
-.venvs/demo/bin/python cookbook/91_tools/workspace_tools/workspace_tools_with_confirmation.py
 ```

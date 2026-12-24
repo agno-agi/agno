@@ -53,6 +53,16 @@ under the same name count as one tool. Unknown or ambiguous names raise `ValueEr
 - Existing tool registration and callable detection stay the same. Use
   `FunctionCall.execute()` or `aexecute()` when you need the full execution record.
 
+## Compare a CSV answer with SQL
+
+Install `openai` and `duckdb`, then set `OPENAI_API_KEY`. The agent makes paid requests and sees a four-row fictional movie dataset. The CSV file is temporary.
+
+```shell
+python cookbook/91_tools/csv_tools.py
+```
+
+The agent can list the file, inspect its columns and read the rows. Setting `enable_query_csv_file=False` keeps SQL out of its tool list. The script calls `query_csv_file` directly with a fixed query so you can check the answer. Look for Night Map followed by Paper Moonlight. Change the 8.0 score to 8.4 and try again.
+
 ## MCP Tools
 
 Model Context Protocol allows connecting to external tool servers:

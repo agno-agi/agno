@@ -180,3 +180,11 @@ those require service and model credentials.
 **Result:** All three agents called `generate_image`. The script saved `tmp/nature_0.png`, `tmp/apple_0.png` and `tmp/apple_1.png` from the returned image bytes.
 
 ---
+
+## 2026-12-24 · CSV tools
+
+**Offline** · Ran the [CSV example](README.md#compare-a-csv-answer-with-sql) twice with simulated OpenAI replies and real CSV and DuckDB operations. Import created no file. No live model was tested.
+
+| Script | Status | Observed offline |
+| --- | --- | --- |
+| `csv_tools.py` | PASS | The model received just the three reading tools. The script's SQL ranked Night Map above Paper Moonlight and excluded the 8.0 score. Both runs and an HTTP 400 left the temporary directory empty. |
