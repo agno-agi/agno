@@ -16,14 +16,14 @@ class MovieScript(BaseModel):
 
 if __name__ == "__main__":
     json_mode_agent = Agent(
-        model=OpenAIResponses(id="gpt-6.1-terra"),
+        model="openai:gpt-6.1-terra",
         output_schema=MovieScript,
         use_json_mode=True,
         instructions="Write a movie script and return a JSON object matching the schema.",
     )
 
     structured_output_agent = Agent(
-        model=OpenAIResponses(id="gpt-6.1-terra"),
+        model="openai:gpt-6.1-terra",
         output_schema=MovieScript,
         instructions="Write a movie script and return a JSON object matching the schema.",
     )
@@ -34,11 +34,14 @@ if __name__ == "__main__":
         instructions="Write a movie script and return a JSON object matching the schema.",
     )
 
-    print("JSON mode")
-    json_mode_agent.print_response("New York")
-
-    print("Strict output")
-    structured_output_agent.print_response("New York")
-
-    print("Guided output")
-    guided_output_agent.print_response("New York")
+    for label, agent in [
+        ("JSON mode", json_mode_agent),
+        ("Strict output", structured_output_agent),
+        ("Guided output", guided_output_agent),
+    ]:
+        response = agent.run("Pitch a mystery set in a New York subway station.")
+        response.raise_for_status()
+        if not isinstance(response.content, MovieScript):
+            raise ValueError("Expected a movie script matching the schema.")
+        print(label)
+        print(response.content.model_dump_json(indent=2))

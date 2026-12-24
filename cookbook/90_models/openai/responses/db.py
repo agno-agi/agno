@@ -8,7 +8,6 @@ from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
 
 if __name__ == "__main__":
     with (
@@ -16,7 +15,7 @@ if __name__ == "__main__":
         closing(SqliteDb(db_file=f"{directory}/chat.db")) as db,
     ):
         agent = Agent(
-            model=OpenAIResponses(id="gpt-5.6-luna"),
+            model="openai:gpt-6.1-terra",
             db=db,
             session_id="workshop",
             add_history_to_context=True,

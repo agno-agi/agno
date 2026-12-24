@@ -12,14 +12,17 @@ if __name__ == "__main__":
         tools=[
             OpenAITools(
                 enable_transcription=False,
+                stop_after_tool_call_tools=["generate_speech"],
                 enable_image_generation=False,
                 enable_speech_generation=True,
             )
         ],
+        tool_call_limit=1,
     )
     response = agent.run(
         'Read this announcement aloud with the speech tool. "The library will close in fifteen minutes."'
     )
+    response.raise_for_status()
     if not response.audio or not response.audio[0].content:
         raise RuntimeError(response.content or "The model returned no MP3 data.")
 

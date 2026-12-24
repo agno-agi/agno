@@ -11,6 +11,8 @@ if __name__ == "__main__":
     agent = Agent(
         model=OpenAIResponses(
             id="gpt-wrong-id",
+            # Keep the retry budget in Agno instead of stacking SDK retries.
+            max_retries=0,
             retries=3,
             delay_between_retries=1,
             exponential_backoff=True,

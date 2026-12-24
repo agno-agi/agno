@@ -1,12 +1,27 @@
-# Responses
+# OpenAI Responses
 
-Cookbook examples for `cookbook/90_models/openai/responses`.
-
-Run examples with:
+Install `openai`, set `OPENAI_API_KEY` and run commands from the repository root in the [demo environment](../../../README.md). Each script contacts a provider and can incur charges. Confirm model and tool access for your project.
 
 ```bash
-.venvs/demo/bin/python cookbook/90_models/openai/responses/<example>.py
+.venvs/demo/bin/python cookbook/90_models/openai/responses/structured_output.py
 ```
+
+Compare the three typed movie pitches. JSON mode requests a JSON object. Strict and guided modes send the schema with different strictness settings. The script makes three requests. Change the setting in the prompt and rerun.
+
+## Try another request
+
+| Example | What to look for |
+| --- | --- |
+| [Service tier](agent_flex_tier.py) | See a streamed story with the Flex tier. This requires a model and project that support Flex. |
+| [Reasoning effort](reasoning_effort.py) | The bulb’s temperature helps identify the switch. Compare `xhigh` with `high`. |
+| [Cited research](deep_research_agent.py) | Inspect the dates and sources. The built-in web search has a one-call budget. |
+| [Save a web report](websearch_builtin_tool.py) | Open the printed path to `news.md` under a new temporary folder. The file remains after exit. |
+| [Structured output with tools](structured_output_with_tools.py) | Install `ddgs`. Check whether the setting uses a landmark found by the external search tool. |
+| [GPT-5](tool_use_gpt_5.py) and [o3](tool_use_o3.py) | Install `yfinance`. Both examples can send the ticker to Yahoo Finance. Quotes can be delayed. Set `cache_results=False` to bypass the tool cache. |
+
+## Local files
+
+Only send samples you can share with OpenAI. The [file path](image_agent.py) and [byte input](image_agent_bytes.py) examples use the same JPEG in [the sample folder](../../../11_knowledge/testing_resources/). Compare the items and total. The [local PDF](pdf_input_local.py) example sends a sample résumé and asks a follow-up without attaching the file again.
 
 ## Store responses without automatic chaining
 

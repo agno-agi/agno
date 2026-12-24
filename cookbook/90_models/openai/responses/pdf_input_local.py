@@ -5,14 +5,13 @@ from pathlib import Path
 from agno.agent import Agent
 from agno.db.in_memory import InMemoryDb
 from agno.media import File
-from agno.models.openai.responses import OpenAIResponses
 
 if __name__ == "__main__":
     cookbook = Path(__file__).resolve().parents[3]
     pdf_path = cookbook / "11_knowledge/testing_resources/cv_1.pdf"
 
     agent = Agent(
-        model=OpenAIResponses(id="gpt-5.2"),
+        model="openai:gpt-6.1-terra",
         db=InMemoryDb(),
         add_history_to_context=True,
     )

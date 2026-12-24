@@ -9,10 +9,10 @@ from tempfile import TemporaryDirectory
 from agno.agent import Agent
 from agno.knowledge.embedder.openai import OpenAIEmbedder
 from agno.knowledge.knowledge import Knowledge
-from agno.models.openai import OpenAIResponses
-from agno.vectordb.lancedb import LanceDb
 
 if __name__ == "__main__":
+    from agno.vectordb.lancedb import LanceDb
+
     with TemporaryDirectory() as directory:
         knowledge = Knowledge(
             vector_db=LanceDb(
@@ -31,7 +31,7 @@ if __name__ == "__main__":
         )
 
         agent = Agent(
-            model=OpenAIResponses(id="gpt-5.6-luna"),
+            model="openai:gpt-6.1-terra",
             knowledge=knowledge,
             add_knowledge_to_context=True,
             search_knowledge=False,

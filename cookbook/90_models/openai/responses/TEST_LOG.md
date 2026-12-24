@@ -113,3 +113,29 @@ encrypted reasoning plus tool-call replay.
 | `verbosity_control.py` | PASS | Sent identical input with low and high verbosity in the Responses text options. |
 | `basic_stream_metrics.py` | PASS | The streamed answer was saved with 11 input, seven output and 18 total tokens. |
 | `metrics.py` | PASS | The local tool returned 14. Each model response reported 18 tokens and the run reported 36. |
+
+## 2026-12-24 · Offline request and output checks
+
+The development and demo interpreters imported each module in an empty folder. Entry points ran with network access blocked and scripted provider responses. Real OpenAI SDK requests were intercepted at the HTTP transport. Media contents and output files were replaced with placeholders. No external services, actual media or playback were used. Provider availability, prices and live results remain unverified.
+
+| Example | Status | Observed |
+| --- | --- | --- |
+| [agent_flex_tier.py](agent_flex_tier.py) | PASS (offline) | The streaming request specified the Flex tier. |
+| [db.py](db.py) | PASS (offline) | Two runs persisted in temporary SQLite and the second request included the workshop location. |
+| [deep_research_agent.py](deep_research_agent.py) | PASS (offline) | A Responses request carried web_search and max_tool_calls=1. The script displayed the returned source link. |
+| [image_agent.py](image_agent.py) | PASS (offline) | The sample path resolved and the request included a JPEG data URL. |
+| [image_agent_bytes.py](image_agent_bytes.py) | PASS (offline) | The request encoded the substituted bytes with the JPEG MIME type. |
+| [image_agent_file.py](image_agent_file.py) | PASS (offline) | Both MIME settings produced the same image input in two requests. |
+| [image_agent_with_memory.py](image_agent_with_memory.py) | PASS (offline) | The follow-up referred to the prior response without attaching another image. |
+| [image_generation_agent.py](image_generation_agent.py) | PASS (offline) | The agent required a single image tool call and passed placeholder bytes to an in-memory file. A missing image raised an error. |
+| [knowledge.py](knowledge.py) | PASS (offline) | The development environment inserted and retrieved the recipe in temporary LanceDB with fixed embeddings. The prompt included the cooking time. The demo environment lacks LanceDB and passed import only. |
+| [memory.py](memory.py) | PASS (offline) | A simulated memory entered the second session. The script printed the lunch summary and stored preference. |
+| [pdf_input_local.py](pdf_input_local.py) | PASS (offline) | The first request included the filename and placeholder bytes. The follow-up referenced the prior response. |
+| [pdf_input_url.py](pdf_input_url.py) | PASS (offline) | The request passed a URL and a search tool. Both a returned citation and missing citations were handled. |
+| [reasoning_effort.py](reasoning_effort.py) | PASS (offline) | The streaming request specified xhigh effort and an automatic reasoning summary. |
+| [structured_output.py](structured_output.py) | PASS (offline) | Three typed pitches validated for JSON mode, strict schema and guided schema. |
+| [structured_output_with_tools.py](structured_output_with_tools.py) | PASS (offline) | A simulated search fed a typed pitch. Only the web search function was available. |
+| [tool_use_gpt_5.py](tool_use_gpt_5.py) | PASS (offline) | The request selected GPT-5 and passed the simulated TSLA price to the model. |
+| [tool_use_o3.py](tool_use_o3.py) | PASS (offline) | The request selected o3 and passed the simulated TSLA price to the model. |
+| [websearch_builtin_tool.py](websearch_builtin_tool.py) | PASS (offline) | Only web search and save_file were available. The file tool wrote a nonempty temporary report. A missing file raised an error. |
+| [zdr_reasoning_agent.py](zdr_reasoning_agent.py) | PASS (offline) | Three requests sent store=False and requested encrypted reasoning. The final input carried the full exchange without a prior response ID. |

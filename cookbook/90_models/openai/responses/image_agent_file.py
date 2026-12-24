@@ -7,12 +7,11 @@ from pathlib import Path
 
 from agno.agent import Agent
 from agno.media import Image
-from agno.models.openai import OpenAIResponses
 
 if __name__ == "__main__":
     cookbook = Path(__file__).resolve().parents[3]
     receipt = cookbook / "11_knowledge/testing_resources/restaurant_invoice.jpeg"
-    agent = Agent(model=OpenAIResponses(id="gpt-5.6-luna"))
+    agent = Agent(model="openai:gpt-6.1-terra")
     question = "List the receipt items and the total price."
 
     for label, image in (

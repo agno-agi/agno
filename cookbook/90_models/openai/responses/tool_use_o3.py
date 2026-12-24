@@ -11,4 +11,8 @@ if __name__ == "__main__":
         telemetry=False,
     )
 
-    agent.print_response("What is the current price of TSLA?", stream=True)
+    result = agent.run(
+        "Use the stock price tool to look up TSLA. Include the ticker in the answer."
+    )
+    result.raise_for_status()
+    print(result.content)

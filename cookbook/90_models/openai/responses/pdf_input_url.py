@@ -10,7 +10,6 @@ from tempfile import TemporaryDirectory
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
 from agno.media import File
-from agno.models.openai import OpenAIResponses
 
 if __name__ == "__main__":
     with (
@@ -18,7 +17,7 @@ if __name__ == "__main__":
         closing(SqliteDb(db_file=f"{directory}/chat.db")) as db,
     ):
         agent = Agent(
-            model=OpenAIResponses(id="gpt-5.2"),
+            model="openai:gpt-6.1-terra",
             db=db,
             session_id="recipes",
             tools=[{"type": "web_search_preview"}],
@@ -33,6 +32,8 @@ if __name__ == "__main__":
         )
 
         run = agent.get_last_run_output()
-        if run and run.citations:
-            print("Web citations")
-            print(run.citations)
+        if run and run.citations and run.citations.urls:
+            for source in run.citations.urls:
+                print(source.title, source.url)
+        else:
+            print("No web citations were returned.")

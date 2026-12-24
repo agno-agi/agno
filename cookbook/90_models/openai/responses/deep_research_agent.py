@@ -1,19 +1,26 @@
-"""Ask the OpenAI deep research model for a sourced report with a one-tool-call
-budget."""
+"""Request a sourced report with a budget of one built-in tool call."""
 
 from agno.agent import Agent
 from agno.models.openai import OpenAIResponses
 
 if __name__ == "__main__":
     agent = Agent(
-        model=OpenAIResponses(id="o4-mini-deep-research", max_tool_calls=1),
+        model=OpenAIResponses(id="gpt-6.1-terra", max_tool_calls=1),
+        tools=[{"type": "web_search"}],
         instructions="""\
 Research the topic using the available web search tool.
 Cite each figure and state where reliable data is unavailable.
 """,
     )
 
-    agent.print_response(
-        "Research the economic impact of semaglutide on healthcare systems. "
-        "Include cost estimates, dates and links to primary sources."
+    result = agent.run(
+        "Research weekday ridership on the London Underground in 2023. "
+        "Give the measurement period and cite Transport for London."
     )
+    result.raise_for_status()
+    print(result.content)
+    if result.citations and result.citations.urls:
+        for source in result.citations.urls:
+            print(source.title, source.url)
+    else:
+        print("No web citations were returned.")

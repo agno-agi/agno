@@ -275,3 +275,13 @@ All five scripts imported without credentials, network access or file writes. Ea
 | `knowledge.py` | PASS | Retrieved passages from two separate PDFs and reused the first index on a repeat question. Missing configuration, an empty index and a blank PDF stopped the run. |
 
 Focused unit tests for OpenAI media inputs, file inputs, tools and PgVector passed (142 tests).
+
+## 2026-12-24 · Offline request and output checks
+
+The development and demo interpreters imported each module in an empty folder. Entry points ran with network access blocked and scripted provider responses. Real OpenAI SDK requests were intercepted at the HTTP transport. Media contents and output files were replaced with placeholders. No external services, actual media or playback were used. Provider availability, prices and live results remain unverified.
+
+| Example | Status | Observed |
+| --- | --- | --- |
+| [retry.py](retry.py) | PASS (offline) | HTTP 400 and 404 each stopped at one request. |
+| [text_to_speech_agent.py](text_to_speech_agent.py) | PASS (offline) | A scripted Gemini tool call passed placeholder MP3 data through the OpenAI SDK to an in-memory file. |
+| [with_retries.py](with_retries.py) | PASS (offline) | Two 503s recovered on attempt three. Persistent 503s failed on attempt four after simulated waits of one, two and four seconds. |
