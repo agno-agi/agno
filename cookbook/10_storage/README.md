@@ -12,7 +12,7 @@ Look for a Monday newsletter outline and one saved run. Change the topic and run
 
 ## Choose a backend
 
-Agent examples use a follow-up question to exercise conversation history. Teams save a structured briefing. Workflows show how to retrieve the stored run. Agent and team requests can incur provider charges. The async MySQL workflow also makes model calls. External databases require an isolated test instance with permission to create tables or collections and write records.
+Agent examples use a follow-up question to exercise conversation history. Teams save a structured briefing. The run count includes member calls, so one draft and one review produce three runs with the leader’s response. Workflows show how to retrieve the stored run. Agent and team requests can incur provider charges. The async MySQL workflow also makes model calls. External databases require an isolated test instance with permission to create tables or collections and write records.
 
 - Local storage — [in memory](in_memory/), [JSON](json_db/), [SQLite](sqlite/) and [async SQLite](sqlite/async_sqlite/).
 - SQL servers — [PostgreSQL](postgres/), [async PostgreSQL](postgres/async_postgres/), [MySQL](mysql/), [async MySQL](mysql/async_mysql/) and [SingleStore](singlestore/).

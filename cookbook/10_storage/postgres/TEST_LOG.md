@@ -1,5 +1,39 @@
 # Storage checks for `cookbook/10_storage/postgres`
 
+## Session readback with simulated model replies
+
+Each example below ran twice in both the development and demo environments. A fresh PostgreSQL 18.1 database on loopback stored and returned each session. A separate SQL query verified the IDs.
+
+### postgres_for_agent.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/10_storage/postgres/postgres_for_agent.py`. Check that the second request reused the Lisbon conversation.
+
+**Result:** The follow-up included the first turn or its response ID. The session contained two runs.
+
+---
+
+### postgres_for_team.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/10_storage/postgres/postgres_for_team.py`. Ask the reporter to draft a briefing and the editor to check it.
+
+**Result:** Both members ran and returned results to the leader. The article included both source links. The session contained three runs including the two member calls.
+
+---
+
+### postgres_for_workflow.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/10_storage/postgres/postgres_for_workflow.py`. Run both Python steps and read the workflow session.
+
+**Result:** The newsletter included the outline. The session held one run and no model was called.
+
+---
+
 ## Offline checks on 2026-12-24
 
 Each script ran twice from a temporary directory with network access blocked. Imports ran without credentials or file writes. SQLite replaced the database server for session checks. Constructor arguments were checked against installed adapters. Live connections remain unverified. Model replies were simulated wherever needed.
