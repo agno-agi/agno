@@ -1,5 +1,15 @@
 # Documentation guide runs
 
+### Provider, video and AgentOS guides · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Added 95 guide routes and 103 links. Checked the Gemini guides that share a script but run different response modes, PostgreSQL guides with separate scripts, and AgentOS, Claude, Bedrock, OpenAI and video examples.
+
+**Result:** All 61 generator tests passed. A disposable docs copy with the proposed edits resolved the same 2,294 routes after removing the new fallback mappings. The first comparison found 12 outdated Claude and Bedrock examples. After updating those proposals, all 1,788 pages with active source metadata matched their scripts. Keep the mappings until the docs pin includes the changes. This check covers code and links. See the individual examples for runtime results.
+
+---
+
 ### Context, workflows, media, tracing and evaluation · 24 December 2026
 
 **Status:** PASS (offline)

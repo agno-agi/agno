@@ -2,8 +2,17 @@
   "agent-os/background-execution/hitl-continuations": [
     "cookbook/05_agent_os/background_tasks/durable_continue.py"
   ],
+  "agent-os/interfaces/msteams": [
+    "cookbook/05_agent_os/33_msteams/authorize_senders.py"
+  ],
+  "agent-os/interfaces/slack/features": [
+    "cookbook/05_agent_os/17_slack/authorize_senders.py"
+  ],
   "agent-os/run-your-os": [
     "cookbook/99_docs/agno_assist.py"
+  ],
+  "agent-os/studio/tools": [
+    "cookbook/05_agent_os/22_studio/studio_hitl_agent_os.py"
   ],
   "agent-os/usage/background-hooks-decorator": [
     "cookbook/05_agent_os/04_run_lifecycle/hooks_in_background.py"
@@ -392,6 +401,46 @@
   "memory/team/team-with-memory-manager": [
     "cookbook/03_teams/06_memory/01_team_with_memory_manager.py"
   ],
+  "models/providers/cloud/aws-bedrock/overview": [
+    "cookbook/90_models/aws/bedrock/async_client.py",
+    "cookbook/90_models/aws/bedrock/basic.py"
+  ],
+  "models/providers/cloud/aws-bedrock/usage/basic": [
+    "cookbook/90_models/aws/bedrock/basic.py"
+  ],
+  "models/providers/cloud/aws-bedrock/usage/basic-stream": [
+    "cookbook/90_models/aws/bedrock/basic.py"
+  ],
+  "models/providers/cloud/aws-bedrock/usage/image-agent": [
+    "cookbook/90_models/aws/bedrock/image_agent_bytes.py"
+  ],
+  "models/providers/cloud/aws-bedrock/usage/knowledge": [
+    "cookbook/90_models/aws/bedrock/knowledge.py"
+  ],
+  "models/providers/cloud/aws-bedrock/usage/storage": [
+    "cookbook/90_models/aws/bedrock/db.py"
+  ],
+  "models/providers/cloud/aws-bedrock/usage/structured-output": [
+    "cookbook/90_models/aws/bedrock/structured_output.py"
+  ],
+  "models/providers/cloud/aws-bedrock/usage/tool-use": [
+    "cookbook/90_models/aws/bedrock/tool_use.py"
+  ],
+  "models/providers/cloud/aws-claude/overview": [
+    "cookbook/90_models/aws/claude/basic.py"
+  ],
+  "models/providers/cloud/aws-claude/usage/basic": [
+    "cookbook/90_models/aws/claude/basic.py"
+  ],
+  "models/providers/cloud/aws-claude/usage/basic-stream": [
+    "cookbook/90_models/aws/claude/basic.py"
+  ],
+  "models/providers/cloud/aws-claude/usage/knowledge": [
+    "cookbook/90_models/aws/claude/knowledge.py"
+  ],
+  "models/providers/cloud/aws-claude/usage/storage": [
+    "cookbook/90_models/aws/claude/db.py"
+  ],
   "models/providers/cloud/aws-claude/usage/structured-output": [
     "cookbook/90_models/aws/claude/structured_output.py"
   ],
@@ -524,8 +573,65 @@
   "models/providers/local/vllm/usage/basic-stream": [
     "cookbook/90_models/vllm/basic.py"
   ],
+  "models/providers/native/anthropic/overview": [
+    "cookbook/90_models/anthropic/basic.py"
+  ],
+  "models/providers/native/anthropic/usage/basic": [
+    "cookbook/90_models/anthropic/basic.py"
+  ],
+  "models/providers/native/anthropic/usage/basic-stream": [
+    "cookbook/90_models/anthropic/basic.py"
+  ],
+  "models/providers/native/anthropic/usage/betas": [
+    "cookbook/90_models/anthropic/betas.py"
+  ],
   "models/providers/native/anthropic/usage/cache-response": [
     "cookbook/99_docs/models/claude_response_cache.py"
+  ],
+  "models/providers/native/anthropic/usage/code-execution": [
+    "cookbook/90_models/anthropic/code_execution.py"
+  ],
+  "models/providers/native/anthropic/usage/context-management": [
+    "cookbook/90_models/anthropic/context_management.py"
+  ],
+  "models/providers/native/anthropic/usage/image-input-bytes": [
+    "cookbook/90_models/anthropic/image_input_bytes.py"
+  ],
+  "models/providers/native/anthropic/usage/image-input-url": [
+    "cookbook/90_models/anthropic/image_input_url.py"
+  ],
+  "models/providers/native/anthropic/usage/knowledge": [
+    "cookbook/90_models/anthropic/knowledge.py"
+  ],
+  "models/providers/native/anthropic/usage/pdf-input-bytes": [
+    "cookbook/90_models/anthropic/pdf_input_bytes.py"
+  ],
+  "models/providers/native/anthropic/usage/pdf-input-local": [
+    "cookbook/90_models/anthropic/pdf_input_local.py"
+  ],
+  "models/providers/native/anthropic/usage/pdf-input-url": [
+    "cookbook/90_models/anthropic/pdf_input_url.py"
+  ],
+  "models/providers/native/anthropic/usage/prompt-caching": [
+    "cookbook/90_models/anthropic/prompt_caching.py"
+  ],
+  "models/providers/native/anthropic/usage/skills": [
+    "cookbook/90_models/anthropic/skills/agent_with_documents.py",
+    "cookbook/90_models/anthropic/skills/agent_with_excel.py",
+    "cookbook/90_models/anthropic/skills/agent_with_powerpoint.py",
+    "cookbook/90_models/anthropic/skills/multi_skill_agent.py"
+  ],
+  "models/providers/native/anthropic/usage/structured-output": [
+    "cookbook/90_models/anthropic/structured_output.py"
+  ],
+  "models/providers/native/anthropic/usage/structured-output-stream": [
+    "cookbook/90_models/anthropic/structured_output_stream.py"
+  ],
+  "models/providers/native/anthropic/usage/structured-output-strict-tools": [
+    "cookbook/90_models/anthropic/structured_output_strict_tools.py"
+  ],
+  "models/providers/native/anthropic/usage/tool-use": [
+    "cookbook/90_models/anthropic/tool_use.py"
   ],
   "models/providers/native/anthropic/usage/web-fetch": [
     "cookbook/90_models/anthropic/web_fetch.py"
@@ -556,8 +662,65 @@
     "cookbook/90_models/google/gemini/thinking_agent.py",
     "cookbook/90_models/google/gemini/url_context.py"
   ],
+  "models/providers/native/google/usage/audio-input-bytes-content": [
+    "cookbook/90_models/google/gemini/audio_input_bytes_content.py"
+  ],
+  "models/providers/native/google/usage/audio-input-file-upload": [
+    "cookbook/90_models/google/gemini/audio_input_file_upload.py"
+  ],
+  "models/providers/native/google/usage/audio-input-local-file-upload": [
+    "cookbook/90_models/google/gemini/audio_input_local_file_upload.py"
+  ],
+  "models/providers/native/google/usage/basic": [
+    "cookbook/90_models/google/gemini/basic.py"
+  ],
+  "models/providers/native/google/usage/basic-stream": [
+    "cookbook/90_models/google/gemini/basic.py"
+  ],
+  "models/providers/native/google/usage/external-url-input": [
+    "cookbook/90_models/google/gemini/external_url_input.py"
+  ],
   "models/providers/native/google/usage/flash-thinking": [
     "cookbook/90_models/google/gemini/thinking_agent.py"
+  ],
+  "models/providers/native/google/usage/gcs-file-input": [
+    "cookbook/90_models/google/gemini/gcs_file_input.py"
+  ],
+  "models/providers/native/google/usage/grounding": [
+    "cookbook/90_models/google/gemini/grounding.py"
+  ],
+  "models/providers/native/google/usage/image-editing": [
+    "cookbook/90_models/google/gemini/image_editing.py"
+  ],
+  "models/providers/native/google/usage/image-generation": [
+    "cookbook/90_models/google/gemini/image_generation.py"
+  ],
+  "models/providers/native/google/usage/image-generation-stream": [
+    "cookbook/99_docs/models/gemini_image_stream.py"
+  ],
+  "models/providers/native/google/usage/image-input": [
+    "cookbook/99_docs/models/gemini_image_search.py"
+  ],
+  "models/providers/native/google/usage/image-input-file-upload": [
+    "cookbook/90_models/google/gemini/image_input_file_upload.py"
+  ],
+  "models/providers/native/google/usage/imagen-tool": [
+    "cookbook/90_models/google/gemini/imagen_tool.py"
+  ],
+  "models/providers/native/google/usage/imagen-tool-advanced": [
+    "cookbook/90_models/google/gemini/imagen_tool_advanced.py"
+  ],
+  "models/providers/native/google/usage/interactions-antigravity": [
+    "cookbook/90_models/google/gemini_interactions/antigravity.py"
+  ],
+  "models/providers/native/google/usage/interactions-antigravity-environment-config": [
+    "cookbook/90_models/google/gemini_interactions/antigravity_environment_config.py"
+  ],
+  "models/providers/native/google/usage/interactions-antigravity-multi-turn": [
+    "cookbook/90_models/google/gemini_interactions/antigravity_multi_turn.py"
+  ],
+  "models/providers/native/google/usage/interactions-antigravity-streaming": [
+    "cookbook/90_models/google/gemini_interactions/antigravity_streaming.py"
   ],
   "models/providers/native/google/usage/interactions-basic": [
     "cookbook/90_models/google/gemini_interactions/basic.py"
@@ -567,6 +730,9 @@
   ],
   "models/providers/native/google/usage/interactions-deep-research-collaborative-planning": [
     "cookbook/90_models/google/gemini_interactions/deep_research_collaborative_planning.py"
+  ],
+  "models/providers/native/google/usage/interactions-deep-research-file-search": [
+    "cookbook/90_models/google/gemini_interactions/deep_research_file_search.py"
   ],
   "models/providers/native/google/usage/interactions-deep-research-mcp": [
     "cookbook/90_models/google/gemini_interactions/deep_research_mcp.py"
@@ -598,11 +764,44 @@
   "models/providers/native/google/usage/interactions-tool-use": [
     "cookbook/90_models/google/gemini_interactions/tool_use.py"
   ],
+  "models/providers/native/google/usage/knowledge": [
+    "cookbook/99_docs/models/gemini_pgvector.py"
+  ],
+  "models/providers/native/google/usage/pdf-input-local": [
+    "cookbook/90_models/google/gemini/pdf_input_local.py"
+  ],
+  "models/providers/native/google/usage/pdf-input-url": [
+    "cookbook/90_models/google/gemini/pdf_input_url.py"
+  ],
+  "models/providers/native/google/usage/s3-presigned-url-input": [
+    "cookbook/90_models/google/gemini/s3_url_file_input.py"
+  ],
+  "models/providers/native/google/usage/storage": [
+    "cookbook/99_docs/models/gemini_postgres.py"
+  ],
   "models/providers/native/google/usage/structured-output": [
     "cookbook/90_models/google/gemini/structured_output.py"
   ],
+  "models/providers/native/google/usage/tool-use": [
+    "cookbook/90_models/google/gemini/tool_use.py"
+  ],
   "models/providers/native/google/usage/url-context": [
     "cookbook/90_models/google/gemini/url_context.py"
+  ],
+  "models/providers/native/google/usage/url-context-with-search": [
+    "cookbook/90_models/google/gemini/url_context_with_search.py"
+  ],
+  "models/providers/native/google/usage/vertexai": [
+    "cookbook/90_models/google/gemini/vertexai.py"
+  ],
+  "models/providers/native/google/usage/video-input-bytes-content": [
+    "cookbook/90_models/google/gemini/video_input_bytes_content.py"
+  ],
+  "models/providers/native/google/usage/video-input-file-upload": [
+    "cookbook/90_models/google/gemini/video_input_file_upload.py"
+  ],
+  "models/providers/native/google/usage/video-input-local-file-upload": [
+    "cookbook/90_models/google/gemini/video_input_local_file_upload.py"
   ],
   "models/providers/native/inception/usage/basic": [
     "cookbook/90_models/inception/basic.py"
@@ -631,8 +830,93 @@
   "models/providers/native/mistral/usage/tool-use": [
     "cookbook/90_models/mistral/tool_use.py"
   ],
+  "models/providers/native/openai/completion/usage/audio-input-agent": [
+    "cookbook/90_models/openai/chat/audio_input_agent.py"
+  ],
+  "models/providers/native/openai/completion/usage/audio-output-agent": [
+    "cookbook/90_models/openai/chat/audio_output_agent.py"
+  ],
+  "models/providers/native/openai/responses/overview": [
+    "cookbook/90_models/openai/responses/file_input_direct.py",
+    "cookbook/90_models/openai/responses/pdf_input_url.py",
+    "cookbook/90_models/openai/responses/stored_responses_without_chaining.py"
+  ],
+  "models/providers/native/openai/responses/usage/agent-flex-tier": [
+    "cookbook/90_models/openai/responses/agent_flex_tier.py"
+  ],
+  "models/providers/native/openai/responses/usage/async-basic": [
+    "cookbook/90_models/openai/responses/basic.py"
+  ],
+  "models/providers/native/openai/responses/usage/async-basic-stream": [
+    "cookbook/90_models/openai/responses/basic.py"
+  ],
   "models/providers/native/openai/responses/usage/async-tool-use": [
     "cookbook/90_models/openai/responses/tool_use.py"
+  ],
+  "models/providers/native/openai/responses/usage/basic": [
+    "cookbook/90_models/openai/responses/basic.py"
+  ],
+  "models/providers/native/openai/responses/usage/basic-stream": [
+    "cookbook/90_models/openai/responses/basic.py"
+  ],
+  "models/providers/native/openai/responses/usage/db": [
+    "cookbook/90_models/openai/responses/db.py"
+  ],
+  "models/providers/native/openai/responses/usage/deep-research-agent": [
+    "cookbook/90_models/openai/responses/deep_research_agent.py"
+  ],
+  "models/providers/native/openai/responses/usage/image-agent": [
+    "cookbook/90_models/openai/chat/image_agent.py",
+    "cookbook/90_models/openai/responses/image_agent.py"
+  ],
+  "models/providers/native/openai/responses/usage/image-agent-bytes": [
+    "cookbook/90_models/openai/responses/image_agent_bytes.py"
+  ],
+  "models/providers/native/openai/responses/usage/image-agent-with-memory": [
+    "cookbook/90_models/openai/chat/image_agent_with_memory.py",
+    "cookbook/90_models/openai/responses/image_agent_with_memory.py"
+  ],
+  "models/providers/native/openai/responses/usage/image-generation-agent": [
+    "cookbook/90_models/openai/responses/image_generation_agent.py"
+  ],
+  "models/providers/native/openai/responses/usage/knowledge": [
+    "cookbook/90_models/openai/responses/knowledge.py"
+  ],
+  "models/providers/native/openai/responses/usage/memory": [
+    "cookbook/90_models/openai/responses/memory.py"
+  ],
+  "models/providers/native/openai/responses/usage/pdf-input-local": [
+    "cookbook/90_models/openai/responses/pdf_input_local.py"
+  ],
+  "models/providers/native/openai/responses/usage/pdf-input-url": [
+    "cookbook/90_models/openai/responses/pdf_input_url.py"
+  ],
+  "models/providers/native/openai/responses/usage/reasoning-o3-mini": [
+    "cookbook/90_models/openai/responses/reasoning_gpt_5_6_sol.py"
+  ],
+  "models/providers/native/openai/responses/usage/structured-output": [
+    "cookbook/90_models/openai/responses/structured_output.py"
+  ],
+  "models/providers/native/openai/responses/usage/tool-use": [
+    "cookbook/90_models/openai/responses/tool_use.py"
+  ],
+  "models/providers/native/openai/responses/usage/tool-use-gpt-5": [
+    "cookbook/90_models/openai/responses/tool_use_gpt_5.py"
+  ],
+  "models/providers/native/openai/responses/usage/tool-use-o3": [
+    "cookbook/90_models/openai/responses/tool_use_o3.py"
+  ],
+  "models/providers/native/openai/responses/usage/tool-use-stream": [
+    "cookbook/90_models/openai/responses/tool_use.py"
+  ],
+  "models/providers/native/openai/responses/usage/verbosity-control": [
+    "cookbook/90_models/openai/responses/verbosity_control.py"
+  ],
+  "models/providers/native/openai/responses/usage/websearch-builtin-tool": [
+    "cookbook/90_models/openai/responses/websearch_builtin_tool.py"
+  ],
+  "models/providers/native/openai/responses/usage/zdr-reasoning-agent": [
+    "cookbook/90_models/openai/responses/zdr_reasoning_agent.py"
   ],
   "models/providers/native/perplexity/usage/async-basic": [
     "cookbook/90_models/perplexity/basic.py"
@@ -694,6 +978,9 @@
   "multimodal/agent/usage/image-to-text": [
     "cookbook/02_agents/12_multimodal/image_to_text.py"
   ],
+  "multimodal/agent/usage/video-caption": [
+    "cookbook/02_agents/12_multimodal/video_caption.py"
+  ],
   "multimodal/agent/usage/video_generation": [
     "cookbook/91_tools/fal_tools.py"
   ],
@@ -714,6 +1001,9 @@
   ],
   "multimodal/team/usage/image-to-text": [
     "cookbook/03_teams/19_multimodal/image_to_text.py"
+  ],
+  "multimodal/team/usage/video-caption-generation": [
+    "cookbook/03_teams/19_multimodal/video_caption_generation.py"
   ],
   "observability/arize": [
     "cookbook/24_observability/arize_phoenix_via_openinference.py",
@@ -866,6 +1156,9 @@
   ],
   "tools/toolkits/others/google-slides": [
     "cookbook/91_tools/google/slides/basic.py"
+  ],
+  "tools/toolkits/others/moviepy": [
+    "cookbook/91_tools/moviepy_video_tools.py"
   ],
   "tools/toolkits/others/notion": [
     "cookbook/91_tools/notion_tools.py"
