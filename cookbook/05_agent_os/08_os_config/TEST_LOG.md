@@ -1,5 +1,25 @@
 # Test Log: 08_os_config
 
+### config_basics.py · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Configure AgentOS in Python. Run `python cookbook/05_agent_os/08_os_config/config_basics.py`.
+
+**Result:** The response listed OpenAI and gpt-6.1-terra along with both data domains for os-config-db. Two --demo calls passed against the real loopback server with isolated SQLite. The in-process configuration test passed without an API key.
+
+---
+
+### yaml_config.py · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Load AgentOS settings from YAML. Run `python cookbook/05_agent_os/08_os_config/yaml_config.py`.
+
+**Result:** The response included the YAML labels, all three prompts and both domains for yaml-os-config-db. The demo printed the model provider and ID. Two --demo calls passed against the real loopback server with isolated SQLite. The in-process configuration test passed without an API key.
+
+---
+
 ### configuration_report.py (2026-12-24)
 
 **PASS offline** — Started the [documented example](README.md) twice on isolated loopback ports with external connections blocked. Both starts returned full configuration and HTTP 200 for Alice’s audit request. Bob saw the three public authorization fields and no directory or audit detail. Real signed tokens, disposable SQLite, no model calls.
