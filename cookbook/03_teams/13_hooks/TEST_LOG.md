@@ -1,3 +1,29 @@
+# Team hooks
+
+## Offline checks on 24 December 2026
+
+The development and demo interpreters ran each example with simulated OpenAI responses in a temporary directory. Imports made no requests. Ruff, mypy and the cookbook pattern check passed. No live API calls were made.
+
+### pre_hook_input.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Check a task and send the same brief to both specialists. Entry point `python cookbook/03_teams/13_hooks/pre_hook_input.py`.
+
+**Result:** Nine cases covered accepted, unclear, unrelated and single-specialist requests, low confidence, a negative safety assessment, malformed output and reviewer failure. Only the accepted brief reached the leader and both specialists.
+
+---
+
+### post_hook_output.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Check contributions, review the plan and credit the team. Entry point `python cookbook/03_teams/13_hooks/post_hook_output.py`.
+
+**Result:** Twelve cases covered completed member runs, missing delegation, short plans and structured review. A failed or negative review withheld the draft. Accepted summaries included action items and both contributors.
+
+---
+
 # Validation run 2026-02-15T00:41:13
 
 ## Pattern Check
