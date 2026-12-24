@@ -57,6 +57,138 @@ MOVED_PREFIXES = {
 
 # Guides can name a file without linking its cookbook counterpart.
 RELATED = {
+    # These guides include the example inline, sometimes inside a setup step.
+    "context/agent/datetime-instructions": [
+        "cookbook/02_agents/03_context_management/instructions.py"
+    ],
+    "context/team/filter-tool-calls-from-history": [
+        "cookbook/03_teams/09_context_management/filter_tool_calls_from_history.py"
+    ],
+    "dependencies/agent/access-dependencies-in-tool": [
+        "cookbook/02_agents/15_dependencies/dependencies_in_tools.py"
+    ],
+    "dependencies/agent/add-dependencies-to-context": [
+        "cookbook/02_agents/15_dependencies/dependencies_in_context.py"
+    ],
+    "history/team/history-of-members": [
+        "cookbook/03_teams/01_quickstart/06_history_of_members.py"
+    ],
+    "models/providers/gateways/cerebras-openai/usage/basic": [
+        "cookbook/90_models/cerebras_openai/basic.py"
+    ],
+    "models/providers/gateways/cerebras/usage/basic": [
+        "cookbook/90_models/cerebras/basic.py"
+    ],
+    "models/providers/gateways/cloudflare/usage/basic": [
+        "cookbook/90_models/cloudflare/basic.py"
+    ],
+    "models/providers/gateways/cloudflare/usage/switch-model": [
+        "cookbook/90_models/cloudflare/switch_model.py"
+    ],
+    "models/providers/gateways/cloudflare/usage/tool-use": [
+        "cookbook/90_models/cloudflare/tool_use.py"
+    ],
+    "models/providers/gateways/cometapi/usage/tool-use": [
+        "cookbook/90_models/cometapi/tool_use.py"
+    ],
+    "models/providers/gateways/huggingface/usage/tool-use": [
+        "cookbook/90_models/huggingface/tool_use.py"
+    ],
+    "models/providers/gateways/langdb/usage/basic": [
+        "cookbook/90_models/langdb/basic.py"
+    ],
+    "models/providers/native/deepseek/usage/reasoning-effort": [
+        "cookbook/90_models/deepseek/reasoning_effort.py"
+    ],
+    "models/providers/native/deepseek/usage/thinking-mode": [
+        "cookbook/90_models/deepseek/thinking_mode.py"
+    ],
+    "models/providers/native/google/gemini-interactions": [
+        "cookbook/90_models/google/gemini_interactions/multi_turn.py"
+    ],
+    "models/providers/native/google/usage/interactions-deep-research": [
+        "cookbook/90_models/google/gemini_interactions/deep_research.py"
+    ],
+    "models/providers/native/google/usage/interactions-deep-research-collaborative-planning": [
+        "cookbook/90_models/google/gemini_interactions/deep_research_collaborative_planning.py"
+    ],
+    "models/providers/native/google/usage/interactions-deep-research-mcp": [
+        "cookbook/90_models/google/gemini_interactions/deep_research_mcp.py"
+    ],
+    "models/providers/native/google/usage/interactions-deep-research-multi-turn": [
+        "cookbook/90_models/google/gemini_interactions/deep_research_multi_turn.py"
+    ],
+    "models/providers/native/google/usage/interactions-deep-research-multimodal": [
+        "cookbook/90_models/google/gemini_interactions/deep_research_multimodal.py"
+    ],
+    "models/providers/native/google/usage/interactions-deep-research-streaming": [
+        "cookbook/90_models/google/gemini_interactions/deep_research_streaming.py"
+    ],
+    "models/providers/native/google/usage/interactions-deep-research-visualization": [
+        "cookbook/90_models/google/gemini_interactions/deep_research_visualization.py"
+    ],
+    "models/providers/native/inception/usage/basic": [
+        "cookbook/90_models/inception/basic.py"
+    ],
+    "models/providers/native/inception/usage/tool-use": [
+        "cookbook/90_models/inception/tool_use.py"
+    ],
+    "models/providers/native/meta/usage/basic": [
+        "cookbook/90_models/meta/llama/basic.py"
+    ],
+    "models/providers/native/minimax/usage/basic": [
+        "cookbook/90_models/minimax/basic.py"
+    ],
+    "models/providers/native/mistral/usage/basic": [
+        "cookbook/90_models/mistral/basic.py"
+    ],
+    "models/providers/native/mistral/usage/tool-use": [
+        "cookbook/90_models/mistral/tool_use.py"
+    ],
+    "models/providers/native/xiaomi/usage/basic": [
+        "cookbook/90_models/xiaomi/basic.py"
+    ],
+    "models/providers/native/xiaomi/usage/reasoning-agent": [
+        "cookbook/90_models/xiaomi/reasoning_agent.py"
+    ],
+    "models/providers/native/xiaomi/usage/string-model": [
+        "cookbook/90_models/xiaomi/string_model.py"
+    ],
+    "models/providers/native/xiaomi/usage/thinking-mode": [
+        "cookbook/90_models/xiaomi/thinking_mode.py"
+    ],
+    "models/providers/native/xiaomi/usage/tool-use": [
+        "cookbook/90_models/xiaomi/tool_use.py"
+    ],
+    "multimodal/agent/usage/audio-streaming": [
+        "cookbook/02_agents/12_multimodal/audio_streaming.py"
+    ],
+    "multimodal/agent/usage/image-to-structured-output": [
+        "cookbook/02_agents/12_multimodal/image_to_structured_output.py"
+    ],
+    "multimodal/agent/usage/image-to-text": [
+        "cookbook/02_agents/12_multimodal/image_to_text.py"
+    ],
+    "multimodal/team/usage/audio-to-text": [
+        "cookbook/03_teams/19_multimodal/audio_to_text.py"
+    ],
+    "multimodal/team/usage/image-to-structured-output": [
+        "cookbook/03_teams/19_multimodal/image_to_structured_output.py"
+    ],
+    "multimodal/team/usage/image-to-text": [
+        "cookbook/03_teams/19_multimodal/image_to_text.py"
+    ],
+    "state/team/change-state-on-run": [
+        "cookbook/03_teams/21_state/change_state_on_run.py"
+    ],
+    "state/team/overview": [
+        "cookbook/03_teams/21_state/overwrite_stored_session_state.py"
+    ],
+    "tools/mcp/usage/notion": ["cookbook/91_tools/mcp/notion_mcp_agent.py"],
+    "tools/toolkits/others/google-slides": ["cookbook/91_tools/google/slides/basic.py"],
+    "tools/usage/team-with-custom-tools": [
+        "cookbook/03_teams/03_tools/custom_tools.py"
+    ],
     "knowledge/published-pages": [
         "cookbook/11_knowledge/06_docs_knowledge/01_index.py",
         "cookbook/11_knowledge/06_docs_knowledge/04_refresh.py",

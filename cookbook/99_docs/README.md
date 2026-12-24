@@ -53,6 +53,12 @@ to a path such as `cookbook/99_docs/agno_assist.py`. Use `curated_source` for
 pages that adapt the script by hand. A *related* example links to a script
 or illustrates the same task without declaring it as the source.
 
+For a guide with inline code, look for the same lesson in a topic folder first.
+Check code inside tabs and setup steps as well as standalone code blocks. If
+an existing script covers the lesson, link it from the guide. Until the docs
+pin includes that link, add the route and file to `RELATED` in the generator.
+A guide covering several tasks can link to more than one file.
+
 With a local checkout of `agno-docs` next to this repository, run the check
 from the Agno repository root. It reads a pinned Git commit and ignores local
 docs edits.

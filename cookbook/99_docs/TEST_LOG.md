@@ -32,3 +32,13 @@ to `POST /agents/{agent_id}/runs` and shut down cleanly.
 **Description:** Ran `python cookbook/99_docs/agno_assist.py` and asked how to set up a basic agent with a link to the docs.
 
 **Result:** The agent called `search_docs` via MCP and included an Agno documentation link. The generated code in its answer was not executed.
+
+---
+
+### 99_docs/INDEX.md
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Checked 45 inline examples against their existing cookbook scripts at `30154b8393`. Compared Python syntax trees after removing module docstrings and lifting the main guard. Four blocks appeared inside other documentation components.
+
+**Result:** All 45 guides resolved to one active script each. They are listed as related guides because they do not declare a source. The index check passed against the pinned docs revision and all 52 generator tests passed. This check verified the mapping only. Other code blocks on a guide page can cover separate tasks.

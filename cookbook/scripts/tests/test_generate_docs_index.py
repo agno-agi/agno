@@ -13,6 +13,30 @@ import pytest
 from cookbook.scripts import generate_docs_index as index
 
 
+@pytest.mark.parametrize(
+    ("route", "source"),
+    [
+        (
+            "dependencies/agent/access-dependencies-in-tool",
+            "cookbook/02_agents/15_dependencies/dependencies_in_tools.py",
+        ),
+        (
+            "multimodal/team/usage/image-to-text",
+            "cookbook/03_teams/19_multimodal/image_to_text.py",
+        ),
+        (
+            "models/providers/native/google/gemini-interactions",
+            "cookbook/90_models/google/gemini_interactions/multi_turn.py",
+        ),
+        ("tools/mcp/usage/notion", "cookbook/91_tools/mcp/notion_mcp_agent.py"),
+    ],
+)
+def test_inline_guides_link_existing_scripts(route: str, source: str) -> None:
+    assert index.references(route, {}, "") == ([source], "related")
+    declared = "cookbook/99_docs/custom.py"
+    assert index.references(route, {"source": declared}, "") == ([declared], "")
+
+
 @pytest.mark.parametrize("lesson", ["basic", "structured-output", "tool-use"])
 def test_llmman_guide_uses_related_file_until_source_is_declared(lesson: str) -> None:
     route = f"models/providers/local/llmman/usage/{lesson}"
