@@ -1,81 +1,43 @@
-"""
-Parallel Tasks Execution Example
-
-Demonstrates task mode with parallel execution. The team leader creates
-independent tasks that can run concurrently, then synthesizes results.
-
-"""
+"""Run three independent reviews of one architecture in parallel."""
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
-from agno.team.mode import TeamMode
-from agno.team.team import Team
+from agno.team import Team, TeamMode
 
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
-
-frontend_reviewer = Agent(
-    name="Frontend Reviewer",
-    role="Reviews frontend architecture and UI patterns",
-    model=OpenAIResponses(id="gpt-5.2"),
-    instructions=[
-        "You review frontend architecture decisions.",
-        "Evaluate component patterns, state management, and UX considerations.",
-        "Provide a clear assessment with recommendations.",
-    ],
+frontend = Agent(
+    name="Frontend reviewer",
+    id="frontend",
+    model="openai:gpt-6.1-terra",
+    role="Identify a user experience issue and a possible fix.",
 )
-
-backend_reviewer = Agent(
-    name="Backend Reviewer",
-    role="Reviews backend architecture and API design",
-    model=OpenAIResponses(id="gpt-5.2"),
-    instructions=[
-        "You review backend architecture decisions.",
-        "Evaluate API design, data models, scalability, and security.",
-        "Provide a clear assessment with recommendations.",
-    ],
+backend = Agent(
+    name="Backend reviewer",
+    id="backend",
+    model="openai:gpt-6.1-terra",
+    role="Check the consistency of the API and database during retries.",
 )
-
-devops_reviewer = Agent(
-    name="DevOps Reviewer",
-    role="Reviews infrastructure and deployment strategy",
-    model=OpenAIResponses(id="gpt-5.2"),
-    instructions=[
-        "You review infrastructure and deployment decisions.",
-        "Evaluate CI/CD, hosting, monitoring, and scalability strategy.",
-        "Provide a clear assessment with recommendations.",
-    ],
+operations = Agent(
+    name="Operations reviewer",
+    id="operations",
+    model="openai:gpt-6.1-terra",
+    role="Suggest an alert that catches a failed deployment.",
 )
-
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
 
 team = Team(
-    name="Architecture Review Team",
     mode=TeamMode.tasks,
-    model=OpenAIResponses(id="gpt-5.2"),
-    members=[frontend_reviewer, backend_reviewer, devops_reviewer],
-    instructions=[
-        "You lead an architecture review team.",
-        "When reviewing a system design:",
-        "1. Create separate tasks for frontend, backend, and devops review.",
-        "2. These reviews are independent -- use execute_tasks_parallel to run them concurrently.",
-        "3. After all reviews complete, synthesize into a unified assessment.",
-    ],
+    model="openai:gpt-6.1-terra",
+    members=[frontend, backend, operations],
+    max_iterations=6,
+    instructions="""\
+Create three independent tasks, one for each reviewer, with the same design.
+Run all three together with execute_tasks_parallel.
+Wait for all three reviews and return a checklist for the release.
+""",
     show_members_responses=True,
-    markdown=True,
-    max_iterations=10,
 )
-
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
     team.print_response(
-        "Review this architecture: A SaaS app using React + Next.js frontend, "
-        "Python FastAPI backend with PostgreSQL, deployed on AWS with Docker "
-        "and GitHub Actions CI/CD."
+        "Review our checkout. A React form posts to FastAPI, which writes to "
+        "PostgreSQL. We deploy a Docker image on every merge.",
+        stream=True,
     )

@@ -1,31 +1,35 @@
-# Validation run 2026-02-15T00:38:25
+# Stream a team response checks
 
-## Pattern Check
-**Status:** PASS
-**Notes:** Passed.
+## 2026-12-24
 
-## OpenAIChat references
-- TEST_LOG.md
+Each command shows the example entry point relative to the repository root. The offline replay ran each entry point twice in each of the development and demo environments with temporary state and simulated model responses. Network attempts were blocked. Tool inputs and service responses used local fixtures. Model choices, live services, output quality and latency remain unverified.
 
----
+Imports, Ruff formatting, lint, import order, scoped mypy and the cookbook pattern check passed.
 
 ### team_events.py
 
-**Status:** FAIL
+**Status:** PASS (offline)
 
-**Description:** Cookbook execution attempt
+**Description:** Distinguish team delegation from member tool events in an async stream.
 
-**Result:** Timeout after 30s
+`python cookbook/03_teams/08_streaming/team_events.py`
 
----
+**Result:** The stream included lifecycle events, two delegations, both member tools and the two chunks of team text in order. A simulated provider failure raised a runtime error.
 
 ### team_streaming.py
 
-**Status:** FAIL
+**Status:** PASS (offline)
 
-**Description:** Cookbook execution attempt
+**Description:** Compare the same market data request across three streaming APIs.
 
-**Result:** Timeout after 30s
+`python cookbook/03_teams/08_streaming/team_streaming.py sync`
 
----
+`python cookbook/03_teams/08_streaming/team_streaming.py async`
 
+`python cookbook/03_teams/08_streaming/team_streaming.py events`
+
+**Result:** Sync, async and event modes each invoked the two fixture tools and displayed both chunks. A simulated provider failure in event mode raised a runtime error.
+
+## Earlier checks
+
+Both scripts in the 2026-02-15 test timed out after 30 seconds. Live latency for these revised versions remains unverified.

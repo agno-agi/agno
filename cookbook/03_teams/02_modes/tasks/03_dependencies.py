@@ -1,82 +1,45 @@
-"""
-Tasks with Dependencies Example
-
-Demonstrates task mode with dependency chains. The team leader creates tasks
-where later tasks depend on earlier ones, ensuring correct execution order.
-
-"""
+"""Link three tasks with completed prerequisites and pass the results forward."""
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
-from agno.team.mode import TeamMode
-from agno.team.team import Team
+from agno.team import Team, TeamMode
 
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
-
-data_collector = Agent(
-    name="Data Collector",
-    role="Gathers raw data and facts on a topic",
-    model=OpenAIResponses(id="gpt-5.2"),
-    instructions=[
-        "You collect raw data and facts on the given topic.",
-        "Be thorough -- gather statistics, key facts, and relevant details.",
-        "Present findings as structured data points.",
-    ],
+collector = Agent(
+    name="Data collector",
+    id="collector",
+    model="openai:gpt-6.1-terra",
+    role="Extract each month's generation and demand from the supplied data.",
 )
-
 analyst = Agent(
     name="Analyst",
-    role="Analyzes data and extracts insights",
-    model=OpenAIResponses(id="gpt-5.2"),
-    instructions=[
-        "You analyze data provided to you and extract insights.",
-        "Identify trends, patterns, and notable findings.",
-        "Support conclusions with the data you were given.",
-    ],
+    id="analyst",
+    model="openai:gpt-6.1-terra",
+    role="Calculate the percentage of demand supplied by solar each month.",
 )
-
-report_writer = Agent(
-    name="Report Writer",
-    role="Writes polished reports from analysis results",
-    model=OpenAIResponses(id="gpt-5.2"),
-    instructions=[
-        "You write clear, professional reports.",
-        "Structure the report with an executive summary, key findings, and conclusion.",
-        "Make the report accessible to a non-technical audience.",
-    ],
+writer = Agent(
+    name="Report writer",
+    id="writer",
+    model="openai:gpt-6.1-terra",
+    role="Explain the change in percentage points in one sentence.",
 )
-
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
 
 team = Team(
-    name="Research Pipeline Team",
     mode=TeamMode.tasks,
-    model=OpenAIResponses(id="gpt-5.2"),
-    members=[data_collector, analyst, report_writer],
-    instructions=[
-        "You lead a research pipeline team.",
-        "Create tasks with dependencies to enforce execution order:",
-        "1. Data Collection (no dependencies) -- assign to Data Collector",
-        "2. Analysis (depends on Data Collection) -- assign to Analyst",
-        "3. Report Writing (depends on Analysis) -- assign to Report Writer",
-        "Use the dependency field when creating tasks to ensure correct ordering.",
-        "Provide the final report as your response.",
-    ],
+    model="openai:gpt-6.1-terra",
+    members=[collector, analyst, writer],
+    max_iterations=6,
+    instructions="""\
+Create a task for Data collector and execute it first.
+Only after it finishes, create and execute the Analyst task. Then do the same for Report writer.
+For each follow-up put the completed task ID in the depends_on list.
+Copy its result into the description.
+Return the writer's sentence.
+""",
     show_members_responses=True,
-    markdown=True,
-    max_iterations=10,
 )
-
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
     team.print_response(
-        "Research the global renewable energy market: gather key data, "
-        "analyze trends, and produce a brief executive report."
+        "In April the school used 200 kWh and generated 50 kWh from solar. "
+        "In May it used 180 kWh and generated 90 kWh. How did the solar share change?",
+        stream=True,
     )

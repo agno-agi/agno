@@ -1,150 +1,64 @@
-"""
-Task Mode Streaming Events
-==========================
-
-Demonstrates how to consume streaming events programmatically in `mode=tasks`.
-
-This example shows how to:
-1. Use `stream=True` with `run()` to get an iterator of events
-2. Handle task iteration events (started/completed)
-3. Handle task state updates
-4. Process content deltas as they arrive
-"""
+"""Trace task iterations, tool calls and the leader's streamed text."""
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
-from agno.run.agent import RunContentEvent as AgentRunContentEvent
 from agno.run.team import (
     RunContentEvent,
+    RunErrorEvent,
     TaskIterationCompletedEvent,
     TaskIterationStartedEvent,
     TaskStateUpdatedEvent,
-    TeamRunEvent,
     ToolCallCompletedEvent,
     ToolCallStartedEvent,
 )
-from agno.team.mode import TeamMode
-from agno.team.team import Team
-
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
+from agno.team import Team, TeamMode
 
 researcher = Agent(
     name="Researcher",
-    role="Researches topics and gathers information",
-    model=OpenAIResponses(id="gpt-5.1"),
-    instructions=[
-        "Research the given topic thoroughly.",
-        "Provide factual information.",
-    ],
+    id="researcher",
+    model="openai:gpt-6.1-terra",
+    role="Identify one benefit and one drawback of splitting a service.",
 )
-
 summarizer = Agent(
     name="Summarizer",
-    role="Summarizes information into concise points",
-    model=OpenAIResponses(id="gpt-5.1"),
-    instructions=["Create clear, concise summaries.", "Highlight key points."],
+    id="summarizer",
+    model="openai:gpt-6.1-terra",
+    role="Condense the findings into a two-sentence tradeoff.",
 )
-
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
 
 team = Team(
-    name="Research Team",
     mode=TeamMode.tasks,
-    model=OpenAIResponses(id="gpt-5.1"),
+    model="openai:gpt-6.1-terra",
     members=[researcher, summarizer],
-    instructions=[
-        "You are a research team leader. Follow these steps exactly:",
-        "1. Create a task for the Researcher to gather information.",
-        "2. Execute the Researcher's task.",
-        "3. Create a task for the Summarizer to summarize the research.",
-        "4. Execute the Summarizer's task.",
-        "5. Call mark_all_complete with a final summary when all tasks are done.",
-    ],
-    max_iterations=3,
+    max_iterations=6,
+    instructions="""\
+Create and execute a research task.
+Give Summarizer those findings in a new task and execute it.
+Mark the goal complete only when both tasks have results. Return the summary.
+""",
+    show_members_responses=True,
 )
 
-
-# ---------------------------------------------------------------------------
-# Sync streaming with event handling
-# ---------------------------------------------------------------------------
-def streaming_with_events() -> None:
-    """Demonstrates sync streaming with programmatic event handling."""
-    print("\n--- Sync Streaming with Event Handling ---\n")
-
-    # Use stream=True to get an iterator of events
-    response_stream = team.run(
-        "What are the key benefits of microservices architecture?",
+if __name__ == "__main__":
+    for event in team.run(
+        "Should we move email notifications into a separate service?",
         stream=True,
         stream_events=True,
-    )
-
-    for event in response_stream:
-        # Handle task iteration started - show all fields
+    ):
         if isinstance(event, TaskIterationStartedEvent):
-            print("\n" + "=" * 60)
-            print("TASK ITERATION STARTED")
-            print("=" * 60)
-            print(f"  event:          {event.event}")
-            print(f"  iteration:      {event.iteration}")
-            print(f"  max_iterations: {event.max_iterations}")
-            print("=" * 60)
-
-        # Handle task iteration completed - show all fields
+            print(f"Iteration {event.iteration} of {event.max_iterations}")
+        elif (
+            isinstance(event, (ToolCallStartedEvent, ToolCallCompletedEvent))
+            and event.tool
+        ):
+            print(f"{event.event} {event.tool.tool_name}")
         elif isinstance(event, TaskIterationCompletedEvent):
-            print("\n" + "=" * 60)
-            print("TASK ITERATION COMPLETED")
-            print("=" * 60)
-            print(f"  event:          {event.event}")
-            print(f"  iteration:      {event.iteration}")
-            print(f"  max_iterations: {event.max_iterations}")
-            print(
-                f"  task_summary:   {event.task_summary[:100] if event.task_summary else None}..."
-            )
-            print("=" * 60)
-
-        # Handle task state updates - show all fields
+            print(f"Iteration {event.iteration} finished")
         elif isinstance(event, TaskStateUpdatedEvent):
-            print("\n" + "-" * 60)
-            print("TASK STATE UPDATED")
-            print("-" * 60)
-            print(f"  event:         {event.event}")
             print(
-                f"  task_summary:  {event.task_summary[:100] if event.task_summary else None}..."
+                f"\nTasks recorded {len(event.tasks)}, goal marked complete {event.goal_complete}"
             )
-            print(f"  goal_complete: {event.goal_complete}")
-            print("-" * 60)
-
-        # Handle tool call events (shows when tasks are being executed)
-        elif isinstance(event, ToolCallStartedEvent):
-            if event.tool and event.tool.tool_name:
-                print(f"\n[Tool: {event.tool.tool_name}]", end="")
-
-        elif isinstance(event, ToolCallCompletedEvent):
-            pass  # Tool completed
-
-        # Handle member agent content streaming
-        elif isinstance(event, AgentRunContentEvent):
-            if event.content:
-                print(event.content, end="", flush=True)
-
-        # Handle team content deltas
-        elif isinstance(event, RunContentEvent):
-            if event.content:
-                print(event.content, end="", flush=True)
-
-        # Handle other events by their event type
-        elif hasattr(event, "event"):
-            if event.event == TeamRunEvent.run_started.value:
-                print("[Run Started]")
-            elif event.event == TeamRunEvent.run_completed.value:
-                print("\n[Run Completed]")
-
+        elif isinstance(event, RunContentEvent) and event.content:
+            print(event.content, end="", flush=True)
+        elif isinstance(event, RunErrorEvent):
+            raise RuntimeError(event.content)
     print()
-
-
-if __name__ == "__main__":
-    streaming_with_events()

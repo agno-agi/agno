@@ -1,38 +1,48 @@
-"""Broadcast Mode
-
-Same task is sent to every agent in the team. Moderator synthesizes the answer.
-"""
+"""Ask Claude and OpenAI to debate one proposal and return a structured verdict."""
 
 from agno.agent import Agent
-from agno.models.anthropic import Claude
-from agno.models.openai import OpenAIResponses
-from agno.team.team import Team, TeamMode
+from agno.team import Team, TeamMode
+from pydantic import BaseModel
+
+
+class Verdict(BaseModel):
+    argument_for: str
+    argument_against: str
+    common_ground: str
+    verdict: str
+
 
 proponent = Agent(
     name="Proponent",
-    role="Argue FOR the proposition. Be concise: thesis, 2-3 points, conclusion.",
-    model=Claude(id="claude-opus-4-6"),
+    id="proponent",
+    model="anthropic:claude-opus-4-6",
+    role="Argue for the proposal and include one concrete benefit.",
 )
-
 opponent = Agent(
     name="Opponent",
-    role="Argue AGAINST the proposition. Be concise: thesis, 2-3 points, conclusion.",
-    model=OpenAIResponses(id="gpt-5.2"),
+    id="opponent",
+    model="openai:gpt-6.1-terra",
+    role="Argue against the proposal and identify one cost.",
 )
 
 team = Team(
-    name="Structured Debate",
     mode=TeamMode.broadcast,
-    model=Claude(id="claude-sonnet-4-6"),
+    model="anthropic:claude-sonnet-4-6",
     members=[proponent, opponent],
-    instructions=[
-        "Synthesize responses: highlight points for, against, areas of agreement, and the verdict"
-    ],
+    determine_input_for_members=False,
+    output_schema=Verdict,
+    instructions="""\
+Broadcast the proposition to both debaters.
+Compare their best arguments, then give a verdict with a reason.
+""",
     show_members_responses=True,
-    markdown=True,
 )
 
 if __name__ == "__main__":
-    team.print_response(
-        "Remote work is better than in-office work for software teams.", stream=True
+    response = team.run(
+        "Should a remote team reserve one day a week for meetings and leave the "
+        "other four free?"
     )
+    if not isinstance(response.content, Verdict):
+        raise RuntimeError(f"Expected a Verdict, received {response.content}")
+    print(response.content.model_dump_json(indent=2))

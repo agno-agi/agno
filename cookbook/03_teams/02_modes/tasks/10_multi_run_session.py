@@ -1,75 +1,51 @@
-"""
-Multi-Run Session with Task Mode
-
-Demonstrates that task state persists across multiple runs within the same
-session. The first run creates and executes tasks; the second run can
-reference prior task results.
-
-Run: .venvs/demo/bin/python cookbook/03_teams/02_modes/tasks/10_multi_run_session.py
-"""
+"""Refer to a previous task result in a second run of the same session."""
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
-from agno.team.mode import TeamMode
-from agno.team.team import Team
-
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
+from agno.db.in_memory import InMemoryDb
+from agno.team import Team, TeamMode
+from agno.team.task import load_task_list
 
 researcher = Agent(
     name="Researcher",
-    role="Research specialist",
-    model=OpenAIResponses(id="gpt-5-mini"),
-    instructions=["Provide concise, factual research summaries."],
+    id="researcher",
+    model="openai:gpt-6.1-terra",
+    role="List one advantage of each architecture for the supplied project.",
 )
-
 analyst = Agent(
     name="Analyst",
-    role="Data analyst who draws conclusions from research",
-    model=OpenAIResponses(id="gpt-5-mini"),
-    instructions=["Analyze data and draw actionable conclusions."],
+    id="analyst",
+    model="openai:gpt-6.1-terra",
+    role="Make a recommendation using the constraints in the earlier comparison.",
 )
-
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
 
 team = Team(
-    name="Research Analysis Team",
     mode=TeamMode.tasks,
-    model=OpenAIResponses(id="gpt-5.2"),
+    model="openai:gpt-6.1-terra",
     members=[researcher, analyst],
-    session_id="task-mode-demo-session",
-    instructions=[
-        "You are a research and analysis team leader.",
-        "Decompose requests into research and analysis tasks.",
-    ],
+    max_iterations=6,
+    db=InMemoryDb(),
+    add_history_to_context=True,
+    num_history_runs=1,
+    instructions="""\
+For the initial comparison, create and execute a task for Researcher.
+For the follow-up, include the previous constraints and comparison in a new task for Analyst.
+Execute that task and return the recommendation.
+""",
     show_members_responses=True,
-    markdown=True,
-    max_iterations=8,
 )
 
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
-    print("=" * 60)
-    print("RUN 1: Initial research")
-    print("=" * 60)
-    response1 = team.run(
-        "Research the pros and cons of microservices architecture "
-        "vs monolithic architecture for a startup."
+    comparison = team.run(
+        "Project Cedar has five developers and one deployment per week. "
+        "Compare a monolith and microservices.",
+        session_id="architecture",
     )
-    print(response1.content)
-
-    print("\n" + "=" * 60)
-    print("RUN 2: Follow-up request (same session)")
-    print("=" * 60)
-    response2 = team.run(
-        "Based on the previous analysis, which architecture would you "
-        "recommend for a team of 5 engineers building a B2B SaaS product? "
-        "Provide a concrete recommendation."
+    print(comparison.content)
+    recommendation = team.run(
+        "Which approach suits us? Mention the project name and team size.",
+        session_id="architecture",
     )
-    print(response2.content)
+    print(recommendation.content)
+    print("Tasks in this session")
+    for task in load_task_list(recommendation.session_state).tasks:
+        print(f"{task.title} [{task.status.value}]")

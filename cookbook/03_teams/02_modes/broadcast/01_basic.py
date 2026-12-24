@@ -1,81 +1,42 @@
-"""
-Basic Broadcast Mode Example
-
-Demonstrates `mode=broadcast` where the team leader sends the same task
-to all member agents simultaneously, then synthesizes their responses
-into a unified answer.
-
-This is ideal for getting multiple perspectives on a single question.
-
-"""
+"""Compare three independent views of a change in customers."""
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
-from agno.team.mode import TeamMode
-from agno.team.team import Team
-
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
+from agno.team import Team, TeamMode
 
 optimist = Agent(
     name="Optimist",
-    role="Focuses on opportunities and positive outcomes",
-    model=OpenAIResponses(id="gpt-5.2"),
-    instructions=[
-        "You see the bright side of every situation.",
-        "Focus on opportunities, growth potential, and positive trends.",
-        "Be genuine -- not blindly positive -- but emphasize upsides.",
-    ],
+    id="optimist",
+    model="openai:gpt-6.1-terra",
+    role="Find one opportunity in this proposal.",
 )
-
-pessimist = Agent(
-    name="Pessimist",
-    role="Focuses on risks and potential downsides",
-    model=OpenAIResponses(id="gpt-5.2"),
-    instructions=[
-        "You focus on risks, challenges, and potential pitfalls.",
-        "Identify what could go wrong and why caution is warranted.",
-        "Be constructive -- raise real concerns, not unfounded fears.",
-    ],
+skeptic = Agent(
+    name="Skeptic",
+    id="skeptic",
+    model="openai:gpt-6.1-terra",
+    role="Name one downside and what would make it costly.",
 )
-
 realist = Agent(
     name="Realist",
-    role="Provides balanced, pragmatic analysis",
-    model=OpenAIResponses(id="gpt-5.2"),
-    instructions=[
-        "You provide balanced, evidence-based analysis.",
-        "Weigh both opportunities and risks objectively.",
-        "Focus on what is most likely to happen based on current data.",
-    ],
+    id="realist",
+    model="openai:gpt-6.1-terra",
+    role="Suggest a small test of the proposal.",
 )
-
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
 
 team = Team(
-    name="Multi-Perspective Team",
     mode=TeamMode.broadcast,
-    model=OpenAIResponses(id="gpt-5.2"),
-    members=[optimist, pessimist, realist],
-    instructions=[
-        "You lead a multi-perspective analysis team.",
-        "All members receive the same question and respond independently.",
-        "Synthesize their viewpoints into a balanced summary that captures",
-        "the key opportunities, risks, and most likely outcomes.",
-    ],
+    model="openai:gpt-6.1-terra",
+    members=[optimist, skeptic, realist],
+    determine_input_for_members=False,
+    instructions="""\
+Broadcast the question to all three members.
+Summarize the opportunity, the risk and one experiment to run first.
+""",
     show_members_responses=True,
-    markdown=True,
 )
-
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
     team.print_response(
-        "Should a startup pivot from B2C to B2B in a crowded market?",
+        "A note-taking app has 300 individual subscribers. "
+        "Two schools asked for shared accounts. Should we shift our focus to schools?",
         stream=True,
     )

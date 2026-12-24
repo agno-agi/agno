@@ -1,89 +1,43 @@
-"""
-Route Mode with Fallback Agent
-
-Demonstrates routing with a general-purpose fallback agent that handles
-requests when no specialist is a clear match.
-
-"""
+"""Give a generalist the requests that fall outside two specialties."""
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
-from agno.team.mode import TeamMode
-from agno.team.team import Team
+from agno.team import Team, TeamMode
 
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
-
-sql_agent = Agent(
-    name="SQL Expert",
-    role="Writes and optimizes SQL queries",
-    model=OpenAIResponses(id="gpt-5.2"),
-    instructions=[
-        "You are an SQL expert.",
-        "Write correct, optimized SQL queries.",
-        "Explain query plans and indexing strategies when asked.",
-    ],
+sql = Agent(
+    name="SQL expert",
+    id="sql",
+    model="openai:gpt-6.1-terra",
+    role="Write a SQL query and explain the joins.",
 )
-
-python_agent = Agent(
-    name="Python Expert",
-    role="Writes Python code and solves Python-specific problems",
-    model=OpenAIResponses(id="gpt-5.2"),
-    instructions=[
-        "You are a Python expert.",
-        "Write idiomatic, well-structured Python code.",
-        "Follow PEP 8 and use type hints.",
-    ],
+python = Agent(
+    name="Python expert",
+    id="python",
+    model="openai:gpt-6.1-terra",
+    role="Show a short Python function and an example call.",
 )
-
-general_agent = Agent(
-    name="General Assistant",
-    role="Handles general questions that do not match a specialist",
-    model=OpenAIResponses(id="gpt-5.2"),
-    instructions=[
-        "You are a helpful general assistant.",
-        "Answer questions clearly and concisely.",
-        "If the question is about SQL or Python, still do your best.",
-    ],
+general = Agent(
+    name="General assistant",
+    id="general",
+    model="openai:gpt-6.1-terra",
+    role="Answer other questions with two practical tips.",
 )
-
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
 
 team = Team(
-    name="Dev Help Router",
     mode=TeamMode.route,
-    model=OpenAIResponses(id="gpt-5.2"),
-    members=[sql_agent, python_agent, general_agent],
-    instructions=[
-        "You route questions to the right expert.",
-        "- SQL or database questions -> SQL Expert",
-        "- Python questions -> Python Expert",
-        "- Everything else -> General Assistant",
-        "When in doubt, route to the General Assistant.",
-    ],
+    model="openai:gpt-6.1-terra",
+    members=[sql, python, general],
+    determine_input_for_members=False,
+    instructions="""\
+Choose the SQL expert for database queries and the Python expert for Python.
+Route everything else to the General assistant.
+""",
     show_members_responses=True,
-    markdown=True,
 )
 
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
-    # SQL question
     team.print_response(
-        "Write a query to find the top 10 customers by total order value, "
-        "joining the customers and orders tables.",
+        "In SQL, rank customers by total spend using customers(id, name) and "
+        "orders(customer_id, total).",
         stream=True,
     )
-
-    print("\n" + "=" * 60 + "\n")
-
-    # General question (fallback)
-    team.print_response(
-        "What are some good practices for code review?",
-        stream=True,
-    )
+    team.print_response("How can I give useful feedback in code review?", stream=True)

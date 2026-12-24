@@ -1,71 +1,36 @@
-"""
-Basic Coordinate Mode Example
-
-Demonstrates the default `mode=coordinate` where the team leader:
-1. Analyzes the user's request
-2. Selects the most appropriate member agent(s)
-3. Crafts specific tasks for each selected member
-4. Synthesizes member responses into a final answer
-
-"""
+"""Pass a researcher's notes to a writer for a short explanation."""
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
-from agno.team.mode import TeamMode
-from agno.team.team import Team
-
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
+from agno.team import Team, TeamMode
 
 researcher = Agent(
     name="Researcher",
-    role="Research specialist who finds and summarizes information",
-    model=OpenAIResponses(id="gpt-5.2"),
-    instructions=[
-        "You are a research specialist.",
-        "Provide clear, factual summaries on any topic.",
-        "Organize findings with structure and cite limitations.",
-    ],
+    id="researcher",
+    model="openai:gpt-6.1-terra",
+    role="Explain the purpose of each training stage in a sentence.",
 )
-
 writer = Agent(
     name="Writer",
-    role="Content writer who crafts polished, engaging text",
-    model=OpenAIResponses(id="gpt-5.2"),
-    instructions=[
-        "You are a skilled content writer.",
-        "Transform raw information into well-structured, readable text.",
-        "Use headers, bullet points, and clear prose.",
-    ],
+    id="writer",
+    model="openai:gpt-6.1-terra",
+    role="Turn the notes into an analogy for a first-year student.",
 )
-
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
 
 team = Team(
-    name="Research & Writing Team",
     mode=TeamMode.coordinate,
-    model=OpenAIResponses(id="gpt-5.2"),
+    model="openai:gpt-6.1-terra",
     members=[researcher, writer],
-    instructions=[
-        "You lead a research and writing team.",
-        "For informational requests, ask the Researcher to gather facts first,",
-        "then ask the Writer to polish the findings into a final piece.",
-        "Synthesize everything into a cohesive response.",
-    ],
+    instructions="""\
+Ask the Researcher for notes on the requested stages.
+Include those notes in the task you give the Writer.
+Keep the analogy and explain where it breaks down.
+""",
     show_members_responses=True,
-    markdown=True,
 )
-
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
     team.print_response(
-        "Write a brief overview of how large language models are trained, "
-        "covering pre-training, fine-tuning, and RLHF.",
+        "Explain pretraining, fine-tuning and reinforcement learning from human "
+        "feedback in plain English.",
         stream=True,
     )

@@ -1,73 +1,39 @@
-"""
-Task Mode with Tool-Equipped Agents
-
-Demonstrates task mode where member agents have real tools. The team leader
-creates tasks and delegates them to agents that use web search to gather
-information.
-
-Run: .venvs/demo/bin/python cookbook/03_teams/02_modes/tasks/06_task_mode_with_tools.py
-"""
+"""Pass a source URL from a web search task to a summarizer."""
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
-from agno.team.mode import TeamMode
-from agno.team.team import Team
-from agno.tools.duckduckgo import DuckDuckGoTools
+from agno.team import Team, TeamMode
+from agno.tools.websearch import WebSearchTools
 
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
-
-web_researcher = Agent(
-    name="Web Researcher",
-    role="Searches the web for current information",
-    model=OpenAIResponses(id="gpt-5-mini"),
-    tools=[DuckDuckGoTools()],
-    instructions=[
-        "You are a web researcher.",
-        "Use DuckDuckGo to search for current, relevant information.",
-        "Summarize findings clearly with key facts and sources.",
-    ],
+researcher = Agent(
+    name="Web researcher",
+    id="researcher",
+    model="openai:gpt-6.1-terra",
+    role="Use web search for the official Python documentation. Return a quote and URL.",
+    tools=[WebSearchTools(enable_news=False, fixed_max_results=3)],
 )
-
 summarizer = Agent(
     name="Summarizer",
-    role="Synthesizes information into clear summaries",
-    model=OpenAIResponses(id="gpt-5-mini"),
-    instructions=[
-        "You are an expert summarizer.",
-        "Take detailed information and distill it into a clear, structured summary.",
-        "Highlight the most important points.",
-    ],
+    id="summarizer",
+    model="openai:gpt-6.1-terra",
+    role="Use only the supplied findings. Keep the link with your explanation.",
 )
 
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
-
-research_team = Team(
-    name="Research Team",
+team = Team(
     mode=TeamMode.tasks,
-    model=OpenAIResponses(id="gpt-5.2"),
-    members=[web_researcher, summarizer],
-    instructions=[
-        "You are a research team leader.",
-        "For research requests:",
-        "1. Create search tasks for the Web Researcher to gather information.",
-        "2. Once research is done, create a task for the Summarizer to compile findings.",
-        "3. Set proper dependencies -- summarization depends on research being complete.",
-    ],
+    model="openai:gpt-6.1-terra",
+    members=[researcher, summarizer],
+    max_iterations=6,
+    instructions="""\
+Create and execute a lookup task for Web researcher.
+Once it finishes, put its ID in depends_on and copy the findings into a new task for Summarizer.
+Execute that task and return the summary, noting any missing evidence.
+""",
     show_members_responses=True,
-    markdown=True,
-    max_iterations=10,
 )
-
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    research_team.print_response(
-        "What are the latest developments in large language models in 2025? "
-        "Find recent news and provide a structured summary."
+    team.print_response(
+        "What does Python's asyncio.TaskGroup do when a child raises an exception? "
+        "Include the documentation URL.",
+        stream=True,
     )

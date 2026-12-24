@@ -1,90 +1,48 @@
-"""
-Async Task Mode Example
-
-Demonstrates task mode using the async API (arun / aprint_response).
-Useful for applications that need non-blocking execution, such as web servers.
-
-Run: .venvs/demo/bin/python cookbook/03_teams/02_modes/tasks/07_async_task_mode.py
-"""
+"""Await a team's plan, draft and review without blocking the caller."""
 
 import asyncio
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
-from agno.team.mode import TeamMode
-from agno.team.team import Team
-
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
+from agno.team import Team, TeamMode
 
 planner = Agent(
     name="Planner",
-    role="Creates structured plans and outlines",
-    model=OpenAIResponses(id="gpt-5-mini"),
-    instructions=[
-        "You are a planning specialist.",
-        "Create clear, actionable plans with numbered steps.",
-        "Consider dependencies between steps.",
-    ],
+    id="planner",
+    model="openai:gpt-6.1-terra",
+    role="Outline the new engineer's first week.",
 )
-
 executor = Agent(
-    name="Executor",
-    role="Implements plans and produces deliverables",
-    model=OpenAIResponses(id="gpt-5-mini"),
-    instructions=[
-        "You are an execution specialist.",
-        "Take a plan and produce the requested deliverable.",
-        "Be thorough and detailed in your output.",
-    ],
+    name="Checklist writer",
+    id="executor",
+    model="openai:gpt-6.1-terra",
+    role="Turn the plan into tasks with clear owners.",
 )
-
 reviewer = Agent(
     name="Reviewer",
-    role="Reviews deliverables for quality and completeness",
-    model=OpenAIResponses(id="gpt-5-mini"),
-    instructions=[
-        "You are a quality reviewer.",
-        "Check deliverables for completeness, accuracy, and quality.",
-        "Provide specific improvement suggestions.",
-    ],
+    id="reviewer",
+    model="openai:gpt-6.1-terra",
+    role="Check that every item has an owner and a visible result.",
 )
 
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
-
-project_team = Team(
-    name="Project Team",
+team = Team(
     mode=TeamMode.tasks,
-    model=OpenAIResponses(id="gpt-5.2"),
+    model="openai:gpt-6.1-terra",
     members=[planner, executor, reviewer],
-    instructions=[
-        "You are a project team leader.",
-        "For each request, follow this workflow:",
-        "1. Have the Planner create a plan",
-        "2. Have the Executor implement the plan",
-        "3. Have the Reviewer check the deliverable",
-        "Use task dependencies to enforce the correct ordering.",
-    ],
+    max_iterations=6,
+    instructions="""\
+Create and execute a planning task. Pass the completed plan to Checklist writer.
+Then give Reviewer the checklist in a new task.
+Return the revised checklist after all three tasks finish.
+""",
     show_members_responses=True,
-    markdown=True,
-    max_iterations=10,
 )
 
 
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
-async def main():
-    """Run multiple task-mode requests concurrently."""
-    # Single async call
-    response = await project_team.arun(
-        "Create a 5-step onboarding checklist for new software engineers "
-        "joining a startup. Include what to do in the first week."
+async def main() -> None:
+    response = await team.arun(
+        "Create a five-step onboarding checklist for a new engineer joining a small "
+        "team."
     )
-    print("--- Final Response ---")
     print(response.content)
 
 

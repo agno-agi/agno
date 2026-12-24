@@ -1,32 +1,41 @@
-# Test Log: cookbook/03_teams/02_modes/coordinate
+# Give members different tasks checks
 
+## 2026-12-24
+
+Each command shows the example entry point relative to the repository root. The offline replay ran each entry point twice in each of the development and demo environments with temporary state and simulated model responses. Network attempts were blocked. Tool inputs and service responses used local fixtures. Model choices, live services, output quality and latency remain unverified.
+
+Imports, Ruff formatting, lint, import order, scoped mypy and the cookbook pattern check passed.
 
 ### 01_basic.py
 
-**Status:** FAIL
+**Status:** PASS (offline)
 
-**Description:** Validation issue: style
+**Description:** Pass a researcher's notes to a writer for a short explanation.
 
-**Result:** Style: missing_docstring_underline | Run: completed
+`python cookbook/03_teams/02_modes/coordinate/01_basic.py`
 
----
+**Result:** The researcher returned notes. The writing task included them and the draft reached the leader.
 
 ### 02_with_tools.py
 
-**Status:** FAIL
+**Status:** PASS (offline)
 
-**Description:** Validation issue: style
+**Description:** Delegate news and stock lookup to members with different tools.
 
-**Result:** Style: missing_docstring_underline | Run: completed
+`python cookbook/03_teams/02_modes/coordinate/02_with_tools.py`
 
----
+**Result:** The Hacker News reader received two fixture titles. The other member received a price of 15.6250 from the quote tool. A separate missing-price case returned an unavailable result.
 
 ### 03_structured_output.py
 
-**Status:** FAIL
+**Status:** PASS (offline)
 
-**Description:** Validation issue: style
+**Description:** Combine two analysts’ findings in a typed company brief.
 
-**Result:** Style: missing_docstring_underline,import_after_first_section_banner | Run: completed
+`python cookbook/03_teams/02_modes/coordinate/03_structured_output.py`
 
----
+**Result:** Both analyst responses reached the leader. The script printed validated company, strength and risk fields.
+
+## Earlier checks
+
+An earlier style check required a docstring underline. The current cookbook format uses a short opening docstring.

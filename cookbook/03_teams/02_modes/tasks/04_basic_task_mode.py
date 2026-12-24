@@ -1,83 +1,43 @@
-"""
-Basic Task Mode Example
-
-Demonstrates a team in `mode=tasks` where the team leader autonomously:
-1. Decomposes a user goal into discrete tasks
-2. Assigns tasks to the most suitable member agent
-3. Executes tasks by delegating to members
-4. Collects results and provides a final summary
-
-Run: .venvs/demo/bin/python cookbook/03_teams/02_modes/tasks/04_basic_task_mode.py
-"""
+"""Let the leader plan a briefing and use a critic to improve it."""
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
-from agno.team.mode import TeamMode
-from agno.team.team import Team
-
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
+from agno.team import Team, TeamMode
 
 researcher = Agent(
     name="Researcher",
-    role="Research specialist who finds information on topics",
-    model=OpenAIResponses(id="gpt-5-mini"),
-    instructions=[
-        "You are a research specialist.",
-        "When given a topic, provide a clear, concise summary of key facts.",
-        "Always cite what you know and be honest about limitations.",
-    ],
+    id="researcher",
+    model="openai:gpt-6.1-terra",
+    role="Explain one capability and one limitation of a quantum computer.",
 )
-
 writer = Agent(
     name="Writer",
-    role="Content writer who creates well-structured text",
-    model=OpenAIResponses(id="gpt-5-mini"),
-    instructions=[
-        "You are a skilled content writer.",
-        "Take provided information and craft it into polished, engaging text.",
-        "Use clear structure with headers and bullet points when appropriate.",
-    ],
+    id="writer",
+    model="openai:gpt-6.1-terra",
+    role="Use a concrete example for a nontechnical audience.",
 )
-
 critic = Agent(
     name="Critic",
-    role="Quality reviewer who provides constructive feedback",
-    model=OpenAIResponses(id="gpt-5-mini"),
-    instructions=[
-        "You are a constructive critic.",
-        "Review content for accuracy, clarity, and completeness.",
-        "Provide specific, actionable feedback.",
-    ],
+    id="critic",
+    model="openai:gpt-6.1-terra",
+    role="Flag claims that confuse an experiment with a practical application.",
 )
 
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
-
-content_team = Team(
-    name="Content Creation Team",
+team = Team(
     mode=TeamMode.tasks,
-    model=OpenAIResponses(id="gpt-5.2"),
+    model="openai:gpt-6.1-terra",
     members=[researcher, writer, critic],
-    instructions=[
-        "You are a content creation team leader.",
-        "Break down the user's request into research, writing, and review tasks.",
-        "Assign each task to the most appropriate team member.",
-        "After all tasks are complete, synthesize the results into a final response.",
-    ],
+    max_iterations=6,
+    instructions="""\
+Choose the tasks needed for the brief and assign them to members.
+Pass completed findings to the next member in the task description.
+Have Critic check the draft before you publish the revised briefing.
+""",
     show_members_responses=True,
-    markdown=True,
-    max_iterations=10,
 )
-
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    content_team.print_response(
-        "Write a short briefing on the current state of quantum computing, "
-        "covering recent breakthroughs, key challenges, and potential near-term applications."
+    team.print_response(
+        "Prepare a two-paragraph briefing on quantum computing for a school science "
+        "club.",
+        stream=True,
     )

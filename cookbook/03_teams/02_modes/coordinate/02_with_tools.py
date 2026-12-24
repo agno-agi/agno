@@ -1,71 +1,38 @@
-"""
-Coordinate Mode with Tools
-
-Demonstrates coordination where member agents have specialized tools.
-The team leader delegates to the right member based on what tools are needed.
-
-"""
+"""Delegate news and stock lookup to members with different tools."""
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
-from agno.team.mode import TeamMode
-from agno.team.team import Team
-from agno.tools.duckduckgo import DuckDuckGoTools
+from agno.team import Team, TeamMode
 from agno.tools.hackernews import HackerNewsTools
+from agno.tools.yfinance import YFinanceTools
 
-# ---------------------------------------------------------------------------
-# Tools
-# ---------------------------------------------------------------------------
-
-hn_researcher = Agent(
-    name="HackerNews Researcher",
-    role="Searches and summarizes stories from Hacker News",
-    model=OpenAIResponses(id="gpt-5.2"),
-    tools=[HackerNewsTools()],
-    instructions=[
-        "You search Hacker News for relevant stories.",
-        "Provide titles, scores, and brief summaries of what you find.",
-    ],
+news = Agent(
+    name="News reader",
+    id="news",
+    model="openai:gpt-6.1-terra",
+    role="Get the top three Hacker News stories. Return titles and links.",
+    tools=[HackerNewsTools(enable_get_user_details=False)],
 )
-
-web_searcher = Agent(
-    name="Web Searcher",
-    role="Searches the web for general information",
-    model=OpenAIResponses(id="gpt-5.2"),
-    tools=[DuckDuckGoTools()],
-    instructions=[
-        "You search the web for relevant information.",
-        "Provide concise summaries with key facts.",
-    ],
+finance = Agent(
+    name="Price checker",
+    id="finance",
+    model="openai:gpt-6.1-terra",
+    role="Look up the requested ticker and report the price or a missing quote.",
+    tools=[YFinanceTools(enable_stock_price=True)],
 )
-
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
 
 team = Team(
-    name="News Research Team",
     mode=TeamMode.coordinate,
-    model=OpenAIResponses(id="gpt-5.2"),
-    members=[hn_researcher, web_searcher],
-    instructions=[
-        "You lead a news research team.",
-        "For tech/startup topics, use the HackerNews Researcher.",
-        "For broader topics, use the Web Searcher.",
-        "You can use both when a comprehensive view is needed.",
-        "Synthesize findings into a clear summary.",
-    ],
+    model="openai:gpt-6.1-terra",
+    members=[news, finance],
+    instructions="""\
+Ask the News reader for headlines and the Price checker for the quote.
+Keep the two results separate. Avoid implying a link between them.
+""",
     show_members_responses=True,
-    markdown=True,
 )
-
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
     team.print_response(
-        "What are the latest developments in AI agents? "
-        "Check both Hacker News and the web.",
+        "Show the top three Hacker News headlines and the latest available NVDA price.",
         stream=True,
     )
