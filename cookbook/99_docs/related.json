@@ -4,8 +4,17 @@
     "cookbook/05_agent_os/05_human_in_the_loop/with_approval_record.py",
     "cookbook/99_docs/agent_os/approvals_app.py"
   ],
+  "agent-os/background-execution/durable-queue": [
+    "cookbook/05_agent_os/background_tasks/durable_queue.py"
+  ],
   "agent-os/background-execution/hitl-continuations": [
     "cookbook/05_agent_os/background_tasks/durable_continue.py"
+  ],
+  "agent-os/background-execution/operations": [
+    "cookbook/05_agent_os/background_tasks/durable_queue.py"
+  ],
+  "agent-os/background-execution/overview": [
+    "cookbook/05_agent_os/background_tasks/durable_queue.py"
   ],
   "agent-os/interfaces/msteams": [
     "cookbook/05_agent_os/33_msteams/authorize_senders.py"
@@ -59,6 +68,10 @@
     "cookbook/06_coding_agents/claude-agent-sdk/continue_from/04_background_continue.py",
     "cookbook/06_coding_agents/claude-agent-sdk/continue_from/06_recover_failed_tool_run.py",
     "cookbook/06_coding_agents/claude-agent-sdk/continue_from/07_subagent_checkpoints.py"
+  ],
+  "agent-os/operations/overview": [
+    "cookbook/05_agent_os/04_run_lifecycle/background_run.py",
+    "cookbook/05_agent_os/04_run_lifecycle/cancel_run.py"
   ],
   "agent-os/overview": [
     "cookbook/99_docs/agent_os/support_server.py"
@@ -121,7 +134,10 @@
     "cookbook/05_agent_os/08_os_config/yaml_config.py"
   ],
   "agent-os/usage/hitl": [
-    "cookbook/05_agent_os/05_human_in_the_loop/basic.py"
+    "cookbook/05_agent_os/05_human_in_the_loop/basic.py",
+    "cookbook/05_agent_os/05_human_in_the_loop/external_execution.py",
+    "cookbook/05_agent_os/05_human_in_the_loop/team_approval.py",
+    "cookbook/05_agent_os/05_human_in_the_loop/user_input.py"
   ],
   "agent-os/usage/interfaces/a2a/agent-with-tools": [
     "cookbook/99_docs/agent_os/finance_agent.py"
@@ -281,6 +297,12 @@
     "cookbook/99_docs/agent_os/release_editor.py",
     "cookbook/99_docs/agent_os/release_revision.py"
   ],
+  "background-execution/overview": [
+    "cookbook/02_agents/14_advanced/background_execution.py",
+    "cookbook/02_agents/14_advanced/background_execution_structured.py",
+    "cookbook/02_agents/14_advanced/background_streaming_resume.py",
+    "cookbook/02_agents/14_advanced/redis_event_stream_resume.py"
+  ],
   "context/agent/datetime-instructions": [
     "cookbook/02_agents/03_context_management/instructions.py"
   ],
@@ -357,6 +379,10 @@
   "examples/tools/mcp/parallel": [
     "cookbook/91_tools/mcp/parallel.py"
   ],
+  "guardrails/included/openai-moderation": [
+    "cookbook/02_agents/08_guardrails/openai_moderation.py",
+    "cookbook/03_teams/18_guardrails/openai_moderation.py"
+  ],
   "guardrails/included/pii": [
     "cookbook/02_agents/08_guardrails/pii_detection.py",
     "cookbook/03_teams/18_guardrails/pii_detection.py"
@@ -366,11 +392,20 @@
     "cookbook/03_teams/18_guardrails/prompt_injection.py",
     "cookbook/04_workflows/06_advanced_concepts/guardrails/prompt_injection.py"
   ],
+  "guardrails/overview": [
+    "cookbook/02_agents/08_guardrails/mixed_hooks.py"
+  ],
+  "guardrails/usage/agent/openai-moderation": [
+    "cookbook/02_agents/08_guardrails/openai_moderation.py"
+  ],
   "guardrails/usage/agent/pii-detection": [
     "cookbook/02_agents/08_guardrails/pii_detection.py"
   ],
   "guardrails/usage/agent/prompt-injection": [
     "cookbook/02_agents/08_guardrails/prompt_injection.py"
+  ],
+  "guardrails/usage/team/openai-moderation": [
+    "cookbook/03_teams/18_guardrails/openai_moderation.py"
   ],
   "guardrails/usage/team/pii-detection": [
     "cookbook/03_teams/18_guardrails/pii_detection.py"
@@ -465,8 +500,33 @@
   "hitl/user-input": [
     "cookbook/02_agents/10_human_in_the_loop/user_input_required.py"
   ],
+  "hooks/overview": [
+    "cookbook/02_agents/09_hooks/input_transformation_pre_hook.py",
+    "cookbook/03_teams/13_hooks/post_hook_output.py"
+  ],
+  "hooks/usage/agent/input-transformation-pre-hook": [
+    "cookbook/02_agents/09_hooks/input_transformation_pre_hook.py"
+  ],
   "hooks/usage/agent/input-validation-pre-hook": [
     "cookbook/02_agents/09_hooks/pre_hook_input.py"
+  ],
+  "hooks/usage/agent/output-transformation-post-hook": [
+    "cookbook/02_agents/09_hooks/output_transformation_post_hook.py"
+  ],
+  "hooks/usage/agent/output-validation-post-hook": [
+    "cookbook/02_agents/09_hooks/post_hook_output.py"
+  ],
+  "hooks/usage/team/input-transformation-pre-hook": [
+    "cookbook/03_teams/13_hooks/pre_hook_input.py"
+  ],
+  "hooks/usage/team/input-validation-pre-hook": [
+    "cookbook/03_teams/13_hooks/pre_hook_input.py"
+  ],
+  "hooks/usage/team/output-transformation-post-hook": [
+    "cookbook/03_teams/13_hooks/post_hook_output.py"
+  ],
+  "hooks/usage/team/output-validation-post-hook": [
+    "cookbook/03_teams/13_hooks/post_hook_output.py"
   ],
   "input-output/structured-input/team": [
     "cookbook/03_teams/04_structured_input_output/input_formats.py",
@@ -675,6 +735,9 @@
   ],
   "models/providers/cloud/vertexai-claude/usage/tool-use": [
     "cookbook/90_models/vertexai/claude/tool_use.py"
+  ],
+  "models/providers/gateways/aimlapi/overview": [
+    "cookbook/90_models/aimlapi/basic.py"
   ],
   "models/providers/gateways/cerebras-openai/overview": [
     "cookbook/90_models/cerebras_openai/basic.py"
@@ -1040,6 +1103,9 @@
   "models/providers/gateways/requesty/usage/tool-use": [
     "cookbook/90_models/requesty/tool_use.py"
   ],
+  "models/providers/gateways/sambanova/overview": [
+    "cookbook/90_models/sambanova/basic.py"
+  ],
   "models/providers/gateways/siliconflow/overview": [
     "cookbook/90_models/siliconflow/basic.py"
   ],
@@ -1085,6 +1151,9 @@
   "models/providers/gateways/together/usage/tool-use": [
     "cookbook/90_models/together/tool_use.py"
   ],
+  "models/providers/gateways/tuning-engines/overview": [
+    "cookbook/90_models/tuning_engines/basic.py"
+  ],
   "models/providers/local/llama-cpp/overview": [
     "cookbook/90_models/llama_cpp/basic.py"
   ],
@@ -1102,6 +1171,9 @@
   ],
   "models/providers/local/llama-cpp/usage/tool-use-stream": [
     "cookbook/90_models/llama_cpp/tool_use.py"
+  ],
+  "models/providers/local/llmman/overview": [
+    "cookbook/90_models/llmman/basic.py"
   ],
   "models/providers/local/llmman/usage/basic": [
     "cookbook/90_models/llmman/basic.py"
@@ -1516,6 +1588,9 @@
   "models/providers/native/google/usage/video-input-local-file-upload": [
     "cookbook/90_models/google/gemini/video_input_local_file_upload.py"
   ],
+  "models/providers/native/inception/overview": [
+    "cookbook/90_models/inception/basic.py"
+  ],
   "models/providers/native/inception/usage/basic": [
     "cookbook/90_models/inception/basic.py"
   ],
@@ -1800,6 +1875,10 @@
   "models/providers/native/xiaomi/usage/tool-use": [
     "cookbook/90_models/xiaomi/tool_use.py"
   ],
+  "models/providers/openai-like": [
+    "cookbook/90_models/openai_like/chat_completions.py",
+    "cookbook/90_models/openai_like/open_responses.py"
+  ],
   "multimodal/agent/usage/audio-input-output": [
     "cookbook/02_agents/12_multimodal/audio_input_output.py"
   ],
@@ -1880,12 +1959,22 @@
   "observability/traceloop": [
     "cookbook/24_observability/traceloop_op.py"
   ],
+  "reference/models/n1n": [
+    "cookbook/90_models/n1n/basic.py",
+    "cookbook/90_models/n1n/tool_use.py"
+  ],
   "reference/models/ollama-responses": [
     "cookbook/90_models/ollama/responses/basic.py"
+  ],
+  "reference/models/open-responses": [
+    "cookbook/90_models/openai_like/open_responses.py"
   ],
   "reference/models/openrouter-responses": [
     "cookbook/90_models/openrouter/responses/basic.py",
     "cookbook/90_models/openrouter/responses/fallback.py"
+  ],
+  "run-cancellation/overview": [
+    "cookbook/05_agent_os/04_run_lifecycle/cancel_run.py"
   ],
   "run-cancellation/team-cancel-run": [
     "cookbook/03_teams/14_run_control/cancel_run.py"
@@ -2082,6 +2171,12 @@
     "cookbook/23_data_labeling/_03_text_extraction/nested.py",
     "cookbook/23_data_labeling/_03_text_extraction/with_confidence.py"
   ],
+  "workflows/early-stop": [
+    "cookbook/04_workflows/06_advanced_concepts/early_stopping/early_stop_basic.py",
+    "cookbook/04_workflows/06_advanced_concepts/early_stopping/early_stop_condition.py",
+    "cookbook/04_workflows/06_advanced_concepts/early_stopping/early_stop_loop.py",
+    "cookbook/04_workflows/06_advanced_concepts/early_stopping/early_stop_parallel.py"
+  ],
   "workflows/hitl/human-review": [
     "cookbook/04_workflows/08_human_in_the_loop/output_review/04_conditional_output_review.py",
     "cookbook/05_agent_os/05_human_in_the_loop/workflow_hitl.py"
@@ -2113,6 +2208,9 @@
   ],
   "workflows/usage/condition-with-list-of-steps": [
     "cookbook/04_workflows/02_conditional_execution/condition_with_list.py"
+  ],
+  "workflows/usage/early-stop-workflow": [
+    "cookbook/04_workflows/06_advanced_concepts/early_stopping/early_stop_report.py"
   ],
   "workflows/usage/examples/router-choices/dynamic-selector": [
     "cookbook/04_workflows/05_conditional_branching/step_choices_parameter.py"

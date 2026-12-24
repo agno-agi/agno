@@ -1,5 +1,15 @@
 # Documentation guide runs
 
+### Background jobs, approvals, hooks, workflow stops and model settings · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Regenerated the index from the pinned documentation and checked the same associations on a temporary copy with the companion changes applied.
+
+**Result:** The 2,607 pages link to 1,949 distinct local files. The 28 new guides and three additional examples for the human review guide account for 42 new references. All 42 remained discoverable without the added mappings. In the workshop scripts, twelve paths needed no key and one used a simulated report. An isolated PostgreSQL job returned the same saved answer after starting a fresh AgentOS instance.
+
+---
+
 ### Blocking and masking input · 24 December 2026
 
 **Status:** PASS (offline)
