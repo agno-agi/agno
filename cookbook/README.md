@@ -28,6 +28,9 @@ Hundreds of examples. Copy, paste, run.
 ### I want to deploy and manage agents
 [05_agent_os](./05_agent_os) — Deploy to web APIs, Slack, WhatsApp, and more. The control plane for your agent systems.
 
+### I want to manage ongoing work
+[08_company_os](./08_company_os) — Give AgentOS a Goal, manage a Project and review release notes on demand.
+
 ---
 
 ## Deep Dives
@@ -106,8 +109,8 @@ Preview the reviewed examples in a folder before you run them. The runner skips
 unlisted scripts and excludes paid model calls from the default batch.
 
 ```bash
-python cookbook/scripts/cookbook_runner.py cookbook/05_agent_os/30_company --dry-run
-python cookbook/scripts/cookbook_runner.py cookbook/05_agent_os/30_company --batch --json-report .context/cookbook-run.json
+python cookbook/scripts/cookbook_runner.py cookbook/08_company_os -r --dry-run
+python cookbook/scripts/cookbook_runner.py cookbook/08_company_os -r --batch --json-report .context/cookbook-run.json
 ```
 
 Add `--include-models` to both commands to include reviewed model examples.

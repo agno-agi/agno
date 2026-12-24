@@ -1,0 +1,10 @@
+# Company OS checks
+
+24 December 2026
+
+| Lesson | Result | Environment |
+| --- | --- | --- |
+| [Your first Goal](01_getting_started/TEST_LOG.md) | PASS | Local HTTP and SQLite across restarts |
+| [Manage Goals](02_goals/TEST_LOG.md) | PASS | Offline SQLite |
+| [Manage Projects](03_projects/TEST_LOG.md) | PASS | Offline SQLite |
+| [Review a release](06_routines/TEST_LOG.md) | PASS | Local HTTP, SQLite and one live OpenAI review |

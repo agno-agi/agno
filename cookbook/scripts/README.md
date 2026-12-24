@@ -3,8 +3,8 @@
 From the repository root, preview a folder before running it.
 
 ~~~bash
-python cookbook/scripts/cookbook_runner.py cookbook/05_agent_os/30_company --dry-run
-python cookbook/scripts/cookbook_runner.py cookbook/05_agent_os/30_company --batch
+python cookbook/scripts/cookbook_runner.py cookbook/08_company_os -r --dry-run
+python cookbook/scripts/cookbook_runner.py cookbook/08_company_os -r --batch
 ~~~
 
 A folder needs an explicit mode. Use `--dry-run` to see each decision and its reason, or `--list` to print only the selected paths. Neither mode imports or executes the examples. Use `-r` for subfolders and `--pattern '*.py'` to filter filenames. A pattern can only narrow the selection.
@@ -19,7 +19,7 @@ python cookbook/scripts/cookbook_runner.py cookbook/02_agents/01_quickstart --ba
 For a single reviewed script, pass its path directly. This bypasses the batch list and can make paid calls or change data. Run interactive examples directly with Python because the runner closes standard input.
 
 ~~~bash
-python cookbook/scripts/cookbook_runner.py cookbook/05_agent_os/30_company/01_manage_goals.py
+python cookbook/scripts/cookbook_runner.py cookbook/08_company_os/02_goals/manage_goals.py
 ~~~
 
 ## Results

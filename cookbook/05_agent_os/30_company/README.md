@@ -5,7 +5,7 @@ PostgreSQL is supported for production, with the same sync and async methods.
 
 | File | What it teaches |
 | --- | --- |
-| `01_manage_goals.py` | Create two owners' Goals, list unscoped or by owner, soft-delete, inspect and restore. |
+| [Manage Goals](../../08_company_os/02_goals/) | Create two owners' Goals, list unscoped or by owner, soft-delete, inspect and restore. |
 | [`07_heartbeat.py`](07_heartbeat.py) | Read a Source, check its last read time and deduplicate a Task across scans without a model call. |
 | [`10_customer_feedback/`](10_customer_feedback/README.md) | Live GPT-6.1 Sol feedback review, human acceptance, and a saved product brief through the AgentOS UI. |
 | `21_github_source.py` | A GitHub repository's issues as a Source: a Routine on Mini Agent proposes Tasks with an issue link as evidence, and a second run proposes nothing twice. With `--chat`, a person asks Super Agent to monitor the repository and it creates the Goal, the Source and the Routine. Needs PostgreSQL and `OPENAI_API_KEY`. |
@@ -16,7 +16,7 @@ PostgreSQL is supported for production, with the same sync and async methods.
 Run with the development environment:
 
 ```bash
-.venv/bin/python cookbook/05_agent_os/30_company/01_manage_goals.py
+.venv/bin/python cookbook/08_company_os/02_goals/manage_goals.py
 ```
 
 ## Enable Goals
@@ -493,7 +493,7 @@ run the Routine can trigger it.
 
 | File | Demonstrates |
 | --- | --- |
-| `02_manage_projects.py` | Goal-contained Projects, owner filtering, explicit transitions, soft delete and restore. |
+| [Manage Projects](../../08_company_os/03_projects/) | Goal-contained Projects, owner filtering, explicit transitions, soft delete and restore. |
 | `03_manage_tasks.py` | Backlog proposals, executor acceptance, frozen scope, rescoping, review and completion. |
 | `18_work_without_a_goal.py` | A Task with no Goal in the Default Project, a Project with no Goal, and what the Default Project refuses. |
 | `20_task_handoff.py` | One Task hands its work to the next: a handoff note in its folder, and the next Task created with the first attached. No model call. |
@@ -2054,11 +2054,9 @@ ten minutes. Transport is bounded to one minute. Delivery remains at least once
 across a crash after sending but before recording its receipt; interfaces do not
 provide a common transactional delivery guarantee.
 
-Run `08_custom_routines.py` to create a Routine with `skills=["scan-sources", "propose-task"]`
-and release-specific instructions. Index its local release notes, then add an attributed
-website through `CompanyTools`.
-The example is offline; the integration tests execute custom and search-style
-Routines through the scheduler and durable queue on all four SQL adapters.
+[Review a release](../../08_company_os/06_routines/) with the
+`scan-sources` and `propose-task` skills. The reviewer reads local release
+notes and proposes an installation guide update for a human to review.
 
 A Routine can supply instructions, skills, a template, or a combination. Agno copies
 the selected skills into the scheduled message in list order, followed by the
@@ -2145,10 +2143,6 @@ the executor's cancel route, with the same Routine scopes as pause and resume pl
 the caller's run permission on the executor. It returns 409 when no run is running.
 The schedule run then records `cancelled` with the error `Run was cancelled`; a
 cancelled run is not retried and does not count as a failed Routine.
-
-`08_custom_routines.py` demonstrates on-demand declaration, single read, pause,
-resume, and adding/removing a cron without calling a model.
-
 
 ## Named arguments for Company mutations
 
