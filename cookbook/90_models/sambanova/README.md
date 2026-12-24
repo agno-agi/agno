@@ -1,46 +1,16 @@
-# Sambanova Cookbook
+# SambaNova
 
-> Note: Fork and clone this repository if needed
+Set `SAMBANOVA_API_KEY` and confirm your account can use `Meta-Llama-3.3-70B-Instruct`. Each invocation sends one model request and can incur charges.
 
-### 1. Create and activate a virtual environment
-
-```shell
-python3 -m venv ~/.venvs/aienv
-source ~/.venvs/aienv/bin/activate
-```
-
-### 2. Export your `SAMBANOVA_API_KEY`
-
-```shell
-export SAMBANOVA_API_KEY=***
-```
-
-### 3. Install libraries
-
-```shell
-uv pip install -U openai agno
-```
-
-### 4. Run basic Agent
-
-```shell
+```sh
+uv pip install agno openai
 python cookbook/90_models/sambanova/basic.py
 ```
-## Disclaimer:
 
-Sambanova does not support all OpenAIChat features. The following features are not yet supported and will be ignored:
+The default streams a two-sentence mystery. Add `--buffered` to wait for the full reply. Add `--async` to use the asynchronous client. Combine both options to see how a buffered async call behaves.
 
-- logprobs
-- top_logprobs
-- n
-- presence_penalty
-- frequency_penalty
-- logit_bias
-- tools
-- tool_choice
-- parallel_tool_calls
-- seed
-- stream_options: include_usage
-- response_format
+```sh
+python cookbook/90_models/sambanova/basic.py --async --buffered
+```
 
-Please refer to https://community.sambanova.ai/t/open-ai-compatibility/195 for more information.
+For a retry example, see [retry.py](retry.py). Check [SambaNova’s compatibility notes](https://community.sambanova.ai/t/open-ai-compatibility/195) before adding request options for another provider.

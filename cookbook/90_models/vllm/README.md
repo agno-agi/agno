@@ -108,7 +108,7 @@ python cookbook/90_models/vllm/structured_output.py
 
 The second example prints a movie script as JSON. Change the story idea to try a different plot.
 
-[Code generation](code_generation.py) uses DeepSeek Coder. Serve the model named in the script first.
+[Code generation](code_generation.py) uses a separate DeepSeek Coder server. See [Generate a Python function](#generate-a-python-function) below.
 
 [Chat history](db.py) recalls a workshop room in the same session. [Memory](memory.py) saves a lunch preference for a second session. Both use the Qwen model served above and remove their temporary SQLite databases on exit. Enable tool calling for memory.
 
@@ -119,6 +119,22 @@ python cookbook/90_models/vllm/memory.py
 ```
 
 [Retry](retry.py) takes the served model ID. Run `python cookbook/90_models/vllm/retry.py Qwen/Qwen2.5-7B-Instruct`. Add `--no-retries` to disable Agno’s retries.
+
+### Generate a Python function
+
+Run this server on a host supported by vLLM. The first launch may download the weights. This example uses a separate local port to avoid conflicts with the Qwen server.
+
+```sh
+vllm serve deepseek-ai/deepseek-coder-6.7b-instruct --host 127.0.0.1 --port 8001
+```
+
+In a second terminal, keep the Python environment active. Use the placeholder key only for a local server without authentication.
+
+```sh
+VLLM_API_KEY=local VLLM_BASE_URL=http://127.0.0.1:8001/v1 python cookbook/90_models/vllm/code_generation.py
+```
+
+The script only prints the proposed function. Check the first two values and look for 55 at index ten. Try requesting a recursive implementation and compare the memory requirements.
 
 ### Embeddings
 

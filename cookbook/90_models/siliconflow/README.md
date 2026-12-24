@@ -9,7 +9,9 @@ python3 -m venv ~/.venvs/aienv
 source ~/.venvs/aienv/bin/activate
 ```
 
-### 2. Export your `SILICONFLOW_API_KEY`
+### 2. Match your API key to the endpoint
+
+[Basic](basic.py) and [structured output](structured_output.py) use the adapter’s default `api.siliconflow.cn` endpoint. The [tool example](tool_use.py) uses `api.siliconflow.com` for a global account. Use separate shells or change the key before switching endpoints.
 
 ```shell
 export SILICONFLOW_API_KEY=***
@@ -29,9 +31,10 @@ python cookbook/90_models/siliconflow/basic.py
 
 ### 5. Run Agent with Tools
 
-The agent sends a search query through DDGS. Model requests can incur charges. Check the release date against the linked Python page, then try another version.
+Use a [global account](https://cloud.siliconflow.com) key for this example. Set `SILICONFLOW_MODEL_ID` to an enabled model that supports function calling. The agent can request up to three search results through DDGS. Hosted requests can incur charges. Compare the answer with the linked Python release page, then try another version.
 
 ```shell
+export SILICONFLOW_MODEL_ID="your-global-tool-model"
 python cookbook/90_models/siliconflow/tool_use.py
 ```
 

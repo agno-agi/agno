@@ -99,10 +99,25 @@ database - one token file cannot hold a session each. Same two keys as above:
 python cookbook/90_models/xai/oauth_multi_user.py
 ```
 
-## Inspect a market briefing
+## Search the web with xAI Responses
 
-The example sends requests to xAI and Yahoo Finance. Model calls can incur charges. Check the dates, prices and analyst views against the returned data. Try a different ticker.
+Use `XAI_API_KEY` for access to Grok 4.6 and the hosted web search tool. Model and search requests can incur charges. Run one example and compare the publication dates with the cited reports.
 
-```shell
-python cookbook/90_models/xai/finance_agent.py
+```sh
+python cookbook/90_models/xai/live_search_agent.py
+python cookbook/90_models/xai/live_search_agent_stream.py
 ```
+
+[Read the completed result](live_search_agent.py) to inspect returned source URLs or see when none were supplied. [Stream the same request](live_search_agent_stream.py) to see the answer as it arrives. Citations depend on the provider’s response.
+
+## Compare reports with tool use
+
+Both examples use Grok 4.3 and can contact Yahoo Finance for TSLA data. Model requests can incur charges. Quotes may be delayed. Check source dates and distinguish analyst views from company figures.
+
+```sh
+uv pip install yfinance
+python cookbook/90_models/xai/finance_agent.py
+python cookbook/90_models/xai/reasoning_agent.py
+```
+
+The [first example](finance_agent.py) streams a briefing. The [second](reasoning_agent.py) gives the model planning and analysis tools and prints the names of the tools it used. Change the ticker and compare the calls.

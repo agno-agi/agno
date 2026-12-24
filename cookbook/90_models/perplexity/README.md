@@ -18,7 +18,7 @@ export PERPLEXITY_API_KEY=***
 ### 3. Install libraries
 
 ```shell
-uv pip install -U ddgs duckdb agno
+uv pip install -U openai ddgs duckdb agno
 ```
 
 ### 4. Run basic Agent
@@ -27,9 +27,9 @@ uv pip install -U ddgs duckdb agno
 python cookbook/90_models/perplexity/basic.py
 ```
 
-### 5. Run Agent with Tools
+### 5. Search for recent headlines
 
-- Web Search
+Sonar Pro handles the search in the provider request. Requests can incur charges. Compare the two publication dates and check the source links, then try another country.
 
 ```shell
 python cookbook/90_models/perplexity/web_search.py

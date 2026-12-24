@@ -35,3 +35,9 @@
 **Description:** Imported the script and used scripted replies in isolated development and demo interpreters. Both environments loaded the provider adapter. Intercepted SDK requests in the demo environment confirmed JSON object mode. A simulated HTTP 404 propagated.
 
 **Result:** A valid movie script printed as JSON. Incomplete fields and simulated model failures raised errors. Live model access and provider behavior remain unverified.
+
+## 2026-12-24 · Offline provider checks
+
+**Status:** PASS offline. Imported without credentials and ran every script twice in both development and demo environments. The provider SDK used simulated HTTP responses with network access blocked. Remote data and model output were simulated. No live provider or answer quality checks.
+
+- `python cookbook/90_models/siliconflow/tool_use.py` — Checked the global endpoint and model selection. Three results were requested and the fixture headline reached the model. Missing model ID stopped before sending.

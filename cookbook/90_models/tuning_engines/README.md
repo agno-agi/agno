@@ -1,23 +1,19 @@
 # Tuning Engines Cookbook
 
-Tuning Engines exposes an OpenAI-compatible endpoint for teams that want Agno
-agents to run through a governed AI control plane. Agno owns the agent behavior,
-tools, memory, and orchestration. Tuning Engines centralizes model access,
-policy checks, audit logs, traces, and usage/cost reporting.
+Send a prompt through the model alias enabled for your team.
 
 ## 1. Create an inference key
 
-Create a Tuning Engines inference key and enable the model alias you want the
-agent to use.
+Choose an [inference key](https://app.tuningengines.com/docs/inference-api) authorized for the model alias and role you want to use. Keep management credentials separate.
 
 ## 2. Export environment variables
 
 ```shell
-export TUNING_ENGINES_API_KEY=sk-te-your-inference-key
-export TUNING_ENGINES_MODEL=gpt-5.6-luna
+export TUNING_ENGINES_API_KEY="your-inference-key"
+export TUNING_ENGINES_MODEL="your-enabled-alias"
 ```
 
-If you run Tuning Engines behind a custom host, also set:
+For a custom deployment, configure your trusted inference endpoint.
 
 ```shell
 export TUNING_ENGINES_BASE_URL=https://your-host.example.com/v1
@@ -37,11 +33,4 @@ This request can incur charges. Look for suggestions to investigate a usage spik
 python cookbook/90_models/tuning_engines/basic.py
 ```
 
-The example uses the dedicated `TuningEngines` model provider:
-
-```python
-from agno.agent import Agent
-from agno.models.tuning_engines import TuningEngines
-
-agent = Agent(model=TuningEngines(id="gpt-5.6-luna"))
-```
+Compare the requested checks for request volume and prompt length. The script asks for an investigation plan using a hypothetical incident. It does not retrieve your tenant’s traces.

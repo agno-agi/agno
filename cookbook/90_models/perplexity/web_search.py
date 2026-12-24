@@ -1,9 +1,12 @@
 """Ask Perplexity for the latest US headlines."""
 
-from agno.agent import Agent
-from agno.models.perplexity import Perplexity
-
 if __name__ == "__main__":
+    from agno.agent import Agent
+    from agno.models.perplexity import Perplexity
+
     agent = Agent(model=Perplexity(id="sonar-pro"))
 
-    agent.print_response("What are the two biggest US news stories today?", stream=True)
+    agent.print_response(
+        "Summarize two US headlines from the past day. Include the publication date and source link for each.",
+        stream=True,
+    )

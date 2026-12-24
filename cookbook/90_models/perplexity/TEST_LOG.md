@@ -67,3 +67,9 @@
 
 Retrieval ran in the development environment. The demo environment lacks LanceDB, so it only imported the retrieval examples.
 Session examples ran in both environments.
+
+## 2026-12-24 · Offline provider checks
+
+**Status:** PASS offline. Imported without credentials and ran every script twice in both development and demo environments. The provider SDK used simulated HTTP responses with network access blocked. Remote data and model output were simulated. No live provider or answer quality checks.
+
+- `python cookbook/90_models/perplexity/web_search.py` — Captured a streamed Sonar Pro request for two dated headlines with source links. Search results were simulated.

@@ -42,3 +42,9 @@ A Python 3.12 check used `runpy.run_path` to import each file and execute its ma
 - `python cookbook/90_models/vllm/memory.py` — Simulated memory extraction and summaries. The dinner session received the preference stored in SQLite without the lunch transcript.
 
 Session examples ran in both environments.
+
+## 2026-12-24 · Offline provider checks
+
+**Status:** PASS offline. Imported without credentials and ran every script twice in both development and demo environments. The provider SDK used simulated HTTP responses with network access blocked. Remote data and model output were simulated. No live provider or answer quality checks.
+
+- `python cookbook/90_models/vllm/code_generation.py` — The DeepSeek Coder request used the configured loopback endpoint and included the space constraint. No generated code ran.

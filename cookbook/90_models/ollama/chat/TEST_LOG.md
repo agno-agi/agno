@@ -61,3 +61,14 @@ Each script imported without side effects and ran twice in isolated development 
 
 Retrieval ran in the development environment. The demo environment lacks LanceDB, so it only imported the retrieval examples.
 Session examples ran in both environments.
+
+## 2026-12-24 · Offline provider checks
+
+**Status:** PASS offline. Imported without credentials and ran every script twice in both development and demo environments. The provider SDK used simulated HTTP responses with network access blocked. Used the cached Ollama 0.6.2 client. All five local examples stopped before sending when a cloud key was set. Remote data and model output were simulated. No live provider or answer quality checks.
+
+- `python cookbook/90_models/ollama/chat/demo_deepseek_r1.py` — Captured the local DeepSeek R1 request for real roots. No generated code ran.
+- `python cookbook/90_models/ollama/chat/demo_phi4.py` — Verified the local Phi-4 model and the ten-word instruction.
+- `python cookbook/90_models/ollama/chat/demo_qwen.py` — The local model received a price and market cap from two simulated Yahoo Finance lookups.
+- `python cookbook/90_models/ollama/chat/ollama_cloud.py` — Checked the direct cloud endpoint, authentication header and model name. A missing key stopped before the request.
+- `python cookbook/90_models/ollama/chat/set_client.py` — The model reused the supplied Ollama client and contacted the simulated local endpoint.
+- `python cookbook/90_models/ollama/chat/set_temperature.py` — The same prompt went to one local model with temperatures 0.1 and 0.9.

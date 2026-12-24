@@ -1,18 +1,22 @@
-"""Collect a daily news digest with citations from xAI live search."""
-
-from agno.agent import Agent
-from agno.models.xai.xai import xAI
+"""Read a daily news digest and inspect the source links returned by xAI."""
 
 if __name__ == "__main__":
-    agent = Agent(
-        model=xAI(
-            id="grok-3",
-            search_parameters={
-                "mode": "on",
-                "max_search_results": 20,
-                "return_citations": True,
-            },
-        )
-    )
+    from agno.agent import Agent
+    from agno.models.xai import xAIResponses
 
-    agent.print_response("Provide me a digest of world news in the last 24 hours.")
+    agent = Agent(
+        model=xAIResponses(id="grok-4.6"),
+        tools=[{"type": "web_search"}],
+    )
+    prompt = (
+        "Search the web for two international news stories from the past 24 hours. "
+        "Include each publication date and cite the original reporting."
+    )
+    result = agent.run(prompt)
+    result.raise_for_status()
+    print(result.content)
+    if result.citations and result.citations.urls:
+        for source in result.citations.urls:
+            print(source.title or "Source", source.url)
+    else:
+        print("No source links were returned.")

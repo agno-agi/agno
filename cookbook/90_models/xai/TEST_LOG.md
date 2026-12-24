@@ -130,3 +130,12 @@ Each script imported without side effects and ran twice in isolated development 
 **Description:** Imported the script and used scripted replies in isolated development and demo interpreters. Both environments loaded the provider adapter. Intercepted SDK requests in the demo environment confirmed a JSON Schema format. A simulated HTTP 404 propagated.
 
 **Result:** A valid movie script printed as JSON. Incomplete fields and simulated model failures raised errors. Live model access and provider behavior remain unverified.
+
+## 2026-12-24 · Offline provider checks
+
+**Status:** PASS offline. Imported without credentials and ran every script twice in both development and demo environments. The provider SDK used simulated HTTP responses with network access blocked. Remote data and model output were simulated. No live provider or answer quality checks.
+
+- `python cookbook/90_models/xai/finance_agent.py` — Five simulated Yahoo Finance lookups supplied company details, price, fundamentals, analyst views and a headline to the final Grok request.
+- `python cookbook/90_models/xai/live_search_agent.py` — The Responses request enabled hosted search. Tested a returned citation URL and the no-citation fallback.
+- `python cookbook/90_models/xai/live_search_agent_stream.py` — The Responses stream supplied a text delta and a citation annotation. Both appeared in the output.
+- `python cookbook/90_models/xai/reasoning_agent.py` — Ran the local planning and analysis tools and five simulated finance lookups. Checked the printed list of tool names.

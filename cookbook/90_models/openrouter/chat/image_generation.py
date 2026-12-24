@@ -3,10 +3,10 @@
 from mimetypes import guess_extension
 from tempfile import NamedTemporaryFile
 
-from agno.agent import Agent
-from agno.models.openrouter import OpenRouter
-
 if __name__ == "__main__":
+    from agno.agent import Agent
+    from agno.models.openrouter import OpenRouter
+
     agent = Agent(
         model=OpenRouter(
             id="google/gemini-2.5-flash-image", modalities=["image", "text"]
@@ -23,7 +23,7 @@ if __name__ == "__main__":
     if not image or not image.content:
         raise RuntimeError("The model returned no image.")
 
-    suffix = guess_extension(image.mime_type or "image/png") or ".bin"
+    suffix = guess_extension(image.mime_type or "application/octet-stream") or ".bin"
     with NamedTemporaryFile(prefix="willow-", suffix=suffix, delete=False) as output:
         output.write(image.content)
     print("Saved to", output.name)

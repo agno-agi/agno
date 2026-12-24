@@ -1,18 +1,20 @@
-# Chat
+# OpenRouter Chat
 
-Cookbook examples for `cookbook/90_models/openrouter/chat`.
+Set `OPENROUTER_API_KEY` and check access to the models in each example. Hosted requests can incur charges. Run from the repository root.
 
-Run examples with:
-
-```bash
-.venvs/demo/bin/python cookbook/90_models/openrouter/chat/<example>.py
+```sh
+uv pip install agno openai
+python cookbook/90_models/openrouter/chat/dynamic_model_router.py
 ```
+
+[Dynamic routing](dynamic_model_router.py) sends one request with a primary model and two fallback choices. The provider decides which model serves the request. Try a different order and inspect the provider’s request log. A successful poem alone does not show whether a fallback was used.
 
 ## Save an illustration
 
-Set `OPENROUTER_API_KEY`. This request can incur charges. The example asks for text and an image, then prints the path of a new image file in the system temporary directory. Try a different illustration style.
+[Image generation](image_generation.py) requests a caption and an image from an image-capable model. Image generation can cost extra. The script prints the caption when present and saves the returned image to a fresh file in your system temporary directory. The file remains after exit.
 
-```shell
-uv pip install agno openai
+```sh
 python cookbook/90_models/openrouter/chat/image_generation.py
 ```
+
+Try another illustration style, or [compare with the Responses API](../responses/README.md).
