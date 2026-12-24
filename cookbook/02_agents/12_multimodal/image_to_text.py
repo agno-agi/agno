@@ -1,31 +1,26 @@
-"""
-Image To Text
-=============================
+"""Write a mystery inspired by a local picture."""
 
-Image to Text Example.
-"""
-
+import argparse
 from pathlib import Path
 
 from agno.agent import Agent
 from agno.media import Image
-from agno.models.openai import OpenAIResponses
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-agent = Agent(
-    model=OpenAIResponses(id="gpt-5.2"),
-    markdown=True,
-)
-
-image_path = Path(__file__).parent.joinpath("sample.jpg")
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("image", nargs="?", type=Path, help="A local JPEG or PNG.")
+    path = parser.parse_args().image
+    if path is None:
+        path = (
+            Path(__file__).resolve().parents[2]
+            / "11_knowledge/testing_resources/restaurant_invoice.jpeg"
+        )
+    if not path.is_file() or path.suffix.lower() not in {".jpg", ".jpeg", ".png"}:
+        parser.error("Provide an existing JPEG or PNG file.")
+
+    agent = Agent(model="openai:gpt-6.1-terra")
     agent.print_response(
-        "Write a 3 sentence fiction story about the image",
-        images=[Image(filepath=image_path)],
+        "Write a three-sentence mystery inspired by one detail in this picture.",
+        images=[Image(filepath=path)],
+        stream=True,
     )

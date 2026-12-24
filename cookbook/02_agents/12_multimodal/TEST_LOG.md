@@ -114,3 +114,14 @@ Imported each script without credentials or working-directory changes. The devel
 **Description:** Ran twice in both environments with simulated OpenAI and Fal replies.
 
 **Result:** The agent offered only image_to_image and passed the source URL and prompt to the Flux endpoint once. A missing key or missing image URL stopped the script. No external calls or images generated.
+
+## Local inputs, 2026-12-24
+
+Each example ran twice in development and demo with scripted provider responses. Imports made no requests. The image checks used JPEG and PNG inputs. Each file path argument was also tested with a missing file. No live calls or media generation.
+
+| Script | Status | Result |
+| --- | --- | --- |
+| [image_to_text.py](image_to_text.py) | PASS offline | The serialized request included the selected picture. The script printed the story. |
+| [image_to_audio.py](image_to_audio.py) | PASS offline | Narration received the exact story and wrote placeholder bytes to two different WAV paths. Provider failure, a blank story and missing audio each stopped the chain. |
+| [image_to_structured_output.py](image_to_structured_output.py) | PASS offline | The request included the MovieScript schema. The printed JSON matched the typed result. |
+| [media_input_for_tool.py](media_input_for_tool.py) | PASS offline | The model saw the tool's $275 total and received no CSV attachment or customer rows. |

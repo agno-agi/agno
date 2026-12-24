@@ -19,6 +19,22 @@ uv pip install --python .venvs/demo/bin/python openai
 .venvs/demo/bin/python cookbook/02_agents/12_multimodal/audio_input_output.py
 ```
 
+## Tell a story about a picture
+
+Run the scripts from the repository root. Install `agno openai` and set `OPENAI_API_KEY`. The image scripts send the [sample receipt](../../11_knowledge/testing_resources/restaurant_invoice.jpeg) to OpenAI. Pass the path to a JPEG or PNG as the first argument to try a picture you can share. Requests can incur charges.
+
+```bash
+python cookbook/02_agents/12_multimodal/image_to_text.py
+python cookbook/02_agents/12_multimodal/image_to_structured_output.py
+python cookbook/02_agents/12_multimodal/image_to_audio.py
+```
+
+Compare the clues in the story with the picture. The second example prints a typed movie pitch as JSON. The third also sends the story for speech synthesis. Look for a new WAV path in your temporary directory and remove the file when done.
+
+## Pass a file to a tool
+
+With the same OpenAI setup, run `python cookbook/02_agents/12_multimodal/media_input_for_tool.py`. The Python tool reads the attached CSV locally and returns the $275 total to the model. Change a row and check the new total.
+
 ## Examples
 
 | Script | Try it with |

@@ -1,53 +1,40 @@
-"""
-Image To Audio
-=============================
+"""Write a story about a local picture and save a spoken version as a WAV file."""
 
-Image To Audio.
-"""
-
+import argparse
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
-from agno.agent import Agent, RunOutput
+from agno.agent import Agent
 from agno.media import Image
-from agno.models.openai import OpenAIChat
-from agno.utils.audio import write_audio_to_file
-from rich import print
-from rich.text import Text
+from agno.tools.openai import OpenAITools
 
-cwd = Path(__file__).parent.resolve()
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-image_agent = Agent(model=OpenAIChat(id="gpt-5.6-luna"))
-
-image_path = Path(__file__).parent.joinpath("sample.jpg")
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    image_story: RunOutput = image_agent.run(
-        "Write a 3 sentence fiction story about the image",
-        images=[Image(filepath=image_path)],
-    )
-    formatted_text = Text.from_markup(
-        f":sparkles: [bold magenta]Story:[/bold magenta] {image_story.content} :sparkles:"
-    )
-    print(formatted_text)
-
-    audio_agent = Agent(
-        model=OpenAIChat(
-            id="gpt-audio",
-            modalities=["text", "audio"],
-            audio={"voice": "sage", "format": "wav"},
-        ),
-    )
-
-    audio_story: RunOutput = audio_agent.run(
-        f"Narrate the story with flair: {image_story.content}"
-    )
-    if audio_story.response_audio is not None:
-        write_audio_to_file(
-            audio=audio_story.response_audio.content, filename="tmp/sample_story.wav"
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("image", nargs="?", type=Path, help="A local JPEG or PNG.")
+    path = parser.parse_args().image
+    if path is None:
+        path = (
+            Path(__file__).resolve().parents[2]
+            / "11_knowledge/testing_resources/restaurant_invoice.jpeg"
         )
+    if not path.is_file() or path.suffix.lower() not in {".jpg", ".jpeg", ".png"}:
+        parser.error("Provide an existing JPEG or PNG file.")
+
+    writer = Agent(model="openai:gpt-6.1-terra")
+    story = writer.run(
+        "Write a three-sentence mystery inspired by one detail in this picture.",
+        images=[Image(filepath=path)],
+    )
+    story.raise_for_status()
+    if not isinstance(story.content, str) or not story.content.strip():
+        raise SystemExit("No story returned.")
+    print(story.content)
+
+    narrator = OpenAITools(text_to_speech_format="wav")
+    result = narrator.generate_speech(agent=writer, text_input=story.content)
+    if not result.audios or not result.audios[0].content:
+        raise SystemExit("Narration returned no audio.")
+
+    with NamedTemporaryFile(prefix="story-", suffix=".wav", delete=False) as output:
+        output.write(result.audios[0].content)
+    print("Saved narration to", output.name)
