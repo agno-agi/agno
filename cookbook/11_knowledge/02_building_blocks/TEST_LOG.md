@@ -14,7 +14,7 @@
 
 **Description:** Keep a quoted multiline field together. Entry point `python cookbook/11_knowledge/02_building_blocks/14_csv_rows.py`.
 
-**Result:** Both environments read exactly two records at logical rows 2 and 3. Neither record contained the header. No provider calls.
+**Result:** The demo environment read two records at logical rows 2 and 3. The unmodified development environment failed to import `aiofiles`. Replaying with the demo environment’s `aiofiles` on the search path produced the same two records. Neither contained the header. No provider calls.
 
 ---
 
