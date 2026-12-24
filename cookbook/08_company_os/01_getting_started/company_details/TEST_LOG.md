@@ -1,4 +1,31 @@
-# Test log
+# Company details checks
+
+## 24 December 2026
+
+### company_details.py
+
+**Status** PASS offline
+
+**Description** Ran three times with temporary SQLite and no model calls.
+
+**Result** A stale draft was refused. Reapplying deployment defaults kept
+the name Acme and the warehouse robot description. All 32 database checks
+passed across sync and async SQLite and isolated PostgreSQL.
+
+### chat.py
+
+**Status** PASS offline
+
+**Description** Started the app twice on the same temporary SQLite
+database. Used a scripted model through the Super Agent run endpoint.
+
+**Result** A new chat and a restart retained the saved details. The rename
+paused for approval. Two HTTP edits with one version returned 200 and 409.
+The 91 company details tool and route tests passed. Live model and UI
+behavior remain unverified.
+
+## Earlier checks of the PostgreSQL examples
+
 
 ### Product renamed to Goal (2026-11-24)
 

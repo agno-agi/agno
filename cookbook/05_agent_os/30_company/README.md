@@ -498,7 +498,7 @@ methods retain explicit owner filters for direct callers.
 | File | Demonstrates |
 | --- | --- |
 | [Manage a playbook](../../08_company_os/09_files/) | Record a decision, create a wiki page and resolve a conflicting edit with the async manager. |
-| `05_super_agent_company.py` | Company work through Super Agent's Company tools: company details, a Goal with a Routine on Mini Agent, a proposal, status and a decision, without a model call. |
+| [Plan a release](../../08_company_os/01_getting_started/#plan-a-release) | Prepare a Goal, Routine, Project and Task offline, then try [company details in chat](../../08_company_os/01_getting_started/company_details/). |
 | `16_company_file_tree.py` | The file tree through Super Agent's tools, without a model call: a confirmed company page, a confirmed change to a Goal's objective, a Goal page, a Task file, a note, and what a Task's input holds before and after a page is attached. |
 
 Each Goal has a durable wiki folder, and a second folder holds company context.

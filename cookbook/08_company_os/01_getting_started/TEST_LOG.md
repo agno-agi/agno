@@ -7,3 +7,15 @@
 **Description:** `python cookbook/08_company_os/01_getting_started/first_goal.py`. Started the server twice on loopback using the same temporary SQLite database. Read GET /company/goals after each startup.
 
 **Result:** The response contained one Documentation Goal with the installation guide objective after both starts. No model calls.
+
+### plan_release.py
+
+**Status** PASS offline
+
+**Description** Configured a documentation review and draft using the
+public Company manager. Ran once without an API key and twice with network
+access blocked.
+
+**Result** Mini Agent owned the review, the project was proposed and the
+draft stayed in backlog. The 37 playbook tests covered tool access, caller
+identity, schedule routing and the separation between chat and Mini Agent.

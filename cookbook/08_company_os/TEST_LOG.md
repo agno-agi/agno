@@ -5,6 +5,8 @@
 | Lesson | Result | Environment |
 | --- | --- | --- |
 | [Your first Goal](01_getting_started/TEST_LOG.md) | PASS | Local HTTP and SQLite across restarts |
+| [Company details](01_getting_started/company_details/TEST_LOG.md) | PASS offline | SQLite and scripted chat |
+| [Plan a release](01_getting_started/TEST_LOG.md) | PASS | Local setup without a model request |
 | [Manage Goals](02_goals/TEST_LOG.md) | PASS | Offline SQLite |
 | [Manage Projects](03_projects/TEST_LOG.md) | PASS | Offline SQLite |
 | [Manage Tasks](04_tasks/TEST_LOG.md) | PASS | Offline SQLite with a registered writer |

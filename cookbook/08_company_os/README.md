@@ -7,6 +7,8 @@ Each example runs independently from the repository root.
 | Lesson | Try it | Needs |
 | --- | --- | --- |
 | [Your first Goal](01_getting_started/) | Serve a Goal and read it over HTTP | Local SQLite |
+| [Company details](01_getting_started/company_details/) | Keep a human edit across restarts | Temporary SQLite or OpenAI for chat |
+| [Plan a release](01_getting_started/#plan-a-release) | Prepare a review and a draft without starting either | Temporary SQLite |
 | [Manage Goals](02_goals/) | List by owner, archive and restore | Temporary SQLite |
 | [Manage Projects](03_projects/) | Publish an updated guide | Temporary SQLite |
 | [Manage Tasks](04_tasks/) | Assign a writer and record review progress | Temporary SQLite |
@@ -25,7 +27,7 @@ Each example runs independently from the repository root.
 | [Customer feedback](10_examples/) | Compare human acceptance with a Routine policy | PostgreSQL and OpenAI |
 
 Use the [demo setup](../../scripts/demo_setup.sh) for all the lessons.
-The [cookbook runner](../scripts/README.md) runs eight offline scripts.
+The [cookbook runner](../scripts/README.md) runs ten offline scripts.
 Run `manage_tasks.py` separately because it constructs an agent.
 
 ```bash
