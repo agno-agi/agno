@@ -1,48 +1,39 @@
-# DeepInfra Cookbook
+# DeepInfra
 
-Run these examples from the repository root. Replace the API key placeholder with your own value.
+Run these commands from the Agno repository root in an active virtual environment. Set `DEEPINFRA_API_KEY` for your account. Check the [model catalog](https://deepinfra.com/models) for access and pricing. Requests can incur charges.
 
-### 1. Create and activate a virtual environment
+## Read one response
 
-```shell
-python3 -m venv ~/.venvs/aienv
-source ~/.venvs/aienv/bin/activate
+[Basic](basic.py) uses `microsoft/phi-4`. Look for a two-sentence library mystery. Change the setting and try again.
+
+```sh
+uv pip install -U agno openai
+python cookbook/90_models/deepinfra/basic.py --stream
 ```
 
-### 2. Export your `DEEPINFRA_API_KEY`
+Remove `--stream` to wait for the complete answer. Add `--async` to either mode to use the async client. To handle text chunks yourself, run the synchronous event loop instead.
 
-```shell
-export DEEPINFRA_API_KEY="your-api-key"
+```sh
+python cookbook/90_models/deepinfra/basic.py --events
 ```
 
-### 3. Install libraries
+## Search the web
 
-```shell
-uv pip install -U openai ddgs agno
-```
+The [search example](tool_use.py) uses `deepseek-ai/DeepSeek-V4-Flash-0731` and sends queries to public search services. Verify access to a [tool-capable model](https://docs.deepinfra.com/chat/tool-calling). The tool result can trigger a second model request.
 
-### 4. Run basic Agent
-
-```shell
-python cookbook/90_models/deepinfra/basic.py
-```
-
-### 5. Search the web with DeepSeek on DeepInfra
-
-Set `DEEPINFRA_API_KEY` for an account with access to `deepseek-ai/DeepSeek-V4-Flash-0731`. This example uses the model from the tool calling guide. Confirm access before running. Model requests can incur charges.
-
-Run the [tool example](tool_use.py) from the repository root. It can send queries to public search services. Look for a Python version, release date and announcement URL. Check the date against the link.
-
-```shell
+```sh
+uv pip install ddgs
 python cookbook/90_models/deepinfra/tool_use.py
 ```
 
-The default streams one answer. Append `--async` for the asynchronous client or `--no-stream` for a complete response. Combine both flags to wait for the async answer.
+Compare the Python release date with its announcement. This example streams by default. Use `--no-stream` to wait for the complete answer or `--async` to run asynchronously. Combine both to await a complete answer.
 
-### 6. Validate a JSON movie pitch
+## Validate a movie pitch
 
-JSON mode asks for a JSON object. Pydantic checks the result against `MovieScript`. Look for a list of characters and a short plot. Change the setting and try again. Each request can incur charges.
+[JSON mode](json_output.py) asks for a JSON object. Pydantic checks the result against `MovieScript`. Look for a list of characters and a short plot. Change the setting and try again.
 
-```shell
+```sh
 python cookbook/90_models/deepinfra/json_output.py
 ```
+
+[Retry](retry.py) takes a model ID, for example `python cookbook/90_models/deepinfra/retry.py microsoft/phi-4`. Model errors can trigger up to three additional attempts. Add `--no-retries` to turn off Agno retries.

@@ -1,5 +1,18 @@
 # TEST_LOG
 
+## 2026-12-24 · Gateway examples
+
+**Status:** PASS for offline checks in development and demo.
+
+**Description:** Imported 4 examples in separate empty directories without credentials, output or generated files. Used the [README](README.md) entry points with fixture data and intercepted provider HTTP requests. No live credentials, network calls or external services were used. The OpenAI SDK was 3.76.1 in development and 3.6.0 in demo.
+
+**Result:**
+
+- [basic.py](basic.py) Sent one `microsoft/phi-4` request in each of the four sync, async and streaming combinations. `--events` printed the text chunk and raised on a simulated HTTP 400. Incompatible flags stopped before any request.
+- [tool_use.py](tool_use.py) Exercised all four modes with a web search fixture. Its result appeared in the second DeepInfra request.
+- [json_output.py](json_output.py) Requested a JSON object and validated the movie script. Malformed data and an HTTP 400 both raised errors.
+- [retry.py](retry.py) Used the chosen model and configured three retries or none. The first success and a terminal HTTP 400 each sent one request.
+
 ### tool_use.py
 
 **Status:** PASS (offline, 24 December 2026)
