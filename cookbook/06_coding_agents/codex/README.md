@@ -226,7 +226,15 @@ Summaries can omit details. Compare the answer with the original fact. The scrip
 
 ## Metrics
 
-Every run reports the token usage for the whole turn on `RunOutput.metrics` (input, cached input, output, reasoning and total), plus wall-clock `duration` measured by Agno and `time_to_first_token` when streaming. A turn with tool calls makes several model requests; Codex reports usage after each one, and the adapter sums them by taking the growth of the thread total over the turn, so a two-tool turn reports all three requests rather than only the last. Like the OpenAI API, `input_tokens` includes the cached prefix. Codex reports no cost. Completed runs are added to `session_data["session_metrics"]`, which AgentOS reads for the sessions list, the session view and the metrics page.
+Run [codex_metrics.py](codex_metrics.py) after the SDK setup. The two turns can incur charges.
+
+```bash
+python cookbook/06_coding_agents/codex/codex_metrics.py
+```
+
+Look for the streamed answer of 51 and two saved runs. Codex counts cached tokens in its input total. When a turn makes several requests, Agno tracks changes in cumulative thread usage to measure the whole turn. The SDK can report cached input and reasoning tokens. This integration does not report cost.
+
+Read the first turn's `RunOutput.metrics` and the second turn's `RunCompletedEvent.metrics`. Agno adds duration and, when available, time to the first token. Compare the two turns with `session_data["session_metrics"]` in SQLite. Missing usage can leave token counts at zero.
 
 ### Compare two runs in AgentOS
 
@@ -256,15 +264,23 @@ Stop the server with Ctrl+C to discard its temporary workspace and SQLite databa
 
 ## Images and files
 
-Attachments use the effective SDK workspace: named `cwd` wins, then `turn_options["cwd"]`, then the thread workspace. Relative workspaces produce absolute attachment paths so Codex can open them after changing directories.
+Run [codex_media.py](codex_media.py) from the repository root with the SDK configured. This turn can incur charges.
 
-Images passed to `run` / `arun`, or uploaded through the AgentOS API and UI, go to Codex as native image inputs on the turn, so the model sees them directly. Files are written under `cwd/.agno/uploads/<run_id>/` and named in the prompt; Codex reads them with its shell, so text formats work everywhere and PDFs need a reader such as `pdftotext` on the machine. The folder is removed when the run ends unless `keep_uploads=True`. Before any later turn of the session, the attachments of earlier runs are written back to the uploads folder the session recorded when they were first staged, so the paths Codex already knows resolve again on whichever replica runs that turn (replicas normally share the same layout). If that folder cannot be written there, the files go under the replica's own working directory and the prompt names the new location. A continued or forked run gets the same treatment. The run's `input` records what was attached. Audio and video are rejected before the run starts.
+```bash
+python cookbook/06_coding_agents/codex/codex_media.py
+```
+
+Codex receives a [workflow diagram](../../04_workflows/assets/step_io_flow.png) as a native image and a path to the timing CSV. Look for “Custom Execution Function”, a total of 200 milliseconds and a cleanup result of `True`. The native runtime needs permission to read the CSV. This example uses `sandbox_mode="read-only"` and denies requests for additional permissions.
+
+The SDK may keep separate thread files. Relative attachment paths are resolved against the effective working directory. The named `cwd` takes precedence over the turn and thread workspaces.
+
+Agno stages attachment bytes under the active workspace's `.agno/uploads/<run_id>/` and normally removes them after the turn. `keep_uploads=True` retains the staging files. The stored run input keeps the original attachments. Later turns can restore attachments from up to ten recent runs on the active branch. The adapter uses the current workspace and reports relocated paths when needed. Audio and video inputs are unsupported.
 
 ## Sandbox and approvals
 
 | Setting | Values | Notes |
 |---|---|---|
-| `sandbox` | `read-only`, `workspace-write`, `full-access` | Filesystem access for commands and edits |
+| `sandbox_mode` | `read-only`, `workspace-write`, `full-access` | Filesystem access for commands and edits |
 | `approval_mode` | `auto_review`, `deny_all` | How escalated permission requests are handled. There is no interactive prompt, so `deny_all` is the safe choice for unattended servers |
 
 Test results are tracked in `TEST_LOG.md`.

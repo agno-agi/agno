@@ -1,82 +1,87 @@
-"""
-Run and session metrics for a ClaudeAgent
-=========================================
-Every ClaudeAgent run reports the tokens, cache usage and cost that Claude
-Code returned for the turn, plus the wall-clock duration measured by Agno,
-on RunOutput.metrics. Completed runs are added to the session totals that
-AgentOS shows for the session, so Claude sessions appear in the sessions
-list and the metrics page like native agents.
+"""Compare Claude metrics for a plain turn, a streamed turn and their session.
 
-Usage:
-    .venvs/demo/bin/python cookbook/06_coding_agents/claude-agent-sdk/metrics.py
+Inspect cache reads, cache writes and the model breakdown when available.
 """
 
-import tempfile
+from contextlib import closing
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from agno.agents.claude import ClaudeAgent
 from agno.db.sqlite import SqliteDb
+from agno.metrics import RunMetrics
+from agno.run.agent import RunCompletedEvent
 from agno.run.base import RunStatus
 
-SESSION_ID = "metrics-demo"
+SESSION_ID = "claude-metrics-demo"
 
 
-def show(label: str, metrics) -> None:
-    print(f"{label}:")
+def show(label: str, metrics: RunMetrics | None) -> None:
+    if metrics is None:
+        print(f"{label}: no metrics returned")
+        return
+    print(f"{label}: {metrics.total_tokens} tokens")
+    print(f"  input={metrics.input_tokens} output={metrics.output_tokens}")
     print(
-        f"  input={metrics.input_tokens} output={metrics.output_tokens} total={metrics.total_tokens}"
+        f"  cache_read={metrics.cache_read_tokens} "
+        f"cache_write={metrics.cache_write_tokens}"
     )
-    print(
-        f"  cache_read={metrics.cache_read_tokens} cache_write={metrics.cache_write_tokens}"
-    )
-    print(f"  cost=${metrics.cost or 0:.4f} duration={metrics.duration or 0:.2f}s")
-
-
-def main():
-    with tempfile.TemporaryDirectory(prefix="agno-metrics-") as workdir:
-        agent = ClaudeAgent(
-            id="metrics-demo",
-            model="claude-sonnet-5-5",
-            db=SqliteDb(db_file=str(Path(workdir) / "runs.db")),
-            cwd=workdir,
-            allowed_tools=["Bash"],
-            permission_mode="bypassPermissions",
-        )
-
-        # 1. A plain turn.
-        run = agent.run("Reply with exactly the word OK.", session_id=SESSION_ID)
-        assert run.status == RunStatus.completed and run.metrics is not None
-        show("Run 1", run.metrics)
-        for model in run.metrics.details["model"]:
-            print(
-                f"  model {model.id}: {model.total_tokens} tokens, ${model.cost or 0:.4f}"
-            )
-
-        # 2. A streamed turn with a tool call. The RunCompleted event carries the same metrics.
-        completed = None
-        for event in agent.run(
-            "Run `echo metrics` with Bash and reply with what it printed.",
-            session_id=SESSION_ID,
-            stream=True,
-        ):
-            if event.event == "RunCompleted":
-                completed = event
-        assert completed is not None and completed.metrics is not None
-        show("Run 2 (streamed, with a tool call)", completed.metrics)
-        print(f"  time_to_first_token={completed.metrics.time_to_first_token:.2f}s")
-
-        # 3. Session totals, as AgentOS reads them from the session.
-        session = agent.get_session(SESSION_ID)
-        totals = session.session_data["session_metrics"]
-        print("Session totals:")
-        print(
-            f"  total_tokens={totals['total_tokens']} cost=${totals.get('cost', 0):.4f} runs={len(session.runs)}"
-        )
-        assert (
-            totals["total_tokens"]
-            == run.metrics.total_tokens + completed.metrics.total_tokens
-        )
+    if metrics.duration is not None:
+        print(f"  duration={metrics.duration:.2f}s")
+    if metrics.time_to_first_token is not None:
+        print(f"  first_token={metrics.time_to_first_token:.2f}s")
+    if metrics.cost is not None:
+        print(f"  cost=${metrics.cost:.4f}")
+    for model in (metrics.details or {}).get("model", []):
+        print(f"  {model.id}: {model.total_tokens} tokens")
 
 
 if __name__ == "__main__":
-    main()
+    with (
+        TemporaryDirectory() as folder,
+        closing(SqliteDb(db_file=f"{folder}/runs.db")) as db,
+    ):
+        agent = ClaudeAgent(
+            id="metrics-demo",
+            model="claude-sonnet-5-5",
+            db=db,
+            cwd=folder,
+            tools=[],
+            permission_mode="dontAsk",
+            setting_sources=[],
+            strict_mcp_config=True,
+        )
+
+        first = agent.run(
+            "Reply with just OK. Do not use tools.", session_id=SESSION_ID
+        )
+        if first.status != RunStatus.completed:
+            raise SystemExit(f"First turn ended with {first.status.value}.")
+        show("First turn", first.metrics)
+
+        report = Path(folder) / "checks.txt"
+        report.write_text("Tests passed: 14\nTests failed: 1\n", encoding="utf-8")
+        agent.tools = ["Read"]
+        agent.allowed_tools = ["Read"]
+        completed = None
+        for event in agent.run(
+            f"Read {report}. How many tests ran? Answer in one number.",
+            session_id=SESSION_ID,
+            stream=True,
+        ):
+            if isinstance(event, RunCompletedEvent):
+                completed = event
+
+        if completed is None:
+            raise SystemExit("The streamed turn did not complete.")
+        print("Streamed answer:", completed.content)
+        show("Second turn", completed.metrics)
+
+        session = agent.get_session(SESSION_ID)
+        if not session:
+            raise SystemExit("No saved session was found.")
+        totals = (session.session_data or {}).get("session_metrics") or {}
+        print(f"Session: {len(session.runs or [])} runs")
+        print("Total tokens:", totals.get("total_tokens", "unavailable"))
+        if totals.get("cost") is not None:
+            print(f"Reported session cost: ${totals['cost']:.4f}")

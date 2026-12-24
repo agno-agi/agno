@@ -1,5 +1,21 @@
 # Claude cookbook test log
 
+### metrics.py · 2026-12-24
+
+**Status:** PASS (offline)
+
+**Description:** Ran `cookbook/06_coding_agents/claude-agent-sdk/metrics.py` in both development and demo with temporary state and scripted SDK events. Inspected a plain turn, a streamed report review and saved metrics.
+
+**Result:** The fixture supplied 8 tokens per turn and 16 in SQLite, with cache counts, model details and cost. Missing usage did not break reporting. Failed first or second turns exited nonzero. Live provider behavior remains unverified.
+
+### claude_media.py · 2026-12-24
+
+**Status:** PASS (offline)
+
+**Description:** Ran `cookbook/06_coding_agents/claude-agent-sdk/claude_media.py` in both development and demo with temporary state and scripted SDK events. Inspected staging and restoration across two temporary workspaces.
+
+**Result:** Both the repository diagram and notes reached the first prompt as paths. The second turn restored their bytes in its own workspace and received updated paths. Staging cleanup succeeded on normal and failed turns. Live provider behavior remains unverified.
+
 ### structured_output.py · 2026-12-24
 
 **Status:** PASS (offline)

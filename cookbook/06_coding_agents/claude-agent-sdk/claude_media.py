@@ -1,112 +1,77 @@
-"""
-Attach images and files to a ClaudeAgent run
-============================================
-Claude Code reads files itself, so attachments reach it the way they reach
-a person at a terminal: Agno writes each image or file under
-cwd/.agno/uploads/<run_id>/ and names the paths in the prompt. Claude opens
-them with its Read tool, which handles images and PDFs. The folder is
-removed when the run ends unless keep_uploads=True, and re-created from the
-recorded run before any later turn of the session, at the paths Claude
-already knows, so it can open the same files again on whichever replica
-runs that turn. Audio and video are
-rejected before the run starts, since Claude Code has no way to use them.
+"""Read a diagram and release notes, then reopen the notes in a new workspace.
 
-The same works through AgentOS: attach files in the UI or post them as
-multipart form fields, exactly like a native agent.
-
-Usage:
-    .venvs/demo/bin/python cookbook/06_coding_agents/claude-agent-sdk/claude_media.py
+Claude uses Read for both attachments. SQLite retains the inputs after
+the temporary copies have been removed.
 """
 
-import struct
-import tempfile
-import zlib
+from contextlib import closing
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from agno.agents.claude import ClaudeAgent
 from agno.db.sqlite import SqliteDb
 from agno.media import File, Image
 from agno.run.base import RunStatus
 
+DIAGRAM = Path(__file__).resolve().parents[2] / "04_workflows/assets/step_io_flow.png"
 
-def solid_png(width: int, height: int, rgb: tuple) -> bytes:
-    """A small PNG filled with one colour."""
 
-    def chunk(kind: bytes, data: bytes) -> bytes:
-        return (
-            struct.pack(">I", len(data))
-            + kind
-            + data
-            + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
-        )
-
-    row = b"\x00" + bytes(rgb) * width
-    return (
-        b"\x89PNG\r\n\x1a\n"
-        + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
-        + chunk(b"IDAT", zlib.compress(row * height))
-        + chunk(b"IEND", b"")
+def make_agent(workspace: Path, db: SqliteDb) -> ClaudeAgent:
+    workspace.mkdir()
+    return ClaudeAgent(
+        id="media-demo",
+        model="claude-sonnet-5-5",
+        db=db,
+        cwd=workspace,
+        tools=["Read"],
+        allowed_tools=["Read"],
+        permission_mode="dontAsk",
+        setting_sources=[],
+        strict_mcp_config=True,
     )
 
 
-def main():
-    with tempfile.TemporaryDirectory(prefix="agno-media-") as workdir:
-        agent = ClaudeAgent(
-            id="media-demo",
-            model="claude-sonnet-5-5",
-            db=SqliteDb(db_file=str(Path(workdir) / "runs.db")),
-            cwd=workdir,
-            allowed_tools=["Read"],
-            permission_mode="bypassPermissions",
+if __name__ == "__main__":
+    with (
+        TemporaryDirectory() as folder,
+        closing(SqliteDb(db_file=f"{folder}/runs.db")) as db,
+    ):
+        workspace = Path(folder) / "first"
+        agent = make_agent(workspace, db)
+        diagram = Image(
+            content=DIAGRAM.read_bytes(), format="png", mime_type="image/png"
         )
-
-        image = Image(content=solid_png(64, 64, (220, 40, 40)), format="png")
         notes = File(
-            content=b"Release checklist\n- codename: tangerine-walrus-88\n- owner: platform team\n",
+            content=b"Workflow release\nCodename: tangerine-walrus-88\nOwner: platform team\n",
             filename="release-notes.txt",
             mime_type="text/plain",
         )
+
         run = agent.run(
-            "Two files are attached. What colour is the image, and what is the release codename in the notes? "
-            "Answer in one line.",
-            images=[image],
+            """\
+Use Read to open both attachments. Name the middle box in the workflow
+diagram and give the release codename from the notes.
+""",
+            images=[diagram],
             files=[notes],
             session_id="media",
         )
-        assert run.status == RunStatus.completed, run.content
-        print(f"Answer: {run.content}")
-        assert "tangerine-walrus-88" in (run.content or "")
+        if run.status != RunStatus.completed:
+            raise SystemExit(f"Attachment review ended with {run.status.value}.")
+        print("Answer:", run.content)
+        if run.input:
+            print("Recorded images:", len(run.input.images or []))
+            print("Recorded files:", [file.filename for file in run.input.files or []])
+        print("Staged files removed:", not (workspace / ".agno/uploads").exists())
 
-        # The run records what was attached, and the staged files are gone after the run.
-        print(
-            f"Recorded attachments: {[f.filename for f in run.input.files]} and {len(run.input.images)} image"
-        )
-        assert not (Path(workdir) / ".agno" / "uploads").exists()
-
-        # 2. A later turn can open the same files again: they are re-staged from the recorded
-        #    run before each turn, at the paths Claude already knows, on whichever replica runs
-        #    it. A second agent instance with its own working directory stands in for another
-        #    replica; the files are written back to the folder the session recorded, so the
-        #    paths in Claude's transcript resolve again.
-        other_workdir = Path(workdir) / "replica-b"
-        other_workdir.mkdir()
-        other = ClaudeAgent(
-            id="media-demo",
-            model="claude-sonnet-5-5",
-            db=SqliteDb(db_file=str(Path(workdir) / "runs.db")),
-            cwd=str(other_workdir),
-            allowed_tools=["Read"],
-            permission_mode="bypassPermissions",
-        )
-        later = other.run(
-            "Read the release notes file again with the Read tool and quote the owner line exactly.",
+        # No new attachments. Agno restores the originals under this workspace.
+        second = Path(folder) / "second"
+        reviewer = make_agent(second, db)
+        later = reviewer.run(
+            "Use Read to reopen the release notes. Quote the owner line.",
             session_id="media",
         )
-        assert later.status == RunStatus.completed, later.content
-        print(f"Later turn on another replica, file re-read: {later.content}")
-        assert "platform team" in (later.content or "")
-        assert not (other_workdir / ".agno" / "uploads").exists()
-
-
-if __name__ == "__main__":
-    main()
+        if later.status != RunStatus.completed:
+            raise SystemExit(f"The follow-up ended with {later.status.value}.")
+        print("Answer in the second workspace:", later.content)
+        print("Restored files removed:", not (second / ".agno/uploads").exists())

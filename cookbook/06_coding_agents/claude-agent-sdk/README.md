@@ -231,11 +231,15 @@ Summaries can omit details. Compare the answer with the original fact. If the co
 
 ## Metrics
 
-Every run reports the tokens, cache usage and cost Claude Code returned for the turn on `RunOutput.metrics`, with one entry per model in `metrics.details["model"]` (Claude Code uses a small helper model next to the main one, and subagents may use others). Agno adds wall-clock `duration` and, when streaming, `time_to_first_token`. The `RunCompleted` event carries the same metrics. Completed runs are added to `session_data["session_metrics"]`, which AgentOS reads for the sessions list, the session view and the metrics page. Like the native Anthropic model, `input_tokens` excludes the cached prefix; cached tokens are in `cache_read_tokens` and `cache_write_tokens`.
+Run [metrics.py](metrics.py) after the SDK setup. The first turn answers without tools. The streamed follow-up can read one sample test report. Both turns can incur charges.
 
 ```bash
-.venvs/demo/bin/python cookbook/06_coding_agents/claude-agent-sdk/metrics.py
+python cookbook/06_coding_agents/claude-agent-sdk/metrics.py
 ```
+
+Look for an answer of 15, the token counts for each turn and two saved runs. Claude Code reports cache reads and writes separately from uncached input. It can also supply costs and a model breakdown in `metrics.details["model"]`. The example prints optional fields only when available.
+
+Read the first turn's `RunOutput.metrics` and the second turn's `RunCompletedEvent.metrics`. Agno adds duration and, when available, time to the first token. Compare the two turns with `session_data["session_metrics"]` in SQLite. Missing usage can leave token counts at zero.
 
 ### Compare two runs in AgentOS
 
@@ -263,17 +267,19 @@ Add the first two `total_tokens` values. The session total and the sessions list
 
 Stop the server with Ctrl+C to discard its temporary workspace and SQLite database.
 
-`cache_read_tokens` counts every API call inside the turn. Claude Code's system prompt, tool schemas and project context are a cached prefix of roughly 15k tokens, and a turn with one tool call makes two API calls, so a cache read figure around 30k for such a turn is expected. Cached reads are billed at a tenth of the input price, which is why cost stays low.
-
 ## Images and files
 
-Attachments use the effective SDK workspace, including `options.cwd` and the legacy `options_kwargs` precedence. Relative workspaces produce absolute attachment paths so Claude can open them after changing directories.
-
-Claude Code reads files itself, so attachments reach it the way they reach a person at a terminal. `ClaudeAgent` writes each image or file passed to `run` / `arun` (or uploaded through the AgentOS API and UI) under `cwd/.agno/uploads/<run_id>/` and names the paths in the prompt; Claude opens them with its Read tool, which handles images and PDFs. The folder is removed when the run ends unless `keep_uploads=True`. Before any later turn of the session, the attachments of earlier runs are written back to the uploads folder the session recorded when they were first staged, so the paths Claude already knows resolve again on whichever replica runs that turn (replicas normally share the same layout). If that folder cannot be written there, the files go under the replica's own working directory and the prompt names the new location. A continued or forked run gets the same treatment. The run's `input` records what was attached. Audio and video are rejected before the run starts, with a 400 or a `RunError` event through AgentOS, because Claude Code has no way to use them. The Read tool must be allowed for attachments to be useful.
+Run [claude_media.py](claude_media.py) from the repository root with the SDK configured. Both turns can incur charges.
 
 ```bash
-.venvs/demo/bin/python cookbook/06_coding_agents/claude-agent-sdk/claude_media.py
+python cookbook/06_coding_agents/claude-agent-sdk/claude_media.py
 ```
+
+Claude receives the paths of a [workflow diagram](../../04_workflows/assets/step_io_flow.png) and release notes. It uses `Read` to open both. Look for “Custom Execution Function” and the codename `tangerine-walrus-88`. A second agent using the same session and SQLite database asks for the owner without attaching the notes again. Expect “platform team” and both cleanup checks to print `True`.
+
+The two workspaces are local directories. The SDK can retain separate state. A working directory alone does not isolate the filesystem.
+
+Agno stages attachment bytes under the active workspace's `.agno/uploads/<run_id>/` and normally removes them after the turn. `keep_uploads=True` retains the staging files. The stored run input keeps the original attachments. Later turns can restore attachments from up to ten recent runs on the active branch. The adapter uses the current workspace and reports relocated paths when needed. Audio and video inputs are unsupported.
 
 ## One turn per session
 

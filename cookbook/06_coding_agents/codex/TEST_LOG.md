@@ -1,5 +1,21 @@
 # Codex cookbook test log
 
+### codex_metrics.py · 2026-12-24
+
+**Status:** PASS (offline)
+
+**Description:** Ran `cookbook/06_coding_agents/codex/codex_metrics.py` in both development and demo with temporary state and scripted SDK events. Inspected metrics from a plain turn and the terminal event of a streamed turn.
+
+**Result:** The fixture supplied 14,680 tokens per turn. SQLite retained 29,360 for two runs. Missing usage did not break reporting. Failed first or second turns exited nonzero. Live provider behavior remains unverified.
+
+### codex_media.py · 2026-12-24
+
+**Status:** PASS (offline)
+
+**Description:** Ran `cookbook/06_coding_agents/codex/codex_media.py` in both development and demo with temporary state and scripted SDK events. Checked a native image input and CSV staging in a read-only thread.
+
+**Result:** The diagram bytes reached a native image input while the prompt named the local CSV. SQLite retained both attachments and the staging directory was cleaned on success and failure. Live provider behavior remains unverified.
+
 ### codex_structured_output.py · 2026-12-24
 
 **Status:** PASS (offline)
