@@ -36,6 +36,19 @@ Return `None` or blank text to skip the message. A lookup error stops the run. T
 
 Use a callable when you want control over the query, filtering or formatting. Avoid enabling automatic retrieval for the same documents. Return only data the user may see. Agno labels the block as application data and leaves template variables literal. The model can still quote the content or pass it to tools.
 
+### Prefetch an article
+
+[Prefetch Knowledge](prefetch_knowledge.py) indexes two support articles in a fresh in-memory Chroma collection. Its async `context` function searches for one article before the model sees the question. The example sets `store=False` on OpenAI Responses.
+
+Run `./scripts/demo_setup.sh` from the repository root and set `OPENAI_API_KEY`. OpenAI receives the articles for embedding and the matching text for the answer. These requests can incur charges.
+
+```bash
+uv pip install --python .venvs/demo/bin/python chromadb openai
+.venvs/demo/bin/python cookbook/02_agents/03_context_management/prefetch_knowledge.py
+```
+
+Look for a 36-hour download window. Ask about a workspace invitation instead and look for seven days.
+
 ### History and provider storage
 
 Agno keeps the original user input and excludes the context message from stored conversation history, memory, learning and compaction. The system prompt stays unchanged when only `context` changes. Other settings, such as `add_datetime_to_context`, can still change it.

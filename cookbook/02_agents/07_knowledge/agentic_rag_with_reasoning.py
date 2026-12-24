@@ -1,63 +1,54 @@
-"""
-Agentic Rag With Reasoning
-=============================
-
-Demonstrates agentic RAG with reranking and explicit reasoning tools.
-"""
+"""Use reasoning tools to compare a launch plan with two retrieved requirements."""
 
 import asyncio
+from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
-from agno.knowledge.embedder.cohere import CohereEmbedder
 from agno.knowledge.knowledge import Knowledge
-from agno.knowledge.reranker.cohere import CohereReranker
-from agno.models.openai import OpenAIResponses
 from agno.tools.reasoning import ReasoningTools
-from agno.vectordb.lancedb import LanceDb, SearchType
 
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-knowledge = Knowledge(
-    # Use LanceDB as the vector database, store embeddings in the `agno_docs` table
-    vector_db=LanceDb(
-        uri="tmp/lancedb",
-        table_name="agno_docs",
-        search_type=SearchType.hybrid,
-        embedder=CohereEmbedder(id="embed-v4.0"),
-    ),
-    # Reranking belongs on Knowledge: it applies to every vector db and can
-    # widen the candidate pool for rerankers that need one.
-    reranker=CohereReranker(model="rerank-v3.5"),
-)
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-agent = Agent(
-    model=OpenAIResponses(id="gpt-5.2"),
-    # Agentic RAG is enabled by default when `knowledge` is provided to the Agent.
-    knowledge=knowledge,
-    # search_knowledge=True gives the Agent the ability to search on demand
-    # search_knowledge is True by default
-    search_knowledge=True,
-    tools=[ReasoningTools(add_instructions=True)],
-    instructions=[
-        "Include sources in your response.",
-        "Always search your knowledge before answering the question.",
-    ],
-    markdown=True,
-)
+async def main() -> None:
+    from agno.knowledge.embedder.cohere import CohereEmbedder
+    from agno.knowledge.reranker.cohere import CohereReranker
+    from agno.vectordb.lancedb import LanceDb, SearchType
 
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
+    with TemporaryDirectory() as directory:
+        knowledge = Knowledge(
+            vector_db=LanceDb(
+                uri=directory,
+                table_name="launch",
+                search_type=SearchType.hybrid,
+                embedder=CohereEmbedder(id="embed-v4.0"),
+            ),
+            reranker=CohereReranker(model="rerank-v3.5"),
+        )
+        await knowledge.ainsert_many(
+            [
+                {
+                    "name": "Testing",
+                    "text_content": "A launch requires passing integration tests.",
+                },
+                {
+                    "name": "Review",
+                    "text_content": "A launch requires a second engineer's approval.",
+                },
+            ]
+        )
+        agent = Agent(
+            model="openai:gpt-6.1-terra",
+            knowledge=knowledge,
+            tools=[ReasoningTools(add_instructions=True)],
+            instructions="""\
+Search the launch requirements. Check each one against the plan.
+Cite each source and flag any missing evidence.
+""",
+        )
+        await agent.aprint_response(
+            "Integration tests passed. Can I launch now?",
+            stream=True,
+        )
+
+
 if __name__ == "__main__":
-    asyncio.run(
-        knowledge.ainsert_many(urls=["https://docs.agno.com/agents/overview.md"])
-    )
-    agent.print_response(
-        "What are Agents?",
-        stream=True,
-        show_full_reasoning=True,
-    )
+    asyncio.run(main())

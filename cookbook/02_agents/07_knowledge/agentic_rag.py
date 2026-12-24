@@ -1,49 +1,41 @@
-"""
-Agentic Rag
-=============================
+"""Let an agent search a recipe index when it needs cooking instructions."""
 
-1. Run: `./cookbook/scripts/run_pgvector.sh` to start a postgres container with pgvector.
-"""
+from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
-from agno.knowledge.embedder.openai import OpenAIEmbedder
 from agno.knowledge.knowledge import Knowledge
-from agno.models.openai import OpenAIResponses
-from agno.vectordb.pgvector import PgVector, SearchType
 
-db_url = "postgresql+psycopg://ai:ai@localhost:5532/ai"
-knowledge = Knowledge(
-    # Use PgVector as the vector database and store embeddings in the `ai.recipes` table
-    vector_db=PgVector(
-        table_name="recipes",
-        db_url=db_url,
-        search_type=SearchType.hybrid,
-        embedder=OpenAIEmbedder(id="text-embedding-3-small"),
-    ),
-)
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-agent = Agent(
-    model=OpenAIResponses(id="gpt-5.2"),
-    knowledge=knowledge,
-    # Add a tool to search the knowledge base which enables agentic RAG.
-    # This is enabled by default when `knowledge` is provided to the Agent.
-    search_knowledge=True,
-    markdown=True,
-)
+def main() -> None:
+    from agno.vectordb.lancedb import LanceDb, SearchType
 
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
+    with TemporaryDirectory() as directory:
+        knowledge = Knowledge(
+            vector_db=LanceDb(
+                uri=directory,
+                table_name="recipes",
+                search_type=SearchType.hybrid,
+            ),
+        )
+        knowledge.insert(
+            name="Coconut soup",
+            text_content=(
+                "For tom kha gai, simmer sliced galangal and lemongrass in stock. "
+                "Add coconut milk and cooked chicken. Finish with lime juice off the heat."
+            ),
+        )
+
+        agent = Agent(
+            model="openai:gpt-6.1-terra",
+            knowledge=knowledge,
+            search_knowledge=True,
+            instructions="For cooking questions, search the index and cite the recipe by name.",
+        )
+        agent.print_response(
+            "How do I make tom kha gai, and when should I add lime juice?",
+            stream=True,
+        )
+
+
 if __name__ == "__main__":
-    knowledge.insert(url="https://agno-public.s3.amazonaws.com/recipes/ThaiRecipes.pdf")
-    agent.print_response(
-        "How do I make chicken and galangal in coconut milk soup", stream=True
-    )
-    # agent.print_response(
-    #     "Hi, i want to make a 3 course meal. Can you recommend some recipes. "
-    #     "I'd like to start with a soup, then im thinking a thai curry for the main course and finish with a dessert",
-    #     stream=True,
-    # )
+    main()

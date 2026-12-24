@@ -1,46 +1,42 @@
-"""
-Traditional Rag
-=============================
+"""Attach a recipe to the question before the first model call."""
 
-1. Run: `./cookbook/scripts/run_pgvector.sh` to start a postgres container with pgvector.
-"""
+from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
-from agno.knowledge.embedder.openai import OpenAIEmbedder
 from agno.knowledge.knowledge import Knowledge
-from agno.models.openai import OpenAIResponses
-from agno.vectordb.pgvector import PgVector, SearchType
 
-db_url = "postgresql+psycopg://ai:ai@localhost:5532/ai"
 
-knowledge = Knowledge(
-    # Use PgVector as the vector database and store embeddings in the `ai.recipes` table
-    vector_db=PgVector(
-        table_name="recipes",
-        db_url=db_url,
-        search_type=SearchType.hybrid,
-        embedder=OpenAIEmbedder(id="text-embedding-3-small"),
-    ),
-)
+def main() -> None:
+    from agno.vectordb.lancedb import LanceDb, SearchType
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-agent = Agent(
-    model=OpenAIResponses(id="gpt-5.2"),
-    knowledge=knowledge,
-    # Enable RAG by adding context from the `knowledge` to the user prompt.
-    add_knowledge_to_context=True,
-    # Set as False because Agents default to `search_knowledge=True`
-    search_knowledge=False,
-    markdown=True,
-)
+    with TemporaryDirectory() as directory:
+        knowledge = Knowledge(
+            vector_db=LanceDb(
+                uri=directory,
+                table_name="recipes",
+                search_type=SearchType.hybrid,
+            ),
+        )
+        knowledge.insert(
+            name="Coconut soup",
+            text_content=(
+                "For tom kha gai, simmer sliced galangal and lemongrass in stock. "
+                "Add coconut milk and cooked chicken. Finish with lime juice off the heat."
+            ),
+        )
 
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
+        agent = Agent(
+            model="openai:gpt-6.1-terra",
+            knowledge=knowledge,
+            add_knowledge_to_context=True,
+            search_knowledge=False,
+            instructions="Use the supplied recipe and cite it by name.",
+        )
+        agent.print_response(
+            "How do I make tom kha gai, and when should I add lime juice?",
+            stream=True,
+        )
+
+
 if __name__ == "__main__":
-    knowledge.insert(url="https://agno-public.s3.amazonaws.com/recipes/ThaiRecipes.pdf")
-    agent.print_response(
-        "How do I make chicken and galangal in coconut milk soup", stream=True
-    )
+    main()

@@ -1,4 +1,20 @@
-# Validation run 2026-02-15T00:39:43
+# Team reasoning test log
+
+## 2026-12-24 · Offline team checks
+
+Both development and demo environments imported the examples in this check without credentials. No agents or indexes were created at import. In the development environment, an offline harness ran the scripts listed in this table twice with network access blocked, fixed embeddings and scripted model responses. Each run used a real temporary LanceDB table and removed it on exit. Live provider behavior and model decisions remain unverified.
+
+| Script | Status | Observed result |
+| --- | --- | --- |
+| [reasoning_multi_purpose_team.py](reasoning_multi_purpose_team.py) | PASS (offline) | Both the default command and `--async` ran twice. The Researcher found the three-credit policy, the calculator returned 36 and the Writer received the result. The team used `analyze`. |
+
+Related unit tests passed.
+
+```bash
+python -m pytest -q libs/agno/tests/unit/tools/test_calculator.py
+```
+
+## Validation run 2026-02-15T00:39:43
 
 ## Pattern Check
 **Status:** PASS

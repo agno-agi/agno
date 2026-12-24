@@ -1,6 +1,28 @@
 # Test Log -- 07_knowledge
 
-## 2026-12-24 · Offline verification
+## 2026-12-24 · Offline retrieval checks
+
+Both development and demo environments imported the examples in this check without credentials. No agents or indexes were created at import. In the development environment, an offline harness ran the scripts listed in this table twice with network access blocked, fixed embeddings and scripted model responses. Each run used a real temporary LanceDB table and removed it on exit. Live provider behavior and model decisions remain unverified.
+
+| Script | Status | Observed result |
+| --- | --- | --- |
+| [agentic_rag.py](agentic_rag.py) | PASS (offline) | The first request offered the search tool. A real hybrid search returned the lime instruction for the second request. |
+| [agentic_rag_with_reasoning.py](agentic_rag_with_reasoning.py) | PASS (offline) | Async ingestion and search sent Testing and Review to the Cohere adapter. Both reached the model and the `analyze` tool ran. The Cohere SDK, embeddings and ranking were simulated. |
+| [agentic_rag_with_reranking.py](agentic_rag_with_reranking.py) | PASS (offline) | Three candidates reached the Cohere adapter. With simulated scores, only Reset links reached the model. The real Cohere SDK and ranking quality remain unverified. |
+| [knowledge_filters.py](knowledge_filters.py) | PASS (offline) | With cuisine metadata and an in-memory catalog, the fixed search returned only Thai soup. The tool request for `italian` returned only minestrone. |
+| [references_format.py](references_format.py) | PASS (offline) | The search result printed by the script matched the tool message and parsed as YAML with a Coconut soup entry. |
+| [traditional_rag.py](traditional_rag.py) | PASS (offline) | The first request included the lime instruction in its references and offered no search tool. |
+
+Related unit tests passed.
+
+```bash
+python -m pytest -q libs/agno/tests/unit/agent/test_agent_knowledge.py \
+    libs/agno/tests/unit/agent/test_knowledge_retriever_tool_priority.py \
+    libs/agno/tests/unit/knowledge/test_knowledge_filter_validation.py \
+    libs/agno/tests/unit/knowledge/test_search_result_format.py
+```
+
+## 2026-12-24 · Multilingual retrieval
 
 Imported each script without credentials or working-directory changes. The development interpreter ran the examples with network access blocked and scripted responses. Each example ran twice in an isolated working directory. Vector search used real temporary LanceDB tables with fixed embeddings. All temporary tables were removed. Live provider behavior and model choices remain unverified.
 

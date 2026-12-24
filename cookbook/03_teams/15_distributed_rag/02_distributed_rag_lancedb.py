@@ -1,186 +1,117 @@
-"""
-Distributed RAG With LanceDB
-============================
+"""Combine a recipe search with a second search for practical kitchen tips."""
 
-Demonstrates distributed team-based RAG with primary and context retrieval over LanceDB.
-"""
-
+import argparse
 import asyncio
+from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
-from agno.knowledge.embedder.openai import OpenAIEmbedder
 from agno.knowledge.knowledge import Knowledge
-from agno.models.openai import OpenAIResponses
 from agno.team import Team
-from agno.vectordb.lancedb import LanceDb, SearchType
 
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-primary_knowledge = Knowledge(
-    vector_db=LanceDb(
-        table_name="recipes_primary",
-        uri="tmp/lancedb",
-        search_type=SearchType.vector,
-        embedder=OpenAIEmbedder(id="text-embedding-3-small"),
-    ),
-)
-
-context_knowledge = Knowledge(
-    vector_db=LanceDb(
-        table_name="recipes_context",
-        uri="tmp/lancedb",
-        search_type=SearchType.hybrid,
-        embedder=OpenAIEmbedder(id="text-embedding-3-small"),
-    ),
-)
-
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
-primary_retriever = Agent(
-    name="Primary Retriever",
-    model=OpenAIResponses(id="gpt-5-mini"),
-    role="Retrieve primary documents and core information from knowledge base",
-    knowledge=primary_knowledge,
-    search_knowledge=True,
-    instructions=[
-        "Search the knowledge base for directly relevant information to the user's query.",
-        "Focus on retrieving the most relevant and specific documents first.",
-        "Provide detailed information with proper context.",
-        "Ensure accuracy and completeness of retrieved information.",
-    ],
-    markdown=True,
-)
-
-context_expander = Agent(
-    name="Context Expander",
-    model=OpenAIResponses(id="gpt-5-mini"),
-    role="Expand context by finding related and supplementary information",
-    knowledge=context_knowledge,
-    search_knowledge=True,
-    instructions=[
-        "Find related information that complements the primary retrieval.",
-        "Look for background context, related topics, and supplementary details.",
-        "Search for information that helps understand the broader context.",
-        "Identify connections between different pieces of information.",
-    ],
-    markdown=True,
-)
-
-answer_synthesizer = Agent(
-    name="Answer Synthesizer",
-    model=OpenAIResponses(id="gpt-5-mini"),
-    role="Synthesize retrieved information into comprehensive answers",
-    instructions=[
-        "Combine information from the Primary Retriever and Context Expander.",
-        "Create a comprehensive, well-structured response.",
-        "Ensure logical flow and coherence in the final answer.",
-        "Include relevant details while maintaining clarity.",
-        "Organize information in a user-friendly format.",
-    ],
-    markdown=True,
-)
-
-quality_validator = Agent(
-    name="Quality Validator",
-    model=OpenAIResponses(id="gpt-5-mini"),
-    role="Validate answer quality and suggest improvements",
-    instructions=[
-        "Review the synthesized answer for accuracy and completeness.",
-        "Check if the answer fully addresses the user's query.",
-        "Identify any gaps or areas that need clarification.",
-        "Suggest improvements or additional information if needed.",
-        "Ensure the response meets high quality standards.",
-    ],
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
-distributed_rag_team = Team(
-    name="Distributed RAG Team",
-    model=OpenAIResponses(id="gpt-5-mini"),
-    members=[
-        primary_retriever,
-        context_expander,
-        answer_synthesizer,
-        quality_validator,
-    ],
-    instructions=[
-        "Work together to provide comprehensive, high-quality RAG responses.",
-        "Primary Retriever: First retrieve core relevant information.",
-        "Context Expander: Then expand with related context and background.",
-        "Answer Synthesizer: Synthesize all information into a comprehensive answer.",
-        "Quality Validator: Finally validate and suggest any improvements.",
-        "Ensure all responses are accurate, complete, and well-structured.",
-    ],
-    show_members_responses=True,
-    markdown=True,
-)
+RECIPES = [
+    {
+        "name": "Tom kha gai",
+        "text_content": (
+            "For tom kha gai, simmer galangal and lemongrass in stock. "
+            "Add coconut milk and cooked chicken, then add lime juice off the heat."
+        ),
+    },
+    {
+        "name": "Green curry",
+        "text_content": "Fry green curry paste in coconut cream. Simmer with eggplant, tofu and coconut milk. Finish with basil.",
+    },
+    {
+        "name": "Mango sticky rice",
+        "text_content": "Steam soaked sticky rice. Fold in sweetened coconut milk and serve with sliced mango.",
+    },
+]
+TIPS = [
+    {
+        "name": "Soup tip",
+        "text_content": "For tom kha gai, slice galangal thickly so guests can pick it out before eating.",
+    },
+    {
+        "name": "Timing tip",
+        "text_content": "For a three-course meal, soak sticky rice overnight and prepare curry paste ahead.",
+    },
+]
 
 
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
-async def async_distributed_rag_demo() -> None:
-    """Demonstrate async distributed RAG processing."""
-    print("Async Distributed RAG with LanceDB Demo")
-    print("=" * 50)
+async def run_async(
+    team: Team, recipes: Knowledge, tips: Knowledge, question: str
+) -> None:
+    await recipes.ainsert_many(RECIPES)
+    await tips.ainsert_many(TIPS)
+    await team.aprint_response(question, stream=True)
 
-    query = "How do I make chicken and galangal in coconut milk soup? Include cooking tips and variations."
 
-    await primary_knowledge.ainsert_many(
-        url="https://agno-public.s3.amazonaws.com/recipes/ThaiRecipes.pdf"
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--async", dest="use_async", action="store_true")
+    parser.add_argument(
+        "--menu", action="store_true", help="Ask about a three-course meal instead."
     )
-    await context_knowledge.ainsert_many(
-        url="https://agno-public.s3.amazonaws.com/recipes/ThaiRecipes.pdf"
-    )
+    args = parser.parse_args()
+    question = "How do I make tom kha gai? Include a tip for serving the galangal."
+    if args.menu:
+        question = (
+            "Plan a soup, curry and dessert for tomorrow. What can I prepare ahead?"
+        )
 
-    await distributed_rag_team.aprint_response(input=query)
+    from agno.vectordb.lancedb import LanceDb, SearchType
 
+    with TemporaryDirectory() as directory:
+        recipes = Knowledge(
+            vector_db=LanceDb(
+                uri=directory, table_name="recipes", search_type=SearchType.vector
+            ),
+        )
+        tips = Knowledge(
+            vector_db=LanceDb(
+                uri=directory, table_name="tips", search_type=SearchType.hybrid
+            ),
+        )
 
-def sync_distributed_rag_demo() -> None:
-    """Demonstrate sync distributed RAG processing."""
-    print("Distributed RAG with LanceDB Demo")
-    print("=" * 40)
-
-    query = "How do I make chicken and galangal in coconut milk soup? Include cooking tips and variations."
-
-    primary_knowledge.insert_many(
-        url="https://agno-public.s3.amazonaws.com/recipes/ThaiRecipes.pdf"
-    )
-    context_knowledge.insert_many(
-        url="https://agno-public.s3.amazonaws.com/recipes/ThaiRecipes.pdf"
-    )
-
-    distributed_rag_team.print_response(input=query)
-
-
-def multi_course_meal_demo() -> None:
-    """Demonstrate distributed RAG for complex multi-part queries."""
-    print("Multi-Course Meal Planning with Distributed RAG")
-    print("=" * 55)
-
-    query = """Hi, I want to make a 3 course Thai meal. Can you recommend some recipes?
-    I'd like to start with a soup, then a thai curry for the main course and finish with a dessert.
-    Please include cooking techniques and any special tips."""
-
-    primary_knowledge.insert_many(
-        url="https://agno-public.s3.amazonaws.com/recipes/ThaiRecipes.pdf"
-    )
-    context_knowledge.insert_many(
-        url="https://agno-public.s3.amazonaws.com/recipes/ThaiRecipes.pdf"
-    )
-
-    distributed_rag_team.print_response(input=query)
+        recipe_reader = Agent(
+            name="Recipe Reader",
+            model="openai:gpt-6.1-terra",
+            role="Search for matching recipes and give their names and steps.",
+            knowledge=recipes,
+        )
+        tips_reader = Agent(
+            name="Tips Reader",
+            model="openai:gpt-6.1-terra",
+            role="Search the kitchen notes for tips that complement the recipes.",
+            knowledge=tips,
+        )
+        writer = Agent(
+            name="Writer",
+            model="openai:gpt-6.1-terra",
+            role="Write a cooking plan that cites the recipes and tips separately.",
+        )
+        reviewer = Agent(
+            name="Reviewer",
+            model="openai:gpt-6.1-terra",
+            role="Check each step against the named sources and flag any gaps.",
+        )
+        team = Team(
+            name="Kitchen Team",
+            model="openai:gpt-6.1-terra",
+            members=[recipe_reader, tips_reader, writer, reviewer],
+            instructions="""\
+Ask the Recipe Reader to find the dishes. Send the names to the Tips Reader.
+Give the Writer both results, then ask the Reviewer to check the plan.
+Use the review to correct the plan before presenting it.
+""",
+            show_members_responses=True,
+        )
+        if args.use_async:
+            asyncio.run(run_async(team, recipes, tips, question))
+        else:
+            recipes.insert_many(RECIPES)
+            tips.insert_many(TIPS)
+            team.print_response(question, stream=True)
 
 
 if __name__ == "__main__":
-    # Choose which demo to run
-    asyncio.run(async_distributed_rag_demo())
-
-    # multi_course_meal_demo()
-
-    # sync_distributed_rag_demo()
+    main()

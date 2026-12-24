@@ -1,70 +1,54 @@
-"""
-Knowledge Filters
-=============================
+"""Compare a fixed cuisine filter with one chosen by the agent at search time."""
 
-Filter knowledge base searches using static filters or agentic filters.
-
-Static filters are set at agent creation time and apply to every search.
-Agentic filters let the agent dynamically choose filter values at runtime.
-"""
+from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
-from agno.filters import EQ
-from agno.knowledge.embedder.openai import OpenAIEmbedder
+from agno.db.in_memory import InMemoryDb
 from agno.knowledge.knowledge import Knowledge
-from agno.models.openai import OpenAIResponses
-from agno.vectordb.pgvector import PgVector, SearchType
 
-db_url = "postgresql+psycopg://ai:ai@localhost:5532/ai"
-knowledge = Knowledge(
-    vector_db=PgVector(
-        table_name="recipes_filters_demo",
-        db_url=db_url,
-        search_type=SearchType.hybrid,
-        embedder=OpenAIEmbedder(id="text-embedding-3-small"),
-    ),
-)
 
-# ---------------------------------------------------------------------------
-# Create Agent With Static Filters
-# ---------------------------------------------------------------------------
-# Static filters: only retrieve documents matching these criteria
-agent_static = Agent(
-    model=OpenAIResponses(id="gpt-5.2"),
-    knowledge=knowledge,
-    search_knowledge=True,
-    # Use FilterExpr objects for type-safe filtering
-    knowledge_filters=[EQ("cuisine", "thai")],
-    markdown=True,
-)
+def main() -> None:
+    from agno.vectordb.lancedb import LanceDb, SearchType
 
-# ---------------------------------------------------------------------------
-# Create Agent With Agentic Filters
-# ---------------------------------------------------------------------------
-# Agentic filters: the agent decides filter values dynamically
-agent_agentic = Agent(
-    model=OpenAIResponses(id="gpt-5.2"),
-    knowledge=knowledge,
-    search_knowledge=True,
-    # Let the agent choose filter values based on the user's query
-    enable_agentic_knowledge_filters=True,
-    markdown=True,
-)
+    with TemporaryDirectory() as directory:
+        recipes = Knowledge(
+            # The agent can discover the cuisine key from this catalog.
+            content_db=InMemoryDb(),
+            vector_db=LanceDb(
+                uri=directory,
+                table_name="soups",
+                search_type=SearchType.hybrid,
+            ),
+        )
+        recipes.insert(
+            name="Tom kha gai",
+            text_content="Thai coconut soup uses galangal and lemongrass.",
+            metadata={"cuisine": "thai"},
+        )
+        recipes.insert(
+            name="Minestrone",
+            text_content="Italian minestrone soup combines beans and vegetables.",
+            metadata={"cuisine": "italian"},
+        )
 
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
+        fixed = Agent(
+            model="openai:gpt-6.1-terra",
+            knowledge=recipes,
+            knowledge_filters={"cuisine": "thai"},
+            instructions="Search the recipes and describe the matching soup.",
+        )
+        adaptive = Agent(
+            model="openai:gpt-6.1-terra",
+            knowledge=recipes,
+            enable_agentic_knowledge_filters=True,
+            instructions="Search the recipes with the requested cuisine in lowercase.",
+        )
+
+        print("Fixed filter")
+        fixed.print_response("Which soup can I make?", stream=True)
+        print("Agent-selected filter")
+        adaptive.print_response("Which Italian soup can I make?", stream=True)
+
+
 if __name__ == "__main__":
-    knowledge.insert(url="https://agno-public.s3.amazonaws.com/recipes/ThaiRecipes.pdf")
-
-    print("--- Static filters (cuisine=thai) ---")
-    agent_static.print_response(
-        "What soup recipes do you have?",
-        stream=True,
-    )
-
-    print("\n--- Agentic filters ---")
-    agent_agentic.print_response(
-        "Find me a Thai dessert recipe.",
-        stream=True,
-    )
+    main()

@@ -1,4 +1,22 @@
-# Validation run 2026-02-15T00:42:00
+# Distributed retrieval test log
+
+## 2026-12-24 · Offline team checks
+
+Both development and demo environments imported the examples in this check without credentials. No agents or indexes were created at import. In the development environment, an offline harness ran the scripts listed in this table with network access blocked, fixed embeddings and scripted model responses. Each script ran twice for each combination of sync or async and the default or alternate prompt. LanceDB search used local tables. The harness simulated the PostgreSQL connection, PostgreSQL table operations and Cohere SDK. Live provider behavior and model decisions remain unverified.
+
+| Script | Status | Observed result |
+| --- | --- | --- |
+| [01_distributed_rag_pgvector.py](01_distributed_rag_pgvector.py) | PASS (offline) | Constructed the PgVector adapters without connecting. A local LanceDB substitute returned one result per reader or all three for `--menu`. Checked unique table names and simulated cleanup after success and an injected error. A missing URL and an existing table stopped the run before any cleanup. |
+| [02_distributed_rag_lancedb.py](02_distributed_rag_lancedb.py) | PASS (offline) | The Recipe Reader retrieved three recipes and the Tips Reader found the two kitchen notes in separate temporary tables. The team delegated to all four members for the soup and `--menu` questions. |
+| [03_distributed_rag_with_reranking.py](03_distributed_rag_with_reranking.py) | PASS (offline) | The reranker saw three candidates. Simulated scores selected tom kha gai for the default question and curry paste for `--advanced`. The second reader found both notes in a separate index. All four members ran. |
+
+Related unit tests passed.
+
+```bash
+python -m pytest -q libs/agno/tests/unit/team/test_knowledge_retriever_tool_priority.py
+```
+
+## Validation run 2026-02-15T00:42:00
 
 ## Pattern Check
 **Status:** PASS

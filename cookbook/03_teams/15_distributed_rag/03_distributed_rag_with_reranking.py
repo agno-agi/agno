@@ -1,196 +1,116 @@
-"""
-Distributed RAG With Reranking
-==============================
+"""Rank candidate recipes with Cohere and check the result against kitchen notes."""
 
-Demonstrates distributed RAG with hybrid retrieval and Cohere reranking.
-"""
-
+import argparse
 import asyncio
+from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
-from agno.knowledge.embedder.openai import OpenAIEmbedder
 from agno.knowledge.knowledge import Knowledge
-from agno.knowledge.reranker.cohere import CohereReranker
-from agno.models.openai import OpenAIResponses
 from agno.team import Team
-from agno.utils.print_response.team import aprint_response, print_response
-from agno.vectordb.lancedb import LanceDb, SearchType
 
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-reranked_knowledge = Knowledge(
-    vector_db=LanceDb(
-        table_name="recipes_reranked",
-        uri="tmp/lancedb",
-        search_type=SearchType.hybrid,
-        embedder=OpenAIEmbedder(id="text-embedding-3-small"),
-    ),
-    # Reranking belongs on Knowledge: it applies to every vector db and can
-    # widen the candidate pool for rerankers that need one.
-    reranker=CohereReranker(model="rerank-v3.5"),
-)
-
-validation_knowledge = Knowledge(
-    vector_db=LanceDb(
-        table_name="recipes_validation",
-        uri="tmp/lancedb",
-        search_type=SearchType.vector,
-        embedder=OpenAIEmbedder(id="text-embedding-3-small"),
-    ),
-)
-
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
-initial_retriever = Agent(
-    name="Initial Retriever",
-    model=OpenAIResponses(id="gpt-5-mini"),
-    role="Perform broad initial retrieval to gather candidate information",
-    knowledge=reranked_knowledge,
-    search_knowledge=True,
-    instructions=[
-        "Perform comprehensive initial retrieval from the knowledge base.",
-        "Cast a wide net to gather all potentially relevant information.",
-        "Focus on recall rather than precision in this initial phase.",
-        "Retrieve diverse content that might be relevant to the query.",
-    ],
-    markdown=True,
-)
-
-reranking_specialist = Agent(
-    name="Reranking Specialist",
-    model=OpenAIResponses(id="gpt-5-mini"),
-    role="Apply advanced reranking to optimize retrieval results",
-    knowledge=reranked_knowledge,
-    search_knowledge=True,
-    instructions=[
-        "Apply advanced reranking techniques to optimize result relevance.",
-        "Focus on precision and ranking quality over quantity.",
-        "Use the Cohere reranker to identify the most relevant content.",
-        "Prioritize results that best match the user's specific needs.",
-    ],
-    markdown=True,
-)
-
-context_analyzer = Agent(
-    name="Context Analyzer",
-    model=OpenAIResponses(id="gpt-5-mini"),
-    role="Analyze context and relevance of reranked results",
-    knowledge=validation_knowledge,
-    search_knowledge=True,
-    instructions=[
-        "Analyze the context and relevance of reranked results.",
-        "Cross-validate information against the validation knowledge base.",
-        "Assess the quality and accuracy of retrieved content.",
-        "Identify the most contextually appropriate information.",
-    ],
-    markdown=True,
-)
-
-final_synthesizer = Agent(
-    name="Final Synthesizer",
-    model=OpenAIResponses(id="gpt-5-mini"),
-    role="Synthesize reranked results into optimal comprehensive responses",
-    instructions=[
-        "Synthesize information from all team members into optimal responses.",
-        "Leverage the reranked and analyzed results for maximum quality.",
-        "Create responses that demonstrate the benefits of advanced reranking.",
-        "Ensure optimal information organization and presentation.",
-        "Include confidence levels and source quality indicators.",
-    ],
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
-distributed_reranking_team = Team(
-    name="Distributed Reranking RAG Team",
-    model=OpenAIResponses(id="gpt-5-mini"),
-    members=[
-        initial_retriever,
-        reranking_specialist,
-        context_analyzer,
-        final_synthesizer,
-    ],
-    instructions=[
-        "Work together to provide optimal RAG responses using advanced reranking.",
-        "Initial Retriever: First perform broad comprehensive retrieval.",
-        "Reranking Specialist: Apply advanced reranking for result optimization.",
-        "Context Analyzer: Analyze and validate the reranked results.",
-        "Final Synthesizer: Create optimal responses from reranked information.",
-        "Leverage advanced reranking for superior result quality.",
-        "Demonstrate the benefits of specialized reranking in team coordination.",
-    ],
-    show_members_responses=True,
-    markdown=True,
-)
+RECIPES = [
+    {
+        "name": "Tom kha gai",
+        "text_content": (
+            "For tom kha gai, a coconut chicken soup, simmer galangal and lemongrass in stock. "
+            "Add coconut milk and cooked chicken. Finish with lime."
+        ),
+    },
+    {
+        "name": "Green curry paste",
+        "text_content": "Pound sliced lemongrass, galangal, garlic and green chilies in a mortar until smooth.",
+    },
+    {
+        "name": "Galangal tea",
+        "text_content": "Steep sliced galangal and lemongrass in hot water, then strain.",
+    },
+]
+NOTES = [
+    {
+        "name": "Soup finish",
+        "text_content": "For tom kha gai, add lime juice after taking the soup off the heat.",
+    },
+    {
+        "name": "Paste shortcut",
+        "text_content": "A food processor can replace a mortar for curry paste. Add a spoonful of water if the blades stall.",
+    },
+]
 
 
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
-async def async_reranking_rag_demo() -> None:
-    """Demonstrate async distributed reranking RAG processing."""
-    print("Async Distributed Reranking RAG Demo")
-    print("=" * 45)
+async def run_async(
+    team: Team, candidates: Knowledge, checks: Knowledge, question: str
+) -> None:
+    await candidates.ainsert_many(RECIPES)
+    await checks.ainsert_many(NOTES)
+    await team.aprint_response(question, stream=True)
 
-    query = "What's the best way to prepare authentic Tom Kha Gai? I want traditional methods and modern variations."
 
-    await reranked_knowledge.ainsert_many(
-        url="https://agno-public.s3.amazonaws.com/recipes/ThaiRecipes.pdf"
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--async", dest="use_async", action="store_true")
+    parser.add_argument(
+        "--advanced", action="store_true", help="Ask about curry paste instead."
     )
-    await validation_knowledge.ainsert_many(
-        url="https://agno-public.s3.amazonaws.com/recipes/ThaiRecipes.pdf"
-    )
+    args = parser.parse_args()
+    question = "How do I prepare tom kha gai with galangal? When should I add the lime?"
+    if args.advanced:
+        question = "How do I make green curry paste? Can I use a food processor instead of a mortar?"
 
-    await aprint_response(input=query, team=distributed_reranking_team)
+    from agno.knowledge.reranker.cohere import CohereReranker
+    from agno.vectordb.lancedb import LanceDb, SearchType
 
+    with TemporaryDirectory() as directory:
+        candidates = Knowledge(
+            vector_db=LanceDb(
+                uri=directory, table_name="recipes", search_type=SearchType.hybrid
+            ),
+            reranker=CohereReranker(model="rerank-v3.5", top_n=1),
+        )
+        checks = Knowledge(
+            vector_db=LanceDb(
+                uri=directory, table_name="notes", search_type=SearchType.vector
+            ),
+        )
 
-def sync_reranking_rag_demo() -> None:
-    """Demonstrate sync distributed reranking RAG processing."""
-    print("Distributed Reranking RAG Demo")
-    print("=" * 35)
-
-    query = "What's the best way to prepare authentic Tom Kha Gai? I want traditional methods and modern variations."
-
-    reranked_knowledge.insert_many(
-        url="https://agno-public.s3.amazonaws.com/recipes/ThaiRecipes.pdf"
-    )
-    validation_knowledge.insert_many(
-        url="https://agno-public.s3.amazonaws.com/recipes/ThaiRecipes.pdf"
-    )
-
-    print_response(distributed_reranking_team, query)
-
-
-def advanced_culinary_demo() -> None:
-    """Demonstrate advanced reranking for complex culinary queries."""
-    print("Advanced Culinary Analysis with Reranking RAG")
-    print("=" * 55)
-
-    query = """I want to understand the science behind Thai curry pastes. Can you explain:
-    - Traditional preparation methods vs modern techniques
-    - How different ingredients affect flavor profiles
-    - Regional variations and their historical origins
-    - Best practices for storage and usage
-    - How to adapt recipes for different dietary needs"""
-
-    reranked_knowledge.insert_many(
-        url="https://agno-public.s3.amazonaws.com/recipes/ThaiRecipes.pdf"
-    )
-    validation_knowledge.insert_many(
-        url="https://agno-public.s3.amazonaws.com/recipes/ThaiRecipes.pdf"
-    )
-
-    print_response(distributed_reranking_team, query)
+        recipe_reader = Agent(
+            name="Recipe Reader",
+            model="openai:gpt-6.1-terra",
+            role="Search the recipes and quote the top result with its name.",
+            knowledge=candidates,
+        )
+        notes_reader = Agent(
+            name="Notes Reader",
+            model="openai:gpt-6.1-terra",
+            role="Search the kitchen notes to check the recipe and find a relevant tip.",
+            knowledge=checks,
+        )
+        reviewer = Agent(
+            name="Reviewer",
+            model="openai:gpt-6.1-terra",
+            role="Flag discrepancies between the recipe and the kitchen notes.",
+        )
+        writer = Agent(
+            name="Writer",
+            model="openai:gpt-6.1-terra",
+            role="Combine the reviewed recipe and tip, citing each source by name.",
+        )
+        team = Team(
+            name="Recipe Review",
+            model="openai:gpt-6.1-terra",
+            members=[recipe_reader, notes_reader, reviewer, writer],
+            instructions="""\
+Ask the Recipe Reader for the best match. Send that recipe to the Notes Reader.
+Give both sources to the Reviewer before the Writer prepares the answer.
+""",
+            show_members_responses=True,
+        )
+        if args.use_async:
+            asyncio.run(run_async(team, candidates, checks, question))
+        else:
+            candidates.insert_many(RECIPES)
+            checks.insert_many(NOTES)
+            team.print_response(question, stream=True)
 
 
 if __name__ == "__main__":
-    # Choose which demo to run
-    asyncio.run(async_reranking_rag_demo())
-
-    # advanced_culinary_demo()
-
-    # sync_reranking_rag_demo()
+    main()

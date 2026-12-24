@@ -1,24 +1,47 @@
 # Agent knowledge
 
-Examples for retrieval-augmented generation, knowledge filters, and custom retrievers.
+Compare when agents retrieve documents, how they filter results and what the model receives.
 
-## Files
-- `agentic_rag.py` - Agentic RAG with PgVector.
-- `agentic_rag_with_reasoning.py` - Agentic RAG with reasoning tools.
-- `agentic_rag_with_reranking.py` - Agentic RAG with Cohere reranking.
-- `custom_retriever.py` - Use a custom retrieval function instead of a Knowledge instance.
-- `knowledge_filters.py` - Filter knowledge searches with static or agentic filters.
-- [rag_custom_embeddings.py](rag_custom_embeddings.py) - Compare multilingual notes using local embeddings and reranking.
-- `references_format.py` - Control reference format (JSON vs YAML).
-- `traditional_rag.py` - Traditional RAG with context injection.
+From the repository root, run `./scripts/demo_setup.sh` and set `OPENAI_API_KEY`. OpenAI model and embedding requests can incur charges. Each LanceDB example builds a temporary index from the text in the file and removes it on exit.
 
-## Prerequisites
-- Load environment variables with `direnv allow` (including `OPENAI_API_KEY`).
-- Create the demo environment with `./scripts/demo_setup.sh`, then run cookbooks with `.venvs/demo/bin/python`.
-- For examples using PgVector, start PostgreSQL with `./cookbook/scripts/run_pgvector.sh`.
+```bash
+uv pip install --python .venvs/demo/bin/python openai lancedb pyarrow pyyaml
+```
 
-## Run
-- `.venvs/demo/bin/python cookbook/02_agents/07_knowledge/<file>.py`
+## Compare two ways to retrieve the same recipe
+
+[Agentic RAG](agentic_rag.py) gives the agent a search tool. [Traditional RAG](traditional_rag.py) attaches the recipe to the first request and disables the tool.
+
+```bash
+.venvs/demo/bin/python cookbook/02_agents/07_knowledge/agentic_rag.py
+.venvs/demo/bin/python cookbook/02_agents/07_knowledge/traditional_rag.py
+```
+
+Look for **Coconut soup** and the instruction to add lime juice off the heat. Try a greeting and see whether the first agent still calls the tool. To connect your own data source, see [Custom retriever](custom_retriever.py).
+
+## Filter results and inspect references
+
+[Knowledge filters](knowledge_filters.py) tags both soups with a cuisine and records the available keys in an in-memory content catalog. The fixed filter should return tom kha gai. The second agent can select `italian` to find minestrone. Change the second prompt to Thai and compare.
+
+[References format](references_format.py) prints the YAML the search tool returns to the model. Change `references_format` to `"json"` to compare the two formats.
+
+```bash
+.venvs/demo/bin/python cookbook/02_agents/07_knowledge/knowledge_filters.py
+.venvs/demo/bin/python cookbook/02_agents/07_knowledge/references_format.py
+```
+
+## Rerank candidates with Cohere
+
+Set `CO_API_KEY` for these two examples. Cohere requests can incur charges. Check the log for reranking errors because the adapter can return the original candidates if a request fails.
+
+```bash
+uv pip install --python .venvs/demo/bin/python cohere
+.venvs/demo/bin/python cookbook/02_agents/07_knowledge/agentic_rag_with_reranking.py
+.venvs/demo/bin/python cookbook/02_agents/07_knowledge/agentic_rag_with_reasoning.py
+```
+
+- [Reranking](agentic_rag_with_reranking.py) uses OpenAI embeddings. Cohere selects one of three support articles. Look for a 20-minute password reset window. Ask about an export instead.
+- [Reasoning](agentic_rag_with_reasoning.py) uses Cohere for embeddings and reranking. The agent checks two launch requirements with `ReasoningTools`. Look for the missing second approval, then add it to the prompt and rerun.
 
 ## Try multilingual retrieval
 
@@ -29,4 +52,4 @@ uv pip install --python .venvs/demo/bin/python lancedb pyarrow sentence-transfor
 .venvs/demo/bin/python cookbook/02_agents/07_knowledge/rag_custom_embeddings.py
 ```
 
-The agent searches ten notes across five languages. Look for quotes mentioning aloe vera and chamomile. Change the question to ask which makeup trends recur across languages. Give each new note a distinct name so indexing it keeps the other notes.
+[Custom embeddings](rag_custom_embeddings.py) searches ten notes across five languages. Look for quotes mentioning aloe vera and chamomile. Change the question to ask which makeup trends recur across languages. Give each new note a distinct name so indexing it keeps the other notes.

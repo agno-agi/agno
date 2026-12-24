@@ -1,5 +1,19 @@
 # Test Log -- 03_context_management
 
+## 2026-12-24 · Offline prefetch checks
+
+Both development and demo environments imported this script without credentials or creating an agent or index. Each environment ran the example twice with network access blocked, fixed embeddings and scripted model responses. Chroma used distinct in-memory collections for the two runs. Live provider behavior and model decisions remain unverified.
+
+| Script | Status | Observed result |
+| --- | --- | --- |
+| [prefetch_knowledge.py](prefetch_knowledge.py) | PASS (offline) | Chroma searched two in-memory articles. The first model request included the 36-hour export window in a separate context message, excluded the invitation deadline and had provider storage disabled. |
+
+Related unit tests passed.
+
+```bash
+python -m pytest -q libs/agno/tests/unit/run/test_turn_context.py
+```
+
 > Note: entries below predate the removal of `compact_at_runs` / `compact_at_messages`.
 > Compaction now triggers on `compact_at_tokens` only, or on an explicit `agent.compact()`.
 > The configurations quoted here no longer construct; the observations still stand.
