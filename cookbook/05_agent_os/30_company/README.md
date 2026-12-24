@@ -487,8 +487,8 @@ run the Routine can trigger it.
 | --- | --- |
 | [Manage Projects](../../08_company_os/03_projects/) | Goal-contained Projects, owner filtering, explicit transitions, soft delete and restore. |
 | [Manage Tasks](../../08_company_os/04_tasks/) | Assign an executor and track a guide update from proposal to approval. |
-| `18_work_without_a_goal.py` | A Task with no Goal in the Default Project, a Project with no Goal, and what the Default Project refuses. |
-| `20_task_handoff.py` | One Task hands its work to the next: a handoff note in its folder, and the next Task created with the first attached. No model call. |
+| [Work without a Goal](../../08_company_os/04_tasks/#work-without-a-goal) | Compare a one-off Task with work attached to a Goal. |
+| [Task handoff](../../08_company_os/04_tasks/#hand-off-test-results) | Attach a Task and the files the reviewer needs. |
 | `09_sandboxed_engineers.py` | Claude and Codex execute a Task from a public repository in Docker, with durable checkpoints and checkout pinning. |
 
 A Goal is a standing aim: it has an objective, Sources and Routines,
@@ -851,7 +851,7 @@ out or missing.
 
 To hand work from one Task to the next, the first Task writes what the next one
 needs to `tasks/<its id>/handoff.md`, and the next Task attaches the first. Mini
-Agent is told to write that note. `20_task_handoff.py` shows it without a model.
+Agent is told to write that note. [Task handoff](../../08_company_os/04_tasks/task_handoff.py) shows it without a model.
 
 Mini Agent as an executor also reads the whole tree on request with its file
 tools. An executor of your own that should read pages for itself must hold the
@@ -1263,7 +1263,7 @@ the API or chat.
 
 | File | Demonstrates |
 | --- | --- |
-| `07_cascading_archive.py` | Active-work refusal, moving a Backlog Task, cascading archive, hidden children, and exact restore with sync and async managers. Add `--postgres` for PostgreSQL. |
+| [Archive a Goal](../../08_company_os/02_goals/#archive-a-goal-and-its-work) | Restore related Projects and Tasks while keeping an earlier draft archived. |
 
 Archiving a Goal archives all its active Projects and Tasks. Archiving a
 Project archives its active Tasks. Every cascaded child's `transitions` history

@@ -1,6 +1,9 @@
 # Mode, path relative to cookbook/, and expected effects. Review before adding.
 local 08_company_os/02_goals/manage_goals.py Temporary SQLite database
+local 08_company_os/02_goals/cascading_archive.py Temporary SQLite database
 local 08_company_os/03_projects/manage_projects.py Temporary SQLite database
+local 08_company_os/04_tasks/task_handoff.py Temporary SQLite database with local task files
+local 08_company_os/04_tasks/work_without_a_goal.py Temporary SQLite database
 local 08_company_os/09_files/manage_playbook.py Temporary SQLite database
 local 08_company_os/09_files/resolve_edit_conflict.py Temporary SQLite database with aiosqlite
 model 02_agents/01_quickstart/agent_with_instructions.py OpenAI response

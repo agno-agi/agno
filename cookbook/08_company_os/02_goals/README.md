@@ -12,3 +12,17 @@ from the default list, but `include_deleted=True` still finds it. Restoring it
 brings both Goals back.
 
 Try filtering `manager.list` for Bob before and after the archive.
+
+## Archive a Goal and its work
+
+```bash
+.venvs/demo/bin/python cookbook/08_company_os/02_goals/cascading_archive.py
+```
+
+The guide and its tasks disappear when you archive their Goal. When you
+restore it, only the current task returns. The obsolete draft was archived
+separately, so it takes another call to restore it.
+
+Try removing the first `delete_task` and the final `restore_task` calls.
+Both tasks should return with the Goal. This example uses backlog tasks.
+Resolve active work before archiving a Goal.
