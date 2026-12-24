@@ -1,5 +1,31 @@
 # CodingTools Test Log
 
+## 24 December 2026
+
+Ran twice in each of the development and demo environments with network access blocked. Model replies were scripted. The local tools and event handlers ran directly.
+
+### 01_basic_usage.py
+
+**Status:** PASS (offline)
+
+**Description:** Give a coding agent read-only tools. Run `.venvs/demo/bin/python cookbook/91_tools/coding_tools/01_basic_usage.py` from the repository root.
+
+**Result:** Only ls and read_file were registered. Tool calls listed the temporary project and returned the command. No tests or shell tool ran. An injected failure stopped the script.
+
+---
+
+### 02_all_tools.py
+
+**Status:** PASS (offline)
+
+**Description:** Explore the full coding toolkit locally. Run `.venvs/demo/bin/python cookbook/91_tools/coding_tools/02_all_tools.py` from the repository root.
+
+**Result:** All seven tools were registered. Direct find and grep calls returned calendar_view.py and its import. No model or run_shell call occurred. Both temporary projects were removed.
+
+---
+
+## Previous results
+
 ### 01_basic_usage.py
 
 **Status:** PASS

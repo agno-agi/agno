@@ -1,10 +1,29 @@
-# CodingTools
+# Coding tools
 
-A minimal, powerful toolkit for coding agents. Provides 3 core tools plus opt-in shell and exploration tools.
+Try both examples on a temporary sample project. Each script creates its
+own files, prints the result and removes the project on exit.
 
-## Philosophy
+## Inspect the tools locally
 
-Inspired by the Pi coding agent: a small number of composable tools is more powerful than many specialized ones. With `read_file`, `edit_file`, `write_file`, and `run_shell`, an agent can perform any coding task.
+Run [02_all_tools.py](02_all_tools.py) from the repository root with `grep` installed.
+
+```bash
+.venvs/demo/bin/python cookbook/91_tools/coding_tools/02_all_tools.py
+```
+
+The script lists all seven tools, finds the Python file and prints the matching import. The toolkit stays in Python. No model or API key is needed. The temporary project disappears when the script exits.
+
+## Give an agent two tools
+
+Run [01_basic_usage.py](01_basic_usage.py) with `openai` installed and
+`OPENAI_API_KEY` set. The sample README goes to OpenAI and requests can
+incur charges.
+
+```bash
+.venvs/demo/bin/python cookbook/91_tools/coding_tools/01_basic_usage.py
+```
+
+The agent can list files and read a README in a temporary project. Look for `python -m pytest tests/`. The agent cannot run the command or edit a file with these tools. Change the command in the sample README and try again.
 
 ## Tools
 
@@ -25,35 +44,5 @@ Inspired by the Pi coding agent: a small number of composable tools is more powe
 | `find` | Search for files by glob pattern |
 | `ls` | List directory contents |
 
-## Usage
-
-```python
-from agno.agent import Agent
-from agno.models.openai import OpenAIChat
-from agno.tools.coding import CodingTools
-
-# Core tools only (read, edit, write)
-agent = Agent(
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    tools=[CodingTools(base_dir="./workspace")],
-)
-
-# All 7 tools
-agent = Agent(
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    tools=[CodingTools(base_dir="./workspace", all=True)],
-)
-
-# Selective
-agent = Agent(
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    tools=[CodingTools(base_dir="./workspace", enable_grep=True, enable_find=True)],
-)
-```
-
-## Examples
-
-| File | Description |
-|------|-------------|
-| `01_basic_usage.py` | Core tools plus opt-in run_shell |
-| `02_all_tools.py` | All 7 tools enabled |
+Setting `all=True` also enables `run_shell`. The local example only calls
+`find` and `grep`. Use explicit tool switches when handing a toolkit to a model.
