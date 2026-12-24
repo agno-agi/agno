@@ -1,5 +1,32 @@
 # TEST_LOG
 
+## 2026-12-24 · Gateway examples
+
+**Status:** PASS for offline checks in development and demo.
+
+**Description:** Imported 18 examples in separate empty directories without credentials, output or generated files. Used the [README](README.md) entry points with fixture data and intercepted provider HTTP requests. No live credentials, network calls or external services were used. File inputs used placeholder bytes instead of real media. Development loaded LiteLLM 1.83.0 from the demo environment. The OpenAI SDK was 3.76.1 in development and 3.6.0 in demo.
+
+**Result:**
+
+- [basic.py](basic.py) Sent a single Hugging Face request in each combination of sync, async and streaming. The SDK used the provider-specific fixture token.
+- [basic_gpt.py](basic_gpt.py) Streamed the story through the OpenAI route without explicit sampling settings.
+- [append_trailing_user_message.py](append_trailing_user_message.py) The serialized Anthropic messages ended in user, assistant, user. Verified the final `continue` and a custom follow-up with one request per run.
+- [reasoning_agent.py](reasoning_agent.py) Verified a streaming DeepSeek request. No actual model reasoning was tested.
+- [tool_use.py](tool_use.py) All four modes returned the local ticket price of 24 to the OpenAI request.
+- [stock_price.py](stock_price.py) All four modes sent TSLA to the quote fixture and passed the price to the second request.
+- [metrics.py](metrics.py) The local tool returned 14 seats. Two 17-token messages correctly yielded 34 run tokens.
+- [retry.py](retry.py) A provider-qualified ID reached the OpenAI route. Checked three retries or none, first-attempt success and a terminal HTTP 400.
+- [structured_output.py](structured_output.py) Confirmed JSON object and JSON Schema requests, valid movie scripts, malformed input and simulated HTTP 400 failures.
+- [memory.py](memory.py) Twice verified that the in-memory story kept its first answer in the follow-up.
+- [db.py](db.py) Two fresh SQLite runs saved two turns each. The second request included the first reply and the room. Temporary files disappeared on exit.
+- [knowledge.py](knowledge.py) Two runs retrieved the simmer time and rice pairing from real temporary LanceDB indexes with fixture embeddings. Both indexes were cleaned up. Demo used the development copy of LanceDB 0.42.1.
+- [audio_input_agent.py](audio_input_agent.py) Verified the fixture MP3 payload at the HTTP boundary.
+- [image_agent.py](image_agent.py) The SDK originally rejected `top_p` before sending a request. With sampling options omitted, fixture JPEG bytes reached the OpenAI request.
+- [image_agent_bytes.py](image_agent_bytes.py) Verified the same JPEG payload from bytes without sampling overrides.
+- [pdf_input_bytes.py](pdf_input_bytes.py) Verified fixture PDF bytes and omitted sampling overrides.
+- [pdf_input_local.py](pdf_input_local.py) The fixture PDF and the first answer appeared in the follow-up request.
+- [pdf_input_url.py](pdf_input_url.py) One intercepted download supplied a fixture PDF for two requests.
+
 ## 2026-12-24 · Offline provider examples
 
 Imported each script without credentials and ran it twice with fixtures in both Python environments. No live requests. The demo environment exercised the LiteLLM SDK against simulated HTTP responses. Development checks used stand-ins for the missing SDK imports.

@@ -20,6 +20,8 @@ if __name__ == "__main__":
     agent = Agent(
         model=LiteLLM(
             id=args.model_id,
+            temperature=None,
+            top_p=None,
             retries=0 if args.no_retries else 3,
             delay_between_retries=1,
             exponential_backoff=True,

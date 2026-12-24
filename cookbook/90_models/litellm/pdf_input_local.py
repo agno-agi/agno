@@ -13,7 +13,7 @@ if __name__ == "__main__":
     pdf_path = cookbook / "11_knowledge/testing_resources/cv_1.pdf"
 
     agent = Agent(
-        model=LiteLLM(id="openai/gpt-5.6-luna"),
+        model=LiteLLM(id="openai/gpt-5.6-luna", temperature=None, top_p=None),
         db=InMemoryDb(),
         add_history_to_context=True,
     )

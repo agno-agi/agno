@@ -1,6 +1,7 @@
-"""Compare sync, streaming and async LiteLLM calls to a local pricing tool."""
+"""Look up a workshop ticket price with a local tool through LiteLLM."""
 
 import asyncio
+from argparse import ArgumentParser
 
 from agno.agent import Agent
 
@@ -11,6 +12,15 @@ def ticket_price() -> int:
 
 
 if __name__ == "__main__":
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--async", dest="use_async", action="store_true", help="Use the async client."
+    )
+    parser.add_argument(
+        "--stream", action="store_true", help="Print the answer as it arrives."
+    )
+    args = parser.parse_args()
+
     from agno.models.litellm import LiteLLM
 
     agent = Agent(
@@ -18,12 +28,7 @@ if __name__ == "__main__":
         tools=[ticket_price],
     )
     question = "Look up the workshop ticket price. How much do three tickets cost?"
-
-    print("Sync")
-    agent.print_response(question)
-
-    print("Streaming")
-    agent.print_response(question, stream=True)
-
-    print("Async")
-    asyncio.run(agent.aprint_response(question))
+    if args.use_async:
+        asyncio.run(agent.aprint_response(question, stream=args.stream))
+    else:
+        agent.print_response(question, stream=args.stream)

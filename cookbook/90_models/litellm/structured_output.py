@@ -18,7 +18,10 @@ if __name__ == "__main__":
 
     json_mode_agent = Agent(
         model=LiteLLM(
-            id="openai/gpt-5.6-luna", supports_native_structured_outputs=True
+            id="openai/gpt-6.1-terra",
+            temperature=None,
+            top_p=None,
+            supports_native_structured_outputs=True,
         ),
         output_schema=MovieScript,
         use_json_mode=True,
@@ -27,7 +30,10 @@ if __name__ == "__main__":
 
     structured_output_agent = Agent(
         model=LiteLLM(
-            id="openai/gpt-5.6-luna", supports_native_structured_outputs=True
+            id="openai/gpt-6.1-terra",
+            temperature=None,
+            top_p=None,
+            supports_native_structured_outputs=True,
         ),
         output_schema=MovieScript,
         structured_outputs=True,

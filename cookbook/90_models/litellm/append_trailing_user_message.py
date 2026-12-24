@@ -1,49 +1,36 @@
-"""
-LiteLLM Append Trailing User Message
-=====================================
+"""Finish a Claude conversation that ends with an assistant message."""
 
-Claude 4.6+ does not support assistant message prefill. Enable
-`append_trailing_user_message` to append a trailing user turn when the
-conversation ends with an assistant message (e.g. during reasoning).
-
-Use `trailing_user_message_content` to customise the appended text (defaults to "continue").
-
-Note: Claude 4.6+ models auto-detect and enable this flag automatically.
-"""
+from argparse import ArgumentParser
 
 from agno.agent import Agent
-from agno.models.litellm import LiteLLM
+from agno.models.message import Message
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=LiteLLM(
-        id="anthropic/claude-sonnet-4-6",
-        # Claude 4.6 rejects temperature + top_p together; drop top_p.
-        top_p=None,
-        append_trailing_user_message=True,
-    ),
-    reasoning_model=LiteLLM(id="anthropic/claude-opus-4-7", top_p=None),
-    markdown=True,
-)
-
-# With custom trailing content
-agent_custom = Agent(
-    model=LiteLLM(
-        id="anthropic/claude-sonnet-4-6",
-        top_p=None,
-        append_trailing_user_message=True,
-        trailing_user_message_content="continue",
-    ),
-    reasoning_model=LiteLLM(id="anthropic/claude-opus-4-7", top_p=None),
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    agent.print_response("What is 15 + 27?")
-    agent_custom.print_response("What is 15 + 27?")
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--follow-up",
+        default="continue",
+        help="User message to append after the assistant turn.",
+    )
+    args = parser.parse_args()
+
+    from agno.models.litellm import LiteLLM
+
+    agent = Agent(
+        model=LiteLLM(
+            id="anthropic/claude-sonnet-4-6",
+            temperature=None,
+            top_p=None,
+            append_trailing_user_message=True,
+            trailing_user_message_content=args.follow_up,
+        ),
+    )
+
+    # Without a final user turn, Claude would treat this as an assistant prefill.
+    print(f"Appended user message: {args.follow_up}")
+    agent.print_response(
+        [
+            Message(role="user", content="What is 15 + 27?"),
+            Message(role="assistant", content="I will add the two numbers."),
+        ]
+    )
