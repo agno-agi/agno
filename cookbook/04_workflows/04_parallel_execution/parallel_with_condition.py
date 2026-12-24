@@ -1,182 +1,87 @@
-"""
-Parallel With Condition
-=======================
+"""Run two searches together only when the request asks for research."""
 
-Demonstrates combining conditional branches with parallel execution for adaptive research pipelines.
-"""
-
-import asyncio
+import re
 
 from agno.agent import Agent
 from agno.tools.exa import ExaTools
 from agno.tools.hackernews import HackerNewsTools
 from agno.tools.websearch import WebSearchTools
-from agno.workflow.condition import Condition
-from agno.workflow.parallel import Parallel
-from agno.workflow.step import Step
-from agno.workflow.types import StepInput
-from agno.workflow.workflow import Workflow
-
-# ---------------------------------------------------------------------------
-# Create Agents
-# ---------------------------------------------------------------------------
-hackernews_agent = Agent(
-    name="HackerNews Researcher",
-    instructions="Research tech news and trends from Hacker News",
-    tools=[HackerNewsTools()],
-)
-
-web_agent = Agent(
-    name="Web Researcher",
-    instructions="Research general information from the web",
-    tools=[WebSearchTools()],
-)
-
-exa_agent = Agent(
-    name="Exa Search Researcher",
-    instructions="Research using Exa advanced search capabilities",
-    tools=[ExaTools()],
-)
-
-content_agent = Agent(
-    name="Content Creator",
-    instructions="Create well-structured content from research data",
-)
-
-# ---------------------------------------------------------------------------
-# Define Steps
-# ---------------------------------------------------------------------------
-research_hackernews_step = Step(
-    name="ResearchHackerNews",
-    description="Research tech news from Hacker News",
-    agent=hackernews_agent,
-)
-
-research_web_step = Step(
-    name="ResearchWeb",
-    description="Research general information from web",
-    agent=web_agent,
-)
-
-research_exa_step = Step(
-    name="ResearchExa",
-    description="Research using Exa search",
-    agent=exa_agent,
-)
-
-prepare_input_for_write_step = Step(
-    name="PrepareInput",
-    description="Prepare and organize research data for writing",
-    agent=content_agent,
-)
-
-write_step = Step(
-    name="WriteContent",
-    description="Write the final content based on research",
-    agent=content_agent,
-)
-
-tech_analysis_step = Step(
-    name="TechAnalysis",
-    description="Deep dive tech analysis and trend identification",
-    agent=content_agent,
-)
+from agno.workflow import Condition, Parallel, Step, StepInput, StepOutput, Workflow
 
 
-# ---------------------------------------------------------------------------
-# Define Condition Evaluators
-# ---------------------------------------------------------------------------
-def should_conduct_research(step_input: StepInput) -> bool:
-    topic = step_input.input or step_input.previous_step_content or ""
-    research_keywords = [
-        "ai",
-        "machine learning",
-        "programming",
-        "software",
-        "tech",
-        "startup",
-        "coding",
-        "news",
-        "information",
-        "research",
-        "facts",
-        "data",
-        "analysis",
-        "comprehensive",
-        "trending",
-        "viral",
-        "social",
-        "discussion",
-        "opinion",
-        "developments",
-    ]
-    return any(keyword in topic.lower() for keyword in research_keywords)
+def keep_notes(step_input: StepInput) -> StepOutput:
+    return StepOutput(content=step_input.get_last_step_content() or step_input.input)
 
 
-def is_tech_related(step_input: StepInput) -> bool:
-    topic = step_input.input or step_input.previous_step_content or ""
-    tech_keywords = [
-        "ai",
-        "machine learning",
-        "programming",
-        "software",
-        "tech",
-        "startup",
-        "coding",
-    ]
-    return any(keyword in topic.lower() for keyword in tech_keywords)
+def create_workflow() -> Workflow:
+    scout = Agent(
+        model="openai:gpt-6.1-terra",
+        tools=[HackerNewsTools(enable_get_user_details=False)],
+        instructions="""\
+Check the top five Hacker News posts and return a relevant story with a link.
+Keep the original topic even if no story matches.
+""",
+    )
+    reporter = Agent(
+        model="openai:gpt-6.1-terra",
+        tools=[WebSearchTools(fixed_max_results=3)],
+        instructions="""\
+Find an article about the topic with web search.
+Return its main finding and link, or say none matched.
+""",
+    )
+    researcher = Agent(
+        model="openai:gpt-6.1-terra",
+        tools=[ExaTools(include_tools=["search_exa"], num_results=3)],
+        instructions="""\
+Search Exa for primary evidence that supports or challenges these reports.
+Return a combined set of notes with all relevant links.
+""",
+    )
+    analyst = Agent(
+        model="openai:gpt-6.1-terra",
+        instructions="""\
+Explain one technical implication for developers using AI.
+Retain the original notes and links. Flag speculation.
+""",
+    )
+    writer = Agent(
+        model="openai:gpt-6.1-terra",
+        instructions="""\
+Turn the notes into a short briefing.
+Keep any links and avoid unsupported claims.
+""",
+    )
 
-
-# ---------------------------------------------------------------------------
-# Create Workflow
-# ---------------------------------------------------------------------------
-workflow = Workflow(
-    name="Conditional Research Workflow",
-    description="Conditionally execute parallel research based on topic relevance",
-    steps=[
-        Condition(
-            name="ResearchCondition",
-            description="Check if comprehensive research is needed for this topic",
-            evaluator=should_conduct_research,
-            steps=[
-                Parallel(
-                    research_hackernews_step,
-                    research_web_step,
-                    name="ComprehensiveResearch",
-                    description="Run multiple research sources in parallel",
+    return Workflow(
+        name="Prepare a briefing on request",
+        steps=[
+            Condition(
+                name="Request research",
+                evaluator=lambda request: request.input.lower().startswith("research:"),
+                steps=[
+                    Parallel(
+                        Step(name="Check discussion", agent=scout),
+                        Step(name="Search web", agent=reporter),
+                        name="Gather reports",
+                    ),
+                    Step(name="Compare sources", agent=researcher),
+                ],
+                else_steps=[Step(name="Use supplied notes", executor=keep_notes)],
+            ),
+            Condition(
+                name="AI topic",
+                evaluator=lambda request: bool(
+                    re.search(r"\bai\b", request.input, re.IGNORECASE)
                 ),
-                research_exa_step,
-            ],
-        ),
-        Condition(
-            name="TechResearchCondition",
-            description="Additional tech-focused research if topic is tech-related",
-            evaluator=is_tech_related,
-            steps=[tech_analysis_step],
-        ),
-        prepare_input_for_write_step,
-        write_step,
-    ],
-)
+                steps=[Step(name="Explain the technology", agent=analyst)],
+                else_steps=[Step(name="Keep notes", executor=keep_notes)],
+            ),
+            Step(name="Write briefing", agent=writer),
+        ],
+    )
 
-# ---------------------------------------------------------------------------
-# Run Workflow
-# ---------------------------------------------------------------------------
+
 if __name__ == "__main__":
-    try:
-        # Sync Streaming
-        workflow.print_response(
-            input="Latest AI developments in machine learning",
-            stream=True,
-        )
-
-        # Async Streaming
-        asyncio.run(
-            workflow.aprint_response(
-                input="Latest AI developments in machine learning",
-                stream=True,
-            )
-        )
-    except Exception as e:
-        print(f"[ERROR] Error: {e}")
-    print()
+    workflow = create_workflow()
+    workflow.print_response("Research: AI tools for code review", stream=True)

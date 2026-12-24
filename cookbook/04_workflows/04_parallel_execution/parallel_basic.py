@@ -1,67 +1,55 @@
-"""
-Parallel Basic
-==============
-
-Demonstrates running independent research steps in parallel before sequential writing and review steps.
-"""
-
-import asyncio
+"""Research two sources at once, then write and review a single article."""
 
 from agno.agent import Agent
 from agno.tools.hackernews import HackerNewsTools
 from agno.tools.websearch import WebSearchTools
-from agno.workflow import Step, Workflow
-from agno.workflow.parallel import Parallel
+from agno.workflow import Parallel, Step, Workflow
 
-# ---------------------------------------------------------------------------
-# Create Agents
-# ---------------------------------------------------------------------------
-researcher = Agent(name="Researcher", tools=[HackerNewsTools(), WebSearchTools()])
-writer = Agent(name="Writer")
-reviewer = Agent(name="Reviewer")
+scout = Agent(
+    model="openai:gpt-6.1-terra",
+    tools=[HackerNewsTools(enable_get_user_details=False)],
+    instructions="""\
+Find one relevant story among the top five Hacker News posts.
+Return its title and URL, or report that none matched.
+""",
+)
+reporter = Agent(
+    model="openai:gpt-6.1-terra",
+    tools=[WebSearchTools(fixed_max_results=3)],
+    instructions="""\
+Look for a recent release announcement using web search.
+Describe one relevant change and cite the original announcement if available.
+""",
+)
+writer = Agent(
+    model="openai:gpt-6.1-terra",
+    instructions="""\
+Draft a short article from both sets of notes.
+Distinguish announcements from community discussion and keep the links.
+""",
+)
+reviewer = Agent(
+    model="openai:gpt-6.1-terra",
+    instructions="""\
+Edit the draft for clarity and remove claims without a cited source.
+Return the final article with its links, or explain what evidence is missing.
+""",
+)
 
-# ---------------------------------------------------------------------------
-# Define Steps
-# ---------------------------------------------------------------------------
-research_hn_step = Step(name="Research HackerNews", agent=researcher)
-research_web_step = Step(name="Research Web", agent=researcher)
-write_step = Step(name="Write Article", agent=writer)
-review_step = Step(name="Review Article", agent=reviewer)
-
-# ---------------------------------------------------------------------------
-# Create Workflow
-# ---------------------------------------------------------------------------
 workflow = Workflow(
-    name="Content Creation Pipeline",
+    name="Draft a developer update",
     steps=[
-        Parallel(research_hn_step, research_web_step, name="Research Phase"),
-        write_step,
-        review_step,
+        Parallel(
+            Step(name="Community discussion", agent=scout),
+            Step(name="Release news", agent=reporter),
+            name="Research",
+        ),
+        Step(name="Write article", agent=writer),
+        Step(name="Review article", agent=reviewer),
     ],
 )
 
-# ---------------------------------------------------------------------------
-# Run Workflow
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    input_text = "Write about the latest AI developments"
-
-    # Sync
-    workflow.print_response(input_text)
-
-    # Sync Streaming
     workflow.print_response(
-        input_text,
-        stream=True,
-    )
-
-    # Async
-    asyncio.run(workflow.aprint_response(input_text))
-
-    # Async Streaming
-    asyncio.run(
-        workflow.aprint_response(
-            input_text,
-            stream=True,
-        )
+        "What is new in the Python programming language?", stream=True
     )
