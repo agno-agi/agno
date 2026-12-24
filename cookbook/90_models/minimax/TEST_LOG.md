@@ -63,4 +63,4 @@ strict-schema path.
 | --- | --- | --- |
 | `basic.py` | PASS | Checked the selected model, endpoint and one request in each sync, async and streaming combination. |
 | `tool_use.py` | PASS | Checked thinking disabled on both requests, one web search and a follow-up containing the fixture result. |
-| `structured_output.py` | PASS | Checked plain JSON text with thinking disabled. Pydantic accepted a complete movie pitch and rejected missing fields. |
+| `structured_output.py` | PASS | Checked plain text and JSON object mode with thinking disabled. Both accepted a complete pitch and rejected missing fields. Live JSON mode support remains unverified. |

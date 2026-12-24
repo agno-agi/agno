@@ -24,8 +24,9 @@ python cookbook/90_models/minimax/tool_use.py
 
 ## Validate a movie pitch
 
-Ask M3 for a JSON movie pitch and validate the returned text locally. Inspect the setting and ending. The example sends the schema as instructions and does not request provider-side validation.
+Ask M3 for a JSON movie pitch and validate the returned text locally. Inspect the setting and ending. The default sends the schema as instructions. On endpoints that accept JSON object mode, add `--json-mode` to set `output_schema` and `use_json_mode=True`. Pydantic validates the fields locally in both modes.
 
 ```bash
 python cookbook/90_models/minimax/structured_output.py
+python cookbook/90_models/minimax/structured_output.py --json-mode
 ```
