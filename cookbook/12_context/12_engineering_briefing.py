@@ -1,26 +1,7 @@
-"""
-Engineering briefing: Slack + Workspace + Parallel Web
-======================================================
-
-Three sources, one agent.
-
-  Slack      what the team is talking about right now
-  Workspace  what this repo already knows about it
-  Web        fallback context when the repo has no clear match
-
-The main agent does synthesis. Each provider owns its own mess.
-
-Requires:
-    OPENAI_API_KEY
-    PARALLEL_API_KEY   https://platform.parallel.ai/
-    SLACK_BOT_TOKEN    scopes: channels:read, channels:history,
-                       users:read, chat:write
-    pip install parallel-web
-"""
-
-from __future__ import annotations
+"""Prepare an engineering briefing from Slack, the Agno repository and the web."""
 
 import asyncio
+import os
 from pathlib import Path
 
 from agno.agent import Agent
@@ -29,36 +10,37 @@ from agno.context.web import ParallelBackend, WebContextProvider
 from agno.context.workspace import WorkspaceContextProvider
 from agno.models.openai import OpenAIResponses
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
-# Sub-agents do source-specific tool work with a smaller model.
-provider_model = OpenAIResponses(id="gpt-5.6-luna")
-
-slack = SlackContextProvider(model=provider_model)
-codebase = WorkspaceContextProvider(id="agno", root=PROJECT_ROOT, model=provider_model)
-web = WebContextProvider(backend=ParallelBackend(), model=provider_model)
-
-agent = Agent(
-    model=OpenAIResponses(id="gpt-5.4"),
-    tools=[*slack.get_tools(), *codebase.get_tools(), *web.get_tools()],
-    markdown=True,
-)
+async def main() -> None:
+    channel = os.getenv("SLACK_READ_CHANNEL", "#agents")
+    destination = os.getenv("SLACK_WRITE_CHANNEL", "").strip()
+    model = OpenAIResponses(id="gpt-6.1-terra")
+    slack = SlackContextProvider(model=model, write=bool(destination))
+    codebase = WorkspaceContextProvider(
+        id="agno", root=Path(__file__).resolve().parents[2], model=model
+    )
+    web = WebContextProvider(backend=ParallelBackend(), model=model)
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        tools=[*slack.get_tools(), *codebase.get_tools(), *web.get_tools()],
+        instructions="""\
+Use query_slack to identify two topics from the ten most recent messages.
+For each topic, call query_agno to find related code. Cite the file path.
+Use query_web only if there is no local match and say when this happens.
+Use only public terms in web searches. Keep private names, messages and code out of queries.
+""",
+    )
+    delivery = (
+        f"Post the briefing to {destination} using update_slack."
+        if destination
+        else "Show the briefing here."
+    )
+    await agent.aprint_response(
+        f"Prepare a short engineering briefing based on {channel}. "
+        f"Give each topic a numbered entry and a discussion question. {delivery}",
+        stream=True,
+    )
 
 
 if __name__ == "__main__":
-    print(f"slack    = {slack.status()}")
-    print(f"codebase = {codebase.status()}")
-    print(f"web      = {web.status()}\n")
-
-    prompt = (
-        "First call query_slack to read the 10 most recent messages from #agents and pick "
-        "2 active topics. Do not call query_agno until query_slack returns those topics. "
-        "For each topic, then call query_agno to look for local codebase context. Only call "
-        "query_web when query_agno has no clear local match for that topic; use web search "
-        "to fill the missing context and say the local match was not found. Write a "
-        "Slack-friendly numbered list, not a markdown table. For each topic include: Topic, "
-        "Slack signal, Codebase context, External fallback if used, Sync question. Then post "
-        "the list in #test-agents."
-    )
-    print(f"> {prompt}\n")
-    asyncio.run(agent.aprint_response(prompt))
+    asyncio.run(main())

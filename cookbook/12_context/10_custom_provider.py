@@ -1,28 +1,11 @@
-"""
-Custom Context Provider
-=======================
-
-When a built-in provider doesn't fit, subclass `ContextProvider`. The
-ABC handles tool wrapping, name derivation, and error shaping — you
-only write `aquery` + `astatus`.
-
-Here: a tiny FAQ source over an in-memory dict. The agent calls
-`query_faq(question)` and gets the matching answer back.
-
-Requires: OPENAI_API_KEY
-"""
-
-from __future__ import annotations
+"""Expose a local FAQ as a query tool without calling a second model."""
 
 import asyncio
 
 from agno.agent import Agent
 from agno.context import Answer, ContextProvider, Status
-from agno.models.openai import OpenAIResponses
+from agno.run import RunContext
 
-# ---------------------------------------------------------------------------
-# The data
-# ---------------------------------------------------------------------------
 FAQ = {
     "return": "Returns accepted within 30 days. Email support@example.com.",
     "hours": "We're open Mon-Fri, 9am-5pm ET.",
@@ -30,9 +13,6 @@ FAQ = {
 }
 
 
-# ---------------------------------------------------------------------------
-# The provider
-# ---------------------------------------------------------------------------
 class FAQContextProvider(ContextProvider):
     def status(self) -> Status:
         return Status(ok=True, detail=f"{len(FAQ)} entries")
@@ -40,25 +20,28 @@ class FAQContextProvider(ContextProvider):
     async def astatus(self) -> Status:
         return self.status()
 
-    def query(self, question: str) -> Answer:
+    def query(self, question: str, *, run_context: RunContext | None = None) -> Answer:
         key = next((k for k in FAQ if k in question.lower()), None)
         return Answer(text=FAQ[key] if key else "No FAQ entry matches that.")
 
-    async def aquery(self, question: str) -> Answer:
-        return self.query(question)
+    async def aquery(
+        self, question: str, *, run_context: RunContext | None = None
+    ) -> Answer:
+        return self.query(question, run_context=run_context)
 
 
-# ---------------------------------------------------------------------------
-# Wire it into an agent
-# ---------------------------------------------------------------------------
-faq = FAQContextProvider(id="faq")
-agent = Agent(
-    model=OpenAIResponses(id="gpt-5.4"),
-    tools=faq.get_tools(),
-    instructions=faq.instructions(),
-    markdown=True,
-)
+async def main() -> None:
+    faq = FAQContextProvider(id="faq")
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        tools=faq.get_tools(),
+        instructions=faq.instructions(),
+    )
+    await agent.aprint_response(
+        "Use query_faq to look up the return policy. How long do I have?",
+        stream=True,
+    )
 
 
 if __name__ == "__main__":
-    asyncio.run(agent.aprint_response("What's your return policy?"))
+    asyncio.run(main())

@@ -1,5 +1,31 @@
 # Context Cookbook Test Log
 
+## 2026-12-24 · Provider setup and optional writes
+
+All 28 scripts imported without credentials in both the development and demo environments. A second pass with an invalid service-account path and no delegated user also passed. Imports produced no output and left the temporary working directory empty.
+
+Network access was blocked. For 10, 15, 15a and 25, scripted model responses exercised actual local tools twice. Git and Notion setup, synchronization and publishing were simulated. The other rows cover agent configuration with response printing intercepted. No live provider, model, authentication, search or publishing behavior was tested.
+
+| Script | Offline status | Observation |
+|---|---|---|
+| [00_filesystem.py](00_filesystem.py) | PASS | Configured a reader scoped to the cookbook folder. |
+| [01_web_exa.py](01_web_exa.py) | PASS | Exposed `query_web` with Exa. |
+| [03_web_parallel.py](03_web_parallel.py) | PASS | Exposed `query_web` with Parallel. |
+| [05_slack.py](05_slack.py) | PASS | Exposed `query_slack` by default and `update_slack` only with a destination. |
+| [06_slack_search_media.py](06_slack_search_media.py) | PASS | Configured read-only Gemini Slack tools with media enabled. |
+| [07_google_drive.py](07_google_drive.py) | PASS | Configured a read-only Drive agent. |
+| [09_web_plus_slack.py](09_web_plus_slack.py) | PASS | Combined `query_slack` and `query_web` without a writer. |
+| [10_custom_provider.py](10_custom_provider.py) | PASS | Called `query_faq` through the agent and read the 30-day return policy. |
+| [12_engineering_briefing.py](12_engineering_briefing.py) | PASS | Combined Slack, workspace and web readers. Verified the optional Slack writer. |
+| [13_workspace.py](13_workspace.py) | PASS | Configured the Agno workspace reader. |
+| [15_wiki_git.py](15_wiki_git.py) | PASS | Skipped without opt-in or credentials. With a simulated remote, wrote and read the onboarding page, then removed the clone directory. |
+| [15a_wiki_notion.py](15a_wiki_notion.py) | PASS | Skipped without opt-in or credentials. Refused a populated mirror. Created and read a local page, checked a simulated Notion URL and removed the mirror. |
+| [18_gmail.py](18_gmail.py) | PASS | Exposed the Gmail reader by default. The optional writer had only `create_draft_email`. |
+| [19_calendar.py](19_calendar.py) | PASS | Exposed the Calendar reader by default. The optional writer had only `create_event`. |
+| [20_google_workspace.py](20_google_workspace.py) | PASS | Checked that all three tasks expose only the Calendar, Drive and Gmail query tools. |
+| [21_gdrive_office.py](21_gdrive_office.py) | PASS | Configured a read-only Drive agent. Office parsing remains untested. |
+| [25_write_tools_restriction.py](25_write_tools_restriction.py) | PASS | Appended a row using `record_event`, then read it from the temporary SQLite database. |
+
 ## 2026-12-24 · Offline checks
 
 The eight examples below ran twice from a temporary working directory with scripted OpenAI responses, simulated Exa tools and network access blocked. The agents called real Agno tools. The server checks used FastAPI TestClient with application startup and shutdown. Importing and running the examples left preexisting files at the former demo paths intact. All temporary workspaces were removed after each run.
