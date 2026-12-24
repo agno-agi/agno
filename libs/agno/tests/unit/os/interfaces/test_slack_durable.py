@@ -33,6 +33,7 @@ from agno.os.interfaces.slack.delivery import ReplyDelivery
 from agno.os.interfaces.slack.durable import reply_mark
 from agno.os.interfaces.slack.events import STOPPED_TEXT
 from agno.os.interfaces.slack.executor import continue_run, run_event, stop_runs
+from agno.os.interfaces.slack.followups import followup_context
 from agno.os.interfaces.slack.pause import _CARD_FAILED_MESSAGE
 from agno.os.interfaces.slack.runs import SlackRuns
 from agno.os.job_queue import QueueWorker, aenqueue_ticket, aprepare_queued_run, set_active_queue_worker
@@ -110,7 +111,7 @@ class Harness:
         return await self.team.aget_run_output(run_id=event_context.run_id, session_id=event_context.session_id)
 
     async def wait_for_stored(self, event_context: Any, timeout: float = 5.0) -> Any:
-        """The run row, which the accept writes right after the ticket."""
+        """The run row, which the accept writes right after the ticket; a process cut before it cancels the ticket."""
 
         async def poll() -> Any:
             while True:
@@ -198,6 +199,32 @@ class TestQueuedTurn:
         await _sweeper(harness, harness.client).sweep()
         assert not harness.client.fake.msgs and not _posted(harness.client)
         harness.client.assistant_threads_setStatus.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_queued_channel_message_keeps_its_skip_reply(self, durable, no_grace):
+        instructions = "Only answer VPN questions."
+        tools: List[Any] = []
+
+        class CaptureModel(FakeModel):
+            async def ainvoke_stream(self, *args, **kwargs):
+                tools.append(kwargs.get("tools"))
+                async for response in super().ainvoke_stream(*args, **kwargs):
+                    yield response
+
+        harness = durable(model=CaptureModel(dict(_SKIP)))
+        harness.ctx.relevant_instructions = instructions
+        await harness.worker.start()
+        event = harness.event_context(channel_type="channel")
+        event.thread_context, event.channel_message = [], True
+        await asyncio.wait_for(run_event(event, harness.client, harness.ctx), 10)
+        ticket = await harness.wait_for_ticket(event.run_id, "completed")
+        assert ticket["payload"]["slack"]["channel_message"] is True
+        assert ticket["payload"]["slack"]["relevant_instructions"] == instructions
+        # The worker gives the same skip_reply as a turn run in this process
+        context = followup_context("r1", "s1", "U1", channel_message=True, relevant_instructions=instructions)
+        (skip,) = context.client_tools
+        assert skip.description in [tool["function"]["description"] for tool in tools[0]]
+        assert not harness.client.fake.msgs and not _posted(harness.client)
 
     @pytest.mark.asyncio
     async def test_turn_is_a_ticket_and_a_pending_run_before_any_model_call(self, durable):
@@ -410,6 +437,7 @@ class TestShutdown:
         # No worker is running here: the ticket waits, as behind a busy queue
         harness.ctx.runs.spawn(run_event(event_context, harness.client, harness.ctx))
         await harness.wait_for_ticket(event_context.run_id, "queued")
+        await harness.wait_for_stored(event_context)
         await harness.ctx.runs.aclose(timeout=0.05)
         # The ticket runs after the restart, so nothing in the thread may say it stopped
         assert (await harness.ticket(event_context.run_id))["status"] == "queued"
@@ -421,6 +449,7 @@ class TestShutdown:
         event_context = harness.event_context()
         harness.ctx.runs.spawn(run_event(event_context, harness.client, harness.ctx))
         await harness.wait_for_ticket(event_context.run_id, "queued")
+        await harness.wait_for_stored(event_context)
         await harness.store.claim_job(_other_replica(harness).worker_id)
         await harness.ctx.runs.aclose(timeout=0.05)
         assert (await harness.ticket(event_context.run_id))["status"] == "running"
@@ -909,6 +938,7 @@ async def _abandoned_turn(harness: Harness, **event_fields: Any) -> Any:
     event_context = harness.event_context(**event_fields)
     harness.ctx.runs.spawn(run_event(event_context, harness.client, harness.ctx))
     await harness.wait_for_ticket(event_context.run_id, "queued")
+    await harness.wait_for_stored(event_context)
     await harness.ctx.runs.aclose(timeout=0.05)
     return event_context
 
@@ -993,6 +1023,28 @@ class TestReplyDelivery:
         stops = client.chat_stopStream.call_args_list
         assert [(stop.kwargs["ts"], stop.kwargs["chunks"][0]["title"]) for stop in stops] == closed
         assert len(_posted(client)) == 1 and "error" in _posted(client)[0]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("takes_part", [False, True])
+    async def test_failed_channel_message_is_told_only_in_a_thread_the_agent_takes_part_in(
+        self, durable, no_grace, takes_part
+    ):
+        async def fail() -> None:
+            raise RuntimeError("model is down")
+
+        harness = durable(model=FakeModel(on_call=fail))
+        await harness.worker.start()
+        event_context = harness.event_context(channel_type="channel")
+        thread = [{"speaker": "assistant", "text": "Shall I start?"}] if takes_part else []
+        event_context.thread_context, event_context.channel_message = thread, True
+        await asyncio.wait_for(run_event(event_context, harness.client, harness.ctx), 10)
+        while (await harness.ticket(event_context.run_id))["status"] in ("queued", "running"):
+            await asyncio.sleep(0.01)
+        # The process that followed the run died before it could post
+        client = make_client()
+        await _sweeper(harness, client).sweep()
+        assert bool(_posted(client)) is takes_part
+        assert client.assistant_threads_setStatus.called is takes_part
 
     @pytest.mark.asyncio
     async def test_reply_posted_by_the_process_following_the_turn_is_not_posted_again(self, durable, no_grace):
@@ -1172,6 +1224,7 @@ async def _abandoned_choice_turn(harness):
     harness.ctx.runs.register(event_context)
     harness.ctx.runs.spawn(run_event(event_context, harness.client, harness.ctx))
     await harness.wait_for_ticket(event_context.run_id, "queued")
+    await harness.wait_for_stored(event_context)
     await harness.ctx.runs.aclose(timeout=0.05)
     return event_context
 

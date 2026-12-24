@@ -277,6 +277,19 @@ async def test_the_model_is_given_the_thread_the_message_and_what_the_agent_wait
     assert "short approval" in question["criteria"]["true"] and "thanks" in question["criteria"]["false"]
 
 
+@pytest.mark.asyncio
+async def test_the_developer_rule_does_not_change_what_the_model_is_asked():
+    bodies = []
+    for instructions in (None, "Also answer thanks with a short you're welcome."):
+        decisions = _decisions(0.0)
+        ctx, client = _ctx(decisions, relevant_instructions=instructions), _client()
+        with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run:
+            await handle_message(_reply("thanks"), client, ctx)
+        run.assert_not_awaited()
+        bodies.append(decisions.bodies)
+    assert bodies[0] == bodies[1] and len(bodies[0]) == 1
+
+
 def test_the_setting_is_checked_on_the_super_agent_config():
     decisions = _decisions(0.0)
     with pytest.raises(TypeError, match="decision_model"):

@@ -49,6 +49,8 @@ JWT_KEY = "slack-handlers-jwt-verification-key-at-least-32-chars"
         # "Also send to channel" replies are answered
         ({"type": "message", "subtype": "thread_broadcast", "user": "U1", "text": "hi"}, True),
         ({"type": "message", "subtype": "message_changed", "user": "U1"}, False),
+        ({"type": "message", "subtype": "channel_name", "user": "U1", "text": "renamed the channel"}, False),
+        ({"type": "message", "subtype": "pinned_item", "user": "U1", "text": "pinned a message"}, False),
         ({"type": "message", "bot_id": BOT_ID, "text": "own"}, False),
         ({"type": "message", "user": BOT_USER_ID, "text": "own"}, False),
         ({"type": "message", "bot_id": "B_OTHER", "text": "other app"}, False),
@@ -123,6 +125,38 @@ def _thread_reply(ts: str = "100.9", **event):
 def test_thread_followups_require_a_boolean():
     with pytest.raises(TypeError, match="reply_to_thread_after_mention"):
         make_ctx(reply_to_thread_after_mention="yes")
+
+
+def test_relevant_only_requires_a_boolean():
+    with pytest.raises(TypeError, match="reply_to_relevant_only"):
+        make_ctx(reply_to_relevant_only="yes")
+
+
+@pytest.mark.parametrize(
+    "kind, settings, stored, warns",
+    [
+        # Under mentions only no unmentioned channel message arrives, and only a local Agent or Team gets skip_reply
+        ("agent", {"reply_to_relevant_only": True}, False, True),
+        ("workflow", {"reply_to_relevant_only": True, "reply_to_mentions_only": False}, False, True),
+        ("agent", {"reply_to_relevant_only": True, "reply_to_mentions_only": False}, True, False),
+        ("agent", {"relevant_instructions": "Only answer VPN questions."}, False, True),
+        (
+            "agent",
+            {"relevant_instructions": "Only answer VPN questions.", "reply_to_thread_after_mention": True},
+            False,
+            False,
+        ),
+    ],
+)
+def test_relevant_settings_that_cannot_apply_warn(kind, settings, stored, warns):
+    from agno.agent import Agent
+    from agno.workflow import Workflow
+
+    entity = {"agent": {"agent": Agent(id="assistant")}, "workflow": {"workflow": Workflow(name="wf")}}[kind]
+    with patch("agno.os.interfaces.slack.slack.log_warning") as warning:
+        slack = Slack(**entity, **settings, token=TOKEN, signing_secret=SIGNING_SECRET)
+    assert slack.ctx.reply_to_relevant_only is stored
+    assert warning.called is warns
 
 
 @pytest.mark.asyncio
@@ -551,6 +585,35 @@ async def test_handle_message_refusal_of_plain_channel_messages_is_shown_once():
         for body in [*plain, mention, other_user]:
             await handle_message(body, client, ctx)
     assert [call.kwargs["user"] for call in client.chat_postEphemeral.call_args_list] == ["U123", "U123", "U456"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "message, opener, told",
+    [
+        ({"channel_type": "channel"}, None, False),
+        ({"channel_type": "channel", "text": f"<@{BOT_USER_ID}> lunch at 1?"}, None, True),
+        ({"channel_type": "channel", "thread_ts": "1.0"}, "U777", False),
+        ({"channel_type": "channel", "thread_ts": "1.0"}, BOT_USER_ID, True),
+    ],
+)
+async def test_handle_message_refusal_of_a_channel_message_the_agent_may_skip_is_not_shown(message, opener, told):
+    from agno.agent import Agent
+
+    ctx = make_ctx(
+        agent=Agent(id="assistant"),
+        reply_to_mentions_only=False,
+        reply_to_relevant_only=True,
+        users={"U_OTHER": "alice"},
+    )
+    ctx.bot_id, ctx.bot_user_id = BOT_ID, BOT_USER_ID
+    client = make_async_client_mock()
+    thread = [{"ts": "1.0", "user": opener, "text": "Shall I start?"}]
+    client.conversations_replies = AsyncMock(return_value={"messages": thread})
+    with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run_event:
+        await handle_message(make_event_body(**{"text": "lunch at 1?", **message}), client, ctx)
+    assert not run_event.called
+    assert client.chat_postEphemeral.called == told
 
 
 @pytest.mark.asyncio

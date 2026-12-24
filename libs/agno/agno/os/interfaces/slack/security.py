@@ -426,6 +426,10 @@ async def post_refusal(
     retry: bool = False,
 ) -> None:
     """Tell a sender why their message is not run; a click is told at once, a message the bot is not named in once."""
+    # A message in the channel, or in a thread the agent has no part in, was not put to it, so its sender is told
+    # nothing; a reply under its own messages, whose thread is quoted to it, is told
+    if event_context.channel_message and not event_context.thread_context:
+        return
     shown = None
     # A view's choice is a click, and so is a PR approval checked as its sender: only a typed message has a ts
     if event_context.choice is None and event_context.event.get("ts"):

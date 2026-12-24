@@ -72,16 +72,21 @@ class SlackStream:
         self._cards: Dict[str, Tuple[str, str]] = {}
         self._carried = 0
         self._pending = ""
+        # The cards of a channel message the agent may still skip, by id: nothing is shown before the reply ends
+        self._held: Optional[Dict[str, Dict[str, Any]]] = {} if event_context.channel_message else None
         self._timer: Optional["asyncio.Task[Any]"] = None
         self._user_stopped = False
         self._closed = False
         self._fallback = False
         self._posted = False
+        # Whether the reply was sent to Slack, taken or not
+        self.sent = False
         self.ended = False
 
     @property
     def opened(self) -> bool:
-        return self._ts is not None or self._posted
+        # A held card stands for a tool that ran, and may have changed something
+        return self._ts is not None or self._posted or bool(self._held)
 
     @property
     def delivered(self) -> bool:
@@ -102,6 +107,9 @@ class SlackStream:
             if self._user_stopped:
                 raise StreamStopped()
             self._pending += markdown_text or ""
+            if self._held is not None:
+                self._held.update({str(c.get("id")): dict(c) for c in chunks or []})
+                return
             if chunks or len(self._pending) >= self._ctx.buffer_size:
                 await self._flush([dict(c) for c in chunks] if chunks else None)
 
@@ -119,7 +127,8 @@ class SlackStream:
         async with self._lock:
             if self._closed:
                 return
-            self._pending += markdown_text or ""
+            self.sent = True
+            held, self._held = list((self._held or {}).values()), None
             # Without chunks, e.g. a Stop with no run state at hand, open cards close as complete, not failed
             closing = [dict(c) for c in chunks] if chunks else self._open_cards("complete", "stopped") or None
             flush_error: Optional[BaseException] = None
@@ -127,6 +136,9 @@ class SlackStream:
                 if self._user_stopped:
                     return
                 try:
+                    for start in range(0, len(held), _STREAM_CARD_LIMIT):
+                        await self._flush(held[start : start + _STREAM_CARD_LIMIT])
+                    self._pending += markdown_text or ""
                     if self._pending:
                         await self._flush(None)
                 except StreamStopped:

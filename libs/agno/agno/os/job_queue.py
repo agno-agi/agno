@@ -1957,11 +1957,18 @@ class QueueWorker:
                     # Workflow streams do not support yield_run_output; the final
                     # output is loaded from the run row after the stream ends
                     arun_kwargs["yield_run_output"] = True
-                if (payload.get("slack") or {}).get("followup") is True:
+                slack = payload.get("slack") or {}
+                if slack.get("followup") is True:
                     # The Slack ticket carries a flag, not a callable. Bind the tool under the restored caller.
                     from agno.os.interfaces.slack.followups import followup_context
 
-                    arun_kwargs["run_context"] = followup_context(job_id, job["session_id"], job.get("user_id"))
+                    arun_kwargs["run_context"] = followup_context(
+                        job_id,
+                        job["session_id"],
+                        job.get("user_id"),
+                        channel_message=slack.get("channel_message") is True,
+                        relevant_instructions=slack.get("relevant_instructions"),
+                    )
                 event_iterator = component.arun(**arun_kwargs)
             if inspect.iscoroutine(event_iterator):
                 # Workflow acontinue_run is an async def returning the stream

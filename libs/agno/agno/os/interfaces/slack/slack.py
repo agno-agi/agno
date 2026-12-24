@@ -11,6 +11,7 @@ from agno.os.interfaces.slack.context import SlackContext, build_context
 from agno.os.interfaces.slack.executor import aclose_runs
 from agno.os.interfaces.slack.router import attach_routes
 from agno.team import RemoteTeam, Team
+from agno.utils.log import log_warning
 from agno.workflow import RemoteWorkflow, Workflow
 
 if TYPE_CHECKING:
@@ -71,6 +72,8 @@ class Slack(BaseInterface):
         authorize_senders: bool = False,
         reply_to_thread_after_mention: bool = False,
         generated_views: bool = True,
+        reply_to_relevant_only: bool = False,
+        relevant_instructions: Optional[str] = None,
     ):
         """
         Initialize the Slack interface.
@@ -85,6 +88,12 @@ class Slack(BaseInterface):
             reply_to_thread_after_mention: In channels, follow threads the bot was mentioned or posted in.
                 Local agents and teams can call skip_reply in the same run to ignore side conversations.
                 Direct mentions and DMs always go straight to the agent.
+            reply_to_relevant_only: With reply_to_mentions_only=False, an Agent or Team running in this AgentOS
+                answers a channel message without a mention only when it is a question or request it can help with,
+                and stays silent otherwise. Every such message is one model run, also when it is skipped.
+            relevant_instructions: Your own rule for which messages to answer and which to leave to people, used
+                instead of the default under reply_to_relevant_only and reply_to_thread_after_mention.
+                If not provided, the default rule will be used.
             token: The Slack bot token (defaults to SLACK_TOKEN)
             signing_secret: The Slack signing secret (defaults to SLACK_SIGNING_SECRET)
             streaming: Stream the reply as it is generated
@@ -118,6 +127,8 @@ class Slack(BaseInterface):
         self.tags = tags or ["Slack"]
         self.reply_to_mentions_only = reply_to_mentions_only
         self.reply_to_thread_after_mention = reply_to_thread_after_mention
+        self.reply_to_relevant_only = reply_to_relevant_only
+        self.relevant_instructions = relevant_instructions
         self.token = token
         self.signing_secret = signing_secret
         self.streaming = streaming
@@ -143,6 +154,18 @@ class Slack(BaseInterface):
             raise ValueError("Slack requires an agent, team, or workflow")
 
         self.ctx: SlackContext = self._build_context()
+        if reply_to_relevant_only and not self.ctx.reply_to_relevant_only:
+            log_warning(
+                "Slack reply_to_relevant_only has no effect without a local Agent or Team "
+                "and reply_to_mentions_only=False"
+            )
+        # skip_reply is offered only to a local Agent or Team, on a channel message or an untagged thread reply
+        offers_skip = self.ctx.reply_to_relevant_only or (reply_to_thread_after_mention and reply_to_mentions_only)
+        if self.ctx.relevant_instructions and not (offers_skip and isinstance(self.ctx.entity, (Agent, Team))):
+            log_warning(
+                "Slack relevant_instructions has no effect without a local Agent or Team and either "
+                "reply_to_relevant_only=True or reply_to_thread_after_mention=True with reply_to_mentions_only=True"
+            )
         self._background_delivery: Optional["BackgroundDelivery"] = None
         self._task_delivery: Optional["TaskDelivery"] = None
         self._reply_delivery: Optional["ReplyDelivery"] = None
@@ -164,6 +187,8 @@ class Slack(BaseInterface):
             signing_secret=self.signing_secret,
             reply_to_mentions_only=self.reply_to_mentions_only,
             reply_to_thread_after_mention=self.reply_to_thread_after_mention,
+            reply_to_relevant_only=self.reply_to_relevant_only,
+            relevant_instructions=self.relevant_instructions,
             streaming=self.streaming,
             generated_views=self.generated_views,
             loading_messages=self.loading_messages,

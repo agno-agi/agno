@@ -298,6 +298,10 @@ class ReplyDelivery(ThreadDelivery):
             user_id=row.get("user_id") or "",
             entity_id=self.ctx.entity_id,
             team_id=slack.get("team_id") or None,
+            # Someone who answered the run's card or wrote in the agent's own thread is told how it ended
+            channel_message=slack.get("channel_message") is True
+            and slack.get("takes_part") is not True
+            and not getattr(run, "requirements", None),
             queued=True,
         )
         try:
@@ -306,5 +310,7 @@ class ReplyDelivery(ThreadDelivery):
         finally:
             # A card posted here is found again from the card itself, as after a restart
             self.ctx.runs.unregister(run_id)
-        await clear_status(client, channel, thread_ts)
+        # A channel message not addressed to the agent never set a status
+        if not event_context.channel_message:
+            await clear_status(client, channel, thread_ts)
         return True
