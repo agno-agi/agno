@@ -1,109 +1,72 @@
-"""
-Pre And Post Hooks
-=============================
-
-Demonstrates pre and post hooks.
-"""
+"""See when pre-hooks and post-hooks fire for streaming tools."""
 
 import asyncio
-import json
-from typing import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Iterator
 
 import httpx
 from agno.agent import Agent
 from agno.tools import FunctionCall, tool
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
+BASE = "https://hacker-news.firebaseio.com/v0"
 
 
-def pre_hook(fc: FunctionCall):
-    print(f"Pre-hook: {fc.function.name}")
-    print(f"Arguments: {fc.arguments}")
-    print(f"Result: {fc.result}")
+def before(fc: FunctionCall) -> None:
+    print("Before", fc.function.name)
 
 
-def post_hook(fc: FunctionCall):
-    print(f"Post-hook: {fc.function.name}")
-    print(f"Arguments: {fc.arguments}")
-    print(f"Result: {fc.result}")
+def after(fc: FunctionCall) -> None:
+    print("After", fc.function.name, "returned", type(fc.result).__name__)
 
 
-@tool(pre_hook=pre_hook, post_hook=post_hook)
-def get_top_hackernews_stories(agent: Agent) -> Iterator[str]:
-    num_stories = agent.dependencies.get("num_stories", 5) if agent.dependencies else 5
-
-    # Fetch top story IDs
-    response = httpx.get("https://hacker-news.firebaseio.com/v0/topstories.json")
-    story_ids = response.json()
-
-    # Yield story details
-    for story_id in story_ids[:num_stories]:
-        story_response = httpx.get(
-            f"https://hacker-news.firebaseio.com/v0/item/{story_id}.json"
-        )
-        story = story_response.json()
-        if "text" in story:
-            story.pop("text", None)
-        yield json.dumps(story)
+@tool(pre_hook=before, post_hook=after)
+def headlines(agent: Agent) -> Iterator[str]:
+    """Yield Hacker News headlines up to the configured limit."""
+    limit = (agent.dependencies or {}).get("limit", 2)
+    with httpx.Client(timeout=10) as client:
+        response = client.get(f"{BASE}/topstories.json")
+        response.raise_for_status()
+        for story_id in response.json()[:limit]:
+            story = client.get(f"{BASE}/item/{story_id}.json")
+            story.raise_for_status()
+            if item := story.json():
+                print("Yielding", item["title"])
+                yield item["title"] + "\n"
 
 
-agent = Agent(
-    dependencies={
-        "num_stories": 2,
-    },
-    tools=[get_top_hackernews_stories],
-    markdown=True,
-)
+async def before_async(fc: FunctionCall) -> None:
+    print("Before", fc.function.name)
 
 
-# ---------------------------------------------------------------------------
-# Async Variant
-# ---------------------------------------------------------------------------
+async def after_async(fc: FunctionCall) -> None:
+    print("After", fc.function.name, "returned", type(fc.result).__name__)
 
 
-async def pre_hook_async(fc: FunctionCall):
-    print(f"About to run: {fc.function.name}")
+@tool(pre_hook=before_async, post_hook=after_async)
+async def async_headlines(agent: Agent) -> AsyncIterator[str]:
+    """Yield Hacker News headlines asynchronously up to the configured limit."""
+    limit = (agent.dependencies or {}).get("limit", 2)
+    async with httpx.AsyncClient(timeout=10) as client:
+        response = await client.get(f"{BASE}/topstories.json")
+        response.raise_for_status()
+        for story_id in response.json()[:limit]:
+            story = await client.get(f"{BASE}/item/{story_id}.json")
+            story.raise_for_status()
+            if item := story.json():
+                print("Yielding", item["title"])
+                yield item["title"] + "\n"
 
-
-async def post_hook_async(fc: FunctionCall):
-    print("After running: ", fc.function.name)
-
-
-@tool(show_result=True, pre_hook=pre_hook_async, post_hook=post_hook_async)
-async def get_top_hackernews_stories_async(agent: Agent) -> AsyncIterator[str]:
-    num_stories = agent.dependencies.get("num_stories", 5) if agent.dependencies else 5
-
-    async with httpx.AsyncClient() as client:
-        # Fetch top story IDs
-        response = await client.get(
-            "https://hacker-news.firebaseio.com/v0/topstories.json"
-        )
-        story_ids = response.json()
-
-        # Yield story details
-        for story_id in story_ids[:num_stories]:
-            story_response = await client.get(
-                f"https://hacker-news.firebaseio.com/v0/item/{story_id}.json"
-            )
-            story = story_response.json()
-            if "text" in story:
-                story.pop("text", None)
-            yield json.dumps(story)
-
-
-async_agent = Agent(
-    dependencies={
-        "num_stories": 2,
-    },
-    tools=[get_top_hackernews_stories_async],
-    markdown=True,
-)
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    agent.print_response("What are the top hackernews stories?", stream=True)
-    asyncio.run(async_agent.aprint_response("What are the top hackernews stories?"))
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        dependencies={"limit": 2},
+        tools=[headlines],
+    )
+    async_agent = Agent(
+        model="openai:gpt-6.1-terra",
+        dependencies={"limit": 2},
+        tools=[async_headlines],
+    )
+    prompt = "Call the headlines tool once and list the titles."
+    agent.print_response(prompt, stream=True)
+    asyncio.run(async_agent.aprint_response(prompt, stream=True))

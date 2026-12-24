@@ -1,42 +1,30 @@
-"""
-Add Tool After Initialization
-=============================
-
-Demonstrates add tool after initialization.
-"""
-
-import random
+"""Add a sample weather tool between two requests to the same agent."""
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIChat
 from agno.tools import tool
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
 
 
 @tool(stop_after_tool_call=True)
 def get_weather(city: str) -> str:
-    """Get the weather for a city."""
-    # In a real implementation, this would call a weather API
-    weather_conditions = ["sunny", "cloudy", "rainy", "snowy", "windy"]
-    random_weather = random.choice(weather_conditions)
-
-    return f"The weather in {city} is {random_weather}."
+    """Return the sample forecast for a city."""
+    if city.casefold() == "san francisco":
+        return "Sample forecast for San Francisco: foggy, 14 °C."
+    return "The sample only covers San Francisco."
 
 
 agent = Agent(
-    model=OpenAIChat(id="gpt-5.2"),
-    markdown=True,
+    model="openai:gpt-6.1-terra",
+    instructions="""\
+Use get_weather when it is available.
+Otherwise explain that you have no forecast data. Never guess the weather.
+""",
 )
 
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    agent.print_response("What can you do?", stream=True)
+    question = "What is the forecast for San Francisco?"
+    print("Before adding a tool")
+    agent.print_response(question, stream=True)
 
     agent.add_tool(get_weather)
-
-    agent.print_response("What is the weather in San Francisco?", stream=True)
+    print("After adding get_weather")
+    agent.print_response(question, stream=True)

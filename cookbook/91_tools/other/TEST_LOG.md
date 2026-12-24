@@ -1,11 +1,15 @@
-# Test Log
+# Test log
 
-### Pending
+## 24 December 2026
 
-**Status:** NOT RUN
+Imported without API keys and ran the following examples twice in both environments with scripted model replies. Provider behavior and live data remain unverified.
 
-**Description:** Tests for this cookbook directory have not been executed yet in this workspace.
+### add_tool_after_initialization.py
 
-**Result:** Add individual run results after executing examples.
+**Status:** PASS (offline)
+
+**Description:** Add a tool after the first question. Run `.venvs/demo/bin/python cookbook/91_tools/other/add_tool_after_initialization.py`.
+
+**Result:** The first request carried no tools. The second exposed only get_weather, returned the forecast and ended without another model call.
 
 ---

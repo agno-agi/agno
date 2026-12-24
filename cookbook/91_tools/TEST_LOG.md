@@ -2,6 +2,30 @@
 
 ## 24 December 2026
 
+Imported without API keys and ran the following examples twice in both environments with scripted model replies. Public story lookups used HTTP fixtures. Provider behavior and live data remain unverified.
+
+### python_function_as_tool.py
+
+**Status:** PASS (offline)
+
+**Description:** Use a Python function as a tool. Run `.venvs/demo/bin/python cookbook/91_tools/python_function_as_tool.py`.
+
+**Result:** The tool skipped a missing story, included the other two titles and discussion links, and sent the result to the model.
+
+---
+
+### hackernews_tools.py
+
+**Status:** PASS (offline)
+
+**Description:** Use the Hacker News toolkit. Run `.venvs/demo/bin/python cookbook/91_tools/hackernews_tools.py`.
+
+**Result:** Only the stories function appeared on the request. Two fixture titles reached the model and a missing story was skipped.
+
+---
+
+## 24 December 2026
+
 Ran both environments with scripted responses and placeholder bytes. Each path ran twice and handled a simulated failure. No live providers, media generation or playback.
 
 ### smallest_tools.py

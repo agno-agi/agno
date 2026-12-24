@@ -11,18 +11,27 @@ Examples for using and creating tools in Agno.
 | **MCP Tools** | Model Context Protocol servers |
 | **Async Tools** | Async tool execution |
 
-## Custom Tools
+## Write a tool or use a toolkit
 
-```python
-from agno.tools import tool
+Install `agno`, `openai` and `httpx` and set `OPENAI_API_KEY`. Run from the repository root. Model calls can incur charges. The examples read public Hacker News stories.
 
-@tool
-def get_weather(city: str) -> str:
-    """Get weather for a city."""
-    return f"Weather in {city}: Sunny, 72F"
+### [Use a Python function as a tool](python_function_as_tool.py)
 
-agent = Agent(tools=[get_weather])
+Agno exposes the function signature and docstring to the model. The function limits each lookup to five stories and links to the discussions. Try asking for two.
+
+```bash
+.venvs/demo/bin/python cookbook/91_tools/python_function_as_tool.py
 ```
+
+### [Use the Hacker News toolkit](hackernews_tools.py)
+
+Only the top stories tool is enabled. Look for a product link or an explanation that none of the returned stories mentioned a launch. Try another topic.
+
+```bash
+.venvs/demo/bin/python cookbook/91_tools/hackernews_tools.py
+```
+
+For [tool exceptions](exceptions/), [hooks](tool_hooks/) and [adding a tool later](other/), start with the example commands in each folder. More [guide examples](../99_docs/tools/) cover injected arguments, confirmation and replacing a team’s tools.
 
 ## Call a tool from Python
 
