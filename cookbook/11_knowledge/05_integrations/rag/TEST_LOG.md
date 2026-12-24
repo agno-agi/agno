@@ -1,3 +1,13 @@
+### recipe_search.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Compare agentic and traditional recipe retrieval. Entry point `python cookbook/11_knowledge/05_integrations/rag/recipe_search.py`.
+
+**Result:** Both interpreters passed 19 cases. Temporary LanceDB returned the soup passage before generation in traditional mode and after a tool call in agentic mode. A generated text PDF also worked. The demo interpreter used the development LanceDB and Arrow packages. PgVector constructed four hybrid queries with simulated session results and local storage. Checks covered name collisions, cleanup, empty indexes, missing results, failed generation and invalid files. No live PostgreSQL or OpenAI requests.
+
+---
+
 ## 2026-12-24 · Offline verification
 
 **Status:** PASS (offline imports)

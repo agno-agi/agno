@@ -1,8 +1,32 @@
-# RAG Integrations
+# RAG integrations
 
-Examples for third-party RAG and retrieval-stack integrations.
+## Compare two ways to retrieve a recipe
 
-## Files
+Ask when to add lime juice to galangal soup. Both modes in [recipe_search.py](recipe_search.py) use the same two sample recipes and the same model. Compare the printed search queries.
+
+Run from the repository root in an activated environment with `OPENAI_API_KEY` set. OpenAI receives recipe text and questions for embeddings and generation. Charges can apply.
+
+```bash
+uv pip install -e libs/agno openai lancedb pyarrow
+python cookbook/11_knowledge/05_integrations/rag/recipe_search.py
+python cookbook/11_knowledge/05_integrations/rag/recipe_search.py --traditional
+```
+
+The first run gives the agent a search tool. Its query may differ from the question. The second run retrieves with the original question before calling the model and disables the tool. Look for the instruction to take the soup off the heat first. The script withholds the answer if it has no retrieved passages.
+
+LanceDB uses vector search in a temporary directory. To compare hybrid search on PgVector, use a dedicated development PostgreSQL instance on port 5532. If you need one, run `./cookbook/scripts/run_pgvector.sh` once with Docker. The script creates a container and a persistent volume.
+
+```bash
+uv pip install -e libs/agno openai sqlalchemy pgvector 'psycopg[binary]'
+python cookbook/11_knowledge/05_integrations/rag/recipe_search.py --pgvector
+python cookbook/11_knowledge/05_integrations/rag/recipe_search.py --pgvector --traditional
+```
+
+PgVector can create the `ai` schema and enable the `vector` extension. Each run prints a fresh table name and attempts to drop only that table on exit. A forced stop can leave the table behind.
+
+To use a local cookbook instead of the sample recipes, install `pypdf` and add `--pdf recipes.pdf` with a file you can share. Use a text PDF that covers the question. The answer depends on the supplied recipes.
+
+## Other integrations
 
 - [`agentic_rag_infinity_reranker.py`](./agentic_rag_infinity_reranker.py): Agentic RAG with Infinity reranker.
 - [`agentic_rag_with_lightrag.py`](./agentic_rag_with_lightrag.py): Agentic RAG with LightRAG.
