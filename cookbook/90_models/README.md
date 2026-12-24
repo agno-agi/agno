@@ -7,6 +7,7 @@ Choose a provider, install its client and try a single example. Check the provid
 | Provider | Description | API Key |
 |:---------|:------------|:--------|
 | **OpenAI** | OpenAI Responses | `OPENAI_API_KEY` |
+| [OpenAI-compatible endpoints](openai_like/) | Chat Completions on Together or Open Responses on Ollama | `TOGETHER_API_KEY` and `TOGETHER_MODEL_ID` for Together. Local Ollama needs no key. |
 | **Anthropic** | Claude | `ANTHROPIC_API_KEY` |
 | **Google** | Gemini Pro, Flash | `GOOGLE_API_KEY` |
 | **AWS Bedrock** | Claude, Llama on AWS | AWS credentials |
