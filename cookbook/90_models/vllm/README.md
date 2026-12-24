@@ -1,6 +1,6 @@
 # vLLM Cookbook
 
-vLLM is a fast and easy-to-use library for running LLM models locally.
+Run a local vLLM server and connect to its OpenAI-compatible endpoint from an Agno agent. Check the [server requirements](https://docs.vllm.ai/en/stable/getting_started/installation/) for your hardware. Use a separate client terminal and run the Python examples from the Agno repository root.
 
 ## Setup
 
@@ -24,11 +24,11 @@ vllm serve Qwen/Qwen2.5-7B-Instruct --host 127.0.0.1 --port 8000 \
     --enable-auto-tool-choice \
     --tool-call-parser hermes \
     --dtype float16 \
-    --max-model-len 2048 \
+    --max-model-len 8192 \
     --gpu-memory-utilization 0.9
 ```
 
-## Search the web with a Qwen model served by vLLM
+## Ask Qwen for a story or use a tool
 
 Use the Qwen server above with automatic tool choice and the Hermes parser. In a second terminal, point the client at that local server. The placeholder key is for the local server without authentication.
 
@@ -38,6 +38,12 @@ export VLLM_BASE_URL="http://127.0.0.1:8000/v1"
 export VLLM_API_KEY="vllm-local"
 ```
 
+Run the [basic example](basic.py) to see a two-sentence mystery. Remove `--stream` to wait for the full reply or add `--async` to use the async client.
+
+```sh
+python cookbook/90_models/vllm/basic.py --stream
+```
+
 Run the [tool example](tool_use.py) from the repository root. It can send queries to public search services. Look for a Python version, release date and announcement URL. Check the date against the link.
 
 ```shell
@@ -45,6 +51,12 @@ python cookbook/90_models/vllm/tool_use.py
 ```
 
 The default streams one answer. Append `--async` for the asynchronous client or `--no-stream` for a complete response. Combine both flags to wait for the async answer.
+
+To try a specific source, [Hacker News](hacker_news.py) reads public headlines through the Hacker News API. Check which stories mention AI and follow the links. There may be no matches.
+
+```sh
+python cookbook/90_models/vllm/hacker_news.py
+```
 
 ## Using vLLM for Embeddings (Local Mode)
 

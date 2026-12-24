@@ -1,5 +1,23 @@
 # TEST_LOG
 
+## 2026-12-24 · Local model examples
+
+**Status:** PASS for offline checks in development and demo.
+
+**Description:** Imported every listed script in an empty directory without credentials. No requests, output or working-directory files on import. Ran the main blocks with test credentials and intercepted HTTP requests. No local model server, hosted service or external tool was contacted.
+
+**Result:**
+
+- `basic.py` and `tool_use.py` selected one mode per invocation. Each exercised sync, async and both streaming options. A fixture search result appeared in the follow-up request. Verified `top_k=20` and `enable_thinking=False`.
+- `hacker_news.py` read a fixture list and two stories. The follow-up included the story data.
+- `code_generation.py` selected DeepSeek Coder. No generated code ran.
+- `structured_output.py` parsed a typed movie script and rejected malformed output and a simulated request failure.
+- `db.py` ran twice with fresh temporary SQLite databases. Each second request included the room and the first reply. Both turns were saved.
+- `memory.py` created a lunch summary and saved a food preference through a tool call. Dinner received the preference without the lunch transcript. Temporary SQLite state disappeared on exit.
+- `retry.py` passed the chosen model ID and configured three retries or none. These checks covered a successful first call.
+
+OpenAI SDK 3.76.1 in development and 3.6.0 in demo. Requests used the configured vLLM endpoint and fixture key.
+
 ### tool_use.py
 
 **Status:** PASS (offline, 24 December 2026)

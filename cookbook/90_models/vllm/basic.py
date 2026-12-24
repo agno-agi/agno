@@ -1,36 +1,27 @@
-"""
-Vllm Basic
-==========
-
-Cookbook example for `vllm/basic.py`.
-"""
+"""Ask a Qwen model served by vLLM for a two-sentence story."""
 
 import asyncio
+from argparse import ArgumentParser
 
-from agno.agent import Agent
-from agno.models.vllm import VLLM
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=VLLM(id="Qwen/Qwen2.5-7B-Instruct", top_k=20, enable_thinking=False),
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Sync ---
-    agent.print_response("Share a 2 sentence horror story")
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--stream", action="store_true", help="Print the answer as it arrives."
+    )
+    parser.add_argument(
+        "--async", dest="use_async", action="store_true", help="Use the async client."
+    )
+    args = parser.parse_args()
 
-    # --- Sync + Streaming ---
-    agent.print_response("Share a 2 sentence horror story", stream=True)
+    from agno.agent import Agent
+    from agno.models.vllm import VLLM
 
-    # --- Async ---
-    asyncio.run(agent.aprint_response("Share a 2 sentence horror story"))
+    agent = Agent(
+        model=VLLM(id="Qwen/Qwen2.5-7B-Instruct", top_k=20, enable_thinking=False),
+    )
+    prompt = "Write a two-sentence mystery set in a greenhouse."
 
-    # --- Async + Streaming ---
-    asyncio.run(agent.aprint_response("Share a 2 sentence horror story", stream=True))
+    if args.use_async:
+        asyncio.run(agent.aprint_response(prompt, stream=args.stream))
+    else:
+        agent.print_response(prompt, stream=args.stream)
