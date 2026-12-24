@@ -946,6 +946,37 @@
   "knowledge/vector-stores/lancedb/usage/lance-db-hybrid-search": [
     "cookbook/11_knowledge/05_integrations/vector_dbs/06_local_agent.py"
   ],
+  "knowledge/vector-stores/langchain/overview": [
+    "cookbook/11_knowledge/05_integrations/vector_dbs/10_langchain_retriever.py"
+  ],
+  "knowledge/vector-stores/langchain/usage/async-langchain-db": [
+    "cookbook/11_knowledge/05_integrations/vector_dbs/10_langchain_retriever.py"
+  ],
+  "knowledge/vector-stores/langchain/usage/langchain-db": [
+    "cookbook/11_knowledge/05_integrations/vector_dbs/10_langchain_retriever.py"
+  ],
+  "knowledge/vector-stores/llamaindex/overview": [
+    "cookbook/11_knowledge/05_integrations/vector_dbs/11_llamaindex_retriever.py"
+  ],
+  "knowledge/vector-stores/llamaindex/usage/async-llamaindex-db": [
+    "cookbook/11_knowledge/05_integrations/vector_dbs/11_llamaindex_retriever.py"
+  ],
+  "knowledge/vector-stores/llamaindex/usage/llamaindex-db": [
+    "cookbook/11_knowledge/05_integrations/vector_dbs/11_llamaindex_retriever.py"
+  ],
+  "knowledge/vector-stores/pgvector/overview": [
+    "cookbook/11_knowledge/05_integrations/vector_dbs/08_pgvector_search.py",
+    "cookbook/11_knowledge/05_integrations/vector_dbs/09_pgvector_history.py"
+  ],
+  "knowledge/vector-stores/pgvector/usage/async-pgvector-db": [
+    "cookbook/11_knowledge/05_integrations/vector_dbs/08_pgvector_search.py"
+  ],
+  "knowledge/vector-stores/pgvector/usage/pgvector-db": [
+    "cookbook/11_knowledge/05_integrations/vector_dbs/08_pgvector_search.py"
+  ],
+  "knowledge/vector-stores/pgvector/usage/pgvector-hybrid-search": [
+    "cookbook/11_knowledge/05_integrations/vector_dbs/08_pgvector_search.py"
+  ],
   "knowledge/vector-stores/qdrant/overview": [
     "cookbook/11_knowledge/05_integrations/vector_dbs/06_local_agent.py"
   ],
@@ -959,11 +990,69 @@
   "knowledge/vector-stores/qdrant/usage/qdrant-db-hybrid-search": [
     "cookbook/11_knowledge/05_integrations/vector_dbs/06_local_agent.py"
   ],
+  "memory/agent/agent-with-memory": [
+    "cookbook/14_memory/01_agent_with_memory.py"
+  ],
+  "memory/agent/agentic-memory": [
+    "cookbook/14_memory/02_agentic_memory.py"
+  ],
+  "memory/agent/agents-share-memory": [
+    "cookbook/14_memory/03_agents_share_memory.py"
+  ],
+  "memory/agent/custom-memory-manager": [
+    "cookbook/14_memory/04_custom_memory_manager.py"
+  ],
+  "memory/agent/multi-user-multi-session-chat": [
+    "cookbook/14_memory/05_multi_user_multi_session_chat.py"
+  ],
+  "memory/agent/multi-user-multi-session-chat-concurrent": [
+    "cookbook/14_memory/06_multi_user_multi_session_chat_concurrent.py"
+  ],
+  "memory/agent/overview": [
+    "cookbook/14_memory/01_agent_with_memory.py",
+    "cookbook/14_memory/02_agentic_memory.py"
+  ],
+  "memory/agent/share-memory-and-history-between-agents": [
+    "cookbook/14_memory/07_share_memory_and_history_between_agents.py"
+  ],
+  "memory/overview": [
+    "cookbook/14_memory/01_agent_with_memory.py",
+    "cookbook/14_memory/memory_manager/01_standalone_memory.py"
+  ],
+  "memory/team/overview": [
+    "cookbook/03_teams/06_memory/01_team_with_memory_manager.py",
+    "cookbook/03_teams/06_memory/02_team_with_agentic_memory.py"
+  ],
   "memory/team/team-with-agentic-memory": [
     "cookbook/03_teams/06_memory/02_team_with_agentic_memory.py"
   ],
   "memory/team/team-with-memory-manager": [
     "cookbook/03_teams/06_memory/01_team_with_memory_manager.py"
+  ],
+  "memory/working-with-memories/memory-optimization": [
+    "cookbook/14_memory/optimize_memories/01_memory_summarize_strategy.py",
+    "cookbook/14_memory/optimize_memories/02_custom_memory_strategy.py"
+  ],
+  "memory/working-with-memories/mongodb-memory": [
+    "cookbook/14_memory/09_persistent_memory.py"
+  ],
+  "memory/working-with-memories/overview": [
+    "cookbook/14_memory/01_agent_with_memory.py",
+    "cookbook/14_memory/03_agents_share_memory.py",
+    "cookbook/14_memory/04_custom_memory_manager.py",
+    "cookbook/14_memory/08_memory_tools.py",
+    "cookbook/14_memory/memory_manager/01_standalone_memory.py",
+    "cookbook/14_memory/memory_manager/04_memory_search.py",
+    "cookbook/14_memory/optimize_memories/01_memory_summarize_strategy.py"
+  ],
+  "memory/working-with-memories/postgres-memory": [
+    "cookbook/14_memory/09_persistent_memory.py"
+  ],
+  "memory/working-with-memories/redis-memory": [
+    "cookbook/14_memory/09_persistent_memory.py"
+  ],
+  "memory/working-with-memories/sqlite-memory": [
+    "cookbook/14_memory/09_persistent_memory.py"
   ],
   "models/providers/cloud/aws-bedrock/overview": [
     "cookbook/90_models/aws/bedrock/async_client.py",
@@ -2584,8 +2673,61 @@
   "tools/hooks": [
     "cookbook/91_tools/tool_hooks/pre_and_post_hooks.py"
   ],
+  "tools/mcp/dynamic-headers": [
+    "cookbook/91_tools/mcp/dynamic_headers/client.py",
+    "cookbook/91_tools/mcp/dynamic_headers/server.py"
+  ],
+  "tools/mcp/multiple-servers": [
+    "cookbook/91_tools/mcp/local_server/server.py",
+    "cookbook/91_tools/mcp/multiple_servers.py",
+    "cookbook/91_tools/mcp/streamable_http_transport/server.py"
+  ],
+  "tools/mcp/overview": [
+    "cookbook/91_tools/mcp/agno_mcp.py",
+    "cookbook/91_tools/mcp/local_server/client.py",
+    "cookbook/91_tools/mcp/local_server/server.py"
+  ],
+  "tools/mcp/transports/sse": [
+    "cookbook/91_tools/mcp/sse_transport/client.py",
+    "cookbook/91_tools/mcp/sse_transport/server.py"
+  ],
+  "tools/mcp/transports/stdio": [
+    "cookbook/91_tools/mcp/local_server/client.py",
+    "cookbook/91_tools/mcp/local_server/server.py"
+  ],
+  "tools/mcp/transports/streamable_http": [
+    "cookbook/91_tools/mcp/streamable_http_transport/client.py",
+    "cookbook/91_tools/mcp/streamable_http_transport/server.py"
+  ],
+  "tools/mcp/usage/airbnb": [
+    "cookbook/91_tools/mcp/airbnb.py"
+  ],
+  "tools/mcp/usage/github": [
+    "cookbook/91_tools/mcp/github.py"
+  ],
   "tools/mcp/usage/notion": [
     "cookbook/91_tools/mcp/notion_mcp_agent.py"
+  ],
+  "tools/mcp/usage/pipedream-auth": [
+    "cookbook/91_tools/mcp/pipedream_auth.py"
+  ],
+  "tools/mcp/usage/pipedream-google-calendar": [
+    "cookbook/91_tools/mcp/pipedream_auth.py",
+    "cookbook/91_tools/mcp/pipedream_google_calendar.py"
+  ],
+  "tools/mcp/usage/pipedream-linkedin": [
+    "cookbook/91_tools/mcp/pipedream_auth.py",
+    "cookbook/91_tools/mcp/pipedream_linkedin.py"
+  ],
+  "tools/mcp/usage/pipedream-slack": [
+    "cookbook/91_tools/mcp/pipedream_auth.py",
+    "cookbook/91_tools/mcp/pipedream_slack.py"
+  ],
+  "tools/mcp/usage/stagehand": [
+    "cookbook/91_tools/mcp/stagehand.py"
+  ],
+  "tools/mcp/usage/stripe": [
+    "cookbook/91_tools/mcp/stripe.py"
   ],
   "tools/toolkits/agent-os/scheduler": [
     "cookbook/05_agent_os/12_scheduler/04_scheduler_tools_agent.py",
@@ -2642,15 +2784,27 @@
     "cookbook/23_data_labeling/_03_text_extraction/nested.py",
     "cookbook/23_data_labeling/_03_text_extraction/with_confidence.py"
   ],
+  "workflows/access-previous-steps": [
+    "cookbook/04_workflows/01_basic_workflows/01_sequence_of_steps/workflow_using_steps_nested.py",
+    "cookbook/04_workflows/04_parallel_execution/parallel_delivery.py",
+    "cookbook/04_workflows/06_advanced_concepts/previous_step_outputs/access_previous_outputs.py"
+  ],
   "workflows/early-stop": [
     "cookbook/04_workflows/06_advanced_concepts/early_stopping/early_stop_basic.py",
     "cookbook/04_workflows/06_advanced_concepts/early_stopping/early_stop_condition.py",
     "cookbook/04_workflows/06_advanced_concepts/early_stopping/early_stop_loop.py",
     "cookbook/04_workflows/06_advanced_concepts/early_stopping/early_stop_parallel.py"
   ],
+  "workflows/hitl/condition": [
+    "cookbook/04_workflows/08_human_in_the_loop/condition/01_condition_user_decision.py"
+  ],
   "workflows/hitl/human-review": [
     "cookbook/04_workflows/08_human_in_the_loop/output_review/04_conditional_output_review.py",
     "cookbook/05_agent_os/05_human_in_the_loop/workflow_hitl.py"
+  ],
+  "workflows/hitl/loop": [
+    "cookbook/04_workflows/08_human_in_the_loop/loop/01_loop_confirmation.py",
+    "cookbook/04_workflows/08_human_in_the_loop/loop/03_loop_iteration_review.py"
   ],
   "workflows/hitl/output-review": [
     "cookbook/04_workflows/08_human_in_the_loop/output_review/01_basic_output_review.py",
@@ -2671,8 +2825,23 @@
     "cookbook/04_workflows/08_human_in_the_loop/output_review/01_basic_output_review.py",
     "cookbook/05_agent_os/05_human_in_the_loop/workflow_hitl.py"
   ],
+  "workflows/hitl/steps": [
+    "cookbook/04_workflows/08_human_in_the_loop/steps/01_steps_pipeline_confirmation.py"
+  ],
   "workflows/hitl/timeout": [
     "cookbook/04_workflows/08_human_in_the_loop/timeout/01_hitl_timeout.py"
+  ],
+  "workflows/usage/access-multiple-previous-steps-output": [
+    "cookbook/04_workflows/06_advanced_concepts/previous_step_outputs/access_previous_outputs.py"
+  ],
+  "workflows/usage/async-events-streaming": [
+    "cookbook/04_workflows/01_basic_workflows/01_sequence_of_steps/sequence_with_functions.py"
+  ],
+  "workflows/usage/class-based-executor": [
+    "cookbook/04_workflows/01_basic_workflows/02_step_with_function/step_with_class.py"
+  ],
+  "workflows/usage/condition-and-parallel-steps-stream": [
+    "cookbook/04_workflows/01_basic_workflows/01_sequence_of_steps/workflow_using_steps_nested.py"
   ],
   "workflows/usage/condition-steps-workflow-stream": [
     "cookbook/04_workflows/02_conditional_execution/condition_basic.py"
@@ -2692,6 +2861,9 @@
   "workflows/usage/examples/router-choices/string-selector": [
     "cookbook/04_workflows/05_conditional_branching/string_selector.py"
   ],
+  "workflows/usage/function-instead-of-steps": [
+    "cookbook/04_workflows/01_basic_workflows/03_function_workflows/function_workflow.py"
+  ],
   "workflows/usage/loop-iterative-accumulation": [
     "cookbook/04_workflows/03_loop_execution/loop_iterative_accumulation.py"
   ],
@@ -2701,11 +2873,20 @@
   "workflows/usage/loop-with-parallel-steps-stream": [
     "cookbook/04_workflows/03_loop_execution/loop_with_parallel.py"
   ],
+  "workflows/usage/parallel-steps-workflow": [
+    "cookbook/04_workflows/04_parallel_execution/parallel_delivery.py"
+  ],
   "workflows/usage/router-steps-workflow": [
     "cookbook/04_workflows/05_conditional_branching/router_basic.py"
   ],
   "workflows/usage/router-with-loop-steps": [
     "cookbook/04_workflows/05_conditional_branching/router_with_loop.py"
+  ],
+  "workflows/usage/sequence-of-steps": [
+    "cookbook/04_workflows/01_basic_workflows/01_sequence_of_steps/sequence_of_steps.py"
+  ],
+  "workflows/usage/step-with-function": [
+    "cookbook/04_workflows/01_basic_workflows/02_step_with_function/step_with_function.py"
   ],
   "workflows/usage/step-with-function-additional-data": [
     "cookbook/04_workflows/01_basic_workflows/02_step_with_function/step_with_additional_data.py"
@@ -2718,5 +2899,39 @@
   ],
   "workflows/usage/workflow-with-input-schema": [
     "cookbook/04_workflows/06_advanced_concepts/structured_io/input_schema.py"
+  ],
+  "workflows/workflow-patterns/advanced-workflow-patterns": [
+    "cookbook/04_workflows/04_parallel_execution/plan_dispatch.py"
+  ],
+  "workflows/workflow-patterns/branching-workflow": [
+    "cookbook/04_workflows/05_conditional_branching/nested_choices.py",
+    "cookbook/04_workflows/05_conditional_branching/selector_types.py",
+    "cookbook/04_workflows/05_conditional_branching/string_selector.py"
+  ],
+  "workflows/workflow-patterns/conditional-workflow": [
+    "cookbook/04_workflows/02_conditional_execution/conditional_delivery.py"
+  ],
+  "workflows/workflow-patterns/custom-function-step-workflow": [
+    "cookbook/04_workflows/01_basic_workflows/02_step_with_function/step_with_class.py",
+    "cookbook/04_workflows/01_basic_workflows/02_step_with_function/step_with_function.py"
+  ],
+  "workflows/workflow-patterns/fully-python-workflow": [
+    "cookbook/04_workflows/01_basic_workflows/03_function_workflows/function_workflow.py"
+  ],
+  "workflows/workflow-patterns/grouped-steps-workflow": [
+    "cookbook/04_workflows/01_basic_workflows/01_sequence_of_steps/workflow_using_steps.py",
+    "cookbook/04_workflows/05_conditional_branching/nested_choices.py"
+  ],
+  "workflows/workflow-patterns/iterative-workflow": [
+    "cookbook/04_workflows/03_loop_execution/loop_iterative_accumulation.py"
+  ],
+  "workflows/workflow-patterns/parallel-workflow": [
+    "cookbook/04_workflows/04_parallel_execution/parallel_delivery.py"
+  ],
+  "workflows/workflow-patterns/sequential": [
+    "cookbook/04_workflows/01_basic_workflows/01_sequence_of_steps/workflow_using_steps.py"
+  ],
+  "workflows/workflow-patterns/step-based-workflow": [
+    "cookbook/04_workflows/06_advanced_concepts/previous_step_outputs/access_previous_outputs.py"
   ]
 }

@@ -1,5 +1,15 @@
 # Documentation guide runs
 
+### MCP, memory, workflows and retrieval · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Checked the index against documentation revision `d523a641af` and rebuilt it in a temporary export with the local proposals applied.
+
+**Result:** Added 62 guides and 91 references. Both versions resolved 2,813 pages to 1,982 distinct paths. All 91 new references were discoverable directly from the revised pages. The proposals compiled and introduced no new unresolved local page links. This check did not build the full site.
+
+---
+
 ### Database providers, reasoning, evaluation and vector stores · 24 December 2026
 
 **Status:** PASS (offline)
