@@ -17,33 +17,34 @@ A finished run is never rewritten in place. Whatever `fork` is set to, the conti
 
 If a later turn cannot resume its SDK session, history recovery follows the active branch's ancestry. Discarded sibling replies are excluded, and the retained source messages appear only once. AgentOS streams and buffers continuation events under the new run's ID, including when a completed run forks automatically; use that ID to resume the branch's stream.
 
-## Cookbooks
+## Run one example
 
-Each example starts with a small task in a temporary workspace. Check the files, tool results and run lineage to see what each branch retained.
+Follow the [Claude SDK setup](../README.md) and run a command from the repository root with that environment active. These examples make real provider requests and can incur charges.
 
-| File | Scenario | What it shows |
-|------|----------|---------------|
-| `01_continue_finished_run.py` | Write a Python module and run it, then ask for tests for "the function you just wrote". | A continuation remembers the source run; it is a new run with `forked_from_run_id`. |
-| `02_fork_from_checkpoint.py` | Three Bash steps over a CSV file: count rows, sum a column, write a summary. Fork after step one. | The branch knows the row count and not the total; checkpoint listing; files are not rewound. |
-| `03_replay_user_turn.py` | List markdown files, add a file, replay the prompt; then rewrite the prompt from message 0. | Replay re-runs tools against the current workspace; `continue_from=0` replaces the prompt. |
-| `04_background_continue.py` | Write a script, then run it in a background continuation with `stream=True`. | Live tool and content events from a background run, the final `RunOutput`, and the stored result. |
-| `05_agentos_api.py` | [Compare daily sales over HTTP](#fork-a-sales-report-over-http). | `/checkpoints`, `/continue` with `fork=true`, a streamed follow-up, and the session's run lineage. |
-| `06_recover_failed_tool_run.py` | Record an invoice once, deliberately exhaust the turn limit, then recover from the stored result. | Completed tool results survive a failed run; continuation does not repeat the write. Add `--stream` to test streaming recovery. |
-| `07_subagent_checkpoints.py` | Delegate CSV analysis to a sales analyst subagent, inspect checkpoints, and continue from its parent result. | Internal subagent steps are excluded from checkpoints; the top-level result can be continued. |
-
-A script that consumes a background stream and exits at once can log "Failed to complete event stream": the final output reaches the client before the run finishes its event-stream bookkeeping, and closing the loop cancels that step. `await_background_runs()` from `agno.run.background` waits for it; a server keeps its loop alive and does not need it.
-
-The SDK's default system prompt does not tell the model its working directory, so the cookbooks that create files set `system_prompt` to name it. Bash already runs in `cwd`.
+| Example | What to inspect |
+| --- | --- |
+| [Continue a finished run](01_continue_finished_run.py) | Ask for test cases without naming the function again. Compare both run IDs with the stored parent ID. The generated code stays in the conversation. |
+| [Fork at a checkpoint](02_fork_from_checkpoint.py) | Read two sales figures, then fork after the first tool result with tools disabled. With separate reads the branch knows only the order count. The script's saved report still contains both figures. |
+| [Replay or rewrite](03_replay_user_turn.py) | List Markdown files, add one, then replay the same prompt. The rewritten prompt at message zero asks for bullet counts instead. |
+| [Continue in the background](04_background_continue.py) | Follow the review of a FizzBuzz output file. Look for a Read event and a correction to line five. Compare the terminal event with the answer saved in SQLite. |
+| [Fork over HTTP](#fork-a-sales-report-over-http) | Use AgentOS to inspect checkpoints, branch after a report and stream a follow-up. |
+| [Recover after a tool call](06_recover_failed_tool_run.py) | A local MCP tool records a sample invoice. The first run deliberately hits its turn limit. A new branch uses the receipt with the tool removed. Add `--stream` to see the interrupted turn's events. |
+| [Inspect a subagent](07_subagent_checkpoints.py) | A sales analyst reads three rows worth $400. Compare the nested Read with the parent Agent checkpoint. The branch calculates the average without delegating again. |
 
 ```bash
-.venvs/demo/bin/python cookbook/06_coding_agents/claude-agent-sdk/continue_from/01_continue_finished_run.py
-.venvs/demo/bin/python cookbook/06_coding_agents/claude-agent-sdk/continue_from/02_fork_from_checkpoint.py
-.venvs/demo/bin/python cookbook/06_coding_agents/claude-agent-sdk/continue_from/03_replay_user_turn.py
-.venvs/demo/bin/python cookbook/06_coding_agents/claude-agent-sdk/continue_from/04_background_continue.py
-.venvs/demo/bin/python cookbook/06_coding_agents/claude-agent-sdk/continue_from/06_recover_failed_tool_run.py
-.venvs/demo/bin/python cookbook/06_coding_agents/claude-agent-sdk/continue_from/06_recover_failed_tool_run.py --stream
-.venvs/demo/bin/python cookbook/06_coding_agents/claude-agent-sdk/continue_from/07_subagent_checkpoints.py
+python cookbook/06_coding_agents/claude-agent-sdk/continue_from/01_continue_finished_run.py
+python cookbook/06_coding_agents/claude-agent-sdk/continue_from/02_fork_from_checkpoint.py
+python cookbook/06_coding_agents/claude-agent-sdk/continue_from/03_replay_user_turn.py
+python cookbook/06_coding_agents/claude-agent-sdk/continue_from/04_background_continue.py
+python cookbook/06_coding_agents/claude-agent-sdk/continue_from/06_recover_failed_tool_run.py
+python cookbook/06_coding_agents/claude-agent-sdk/continue_from/07_subagent_checkpoints.py
 ```
+
+Each script removes its temporary workspace and SQLite database when it exits. The SDK may retain separate state. These examples run locally. They limit the available tools and disable shell execution. A working directory alone does not isolate the filesystem.
+
+The Python background example waits for `await_background_runs()` before closing its event loop. This gives Agno time to finish saving the stream. Keep the HTTP checkpoint requests below in the foreground.
+
+The recovery example uses the invoice ID as a fixed filename and creates it exclusively. Repeating the call in this local exercise returns the existing receipt. For a real service, commit the operation ID, mutation and receipt together.
 
 ### Fork a sales report over HTTP
 

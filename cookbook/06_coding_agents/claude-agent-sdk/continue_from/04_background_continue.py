@@ -1,32 +1,14 @@
-"""
-Continue a ClaudeAgent run in the background, streamed
-======================================================
-A continuation can run in the background like any other run. With
-background=True and stream=True the call returns an indexed event stream
-that survives client disconnects: the run keeps going on the server, and a
-client can reconnect to the same stream later through the AgentOS resume
-endpoint. This is what the AgentOS UI uses for long-running agent turns.
+"""Follow a background continuation and read its stored result.
 
-Scenario: the source run writes a script but does not run it. The
-continuation is submitted in the background and streamed: tool events and
-content arrive as they happen, the final RunOutput is yielded last, and the
-same result is then read back from the database.
-
-A finished run is always continued as a new run, so the background job gets
-a fresh run_id with forked_from_run_id pointing at the source.
-
-Requirements:
-    pip install claude-agent-sdk
-    A database with transcript storage (SQLite or PostgreSQL).
-
-Usage:
-    .venvs/demo/bin/python cookbook/06_coding_agents/claude-agent-sdk/continue_from/04_background_continue.py
+Claude describes FizzBuzz, then checks an example output file in a
+background turn. No generated code is executed.
 """
 
 import asyncio
 import json
-import tempfile
+from contextlib import closing
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from agno.agents.claude import ClaudeAgent
 from agno.db.sqlite import SqliteDb
@@ -37,93 +19,78 @@ from agno.run.base import RunStatus
 SESSION_ID = "background-continue"
 
 
-def sse_events(chunk: str):
-    """Background streams yield SSE text; each data line is one JSON event."""
-    for line in chunk.splitlines():
-        if line.startswith("data: "):
-            yield json.loads(line[6:])
+async def main() -> None:
+    with (
+        TemporaryDirectory() as folder,
+        closing(SqliteDb(db_file=f"{folder}/runs.db")) as db,
+    ):
+        workspace = Path(folder) / "workspace"
+        workspace.mkdir()
 
-
-async def main():
-    with tempfile.TemporaryDirectory(prefix="agno-continue-") as workdir:
-        workspace = Path(workdir)
         agent = ClaudeAgent(
             id="continue-demo",
             model="claude-sonnet-5-5",
-            db=SqliteDb(db_file=str(workspace / "runs.db")),
-            cwd=workdir,
-            # The SDK's default system prompt does not name the working directory, so tell
-            # the model where to create files; Bash already runs there.
-            system_prompt=f"Your working directory is {workdir}. Create and run files there.",
-            allowed_tools=["Write", "Bash"],
-            permission_mode="bypassPermissions",
+            db=db,
+            cwd=workspace,
+            tools=[],
+            permission_mode="dontAsk",
+            setting_sources=[],
+            strict_mcp_config=True,
         )
 
         source = await agent.arun(
-            "Write fizzbuzz.py that prints FizzBuzz for 1 through 15, one value per line. "
-            "Do not run it. Reply with just the file name.",
+            "Explain the usual FizzBuzz rules in one sentence. Do not use tools.",
             session_id=SESSION_ID,
         )
-        assert source.status == RunStatus.completed, source.content
-        assert (workspace / "fizzbuzz.py").exists()
-        print(f"Source run {source.run_id[:8]}: {source.content}")
+        if source.status != RunStatus.completed:
+            raise SystemExit(f"The first turn ended with {source.status.value}.")
+        print(f"Source run {source.run_id}: {source.content}")
 
-        # Submit the continuation in the background and follow its event stream.
-        # yield_run_output=True makes the final RunOutput the last item.
-        stream = agent.acontinue_run(
-            run_id=source.run_id,
-            session_id=SESSION_ID,
-            input="Now run the script you wrote with python3 and reply with just its last line.",
-            background=True,
-            stream=True,
-            yield_run_output=True,
+        # Only the follow-up needs to inspect the candidate output.
+        (workspace / "output.txt").write_text(
+            "1\n2\nFizz\n4\n5\nFizz\n", encoding="utf-8"
         )
-        print("Streaming:")
+        agent.tools = ["Read"]
+        agent.allowed_tools = ["Read"]
         result = None
-        seen = []
-        async for item in stream:
-            if isinstance(item, RunOutput):
-                result = item
-                continue
-            for event in sse_events(item):
-                kind = event.get("event")
-                seen.append(kind)
-                if kind == "RunStarted":
-                    print(f"  {kind} run_id={event.get('run_id', '')[:8]}")
-                elif kind == "ToolCallStarted":
-                    tool = event.get("tool") or {}
-                    print(
-                        f"  {kind} {tool.get('tool_name')} {json.dumps(tool.get('tool_args'))[:80]}"
-                    )
-                elif kind == "ToolCallCompleted":
-                    tool = event.get("tool") or {}
-                    print(f"  {kind} {str(tool.get('result'))[:60]!r}")
-                elif kind == "RunContent" and event.get("content"):
-                    print(f"  {kind} {event['content']!r}")
-                elif kind in ("RunCompleted", "RunError", "RunCancelled"):
-                    print(f"  {kind}")
+        try:
+            async for item in agent.acontinue_run(
+                run_id=source.run_id,
+                session_id=SESSION_ID,
+                input=f"Read {workspace / 'output.txt'}. Which line needs correcting?",
+                background=True,
+                stream=True,
+                yield_run_output=True,
+            ):
+                if isinstance(item, RunOutput):
+                    result = item
+                else:
+                    for line in item.splitlines():
+                        if line.startswith("data: "):
+                            event = json.loads(line[6:])
+                            name = event.get("event")
+                            if name == "ToolCallCompleted":
+                                print("Completed tool:", event["tool"]["tool_name"])
+                            elif name == "RunContent" and event.get("content"):
+                                print(event["content"], end="", flush=True)
+                            elif name in (
+                                "RunStarted",
+                                "RunCompleted",
+                                "RunError",
+                                "RunCancelled",
+                            ):
+                                print(f"\n{name}: {event.get('run_id')}")
+        finally:
+            # Finish writing the event stream before closing this script's loop.
+            await await_background_runs()
 
-        assert result is not None, "the stream should end with the RunOutput"
-        assert result.status == RunStatus.completed, result.content
-        assert result.run_id != source.run_id
-        assert result.forked_from_run_id == source.run_id
-        assert "RunCompleted" in seen, seen
-        print(f"Finished run {result.run_id[:8]}: {result.content!r}")
-
-        # The same result is in the database for any client that reconnects later.
+        if result is None or not result.run_id or result.status != RunStatus.completed:
+            raise SystemExit("The background review did not complete.")
         stored = await agent.aget_run_output(result.run_id, SESSION_ID)
-        assert stored is not None and stored.status == RunStatus.completed
-        outputs = [str(m.content) for m in stored.messages or [] if m.role == "tool"]
-        assert any("FizzBuzz" in output for output in outputs), (
-            "the script should have been run"
-        )
-        print(
-            f"Stored run {stored.run_id[:8]}: {stored.status} with {len(outputs)} tool results"
-        )
-
-        # The stream ends before the run marks its event stream complete. Let that finish
-        # before the loop closes; a long-lived server does not need this.
-        await await_background_runs()
+        if stored is None:
+            raise SystemExit("The follow-up was not found in SQLite.")
+        print(f"Stored {stored.status.value} run from {stored.forked_from_run_id}")
+        print(stored.content)
 
 
 if __name__ == "__main__":

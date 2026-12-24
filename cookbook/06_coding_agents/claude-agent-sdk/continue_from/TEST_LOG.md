@@ -1,5 +1,53 @@
 # Test log
 
+### 01_continue_finished_run.py · 2026-12-24
+
+**Status:** PASS (offline)
+
+**Description:** Ran `cookbook/06_coding_agents/claude-agent-sdk/continue_from/01_continue_finished_run.py` in both development and demo with temporary state and scripted SDK events. Followed a completed turn and injected an initial failure.
+
+**Result:** The follow-up used a distinct ID, retained the full message boundary and preserved the original in SQLite. A failed first turn stopped before branching. Live provider behavior remains unverified.
+
+### 02_fork_from_checkpoint.py · 2026-12-24
+
+**Status:** PASS (offline)
+
+**Description:** Ran `cookbook/06_coding_agents/claude-agent-sdk/continue_from/02_fork_from_checkpoint.py` in both development and demo with temporary state and scripted SDK events. Forked after separate reads and simulated a missing checkpoint.
+
+**Result:** The branch kept the first result with tools disabled. The saved file contained both figures. Missing checkpoints and failed requests exited before forking. Live provider behavior remains unverified.
+
+### 03_replay_user_turn.py · 2026-12-24
+
+**Status:** PASS (offline)
+
+**Description:** Ran `cookbook/06_coding_agents/claude-agent-sdk/continue_from/03_replay_user_turn.py` in both development and demo with temporary state and scripted SDK events. Changed the local files between turns.
+
+**Result:** The replay sent the original prompt and found both files. The new question at boundary zero returned counts of one and two. Both runs pointed to the source. Failure stopped before replay. Live provider behavior remains unverified.
+
+### 04_background_continue.py · 2026-12-24
+
+**Status:** PASS (offline)
+
+**Description:** Ran `cookbook/06_coding_agents/claude-agent-sdk/continue_from/04_background_continue.py` in both development and demo with temporary state and scripted SDK events. Ran a streaming background continuation in process.
+
+**Result:** Read and RunCompleted events reached the stream, the stored answer corrected line five and the script waited for background cleanup. A failed initial turn did not continue. Live provider behavior remains unverified.
+
+### 06_recover_failed_tool_run.py · 2026-12-24
+
+**Status:** PASS (offline)
+
+**Description:** Ran `cookbook/06_coding_agents/claude-agent-sdk/continue_from/06_recover_failed_tool_run.py` in both development and demo with temporary state and scripted SDK events. Exercised the actual local invoice handler twice, then simulated turn exhaustion in normal and streamed runs.
+
+**Result:** The operation left one receipt. Recovery retained the completed tool ID and removed the MCP server. No branch ran after a different error or absent receipt. Live provider behavior remains unverified.
+
+### 07_subagent_checkpoints.py · 2026-12-24
+
+**Status:** PASS (offline)
+
+**Description:** Ran `cookbook/06_coding_agents/claude-agent-sdk/continue_from/07_subagent_checkpoints.py` in both development and demo with temporary state and scripted SDK events. Simulated a delegated CSV read and a missing parent checkpoint.
+
+**Result:** Only the top-level Agent result was available as a tool checkpoint. The branch kept that result without new calls. A failed run or missing delegation stopped the script. Live provider behavior remains unverified.
+
 ### 05_agentos_api.py · 2026-12-24
 
 **PASS local** — Ran the entry point for `.venvs/demo/bin/python cookbook/06_coding_agents/claude-agent-sdk/continue_from/05_agentos_api.py` in development and demo with Uvicorn on an ephemeral loopback port, temporary files and the framework's scripted SDK fixtures. The local server listed two tool checkpoints and the terminal step. Forking at the first checkpoint kept one tool result. A streamed follow-up from the end emitted RunCompleted. Both new runs pointed to the original. Replayed the README curl commands separately. The import created no app or database. Live SDK calls were not run.

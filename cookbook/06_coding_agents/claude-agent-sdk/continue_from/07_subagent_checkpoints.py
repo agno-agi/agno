@@ -1,21 +1,13 @@
-"""
-Inspect checkpoints when Claude delegates to a subagent
-=======================================================
-A sales analyst subagent reads a CSV using Bash. Its internal tool results
-remain visible in the run, but only the top-level Agent result is a replay
-checkpoint. Fork from that result without re-running the analysis.
+"""Fork after a sales analyst returns its answer.
 
-Requirements:
-    pip install claude-agent-sdk
-    Claude credentials configured for the SDK.
-
-Usage:
-    .venvs/demo/bin/python cookbook/06_coding_agents/claude-agent-sdk/continue_from/07_subagent_checkpoints.py
+The nested Read result appears in the tool history. Use the top-level
+Agent result as the checkpoint, then continue without delegating again.
 """
 
 import asyncio
-import tempfile
+from contextlib import closing
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from agno.agents.claude import ClaudeAgent
 from agno.db.sqlite import SqliteDb
@@ -27,91 +19,88 @@ from claude_agent_sdk import AgentDefinition, ClaudeAgentOptions
 SESSION_ID = "subagent-checkpoints"
 
 
-async def main():
-    with tempfile.TemporaryDirectory(prefix="agno-subagent-") as workdir:
-        workspace = Path(workdir)
-        (workspace / "sales.csv").write_text(
-            "region,amount\nnorth,120\nsouth,80\neast,200\n"
+async def main() -> None:
+    with (
+        TemporaryDirectory() as folder,
+        closing(SqliteDb(db_file=f"{folder}/runs.db")) as db,
+    ):
+        workspace = Path(folder) / "workspace"
+        workspace.mkdir()
+        sales = workspace / "sales.csv"
+        sales.write_text(
+            "region,amount\nnorth,120\nsouth,80\neast,200\n", encoding="utf-8"
+        )
+        analyst = AgentDefinition(
+            description="Counts sales and sums their amounts.",
+            prompt=f"Read {sales}. Report the row count excluding the header and sum the amounts.",
+            tools=["Read"],
+            model="sonnet",
         )
         agent = ClaudeAgent(
             id="subagent-checkpoint-demo",
             model="claude-sonnet-5-5",
-            db=SqliteDb(db_file=str(workspace / "runs.db")),
-            cwd=workdir,
-            system_prompt=f"Your working directory is {workdir}. Delegate CSV analysis to sales-analyst.",
-            allowed_tools=["Agent", "Bash"],
-            permission_mode="bypassPermissions",
-            tools=["Agent", "Bash"],
-            options=ClaudeAgentOptions(
-                agents={
-                    "sales-analyst": AgentDefinition(
-                        description="Computes sales totals from CSV files.",
-                        prompt=f"Your working directory is {workdir}. Use Bash to read sales.csv "
-                        "and calculate the row count and sum of the amount column. Return both numbers.",
-                        tools=["Bash"],
-                        model="sonnet",
-                    )
-                },
-            ),
+            db=db,
+            cwd=workspace,
+            tools=["Agent", "Read"],
+            allowed_tools=["Agent", "Read"],
+            permission_mode="dontAsk",
+            setting_sources=[],
+            strict_mcp_config=True,
+            system_prompt="Delegate the review and file reading to sales-analyst.",
+            options=ClaudeAgentOptions(agents={"sales-analyst": analyst}),
         )
-        run = None
+
+        source = None
         async for event in agent.arun(
-            "Use the sales-analyst subagent to analyze sales.csv. Do not run Bash yourself. "
-            "Wait for the subagent and summarize its row count and total.",
+            "Delegate sales.csv to sales-analyst. Wait for its result and report the totals.",
             session_id=SESSION_ID,
             stream=True,
             yield_run_output=True,
         ):
             if isinstance(event, RunOutput):
-                run = event
-        assert run is not None and run.status == RunStatus.completed, run
-        print(f"Source answer: {run.content}")
+                source = event
+        if source is None or source.status != RunStatus.completed:
+            raise SystemExit("The sales review did not finish.")
+        print("Source answer:", source.content)
 
-        checkpoints = list_run_checkpoints(run)
-        checkpoint_indexes = {checkpoint["message_index"] for checkpoint in checkpoints}
-        nested_results = []
-        top_level_results = []
-        for index, message in enumerate(run.messages or [], start=1):
+        # Message indexes count from one. Only complete top-level batches qualify.
+        checkpoints = {row["message_index"] for row in list_run_checkpoints(source)}
+        tools = {tool.tool_call_id: tool for tool in source.tools or []}
+        boundary = None
+        for index, message in enumerate(source.messages or [], start=1):
             if message.role != "tool":
                 continue
-            recorded = bool((message.provider_data or {}).get("claude_sdk"))
+            call = tools.get(message.tool_call_id)
+            if call is None:
+                continue
             print(
-                f"Tool result at message {index}: top_level={recorded}, checkpoint={index in checkpoint_indexes}"
+                f"Message {index}: {call.tool_name}, checkpoint={index in checkpoints}"
             )
-            if recorded:
-                top_level_results.append(index)
-            else:
-                nested_results.append(index)
-                assert index not in checkpoint_indexes, (
-                    "subagent steps cannot be replayed independently"
-                )
-                assert message.checkpoint_status is None
-        assert nested_results, (
-            "the SDK must emit subagent tool messages to demonstrate filtering"
-        )
-        assert top_level_results, "the parent Agent tool must complete"
-        checkpoint = next(
-            item for item in checkpoints if item["message_index"] in top_level_results
-        )
-        print("Selected top-level checkpoint:", checkpoint)
+            if (
+                call.tool_name in ("Agent", "Task")
+                and index in checkpoints
+                and not call.tool_call_error
+            ):
+                boundary = index
+        if boundary is None:
+            raise SystemExit(
+                "No completed delegation checkpoint. Check the agent's tool history."
+            )
+
+        agent.tools = []
+        agent.allowed_tools = []
+        agent.options = None
         branch = await agent.acontinue_run(
-            run_id=run.run_id,
+            run_id=source.run_id,
             session_id=SESSION_ID,
-            continue_from=checkpoint["message_index"],
+            continue_from=boundary,
             fork=True,
-            input="Without using tools or delegating again, summarize the sales analyst's result already in context.",
+            input="Use the analyst's result to compute the average sale.",
         )
-        assert branch.status == RunStatus.completed, branch.content
-        assert branch.forked_from_run_id == run.run_id
-        kept_ids = {
-            message.tool_call_id
-            for message in run.messages[: checkpoint["message_index"]]
-            if message.role == "tool"
-        }
-        assert {tool.tool_call_id for tool in branch.tools or []} == kept_ids
-        print(f"Branch answer: {branch.content}")
+        if branch.status != RunStatus.completed:
+            raise SystemExit(f"The branch ended with {branch.status.value}.")
         print(
-            "PASS: subagent steps were excluded; the parent checkpoint continued successfully"
+            f"Branch from message {branch.forked_from_message_index}: {branch.content}"
         )
 
 
