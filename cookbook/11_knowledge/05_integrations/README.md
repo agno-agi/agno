@@ -48,6 +48,7 @@ See [setup and storage details](vector_dbs/README.md) before starting a server.
 | [vector_dbs/03_managed.py](./vector_dbs/03_managed.py) | Pinecone namespaces |
 | [vector_dbs/04_pgvector.py](./vector_dbs/04_pgvector.py) | PgVector (PostgreSQL) |
 | [vector_dbs/05_scylladb.py](./vector_dbs/05_scylladb.py) | ScyllaDB |
+| [Elasticsearch](vector_dbs/elasticsearch/README.md) | Vector, async and hybrid recipe search |
 
 ## Running
 

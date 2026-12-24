@@ -20,7 +20,7 @@ The docs declare a source for each example unless marked *related*.
 - [Teams](#teams) (166)
 - [Tools](#tools) (274)
 - [Workflows](#workflows) (139)
-- [Related guides](#related-guides) (126)
+- [Related guides](#related-guides) (131)
 - [Historical scripts](#historical-scripts) (10)
 
 ## AgentOS
@@ -2044,6 +2044,11 @@ These guides refer to scripts or illustrate the same task. Their snippets can di
 - [Wiki](https://docs.agno.com/context-providers/providers/wiki) · [`15_wiki_git.py`](../12_context/15_wiki_git.py), [`15a_wiki_notion.py`](../12_context/15a_wiki_notion.py)
 - [Workspace](https://docs.agno.com/context-providers/providers/workspace) · [`13_workspace.py`](../12_context/13_workspace.py)
 - [ClickHouse](https://docs.agno.com/database/providers/clickhouse/overview) · [`traces_to_clickhouse.py`](../05_agent_os/13_observability/traces_to_clickhouse.py)
+- [Published Pages](https://docs.agno.com/knowledge/published-pages) · [`01_index.py`](../11_knowledge/06_docs_knowledge/01_index.py), [`04_refresh.py`](../11_knowledge/06_docs_knowledge/04_refresh.py), [`07_full_page.py`](../11_knowledge/06_docs_knowledge/07_full_page.py), [`10_page_context.py`](../11_knowledge/06_docs_knowledge/10_page_context.py), [`11_shared_tools.py`](../11_knowledge/06_docs_knowledge/11_shared_tools.py)
+- [Elasticsearch Vector Database](https://docs.agno.com/knowledge/vector-stores/elasticsearch/overview) · [`01_vector_search.py`](../11_knowledge/05_integrations/vector_dbs/elasticsearch/01_vector_search.py), [`02_async_search.py`](../11_knowledge/05_integrations/vector_dbs/elasticsearch/02_async_search.py), [`03_hybrid_search.py`](../11_knowledge/05_integrations/vector_dbs/elasticsearch/03_hybrid_search.py)
+- [Elasticsearch Async](https://docs.agno.com/knowledge/vector-stores/elasticsearch/usage/async-elasticsearch-db) · [`02_async_search.py`](../11_knowledge/05_integrations/vector_dbs/elasticsearch/02_async_search.py)
+- [Elasticsearch](https://docs.agno.com/knowledge/vector-stores/elasticsearch/usage/elasticsearch-db) · [`01_vector_search.py`](../11_knowledge/05_integrations/vector_dbs/elasticsearch/01_vector_search.py)
+- [Elasticsearch Hybrid Search](https://docs.agno.com/knowledge/vector-stores/elasticsearch/usage/elasticsearch-db-hybrid-search) · [`03_hybrid_search.py`](../11_knowledge/05_integrations/vector_dbs/elasticsearch/03_hybrid_search.py)
 - [Basic Llmman Agent](https://docs.agno.com/models/providers/local/llmman/usage/basic) · [`basic.py`](../90_models/llmman/basic.py)
 - [Llmman Structured Outputs](https://docs.agno.com/models/providers/local/llmman/usage/structured-output) · [`structured_output.py`](../90_models/llmman/structured_output.py)
 - [Llmman Agent with Tools](https://docs.agno.com/models/providers/local/llmman/usage/tool-use) · [`tool_use.py`](../90_models/llmman/tool_use.py)

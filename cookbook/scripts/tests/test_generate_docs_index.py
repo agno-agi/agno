@@ -33,6 +33,34 @@ def test_docling_keeps_both_conversion_and_ocr_examples(route: str) -> None:
     )
 
 
+def test_published_pages_guide_points_to_the_matching_examples() -> None:
+    paths, label = index.references("knowledge/published-pages", {}, "")
+    assert label == "related"
+    assert [Path(path).stem for path in paths] == [
+        "01_index",
+        "04_refresh",
+        "07_full_page",
+        "10_page_context",
+        "11_shared_tools",
+    ]
+
+
+def test_elasticsearch_overview_links_to_each_active_usage_example() -> None:
+    root = "knowledge/vector-stores/elasticsearch"
+    folder = "cookbook/11_knowledge/05_integrations/vector_dbs/elasticsearch"
+    lessons = {
+        "elasticsearch-db": "01_vector_search.py",
+        "async-elasticsearch-db": "02_async_search.py",
+        "elasticsearch-db-hybrid-search": "03_hybrid_search.py",
+    }
+    overview, label = index.references(f"{root}/overview", {}, "")
+    assert label == "related"
+    assert overview == [f"{folder}/{name}" for name in lessons.values()]
+    for route, name in lessons.items():
+        paths, _ = index.references(f"{root}/usage/{route}", {}, "")
+        assert paths == [f"{folder}/{name}"]
+
+
 def test_checked_in_index_links_resolve_locally() -> None:
     """Catch moved scripts in CI without needing the companion docs checkout."""
     content = index.INDEX.read_text(encoding="utf-8")

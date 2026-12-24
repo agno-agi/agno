@@ -56,6 +56,27 @@ MOVED_PREFIXES = {
 
 # Guides can name a file without linking its cookbook counterpart.
 RELATED = {
+    "knowledge/published-pages": [
+        "cookbook/11_knowledge/06_docs_knowledge/01_index.py",
+        "cookbook/11_knowledge/06_docs_knowledge/04_refresh.py",
+        "cookbook/11_knowledge/06_docs_knowledge/07_full_page.py",
+        "cookbook/11_knowledge/06_docs_knowledge/10_page_context.py",
+        "cookbook/11_knowledge/06_docs_knowledge/11_shared_tools.py",
+    ],
+    "knowledge/vector-stores/elasticsearch/overview": [
+        "cookbook/11_knowledge/05_integrations/vector_dbs/elasticsearch/01_vector_search.py",
+        "cookbook/11_knowledge/05_integrations/vector_dbs/elasticsearch/02_async_search.py",
+        "cookbook/11_knowledge/05_integrations/vector_dbs/elasticsearch/03_hybrid_search.py",
+    ],
+    "knowledge/vector-stores/elasticsearch/usage/elasticsearch-db": [
+        "cookbook/11_knowledge/05_integrations/vector_dbs/elasticsearch/01_vector_search.py"
+    ],
+    "knowledge/vector-stores/elasticsearch/usage/async-elasticsearch-db": [
+        "cookbook/11_knowledge/05_integrations/vector_dbs/elasticsearch/02_async_search.py"
+    ],
+    "knowledge/vector-stores/elasticsearch/usage/elasticsearch-db-hybrid-search": [
+        "cookbook/11_knowledge/05_integrations/vector_dbs/elasticsearch/03_hybrid_search.py"
+    ],
     "models/providers/local/llmman/usage/basic": ["cookbook/90_models/llmman/basic.py"],
     "models/providers/local/llmman/usage/structured-output": [
         "cookbook/90_models/llmman/structured_output.py"
