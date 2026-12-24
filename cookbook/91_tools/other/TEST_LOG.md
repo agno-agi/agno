@@ -53,3 +53,53 @@ Imported without API keys and ran the following examples twice in both environme
 **Result:** Two market reports used one simulated price lookup and two independent news searches per fresh directory.
 
 ---
+
+### complex_input_types.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/91_tools/other/complex_input_types.py` in development and demo with scripted responses and no network access.
+
+**Result:** The tool received validated Python objects and printed the assignee, skills, priority and date.
+
+---
+
+### human_in_the_loop.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/91_tools/other/human_in_the_loop.py` in development and demo with scripted responses and no network access.
+
+**Result:** Blank input and n stopped the lookup with a visible message. Both y and Yes fetched two sample headlines.
+
+---
+
+### include_exclude_tools.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/91_tools/other/include_exclude_tools.py` in development and demo with scripted responses and no network access.
+
+**Result:** The request offered five functions. The agent divided the sample race distance by two after one simulated search.
+
+---
+
+### include_exclude_tools_custom_toolkit.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/91_tools/other/include_exclude_tools_custom_toolkit.py` in development and demo with scripted responses and no network access.
+
+**Result:** Only lookup reached the model. The sample profile remained in memory.
+
+---
+
+### session_state_tool.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/91_tools/other/session_state_tool.py` in development and demo with scripted responses and no network access.
+
+**Result:** Three calls in one session showed Paris, Berlin and an empty last answer in order.
+
+---

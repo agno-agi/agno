@@ -43,3 +43,45 @@ Install `yfinance` and `ddgs`. The example sends the symbol and search terms to 
 ```bash
 .venvs/demo/bin/python cookbook/91_tools/other/cache_tool_calls.py
 ```
+
+## Choose what a tool can do
+
+### [Preview a typed assignment](complex_input_types.py)
+
+Look for Maya, her two skills, a high priority and the January 15 deadline. The tool displays a preview and keeps no records.
+
+```bash
+.venvs/demo/bin/python cookbook/91_tools/other/complex_input_types.py
+```
+
+### [Confirm a lookup before it runs](human_in_the_loop.py)
+
+The model request comes first. Press Enter to skip the lookup, or type `y` to fetch two public headlines. Install `httpx` for the lookup.
+
+```bash
+.venvs/demo/bin/python cookbook/91_tools/other/human_in_the_loop.py
+```
+
+### [Filter built-in tools](include_exclude_tools.py)
+
+Install `ddgs` for external web search. Check the list of available tools, then look for the half-marathon distance of 21.0975 km and a source.
+
+```bash
+.venvs/demo/bin/python cookbook/91_tools/other/include_exclude_tools.py
+```
+
+### [Expose one custom tool](include_exclude_tools_custom_toolkit.py)
+
+The toolkit includes a method to remove a sample profile. Only the lookup is available to the model. Check the printed profiles after the request.
+
+```bash
+.venvs/demo/bin/python cookbook/91_tools/other/include_exclude_tools_custom_toolkit.py
+```
+
+### [Remember the last answer](session_state_tool.py)
+
+Watch the saved answer change from Paris to Berlin. Japan is missing from the local directory so the last lookup clears the previous answer. The session stays in memory.
+
+```bash
+.venvs/demo/bin/python cookbook/91_tools/other/session_state_tool.py
+```

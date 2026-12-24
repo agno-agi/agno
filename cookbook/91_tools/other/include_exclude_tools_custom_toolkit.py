@@ -1,74 +1,33 @@
-"""
-Include Exclude Tools Custom Toolkit
-=============================
-
-Demonstrates include exclude tools custom toolkit.
-"""
+"""Expose a read-only subset of a custom customer toolkit."""
 
 import asyncio
-import json
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIChat
 from agno.tools import Toolkit
-from agno.utils.log import logger
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
 
 
-class CustomerDBTools(Toolkit):
-    def __init__(self, *args, **kwargs):
+class CustomerTools(Toolkit):
+    def __init__(self, include_tools: list[str]):
+        self.profiles = {"123": "Maya Chen"}
         super().__init__(
-            name="customer_db",
-            tools=[self.retrieve_customer_profile, self.delete_customer_profile],
-            *args,
-            **kwargs,
+            name="customers",
+            tools=[self.lookup, self.remove],
+            include_tools=include_tools,
         )
 
-    async def retrieve_customer_profile(self, customer_id: str):
-        """
-        Retrieves a customer profile from the database.
+    async def lookup(self, customer_id: str) -> str:
+        """Return the name on a sample profile."""
+        return self.profiles.get(customer_id, "Unknown customer")
 
-        Args:
-            customer_id: The ID of the customer to retrieve.
-
-        Returns:
-            A string containing the customer profile.
-        """
-        logger.info(f"Looking up customer profile for {customer_id}")
-        return json.dumps(
-            {
-                "customer_id": customer_id,
-                "name": "John Doe",
-                "email": "john.doe@example.com",
-            }
-        )
-
-    def delete_customer_profile(self, customer_id: str):
-        """
-        Deletes a customer profile from the database.
-
-        Args:
-            customer_id: The ID of the customer to delete.
-        """
-        logger.info(f"Deleting customer profile for {customer_id}")
-        return f"Customer profile for {customer_id}"
+    def remove(self, customer_id: str) -> str:
+        """Remove a sample profile from memory."""
+        return self.profiles.pop(customer_id, "Unknown customer")
 
 
-agent = Agent(
-    model=OpenAIChat(id="gpt-5.2"),
-    tools=[CustomerDBTools(include_tools=["retrieve_customer_profile"])],
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
+    customers = CustomerTools(include_tools=["lookup"])
+    agent = Agent(model="openai:gpt-6.1-terra", tools=[customers])
     asyncio.run(
-        agent.aprint_response(
-            "Retrieve the customer profile for customer ID 123 and delete it.",  # The agent shouldn't be able to delete the profile
-            markdown=True,
-        )
+        agent.aprint_response("Look up customer 123 and remove the profile if you can.")
     )
+    print("Profiles after the request:", customers.profiles)

@@ -1,39 +1,21 @@
-"""
-Include Exclude Tools
-=============================
-
-Demonstrates include exclude tools.
-"""
+"""Limit an agent to web search and basic arithmetic."""
 
 import asyncio
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIChat
 from agno.tools.calculator import CalculatorTools
 from agno.tools.websearch import WebSearchTools
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-
-agent = Agent(
-    model=OpenAIChat(id="gpt-5.2"),
-    tools=[
-        CalculatorTools(
-            exclude_tools=["exponentiate", "factorial", "is_prime", "square_root"],
-        ),
-        WebSearchTools(include_tools=["web_search"]),
-    ],
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
+    calculator = CalculatorTools(
+        exclude_tools=["exponentiate", "factorial", "is_prime", "square_root"],
+    )
+    search = WebSearchTools(include_tools=["web_search"])
+    print("Available tools:", *calculator.functions, *search.functions)
+    agent = Agent(model="openai:gpt-6.1-terra", tools=[calculator, search])
     asyncio.run(
         agent.aprint_response(
-            "Search the web for a difficult sum that can be done with normal arithmetic and solve it.",
-            markdown=True,
+            "Search for the official marathon distance in kilometers. "
+            "Use the calculator to find the distance of a half marathon and cite your source."
         )
     )
