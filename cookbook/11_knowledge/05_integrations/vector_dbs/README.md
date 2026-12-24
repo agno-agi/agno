@@ -1,6 +1,6 @@
 # Vector databases
 
-Set `OPENAI_API_KEY` for embeddings. Examples 03, 05 and the Elasticsearch
+Set `OPENAI_API_KEY` for embeddings. Examples 03, 05, 06 and the Elasticsearch
 scripts also use an OpenAI agent. These calls can incur charges. Use development
 services and install the packages listed for the script you choose.
 
@@ -14,6 +14,55 @@ With `chromadb`, `lancedb`, `pyarrow` and `openai` installed, compare the top
 passages returned by Chroma vector search and LanceDB hybrid search for the
 same question. Look for the French press passage about a plunger. Chroma
 runs in memory and LanceDB uses a temporary directory.
+
+## Ask an agent to find a recipe
+
+[Search a local index](06_local_agent.py) uses two sample notes. Choose one
+store and install its packages alongside `openai` in the Agno environment.
+
+| Store | Packages | Local index |
+| --- | --- | --- |
+| `chroma` (default) | `chromadb` | Temporary directory |
+| `lancedb` | `lancedb pyarrow` | Temporary directory |
+| `qdrant` | `qdrant-client` | In memory, no server |
+
+Run one command from the repository root.
+
+```bash
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/06_local_agent.py chroma
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/06_local_agent.py lancedb --hybrid
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/06_local_agent.py qdrant --async
+```
+
+Look for the search query, the Massaman curry source and an ingredient list.
+The script stops if the agent returns no references. Use `--async` on any store
+to await ingestion and the agent run. Qdrant needs its own in-memory collection
+for the async client. The LanceDB adapter still performs synchronous table work.
+
+Add `--hybrid` to combine vector search with a word filter in Chroma,
+full-text search in LanceDB or sparse vectors in Qdrant. For Qdrant hybrid
+search install `fastembed` and allow a sparse model download on first use.
+
+To use a Thai cookbook that includes Massaman curry, install `pypdf` and add
+`--pdf recipes.pdf`. Use a text PDF you can share with OpenAI. The index
+is temporary, but the script sends text for embedding and retrieved passages
+to the model.
+
+## Remove draft recipes
+
+[Remove vectors](07_remove_vectors.py) builds a fresh three-recipe index
+and a temporary SQLite catalog. Install `sqlalchemy` alongside `openai` and
+your chosen store's packages. This lesson calls only the embedding model.
+
+```bash
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/07_remove_vectors.py chroma
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/07_remove_vectors.py chroma --by-metadata
+```
+
+Substitute `lancedb` or `qdrant` for `chroma` to try another store. The first
+command removes Draft curry by name. The second removes both drafts by edition.
+Published curry stays searchable and the catalog keeps all three entries
+until the temporary directory closes.
 
 ## Try a server
 

@@ -1,3 +1,39 @@
+## 2026-12-24 · Local recipe indexes
+
+Both scripts passed credential-free import checks in development and demo.
+With network calls blocked, development tested Chroma and LanceDB and demo
+tested Chroma and Qdrant. Each interpreter also ran all three adapters by
+adding the other environment's installed packages as a fallback. The checks
+used real local indexes, simulated OpenAI HTTP responses and a substitute
+sparse encoder. No live model, sparse download or hosted service was tested.
+
+### 06_local_agent.py
+
+**Status:** PASS (offline)
+
+**Description:** Ran all combinations of synchronous or asynchronous calls,
+vector or hybrid search and sample notes or a generated local PDF against
+each adapter. Checked the query, source, retrieved text, metadata and answer.
+
+**Result:** Each successful run returned the curry passage. Verified the
+Chroma word filter, LanceDB full-text index and Qdrant sparse search.
+An initial async Qdrant run had no collection. Explicitly creating it on
+the separate in-memory async client fixed the issue. Missing input, skipped
+search and simulated model errors stopped the example.
+
+### 07_remove_vectors.py
+
+**Status:** PASS (offline)
+
+**Description:** Checked both removal methods per store and a simulated
+refusal to remove vectors.
+
+**Result:** Name removal left two searchable recipes and metadata removal
+left only Published curry. The SQLite catalog retained three entries in
+both cases. A refusal raised an error. Temporary folders were removed.
+
+---
+
 ## 2026-12-24 · Offline verification
 
 **Status:** PASS (offline imports)
