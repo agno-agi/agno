@@ -1,5 +1,21 @@
 # Claude cookbook test log
 
+### structured_output.py · 2026-12-24
+
+**Status:** PASS (offline)
+
+**Description:** Ran `cookbook/06_coding_agents/claude-agent-sdk/structured_output.py` with scripted SDK responses in temporary directories in development and demo. Network and SDK processes were blocked.
+
+**Result:** The default and streaming modes returned a typed summary of shipping.py. The JSON Schema override returned an integer count. All three modes rejected a missing field. Live generation remains unverified.
+
+### structured_output_tools.py · 2026-12-24
+
+**Status:** PASS (offline)
+
+**Description:** Ran `cookbook/06_coding_agents/claude-agent-sdk/structured_output_tools.py` with scripted SDK responses in temporary directories in development and demo. Network and SDK processes were blocked.
+
+**Result:** Normal and streaming runs returned Nina's checklist and exposed Read only in public tool history. Both rejected a malformed checklist. Live generation remains unverified.
+
 ### background_cancel.py · 2026-12-24
 
 **Status:** PASS (offline)

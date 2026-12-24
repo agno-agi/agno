@@ -1,73 +1,67 @@
-"""
-Structured output next to tool calls.
+"""Read a release checklist and return a typed object with Claude.
 
-Claude Code delivers an output_schema object through an internal tool call named
-StructuredOutput. The adapter reads the object from the result message and does not
-record that call as a tool, so run.tools, the tool events and the stored history hold
-only the tools the agent used. The schema must describe a JSON object: an array or
-scalar at the top level is refused before the run instead of failing on the API.
-
-Requirements:
-    pip install claude-agent-sdk
-
-Usage:
-    .venvs/demo/bin/python cookbook/06_coding_agents/claude-agent-sdk/structured_output_tools.py
+Run with --stream to see completed tool events. Compare the Read call with
+the parsed result. Claude's internal structured output step stays out of the
+public tool history.
 """
 
-import tempfile
-from typing import List
+import argparse
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from agno.agents.claude import ClaudeAgent
 from agno.db.sqlite import SqliteDb
-from agno.run.agent import RunCompletedEvent, ToolCallCompletedEvent
-from pydantic import BaseModel, Field, RootModel
+from agno.run.agent import RunOutput, ToolCallCompletedEvent
+from agno.run.base import RunStatus
+from pydantic import BaseModel
 
 
-class DiskUsage(BaseModel):
-    directory: str = Field(..., description="The directory that was measured")
-    size: str = Field(..., description="Size as reported by du, for example 12K")
+# The schema needs an object at its root. Put the list inside a field.
+class ReleaseChecklist(BaseModel):
+    owner: str
+    tasks: list[str]
 
 
-class Names(RootModel[List[str]]):
-    """A list at the top level: not an object, so it cannot be an output_schema."""
+def show_result(run: RunOutput) -> None:
+    if run.status != RunStatus.completed or not isinstance(
+        run.content, ReleaseChecklist
+    ):
+        raise SystemExit(f"No validated checklist. Run status: {run.status.value}")
+    print("Recorded tools:", [tool.tool_name for tool in run.tools or []])
+    print(run.content.model_dump_json(indent=2))
 
 
 if __name__ == "__main__":
-    workdir = tempfile.mkdtemp(prefix="agno-structured-tools-")
-    agent = ClaudeAgent(
-        name="Claude Disk Checker",
-        model="claude-sonnet-5-5",
-        cwd=workdir,
-        db=SqliteDb(db_file=f"{workdir}/runs.db"),
-        system_prompt=f"You work in {workdir}. Use Bash for measurements.",
-        allowed_tools=["Bash"],
-        permission_mode="bypassPermissions",
-        output_schema=DiskUsage,
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--stream", action="store_true", help="Print tool events as they finish."
     )
-    prompt = "Measure the size of the current directory with `du -sh .` and report it."
+    args = parser.parse_args()
 
-    # ----- Non-streaming: only the Bash call is recorded -----
-    run = agent.run(prompt, session_id="disk")
-    print("content:", run.content, "| content_type:", run.content_type)
-    print("tools:", [(tool.tool_name, tool.tool_args) for tool in run.tools or []])
-    print(
-        "tool results in history:",
-        [message.content for message in run.messages or [] if message.role == "tool"],
-    )
-    assert [tool.tool_name for tool in run.tools or []] == ["Bash"]
-
-    # ----- Streaming: tool events for Bash only, the object on RunCompleted -----
-    completed_tools = []
-    for event in agent.run(prompt, session_id="disk", stream=True):
-        if isinstance(event, ToolCallCompletedEvent):
-            completed_tools.append(event.tool.tool_name)
-        elif isinstance(event, RunCompletedEvent):
-            print("RunCompleted:", event.content, "| content_type:", event.content_type)
-    print("tool events:", completed_tools)
-    assert completed_tools == ["Bash"]
-
-    # ----- A schema that is not an object is refused before the run -----
-    try:
-        agent.run("List three colours.", session_id="colours", output_schema=Names)
-    except ValueError as error:
-        print("refused:", error)
+    with TemporaryDirectory() as workspace:
+        root = Path(workspace)
+        (root / "release.txt").write_text(
+            "Nina owns the release. Run the unit tests and update the changelog.",
+            encoding="utf-8",
+        )
+        agent = ClaudeAgent(
+            id="release-checklist",
+            model="claude-sonnet-5-5",
+            cwd=workspace,
+            db=SqliteDb(db_file=str(root / "runs.db")),
+            tools=["Read"],
+            allowed_tools=["Read"],
+            permission_mode="dontAsk",
+            setting_sources=[],
+            strict_mcp_config=True,
+            output_schema=ReleaseChecklist,
+        )
+        prompt = "Read release.txt and extract the owner and tasks. Do not perform the tasks."
+        if args.stream:
+            for event in agent.run(prompt, stream=True, yield_run_output=True):
+                if isinstance(event, ToolCallCompletedEvent) and event.tool:
+                    print("Completed tool:", event.tool.tool_name)
+                elif isinstance(event, RunOutput):
+                    show_result(event)
+        else:
+            show_result(agent.run(prompt))

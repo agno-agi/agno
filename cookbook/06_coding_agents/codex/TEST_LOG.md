@@ -1,5 +1,13 @@
 # Codex cookbook test log
 
+### codex_structured_output.py · 2026-12-24
+
+**Status:** PASS (offline)
+
+**Description:** Ran `cookbook/06_coding_agents/codex/codex_structured_output.py` with scripted SDK responses in temporary directories in development and demo. Network and SDK processes were blocked.
+
+**Result:** The default streamed a movie pitch and printed genres from the parsed model. The JSON Schema override printed a documentary title. Both modes rejected missing fields. Live generation remains unverified.
+
 ### background_cancel.py · 2026-12-24
 
 **Status:** PASS (offline)

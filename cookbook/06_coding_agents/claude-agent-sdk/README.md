@@ -316,14 +316,26 @@ After `COMPLETED`, retry any refused follow-up. Look for HTTP 200 and a list of 
 
 ## Structured output
 
-`output_schema` takes a Pydantic model or a JSON Schema dict, on the agent or per run (`agent.run(..., output_schema=...)`), the same as an Agno `Agent`. The run content is the parsed model, or a dict for a JSON Schema, and `content_type` names it. Claude Code returns the object through a `StructuredOutput` tool call and then replies in prose: the streamed text is that reply, and the `RunCompleted` event and the stored run carry the parsed object. An answer that cannot be parsed stays text and a warning is logged. AgentOS's per-request `output_schema` form field reaches the agent the same way. The schema must describe a JSON object: Claude Code's structured output tool takes an object, and the API rejects an array or scalar root, so a `RootModel[List[...]]` or `{"type": "array"}` is refused with `ValueError` before the run; wrap the value in a model field. The `StructuredOutput` call Claude Code makes to deliver the object is not recorded as a tool call.
+Choose one command after the SDK setup. Each invocation submits a separate review and can incur charges.
 
 ```bash
-.venvs/demo/bin/python cookbook/06_coding_agents/claude-agent-sdk/structured_output.py
-.venvs/demo/bin/python cookbook/06_coding_agents/claude-agent-sdk/structured_output_tools.py
+python cookbook/06_coding_agents/claude-agent-sdk/structured_output.py
+python cookbook/06_coding_agents/claude-agent-sdk/structured_output.py --stream
+python cookbook/06_coding_agents/claude-agent-sdk/structured_output.py --count
 ```
 
-`structured_output_tools.py` pairs a schema with a Bash call and shows that only Bash is recorded as a tool, on both paths, and that a list-rooted schema is refused before the run.
+The first two commands summarize the Python files in the shared sample project. Look for `shipping.py` in the final `ProjectSummary`. Only `Read` and `Glob` are enabled. The last command overrides the model for one run with a JSON Schema and prints the number of Python files.
+
+To see how tools appear in run history, try a checklist extraction with or without streaming.
+
+```bash
+python cookbook/06_coding_agents/claude-agent-sdk/structured_output_tools.py
+python cookbook/06_coding_agents/claude-agent-sdk/structured_output_tools.py --stream
+```
+
+Claude reads a temporary release note. Look for Nina, her two tasks and a recorded `Read`. The SDK's internal `StructuredOutput` call stays out of public tool history.
+
+Use an object as the schema root and put lists inside named fields. Streamed text is provisional. Check the final content type before using it, since an unparseable response can remain text even on a completed run.
 
 ## Background runs and cancellation
 

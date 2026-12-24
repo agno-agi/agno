@@ -1,64 +1,63 @@
-"""
-Codex with structured output.
+"""Stream a movie pitch, then inspect the parsed final answer.
 
-Pass a Pydantic model as `output_schema` and the run content is an instance of
-that model, as with a native Agno Agent. The model is sent to Codex as a strict
-JSON Schema (no extra keys, every field required). A plain JSON Schema dict is
-sent as given and returns a dict. The schema can also be passed per run.
-
-When streaming, the text deltas include Codex's commentary before the answer;
-the RunCompleted event carries the parsed final answer.
-
-Requirements:
-    pip install openai-codex
-
-Usage:
-    .venvs/demo/bin/python cookbook/06_coding_agents/codex/codex_structured_output.py
+Use --title to override the default Pydantic model with a JSON Schema for
+one turn. Each invocation makes one request to Codex.
 """
 
-from typing import List
+import argparse
+import os
+from tempfile import TemporaryDirectory
 
 from agno.agents.codex import CodexAgent
-from agno.run.agent import RunOutput
 from pydantic import BaseModel, Field
 
 
-# ----- Output schema -----
 class Movie(BaseModel):
     title: str
     year: int
-    genres: List[str]
-    one_line_pitch: str = Field(..., description="A single sentence selling the movie")
+    genres: list[str]
+    one_line_pitch: str = Field(description="A single sentence selling the movie")
 
 
 if __name__ == "__main__":
-    agent = CodexAgent(
-        name="Codex Movie Writer",
-        model="gpt-5.6-luna",
-        sandbox_mode="read-only",
-        output_schema=Movie,
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--title", action="store_true", help="Return only a documentary title."
     )
+    args = parser.parse_args()
 
-    # ----- Streaming: the printer returns the parsed final answer -----
-    run_output = agent.print_response(
-        "Invent a science fiction movie set on Mars.", stream=True
-    )
-    assert isinstance(run_output, RunOutput)
-    assert isinstance(run_output.content, Movie)
-    print("content_type:", run_output.content_type)
-    print(run_output.content.model_dump_json(indent=2))
+    with TemporaryDirectory() as workspace:
+        agent = CodexAgent(
+            name="Codex Movie Writer",
+            model=os.getenv("CODEX_MODEL", "gpt-6.1-terra"),
+            cwd=workspace,
+            sandbox_mode="read-only",
+            approval_mode="deny_all",
+            output_schema=Movie,
+        )
 
-    # ----- Per-run JSON Schema: content is a dict -----
-    title_schema = {
-        "type": "object",
-        "properties": {"title": {"type": "string"}},
-        "required": ["title"],
-        "additionalProperties": False,
-    }
-    titled = agent.print_response(
-        "Suggest a title for a documentary about bees.",
-        output_schema=title_schema,
-        stream=True,
-    )
-    assert isinstance(titled, RunOutput)
-    print("\nPer-run schema:", titled.content_type, titled.content)
+        # Commentary can arrive before the answer. Read the printer's final result.
+        if args.title:
+            result = agent.print_response(
+                "Suggest a title for a documentary about bees. Do not use tools.",
+                output_schema={
+                    "type": "object",
+                    "properties": {"title": {"type": "string"}},
+                    "required": ["title"],
+                    "additionalProperties": False,
+                },
+                stream=True,
+            )
+            if not isinstance(result.content, dict) or not isinstance(
+                result.content.get("title"), str
+            ):
+                raise SystemExit("Codex did not return a title.")
+            print("Documentary title:", result.content["title"])
+        else:
+            result = agent.print_response(
+                "Invent a science fiction movie set on Mars. Do not use tools.",
+                stream=True,
+            )
+            if not isinstance(result.content, Movie):
+                raise SystemExit("Codex did not return a validated Movie.")
+            print("Genres:", ", ".join(result.content.genres))

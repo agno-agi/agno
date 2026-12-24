@@ -277,6 +277,17 @@ This check is not an atomic claim across agent instances or replicas. Simultaneo
 
 A run row left pending or running by a crash keeps its session busy until that run is cancelled. The durable queue sweeps crashed queued runs on its own; cancel an orphaned background run through the run cancellation endpoint. With the built-in Postgres, Redis or in-memory queue store, durably queued turns on one session are admitted one at a time in the order the store accepted them: a waiting turn stays queued and spends no attempt or worker slot until the active turn finishes (see `cookbook/05_agent_os/background_tasks/queue_per_session.py`). A third-party queue store that does not advertise `serializes_sessions = True` falls back to re-driving a busy turn after the retry delay, where attempts can run out before the active turn finishes. Direct, non-queued calls on the same session are not admitted this way; serialize those in the application.
 
+## Structured output
+
+After the SDK setup, choose one command. Each submits a separate prompt in a temporary workspace and can incur charges.
+
+```bash
+python cookbook/06_coding_agents/codex/codex_structured_output.py
+python cookbook/06_coding_agents/codex/codex_structured_output.py --title
+```
+
+The default streams a movie pitch, then prints the genres from a parsed `Movie`. The second command overrides the schema for one turn and prints a documentary title from the returned dictionary. Check the final object before using its fields. Streamed commentary is provisional and an unparseable answer can remain text.
+
 ## Background runs and cancellation
 
 Run the cancellation example from the repository root after the SDK setup above. Provider requests can incur charges.
