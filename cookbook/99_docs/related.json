@@ -1,4 +1,9 @@
 {
+  "agent-os/approvals/overview": [
+    "cookbook/05_agent_os/05_human_in_the_loop/audit_record.py",
+    "cookbook/05_agent_os/05_human_in_the_loop/with_approval_record.py",
+    "cookbook/99_docs/agent_os/approvals_app.py"
+  ],
   "agent-os/background-execution/hitl-continuations": [
     "cookbook/05_agent_os/background_tasks/durable_continue.py"
   ],
@@ -54,6 +59,9 @@
     "cookbook/06_coding_agents/claude-agent-sdk/continue_from/04_background_continue.py",
     "cookbook/06_coding_agents/claude-agent-sdk/continue_from/06_recover_failed_tool_run.py",
     "cookbook/06_coding_agents/claude-agent-sdk/continue_from/07_subagent_checkpoints.py"
+  ],
+  "agent-os/overview": [
+    "cookbook/99_docs/agent_os/support_server.py"
   ],
   "agent-os/run-your-os": [
     "cookbook/99_docs/agno_assist.py"
@@ -264,6 +272,13 @@
   "agent-os/usage/remote-execution/remote-team": [
     "cookbook/05_agent_os/20_remote/02_remote_team_and_workflow.py",
     "cookbook/05_agent_os/20_remote/servers/agentos_server.py"
+  ],
+  "agent-os/using-the-api": [
+    "cookbook/05_agent_os/09_serving_workflows/basic.py",
+    "cookbook/05_agent_os/09_serving_workflows/run_over_api.py",
+    "cookbook/05_agent_os/09_serving_workflows/ws_stream.py",
+    "cookbook/99_docs/agent_os/release_editor.py",
+    "cookbook/99_docs/agent_os/release_revision.py"
   ],
   "context/agent/datetime-instructions": [
     "cookbook/02_agents/03_context_management/instructions.py"
@@ -697,6 +712,21 @@
   "models/providers/gateways/deepinfra/usage/tool-use": [
     "cookbook/90_models/deepinfra/tool_use.py"
   ],
+  "models/providers/gateways/fireworks/overview": [
+    "cookbook/90_models/fireworks/basic.py"
+  ],
+  "models/providers/gateways/fireworks/usage/basic": [
+    "cookbook/90_models/fireworks/basic.py"
+  ],
+  "models/providers/gateways/fireworks/usage/basic-stream": [
+    "cookbook/90_models/fireworks/basic.py"
+  ],
+  "models/providers/gateways/fireworks/usage/structured-output": [
+    "cookbook/90_models/fireworks/structured_output.py"
+  ],
+  "models/providers/gateways/fireworks/usage/tool-use": [
+    "cookbook/90_models/fireworks/tool_use.py"
+  ],
   "models/providers/gateways/groq/overview": [
     "cookbook/90_models/groq/basic.py"
   ],
@@ -738,6 +768,24 @@
   ],
   "models/providers/gateways/groq/usage/translation-agent": [
     "cookbook/90_models/groq/translation_agent.py"
+  ],
+  "models/providers/gateways/huggingface/overview": [
+    "cookbook/90_models/huggingface/basic.py"
+  ],
+  "models/providers/gateways/huggingface/usage/async-basic": [
+    "cookbook/90_models/huggingface/basic.py"
+  ],
+  "models/providers/gateways/huggingface/usage/async-basic-stream": [
+    "cookbook/90_models/huggingface/basic.py"
+  ],
+  "models/providers/gateways/huggingface/usage/basic": [
+    "cookbook/90_models/huggingface/basic.py"
+  ],
+  "models/providers/gateways/huggingface/usage/basic-stream": [
+    "cookbook/90_models/huggingface/basic.py"
+  ],
+  "models/providers/gateways/huggingface/usage/llama-essay-writer": [
+    "cookbook/90_models/huggingface/llama_essay_writer.py"
   ],
   "models/providers/gateways/huggingface/usage/tool-use": [
     "cookbook/90_models/huggingface/tool_use.py"
@@ -794,6 +842,27 @@
   "models/providers/gateways/litellm/usage/tool-use": [
     "cookbook/90_models/litellm/stock_price.py"
   ],
+  "models/providers/gateways/nebius/overview": [
+    "cookbook/90_models/nebius/basic.py"
+  ],
+  "models/providers/gateways/nebius/usage/basic": [
+    "cookbook/90_models/nebius/basic.py"
+  ],
+  "models/providers/gateways/nebius/usage/basic-stream": [
+    "cookbook/90_models/nebius/basic.py"
+  ],
+  "models/providers/gateways/nebius/usage/knowledge": [
+    "cookbook/90_models/nebius/knowledge.py"
+  ],
+  "models/providers/gateways/nebius/usage/storage": [
+    "cookbook/90_models/nebius/db.py"
+  ],
+  "models/providers/gateways/nebius/usage/structured-output": [
+    "cookbook/90_models/nebius/structured_output.py"
+  ],
+  "models/providers/gateways/nebius/usage/tool-use": [
+    "cookbook/90_models/nebius/tool_use.py"
+  ],
   "models/providers/gateways/neosantara/overview": [
     "cookbook/90_models/neosantara/basic.py"
   ],
@@ -818,17 +887,93 @@
   "models/providers/gateways/neosantara/usage/tool-use": [
     "cookbook/90_models/neosantara/tool_use.py"
   ],
+  "models/providers/gateways/nexus/overview": [
+    "cookbook/90_models/nexus/basic.py"
+  ],
+  "models/providers/gateways/nexus/usage/async-basic": [
+    "cookbook/90_models/nexus/basic.py"
+  ],
+  "models/providers/gateways/nexus/usage/async-basic-stream": [
+    "cookbook/90_models/nexus/basic.py"
+  ],
   "models/providers/gateways/nexus/usage/async-tool-use": [
     "cookbook/90_models/nexus/tool_use.py"
   ],
+  "models/providers/gateways/nexus/usage/basic": [
+    "cookbook/90_models/nexus/basic.py"
+  ],
+  "models/providers/gateways/nexus/usage/basic-stream": [
+    "cookbook/90_models/nexus/basic.py"
+  ],
+  "models/providers/gateways/nexus/usage/tool-use": [
+    "cookbook/90_models/nexus/tool_use.py"
+  ],
+  "models/providers/gateways/nvidia/overview": [
+    "cookbook/90_models/nvidia/basic.py"
+  ],
+  "models/providers/gateways/nvidia/usage/async-basic": [
+    "cookbook/90_models/nvidia/basic.py"
+  ],
+  "models/providers/gateways/nvidia/usage/async-basic-stream": [
+    "cookbook/90_models/nvidia/basic.py"
+  ],
   "models/providers/gateways/nvidia/usage/async-tool-use": [
     "cookbook/90_models/nvidia/tool_use.py"
+  ],
+  "models/providers/gateways/nvidia/usage/basic": [
+    "cookbook/90_models/nvidia/basic.py"
+  ],
+  "models/providers/gateways/nvidia/usage/basic-stream": [
+    "cookbook/90_models/nvidia/basic.py"
+  ],
+  "models/providers/gateways/nvidia/usage/tool-use": [
+    "cookbook/90_models/nvidia/tool_use.py"
+  ],
+  "models/providers/gateways/portkey/overview": [
+    "cookbook/90_models/portkey/basic.py",
+    "cookbook/90_models/portkey/fallback.py"
+  ],
+  "models/providers/gateways/portkey/usage/basic": [
+    "cookbook/90_models/portkey/basic.py"
+  ],
+  "models/providers/gateways/portkey/usage/basic-stream": [
+    "cookbook/90_models/portkey/basic.py"
+  ],
+  "models/providers/gateways/portkey/usage/structured-output": [
+    "cookbook/90_models/portkey/structured_output.py"
+  ],
+  "models/providers/gateways/portkey/usage/tool-use": [
+    "cookbook/90_models/portkey/tool_use.py"
+  ],
+  "models/providers/gateways/portkey/usage/tool-use-stream": [
+    "cookbook/90_models/portkey/tool_use.py"
   ],
   "models/providers/gateways/requesty/usage/basic": [
     "cookbook/90_models/requesty/basic.py"
   ],
   "models/providers/gateways/requesty/usage/tool-use": [
     "cookbook/90_models/requesty/tool_use.py"
+  ],
+  "models/providers/gateways/siliconflow/overview": [
+    "cookbook/90_models/siliconflow/basic.py"
+  ],
+  "models/providers/gateways/siliconflow/usage/async-basic": [
+    "cookbook/90_models/siliconflow/basic.py"
+  ],
+  "models/providers/gateways/siliconflow/usage/async-basic-stream": [
+    "cookbook/90_models/siliconflow/basic.py"
+  ],
+  "models/providers/gateways/siliconflow/usage/async-tool-use": [
+    "cookbook/90_models/siliconflow/tool_use.py"
+  ],
+  "models/providers/gateways/siliconflow/usage/basic": [
+    "cookbook/90_models/siliconflow/basic.py"
+  ],
+  "models/providers/gateways/siliconflow/usage/basic-stream": [
+    "cookbook/90_models/siliconflow/basic.py"
+  ],
+  "models/providers/gateways/siliconflow/usage/tool-use": [
+    "cookbook/90_models/siliconflow/tool_use.py"
   ],
   "models/providers/gateways/together/overview": [
     "cookbook/90_models/together/basic.py"
@@ -1081,8 +1226,29 @@
   "models/providers/native/cohere/usage/tool-use": [
     "cookbook/90_models/cohere/tool_use.py"
   ],
+  "models/providers/native/dashscope/overview": [
+    "cookbook/90_models/dashscope/basic.py"
+  ],
   "models/providers/native/dashscope/usage/basic": [
     "cookbook/90_models/dashscope/basic.py"
+  ],
+  "models/providers/native/dashscope/usage/basic-stream": [
+    "cookbook/90_models/dashscope/basic.py"
+  ],
+  "models/providers/native/dashscope/usage/image-agent": [
+    "cookbook/90_models/dashscope/image_agent.py"
+  ],
+  "models/providers/native/dashscope/usage/image-agent-bytes": [
+    "cookbook/90_models/dashscope/image_agent.py"
+  ],
+  "models/providers/native/dashscope/usage/structured-output": [
+    "cookbook/90_models/dashscope/structured_output.py"
+  ],
+  "models/providers/native/dashscope/usage/thinking-agent": [
+    "cookbook/90_models/dashscope/thinking_agent.py"
+  ],
+  "models/providers/native/dashscope/usage/tool-use": [
+    "cookbook/90_models/dashscope/tool_use.py"
   ],
   "models/providers/native/deepseek/usage/reasoning-effort": [
     "cookbook/90_models/deepseek/reasoning_effort.py"
@@ -1714,6 +1880,10 @@
   "tools/mcp/usage/notion": [
     "cookbook/91_tools/mcp/notion_mcp_agent.py"
   ],
+  "tools/toolkits/agent-os/scheduler": [
+    "cookbook/05_agent_os/12_scheduler/04_scheduler_tools_agent.py",
+    "cookbook/91_tools/scheduler_tools.py"
+  ],
   "tools/toolkits/others/docling": [
     "cookbook/91_tools/docling_tools/basic_examples.py"
   ],
@@ -1764,6 +1934,32 @@
     "cookbook/23_data_labeling/_03_text_extraction/basic.py",
     "cookbook/23_data_labeling/_03_text_extraction/nested.py",
     "cookbook/23_data_labeling/_03_text_extraction/with_confidence.py"
+  ],
+  "workflows/hitl/human-review": [
+    "cookbook/04_workflows/08_human_in_the_loop/output_review/04_conditional_output_review.py",
+    "cookbook/05_agent_os/05_human_in_the_loop/workflow_hitl.py"
+  ],
+  "workflows/hitl/output-review": [
+    "cookbook/04_workflows/08_human_in_the_loop/output_review/01_basic_output_review.py",
+    "cookbook/04_workflows/08_human_in_the_loop/output_review/02_output_review_with_retry.py",
+    "cookbook/04_workflows/08_human_in_the_loop/output_review/03_edit_output.py",
+    "cookbook/04_workflows/08_human_in_the_loop/output_review/04_conditional_output_review.py",
+    "cookbook/04_workflows/08_human_in_the_loop/output_review/05_full_review_cycle.py"
+  ],
+  "workflows/hitl/overview": [
+    "cookbook/04_workflows/08_human_in_the_loop/confirmation/01_basic_step_confirmation.py",
+    "cookbook/05_agent_os/05_human_in_the_loop/workflow_hitl.py"
+  ],
+  "workflows/hitl/pause-anatomy": [
+    "cookbook/05_agent_os/05_human_in_the_loop/workflow_hitl.py"
+  ],
+  "workflows/hitl/step": [
+    "cookbook/04_workflows/08_human_in_the_loop/confirmation/01_basic_step_confirmation.py",
+    "cookbook/04_workflows/08_human_in_the_loop/output_review/01_basic_output_review.py",
+    "cookbook/05_agent_os/05_human_in_the_loop/workflow_hitl.py"
+  ],
+  "workflows/hitl/timeout": [
+    "cookbook/04_workflows/08_human_in_the_loop/timeout/01_hitl_timeout.py"
   ],
   "workflows/usage/condition-steps-workflow-stream": [
     "cookbook/04_workflows/02_conditional_execution/condition_basic.py"

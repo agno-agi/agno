@@ -1,5 +1,15 @@
 # Documentation guide runs
 
+### Scheduler, workflows and provider guides · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Added 76 references for 60 guides. Run `python cookbook/scripts/generate_docs_index.py --docs-repo ../agno-docs --check` with the pinned docs commit available locally.
+
+**Result:** The index now covers 2,534 pages. A temporary copy with the corresponding guide updates kept every association when the new mappings were removed. One of the 60 guides already linked to a script. The 59 newly linked pages cover workflow reviews, AgentOS and model providers. See the individual logs for runtime checks.
+
+---
+
 ### Provider, video and AgentOS guides · 24 December 2026
 
 **Status:** PASS (offline)
