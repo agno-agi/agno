@@ -1,5 +1,15 @@
 # Validation run 2026-02-15T01:01:12
 
+### search_past_sessions.py · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Find an earlier trip with a team. Run `python cookbook/03_teams/07_session/search_past_sessions.py`.
+
+**Result:** The team leader saw Maya’s train time in a preview. Reading the session revealed her window seat. Leo’s search returned no sessions. Two runs per development and demo environment used SQLite and simulated model responses.
+
+---
+
 ### Pattern Check
 
 **Status:** PASS

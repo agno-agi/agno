@@ -1,5 +1,25 @@
 # Test Log -- 05_state_and_session
 
+### last_n_session_messages.py · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Limit past session search. Run `python cookbook/02_agents/05_state_and_session/last_n_session_messages.py`.
+
+**Result:** The real search returned two previews from three saved sessions. The old data.db file stayed untouched. Two runs per development and demo environment used SQLite and simulated model responses.
+
+---
+
+### search_past_sessions.py · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Find a recipe in a previous session. Run `python cookbook/02_agents/05_state_and_session/search_past_sessions.py`.
+
+**Result:** Maya’s search returned a one-turn pasta preview. Reading the full session added spaghetti to the earlier sauce details. Leo’s search returned an empty list. Two runs per development and demo environment used SQLite and simulated model responses.
+
+---
+
 **Tested:** 2026-02-13
 **Environment:** .venvs/demo/bin/python, pgvector: running
 

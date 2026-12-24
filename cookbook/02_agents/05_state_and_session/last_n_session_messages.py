@@ -1,82 +1,40 @@
-"""
-Last N Session Messages
-=============================
-
-Last N Session Messages.
-"""
+"""Limit the number of previous conversations a search can return."""
 
 import asyncio
-import os
 
 from agno.agent import Agent
 from agno.db.sqlite import AsyncSqliteDb
-from agno.models.openai import OpenAIResponses
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-# Remove the tmp db file before running the script
-if os.path.exists("tmp/data.db"):
-    os.remove("tmp/data.db")
-
-# Create agents for different users to demonstrate user-specific session history
-agent = Agent(
-    model=OpenAIResponses(id="gpt-5-mini"),
-    db=AsyncSqliteDb(db_file="tmp/data.db"),
-    search_past_sessions=True,  # allow searching previous sessions
-    num_past_sessions_to_search=2,  # only include the last 2 sessions in the search to avoid context length issues
-)
 
 
-async def main():
-    # User 1 sessions
-    print("=== User 1 Sessions ===")
-    await agent.aprint_response(
-        "What is the capital of South Africa?",
-        session_id="user1_session_1",
-        user_id="user_1",
-    )
-    await agent.aprint_response(
-        "What is the capital of China?", session_id="user1_session_2", user_id="user_1"
-    )
-    await agent.aprint_response(
-        "What is the capital of France?", session_id="user1_session_3", user_id="user_1"
+async def main() -> None:
+    db = AsyncSqliteDb(db_url="sqlite+aiosqlite:///:memory:")
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        db=db,
+        search_past_sessions=True,
+        num_past_sessions_to_search=2,
+        instructions="""Acknowledge each new travel note briefly.
+When asked to recall trips, use search_past_sessions and report only the trips it returns.""",
     )
 
-    # User 2 sessions
-    print("\n=== User 2 Sessions ===")
-    await agent.aprint_response(
-        "What is the population of India?",
-        session_id="user2_session_1",
-        user_id="user_2",
-    )
-    await agent.aprint_response(
-        "What is the currency of Japan?", session_id="user2_session_2", user_id="user_2"
-    )
+    try:
+        for city in ("Lisbon", "Paris", "Tokyo"):
+            note = await agent.arun(
+                f"I visited {city} last year.", session_id=city, user_id="maya"
+            )
+            note.raise_for_status()
 
-    # Now test session history search - each user should only see their own sessions
-    print("\n=== Testing Session History Search ===")
-    print(
-        "User 1 asking about previous conversations (should only see capitals, not population/currency):"
-    )
-    await agent.aprint_response(
-        "What did I discuss in my previous conversations?",
-        session_id="user1_session_4",
-        user_id="user_1",
-    )
-
-    print(
-        "\nUser 2 asking about previous conversations (should only see population/currency, not capitals):"
-    )
-    await agent.aprint_response(
-        "What did I discuss in my previous conversations?",
-        session_id="user2_session_3",
-        user_id="user_2",
-    )
+        response = await agent.arun(
+            "Which trips are in my earlier notes?", session_id="recall", user_id="maya"
+        )
+        response.raise_for_status()
+        for call in response.tools or []:
+            if call.tool_name == "search_past_sessions":
+                print("Session previews", call.result)
+        print(response.content)
+    finally:
+        await db.close()
 
 
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
     asyncio.run(main())

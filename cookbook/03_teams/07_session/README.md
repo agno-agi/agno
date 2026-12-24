@@ -1,6 +1,14 @@
-# session
+# Team sessions
 
-Examples for team workflows in session.
+## Find an earlier trip
+
+The [session search](search_past_sessions.py) example uses the team leader to look up a travel note. It stores the sessions in memory for one run. Set `OPENAI_API_KEY` first. Model requests can incur charges.
+
+```bash
+.venvs/demo/bin/python cookbook/03_teams/07_session/search_past_sessions.py
+```
+
+The team leader handles the lookup directly. Look for a search and a read for Maya, then an empty search for Leo. Try a second note in the hotel conversation and ask about that stay.
 
 ## Prerequisites
 
