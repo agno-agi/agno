@@ -126,6 +126,8 @@ jobs:
       - name: Ruff check
         run: |
           ruff check .
+      - name: Check cookbook tooling and documentation links offline
+        run: python -m pytest -q scripts/tests
       # - name: Mypy
       #   run: |
       #     mypy .

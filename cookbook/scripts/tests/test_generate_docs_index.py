@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import re
 import sys
 import tarfile
 from pathlib import Path
@@ -10,6 +11,19 @@ from pathlib import Path
 import pytest
 
 from cookbook.scripts import generate_docs_index as index
+
+
+def test_checked_in_index_links_resolve_locally() -> None:
+    """Catch moved scripts in CI without needing the companion docs checkout."""
+    content = index.INDEX.read_text(encoding="utf-8")
+    targets = re.findall(r"\]\((?!https?://)([^)#]+\.py)\)", content)
+    assert targets, "No local scripts found in the documentation index"
+    missing = []
+    for target in sorted(set(targets)):
+        source = (index.INDEX.parent / target).resolve()
+        if not source.is_relative_to(index.COOKBOOK) or not source.is_file():
+            missing.append(target)
+    assert not missing, f"Update the cookbook index for {missing}"
 
 
 @pytest.fixture
