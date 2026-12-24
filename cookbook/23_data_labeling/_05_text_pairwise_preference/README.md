@@ -36,6 +36,10 @@ comparison, use [`_17_llm_as_judge/`](../_17_llm_as_judge/).
 
 ## Setup
 
+Install `agno openai` and set `OPENAI_API_KEY`. Run from the repository root. The single-model examples send one comparison each to OpenAI and can incur charges.
+
+Check whether the winner changes when the rubric prioritizes accuracy. Try swapping the order of the two answers.
+
 Each jury runs multiple paid calls per candidate, including a second round with the answers swapped. Start with the single-model examples. For the juries, install the matching SDKs.
 
 ```bash
@@ -44,10 +48,7 @@ uv pip install -U anthropic openai google-genai
 uv pip install -U groq mistralai
 ```
 
-Requires `GOOGLE_API_KEY`. `dpo_jury.py` additionally requires `OPENAI_API_KEY`,
-`ANTHROPIC_API_KEY`, `GROQ_API_KEY`, and `MISTRAL_API_KEY`. `jury_calibrated.py`
-and `jury_hardened.py` additionally require `OPENAI_API_KEY` and
-`ANTHROPIC_API_KEY`.
+All three jury examples require `GOOGLE_API_KEY`, `ANTHROPIC_API_KEY` and `OPENAI_API_KEY`. `dpo_jury.py` also requires `GROQ_API_KEY` and `MISTRAL_API_KEY`.
 
 ## Run
 

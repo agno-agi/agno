@@ -74,3 +74,33 @@ Tested 2026-07-18 against `gemini-3.5-flash`, agno 2.7.4.
 **Result:** This run all three jurors aced calibration: gold accuracy 1.00, Brier 0.000 (confidences 0.98-0.99, all verdicts correct), 0/10 order flips, first-slot rate exactly 0.50 each - so no juror was dropped and weights came out equal (0.33 each). Raw pairs matched dpo_jury's outcomes: fib and git-reset accepted as DPO records (weighted_agreement 1.0, per-juror votes and confidences attached), is_even routed to review at weighted_agreement 0.67 (anthropic voted tie with confidence 0.66). Summary: 2 dpo records, 1 routed to review. Gold accuracy and Brier vary run to run; the report card is the artifact.
 
 ---
+
+### basic.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/23_data_labeling/_05_text_pairwise_preference/basic.py` twice in development and demo with scripted Responses API outputs.
+
+**Result:** The result contained a permitted winner.
+
+---
+
+### with_rationale.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/23_data_labeling/_05_text_pairwise_preference/with_rationale.py` twice in development and demo with scripted Responses API outputs.
+
+**Result:** A brief reason accompanied the chosen answer.
+
+---
+
+### with_rubric.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/23_data_labeling/_05_text_pairwise_preference/with_rubric.py` twice in development and demo with scripted Responses API outputs.
+
+**Result:** The request carried the rubric and the typed result contained the winner.
+
+---

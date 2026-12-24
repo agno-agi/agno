@@ -1,22 +1,11 @@
-"""
-Text Pairwise Preference - With Rationale
-=========================================
-
-Winner plus a short rationale. The rationale is itself useful training
-data: it can be distilled into a reward model or used to explain a model's
-own preferences to a human reviewer.
-"""
+"""Explain which answer better fits the prompt."""
 
 from typing import Literal
 
-from agno.agent import Agent, RunOutput
+from agno.agent import Agent
 from pydantic import BaseModel, Field
-from rich.pretty import pprint
 
 
-# ---------------------------------------------------------------------------
-# Schema
-# ---------------------------------------------------------------------------
 class Preference(BaseModel):
     winner: Literal["A", "B", "tie"] = Field(
         ..., description="Which response is better"
@@ -24,30 +13,12 @@ class Preference(BaseModel):
     rationale: str = Field(..., description="One sentence explaining the decision")
 
 
-# ---------------------------------------------------------------------------
-# Agent Instructions
-# ---------------------------------------------------------------------------
 instructions = """\
-You are evaluating two candidate responses to the same prompt. Decide
-which response is better and provide a one-sentence rationale that names
-the specific quality that drove the decision (correctness, completeness,
-clarity, tone, etc.).
+Choose the better answer and give a one-sentence explanation.
+Name the quality that made the difference, such as clarity or accuracy.
 """
 
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-agent = Agent(
-    model="google:gemini-3.5-flash",
-    instructions=instructions,
-    output_schema=Preference,
-)
-
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 def build_input(prompt: str, response_a: str, response_b: str) -> str:
     return (
         f"Prompt:\n{prompt}\n\nResponse A:\n{response_a}\n\nResponse B:\n{response_b}"
@@ -55,8 +26,18 @@ def build_input(prompt: str, response_a: str, response_b: str) -> str:
 
 
 if __name__ == "__main__":
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        instructions=instructions,
+        output_schema=Preference,
+    )
     prompt = "Suggest a name for a side project that helps people sleep better."
-    a = "How about 'Drift'? Short, evocative, and the .app domain is probably free."
+    a = "How about 'Drift'? The name suggests drifting off to sleep."
     b = "SleepHelperProMaxXL"
-    run: RunOutput = agent.run(build_input(prompt, a, b))
-    pprint({"A": a, "B": b, "result": run.content})
+    run = agent.run(build_input(prompt, a, b))
+    run.raise_for_status()
+    if not isinstance(run.content, Preference):
+        raise ValueError("Expected a Preference result.")
+    print("A", a)
+    print("B", b)
+    print(run.content.model_dump_json(indent=2))
