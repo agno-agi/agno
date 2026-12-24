@@ -1,16 +1,22 @@
 # SambaNova
 
-Set `SAMBANOVA_API_KEY` and confirm your account can use `Meta-Llama-3.3-70B-Instruct`. Each invocation sends one model request and can incur charges.
+Set `SAMBANOVA_API_KEY` and confirm your account can use `Meta-Llama-3.3-70B-Instruct`. Requests can incur charges. Run from the Agno repository root with your virtual environment active.
 
-```sh
-uv pip install agno openai
+## Choose a response mode
+
+[Basic](basic.py) streams a two-sentence mystery about a missing train ticket. Add `--buffered` to wait for the full reply. Add `--async` to use the asynchronous client. Each invocation runs one mode.
+
+```bash
+uv pip install -U agno openai
 python cookbook/90_models/sambanova/basic.py
 ```
 
-The default streams a two-sentence mystery. Add `--buffered` to wait for the full reply. Add `--async` to use the asynchronous client. Combine both options to see how a buffered async call behaves.
+## Limit retries
 
-```sh
-python cookbook/90_models/sambanova/basic.py --async --buffered
+[Retry](retry.py) asks for a workshop title. Agno can retry up to three times after a transient failure. The example disables SDK retries to keep the total to four client attempts. Add `--no-retries` for a single attempt.
+
+```bash
+python cookbook/90_models/sambanova/retry.py Meta-Llama-3.3-70B-Instruct
 ```
 
-For a retry example, see [retry.py](retry.py). Check [SambaNova’s compatibility notes](https://community.sambanova.ai/t/open-ai-compatibility/195) before adding request options for another provider.
+Check [SambaNova’s compatibility notes](https://community.sambanova.ai/t/open-ai-compatibility/195) before adding request options.
