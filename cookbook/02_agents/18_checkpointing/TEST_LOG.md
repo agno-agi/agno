@@ -1,5 +1,17 @@
 # Checkpointing & Crash Recovery — Test Log
 
+### 02_tool_error_persistence.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/02_agents/18_checkpointing/02_tool_error_persistence.py`. Read the saved tool error, stop a second run before a model reply and recover the platform question from SQLite.
+
+**Result:** Both environments ran twice with simulated model replies. The failed tool message survived. The retry received the saved question and completed the same run ID. Separate HTTP 400 checks stopped on both the initial inquiry and the retry. A skipped lookup produced a clear message. No real keys or services were used.
+
+---
+
+## Earlier checks
+
 ### 01_crash_recovery.py
 
 **Status:** NOT RUN (requires OPENAI_API_KEY)

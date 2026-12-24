@@ -13,12 +13,18 @@ sibling folders:
 - [`../20_time_travel/`](../20_time_travel/) — rewind to an earlier point (`continue_from`, `fork`)
 - [`../21_fork_session/`](../21_fork_session/) — copy a whole session
 
+## Recover a question after an outage
+
+Install `openai` and `sqlalchemy` and set `OPENAI_API_KEY` for GPT-6.1 Terra. Run `python cookbook/02_agents/18_checkpointing/02_tool_error_persistence.py` from the repository root. The departure board raises an error on purpose. Look for the saved tool error and the agent’s advice. If the model skips the lookup, the script says so.
+
+The next question goes to a simulated unavailable model. That call stays local and leaves your credentials alone. The initial inquiry and the retry use OpenAI and can incur charges. Compare the interrupted and resumed run IDs. The second session should contain one completed run in `tmp/agent_departures.db`.
+
 ## Examples
 
 | Example | What it shows |
 |---|---|
 | [`01_crash_recovery.py`](./01_crash_recovery.py) | Cancel an in-flight run to simulate a crash, then prove the DB has the last checkpoint (status `RUNNING`) and `/continue` resumes it in place. |
-| [`02_tool_error_persistence.py`](./02_tool_error_persistence.py) | A tool exception is caught and recorded; a model-call failure escapes the loop but the in-flight conversation is flushed onto the `ERROR` row so it survives, and `/continue` retries it. |
+| [`02_tool_error_persistence.py`](./02_tool_error_persistence.py) | Read a failed departure lookup from SQLite and resume a separate run after a simulated model outage. |
 | [`03_checkpoint_endpoints.py`](./03_checkpoint_endpoints.py) | The two GET endpoints — `/checkpoints` (timeline) and `/checkpoints/{message_index}` (snapshot) — and feeding a returned `message_index` back into `/continue`. |
 
 ## When to use `checkpoint="tool-batch"`
