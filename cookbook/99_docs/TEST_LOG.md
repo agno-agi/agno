@@ -1,5 +1,15 @@
 # Documentation guide runs
 
+### Client calls, evaluations and retrieval · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Compared the pinned index with an export that included the updated guides. Called the release editor twice on loopback with simulated model responses and the same session ID.
+
+**Result:** The second request reused the first response ID. Suite comparison showed a drop from one pass to zero when a candidate skipped the expected tool. The index gained 35 guides and 58 references. All new references remained discoverable on the temporary copy without the extra mappings. The 2,642 pages now point to 1,957 distinct cookbook paths.
+
+---
+
 ### Background jobs, approvals, hooks, workflow stops and model settings · 24 December 2026
 
 **Status:** PASS (offline)

@@ -16,6 +16,32 @@
   "agent-os/background-execution/overview": [
     "cookbook/05_agent_os/background_tasks/durable_queue.py"
   ],
+  "agent-os/client/a2a-client": [
+    "cookbook/05_agent_os/15_a2a/agent_card.py",
+    "cookbook/05_agent_os/15_a2a/basic.py",
+    "cookbook/05_agent_os/15_a2a/client.py"
+  ],
+  "agent-os/client/agentos-client": [
+    "cookbook/05_agent_os/03_python_client/01_connect.py",
+    "cookbook/05_agent_os/03_python_client/02_run_and_stream.py",
+    "cookbook/05_agent_os/03_python_client/05_evals.py",
+    "cookbook/05_agent_os/03_python_client/06_auth.py",
+    "cookbook/05_agent_os/03_python_client/12_compare_evals.py",
+    "cookbook/05_agent_os/03_python_client/_server.py",
+    "cookbook/99_docs/agent_os/release_editor.py",
+    "cookbook/99_docs/agent_os/release_revision.py"
+  ],
+  "agent-os/client/overview": [
+    "cookbook/05_agent_os/03_python_client/01_connect.py",
+    "cookbook/05_agent_os/03_python_client/_server.py",
+    "cookbook/05_agent_os/15_a2a/basic.py",
+    "cookbook/05_agent_os/15_a2a/client.py"
+  ],
+  "agent-os/interfaces/a2a/introduction": [
+    "cookbook/05_agent_os/15_a2a/agent_card.py",
+    "cookbook/05_agent_os/15_a2a/basic.py",
+    "cookbook/05_agent_os/15_a2a/client.py"
+  ],
   "agent-os/interfaces/msteams": [
     "cookbook/05_agent_os/33_msteams/authorize_senders.py"
   ],
@@ -102,6 +128,7 @@
     "cookbook/05_agent_os/04_run_lifecycle/hooks_in_background.py"
   ],
   "agent-os/usage/client/basic-client": [
+    "cookbook/05_agent_os/03_python_client/01_connect.py",
     "cookbook/05_agent_os/03_python_client/06_auth.py",
     "cookbook/05_agent_os/03_python_client/_server.py"
   ],
@@ -115,12 +142,18 @@
   ],
   "agent-os/usage/client/run-agents": [
     "cookbook/05_agent_os/03_python_client/02_run_and_stream.py",
-    "cookbook/05_agent_os/03_python_client/_server.py"
+    "cookbook/05_agent_os/03_python_client/07_background_agent.py",
+    "cookbook/05_agent_os/03_python_client/_server.py",
+    "cookbook/05_agent_os/04_run_lifecycle/sse_reconnect.py"
   ],
   "agent-os/usage/client/run-teams": [
+    "cookbook/05_agent_os/03_python_client/08_background_team.py",
+    "cookbook/05_agent_os/03_python_client/10_run_team.py",
     "cookbook/05_agent_os/03_python_client/_server.py"
   ],
   "agent-os/usage/client/run-workflows": [
+    "cookbook/05_agent_os/03_python_client/09_background_workflow.py",
+    "cookbook/05_agent_os/03_python_client/11_run_workflow.py",
     "cookbook/05_agent_os/03_python_client/_server.py"
   ],
   "agent-os/usage/client/session-management": [
@@ -144,7 +177,8 @@
   ],
   "agent-os/usage/interfaces/a2a/basic": [
     "cookbook/05_agent_os/15_a2a/agent_card.py",
-    "cookbook/05_agent_os/15_a2a/basic.py"
+    "cookbook/05_agent_os/15_a2a/basic.py",
+    "cookbook/05_agent_os/15_a2a/client.py"
   ],
   "agent-os/usage/interfaces/a2a/team": [
     "cookbook/05_agent_os/15_a2a/team.py"
@@ -352,11 +386,57 @@
   "dependencies/team/reference-dependencies": [
     "cookbook/03_teams/17_dependencies/dependencies_in_context.py"
   ],
+  "evals/accuracy/usage/accuracy-async": [
+    "cookbook/20_evals/accuracy/accuracy_basic.py"
+  ],
+  "evals/accuracy/usage/accuracy-comparison": [
+    "cookbook/20_evals/accuracy/accuracy_9_11_bigger_or_9_99.py"
+  ],
+  "evals/accuracy/usage/accuracy-db-logging": [
+    "cookbook/20_evals/accuracy/db_logging.py"
+  ],
+  "evals/accuracy/usage/accuracy-with-given-answer": [
+    "cookbook/20_evals/accuracy/accuracy_with_given_answer.py"
+  ],
+  "evals/accuracy/usage/accuracy-with-teams": [
+    "cookbook/20_evals/accuracy/accuracy_team.py"
+  ],
+  "evals/accuracy/usage/accuracy-with-tools": [
+    "cookbook/20_evals/accuracy/accuracy_with_tools.py"
+  ],
+  "evals/accuracy/usage/basic": [
+    "cookbook/20_evals/accuracy/accuracy_basic.py"
+  ],
+  "evals/agent-as-judge/overview": [
+    "cookbook/20_evals/agent_as_judge/agent_as_judge_basic.py",
+    "cookbook/20_evals/agent_as_judge/agent_as_judge_custom_evaluator.py"
+  ],
+  "evals/agent-as-judge/usage/agent-as-judge-async": [
+    "cookbook/20_evals/agent_as_judge/agent_as_judge_basic.py"
+  ],
+  "evals/agent-as-judge/usage/agent-as-judge-basic": [
+    "cookbook/20_evals/agent_as_judge/agent_as_judge_basic.py"
+  ],
+  "evals/agent-as-judge/usage/agent-as-judge-batch": [
+    "cookbook/20_evals/agent_as_judge/agent_as_judge_batch.py"
+  ],
   "evals/agent-as-judge/usage/agent-as-judge-binary": [
     "cookbook/20_evals/agent_as_judge/agent_as_judge_binary.py"
   ],
   "evals/agent-as-judge/usage/agent-as-judge-custom-evaluator": [
     "cookbook/20_evals/agent_as_judge/agent_as_judge_custom_evaluator.py"
+  ],
+  "evals/agent-as-judge/usage/agent-as-judge-post-hook": [
+    "cookbook/20_evals/agent_as_judge/agent_as_judge_post_hook.py"
+  ],
+  "evals/agent-as-judge/usage/agent-as-judge-team": [
+    "cookbook/20_evals/agent_as_judge/agent_as_judge_team.py"
+  ],
+  "evals/agent-as-judge/usage/agent-as-judge-team-post-hook-async": [
+    "cookbook/20_evals/agent_as_judge/agent_as_judge_team_post_hook.py"
+  ],
+  "evals/agent-as-judge/usage/agent-as-judge-with-guidelines": [
+    "cookbook/20_evals/agent_as_judge/agent_as_judge_with_guidelines.py"
   ],
   "evals/suite/overview": [
     "cookbook/20_evals/knowledge/history.py",
@@ -538,6 +618,54 @@
     "cookbook/03_teams/04_structured_input_output/output_schema_override.py",
     "cookbook/03_teams/04_structured_input_output/pydantic_output.py",
     "cookbook/03_teams/04_structured_input_output/structured_output_streaming.py"
+  ],
+  "knowledge/agents/agentic-rag-lancedb": [
+    "cookbook/11_knowledge/05_integrations/rag/recipe_search.py"
+  ],
+  "knowledge/agents/agentic-rag-pgvector": [
+    "cookbook/11_knowledge/05_integrations/rag/recipe_search.py"
+  ],
+  "knowledge/agents/overview": [
+    "cookbook/11_knowledge/05_integrations/rag/recipe_search.py"
+  ],
+  "knowledge/agents/traditional-rag-lancedb": [
+    "cookbook/11_knowledge/05_integrations/rag/recipe_search.py"
+  ],
+  "knowledge/agents/traditional-rag-pgvector": [
+    "cookbook/11_knowledge/05_integrations/rag/recipe_search.py"
+  ],
+  "knowledge/concepts/chunking/agentic-chunking": [
+    "cookbook/11_knowledge/02_building_blocks/01_chunking_strategies.py"
+  ],
+  "knowledge/concepts/chunking/csv-row-chunking": [
+    "cookbook/11_knowledge/02_building_blocks/14_csv_rows.py"
+  ],
+  "knowledge/concepts/chunking/custom-chunking": [
+    "cookbook/11_knowledge/04_advanced/02_custom_chunking.py"
+  ],
+  "knowledge/concepts/chunking/document-chunking": [
+    "cookbook/11_knowledge/02_building_blocks/01_chunking_strategies.py"
+  ],
+  "knowledge/concepts/chunking/fixed-size-chunking": [
+    "cookbook/11_knowledge/02_building_blocks/01_chunking_strategies.py"
+  ],
+  "knowledge/concepts/chunking/overview": [
+    "cookbook/11_knowledge/02_building_blocks/01_chunking_strategies.py"
+  ],
+  "knowledge/concepts/chunking/recursive-chunking": [
+    "cookbook/11_knowledge/02_building_blocks/01_chunking_strategies.py"
+  ],
+  "knowledge/concepts/search-and-retrieval/agentic-rag": [
+    "cookbook/11_knowledge/02_building_blocks/07_knowledge_level_reranking.py"
+  ],
+  "knowledge/concepts/search-and-retrieval/overview": [
+    "cookbook/11_knowledge/05_integrations/rag/recipe_search.py"
+  ],
+  "knowledge/concepts/search-and-retrieval/reranking": [
+    "cookbook/11_knowledge/02_building_blocks/07_knowledge_level_reranking.py"
+  ],
+  "knowledge/overview": [
+    "cookbook/11_knowledge/02_building_blocks/01_chunking_strategies.py"
   ],
   "knowledge/published-pages": [
     "cookbook/11_knowledge/06_docs_knowledge/01_index.py",
