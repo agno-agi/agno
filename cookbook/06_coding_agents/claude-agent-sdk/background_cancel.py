@@ -1,69 +1,109 @@
-"""Serve an external agent with background execution and cancellation.
+"""Serve Claude locally or run one background cancellation example with --demo.
 
-Run normally to serve AgentOS; pass --verify for a live background/cancel smoke test.
+Request cancellation on the first text event. A fast run may finish before
+the request takes effect, so read the stored status after the stream closes.
 """
 
+import argparse
 import asyncio
 import json
-import sys
-import tempfile
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from agno.agents.claude import ClaudeAgent
 from agno.db.sqlite import SqliteDb
 from agno.os import AgentOS
-from agno.run.agent import RunOutput
 from agno.run.base import RunStatus
+from fastapi import FastAPI
 
-agent = ClaudeAgent(
-    id="claude-agent-sdk-background",
-    name="claude-agent-sdk Background",
-    db=SqliteDb(db_file="tmp/claude-agent-sdk-background.db"),
-    allowed_tools=[],
-)
-agent_os = AgentOS(agents=[agent])
+SERVER_DIR = Path("tmp").resolve()
+SESSION_ID = "shipping-checks"
+
+
+def make_agent(db: SqliteDb, workspace: Path) -> ClaudeAgent:
+    return ClaudeAgent(
+        id="claude-agent-sdk-background",
+        name="Claude Background",
+        db=db,
+        cwd=str(workspace),
+        model="claude-sonnet-5-5",
+        tools=[],
+        permission_mode="dontAsk",
+        setting_sources=[],
+        strict_mcp_config=True,
+    )
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    SERVER_DIR.mkdir(exist_ok=True)
+    yield
+
+
+db = SqliteDb(db_url=f"sqlite:///{SERVER_DIR}/claude-agent-sdk-background.db")
+agent = make_agent(db, Path(__file__).resolve().parents[1] / "sample_project")
+agent_os = AgentOS(agents=[agent], lifespan=lifespan, telemetry=False)
 app = agent_os.get_app()
 
 
-async def verify():
-    with tempfile.TemporaryDirectory(prefix="agno-cancel-") as temp:
-        agent.db = SqliteDb(db_file=str(Path(temp) / "runs.db"))
-        agent.cwd = temp
-        run_id = str(uuid4())
-        cancelled = False
-        result = None
-        stream = agent.arun(
-            "List every integer from 1 through 5000, spelling each one in English. Do not use tools; write the full list.",
-            session_id=str(uuid4()),
-            run_id=run_id,
-            stream=True,
-            background=True,
-            yield_run_output=True,
-        )
-        async for item in stream:
-            if isinstance(item, RunOutput):
-                result = item
-                continue
-            for line in item.splitlines():
-                if line.startswith("data: "):
-                    event = json.loads(line[6:])
-                    if (
-                        event.get("event") == "RunContent"
-                        and event.get("content")
-                        and not cancelled
-                    ):
-                        await agent.acancel_run(run_id)
-                        cancelled = True
-        assert cancelled, "No content arrived to cancel mid-turn"
-        assert result is not None and result.status == RunStatus.cancelled, result
-        stored = await agent.aget_run_output(run_id, result.session_id)
-        assert stored.status == RunStatus.cancelled
-        print("PASS: interrupted a live SDK turn and persisted CANCELLED")
+async def cancel_on_text(worker: ClaudeAgent, run_id: str) -> None:
+    requested = False
+    async for chunk in worker.arun(
+        "List ten test cases for free shipping on orders of $100 or more. "
+        "Explain each case in one sentence. Do not use tools.",
+        session_id=SESSION_ID,
+        run_id=run_id,
+        background=True,
+        stream=True,
+    ):
+        if requested:
+            continue
+        for line in chunk.splitlines():
+            if line.startswith("data: "):
+                event = json.loads(line[6:])
+                if event.get("event") == "RunContent" and event.get("content"):
+                    print("Received the first text. Requesting cancellation.")
+                    await worker.acancel_run(run_id)
+                    requested = True
+                    break
+
+
+async def run_demo(workspace: Path) -> None:
+    local_db = SqliteDb(db_file=str(workspace / "runs.db"))
+    worker = make_agent(local_db, workspace)
+    run_id = str(uuid4())
+    print("Background run:", run_id)
+    try:
+        await asyncio.wait_for(cancel_on_text(worker, run_id), timeout=120)
+    except asyncio.TimeoutError:
+        await asyncio.wait_for(worker.acancel_run(run_id), timeout=5)
+        raise SystemExit(
+            "Timed out waiting for the stream. Requested cancellation."
+        ) from None
+
+    # Read SQLite off the event loop so the stream can finish closing.
+    stored = await asyncio.to_thread(worker.get_run_output, run_id, SESSION_ID)
+    if stored is None:
+        raise SystemExit("No saved run was found.")
+    print("Stored status:", stored.status.value)
+    if stored.status == RunStatus.completed:
+        print("The answer finished before cancellation took effect.")
+    elif stored.status != RunStatus.cancelled:
+        raise SystemExit("The run stopped unexpectedly. Check the SDK configuration.")
 
 
 if __name__ == "__main__":
-    if "--verify" in sys.argv:
-        asyncio.run(asyncio.wait_for(verify(), timeout=120))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--demo",
+        action="store_true",
+        help="Cancel a local run without starting a server.",
+    )
+    if parser.parse_args().demo:
+        with TemporaryDirectory() as directory:
+            asyncio.run(run_demo(Path(directory)))
     else:
-        agent_os.serve(app=app, reload=False)
+        agent_os.serve(app=app, host="127.0.0.1", port=7777)

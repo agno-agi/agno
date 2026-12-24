@@ -1,5 +1,13 @@
 # Codex cookbook test log
 
+### background_cancel.py · 2026-12-24
+
+**Status:** PASS (offline)
+
+**Description:** Ran `cookbook/06_coding_agents/codex/background_cancel.py` with disposable storage and the framework's scripted SDK fixtures in development and demo. Network and SDK processes were blocked.
+
+**Result:** The stream delivered the first text, the SDK handle was interrupted and SQLite returned CANCELLED. A fast answer reached COMPLETED and an injected failure exited nonzero. The import created no files. The in-process server returned 202, cancelled an active turn, and retained the terminal status after restart. Live Codex behavior remains unverified.
+
 ### codex_compaction.py · 2026-12-24
 
 **Status:** PASS (offline)

@@ -327,10 +327,37 @@ After `COMPLETED`, retry any refused follow-up. Look for HTTP 200 and a list of 
 
 ## Background runs and cancellation
 
-`background_cancel.py` serves the agent through AgentOS. Submit runs with `background=true`, poll the run endpoint, or use `stream=true` for indexed SSE. Runs continue after disconnects; the resume endpoint reads the configured event stream. Cancel through the run cancellation endpoint. A run submitted with `stream=false` has no event stream to attach to later: nothing is published while it runs and no events are stored with it, so the resume endpoint answers with its status and zero events. Choose `stream=true` at submission when live or replayed events are needed, and poll the run endpoint otherwise.
+Run the cancellation example from the repository root after the SDK setup above. Provider requests can incur charges.
 
-Run `background_cancel.py --verify` to start a real streamed turn, cancel after its first content event, and verify CANCELLED in the database. Multi-replica resume and cancellation require shared event-stream and cancellation-manager backends. Stored-event replay after the event-stream TTL is a follow-up.
+```bash
+python cookbook/06_coding_agents/claude-agent-sdk/background_cancel.py --demo
+```
 
+This starts a background turn in a temporary directory. The script requests cancellation as soon as text arrives and reads the final status from SQLite. Look for `CANCELLED`. A fast answer can finish first and report `COMPLETED`. The demo removes the temporary database on exit. The SDK may retain its native history separately.
+
+To drive the same operation over HTTP, run the server without `--demo`. Keep this unauthenticated example on loopback.
+
+```bash
+python cookbook/06_coding_agents/claude-agent-sdk/background_cancel.py
+```
+
+From a second terminal, start a turn. Use the `run_id` from the HTTP 202 response in the following requests.
+
+```bash
+RUNS=http://127.0.0.1:7777/agents/claude-agent-sdk-background/runs
+curl -sS "$RUNS" -F 'message=Draft ten shipping policy test cases. Do not use tools.' \
+    -F 'session_id=shipping-checks' -F 'background=true' -F 'stream=false'
+```
+
+```bash
+RUN_ID="replace-with-the-run-id"
+curl -sS -X POST "$RUNS/$RUN_ID/cancel?session_id=shipping-checks"
+curl -sS "$RUNS/$RUN_ID?session_id=shipping-checks"
+```
+
+Poll the last URL again if the run is still active. Submit with `stream=true` for indexed server-sent events. Disconnecting leaves the run active. A non-streaming submission has no live event stream to resume. Across replicas, configure shared cancellation and event-stream backends.
+
+Stop the server with Ctrl+C. Runs persist in `tmp/claude-agent-sdk-background.db`. Claude runs without built-in tools or workspace settings.
 
 ### Transcript write failures
 
