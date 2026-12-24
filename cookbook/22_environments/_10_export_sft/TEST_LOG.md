@@ -45,3 +45,33 @@ and skipped. If a future real run has an empty zone, assertions verify that no
 prior JSONL or sidecar remains at the advertised paths.
 
 ---
+
+### basic.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/22_environments/_10_export_sft/basic.py` twice through the example entry point in development and demo.
+
+**Result:** One mixed task yielded one passing row and one skipped failure. The exported conversation passed the framework validator.
+
+---
+
+### passed_only.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/22_environments/_10_export_sft/passed_only.py` twice through the example entry point in development and demo.
+
+**Result:** Only the passing answer appeared in the JSONL and the report counted one skipped failure.
+
+---
+
+### empty_zone_guard.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/22_environments/_10_export_sft/empty_zone_guard.py` twice through the example entry point in development and demo.
+
+**Result:** Perfect tasks produced no new files. With --all-tasks one row was exported. A sentinel file survived.
+
+---

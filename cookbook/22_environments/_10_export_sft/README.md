@@ -1,29 +1,6 @@
-# Export SFT
+# Export passing conversations
 
-Turn verified text attempts into conversational SFT JSONL. The environment runs
-each task repeatedly, the scorer marks correct attempts, and the exporter writes
-the passing conversations from the learning zone.
-
-## Files
-
-- `basic.py` — run, select the learning zone, and export passing text attempts.
-- `passed_only.py` — verify that failed attempts inside a learning-zone task are
-  excluded from the training file.
-- `empty_zone_guard.py` — remove stale output and guard the export when a
-  selection has no useful rows.
-
-## When to use
-
-Use this after [`_06_learning_zone/`](../_06_learning_zone/) has shown which
-tasks have a true middle-band pass rate. Exporting writes a dataset; it does not
-train a model. The next folder,
-[`_11_export_provenance/`](../_11_export_provenance/), inspects the sidecar that
-keeps scores and fingerprints beside the portable JSONL.
-
-Tool-bearing runs are not representable in this text-only format and are skipped.
-See [`_17_tool_reliability/`](../_17_tool_reliability/) for tool verification.
-
-## Run
+Install `agno` and run from the repository root. These scripts use a [small synthetic baseline](../sample_rollouts.json) and need no model key. One task passed once and failed once. The other passed both times. The learning zone keeps the first task. The exporter keeps its one successful conversation.
 
 ```bash
 python cookbook/22_environments/_10_export_sft/basic.py
@@ -31,5 +8,10 @@ python cookbook/22_environments/_10_export_sft/passed_only.py
 python cookbook/22_environments/_10_export_sft/empty_zone_guard.py
 ```
 
-Requires `OPENAI_API_KEY`. Every example uses `gpt-5.5` through
-`OpenAIResponses`.
+- [Export a file](basic.py) prints the location of a new temporary folder containing the JSONL and metadata. Copy the files if you want to keep them.
+- [Inspect the rows](passed_only.py) prints the exported messages. Look for the answer 5 and one skipped failure. This temporary copy is removed on exit.
+- [Guard an empty selection](empty_zone_guard.py) selects only perfect tasks and writes nothing. Add `--all-tasks` to include mixed results and create a fresh export.
+
+Pass the path to a trusted [saved baseline](../_13_saved_baselines/) as the first argument to any example. Files can contain private prompts and responses. A tool run or missing text can make a passing attempt ineligible for text export. Check the report before using the dataset. No training job runs.
+
+Next, [inspect the provenance](../_11_export_provenance/) or [load the conversations](../_12_trainer_loader/).

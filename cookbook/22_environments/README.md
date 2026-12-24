@@ -32,7 +32,7 @@ cookbook/22_environments/
 │   ├── <variant>.py        # one file per task-meaningful option
 │   ├── schemas.py          # shared Pydantic types, if any
 │   ├── data/               # checked-in tasks; generated/ is ignored
-│   └── TEST_LOG.md         # observed live pass rates for every file
+│   └── TEST_LOG.md         # recorded offline checks or live observations
 └── ...
 ````
 
@@ -132,12 +132,11 @@ Load the repository environment and run the first file:
 direnv exec . .venvs/demo/bin/python cookbook/22_environments/_01_first_environment/basic.py
 ```
 
-Every runnable file uses `OpenAIResponses` with `gpt-5.5`. Folder READMEs list all
-commands and call out any local fixture they use.
+For a first run without an API key, use [the export example](_10_export_sft/basic.py) with the [sample baseline](sample_rollouts.json). The two sample tasks have four hand-written attempts. The fingerprints are placeholders. The [baseline writers](_13_saved_baselines/) collect fresh results using a model. Check each folder for setup and cost.
 
 | Variable | Used by |
 |---|---|
-| `OPENAI_API_KEY` | Every environment cookbook |
+| `OPENAI_API_KEY` | Live OpenAI rollouts |
 
 ## Reading “learning zone” precisely
 
