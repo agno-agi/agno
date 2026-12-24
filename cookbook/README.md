@@ -94,7 +94,7 @@ Try the [metrics desk](./01_examples/metrics_desk), give an agent
 [92_integrations](./92_integrations) — Partner integrations. [Parallel](https://parallel.ai) for web-scale search, extraction, and deep research; SurrealDB for agent memory.
 
 ### Gemini 3
-[gemini_3](./gemini_3) — The same progressive build as the quickstart, on Google Gemini end to end.
+[Gemini 3](./90_models/google/gemini_3) — Start with a streaming response and build up to an AgentOS with Gemini agents.
 
 ### Observability
 [24_observability](./24_observability) — Trace and monitor agents, teams, and workflows: Langfuse, Arize Phoenix, AgentOps, LangSmith, MLflow, Weave, Logfire, and more (via OpenInference, OpenLIT, and autolog).
