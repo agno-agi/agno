@@ -215,3 +215,13 @@ Each example ran twice in development and demo with scripted provider responses.
 | [media_input_for_tool.py](media_input_for_tool.py) | PASS offline | The leader received the two monthly totals from the tool and asked the analyst about the $55 increase. Neither model received a JSON attachment or individual sales. The tool handled missing reports and files without inline content. |
 | [audio_to_text.py](audio_to_text.py) | PASS offline | The leader and transcriber received MP3 bytes labeled audio/mpeg. The analyst received the transcript. |
 | [audio_sentiment_analysis.py](audio_sentiment_analysis.py) | PASS offline | The leader and transcriber received WAV bytes labeled audio/wav. The follow-up request included the previous answer. The run created no session files. |
+
+### video_caption_generation.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/03_teams/19_multimodal/video_caption_generation.py` twice in each environment with MoviePy 2.2.1 from the local cache and FFmpeg. Compared the supplied MP4 and a copy with spaces in the filename with each output.
+
+**Result:** Imports made no calls. Each run preserved the input, saved a distinct file with audio, and changed the bottom of the frame during the cue. Simulated OpenAI responses and SRT transcription with real local audio extraction. Missing files, silent inputs, transcription errors and untimed text produced no output. The team delegated both steps in order and rejected rendering before transcription. No live OpenAI requests.
+
+---

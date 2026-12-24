@@ -39,4 +39,13 @@ Check the summary against the transcript. For the WAV example, compare the follo
 
 ## Video captions
 
-[Add captions to a video](video_caption_generation.py) with MoviePy and OpenAI.
+The Transcriber prepares timed subtitles and the Renderer embeds them. The team passes the subtitle file between members locally.
+
+Use MoviePy 2 and FFmpeg with H.264 and AAC support. Set `OPENAI_API_KEY` and check [model availability](https://developers.openai.com/api/docs/deprecations) for `whisper-1`. OpenAI receives the extracted audio. Only use recordings you can share. The transcription and model calls can incur charges. Run [video_caption_generation.py](video_caption_generation.py) from the repository root.
+
+```bash
+uv pip install agno "moviepy>=2.2,<3" openai
+python cookbook/03_teams/19_multimodal/video_caption_generation.py
+```
+
+The script uses a [sample video](../../11_knowledge/testing_resources/agno_description.mp4). To try your own short MP4 with speech, append its path to the command. Check the timing in the new MP4 at the printed path. Set `CAPTION_FONT_PATH` to a local font file if you need more characters. Remove the output when finished.

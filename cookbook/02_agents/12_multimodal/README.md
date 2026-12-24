@@ -55,3 +55,16 @@ With the same OpenAI setup, run `python cookbook/02_agents/12_multimodal/media_i
 ## Restyle an image
 
 Install `agno openai fal-client` and set `OPENAI_API_KEY` and `FAL_KEY`. Run `python cookbook/02_agents/12_multimodal/image_to_image.py` from the repository root. The agent offers only the image-to-image tool. Open the printed URL to check the watercolor effect. Replace the sample URL with a public image you have permission to share if the link expires. OpenAI receives the prompt and URL, and Fal fetches the image. Both services can incur charges.
+
+## Caption a video
+
+The agent calls one tool that extracts speech, requests timed subtitles and renders a copy.
+
+Use MoviePy 2 and FFmpeg with H.264 and AAC support. Set `OPENAI_API_KEY` and check [model availability](https://developers.openai.com/api/docs/deprecations) for `whisper-1`. OpenAI receives the extracted audio. Only use recordings you can share. The transcription and model calls can incur charges. Run [video_caption.py](video_caption.py) from the repository root.
+
+```bash
+uv pip install agno "moviepy>=2.2,<3" openai
+python cookbook/02_agents/12_multimodal/video_caption.py
+```
+
+The script uses a [sample video](../../11_knowledge/testing_resources/agno_description.mp4). To try your own short MP4 with speech, append its path to the command. Check the timing in the new MP4 at the printed path. Set `CAPTION_FONT_PATH` to a local font file if you need more characters. Remove the output when finished.
