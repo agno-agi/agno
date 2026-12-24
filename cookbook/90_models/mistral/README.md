@@ -43,6 +43,9 @@ python cookbook/90_models/mistral/structured_output.py
 
 ### 7. Run Agent that uses memory
 
+The agent uses saved preferences from one session in another. Memories and summaries can trigger extra model calls. The temporary SQLite database is removed when the script exits.
+
 ```shell
+uv pip install sqlalchemy
 python cookbook/90_models/mistral/memory.py
 ```

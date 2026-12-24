@@ -1,36 +1,44 @@
-"""Run `uv pip install ddgs sqlalchemy pgvector pypdf anthropic openai` to install dependencies."""
+"""Ask Claude on Vertex AI about a recipe stored in a temporary LanceDB index.
+
+Install lancedb. Set OPENAI_API_KEY for the embedding requests.
+Both the model and embedding calls may incur charges.
+"""
+
+from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
 from agno.knowledge.embedder.openai import OpenAIEmbedder
 from agno.knowledge.knowledge import Knowledge
 from agno.models.vertexai.claude import Claude
-from agno.vectordb.pgvector import PgVector
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-db_url = "postgresql+psycopg://ai:ai@localhost:5532/ai"
-
-knowledge = Knowledge(
-    vector_db=PgVector(
-        table_name="recipes",
-        db_url=db_url,
-        embedder=OpenAIEmbedder(),
-    ),
-)
-# Add content to the knowledge
-knowledge.insert(url="https://agno-public.s3.amazonaws.com/recipes/ThaiRecipes.pdf")
-
-agent = Agent(
-    model=Claude(id="claude-sonnet-4@20250514"),
-    knowledge=knowledge,
-)
-agent.print_response("How to make Thai curry?", markdown=True)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
+from agno.vectordb.lancedb import LanceDb
 
 if __name__ == "__main__":
-    pass
+    with TemporaryDirectory() as directory:
+        knowledge = Knowledge(
+            vector_db=LanceDb(
+                uri=f"{directory}/index",
+                table_name="recipes",
+                embedder=OpenAIEmbedder(),
+            ),
+        )
+
+        knowledge.insert(
+            name="Moonlight curry",
+            text_content=(
+                "Simmer the Moonlight curry for 11 minutes. Turn off the heat "
+                "before adding lime zest. Serve with jasmine rice."
+            ),
+        )
+
+        agent = Agent(
+            model=Claude(id="claude-sonnet-4@20250514"),
+            knowledge=knowledge,
+            add_knowledge_to_context=True,
+            search_knowledge=False,
+            instructions="Answer from the recipe notes and mention any missing details.",
+        )
+
+        agent.print_response(
+            "How long should I simmer the Moonlight curry and when do I add the lime zest?",
+            stream=True,
+        )

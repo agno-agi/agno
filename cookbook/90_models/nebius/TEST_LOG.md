@@ -11,3 +11,12 @@
 | Script | Status | Observed offline |
 | --- | --- | --- |
 | `structured_output.py` | PASS | Validated a sample movie script against the output schema. |
+
+## 2026-12-24 · Temporary storage checks
+
+[Offline check details](../TEST_LOG.md). Each script ran twice with real local storage and simulated provider responses. Both temporary directories were removed. Provider model construction was checked before substituting a local response fixture. Live requests remain unverified.
+
+| Script | Status | Observed offline |
+| --- | --- | --- |
+| `db.py` | PASS | SQLite held two turns. The follow-up included the first answer. |
+| `knowledge.py` | PASS | One recipe was indexed. The retrieved 11-minute simmer time reached the model prompt. |

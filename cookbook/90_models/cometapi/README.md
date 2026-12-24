@@ -57,7 +57,10 @@ python cookbook/90_models/cometapi/image_agent.py
 
 - Image analysis with memory
 
+The first turn sends a sample receipt to the model. The follow-up uses the chat history in a temporary SQLite database.
+
 ```shell
+uv pip install sqlalchemy
 python cookbook/90_models/cometapi/image_agent_with_memory.py
 ```
 

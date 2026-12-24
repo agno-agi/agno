@@ -1,43 +1,37 @@
+"""Ask CometAPI about a receipt, then follow up using chat history.
+
+Install sqlalchemy. This sends the sample receipt to the model and keeps
+the conversation in a temporary SQLite database.
 """
-Image analysis with memory example using CometAPI.
-"""
+
+from contextlib import closing
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
 from agno.media import Image
 from agno.models.cometapi import CometAPI
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=CometAPI(id="gpt-5.6-luna"),  # gpt-5.6-luna has vision capabilities
-    db=SqliteDb(db_file="tmp/cometapi_image_agent.db"),
-    session_id="cometapi_image_session",
-    markdown=True,
-)
-
-# First interaction with an image
-agent.print_response(
-    "Look at this image and remember what you see. Describe the character in detail.",
-    images=[
-        Image(
-            url="https://httpbin.org/image/png"  # Reliable test image
-        )
-    ],
-)
-
-print("\n" + "=" * 50 + "\n")
-
-# Follow-up question using memory
-agent.print_response(
-    "What was the main color of the character in the image I showed you earlier?"
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
-    pass
+    with (
+        TemporaryDirectory() as directory,
+        closing(SqliteDb(db_file=f"{directory}/chat.db")) as db,
+    ):
+        cookbook = Path(__file__).resolve().parents[2]
+        receipt = cookbook / "07_knowledge/testing_resources/restaurant_invoice.png"
+
+        agent = Agent(
+            model=CometAPI(id="gpt-5.6-luna"),
+            db=db,
+            session_id="receipt",
+            add_history_to_context=True,
+            num_history_runs=3,
+        )
+
+        agent.print_response(
+            "List the items, prices and total on this receipt.",
+            images=[Image(filepath=receipt)],
+            stream=True,
+        )
+        agent.print_response("Which item was the most expensive?", stream=True)

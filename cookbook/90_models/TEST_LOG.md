@@ -19,3 +19,12 @@ These checks cover Agno's retry policy. Provider error mapping, authentication, 
 - A Python 3.12 check used `runpy.run_path` for both an import and a main-block run with outbound network access blocked. Import issued zero prompts. The main blocks issued 96 agent or team calls, matching the original scripts. The check intercepted responses before model or tool execution.
 - In 48 calls with a schema, a sample object passed Pydantic validation and a JSON round trip. The OpenAI Responses example produced three distinct request formats. The Gemini search examples built provider requests with a web search or sample data store.
 - The provider model class was available for 58 scripts. For 27 scripts with unavailable SDKs, a substitute model captured the settings. The service account loader used a fixture. Live provider responses, external tools, credentials and billing were outside these checks.
+
+## 2026-12-24 · Temporary storage and retrieval
+
+**PASS** for 49 scripts, each run twice with outbound network access blocked. The folder logs identify the scripts. Live chat, embeddings, image interpretation, PDF downloads and external search remain unverified.
+
+- All 49 passed Python 3.9 compilation, the cookbook pattern checker, Ruff lint and format checks and mypy. Each example's README command points to an existing file.
+- A Python 3.12 check used `runpy.run_path` to import each example and run its main block twice. The Agno agent processed 156 turns in 98 runs. Each run used a distinct temporary directory that was removed on exit.
+- Thirty scripts used real SQLite storage. Twenty used real LanceDB insertion and retrieval. The Gemini storage and memory example used both and exercised the recipe search tool.
+- The check substituted model responses, memory extraction, summary generation and embeddings. It used the installed model classes for construction in 24 examples and substitutes for 25 with unavailable provider SDKs. All original model IDs were retained.

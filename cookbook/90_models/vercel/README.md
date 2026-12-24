@@ -31,3 +31,12 @@ uv pip install -U agno
 ```shell
 python cookbook/90_models/vercel/basic.py
 ```
+
+## Recipe search
+
+Set `OPENAI_API_KEY` for the OpenAI embedder. Embedding and model requests can incur charges. The script indexes a short curry recipe in a temporary LanceDB folder. Change the cooking time and check the answer.
+
+```shell
+uv pip install lancedb openai
+python cookbook/90_models/vercel/knowledge.py
+```

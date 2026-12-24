@@ -53,6 +53,23 @@ python cookbook/90_models/openai/responses/structured_output.py
 
 Compare JSON mode with strict and guided schema output. Change the setting from New York to another city. The [Cerebras](cerebras/structured_output.py) and [Azure AI Foundry](azure/ai_foundry/structured_output.py) examples compare strict and guided output using their provider settings.
 
+## Try chat history and retrieval
+
+The OpenAI Responses examples below need `OPENAI_API_KEY` and make paid model or embedding requests. Run each from the repository root.
+
+```bash
+uv pip install agno openai sqlalchemy lancedb
+python cookbook/90_models/openai/responses/db.py
+python cookbook/90_models/openai/responses/memory.py
+python cookbook/90_models/openai/responses/knowledge.py
+```
+
+- [Chat history](openai/responses/db.py) uses the first message to answer a follow-up. Look for two stored turns.
+- [Memory](openai/responses/memory.py) carries a preference from lunch into a new dinner session. Memory and summary generation can make extra model calls.
+- [Knowledge](openai/responses/knowledge.py) retrieves an inline recipe. Change the simmer time and run the script again.
+
+These three scripts remove their temporary local data on exit. Other examples may use persistent storage. Check each provider's setup first.
+
 ## Other examples
 
 Examples that use web search, finance tools or a remote MCP server can send data to those services. The [OpenAI search example](openai/responses/websearch_builtin_tool.py) gives the agent a save tool in a new temporary folder and prints the folder path.

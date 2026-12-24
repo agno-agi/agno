@@ -49,24 +49,21 @@ python cookbook/90_models/groq/structured_output.py
 
 ### 7. Run Agent that uses storage
 
-Please run pgvector in a docker container using:
+Use a temporary SQLite database to keep a workshop conversation together. Change the room in the first prompt and check the answer to the second.
 
 ```shell
-./cookbook/scripts/run_pgvector.sh
-```
-
-Then run the following:
-
-```shell
+uv pip install sqlalchemy
 python cookbook/90_models/groq/db.py
 ```
 
 ### 8. Run Agent that uses knowledge
 
+Set `OPENAI_API_KEY` for the OpenAI embedder. Embedding and model requests can incur charges. The script indexes a short curry recipe in a temporary LanceDB folder. Change the cooking time and check the answer.
+
 ```shell
+uv pip install lancedb openai
 python cookbook/90_models/groq/knowledge.py
 ```
-Take note that by default, OpenAI embeddings are used and an API key will be required. Alternatively, there are other embedders available that can be used. See more examples in `/cookbook/07_knowledge/09_archive/embedders`
 
 ### 9. Run Agent that analyzes an image
 

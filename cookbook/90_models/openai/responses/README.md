@@ -34,3 +34,39 @@ existing precedence; leave `previous_response_id` unset there when using this op
 
 See [OpenAI's conversation state guide](https://developers.openai.com/api/docs/guides/conversation-state)
 for response storage and manual history management.
+
+## Chat history
+
+Use a temporary SQLite database to keep a workshop conversation together. Change the room in the first prompt and check the answer to the second.
+
+```shell
+uv pip install sqlalchemy
+python cookbook/90_models/openai/responses/db.py
+```
+
+## Recipe search
+
+Set `OPENAI_API_KEY` for the OpenAI embedder. Embedding and model requests can incur charges. The script indexes a short curry recipe in a temporary LanceDB folder. Change the cooking time and check the answer.
+
+```shell
+uv pip install lancedb openai
+python cookbook/90_models/openai/responses/knowledge.py
+```
+
+## Memory across sessions
+
+The agent uses saved preferences from one session in another. Memories and summaries can trigger extra model calls. The temporary SQLite database is removed when the script exits.
+
+```shell
+uv pip install sqlalchemy
+python cookbook/90_models/openai/responses/memory.py
+```
+
+## Citations from a PDF and web search
+
+The model reads a public recipe PDF and searches the web for a variation. Look for citations in the saved run before the temporary SQLite database closes.
+
+```shell
+uv pip install sqlalchemy
+python cookbook/90_models/openai/responses/pdf_input_url.py
+```

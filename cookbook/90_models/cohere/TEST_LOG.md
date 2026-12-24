@@ -11,3 +11,13 @@
 | Script | Status | Observed offline |
 | --- | --- | --- |
 | `structured_output.py` | PASS | Validated sample scripts on both the sync and async paths. |
+
+## 2026-12-24 · Temporary storage checks
+
+[Offline check details](../TEST_LOG.md). Each script ran twice with real local storage and simulated provider responses. Both temporary directories were removed. The optional SDK was unavailable, so a substitute model class also handled setup. Live requests remain unverified.
+
+| Script | Status | Observed offline |
+| --- | --- | --- |
+| `db.py` | PASS | SQLite held two turns. The follow-up included the first answer. |
+| `knowledge.py` | PASS | One recipe was indexed. The retrieved 11-minute simmer time reached the model prompt. |
+| `memory.py` | PASS | The lunch summary was saved. The dinner prompt included the stored preference. |

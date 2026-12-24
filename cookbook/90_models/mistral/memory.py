@@ -1,56 +1,43 @@
+"""Recall a user's preferences across two Mistral sessions.
+
+Install sqlalchemy. The temporary SQLite database stores memories and
+summaries until the script exits. These features can make extra model calls.
 """
-This recipe shows how to use personalized memories and summaries in an agent.
-Steps:
-1. Run: `./cookbook/scripts/run_pgvector.sh` to start a postgres container with pgvector
-2. Run: `uv pip install mistralai sqlalchemy 'psycopg[binary]' pgvector` to install the dependencies
-3. Run: `python cookbook/90_models/mistral/memory.py` to run the agent
-"""
+
+from contextlib import closing
+from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
-from agno.db.postgres import PostgresDb
-from agno.models.mistral.mistral import MistralChat
-from agno.tools.websearch import WebSearchTools
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-db_url = "postgresql+psycopg://ai:ai@localhost:5532/ai"
-# Setup the database
-db = PostgresDb(db_url=db_url)
-
-agent = Agent(
-    model=MistralChat(id="mistral-large-latest"),
-    tools=[WebSearchTools()],
-    # Pass the database to the Agent
-    db=db,
-    # Enable user memories
-    update_memory_on_run=True,
-    # Enable session summaries
-    enable_session_summaries=True,
-    # Show debug logs so, you can see the memory being created
-)
-
-# -*- Share personal information
-agent.print_response("My name is john billings?", stream=True)
-
-# -*- Share personal information
-agent.print_response("I live in nyc?", stream=True)
-
-# -*- Share personal information
-agent.print_response("I'm going to a concert tomorrow?", stream=True)
-
-# -*- Make tool call
-agent.print_response("What is the weather in nyc?", stream=True)
-
-# Ask about the conversation
-agent.print_response(
-    "What have we been talking about, do you know my name?", stream=True
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
+from agno.db.sqlite import SqliteDb
+from agno.models.mistral import MistralChat
 
 if __name__ == "__main__":
-    pass
+    with (
+        TemporaryDirectory() as directory,
+        closing(SqliteDb(db_file=f"{directory}/chat.db")) as db,
+    ):
+        agent = Agent(
+            model=MistralChat(id="mistral-large-latest"),
+            db=db,
+            user_id="sam",
+            update_memory_on_run=True,
+            enable_session_summaries=True,
+        )
+
+        agent.print_response(
+            "I prefer vegetarian lunches and avoid mushrooms. Suggest one sandwich.",
+            session_id="lunch",
+            stream=True,
+        )
+        summary = agent.get_session_summary(session_id="lunch")
+        if summary:
+            print(f"Lunch summary: {summary.summary}")
+
+        # The dinner session can use personal memories without the lunch transcript.
+        agent.print_response(
+            "What do you remember about my food preferences? Suggest a dinner.",
+            session_id="dinner",
+            stream=True,
+        )
+        for memory in agent.get_user_memories() or []:
+            print(f"Saved memory: {memory.memory}")

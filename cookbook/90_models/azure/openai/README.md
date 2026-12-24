@@ -48,13 +48,19 @@ python cookbook/90_models/azure/openai/structured_output.py
 
 ### 7. Run Agent that uses storage
 
+Use a temporary SQLite database to keep a workshop conversation together. Change the room in the first prompt and check the answer to the second.
+
 ```shell
+uv pip install sqlalchemy
 python cookbook/90_models/azure/openai/db.py
 ```
 
 ### 8. Run Agent that uses knowledge
 
+Set `AZURE_EMBEDDER_OPENAI_API_KEY`, `AZURE_EMBEDDER_OPENAI_ENDPOINT` and `AZURE_EMBEDDER_DEPLOYMENT` for an Azure OpenAI deployment of `text-embedding-3-small`. Embedding and model requests can incur charges. The script indexes a short curry recipe in a temporary LanceDB folder. Change the cooking time and check the answer.
+
 ```shell
+uv pip install lancedb openai
 python cookbook/90_models/azure/openai/knowledge.py
 ```
 

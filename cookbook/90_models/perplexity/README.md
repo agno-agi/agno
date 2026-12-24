@@ -37,7 +37,10 @@ python cookbook/90_models/perplexity/web_search.py
 
 ### 6. Run Agent with Knowledge
 
+Set `OPENAI_API_KEY` for the OpenAI embedder. Embedding and model requests can incur charges. The script indexes a short curry recipe in a temporary LanceDB folder. Change the cooking time and check the answer.
+
 ```shell
+uv pip install lancedb openai
 python cookbook/90_models/perplexity/knowledge.py
 ```
 
@@ -53,4 +56,13 @@ Run an Agent on Perplexity's Decisions API, filling an `output_schema`:
 
 ```shell
 python cookbook/90_models/perplexity/decisions_agent.py
+```
+
+## Memory across sessions
+
+The agent uses saved preferences from one session in another. Memories and summaries can trigger extra model calls. The temporary SQLite database is removed when the script exits.
+
+```shell
+uv pip install sqlalchemy
+python cookbook/90_models/perplexity/memory.py
 ```

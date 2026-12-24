@@ -55,13 +55,19 @@ python cookbook/90_models/google/gemini/structured_output.py
 
 ### 7. Run Agent that uses storage
 
+Use a temporary SQLite database to keep a workshop conversation together. Change the room in the first prompt and check the answer to the second.
+
 ```shell
+uv pip install sqlalchemy
 python cookbook/90_models/google/gemini/db.py
 ```
 
 ### 8. Run Agent that uses knowledge
 
+Gemini handles both the chat and embedding requests. Embedding and model requests can incur charges. The script indexes a short curry recipe in a temporary LanceDB folder. Change the cooking time and check the answer.
+
 ```shell
+uv pip install lancedb
 python cookbook/90_models/google/gemini/knowledge.py
 ```
 
@@ -155,4 +161,31 @@ pgvector and Qdrant. Returns a recommendation with tradeoffs, risks, and sources
 
 ```shell
 python cookbook/90_models/google/gemini/gemini_4_argon_tech_evaluation.py
+```
+
+## Search with memory
+
+Use Gemini with both chat history and a recipe index. This makes extra model and embedding calls. Both databases are temporary.
+
+```shell
+uv pip install lancedb sqlalchemy
+python cookbook/90_models/google/gemini/storage_and_memory.py
+```
+
+## Share a session across models
+
+Flash calculates the number of workshop seats. Pro reads the previous answer from SQLite and drafts an invitation.
+
+```shell
+uv pip install sqlalchemy
+python cookbook/90_models/google/gemini/gemini_2_to_3.py
+```
+
+## Async chat history
+
+Compare streamed and non-streamed responses in a single Gemini Pro session.
+
+```shell
+uv pip install sqlalchemy
+python cookbook/90_models/google/gemini/gemini_3_pro.py
 ```

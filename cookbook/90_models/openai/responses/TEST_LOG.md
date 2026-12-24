@@ -71,3 +71,14 @@ encrypted reasoning plus tool-call replay.
 | `tool_use_gpt_5.py` | PASS | Captured one prompt with the configured model. |
 | `tool_use_o3.py` | PASS | Captured one prompt with the configured model. |
 | `websearch_builtin_tool.py` | PASS | Verified that the file toolkit exposed only the save function in a temporary folder. |
+
+## 2026-12-24 · Temporary storage checks
+
+[Offline check details](../../TEST_LOG.md). Each script ran twice with real local storage and simulated provider responses. Both temporary directories were removed. Provider model construction was checked before substituting a local response fixture. Live requests remain unverified.
+
+| Script | Status | Observed offline |
+| --- | --- | --- |
+| `db.py` | PASS | SQLite held two turns. The follow-up included the first answer. |
+| `knowledge.py` | PASS | One recipe was indexed. The retrieved 11-minute simmer time reached the model prompt. |
+| `memory.py` | PASS | The lunch summary was saved. The dinner prompt included the stored preference. |
+| `pdf_input_url.py` | PASS | The stored run returned a sample web citation. No PDF or web fetch ran. |

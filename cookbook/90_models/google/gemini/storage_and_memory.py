@@ -1,55 +1,64 @@
-"""Run `uv pip install ddgs sqlalchemy 'psycopg[binary]' pgvector pypdf openai google.genai` to install dependencies."""
+"""Combine Gemini recipe search with chat history and user preferences.
+
+Install sqlalchemy and lancedb. This uses Gemini for chat and embeddings.
+The temporary databases last for this run. Memory can make extra calls.
+"""
+
+from contextlib import closing
+from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
-from agno.db.postgres.postgres import PostgresDb
+from agno.db.sqlite import SqliteDb
 from agno.knowledge.embedder.google import GeminiEmbedder
 from agno.knowledge.knowledge import Knowledge
 from agno.models.google import Gemini
-from agno.tools.websearch import WebSearchTools
-from agno.vectordb.pgvector import PgVector
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-db_url = "postgresql+psycopg://ai:ai@localhost:5532/ai"
-
-knowledge = Knowledge(
-    vector_db=PgVector(
-        table_name="recipes",
-        db_url=db_url,
-        embedder=GeminiEmbedder(),
-    ),
-)
-# Add content to the knowledge; reruns skip re-ingesting via the content hash
-knowledge.insert(
-    url="https://agno-public.s3.amazonaws.com/recipes/ThaiRecipes.pdf",
-    skip_if_exists=True,
-)
-
-agent = Agent(
-    model=Gemini(id="gemini-3.7-flash"),
-    tools=[WebSearchTools()],
-    knowledge=knowledge,
-    # Store the memories and summary in a database
-    db=PostgresDb(db_url=db_url, memory_table="agent_memory"),
-    update_memory_on_run=True,
-    enable_session_summaries=True,
-    # This setting adds a tool to search the knowledge base for information
-    search_knowledge=True,
-    # This setting adds a tool to get chat history
-    read_chat_history=True,
-    # Add the previous chat history to the messages sent to the Model.
-    add_history_to_context=True,
-    # This setting adds 6 previous messages from chat history to the messages sent to the LLM
-    num_history_runs=6,
-    markdown=True,
-)
-agent.print_response("Whats is the latest AI news?")
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
+from agno.vectordb.lancedb import LanceDb
 
 if __name__ == "__main__":
-    pass
+    with (
+        TemporaryDirectory() as directory,
+        closing(
+            SqliteDb(db_file=f"{directory}/chat.db", memory_table="agent_memory")
+        ) as db,
+    ):
+        knowledge = Knowledge(
+            vector_db=LanceDb(
+                uri=f"{directory}/index",
+                table_name="recipes",
+                embedder=GeminiEmbedder(),
+            ),
+        )
+
+        knowledge.insert(
+            name="Moonlight curry",
+            text_content=(
+                "Simmer the Moonlight curry for 11 minutes. Turn off the heat "
+                "before adding lime zest. Serve with jasmine rice."
+            ),
+        )
+
+        agent = Agent(
+            model=Gemini(id="gemini-3.7-flash"),
+            knowledge=knowledge,
+            db=db,
+            user_id="sam",
+            session_id="dinner",
+            update_memory_on_run=True,
+            enable_session_summaries=True,
+            search_knowledge=True,
+            read_chat_history=True,
+            add_history_to_context=True,
+            num_history_runs=6,
+            instructions="Search the recipe notes for cooking instructions.",
+        )
+
+        agent.print_response(
+            "I prefer brown rice. Find the Moonlight curry recipe and list the steps.",
+            stream=True,
+        )
+        agent.print_response(
+            "What rice does the recipe suggest? How does that compare with my preference?",
+            stream=True,
+        )
+        for memory in agent.get_user_memories() or []:
+            print(f"Saved memory: {memory.memory}")

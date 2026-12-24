@@ -59,3 +59,12 @@ from agno.models.aimlapi import AIMLAPI
 
 model = AIMLAPI(id="gpt-5.6-luna", default_headers={"X-Title": "My App"})
 ```
+
+## Follow up on an image
+
+The first turn sends a sample receipt to the model. The follow-up uses the chat history in a temporary SQLite database.
+
+```shell
+uv pip install sqlalchemy
+python cookbook/90_models/aimlapi/image_agent_with_memory.py
+```

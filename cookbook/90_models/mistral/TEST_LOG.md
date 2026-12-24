@@ -13,3 +13,11 @@
 | `mistral_small.py` | PASS | Captured one prompt with the configured model. |
 | `structured_output.py` | PASS | Validated sample scripts on both the sync and async paths. |
 | `structured_output_with_tool_use.py` | PASS | Constructed the search agent and validated a sample person profile. |
+
+## 2026-12-24 · Temporary storage checks
+
+[Offline check details](../TEST_LOG.md). Each script ran twice with real local storage and simulated provider responses. Both temporary directories were removed. The optional SDK was unavailable, so a substitute model class also handled setup. Live requests remain unverified.
+
+| Script | Status | Observed offline |
+| --- | --- | --- |
+| `memory.py` | PASS | The lunch summary was saved. The dinner prompt included the stored preference. |

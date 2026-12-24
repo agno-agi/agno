@@ -1,42 +1,37 @@
-"""
-Aimlapi Image Agent With Memory
-===============================
+"""Ask AIMLAPI about a receipt, then follow up using chat history.
 
-Cookbook example for `aimlapi/image_agent_with_memory.py`.
+Install sqlalchemy. This sends the sample receipt to the model and keeps
+the conversation in a temporary SQLite database.
 """
+
+from contextlib import closing
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
 from agno.media import Image
 from agno.models.aimlapi import AIMLAPI
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=AIMLAPI(id="gpt-5.6-luna"),
-    db=SqliteDb(db_file="tmp/aimlapi_image_agent.db"),
-    markdown=True,
-    add_history_to_context=True,
-    num_history_runs=3,
-)
-
-agent.print_response(
-    "Tell me about this image",
-    images=[
-        Image(
-            url="https://upload.wikimedia.org/wikipedia/commons/0/0c/GoldenGateBridge-001.jpg"
-        )
-    ],
-    stream=True,
-)
-
-agent.print_response("Tell me where I can get more images?")
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
-    pass
+    with (
+        TemporaryDirectory() as directory,
+        closing(SqliteDb(db_file=f"{directory}/chat.db")) as db,
+    ):
+        cookbook = Path(__file__).resolve().parents[2]
+        receipt = cookbook / "07_knowledge/testing_resources/restaurant_invoice.png"
+
+        agent = Agent(
+            model=AIMLAPI(id="gpt-5.6-luna"),
+            db=db,
+            session_id="receipt",
+            add_history_to_context=True,
+            num_history_runs=3,
+        )
+
+        agent.print_response(
+            "List the items, prices and total on this receipt.",
+            images=[Image(filepath=receipt)],
+            stream=True,
+        )
+        agent.print_response("Which item was the most expensive?", stream=True)

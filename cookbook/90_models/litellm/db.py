@@ -1,33 +1,34 @@
-"""Run `uv pip install ddgs openai` to install dependencies."""
+"""Use LiteLLM to answer a follow-up from SQLite chat history.
+
+Install sqlalchemy. Both turns share a temporary database for this run.
+"""
+
+from contextlib import closing
+from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.litellm import LiteLLM
-from agno.tools.websearch import WebSearchTools
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-# Setup the database
-db = SqliteDb(
-    db_file="tmp/data.db",
-)
-
-# Add storage to the Agent
-agent = Agent(
-    model=LiteLLM(id="gpt-5.6-luna"),
-    db=db,
-    tools=[WebSearchTools()],
-    add_history_to_context=True,
-)
-
-agent.print_response("How many people live in Canada?")
-agent.print_response("What is their national anthem called?")
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    pass
+    from agno.models.litellm import LiteLLM
+
+    with (
+        TemporaryDirectory() as directory,
+        closing(SqliteDb(db_file=f"{directory}/chat.db")) as db,
+    ):
+        agent = Agent(
+            model=LiteLLM(id="gpt-5.6-luna"),
+            db=db,
+            session_id="workshop",
+            add_history_to_context=True,
+        )
+
+        agent.print_response(
+            "Our workshop is in the Cedar room at 10 am. Give it a short title.",
+            stream=True,
+        )
+        agent.print_response("Where and when should I meet you?", stream=True)
+
+        session = agent.get_session()
+        if session and session.runs:
+            print(f"Saved turns: {len(session.runs)}")

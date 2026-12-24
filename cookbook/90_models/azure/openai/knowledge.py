@@ -1,42 +1,50 @@
-"""Run `uv pip install ddgs sqlalchemy pgvector pypdf openai` to install dependencies."""
+"""Ask Azure OpenAI about a recipe stored in a temporary LanceDB index.
+
+Install lancedb. Configure the Azure OpenAI embedder for text-embedding-3-small.
+Both the model and embedding calls may incur charges.
+"""
 
 import asyncio
+from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
 from agno.knowledge.embedder.azure_openai import AzureOpenAIEmbedder
 from agno.knowledge.knowledge import Knowledge
 from agno.models.azure import AzureOpenAI
-from agno.vectordb.pgvector import PgVector
+from agno.vectordb.lancedb import LanceDb
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
 
-db_url = "postgresql+psycopg://ai:ai@localhost:5532/ai"
+async def main() -> None:
+    with TemporaryDirectory() as directory:
+        knowledge = Knowledge(
+            vector_db=LanceDb(
+                uri=f"{directory}/index",
+                table_name="recipes",
+                embedder=AzureOpenAIEmbedder(),
+            ),
+        )
 
-knowledge = Knowledge(
-    vector_db=PgVector(
-        table_name="recipes",
-        db_url=db_url,
-        embedder=AzureOpenAIEmbedder(),
-    ),
-)
-# Add content to the knowledge
-asyncio.run(
-    knowledge.ainsert(
-        url="https://agno-public.s3.amazonaws.com/recipes/ThaiRecipes.pdf"
-    )
-)
+        await knowledge.ainsert(
+            name="Moonlight curry",
+            text_content=(
+                "Simmer the Moonlight curry for 11 minutes. Turn off the heat "
+                "before adding lime zest. Serve with jasmine rice."
+            ),
+        )
 
-agent = Agent(
-    model=AzureOpenAI(id="gpt-5.2"),
-    knowledge=knowledge,
-)
-agent.print_response("How to make Thai curry?", markdown=True)
+        agent = Agent(
+            model=AzureOpenAI(id="gpt-5.2"),
+            knowledge=knowledge,
+            add_knowledge_to_context=True,
+            search_knowledge=False,
+            instructions="Answer from the recipe notes and mention any missing details.",
+        )
 
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
+        await agent.aprint_response(
+            "How long should I simmer the Moonlight curry and when do I add the lime zest?",
+            stream=True,
+        )
+
 
 if __name__ == "__main__":
-    pass
+    asyncio.run(main())
