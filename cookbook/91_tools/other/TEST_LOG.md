@@ -13,3 +13,43 @@ Imported without API keys and ran the following examples twice in both environme
 **Result:** The first request carried no tools. The second exposed only get_weather, returned the forecast and ended without another model call.
 
 ---
+
+### stop_after_tool_call_in_toolkit.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/91_tools/other/stop_after_tool_call_in_toolkit.py` in development and demo with scripted model responses. Let the agent check availability before it books a seat.
+
+**Result:** The model received the available count of eight. The reservation returned seven seats left directly.
+
+---
+
+### stop_after_tool_call_dual_inheritance.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/91_tools/other/stop_after_tool_call_dual_inheritance.py` in development and demo with scripted model responses. Use inherited settings to switch a sample display from a grid to a list.
+
+**Result:** The view changed from grid to list in one model request.
+
+---
+
+### stop_after_tool_call.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/91_tools/other/stop_after_tool_call.py` in development and demo with scripted model responses and simulated data sources. Show the search tool’s response without a model summary.
+
+**Result:** One simulated search returned a sample title and URL with no further model request.
+
+---
+
+### cache_tool_calls.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/91_tools/other/cache_tool_calls.py` in development and demo with scripted model responses and simulated data sources. Reuse a stock price while keeping news searches fresh.
+
+**Result:** Two market reports used one simulated price lookup and two independent news searches per fresh directory.
+
+---

@@ -1,84 +1,37 @@
-"""
-Example showing stop_after_tool_call_tools with dual inheritance.
-
-This demonstrates that stop_after_tool_call_tools works correctly even when
-the Toolkit class uses multiple inheritance.
-"""
+"""Return a view change directly from a toolkit that inherits display settings."""
 
 from agno.agent import Agent
 from agno.tools import Toolkit
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
+
+class DisplaySettings:
+    def __init__(self, view: str):
+        self.view = view
 
 
-class BaseConfig:
-    """Base configuration class for dual inheritance."""
-
-    def __init__(self, render_type: str = "OBJECT"):
-        self._render_type = render_type
-
-
-class DualInheritanceToolkit(Toolkit, BaseConfig):
-    """Toolkit with dual inheritance - simulating the user's case."""
-
-    def __init__(self, render_type: str = "JSON"):
-        # Initialize base class first
-        BaseConfig.__init__(self, render_type)
-
-        # Then initialize Toolkit
+class DisplayTools(Toolkit, DisplaySettings):
+    def __init__(self, view: str):
+        DisplaySettings.__init__(self, view)
         Toolkit.__init__(
             self,
-            name="dual_inheritance_toolkit",
-            tools=[self.filter_changed, self.get_render_type],
-            stop_after_tool_call_tools=["filter_changed"],
+            name="display",
+            tools=[self.current_view, self.switch_to_list],
+            stop_after_tool_call_tools=["switch_to_list"],
         )
 
-    def filter_changed(self, session_state) -> str:
-        """
-        Handle filter change event. Should stop after this tool call.
+    def current_view(self) -> str:
+        """Return the current display mode."""
+        return self.view
 
-        Args:
-            session_state: The session state (injected automatically)
+    def switch_to_list(self) -> str:
+        """Show the results as a list."""
+        self.view = "list"
+        return "Showing results as a list."
 
-        Returns:
-            Message indicating filter changed
-        """
-        return (
-            f"Filter changed! Render type: {self._render_type}. Agent should stop here!"
-        )
-
-    def get_render_type(self) -> str:
-        """
-        Get the current render type.
-
-        Returns:
-            Current render type
-        """
-        return f"Current render type: {self._render_type}"
-
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    toolkit = DualInheritanceToolkit(render_type="CUSTOM")
-
-    print("Registered functions:")
-    for name, func in toolkit.functions.items():
-        print(f"  {name}:")
-        print(f"    stop_after_tool_call = {func.stop_after_tool_call}")
-        print(f"    show_result = {func.show_result}")
-
-    # Verify the flag is set correctly
-    assert toolkit.functions["filter_changed"].stop_after_tool_call is True
-    assert toolkit.functions["get_render_type"].stop_after_tool_call is False
-
-    agent = Agent(
-        tools=[toolkit],
-        markdown=True,
-    )
-
-    agent.print_response("Call the filter_changed tool.")
+    display = DisplayTools(view="grid")
+    agent = Agent(model="openai:gpt-6.1-terra", tools=[display])
+    print("Before:", display.view)
+    agent.print_response("Switch the results to list view.")
+    print("After:", display.view)

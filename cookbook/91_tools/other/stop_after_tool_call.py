@@ -1,31 +1,14 @@
-"""
-Stop After Tool Call
-=============================
-
-Demonstrates stop after tool call.
-"""
+"""Show web search results without asking the model to summarize them."""
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIChat
 from agno.tools.websearch import WebSearchTools
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-
-agent = Agent(
-    model=OpenAIChat(id="gpt-5.2"),
-    tools=[
-        WebSearchTools(
-            stop_after_tool_call_tools=["web_search"],
-            show_result_tools=["web_search"],
-        )
-    ],
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    agent.print_response("Whats the latest about gpt 5?", markdown=True)
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        tools=[
+            WebSearchTools(enable_news=False, stop_after_tool_call_tools=["web_search"])
+        ],
+        tool_choice="required",
+    )
+    agent.print_response("Find two official guides to Python's asyncio library.")
