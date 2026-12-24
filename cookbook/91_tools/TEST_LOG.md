@@ -88,9 +88,9 @@ In development and demo, the examples used real Agno toolkits with simulated ser
 
 **Status:** PASS (offline, 24 December 2026)
 
-**Description:** Run `python cookbook/91_tools/crawl4ai_tools.py`. Compare the same page with and without content pruning.
+**Description:** Run `python cookbook/91_tools/crawl4ai_tools.py`. Compare how much of a page reaches the model at two character limits.
 
-**Result:** Compared pruning and `--raw` using the real browser configuration and a simulated crawler. Checked truncation and a page failure.
+**Result:** A simulated crawler returned a real Crawl4AI result with nested Markdown. The adapter selected raw text and applied the 5,000 and 1,000 character limits. Also verified a failed request.
 
 ---
 

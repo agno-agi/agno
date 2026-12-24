@@ -32,7 +32,7 @@ Look for a link to the official Python tutorial. Change the question to look for
 | [Search papers with Valyu](valyu_tools.py) | `valyu` | `VALYU_API_KEY` | Run with `--paper` to ask about multi-head attention within a specific paper. |
 | [Read a page with AgentQL](agentql_tools.py) | `agentql playwright` | `AGENTQL_API_KEY` | Install Chromium with `python -m playwright install chromium`. This opens a visible browser. Look for the Example Domain heading. |
 | [Read Markdown with Bright Data](brightdata_tools.py) | `requests` | `BRIGHT_DATA_API_KEY` | Use an active Web Unlocker zone. Set `BRIGHT_DATA_WEB_UNLOCKER_ZONE` if its name differs from `web_unlocker1`. Check the link in the answer against the page. |
-| [Trim a page with Crawl4AI](crawl4ai_tools.py) | `crawl4ai playwright` | None | Install Chromium with `python -m playwright install chromium`. Try `--raw` to disable pruning while keeping the same character limit. |
+| [Trim a page with Crawl4AI](crawl4ai_tools.py) | `crawl4ai playwright` | None | Install Chromium with `python -m playwright install chromium`. Use `--short` to send the first 1,000 characters instead of 5,000. |
 | [Read one page with Firecrawl](firecrawl_tools.py) | `firecrawl-py` | `FIRECRAWL_API_KEY` | The default reads one page. `--crawl` submits a crawl with a requested limit of two pages and can consume extra credits. |
 | [Choose an extraction format](scrapegraph_tools.py) | `scrapegraph-py` | `SGAI_API_KEY` | Compare the default structured fields with `--format markdown` or `--format html`. Check that each format yields the same heading. |
 | [Extract article text with Trafilatura](trafilatura_tools.py) | `trafilatura` | None | Use `--metadata` for JSON with metadata. Compare the details available in each result. |
