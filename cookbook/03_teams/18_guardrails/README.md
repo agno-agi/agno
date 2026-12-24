@@ -17,6 +17,8 @@ The first command checks all moderation categories before the team leader can co
 
 To include a picture, use `--image classroom.jpg` with a public, non-sensitive JPEG you can share. This uploads the image to OpenAI for moderation and, if accepted, generation. Images always use the default categories.
 
+`RequiredModeration` converts service failures into `InputCheckError` so the run stops. The example uses `arun()` throughout. If you also use `run()`, create a separate instance for it. Agno chooses the hook methods on each instance’s first run.
+
 ## Block or mask an email address
 
 Use only synthetic inputs. Set `OPENAI_API_KEY` in an activated virtual environment. Masking allows the request to reach the model and can incur charges.

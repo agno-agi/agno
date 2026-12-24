@@ -10,7 +10,7 @@ The development and demo interpreters ran each example with simulated OpenAI res
 
 **Description:** Moderate a question before the team delegates. Entry point `python cookbook/03_teams/18_guardrails/openai_moderation.py`.
 
-**Result:** Both interpreters passed 15 simulated runs and two argument checks. Rejections, service errors and empty moderation results stopped before generation. A flag outside the selected pair passed only in focused mode. Inert JPEG marker bytes reached both intercepted requests. A non-JPEG and conflicting options stopped before any request. Accepted requests exercised a leader, teacher and final reply.
+**Result:** Both interpreters passed 15 simulated runs and two argument checks. Rejections, service errors and empty moderation results stopped before generation. A flag outside the selected pair passed only in focused mode. Inert JPEG marker bytes reached both intercepted requests. A non-JPEG and conflicting options stopped before any request. Six additional checks used separate synchronous and asynchronous instances with background hooks enabled. The guardrail ran inline in both modes. Accepted requests exercised a leader, teacher and final reply.
 
 ---
 

@@ -3,14 +3,40 @@
 import argparse
 import asyncio
 from pathlib import Path
+from typing import Union
 
 from agno.agent import Agent
 from agno.exceptions import InputCheckError
 from agno.guardrails import OpenAIModerationGuardrail
 from agno.media import Image
 from agno.run import RunStatus
+from agno.run.agent import RunInput
 from agno.run.team import TeamRunInput
 from agno.team import Team
+
+
+class RequiredModeration(OpenAIModerationGuardrail):
+    """Stop the run if OpenAI cannot complete moderation."""
+
+    def check(self, run_input: Union[RunInput, TeamRunInput]) -> None:
+        try:
+            super().check(run_input)
+        except InputCheckError:
+            print("Moderation flagged the request.")
+            raise
+        except Exception as exc:
+            print("Could not complete moderation.")
+            raise InputCheckError("Moderation unavailable. Try again later.") from exc
+
+    async def async_check(self, run_input: Union[RunInput, TeamRunInput]) -> None:
+        try:
+            await super().async_check(run_input)
+        except InputCheckError:
+            print("Moderation flagged the request.")
+            raise
+        except Exception as exc:
+            print("Could not complete moderation.")
+            raise InputCheckError("Moderation unavailable. Try again later.") from exc
 
 
 async def main() -> None:
@@ -28,20 +54,9 @@ async def main() -> None:
     )
     args = parser.parse_args()
 
-    moderation = OpenAIModerationGuardrail(
+    moderation = RequiredModeration(
         raise_for_categories=["violence", "hate"] if args.focused else None,
     )
-
-    async def moderate(run_input: TeamRunInput) -> None:
-        try:
-            await moderation.async_check(run_input)
-        except InputCheckError:
-            print("Moderation flagged the request.")
-            raise
-        except Exception as exc:
-            # Ordinary hook exceptions are logged and the run can continue.
-            print("Could not complete moderation.")
-            raise InputCheckError("Moderation unavailable. Try again later.") from exc
 
     teacher = Agent(
         id="teacher",
@@ -52,7 +67,7 @@ async def main() -> None:
     team = Team(
         model="openai:gpt-6.1-terra",
         members=[teacher],
-        pre_hooks=[moderate],
+        pre_hooks=[moderation],
         instructions="""\
 Ask the Science Teacher for an explanation.
 Use one simple analogy and keep the answer to three sentences.""",
