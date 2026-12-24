@@ -92,3 +92,7 @@ For 06, install `psycopg[binary]` and set `OFFLOAD_DB_URL` to a SQLAlchemy URL s
 `postgresql+psycopg://` for a disposable PostgreSQL database. The script creates tables in
 `ai` and `fs`. It gives each run a unique session ID and deletes that session after the lookup.
 Tables remain in place. Discard the test database when you finish.
+
+### Follow a search match
+
+Run [the focused readback example](08_focused_readback.py) without credentials. The two offsets refer to different hits on the same JSON line. Both excerpts should include `AGENTIC`. Change `matches[-1]` to `matches[0]` in both places to read the introduction instead.

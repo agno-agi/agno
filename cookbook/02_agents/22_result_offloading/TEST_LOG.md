@@ -157,3 +157,13 @@ Tested 2026-08-21 against `gpt-5.5` (OpenAIResponses), SQLite and PostgreSQL (pg
 **Result:** Both runs answered 12 open P1 tickets (every 97th of 1,200). Before any delete each session had 1 index row and 1 payload. The delete as bob returned False and left alice's row and payload in place; the delete as alice returned True and removed both, while bob's stayed at 1 and 1. No warnings, no traceback.
 
 ---
+
+### 08_focused_readback.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/02_agents/22_result_offloading/08_focused_readback.py` twice per environment with a temporary SQLite database.
+
+**Result:** Both search paths reported the same final passage containing AGENTIC. Each excerpt fit the 80-character budget. No provider calls.
+
+---
