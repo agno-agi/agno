@@ -20,7 +20,7 @@ The docs declare a source for each example unless marked *related*.
 - [Teams](#teams) (166)
 - [Tools](#tools) (274)
 - [Workflows](#workflows) (139)
-- [Related guides](#related-guides) (780)
+- [Related guides](#related-guides) (783)
 - [Historical scripts](#historical-scripts) (16)
 
 ## AgentOS
@@ -2135,8 +2135,11 @@ These guides refer to scripts or illustrate the same task. Their snippets can di
 - [Binary Agent as Judge](https://docs.agno.com/evals/agent-as-judge/usage/agent-as-judge-binary) · [`agent_as_judge_binary.py`](../20_evals/agent_as_judge/agent_as_judge_binary.py)
 - [Agent as Judge with Custom Evaluator](https://docs.agno.com/evals/agent-as-judge/usage/agent-as-judge-custom-evaluator) · [`agent_as_judge_custom_evaluator.py`](../20_evals/agent_as_judge/agent_as_judge_custom_evaluator.py)
 - [Eval Suites](https://docs.agno.com/evals/suite/overview) · [`history.py`](../20_evals/knowledge/history.py), [`suite_basic.py`](../20_evals/suite/suite_basic.py), [`suite_session.py`](../20_evals/suite/suite_session.py), [`suite_team_scoring.py`](../20_evals/suite/suite_team_scoring.py)
+- [PII Detection Guardrail](https://docs.agno.com/guardrails/included/pii) · [`pii_detection.py`](../02_agents/08_guardrails/pii_detection.py), [`pii_detection.py`](../03_teams/18_guardrails/pii_detection.py)
 - [Prompt Injection Guardrail](https://docs.agno.com/guardrails/included/prompt-injection) · [`prompt_injection.py`](../02_agents/08_guardrails/prompt_injection.py), [`prompt_injection.py`](../03_teams/18_guardrails/prompt_injection.py), [`prompt_injection.py`](../04_workflows/06_advanced_concepts/guardrails/prompt_injection.py)
+- [PII Detection Guardrail](https://docs.agno.com/guardrails/usage/agent/pii-detection) · [`pii_detection.py`](../02_agents/08_guardrails/pii_detection.py)
 - [Prompt Injection Guardrail](https://docs.agno.com/guardrails/usage/agent/prompt-injection) · [`prompt_injection.py`](../02_agents/08_guardrails/prompt_injection.py)
+- [PII Detection Guardrail for Teams](https://docs.agno.com/guardrails/usage/team/pii-detection) · [`pii_detection.py`](../03_teams/18_guardrails/pii_detection.py)
 - [Prompt Injection Guardrail for Teams](https://docs.agno.com/guardrails/usage/team/prompt-injection) · [`prompt_injection.py`](../03_teams/18_guardrails/prompt_injection.py)
 - [Member History](https://docs.agno.com/history/team/history-of-members) · [`06_history_of_members.py`](../03_teams/01_quickstart/06_history_of_members.py)
 - [History in Functions](https://docs.agno.com/history/workflow/get-history-in-function) · [`history_in_function.py`](../04_workflows/06_advanced_concepts/history/history_in_function.py)

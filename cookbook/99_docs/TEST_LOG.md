@@ -1,5 +1,15 @@
 # Documentation guide runs
 
+### Blocking and masking input · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Checked the shared PII guide and the agent and team walkthroughs against the two receipt examples.
+
+**Result:** All four references remained discoverable on the temporary docs copy with the new mappings disabled. The index now covers 2,579 pages. Both scripts stopped the synthetic address by default. The masked runs sent only asterisks in place of the address to the intercepted model.
+
+---
+
 ### Skills, guardrails, MCP and provider guides · 24 December 2026
 
 **Status:** PASS (offline)

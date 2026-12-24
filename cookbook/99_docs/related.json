@@ -357,13 +357,23 @@
   "examples/tools/mcp/parallel": [
     "cookbook/91_tools/mcp/parallel.py"
   ],
+  "guardrails/included/pii": [
+    "cookbook/02_agents/08_guardrails/pii_detection.py",
+    "cookbook/03_teams/18_guardrails/pii_detection.py"
+  ],
   "guardrails/included/prompt-injection": [
     "cookbook/02_agents/08_guardrails/prompt_injection.py",
     "cookbook/03_teams/18_guardrails/prompt_injection.py",
     "cookbook/04_workflows/06_advanced_concepts/guardrails/prompt_injection.py"
   ],
+  "guardrails/usage/agent/pii-detection": [
+    "cookbook/02_agents/08_guardrails/pii_detection.py"
+  ],
   "guardrails/usage/agent/prompt-injection": [
     "cookbook/02_agents/08_guardrails/prompt_injection.py"
+  ],
+  "guardrails/usage/team/pii-detection": [
+    "cookbook/03_teams/18_guardrails/pii_detection.py"
   ],
   "guardrails/usage/team/prompt-injection": [
     "cookbook/03_teams/18_guardrails/prompt_injection.py"
