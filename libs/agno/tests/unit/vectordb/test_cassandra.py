@@ -424,6 +424,17 @@ def test_delete_by_metadata(vector_db, mock_session, sample_documents):
     assert result is False
 
 
+def test_delete_by_metadata_empty_filter_deletes_nothing(vector_db, mock_session):
+    """An empty metadata dict must not match every row."""
+    # The fixture itself runs a table-existence query; clear it so only this call is observed
+    mock_session.execute.reset_mock()
+
+    result = vector_db.delete_by_metadata({})
+
+    assert result is False
+    mock_session.execute.assert_not_called()
+
+
 def test_delete_by_content_id(vector_db, mock_session, sample_documents):
     """Test deleting documents by content ID."""
     # Mock session.execute to return rows with content_id in metadata

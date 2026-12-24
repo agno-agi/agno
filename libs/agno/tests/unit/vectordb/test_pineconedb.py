@@ -502,6 +502,15 @@ def test_delete_by_metadata(mock_pinecone_db, sample_documents):
         assert result is False
 
 
+def test_delete_by_metadata_empty_filter_deletes_nothing(mock_pinecone_db, mock_pinecone_index):
+    """An empty metadata dict must not turn into a match-all filter."""
+    result = mock_pinecone_db.delete_by_metadata({})
+
+    assert result is False
+    mock_pinecone_index.query.assert_not_called()
+    mock_pinecone_index.delete.assert_not_called()
+
+
 def test_delete_by_content_id(mock_pinecone_db, sample_documents):
     """Test deleting documents by content ID"""
     # Add content_id to sample documents

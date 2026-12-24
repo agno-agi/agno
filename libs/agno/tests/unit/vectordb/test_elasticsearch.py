@@ -1739,6 +1739,14 @@ class TestElasticsearchDeletes:
         query = mock_es_client.delete_by_query.call_args[1]["query"]
         assert query["bool"]["filter"] == [{"term": {"meta_data.team.keyword": "eng"}}]
 
+    def test_delete_by_metadata_empty_filter_deletes_nothing(self, es_db, mock_es_client):
+        """An empty metadata dict must not turn into a match-all delete."""
+        mock_es_client.indices.exists.return_value = True
+        es_db._client = mock_es_client
+
+        assert es_db.delete_by_metadata({}) is False
+        mock_es_client.delete_by_query.assert_not_called()
+
     def test_delete_by_content_id_unscoped(self, es_db, mock_es_client):
         """An unscoped delete must clear the content for every owner."""
         mock_es_client.indices.exists.return_value = True
