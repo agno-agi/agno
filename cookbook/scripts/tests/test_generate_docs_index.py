@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import io
+import os
 import re
 import sys
 import tarfile
 from pathlib import Path
+from urllib.parse import quote
 
 import pytest
 
@@ -83,6 +85,22 @@ def test_elasticsearch_overview_links_to_each_active_usage_example() -> None:
     for route, name in lessons.items():
         paths, _ = index.references(f"{root}/usage/{route}", {}, "")
         assert paths == [f"{folder}/{name}"]
+
+
+def test_related_guides_link_active_cookbooks() -> None:
+    lines = index.INDEX.read_text(encoding="utf-8").splitlines()
+    for route, sources in index.RELATED.items():
+        matching = [
+            line for line in lines if f"](https://docs.agno.com/{quote(route)})" in line
+        ]
+        assert len(matching) == 1, route
+        assert sources and len(set(sources)) == len(sources), route
+        for source in sources:
+            assert source.startswith("cookbook/") and ".." not in Path(source).parts
+            path = index.COOKBOOK.parent / source
+            assert path.is_file(), source
+            target = Path(os.path.relpath(path, index.INDEX.parent)).as_posix()
+            assert f"]({target})" in matching[0], source
 
 
 def test_checked_in_index_links_resolve_locally() -> None:

@@ -56,8 +56,10 @@ or illustrates the same task without declaring it as the source.
 For a guide with inline code, look for the same lesson in a topic folder first.
 Check code inside tabs and setup steps as well as standalone code blocks. If
 an existing script covers the lesson, link it from the guide. Until the docs
-pin includes that link, add the route and file to `RELATED` in the generator.
-A guide covering several tasks can link to more than one file.
+pin includes that link, add the route and file to [related.json](related.json).
+Use the docs route without a leading slash and list each script once. A guide
+covering several tasks can link to more than one file. Remove the entry when
+the pinned page declares the source or contains the same links.
 
 With a local checkout of `agno-docs` next to this repository, run the check
 from the Agno repository root. It reads a pinned Git commit and ignores local
