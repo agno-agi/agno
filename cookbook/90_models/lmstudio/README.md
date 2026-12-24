@@ -16,7 +16,7 @@ source ~/.venvs/aienv/bin/activate
 ### 3. Install libraries
 
 ```shell
-uv pip install -U ddgs duckdb yfinance agno
+uv pip install -U agno openai ddgs
 ```
 
 ### 4. Run basic Agent
@@ -41,11 +41,20 @@ python cookbook/90_models/lmstudio/structured_output.py
 
 ### 7. Run Agent that uses storage
 
+The next three examples persist data in PostgreSQL. The storage example can also search the web.
+
+```shell
+uv pip install sqlalchemy 'psycopg[binary]' pgvector pypdf
+./cookbook/scripts/run_pgvector.sh
+```
+
 ```shell
 python cookbook/90_models/lmstudio/db.py
 ```
 
 ### 8. Run Agent that uses knowledge
+
+This example downloads a PDF and stores vectors in the `lmstudio_recipes` table. The default OpenAI embedder needs `OPENAI_API_KEY` and can incur charges.
 
 ```shell
 python cookbook/90_models/lmstudio/knowledge.py
@@ -58,6 +67,8 @@ python cookbook/90_models/lmstudio/memory.py
 ```
 
 ### 10. Run Agent that takes image as input
+
+Load `llama3.2-vision` in LM Studio. This script downloads a photo from Wikimedia.
 
 ```shell
 python cookbook/90_models/lmstudio/image_agent.py

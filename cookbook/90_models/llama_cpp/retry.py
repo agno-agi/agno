@@ -1,29 +1,19 @@
-"""Example demonstrating how to set up retries with llama.cpp."""
+"""Watch llama.cpp retry a request with an intentionally invalid model ID.
+
+Use a model served by your local instance to see a successful response.
+"""
 
 from agno.agent import Agent
 from agno.models.llama_cpp import LlamaCpp
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-# We will use a deliberately wrong model ID, to trigger retries.
-wrong_model_id = "llama-cpp-wrong-id"
-
 agent = Agent(
     model=LlamaCpp(
-        id=wrong_model_id,
-        retries=3,  # Number of times to retry the request.
-        delay_between_retries=1,  # Delay between retries in seconds.
-        exponential_backoff=True,  # If True, the delay between retries is doubled each time.
+        id="llama-cpp-wrong-id",
+        retries=3,
+        delay_between_retries=1,
+        exponential_backoff=True,
     ),
 )
 
-agent.print_response("What is the capital of France?")
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
-    pass
+    agent.print_response("What is the capital of France?")

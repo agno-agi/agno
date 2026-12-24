@@ -1,24 +1,10 @@
-"""Run `uv pip install yfinance` to install dependencies."""
+"""Pass your own Ollama client to an agent."""
 
-from agno.agent import Agent, RunOutput  # noqa
+from agno.agent import Agent
 from agno.models.ollama import Ollama
-from ollama import Client as OllamaClient
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=Ollama(id="llama3.1:8b", client=OllamaClient()),
-    markdown=True,
-)
-
-# Print the response in the terminal
-agent.print_response("Share a 2 sentence horror story")
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
+from ollama import Client
 
 if __name__ == "__main__":
-    pass
+    client = Client(host="http://localhost:11434")
+    agent = Agent(model=Ollama(id="llama3.1:8b", client=client))
+    agent.print_response("Tell a two-sentence horror story.", stream=True)

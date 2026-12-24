@@ -1,27 +1,12 @@
-"""
-Ollama Demo Deepseek R1
-=======================
+"""Ask DeepSeek R1 on Ollama to solve quadratic equations in Python."""
 
-Cookbook example for `ollama/chat/demo_deepseek_r1.py`.
-"""
-
-from agno.agent import Agent, RunOutput  # noqa
+from agno.agent import Agent
 from agno.models.ollama import Ollama
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(model=Ollama(id="deepseek-r1:14b"), markdown=True)
-
-# Print the response in the terminal
-agent.print_response(
-    "Write me python code to solve quadratic equations. Explain your reasoning."
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
+agent = Agent(model=Ollama(id="deepseek-r1:14b"))
 
 if __name__ == "__main__":
-    pass
+    agent.print_response(
+        "Write Python code to solve quadratic equations and explain the formula.",
+        stream=True,
+    )

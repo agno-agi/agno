@@ -1,3 +1,23 @@
 # TEST_LOG
 
-No cookbook tests have been recorded for this directory yet.
+## 2026-12-24 · Offline checks
+
+`python cookbook/scripts/check_cookbook_pattern.py --base-dir cookbook/90_models/ollama --recursive` passed. Ruff and mypy passed for the examples below.
+
+A Python 3.12 check used `runpy.run_path` to import each file and execute its main block. Imports made no requests. The check constructed real agents and models, blocked network access, and substituted responses, storage and downloads. Live model output and external services remain unverified.
+
+| Example | Status | Offline result |
+| --- | --- | --- |
+| `db.py` | PASS | Two prompts used one agent with in-memory storage standing in for PostgreSQL. |
+| `demo_deepseek_r1.py` | PASS | DeepSeek R1 received the quadratic equation prompt. |
+| `demo_gemma.py` | PASS | Gemma received a prompt with an existing local receipt image. |
+| `demo_phi4.py` | PASS | Phi-4 received a ten-word storytelling request. |
+| `demo_qwen.py` | PASS | Qwen initialized with finance tools and received a stock report prompt. |
+| `image_agent.py` | PASS | The model received a prompt with an existing local receipt image. |
+| `knowledge.py` | PASS | The script attempted a recipe PDF insert and then asked one question. Both calls used fixtures. |
+| `memory.py` | PASS | Four turns reused the same agent, with memory and summary reads replaced by fixtures. |
+| `ollama_cloud.py` | PASS | The cloud model initialized and received one prompt. |
+| `retry.py` | PASS | Verified the invalid model ID, three retries and exponential backoff configuration. |
+| `set_client.py` | PASS | A local client was constructed and the agent received one prompt. |
+| `set_temperature.py` | PASS | The configured Llama agent received a short story prompt. |
+| `structured_output.py` | PASS | A typed sample movie script printed as JSON. |

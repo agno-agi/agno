@@ -1,25 +1,9 @@
-"""
-Ollama Demo Phi4
-================
+"""Challenge Phi-4 to tell a story in exactly ten words."""
 
-Cookbook example for `ollama/chat/demo_phi4.py`.
-"""
-
-from agno.agent import Agent, RunOutput  # noqa
+from agno.agent import Agent
 from agno.models.ollama import Ollama
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(model=Ollama(id="phi4"), markdown=True)
-
-# Print the response in the terminal
-agent.print_response("Tell me a scary story in exactly 10 words.")
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
+agent = Agent(model=Ollama(id="phi4"))
 
 if __name__ == "__main__":
-    pass
+    agent.print_response("Tell me a scary story in exactly ten words.", stream=True)

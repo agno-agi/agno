@@ -22,14 +22,10 @@ source ~/.venvs/aienv/bin/activate
 ### 3. Install libraries
 
 ```shell
-pip install -U ollama agno
+pip install -U ollama agno openai ddgs
 ```
 
-### 4. (Optional) Export your `OLLAMA_API_KEY` for Ollama Cloud
-
-```shell
-export OLLAMA_API_KEY=***
-```
+Leave `OLLAMA_API_KEY` unset for local use. Setting it can send requests to Ollama Cloud and incur charges. See the [Chat](chat/README.md) and [Responses](responses/README.md) guides for model and package requirements.
 
 ---
 
@@ -45,7 +41,10 @@ python cookbook/90_models/ollama/chat/basic.py
 
 ### Tools and Structured Output
 
+The tool example can search the web.
+
 ```shell
+ollama pull llama3.2
 # Tool use
 python cookbook/90_models/ollama/chat/tool_use.py
 
@@ -54,6 +53,8 @@ python cookbook/90_models/ollama/chat/structured_output.py
 ```
 
 ### Storage and Memory
+
+Follow the [storage setup](chat/README.md#storage-and-search) first. These examples write to PostgreSQL. The knowledge example downloads a PDF and the database example can search the web.
 
 ```shell
 # Database storage
@@ -77,6 +78,8 @@ python cookbook/90_models/ollama/chat/image_agent.py
 
 ### Model Demos
 
+Pull each script's model first. The Qwen script needs `yfinance` and fetches market data from Yahoo Finance.
+
 ```shell
 python cookbook/90_models/ollama/chat/demo_deepseek_r1.py
 python cookbook/90_models/ollama/chat/demo_qwen.py
@@ -92,6 +95,7 @@ The `responses/` folder contains examples using the OpenAI-compatible Responses 
 ### Basic Usage
 
 ```shell
+ollama pull gpt-oss:20b
 # Basic
 python cookbook/90_models/ollama/responses/basic.py
 ```

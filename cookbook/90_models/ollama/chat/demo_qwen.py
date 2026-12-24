@@ -1,31 +1,13 @@
-"""
-Ollama Demo Qwen
-================
-
-Cookbook example for `ollama/chat/demo_qwen.py`.
-"""
+"""Use Qwen and Yahoo Finance to summarize the latest data for a stock."""
 
 from agno.agent import Agent
 from agno.models.ollama import Ollama
 from agno.tools.yfinance import YFinanceTools
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=Ollama(id="qwen3:8b"),
-    tools=[
-        YFinanceTools(),
-    ],
-    instructions="Use tables to display data.",
-)
-
-agent.print_response("Write a report on NVDA", stream=True, markdown=True)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
-    pass
+    agent = Agent(
+        model=Ollama(id="qwen3:8b"),
+        tools=[YFinanceTools()],
+        instructions="Use a table to display the market data.",
+    )
+    agent.print_response("Write a short report on NVDA.", stream=True)

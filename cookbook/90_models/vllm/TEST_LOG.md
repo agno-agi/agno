@@ -1,3 +1,15 @@
 # TEST_LOG
 
-No cookbook tests have been recorded for this directory yet.
+## 2026-12-24 · Offline checks
+
+`python cookbook/scripts/check_cookbook_pattern.py --base-dir cookbook/90_models/vllm --recursive` passed. Ruff and mypy passed for the examples below.
+
+A Python 3.12 check used `runpy.run_path` to import each file and execute its main block. Imports made no requests. The check constructed real agents and models, blocked network access, and substituted responses, storage and downloads. Live model output and external services remain unverified.
+
+| Example | Status | Offline result |
+| --- | --- | --- |
+| `code_generation.py` | PASS | DeepSeek Coder received a request to write a Fibonacci function. |
+| `db.py` | PASS | Two prompts used one agent with in-memory storage standing in for PostgreSQL. |
+| `memory.py` | PASS | Four turns reused the same agent, with memory and summary reads replaced by fixtures. |
+| `retry.py` | PASS | Verified the invalid model ID, three retries and exponential backoff configuration. |
+| `structured_output.py` | PASS | A typed sample movie script printed as JSON. |

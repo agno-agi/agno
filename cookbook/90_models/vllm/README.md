@@ -14,7 +14,7 @@ source ~/.venvs/aienv/bin/activate
 ### 2. Install vLLM package
 
 ```shell
-uv pip install vllm
+uv pip install agno openai vllm
 ```
 
 ### 3. Serve a model (this downloads the model to your local machine the first time you run it)
@@ -99,8 +99,22 @@ vLLM embedders can load and run embedding models locally without requiring a ser
 
 ## Examples
 
+Set `VLLM_API_KEY` in the shell where you run the examples. For a local server without authentication, a placeholder such as `local` works. The default endpoint is `http://localhost:8000/v1/`. Set `VLLM_BASE_URL` to use another endpoint.
+
 ```shell
 python cookbook/90_models/vllm/basic.py
+python cookbook/90_models/vllm/structured_output.py
+```
+
+The second example prints a movie script as JSON. Change the story idea to try a different plot.
+
+[Code generation](code_generation.py) uses DeepSeek Coder. [Memory](memory.py) uses Phi-3 and stores memories and summaries in PostgreSQL. Serve the model named in each script first. [Chat history](db.py) writes to PostgreSQL and can search the web. [Retry](retry.py) sends an invalid model ID intentionally.
+
+For storage examples, install the extra dependencies and start PostgreSQL.
+
+```shell
+uv pip install sqlalchemy 'psycopg[binary]' ddgs
+./cookbook/scripts/run_pgvector.sh
 ```
 
 ### Embeddings

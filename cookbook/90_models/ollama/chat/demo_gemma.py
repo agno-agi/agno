@@ -1,9 +1,4 @@
-"""
-Ollama Demo Gemma
-=================
-
-Cookbook example for `ollama/chat/demo_gemma.py`.
-"""
+"""Use gemma3:12b to write a short story inspired by a restaurant receipt."""
 
 from pathlib import Path
 
@@ -11,22 +6,13 @@ from agno.agent import Agent
 from agno.media import Image
 from agno.models.ollama import Ollama
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(model=Ollama(id="gemma3:12b"), markdown=True)
-
-image_path = Path(__file__).parent.joinpath("super-agents.png")
-agent.print_response(
-    "Write a 3 sentence fiction story about the image",
-    images=[Image(filepath=image_path)],
-    stream=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
+agent = Agent(model=Ollama(id="gemma3:12b"))
 
 if __name__ == "__main__":
-    pass
+    cookbook = Path(__file__).resolve().parents[3]
+    receipt = cookbook / "07_knowledge/testing_resources/restaurant_invoice.png"
+    agent.print_response(
+        "Write a three-sentence story about the meal on this receipt.",
+        images=[Image(filepath=receipt)],
+        stream=True,
+    )
