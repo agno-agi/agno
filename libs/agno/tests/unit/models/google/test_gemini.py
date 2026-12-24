@@ -1046,3 +1046,45 @@ def test_gemini_api_error_message_uses_a_response_body():
     error.response = MagicMock(text='{"error": {"message": "Unknown field"}}')  # type: ignore[attr-defined]
 
     assert Gemini._format_api_error(error) == '{"error": {"message": "Unknown field"}}'
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize(
+    ("mime_type", "is_audio"),
+    [
+        ("audio/wav", True),
+        ("audio/WAV", True),
+        ("Audio/wav", True),
+        ("AUDIO/WAV", True),
+        ("audio/L16;codec=pcm;rate=24000", True),
+        ("AUDIO/L16;codec=pcm;rate=24000", True),
+        (" audio/wav ", True),
+        ("image/png", False),
+        ("IMAGE/PNG", False),
+    ],
+)
+def test_inline_data_audio_mime_classification_case_insensitive(mime_type: str, is_audio: bool, streaming: bool):
+    """RFC 2045/6838: audio/* MIME types are case-insensitive in both response paths (#12500)."""
+    from google.genai.types import Candidate, Content, GenerateContentResponse, Part
+
+    model = Gemini(api_key="test-key")
+    payload = b"sample-media-bytes"
+    part = Part.from_bytes(data=payload, mime_type=mime_type)
+    response = GenerateContentResponse(candidates=[Candidate(content=Content(role="model", parts=[part]))])
+
+    if streaming:
+        parsed = model._parse_provider_response_delta(response)
+    else:
+        parsed = model._parse_provider_response(response)
+
+    if is_audio:
+        assert parsed.audio is not None
+        assert parsed.audio.content == payload
+        assert parsed.audio.mime_type == mime_type
+        assert not parsed.images
+    else:
+        assert parsed.audio is None
+        assert parsed.images is not None
+        assert len(parsed.images) == 1
+        assert parsed.images[0].content == payload
+        assert parsed.images[0].mime_type == mime_type
