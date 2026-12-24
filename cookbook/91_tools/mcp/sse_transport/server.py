@@ -1,28 +1,23 @@
-"""Start an example MCP server that uses the SSE transport."""
+"""Serve a sample calendar over legacy SSE on loopback."""
 
-from mcp.server.fastmcp import FastMCP
+from fastmcp import FastMCP
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
+calendar = FastMCP("Workshop calendar")
 
 
-mcp = FastMCP("calendar_assistant")
-
-
-@mcp.tool()
+@calendar.tool
 def get_events(day: str) -> str:
-    return f"There are no events scheduled for {day}."
+    """Look up workshop events by weekday."""
+    if day.casefold() == "friday":
+        return "Friday at 2 PM: outdoor workshop in the courtyard."
+    return f"No workshops scheduled for {day}."
 
 
-@mcp.tool()
+@calendar.tool
 def get_birthdays_this_week() -> str:
-    return "It is your mom's birthday tomorrow"
+    """List birthdays on this week's calendar."""
+    return "Mira's birthday is on Friday."
 
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    mcp.run(transport="sse")
+    calendar.run(transport="sse", host="127.0.0.1", port=8001)

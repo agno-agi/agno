@@ -1,36 +1,21 @@
-"""
-`fastmcp` is required for this demo.
-
-```bash
-uv pip install fastmcp
-```
-
-Run this with `fastmcp run cookbook/91_tools/mcp/local_server/server.py`
-"""
+"""Serve sample forecasts over standard input and output."""
 
 from fastmcp import FastMCP
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
+weather = FastMCP("Sample weather")
 
 
-mcp = FastMCP("weather_tools")
-
-
-@mcp.tool()
+@weather.tool
 def get_weather(city: str) -> str:
-    return f"The weather in {city} is sunny"
+    """Return a sample Friday forecast for a city."""
+    return f"{city} will have rain on Friday afternoon."
 
 
-@mcp.tool()
+@weather.tool
 def get_temperature(city: str) -> str:
-    return f"The temperature in {city} is 70 degrees"
+    """Return a sample Friday temperature in degrees Celsius."""
+    return f"The temperature in {city} will be 18 degrees Celsius."
 
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    mcp.run(transport="stdio")
+    weather.run(transport="stdio", show_banner=False)
