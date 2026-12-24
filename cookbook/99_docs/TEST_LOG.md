@@ -1,5 +1,15 @@
 # Documentation guide runs
 
+### Context, workflows, media, tracing and evaluation · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Added 51 guide routes with 65 links. Checked that the Agent dependency guide points to a runnable Agent and the Team guide uses its own members. Reviewed both the basic and fallback OpenRouter examples and the audio and image lessons.
+
+**Result:** All 61 index tests passed. The index matched all 2,199 linked routes in a disposable copy of the proposed documentation. Removing the fallback mappings for the 59 reviewed routes gave the same targets. All 1,754 pages with active source metadata matched their Python scripts. The pinned docs still need the mappings until the proposed edits land. No changes were published.
+
+---
+
 ### Workflow, Team, model and tool guides · 24 December 2026
 
 **Status:** PASS (offline)
