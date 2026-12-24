@@ -1,141 +1,71 @@
-"""
-Filtering: Metadata-Based Search Refinement
-=============================================
-Filters let you narrow search results based on document metadata.
-This is essential for multi-user, multi-topic, or access-controlled systems.
+"""Use metadata to narrow a recipe search with dictionaries and filter expressions."""
 
-Two stages of filtering:
-1. On load: Tag documents with metadata at insert time
-2. On search: Apply filters when the agent searches
-
-Filter approaches:
-- Dict filters: Simple key-value matching {"category": "recipes"}
-- FilterExpr: Powerful expressions with AND, OR, NOT, EQ, IN, GT, LT
-
-See also: 05_agentic_filtering.py for agent-driven filter selection.
-"""
-
-import asyncio
+from uuid import uuid4
 
 from agno.agent import Agent
 from agno.filters import AND, EQ, GT, IN, NOT, OR
-from agno.knowledge.embedder.openai import OpenAIEmbedder
 from agno.knowledge.knowledge import Knowledge
-from agno.models.openai import OpenAIResponses
-from agno.vectordb.qdrant import Qdrant
-from agno.vectordb.search import SearchType
-
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-
-qdrant_url = "http://localhost:6333"
-
-knowledge = Knowledge(
-    vector_db=Qdrant(
-        collection="filtering_demo",
-        url=qdrant_url,
-        search_type=SearchType.hybrid,
-        embedder=OpenAIEmbedder(id="text-embedding-3-small"),
-    ),
-)
-
-# ---------------------------------------------------------------------------
-# Run Demo
-# ---------------------------------------------------------------------------
+from agno.vectordb.pgvector import PgVector
 
 if __name__ == "__main__":
-
-    async def main():
-        # --- Stage 1: On load - tag documents with metadata ---
-        print("\n" + "=" * 60)
-        print("STAGE 1: Insert with metadata (on-load filtering)")
-        print("=" * 60 + "\n")
-
-        await knowledge.ainsert(
-            name="Thai Recipes",
-            url="https://agno-public.s3.amazonaws.com/recipes/ThaiRecipes.pdf",
-            metadata={"cuisine": "thai", "category": "recipes", "difficulty": 3},
+    # PgVector supports both dictionary filters and the filter expression language.
+    vector_db = PgVector(
+        table_name=f"recipes_{uuid4().hex[:24]}",
+        db_url="postgresql+psycopg://ai:ai@localhost:5532/ai",
+    )
+    knowledge = Knowledge(vector_db=vector_db)
+    try:
+        knowledge.insert_many(
+            [
+                {
+                    "name": "Green curry",
+                    "text_content": "Green curry uses Thai basil.",
+                    "metadata": {"cuisine": "thai", "course": "main", "difficulty": 3},
+                },
+                {
+                    "name": "Dal",
+                    "text_content": "Dal uses lentils.",
+                    "metadata": {
+                        "cuisine": "indian",
+                        "course": "main",
+                        "difficulty": 2,
+                    },
+                },
+                {
+                    "name": "Mango rice",
+                    "text_content": "Sticky rice is served with mango.",
+                    "metadata": {
+                        "cuisine": "thai",
+                        "course": "dessert",
+                        "difficulty": 2,
+                    },
+                },
+            ]
         )
+        searches = [
+            ("Thai recipes", {"cuisine": "thai"}),
+            (
+                "Main courses",
+                [AND(EQ("course", "main"), IN("cuisine", ["thai", "indian"]))],
+            ),
+            (
+                "Indian food or dessert",
+                [OR(EQ("cuisine", "indian"), EQ("course", "dessert"))],
+            ),
+            ("Difficulty above 2", [GT("difficulty", 2)]),
+            ("Exclude desserts", [NOT(EQ("course", "dessert"))]),
+        ]
+        for label, filters in searches:
+            results = knowledge.search("recipes", filters=filters)
+            print(f"{label} — {[doc.name for doc in results]}")
 
-        await knowledge.ainsert(
-            name="Company Info",
-            text_content="Agno is an AI framework for building agents with knowledge.",
-            metadata={"category": "docs", "topic": "agno", "difficulty": 1},
-        )
-
-        # --- Stage 2: On search - filter at query time ---
-
-        # 2a. Dict filters: simple key-value matching
-        print("\n" + "=" * 60)
-        print("STAGE 2a: Dict filters (simple key-value)")
-        print("=" * 60 + "\n")
-
-        agent_dict = Agent(
-            model=OpenAIResponses(id="gpt-5.2"),
+        agent = Agent(
+            model="openai:gpt-6.1-terra",
             knowledge=knowledge,
-            search_knowledge=True,
-            knowledge_filters={"cuisine": "thai"},
-            markdown=True,
+            knowledge_filters={"course": "dessert"},
         )
-        agent_dict.print_response("What recipes do you know?", stream=True)
-
-        # 2b. FilterExpr with AND + EQ + IN
-        print("\n" + "=" * 60)
-        print("STAGE 2b: FilterExpr (AND, EQ, IN)")
-        print("=" * 60 + "\n")
-
-        agent_expr = Agent(
-            model=OpenAIResponses(id="gpt-5.2"),
-            knowledge=knowledge,
-            search_knowledge=True,
-            knowledge_filters=[
-                AND(EQ("category", "recipes"), IN("cuisine", ["thai", "indian"]))
-            ],
-            markdown=True,
+        agent.print_response(
+            "Search the recipes and list the ingredients for dessert.", stream=True
         )
-        agent_expr.print_response("What recipes do you know?", stream=True)
-
-        # 2c. FilterExpr with OR
-        print("\n" + "=" * 60)
-        print("STAGE 2c: FilterExpr (OR)")
-        print("=" * 60 + "\n")
-
-        agent_or = Agent(
-            model=OpenAIResponses(id="gpt-5.2"),
-            knowledge=knowledge,
-            search_knowledge=True,
-            knowledge_filters=[OR(EQ("category", "recipes"), EQ("category", "docs"))],
-            markdown=True,
-        )
-        agent_or.print_response("What do you know?", stream=True)
-
-        # 2d. FilterExpr with GT (greater than)
-        print("\n" + "=" * 60)
-        print("STAGE 2d: FilterExpr (GT - difficulty > 2)")
-        print("=" * 60 + "\n")
-
-        agent_gt = Agent(
-            model=OpenAIResponses(id="gpt-5.2"),
-            knowledge=knowledge,
-            search_knowledge=True,
-            knowledge_filters=[GT("difficulty", 2)],
-            markdown=True,
-        )
-        agent_gt.print_response("What do you know?", stream=True)
-
-        # 2e. FilterExpr with NOT
-        print("\n" + "=" * 60)
-        print("STAGE 2e: FilterExpr (NOT - exclude docs)")
-        print("=" * 60 + "\n")
-
-        agent_not = Agent(
-            model=OpenAIResponses(id="gpt-5.2"),
-            knowledge=knowledge,
-            search_knowledge=True,
-            knowledge_filters=[NOT(EQ("category", "docs"))],
-            markdown=True,
-        )
-        agent_not.print_response("What do you know?", stream=True)
-
-    asyncio.run(main())
+    finally:
+        vector_db.drop()

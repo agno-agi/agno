@@ -1,75 +1,31 @@
-"""
-Knowledge Tools: Think, Search, Analyze
-=========================================
-KnowledgeTools provides a richer set of tools for knowledge interaction
-beyond basic search:
+"""Use KnowledgeTools to compare brewing methods from a local guide."""
 
-- think: Agent reasons about the query before searching
-- search: Standard knowledge base search
-- analyze: Deep analysis of search results
-
-This gives agents more sophisticated reasoning over knowledge.
-"""
-
-import asyncio
+from pathlib import Path
 
 from agno.agent import Agent
-from agno.knowledge.embedder.openai import OpenAIEmbedder
 from agno.knowledge.knowledge import Knowledge
-from agno.models.openai import OpenAIChat
 from agno.tools.knowledge import KnowledgeTools
 from agno.vectordb.qdrant import Qdrant
-from agno.vectordb.search import SearchType
-
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-
-qdrant_url = "http://localhost:6333"
-
-knowledge = Knowledge(
-    vector_db=Qdrant(
-        collection="knowledge_tools_demo",
-        url=qdrant_url,
-        search_type=SearchType.hybrid,
-        embedder=OpenAIEmbedder(id="text-embedding-3-small"),
-    ),
-)
-
-knowledge_tools = KnowledgeTools(
-    knowledge=knowledge,
-    enable_think=True,
-    enable_search=True,
-    enable_analyze=True,
-    add_few_shot=True,
-)
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    tools=[knowledge_tools],
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Demo
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
+    guide = Path(__file__).resolve().parents[1] / "testing_resources/coffee.md"
+    knowledge = Knowledge(vector_db=Qdrant(collection="coffee", location=":memory:"))
+    knowledge.insert(path=str(guide))
 
-    async def main():
-        await knowledge.ainsert(url="https://docs.agno.com/llms-full.txt")
-
-        print("\n" + "=" * 60)
-        print("KnowledgeTools: think + search + analyze")
-        print("=" * 60 + "\n")
-
-        agent.print_response(
-            "How do I build a team of agents in Agno?",
-            stream=True,
-        )
-
-    asyncio.run(main())
+    tools = KnowledgeTools(
+        knowledge=knowledge,
+        enable_think=True,
+        enable_search=True,
+        enable_analyze=True,
+        add_few_shot=True,
+    )
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        tools=[tools],
+        instructions="""\
+Use the coffee guide to compare brewing methods.
+Recommend one option and cite the detail that supports it.""",
+    )
+    agent.print_response(
+        "I prefer low-acid coffee and have all night. What should I brew?", stream=True
+    )

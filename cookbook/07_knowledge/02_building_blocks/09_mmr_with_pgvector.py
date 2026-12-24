@@ -1,104 +1,73 @@
-"""
-MMR with PgVector
-=================
-The same diversity selection as 08_mmr_diverse_results.py, against PgVector.
+"""Use maximal marginal relevance to diversify the top PgVector results."""
 
-MMR compares candidates to each other, so it needs the embedding of every search
-result. PgVector returns embeddings on search, so MMR works against it directly.
-
-Setup:
-    ./cookbook/scripts/run_pgvector.sh
-
-See also: 08_mmr_diverse_results.py for what lambda_mult controls.
-"""
-
-import asyncio
+from uuid import uuid4
 
 from agno.agent import Agent
-from agno.knowledge.embedder.openai import OpenAIEmbedder
 from agno.knowledge.knowledge import Knowledge
 from agno.knowledge.reranker.mmr import MMRReranker
-from agno.models.openai import OpenAIResponses
 from agno.vectordb.pgvector import PgVector
 from agno.vectordb.search import SearchType
 
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-
-db_url = "postgresql+psycopg://ai:ai@localhost:5532/ai"
-
-knowledge = Knowledge(
-    vector_db=PgVector(
-        table_name="mmr_demo",
-        db_url=db_url,
-        search_type=SearchType.hybrid,
-        embedder=OpenAIEmbedder(id="text-embedding-3-small"),
-    ),
-    # Runs after PgVector returns candidates.
-    reranker=MMRReranker(
-        # Relevance against diversity: 1.0 is relevance alone, 0.0 difference alone.
-        lambda_mult=0.5,
-        # Candidates fetched per requested result, so MMR has a pool to choose from.
-        candidate_multiplier=5,
-        # Ceiling on that widened fetch, whatever max_results is asked for.
-        max_candidates=100,
-    ),
-)
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=OpenAIResponses(id="gpt-5.6-luna"),
-    knowledge=knowledge,
-    search_knowledge=True,
-    instructions=[
-        "Always search your knowledge base before answering.",
-        "Include sources in your response.",
-    ],
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Demo
-# ---------------------------------------------------------------------------
-
-
-def show(results, candidates: int) -> None:
-    """Print a snippet per result: every chunk shares the source file name."""
-    print(f"Selected {len(results)} of {candidates} candidates:\n")
-    for document in results:
-        snippet = " ".join(document.content.split())[:100]
-        print(f"  - {snippet}...")
-    print()
-
-
 if __name__ == "__main__":
-
-    async def main():
-        await knowledge.ainsert(
-            url="https://agno-public.s3.amazonaws.com/recipes/ThaiRecipes.pdf"
+    vector_db = PgVector(
+        table_name=f"mmr_{uuid4().hex[:24]}",
+        db_url="postgresql+psycopg://ai:ai@localhost:5532/ai",
+        search_type=SearchType.hybrid,
+    )
+    plain = Knowledge(vector_db=vector_db)
+    try:
+        # Three near-duplicates compete with three other ways to serve cold coffee.
+        plain.insert_many(
+            [
+                {
+                    "name": "Cold brew",
+                    "text_content": "Steep coffee in cold water overnight.",
+                },
+                {
+                    "name": "Slow brew",
+                    "text_content": "Steep coffee overnight in cold water.",
+                },
+                {
+                    "name": "Overnight brew",
+                    "text_content": "Leave coffee to steep overnight in cold water.",
+                },
+                {
+                    "name": "Iced latte",
+                    "text_content": "Pour espresso over cold milk and ice.",
+                },
+                {
+                    "name": "Flash brew",
+                    "text_content": "Brew hot coffee directly onto ice.",
+                },
+                {
+                    "name": "Coffee tonic",
+                    "text_content": "Add espresso to chilled tonic water.",
+                },
+            ]
         )
 
-        print("\n" + "=" * 60)
-        print("PgVector hybrid search + MMR")
-        print("=" * 60 + "\n")
+        diverse = Knowledge(
+            vector_db=vector_db,
+            # Weigh relevance and novelty equally. Consider up to six candidates for three places.
+            reranker=MMRReranker(
+                lambda_mult=0.5, candidate_multiplier=2, max_candidates=6
+            ),
+            max_results=3,
+        )
+        query = "How can I make cold coffee?"
+        for label, source in [("Original ranking", plain), ("With MMR", diverse)]:
+            print(label)
+            # Keep the selection order. MMR scores depend on earlier choices.
+            for doc in source.search(query, max_results=3):
+                print(f"  {doc.name} — {doc.content}")
 
-        query = "What are some Thai curry dishes?"
-
-        # Same query without MMR, to compare against.
-        plain = Knowledge(vector_db=knowledge.vector_db)
-        candidates = len(await plain.asearch(query, max_results=25))
-
-        print("Without MMR")
-        show(await plain.asearch(query, max_results=5), candidates)
-
-        # Retrieves 25 candidates, selects 5 that are relevant but unlike each other.
-        print("With MMR")
-        show(await knowledge.asearch(query, max_results=5), candidates)
-
-        await agent.aprint_response("What are some Thai curry dishes?", stream=True)
-
-    asyncio.run(main())
+        agent = Agent(
+            model="openai:gpt-6.1-terra",
+            knowledge=diverse,
+            instructions="""\
+Search the coffee notes for ideas and cite the name of each note you use.
+Combine suggestions that describe the same method.""",
+        )
+        agent.print_response(query, stream=True)
+    finally:
+        vector_db.drop()

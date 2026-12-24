@@ -1,75 +1,31 @@
-"""
-Search Types: Vector, Keyword, and Hybrid
-===========================================
-Knowledge supports three search types. Each has different strengths:
+"""Compare dense, keyword and hybrid search for the same menu item in Qdrant."""
 
-- Vector: Semantic similarity search. Finds conceptually related content
-  even when exact words don't match.
-- Keyword: Full-text search. Fast and precise for exact term matching.
-- Hybrid: Combines vector + keyword. Best of both worlds. Recommended default.
-
-See also: 03_reranking.py for improving search results with reranking.
-"""
-
-import asyncio
-
-from agno.agent import Agent
-from agno.knowledge.embedder.openai import OpenAIEmbedder
 from agno.knowledge.knowledge import Knowledge
-from agno.models.openai import OpenAIResponses
 from agno.vectordb.qdrant import Qdrant
 from agno.vectordb.search import SearchType
 
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-
-qdrant_url = "http://localhost:6333"
-pdf_url = "https://agno-public.s3.amazonaws.com/recipes/ThaiRecipes.pdf"
-
-
-def create_knowledge(search_type: SearchType) -> Knowledge:
-    return Knowledge(
-        vector_db=Qdrant(
-            collection="search_types_%s" % search_type.value,
-            url=qdrant_url,
-            search_type=search_type,
-            embedder=OpenAIEmbedder(id="text-embedding-3-small"),
-        ),
-    )
-
-
-# ---------------------------------------------------------------------------
-# Run Demo
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
+    menu = [
+        {
+            "name": "CB-12",
+            "text_content": "CB-12 is coffee steeped overnight and served cold.",
+        },
+        {"name": "CB-20", "text_content": "CB-20 is hot coffee poured over ice."},
+        {
+            "name": "Tea",
+            "text_content": "Black tea steeped overnight is served with lemon.",
+        },
+    ]
+    query = "CB-12 overnight coffee"
 
-    async def main():
-        search_types = [
-            (SearchType.vector, "Vector (semantic similarity)"),
-            (SearchType.keyword, "Keyword (full-text search)"),
-            (SearchType.hybrid, "Hybrid (vector + keyword)"),
-        ]
-
-        for search_type, description in search_types:
-            print("\n" + "=" * 60)
-            print("SEARCH TYPE: %s" % description)
-            print("=" * 60 + "\n")
-
-            knowledge = create_knowledge(search_type)
-            # skip_if_exists=True avoids re-processing if run multiple times
-            await knowledge.ainsert(url=pdf_url, skip_if_exists=True)
-
-            agent = Agent(
-                model=OpenAIResponses(id="gpt-5.2"),
-                knowledge=knowledge,
-                search_knowledge=True,
-                markdown=True,
-            )
-            agent.print_response(
-                "How do I make pad thai?",
-                stream=True,
-            )
-
-    asyncio.run(main())
+    for mode in (SearchType.vector, SearchType.keyword, SearchType.hybrid):
+        # Each mode has its own vector configuration.
+        vector_db = Qdrant(collection=mode.value, location=":memory:", search_type=mode)
+        try:
+            knowledge = Knowledge(vector_db=vector_db)
+            knowledge.insert_many(menu)
+            print(f"\n{mode.value} search")
+            for match in knowledge.search(query, max_results=2):
+                print(match.content)
+        finally:
+            vector_db.close()

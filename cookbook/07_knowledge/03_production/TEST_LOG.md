@@ -1,0 +1,68 @@
+## 2026-12-24 · Offline example checks
+
+Run `.venv/bin/python -m pytest -q cookbook/scripts/tests/test_knowledge_imports.py`
+from the repository root. The regression suite uses stand-ins for providers and
+checks that the examples below do no work on import. Separate local checks used
+`.venv` or `.venvs/demo` with network access blocked, placeholder embeddings and
+intercepted model calls. Live services and generated answers remain unverified.
+Paths below are relative to this folder.
+
+### 01_multi_source_rag.py
+
+**Status:** PASS (offline)
+
+**Description:** Checked import behavior and the script pattern.
+
+**Result:** Real import passed. The external PDF, embeddings and agent were not requested.
+
+---
+
+### 02_knowledge_lifecycle.py
+
+**Status:** PASS (offline)
+
+**Description:** Checked import behavior and the script pattern.
+
+**Result:** Simulated the lifecycle and checked the duplicate flag and removal order. An exploratory in-memory run showed that changing the text under the same name can leave two searchable prices. Ran the revised script twice with real in-memory Qdrant and fixed embeddings, with network connections blocked. Each run found only the $4 price, then only $5, then no results.
+
+---
+
+### 03_multi_tenant.py
+
+**Status:** PASS (offline)
+
+**Description:** Checked import behavior and the script pattern.
+
+**Result:** In-memory Qdrant returned one document per tenant. North retrieved PostgreSQL and South retrieved DynamoDB. Agent responses were intercepted.
+
+---
+
+### 04_agent_os.py
+
+**Status:** PASS (offline)
+
+**Description:** Checked import behavior and the script pattern.
+
+**Result:** Started the app factory with a temporary SQLite catalog and the Qdrant existence check stubbed. The in-process client received HTTP 200 from /config and /docs. Both agents and both knowledge instances were present.
+
+---
+
+### 04_error_handling.py
+
+**Status:** PASS (offline)
+
+**Description:** Checked import behavior and the script pattern.
+
+**Result:** With local Qdrant, the script skipped Shipping and listed completed entries for Refunds and Returns.
+
+---
+
+### 05_ssrf_allowed_hosts.py
+
+**Status:** PASS (offline)
+
+**Description:** Checked import behavior and the script pattern.
+
+**Result:** The real WebsiteReader skipped the excluded host. Only docs.agno.com reached the stubbed page fetch. Temporary LanceDB was used with a placeholder embedding.
+
+---

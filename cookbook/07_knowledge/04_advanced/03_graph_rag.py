@@ -1,68 +1,41 @@
-"""
-Graph RAG: LightRAG Integration
-=================================
-LightRAG is a managed knowledge backend that builds a knowledge graph
-from your documents. It handles its own ingestion and retrieval,
-providing graph-based RAG capabilities.
+"""Query relationships in a LightRAG graph built from the bundled coffee guide.
 
-Unlike standard vector-based RAG, LightRAG:
-- Extracts entities and relationships from documents
-- Builds a knowledge graph for multi-hop reasoning
-- Supports graph-traversal queries
-
-Requirements: pip install lightrag-agno
+Upload the guide once with ../05_integrations/rag/agentic_rag_with_lightrag.py --upload
+and wait for indexing to finish before running this script.
 """
 
 import asyncio
+from os import getenv
 
 from agno.agent import Agent
 from agno.knowledge.knowledge import Knowledge
-from agno.models.openai import OpenAIResponses
+from agno.vectordb.lightrag import LightRag
 
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
 
-try:
-    from agno.vectordb.lightrag import LightRag
-
+async def main() -> None:
     knowledge = Knowledge(
         vector_db=LightRag(
-            server_url="http://localhost:9621",
-        ),
+            server_url="http://localhost:9621", api_key=getenv("LIGHTRAG_API_KEY")
+        )
     )
+    question = "How are espresso, cappuccino and latte related?"
+    matches = await knowledge.asearch(question)
+    if not matches:
+        raise RuntimeError(
+            "No graph results. Check the LightRAG server and coffee guide indexing."
+        )
+    for match in matches:
+        print(match.content[:250])
 
     agent = Agent(
-        model=OpenAIResponses(id="gpt-5.2"),
+        model="openai:gpt-6.1-terra",
         knowledge=knowledge,
-        search_knowledge=True,
-        markdown=True,
+        instructions="""\
+Use the coffee guide to identify the common ingredient.
+Explain how the drinks differ in preparation and serving size.""",
     )
+    await agent.aprint_response(question, stream=True)
 
-except ImportError:
-    knowledge = None
-    agent = None
-    print("LightRAG not installed. Run: pip install lightrag-agno")
-
-# ---------------------------------------------------------------------------
-# Run Demo
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-
-    async def main():
-        if knowledge and agent:
-            await knowledge.ainsert(
-                url="https://agno-public.s3.amazonaws.com/recipes/ThaiRecipes.pdf"
-            )
-
-            print("\n" + "=" * 60)
-            print("Graph RAG: knowledge graph-based retrieval")
-            print("=" * 60 + "\n")
-
-            agent.print_response(
-                "What ingredients are commonly shared across Thai recipes?",
-                stream=True,
-            )
-
     asyncio.run(main())

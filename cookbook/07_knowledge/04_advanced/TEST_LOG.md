@@ -1,0 +1,68 @@
+## 2026-12-24 · Offline example checks
+
+Run `.venv/bin/python -m pytest -q cookbook/scripts/tests/test_knowledge_imports.py`
+from the repository root. The regression suite uses stand-ins for providers and
+checks that the examples below do no work on import. Separate local checks used
+`.venv` or `.venvs/demo` with network access blocked, placeholder embeddings and
+intercepted model calls. Live services and generated answers remain unverified.
+Paths below are relative to this folder.
+
+### 01_custom_retriever.py
+
+**Status:** PASS (offline)
+
+**Description:** Checked import behavior and the script pattern.
+
+**Result:** The retriever returned the HR policy for a PTO query. The two model responses were intercepted.
+
+---
+
+### 02_custom_chunking.py
+
+**Status:** PASS (offline)
+
+**Description:** Checked import behavior and the script pattern.
+
+**Result:** With local Qdrant and placeholder embeddings, the custom reader returned HR paragraph 2 for the expense query.
+
+---
+
+### 03_graph_rag.py
+
+**Status:** PASS (offline)
+
+**Description:** Checked import behavior and the script pattern.
+
+**Result:** Real import passed. No LightRAG server queries or model requests were made.
+
+---
+
+### 04_knowledge_tools.py
+
+**Status:** PASS (offline)
+
+**Description:** Checked import behavior and the script pattern.
+
+**Result:** Constructed the tools and indexed the bundled guide with local Qdrant and placeholder embeddings. Intercepted the agent response.
+
+---
+
+### 05_knowledge_protocol.py
+
+**Status:** PASS (offline)
+
+**Description:** Checked import behavior and the script pattern.
+
+**Result:** Exercised sync and async glossary lookups on two terms with the actual protocol and document class. Intercepted the agent response.
+
+---
+
+### 06_prefix_search.py
+
+**Status:** PASS (offline)
+
+**Description:** Checked import behavior and the script pattern.
+
+**Result:** Verified both keyword searches use the same table, only one enables prefix matching and cleanup is called once. Real import passed. No PostgreSQL service was used.
+
+---

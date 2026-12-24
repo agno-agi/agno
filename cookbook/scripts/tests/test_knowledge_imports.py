@@ -28,8 +28,14 @@ VECTOR_DBS = ROOT / "05_integrations/vector_dbs"
 RAG = ROOT / "05_integrations/rag"
 PINECONE = VECTOR_DBS / "03_managed.py"
 SCYLLA = VECTOR_DBS / "05_scylladb.py"
+BUILDING_BLOCKS = ROOT / "02_building_blocks"
+PRODUCTION = ROOT / "03_production"
+ADVANCED = ROOT / "04_advanced"
 EXAMPLES = [
-    *ASYNC_EXAMPLES,
+    *sorted(ISOLATION.glob("*_db.py")),
+    *sorted(BUILDING_BLOCKS.glob("*.py")),
+    *sorted(PRODUCTION.glob("*.py")),
+    *sorted(ADVANCED.glob("*.py")),
     ELASTIC,
     COUCHBASE,
     WEAVIATE,
@@ -59,6 +65,7 @@ def providers(path, monkeypatch, tmp_path):
                 "asyncio",
                 "os",
                 "pathlib",
+                "re",
                 "tempfile",
                 "typing",
                 "uuid",
@@ -110,6 +117,9 @@ def vector_store(providers):
         SCYLLA,
         VECTOR_DBS / "01_qdrant.py",
         VECTOR_DBS / "04_pgvector.py",
+        BUILDING_BLOCKS / "04_filtering.py",
+        BUILDING_BLOCKS / "09_mmr_with_pgvector.py",
+        BUILDING_BLOCKS / "10_mmr_with_elasticsearch.py",
     ],
     ids=lambda p: p.stem,
 )
@@ -272,3 +282,68 @@ def test_infinity_does_not_claim_success_when_scoring_fails(path, providers):
     with pytest.raises(RuntimeError, match="No reranking scores"):
         runpy.run_path(str(path), run_name="__main__")
     providers["agno.agent"].Agent.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "path",
+    [PRODUCTION / "04_agent_os.py", PRODUCTION / "03_multi_tenant.py"],
+    ids=lambda p: p.stem,
+)
+def test_separate_views_of_shared_collection(path, providers):
+    if path.name == "04_agent_os.py":
+        app = runpy.run_path(str(path))["app"]
+        app()
+    else:
+        runpy.run_path(str(path), run_name="__main__")
+    knowledge = providers["agno.knowledge.knowledge"].Knowledge
+    first, second = (call.kwargs for call in knowledge.call_args_list)
+    assert first["vector_db"] is second["vector_db"]
+    assert first["name"] != second["name"]
+    assert first["isolate_vector_search"] and second["isolate_vector_search"]
+
+
+@pytest.mark.parametrize(
+    "path", [PRODUCTION / "02_knowledge_lifecycle.py"], ids=lambda p: p.stem
+)
+def test_lifecycle_replaces_old_vectors_before_revising_price(path, providers):
+    knowledge = providers["agno.knowledge.knowledge"].Knowledge.return_value
+    knowledge.get_content.return_value = ([], 0)
+    runpy.run_path(str(path), run_name="__main__")
+    operations = [
+        call
+        for call in knowledge.method_calls
+        if call[0] in ("insert", "remove_vectors_by_name")
+    ]
+    first, duplicate, retire, replacement, cleanup = operations
+    assert duplicate.kwargs == {**first.kwargs, "skip_if_exists": True}
+    assert retire == cleanup and retire.args == (first.kwargs["name"],)
+    assert replacement.kwargs["text_content"] != first.kwargs["text_content"]
+
+
+@pytest.mark.parametrize(
+    "path", [ADVANCED / "06_prefix_search.py"], ids=lambda p: p.stem
+)
+def test_prefix_search_compares_keyword_modes_on_the_same_table(path, providers):
+    runpy.run_path(str(path), run_name="__main__")
+    backend = providers["agno.vectordb.pgvector"].PgVector
+    plain, prefix = (call.kwargs for call in backend.call_args_list)
+    assert plain["search_type"] is providers["agno.vectordb.search"].SearchType.keyword
+    assert prefix == {**plain, "prefix_match": True}
+    backend.return_value.drop.assert_called_once_with()
+
+
+@pytest.mark.parametrize(
+    "path", [BUILDING_BLOCKS / "05_agentic_filtering.py"], ids=lambda p: p.stem
+)
+def test_agent_can_discover_filter_keys(path, providers):
+    runpy.run_path(str(path), run_name="__main__")
+    knowledge = providers["agno.knowledge.knowledge"].Knowledge
+    assert (
+        knowledge.call_args.kwargs["content_db"]
+        is providers["agno.db.in_memory"].InMemoryDb.return_value
+    )
+    metadata = knowledge.return_value.insert.call_args.kwargs["metadata"]
+    assert "course" in metadata and "cuisine" in metadata
+    assert providers["agno.agent"].Agent.call_args.kwargs[
+        "enable_agentic_knowledge_filters"
+    ]
