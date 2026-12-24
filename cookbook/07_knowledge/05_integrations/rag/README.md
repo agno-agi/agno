@@ -9,12 +9,25 @@ Examples for third-party RAG and retrieval-stack integrations.
 - [`local_rag_langchain_qdrant.py`](./local_rag_langchain_qdrant.py): Local RAG with LangChain + Qdrant.
 - [`local_rag_langchain_pixeltable.py`](./local_rag_langchain_pixeltable.py): Local RAG with LangChain + Pixeltable.
 
-## Prerequisites
+## Setup
 
-- Load environment variables with `direnv allow` (including `OPENAI_API_KEY` and provider-specific keys where needed).
-- Create the demo environment with `./scripts/demo_setup.sh`, then run cookbooks with `.venvs/demo/bin/python`.
-- Some examples require optional local services and dependencies (for example Infinity, Ollama, or extra pip packages).
-- `local_rag_langchain_pixeltable.py` needs `langchain-pixeltable`, `langchain-huggingface`, `langchain-text-splitters`, `sentence-transformers`, `ollama`, and `openai`. Embeddings are local sentence-transformers. The agent model is Ollama, and importing that model also imports Agno's OpenAI client.
+- **Infinity** requires `infinity-client`, `lancedb`, `pyarrow`, `openai` and
+  `OPENAI_API_KEY`. Serve `BAAI/bge-reranker-base` at `localhost:7997`.
+  Look for reranking scores before the agent answers. The script uses a
+  temporary LanceDB directory. OpenAI embeddings and generation can incur charges.
+- **LightRAG** requires a development server on `localhost:9621` and
+  `OPENAI_API_KEY` for the answering agent. Set `LIGHTRAG_API_KEY` if required.
+  Run with `--upload` once. Check the server for `coffee.md`, then run without
+  the flag to query. The server retains the document and graph. Both the
+  server's configured models and the agent may incur charges.
+- **LangChain with Qdrant** uses `langchain-community`, `langchain-qdrant`,
+  `langchain-text-splitters`, `fastembed`, `qdrant-client`, `ollama` and `openai`.
+  Start Ollama and pull `qwen2.5:latest`. The first run downloads an embedding
+  model. The collection lives in memory and the model stays cached on disk.
+- **LangChain with Pixeltable** needs `langchain-pixeltable`, `langchain-huggingface`,
+  `langchain-text-splitters`, `sentence-transformers`, `ollama` and `openai`.
+  Embeddings run locally. Both LangChain examples use Agno's Ollama integration,
+  which imports the OpenAI package even without an OpenAI key.
 
 The Pixeltable example creates a fresh `agno_rag/docs_<id>` table for each run
 and attempts to remove it afterward. The `agno_rag` directory and downloaded
@@ -24,5 +37,5 @@ passages and skips generating the answer.
 ## Run
 
 ```bash
-.venvs/demo/bin/python cookbook/07_knowledge/05_integrations/rag/<file>.py
+.venv/bin/python cookbook/07_knowledge/05_integrations/rag/local_rag_langchain_qdrant.py
 ```

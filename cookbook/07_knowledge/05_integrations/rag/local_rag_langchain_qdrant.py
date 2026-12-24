@@ -1,68 +1,37 @@
-"""
-Local Rag Langchain Qdrant
-=============================
+"""Search the bundled coffee guide using LangChain, in-memory Qdrant and Ollama."""
 
-Prerequisites:.
-"""
+from pathlib import Path
 
 from agno.agent import Agent
+from agno.knowledge.knowledge import Knowledge
 from agno.models.ollama import Ollama
 from agno.vectordb.langchaindb import LangChainVectorDb
-from langchain_community.document_loaders import WebBaseLoader
 from langchain_community.embeddings.fastembed import FastEmbedEmbeddings
 from langchain_qdrant import QdrantVectorStore
 from langchain_text_splitters import RecursiveCharacterTextSplitter
-from qdrant_client import QdrantClient
-from qdrant_client.http.exceptions import UnexpectedResponse
-from qdrant_client.http.models import Distance, VectorParams
 
-urls = [
-    "https://blog.google/technology/developers/gemma-3/",
-]
-
-loader = WebBaseLoader(urls)
-data = loader.load()
-text_splitter = RecursiveCharacterTextSplitter(chunk_size=1024, chunk_overlap=50)
-chunks = text_splitter.split_documents(data)
-embeddings = FastEmbedEmbeddings(model_name="thenlper/gte-large")
-
-client = QdrantClient(path="/tmp/app")
-collection_name = "agent-rag"
-
-try:
-    collection_info = client.get_collection(collection_name=collection_name)
-except (UnexpectedResponse, ValueError):
-    client.create_collection(
-        collection_name=collection_name,
-        vectors_config=VectorParams(size=1024, distance=Distance.COSINE),
-    )
-
-vector_store = QdrantVectorStore(
-    client=client,
-    collection_name=collection_name,
-    embedding=embeddings,
-)
-
-vector_store.add_documents(documents=chunks)
-retriever = vector_store.as_retriever()
-
-knowledge_base = LangChainVectorDb(knowledge_retriever=retriever)
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-agent = Agent(
-    model=Ollama(id="qwen2.5:latest"),
-    knowledge=knowledge_base,
-    description="Answer to the user question from the knowledge base",
-    markdown=True,
-    search_knowledge=True,
-)
-
-user_query = "What are the new capabilities developers can use with Gemma 3"
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    agent.print_response(user_query, stream=True)
+    guide = Path(__file__).resolve().parents[2] / "testing_resources/coffee.md"
+    splitter = RecursiveCharacterTextSplitter(chunk_size=300, chunk_overlap=30)
+    chunks = splitter.split_text(guide.read_text(encoding="utf-8"))
+    store = QdrantVectorStore.from_texts(
+        texts=chunks,
+        embedding=FastEmbedEmbeddings(model_name="BAAI/bge-small-en-v1.5"),
+        location=":memory:",
+        collection_name="coffee",
+    )
+    try:
+        retriever = store.as_retriever(search_kwargs={"k": 3})
+        knowledge = Knowledge(
+            vector_db=LangChainVectorDb(knowledge_retriever=retriever)
+        )
+        agent = Agent(
+            model=Ollama(id="qwen2.5:latest"),
+            knowledge=knowledge,
+            instructions="Use the coffee guide to answer questions about brewing.",
+        )
+        agent.print_response(
+            "How does French press brewing differ from pour over?", stream=True
+        )
+    finally:
+        store.client.close()

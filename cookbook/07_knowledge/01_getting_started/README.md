@@ -1,37 +1,25 @@
-# Getting Started with Knowledge
+# Getting started with Knowledge
 
-Start here to learn the basics of RAG (Retrieval-Augmented Generation) with Agno.
-
-## Prerequisites
-
-1. Run Qdrant: `./cookbook/scripts/run_qdrant.sh`
-2. Set `OPENAI_API_KEY` environment variable
-
-## Examples
-
-| File | What It Shows |
-|------|---------------|
-| [01_basic_rag.py](./01_basic_rag.py) | Traditional RAG with automatic context injection |
-| [02_agentic_rag.py](./02_agentic_rag.py) | Agentic RAG where the agent decides when to search |
-| [03_loading_content.py](./03_loading_content.py) | Loading from files, URLs, text, topics, and batches |
-| [05_website_per_page.py](./05_website_per_page.py) | Loading a website page by page from its sitemap, with per-page citations |
-
-## Start Here
+Run the first two examples with `qdrant-client` and `openai` installed and
+`OPENAI_API_KEY` set. OpenAI handles embeddings and answers. Charges may apply.
 
 ```bash
-# Basic RAG (simplest pattern)
 .venvs/demo/bin/python cookbook/07_knowledge/01_getting_started/01_basic_rag.py
-
-# Agentic RAG (recommended for production)
 .venvs/demo/bin/python cookbook/07_knowledge/01_getting_started/02_agentic_rag.py
 ```
 
-## Basic vs Agentic RAG
+| Example | What to look for |
+| --- | --- |
+| [Automatic retrieval](01_basic_rag.py) | The agent gets the coffee guide in its prompt and should answer 12–24 hours for cold brew. |
+| [Agentic retrieval](02_agentic_rag.py) | The agent can search for the serving sizes. The guide lists a 6 oz cappuccino and an 8–12 oz latte. |
+| [Loading content](03_loading_content.py) | Combine a local guide, a PDF URL, a Wikipedia topic, text and a batch of menu prices. The drink and dessert should cost $10 together. |
+| [Website ingestion](05_website_per_page.py) | Index up to 25 pages and ask for a source URL. The answer depends on the pages discovered. |
 
-- **Basic RAG** (`add_knowledge_to_context=True`): Context is fetched and injected into the prompt automatically. Simple, predictable, but always searches.
-- **Agentic RAG** (`search_knowledge=True`): Agent gets a search tool and decides when to use it. More flexible, can search multiple times or skip searching. This is the default.
+The first three scripts use in-memory Qdrant. The local client may warn that
+payload indexes have no effect in memory. The loading example also needs
+`wikipedia`, `pypdf` and network access for the PDF and Wikipedia.
 
-## Further Reading
-
-- [Knowledge Overview](https://docs.agno.com/knowledge/overview)
-- [Agents](https://docs.agno.com/agents/overview)
+For website ingestion, start `./cookbook/scripts/run_qdrant.sh` and install
+`sqlalchemy` and `beautifulsoup4`. The `website-pages` collection and
+`tmp/agno_docs_contents.db` persist so subsequent runs can refresh pages.
+Use a development server. Configured third-party page extractors may incur charges.

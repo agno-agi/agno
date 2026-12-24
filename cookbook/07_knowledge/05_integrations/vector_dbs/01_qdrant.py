@@ -1,87 +1,57 @@
-"""
-Qdrant: Recommended Vector Database
-=====================================
-Qdrant is the recommended vector database for production use.
-It provides fast, scalable vector search with rich filtering
-capabilities, hybrid search, and reranking support.
+"""Compare Qdrant vector search with hybrid search and Cohere reranking."""
 
-Features:
-- Vector, keyword, and hybrid search
-- Reranking support
-- Rich metadata filtering
-- Cloud or self-hosted deployment options
+from uuid import uuid4
 
-Setup: ./cookbook/scripts/run_qdrant.sh
-
-See also: 02_local.py for local dev, 03_managed.py for Pinecone, 04_pgvector.py for PostgreSQL.
-"""
-
-from agno.agent import Agent
-from agno.knowledge.embedder.openai import OpenAIEmbedder
 from agno.knowledge.knowledge import Knowledge
 from agno.knowledge.reranker.cohere import CohereReranker
-from agno.models.openai import OpenAIResponses
-from agno.vectordb.qdrant import Qdrant, SearchType
+from agno.vectordb.qdrant import Qdrant
+from agno.vectordb.search import SearchType
 
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
+NOTES = [
+    {
+        "name": "Cold brew",
+        "text_content": "Steep grounds in cold water for 12 to 24 hours.",
+    },
+    {
+        "name": "Iced coffee",
+        "text_content": "Pour hot brewed coffee over ice for a quick cold drink.",
+    },
+    {"name": "Cold foam", "text_content": "Froth chilled milk to top an iced drink."},
+]
 
-# --- Basic Qdrant setup ---
-knowledge_basic = Knowledge(
-    vector_db=Qdrant(
-        collection="qdrant_basic",
+
+def compare(search_type: SearchType) -> None:
+    vector_db = Qdrant(
+        collection=f"coffee_{uuid4().hex}",
         url="http://localhost:6333",
-        embedder=OpenAIEmbedder(id="text-embedding-3-small"),
-    ),
-)
+        search_type=search_type,
+    )
+    knowledge = Knowledge(
+        vector_db=vector_db,
+        reranker=CohereReranker() if search_type == SearchType.hybrid else None,
+    )
+    try:
+        knowledge.insert_many(NOTES)
+        matches = knowledge.search(
+            "Which cold coffee can I make in minutes?", max_results=2
+        )
+        if not matches:
+            raise RuntimeError(
+                "No results returned. Check the vector database and embeddings."
+            )
+        if search_type == SearchType.hybrid and any(
+            match.reranking_score is None for match in matches
+        ):
+            print("Cohere returned no scores. Showing the original search results.")
+        for match in matches:
+            print(f"{match.name} — {match.content}")
+    finally:
+        vector_db.drop()
+        vector_db.close()
 
-# --- Hybrid search with reranking ---
-knowledge_advanced = Knowledge(
-    vector_db=Qdrant(
-        collection="qdrant_advanced",
-        url="http://localhost:6333",
-        search_type=SearchType.hybrid,
-        embedder=OpenAIEmbedder(id="text-embedding-3-small"),
-    ),
-    # Reranking belongs on Knowledge: it applies to every vector db and can
-    # widen the candidate pool for rerankers that need one.
-    reranker=CohereReranker(model="rerank-multilingual-v3.0"),
-)
-
-# ---------------------------------------------------------------------------
-# Run Demo
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    # --- Basic vector search ---
-    print("\n" + "=" * 60)
-    print("Qdrant: Basic vector search")
-    print("=" * 60 + "\n")
-
-    knowledge_basic.insert(
-        url="https://agno-public.s3.amazonaws.com/recipes/ThaiRecipes.pdf"
-    )
-    agent = Agent(
-        model=OpenAIResponses(id="gpt-5.2"),
-        knowledge=knowledge_basic,
-        search_knowledge=True,
-        markdown=True,
-    )
-    agent.print_response("What Thai recipes do you know?", stream=True)
-
-    # --- Hybrid search with reranking ---
-    print("\n" + "=" * 60)
-    print("Qdrant: Hybrid search + Cohere reranking")
-    print("=" * 60 + "\n")
-
-    knowledge_advanced.insert(
-        url="https://agno-public.s3.amazonaws.com/recipes/ThaiRecipes.pdf"
-    )
-    agent_advanced = Agent(
-        model=OpenAIResponses(id="gpt-5.2"),
-        knowledge=knowledge_advanced,
-        search_knowledge=True,
-        markdown=True,
-    )
-    agent_advanced.print_response("What Thai desserts are available?", stream=True)
+    print("Vector search")
+    compare(SearchType.vector)
+    print("Hybrid search with Cohere reranking")
+    compare(SearchType.hybrid)

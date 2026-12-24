@@ -1,3 +1,40 @@
+## 2026-12-24 · Offline setup checks
+
+Run `.venv/bin/python -m pytest -q cookbook/scripts/tests/test_knowledge_imports.py`
+from the repository root. The suite replaces provider libraries with stand-ins.
+It checks that importing the scripts below does no work. No external services
+or paid model calls were used. Paths are relative to this folder.
+
+### agentic_rag_infinity_reranker.py
+
+**Status:** PASS (offline)
+
+**Description:** Checked import behavior and example setup.
+
+**Result:** A simulated missing reranking score stopped execution before the agent ran. Real import skipped because infinity-client is absent.
+
+---
+
+### agentic_rag_with_lightrag.py
+
+**Status:** PASS (offline)
+
+**Description:** Checked import behavior and example setup.
+
+**Result:** Verified the upload flag runs ingestion only and query mode asks the agent without uploading again. A separate import with installed dependencies passed.
+
+---
+
+### local_rag_langchain_qdrant.py
+
+**Status:** PASS (offline)
+
+**Description:** Checked import behavior and example setup.
+
+**Result:** Verified in-memory storage, the LangChain adapter inside Knowledge and closing the client. Real import skipped because Ollama is absent.
+
+---
+
 ## 2026-12-24 · Offline import and cleanup checks
 
 Run `.venv/bin/python -m pytest -q cookbook/scripts/tests/test_knowledge_imports.py`

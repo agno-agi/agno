@@ -1,64 +1,40 @@
-"""
-Managed Vector Databases: Pinecone
-====================================
-Pinecone is a fully managed, serverless vector database for
-production workloads where you want zero infrastructure management.
+"""Search one Pinecone namespace. The serverless index persists and can incur charges."""
 
-Features:
-- Fully managed, serverless option available
-- Automatic scaling and high availability
-- Metadata filtering
-- Namespaces for multi-tenancy
-
-Requires: pip install pinecone
-
-See also: 01_qdrant.py for recommended default, 04_pgvector.py for PostgreSQL.
-"""
-
-from os import getenv
+from os import environ
+from time import sleep
+from uuid import uuid4
 
 from agno.agent import Agent
-from agno.knowledge.embedder.openai import OpenAIEmbedder
 from agno.knowledge.knowledge import Knowledge
-from agno.models.openai import OpenAIResponses
-
-# ---------------------------------------------------------------------------
-# Pinecone Setup
-# ---------------------------------------------------------------------------
-
-try:
-    from agno.vectordb.pineconedb import PineconeDb
-
-    knowledge_pinecone = Knowledge(
-        vector_db=PineconeDb(
-            name="knowledge-demo",
-            api_key=getenv("PINECONE_API_KEY"),
-            embedder=OpenAIEmbedder(id="text-embedding-3-small"),
-        ),
-    )
-except ImportError:
-    knowledge_pinecone = None
-    print("Pinecone not installed. Run: pip install pinecone")
-
-# ---------------------------------------------------------------------------
-# Run Demo
-# ---------------------------------------------------------------------------
+from agno.vectordb.pineconedb import PineconeDb
 
 if __name__ == "__main__":
-    if knowledge_pinecone:
-        print("\n" + "=" * 60)
-        print("Pinecone: managed serverless vector database")
-        print("=" * 60 + "\n")
+    namespace = f"coffee-{uuid4().hex}"
+    print(f"Using namespace {namespace} in the knowledge-demo index.")
+    vector_db = PineconeDb(
+        name="knowledge-demo",
+        namespace=namespace,
+        api_key=environ["PINECONE_API_KEY"],
+        dimension=1536,
+        spec={"serverless": {"cloud": "aws", "region": "us-east-1"}},
+    )
+    knowledge = Knowledge(vector_db=vector_db)
+    try:
+        knowledge.insert(
+            name="Menu", text_content="A cold brew costs $4. An extra shot costs $1."
+        )
+        # Pinecone takes time to make new vectors searchable.
+        for _ in range(10):
+            if namespace in vector_db.index.describe_index_stats().namespaces:
+                break
+            sleep(1)
+        else:
+            raise RuntimeError("The new menu is not searchable yet.")
 
-        knowledge_pinecone.insert(
-            url="https://agno-public.s3.amazonaws.com/recipes/ThaiRecipes.pdf"
+        agent = Agent(model="openai:gpt-6.1-terra", knowledge=knowledge)
+        agent.print_response(
+            "Check the menu. How much is a cold brew with an extra shot?", stream=True
         )
-        agent = Agent(
-            model=OpenAIResponses(id="gpt-5.2"),
-            knowledge=knowledge_pinecone,
-            search_knowledge=True,
-            markdown=True,
-        )
-        agent.print_response("What Thai recipes do you know?", stream=True)
-    else:
-        print("Skipping demo: Pinecone not installed.")
+    finally:
+        if not vector_db.delete(namespace=namespace):
+            print(f"Could not clean up Pinecone namespace {namespace}.")

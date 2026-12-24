@@ -6,7 +6,7 @@ import ast
 import runpy
 import sys
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -23,7 +23,22 @@ COUCHBASE = ARCHIVE / "couchbase_db.py"
 WEAVIATE = ARCHIVE / "weaviate_db_upsert.py"
 QDRANT = ARCHIVE / "qdrant_db_offline_mode.py"
 CHROMA = ARCHIVE / "chroma_db_batch_size_limit.py"
-EXAMPLES = [*ASYNC_EXAMPLES, PIXELTABLE, ELASTIC, COUCHBASE, WEAVIATE, QDRANT, CHROMA]
+GETTING_STARTED = ROOT / "01_getting_started"
+VECTOR_DBS = ROOT / "05_integrations/vector_dbs"
+RAG = ROOT / "05_integrations/rag"
+PINECONE = VECTOR_DBS / "03_managed.py"
+SCYLLA = VECTOR_DBS / "05_scylladb.py"
+EXAMPLES = [
+    *ASYNC_EXAMPLES,
+    ELASTIC,
+    COUCHBASE,
+    WEAVIATE,
+    QDRANT,
+    CHROMA,
+    *sorted(GETTING_STARTED.glob("*.py")),
+    *sorted(VECTOR_DBS.glob("*.py")),
+    *sorted(RAG.glob("*.py")),
+]
 
 
 @pytest.fixture
@@ -39,7 +54,15 @@ def providers(path, monkeypatch, tmp_path):
         else:
             continue
         for name in names:
-            if name.split(".")[0] not in {"asyncio", "os", "pathlib", "typing", "uuid"}:
+            if name.split(".")[0] not in {
+                "argparse",
+                "asyncio",
+                "os",
+                "pathlib",
+                "tempfile",
+                "typing",
+                "uuid",
+            }:
                 modules[name] = MagicMock(name=name)
     with patch.dict(sys.modules, modules):
         yield modules
@@ -77,9 +100,21 @@ def vector_store(providers):
 
 
 @pytest.mark.parametrize(
-    "path", [*ASYNC_EXAMPLES, ELASTIC, COUCHBASE, WEAVIATE], ids=lambda p: p.stem
+    "path",
+    [
+        *ASYNC_EXAMPLES,
+        ELASTIC,
+        COUCHBASE,
+        WEAVIATE,
+        PINECONE,
+        SCYLLA,
+        VECTOR_DBS / "01_qdrant.py",
+        VECTOR_DBS / "04_pgvector.py",
+    ],
+    ids=lambda p: p.stem,
 )
-def test_isolated_storage_on_two_failed_runs(path, providers):
+def test_isolated_storage_on_two_failed_runs(path, providers, monkeypatch):
+    monkeypatch.setenv("PINECONE_API_KEY", "offline")
     knowledge = providers["agno.knowledge.knowledge"].Knowledge.return_value
     knowledge.insert.side_effect = DemoFailure
     knowledge.insert_many.side_effect = DemoFailure
@@ -98,7 +133,7 @@ def test_isolated_storage_on_two_failed_runs(path, providers):
         }
         [key] = keys.intersection(kwargs)
         names.append(kwargs[key])
-        if path.name == "pinecone_db.py":
+        if path.name == "pinecone_db.py" or path == PINECONE:
             db.delete.assert_called_once_with(namespace=kwargs["namespace"])
             db.drop.assert_not_called()
         elif path.name == "upstash_db.py":
@@ -108,6 +143,12 @@ def test_isolated_storage_on_two_failed_runs(path, providers):
         else:
             db.drop.assert_called_once_with()
             db.delete.assert_not_called()
+        if path == PINECONE:
+            assert kwargs["dimension"] == 1536 and kwargs["spec"]["serverless"]
+        if path == SCYLLA:
+            cluster = providers["cassandra.cluster"].Cluster.return_value
+            cluster.shutdown.assert_called_once_with()
+            cluster.reset_mock()
         if path.name == "couchbase_db.py":
             index = providers[
                 "couchbase.management.search"
@@ -154,3 +195,80 @@ def test_in_memory_examples_leave_local_data_alone(path, providers):
         assert db.call_count == 2
         assert all(c.kwargs["location"] == ":memory:" for c in db.call_args_list)
     db.return_value.drop.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "path", sorted(GETTING_STARTED.glob("*.py")), ids=lambda p: p.stem
+)
+def test_getting_started_sources_and_retrieval_modes(path, providers):
+    knowledge = providers["agno.knowledge.knowledge"].Knowledge.return_value
+    agent = providers["agno.agent"].Agent
+    knowledge.ainsert = AsyncMock()
+    agent.return_value.aprint_response = AsyncMock()
+    runpy.run_path(str(path), run_name="__main__")
+    config = agent.call_args.kwargs
+    assert config["knowledge"] is knowledge
+    db = providers["agno.vectordb.qdrant"].Qdrant.call_args.kwargs
+    if path.name == "05_website_per_page.py":
+        assert db["url"] == "http://localhost:6333"
+        knowledge.ainsert.assert_awaited_once()
+        agent.return_value.aprint_response.assert_awaited_once()
+        return
+
+    assert db["location"] == ":memory:"
+    source = Path(knowledge.insert.call_args_list[0].kwargs["path"])
+    assert source.is_file() and "Cold Brew" in source.read_text(encoding="utf-8")
+    agent.return_value.print_response.assert_called_once()
+    if path.name == "03_loading_content.py":
+        assert knowledge.insert.call_count == 4
+        knowledge.insert_many.assert_called_once()
+    else:
+        basic = path.name == "01_basic_rag.py"
+        assert config.get("add_knowledge_to_context", False) is basic
+        assert config["search_knowledge"] is not basic
+
+
+@pytest.mark.parametrize(
+    "path", [RAG / "agentic_rag_with_lightrag.py"], ids=lambda p: p.stem
+)
+def test_lightrag_separates_upload_from_search(path, providers):
+    knowledge = providers["agno.knowledge.knowledge"].Knowledge.return_value
+    knowledge.ainsert = AsyncMock()
+    answer = AsyncMock()
+    providers["agno.agent"].Agent.return_value.aprint_response = answer
+    with patch.object(sys, "argv", [str(path), "--upload"]):
+        runpy.run_path(str(path), run_name="__main__")
+    knowledge.ainsert.assert_awaited_once()
+    answer.assert_not_awaited()
+    with patch.object(sys, "argv", [str(path)]):
+        runpy.run_path(str(path), run_name="__main__")
+    knowledge.ainsert.assert_awaited_once()
+    answer.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "path", [RAG / "local_rag_langchain_qdrant.py"], ids=lambda p: p.stem
+)
+def test_langchain_wraps_in_memory_store(path, providers):
+    runpy.run_path(str(path), run_name="__main__")
+    store = providers["langchain_qdrant"].QdrantVectorStore.from_texts
+    assert store.call_args.kwargs["location"] == ":memory:"
+    store.return_value.client.close.assert_called_once_with()
+    knowledge = providers["agno.knowledge.knowledge"].Knowledge
+    assert (
+        providers["agno.agent"].Agent.call_args.kwargs["knowledge"]
+        is knowledge.return_value
+    )
+    wrapper = providers["agno.vectordb.langchaindb"].LangChainVectorDb
+    assert knowledge.call_args.kwargs["vector_db"] is wrapper.return_value
+
+
+@pytest.mark.parametrize(
+    "path", [RAG / "agentic_rag_infinity_reranker.py"], ids=lambda p: p.stem
+)
+def test_infinity_does_not_claim_success_when_scoring_fails(path, providers):
+    knowledge = providers["agno.knowledge.knowledge"].Knowledge.return_value
+    knowledge.search.return_value = [MagicMock(reranking_score=None)]
+    with pytest.raises(RuntimeError, match="No reranking scores"):
+        runpy.run_path(str(path), run_name="__main__")
+    providers["agno.agent"].Agent.assert_not_called()

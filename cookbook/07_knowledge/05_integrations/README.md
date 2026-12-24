@@ -4,8 +4,8 @@ Specific reader, cloud storage, and vector database integrations.
 
 ## Prerequisites
 
-1. Run Qdrant: `./cookbook/scripts/run_qdrant.sh`
-2. Set `OPENAI_API_KEY` environment variable
+1. For examples using a local Qdrant server, run `./cookbook/scripts/run_qdrant.sh`.
+2. Set `OPENAI_API_KEY` for examples using OpenAI.
 3. For cloud: set provider-specific credentials (see each file)
 4. For managed DBs: install provider packages (see each file)
 
@@ -26,13 +26,20 @@ Specific reader, cloud storage, and vector database integrations.
 | [cloud/03_gcp.py](./cloud/03_gcp.py) | Google Cloud Storage |
 | [cloud/04_sharepoint.py](./cloud/04_sharepoint.py) | SharePoint |
 
-## Vector Databases
+## Retrieval integrations
+
+See [RAG integrations](rag/README.md) for Infinity, LightRAG and LangChain examples.
+
+## Vector databases
+
+See [setup and storage details](vector_dbs/README.md) before starting a server.
+
 
 | File | Databases |
 |------|-----------|
-| [vector_dbs/01_qdrant.py](./vector_dbs/01_qdrant.py) | Qdrant (recommended for production) |
+| [vector_dbs/01_qdrant.py](./vector_dbs/01_qdrant.py) | Qdrant vector and hybrid search |
 | [vector_dbs/02_local.py](./vector_dbs/02_local.py) | ChromaDB + LanceDB (local development) |
-| [vector_dbs/03_managed.py](./vector_dbs/03_managed.py) | Pinecone + PgVector (managed/production) |
+| [vector_dbs/03_managed.py](./vector_dbs/03_managed.py) | Pinecone namespaces |
 | [vector_dbs/04_pgvector.py](./vector_dbs/04_pgvector.py) | PgVector (PostgreSQL) |
 | [vector_dbs/05_scylladb.py](./vector_dbs/05_scylladb.py) | ScyllaDB |
 
