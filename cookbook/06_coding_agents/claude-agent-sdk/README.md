@@ -279,11 +279,36 @@ This check is not an atomic claim across agent instances or replicas. Simultaneo
 
 A run row left pending or running by a crash keeps its session busy until that run is cancelled. The durable queue sweeps crashed queued runs on its own; cancel an orphaned background run through the run cancellation endpoint. With the built-in Postgres, Redis or in-memory queue store, durably queued turns on one session are admitted one at a time in the order the store accepted them: a waiting turn stays queued and spends no attempt or worker slot until the active turn finishes (see `cookbook/05_agent_os/background_tasks/queue_per_session.py`). A third-party queue store that does not advertise `serializes_sessions = True` falls back to re-driving a busy turn after the retry delay, where attempts can run out before the active turn finishes. Direct, non-queued calls on the same session are not admitted this way; serialize those in the application.
 
-AgentOS answers the refused turn with 409 and keeps the client's keep-alive connection open, so a pooled HTTP client is not torn down by a routine conflict. `session_busy_agentos.py` serves an agent in-process, starts a long turn, sends two more turns for the session over one connection while it runs (both 409 on that connection) and one after it finished (200).
+### Try two turns in the same session
+
+Start [the local server](session_busy_agentos.py) with the Claude setup above. This example disables Claude's tools. Keep the unauthenticated server on loopback. Each accepted turn can incur charges.
 
 ```bash
-.venvs/demo/bin/python cookbook/06_coding_agents/claude-agent-sdk/session_busy_agentos.py
+uv pip install "agno[os]"
+python cookbook/06_coding_agents/claude-agent-sdk/session_busy_agentos.py
 ```
+
+From another terminal, start a background run and immediately ask a follow-up. Both requests use the same session ID.
+
+```bash
+curl -i http://127.0.0.1:7777/agents/claude/runs \
+  -F 'session_id=garden' -F 'stream=false' -F 'background=true' \
+  -F 'message=Write a twelve-week guide to growing tomatoes in pots.'
+
+curl -i http://127.0.0.1:7777/agents/claude/runs \
+  -F 'session_id=garden' -F 'stream=false' \
+  -F 'message=What supplies should I buy for the first week?'
+```
+
+The first response returns HTTP 202 and a run ID. If the first turn is still running, the second returns HTTP 409 with `session_busy`. AgentOS keeps the connection open. If the first turn has already finished, the follow-up can succeed immediately.
+
+Replace `RUN_ID` with the ID from the first response to check progress.
+
+```bash
+curl 'http://127.0.0.1:7777/agents/claude/runs/RUN_ID?session_id=garden'
+```
+
+After `COMPLETED`, retry any refused follow-up. Look for HTTP 200 and a list of supplies. Stop the server with Ctrl+C. Agno keeps run state in memory for this process. Claude may retain its own transcript.
 
 ## Structured output
 

@@ -1,5 +1,15 @@
 # Claude cookbook test log
 
+### session_busy_agentos.py (2026-12-24)
+
+**Status:** PASS (offline)
+
+**Description:** Loaded the app and checked the direct server entry point for `cookbook/06_coding_agents/claude-agent-sdk/session_busy_agentos.py` twice per environment. Held the Claude adapter at a local gate while issuing two more requests in the same session. No live Claude runs.
+
+**Result:** The background run returned 202. Both overlapping requests returned 409 with `session_busy` before reaching the adapter. After a completed status, the retry returned 200. The two framework test files passed all 24 cases, including repeated conflicts and a successful retry on one real loopback connection.
+
+---
+
 ### metrics_agentos.py · 2026-12-24
 
 **PASS local** — Ran the entry point for `.venvs/demo/bin/python cookbook/06_coding_agents/claude-agent-sdk/metrics_agentos.py` in development and demo with Uvicorn on an ephemeral loopback port, temporary files and the framework's scripted SDK fixtures. The local server returned usage for JSON and streamed requests. The session and list agreed on 16 simulated tokens. An explicit refresh showed two runs and model usage. Replayed the README curl commands separately. The import created no app or database. Live SDK calls were not run.
