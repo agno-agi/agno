@@ -213,3 +213,13 @@ def test_malformed_batch_stops_before_execution(examples: Path, extra: str) -> N
     assert result.exit_code == 2
     assert "batch.txt" in result.output
     assert not list(examples.glob("*.ran"))
+
+
+def test_batch_rejects_aliased_test_client(examples: Path) -> None:
+    (examples / "local.py").write_text(
+        "from fastapi.testclient import TestClient as Local\n"
+        'if __name__ == "__main__":\n    Local(app)\n'
+    )
+    result = cli.invoke(runner.app, [str(examples), "--dry-run"])
+    assert result.exit_code == 0
+    assert "in-process test client" in result.output

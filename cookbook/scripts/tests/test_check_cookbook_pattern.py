@@ -250,3 +250,54 @@ if __name__ == "__main__":
         encoding="utf-8",
     )
     assert not checker.validate_file(script)
+
+
+@pytest.mark.parametrize(
+    ("setup", "call"),
+    [
+        ("from fastapi.testclient import TestClient", "TestClient(app)"),
+        ("from starlette.testclient import TestClient as Local", "Local(app)"),
+        ("import httpx as http", "http.ASGITransport(app=app)"),
+        ("from httpx import ASGITransport as Local", "Local(app=app)"),
+    ],
+)
+def test_reject_in_process_client_inside_helper(
+    tmp_path: Path, setup: str, call: str
+) -> None:
+    path = tmp_path / "server.py"
+    path.write_text(
+        f'"""Local server."""\n{setup}\n\ndef run():\n    {call}\n\n'
+        'if __name__ == "__main__":\n    run()\n'
+    )
+    assert [(v.code, v.line) for v in checker.validate_file(path)] == [
+        ("in_process_client", 5)
+    ]
+
+
+def test_allow_protocol_client_and_mentions_of_test_tools(tmp_path: Path) -> None:
+    path = tmp_path / "client.py"
+    path.write_text(
+        '"""Connect to a running server without TestClient or ASGITransport."""\n'
+        'import httpx\nif __name__ == "__main__":\n    print(httpx.Client().get("http://localhost:7777/health"))\n'
+    )
+    assert not checker.validate_file(path)
+
+
+def test_cookbooks_leave_in_process_clients_in_the_test_suite() -> None:
+    root = CHECKER_PATH.parents[1]
+    found = []
+    for path in sorted(root.rglob("*.py")):
+        if path.is_symlink() or path.is_relative_to(CHECKER_PATH.parent):
+            continue
+        if any(
+            part.startswith(".") or part in {"venv", "site-packages"}
+            for part in path.relative_to(root).parts
+        ):
+            continue
+        text = path.read_text(encoding="utf-8")
+        if "TestClient" not in text and "ASGITransport" not in text:
+            continue
+        for violation in checker.validate_file(path):
+            if violation.code == "in_process_client":
+                found.append(f"{path.relative_to(root)}:{violation.line}")
+    assert not found, f"Move in-process HTTP checks to libs/agno/tests: {found}"

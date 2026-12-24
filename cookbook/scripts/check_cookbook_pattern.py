@@ -131,6 +131,28 @@ class ImportCalls(ast.NodeVisitor):
         self.generic_visit(node)
 
 
+def in_process_clients(tree: ast.Module) -> list[ast.Call]:
+    """Find in-process HTTP clients, even inside a main guard or helper."""
+    names = {"TestClient", "ASGITransport"}
+    aliases = {
+        alias.asname
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom)
+        for alias in node.names
+        if alias.name in names and alias.asname
+    }
+    constructors = names | aliases
+    return [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and (
+            (isinstance(node.func, ast.Name) and node.func.id in constructors)
+            or (isinstance(node.func, ast.Attribute) and node.func.attr in names)
+        )
+    ]
+
+
 def validate_file(path: Path) -> list[Violation]:
     violations: list[Violation] = []
     text = path.read_text(encoding="utf-8")
@@ -185,6 +207,16 @@ def validate_file(path: Path) -> list[Violation]:
                     message="Put the runnable example inside the main guard.",
                 )
             )
+
+    for call in in_process_clients(tree):
+        violations.append(
+            Violation(
+                path=path.as_posix(),
+                line=call.lineno,
+                code="in_process_client",
+                message="Move the test client to libs/agno/tests and show how to run the server in the cookbook.",
+            )
+        )
 
     visitor = ImportCalls()
     visitor.visit(tree)

@@ -36,6 +36,8 @@ An execution with no eligible files, a timeout, a failed process, or a recognize
 2. Add one line per script to [batch.txt](batch.txt). Use `local` for offline scripts with disposable state or `model` for bounded model calls. Follow the mode with a path relative to `cookbook/` and a short description of expected effects.
 3. Run the preview and `python -m pytest cookbook/scripts/tests/test_cookbook_runner.py`. The tests check listed paths and use temporary scripts for execution.
 
+Keep in-process clients such as FastAPI's `TestClient` and HTTPX's `ASGITransport` in `libs/agno/tests`. The offline tooling tests check for both across the cookbook. Client tutorials can still use a real SDK or send requests to a running server.
+
 Recheck the list whenever a script or dependency changes. The runner and pattern checker detect common operations at import time,
 including model runs, file writes, HTTP requests, knowledge inserts and
 provider uploads. They inspect source code and cannot follow every alias

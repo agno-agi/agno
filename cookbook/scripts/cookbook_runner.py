@@ -34,9 +34,9 @@ from rich.table import Table
 from rich.text import Text
 
 if __package__:
-    from .check_cookbook_pattern import ImportCalls, is_main_guard
+    from .check_cookbook_pattern import ImportCalls, in_process_clients, is_main_guard
 else:
-    from check_cookbook_pattern import ImportCalls, is_main_guard
+    from check_cookbook_pattern import ImportCalls, in_process_clients, is_main_guard
 
 COOKBOOK = Path(__file__).resolve().parents[1]
 BATCH_FILE = Path(__file__).with_name("batch.txt")
@@ -128,6 +128,8 @@ def _check_entry(script: Path, mode: str) -> Optional[str]:
     visitor.visit(tree)
     if visitor.calls:
         return "work at import time"
+    if in_process_clients(tree):
+        return "requires individual review (in-process test client)"
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
@@ -138,8 +140,6 @@ def _check_entry(script: Path, mode: str) -> Optional[str]:
             "ask",
             "serve",
             "cli_app",
-            "TestClient",
-            "ASGITransport",
             "drop",
             "drop_table",
         }:
