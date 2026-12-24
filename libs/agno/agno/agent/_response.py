@@ -919,7 +919,7 @@ def convert_response_to_structured_format(
                     if isinstance(run_response, RunOutput):
                         run_response.content_type = "dict"
                 else:
-                    log_warning("Failed to parse JSON response against the provided output schema.")
+                    raise ValueError("Failed to parse JSON response against the provided output schema.")
         # If the output schema is a Pydantic model and parse_response is True, parse it into a BaseModel
         elif not isinstance(run_response.content, output_schema):
             if isinstance(run_response.content, str) and agent.parse_response:
@@ -932,9 +932,13 @@ def convert_response_to_structured_format(
                         if isinstance(run_response, RunOutput):
                             run_response.content_type = output_schema.__name__
                     else:
-                        log_warning("Failed to convert response to output_schema")
+                        raise ValueError(
+                            f"Failed to parse response against output_schema {output_schema.__name__}"
+                        )
+                except ValueError:
+                    raise
                 except Exception as e:
-                    log_warning(f"Failed to convert response to output model: {str(e)}")
+                    raise ValueError(f"Failed to convert response to output model: {str(e)}") from e
             else:
                 log_warning("Something went wrong. Run response content is not a string")
 
