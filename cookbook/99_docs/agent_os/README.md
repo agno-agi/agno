@@ -202,3 +202,20 @@ In a second terminal, try a single paid request before creating a weekly schedul
 curl -fsS http://127.0.0.1:7777/agents/ticket-review/runs \
   -F 'message=List only tickets open for more than seven days.' -F stream=false
 ```
+
+## A documentation assistant over MCP
+
+[Serve a documentation assistant](mcp_server.py) for the [MCP guide](https://docs.agno.com/agent-os/mcp/mcp). Set `OPENAI_API_KEY`. The server connects to the public Agno Docs MCP server for search. Questions can incur model charges. SQLite persists sessions under `tmp/docs_agent.db`. Only send public sample questions.
+
+```bash
+uv pip install -e 'libs/agno[os,mcp,sqlite]' openai
+python cookbook/99_docs/agent_os/mcp_server.py
+```
+
+Open the [server card](http://127.0.0.1:7777/mcp/server-card). The default tools include `run_agent`. Connect your MCP client to `http://127.0.0.1:7777/mcp` and ask `docs-agent` how to give an agent a tool. Check the source link in the answer.
+
+Stop the server. Run it again to publish a single tool called `ask_docs`. It takes a `message` and needs no agent ID.
+
+```bash
+python cookbook/99_docs/agent_os/mcp_server.py --as-tool
+```

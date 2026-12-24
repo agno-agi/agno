@@ -137,3 +137,13 @@ Ruff formatting, lint and import order, scoped mypy and the cookbook pattern che
 **Result:** The scheduler started and stopped. The client created, read and deleted a weekly schedule. Only ticket 42 exceeded seven days in the sample tool. No live model call, PostgreSQL server or scheduled execution was tested.
 
 ---
+
+### mcp_server.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/99_docs/agent_os/mcp_server.py` in each environment with a local search function and simulated OpenAI responses.
+
+**Result:** The default card showed eight tools and the second exposed only ask_docs. Requests to run_agent and ask_docs each used the search fixture before returning a linked answer. The real upstream MCP connection was blocked offline, so card availability alone cannot confirm that search works.
+
+---
