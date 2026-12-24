@@ -65,7 +65,7 @@ Driving a pause and continue over HTTP is shown for teams in
 
 ### `background_run.py`
 
-Terminal 1:
+Set `OPENAI_API_KEY` on the server. Each question can incur charges and creates a fresh session in `tmp/agent_os_background_run.db`.
 
 ```bash
 .venvs/demo/bin/python cookbook/05_agent_os/04_run_lifecycle/background_run.py
@@ -78,8 +78,9 @@ Terminal 2:
 ```
 
 The client explicitly sends `background=true`, `stream=false`, and a
-`session_id`. AgentOS returns HTTP 202 with `PENDING`; the client then polls
-`GET /agents/{agent_id}/runs/{run_id}?session_id=...` until completion.
+`session_id`. AgentOS returns HTTP 202 with `PENDING`. The client polls
+`GET /agents/{agent_id}/runs/{run_id}?session_id=...` and prints the saved answer.
+Run the client again and compare both IDs. Stop the server with Ctrl+C.
 
 A database on the served agent is required because the detached task and poll
 request use persisted run state. This mode does not support remote agents.

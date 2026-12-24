@@ -1,5 +1,25 @@
 # Test Log: 04_run_lifecycle
 
+### background_run.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/04_run_lifecycle/background_run.py`. Start the server, then run the same file with `--demo` twice.
+
+**Result:** Both environments returned HTTP 202 and PENDING, then retrieved a completed reply over loopback. The two sessions were distinct and persisted in temporary SQLite. Checked timeout and error paths separately with synthetic responses. Model calls were intercepted.
+
+---
+
+### cancel_run.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/04_run_lifecycle/cancel_run.py`. Run the same two-terminal flow with an immediate and a delayed model response.
+
+**Result:** In both environments a fast response finished before cancellation. The delayed request reached CANCELLED with cancellation stage EXECUTING. The client read the stored state instead of assuming cancellation succeeded. The timeout and saved error paths passed. No live model calls.
+
+---
+
 ### sse_reconnect.py
 
 **Status:** PASS (offline, 24 December 2026)

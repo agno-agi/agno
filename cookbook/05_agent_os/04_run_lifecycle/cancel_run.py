@@ -1,136 +1,80 @@
-"""
-Cancel a background AgentOS run
-===============================
+"""Request cancellation and see which state AgentOS saved.
 
-Start a long non-streaming background run, cancel it through the nested run
-route, and poll until the stored run reaches a terminal state.
-
-Prerequisites: OPENAI_API_KEY
-Run: .venvs/demo/bin/python cookbook/05_agent_os/04_run_lifecycle/cancel_run.py
-Try: Run this file with --demo in another terminal
+Set OPENAI_API_KEY and start this server. Run the same file in another
+terminal with --demo to start and cancel a run.
 """
 
 import argparse
-import asyncio
 import time
-from typing import Any
 
 import httpx
+import uvicorn
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
 from agno.os import AgentOS
+from fastapi import FastAPI
 
 BASE_URL = "http://127.0.0.1:7777"
 AGENT_ID = "cancellable-agent"
-TERMINAL_STATUSES = {"CANCELLED", "COMPLETED", "ERROR"}
-
-db = SqliteDb(
-    id="cancel-run-db",
-    db_file="tmp/agent_os_cancel_run.db",
-)
-
-cancellable_agent = Agent(
-    id=AGENT_ID,
-    name="Cancellable Agent",
-    model="openai:gpt-6.1-terra",
-    db=db,
-    instructions="Follow the requested outline carefully and write every requested section.",
-)
-
-agent_os = AgentOS(
-    id="cancel-run-os",
-    agents=[cancellable_agent],
-)
-app = agent_os.get_app()
+RUNS = f"/agents/{AGENT_ID}/runs"
 
 
-async def poll_run(
-    client: httpx.AsyncClient,
-    run_id: str,
-    session_id: str,
-    timeout_seconds: float = 120.0,
-) -> dict[str, Any]:
-    """Poll one nested run route until it reaches a terminal status."""
-    deadline = time.monotonic() + timeout_seconds
-    last_status: str | None = None
-
-    while time.monotonic() < deadline:
-        response = await client.get(
-            f"/agents/{AGENT_ID}/runs/{run_id}",
-            params={"session_id": session_id},
-        )
-        response.raise_for_status()
-        run = response.json()
-        if run["status"] != last_status:
-            # Older stored runs may not include a cancellation stage.
-            stage = run.get("cancellation_stage")
-            print(
-                f"Polled status: {run['status']}"
-                + (f" (cancellation_stage={stage})" if stage else "")
-            )
-            last_status = run["status"]
-        if run["status"] in TERMINAL_STATUSES:
-            return run
-        await asyncio.sleep(0.25)
-
-    raise TimeoutError(f"Run {run_id} did not stop within {timeout_seconds} seconds")
+def app() -> FastAPI:
+    agent = Agent(
+        id=AGENT_ID,
+        name="Cancellable Agent",
+        model="openai:gpt-6.1-terra",
+        db=SqliteDb(id="cancel-run-db", db_file="tmp/agent_os_cancel_run.db"),
+    )
+    return AgentOS(id="cancel-run-os", agents=[agent]).get_app()
 
 
-async def run_demo() -> None:
-    """Start, cancel, and poll a database-backed run."""
-    async with httpx.AsyncClient(base_url=BASE_URL, timeout=120.0) as client:
-        response = await client.post(
-            f"/agents/{AGENT_ID}/runs",
+def run_demo() -> None:
+    with httpx.Client(base_url=BASE_URL, timeout=30) as client:
+        response = client.post(
+            RUNS,
             data={
-                "message": (
-                    "Write a detailed five-section field guide to reliable agent systems. "
-                    "Use one substantial paragraph per section and stay under 500 words."
-                ),
+                "message": "Write a short field guide to observing a meteor shower, with five practical tips.",
                 "background": "true",
                 "stream": "false",
             },
         )
-        if response.status_code != 202:
-            raise RuntimeError(
-                f"Expected HTTP 202 for a background run, got {response.status_code}: {response.text}"
-            )
+        response.raise_for_status()
+        run = response.json()
+        path = f"{RUNS}/{run['run_id']}"
+        params = {"session_id": run["session_id"]}
+        print(f"HTTP {response.status_code}: {run['status']}")
+        print("Run:", run["run_id"], "Session:", run["session_id"])
 
-        accepted = response.json()
-        if accepted["status"] != "PENDING":
-            raise RuntimeError(
-                f"Expected initial PENDING status, got {accepted['status']}"
-            )
+        # The server can accept the request before cancellation takes effect.
+        cancellation = client.post(f"{path}/cancel", params=params)
+        cancellation.raise_for_status()
+        print("Cancellation requested.")
 
-        run_id = accepted["run_id"]
-        session_id = accepted["session_id"]
-        print(f"Accepted: HTTP {response.status_code}, status=PENDING")
-        print(f"Run ID: {run_id}")
-        print(f"Session ID: {session_id}")
+        deadline = time.monotonic() + 120
+        while run["status"] in {"PENDING", "RUNNING"}:
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"Stopped waiting for {run['run_id']}.")
+            time.sleep(0.5)
+            response = client.get(path, params=params)
+            response.raise_for_status()
+            run = response.json()
 
-        cancel_response = await client.post(
-            f"/agents/{AGENT_ID}/runs/{run_id}/cancel",
-            params={"session_id": session_id},
-        )
-        cancel_response.raise_for_status()
-        print(f"Cancellation accepted: HTTP {cancel_response.status_code}")
-
-        final = await poll_run(client, run_id, session_id)
-        if final["status"] == "COMPLETED":
+        print("Saved status:", run["status"])
+        if run["status"] == "ERROR":
+            raise RuntimeError(run.get("content") or "The background run failed.")
+        if run.get("cancellation_stage"):
+            print("Cancellation stage:", run["cancellation_stage"])
+        if run["status"] == "COMPLETED":
             print("The run finished before cancellation took effect.")
-        elif final["status"] == "ERROR":
-            raise RuntimeError(f"Run {run_id} failed. Inspect its saved result.")
+        if run.get("content"):
+            print(run["content"])
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--demo",
-        action="store_true",
-        help="Call an AgentOS server already running at http://127.0.0.1:7777.",
-    )
-    args = parser.parse_args()
-
-    if args.demo:
-        asyncio.run(run_demo())
+    parser.add_argument("--demo", action="store_true", help="Call the running server.")
+    if parser.parse_args().demo:
+        run_demo()
     else:
-        agent_os.serve(app=app, host="127.0.0.1", port=7777)
+        uvicorn.run(app(), host="127.0.0.1", port=7777)
