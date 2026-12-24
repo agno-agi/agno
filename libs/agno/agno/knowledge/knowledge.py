@@ -70,6 +70,7 @@ from agno.tools._mocks import check_search
 from agno.utils.http import async_fetch_with_retry
 from agno.utils.knowledge import strict_user_id_kwarg
 from agno.utils.log import log_debug, log_error, log_info, log_warning
+from agno.utils.message import escape_stored_content
 from agno.utils.string import generate_id
 
 if TYPE_CHECKING:
@@ -5473,7 +5474,11 @@ Make sure to pass the filters as [Dict[str: Any]] to the tool. FOLLOW THIS STRUC
 
     def _get_agentic_filter_instructions(self, valid_filters: Set[str]) -> str:
         """Generate the agentic filter instructions for the given valid filters."""
-        valid_filters_str = ", ".join(valid_filters)
+        # Filter names are stored document metadata: escape region syntax so a
+        # crafted key cannot close <knowledge_base> and forge instructions.
+        valid_filters_str = ", ".join(
+            escape_stored_content(str(filter_name)) for filter_name in valid_filters
+        )
         return self._AGENTIC_FILTER_INSTRUCTION_TEMPLATE.format(valid_filters_str=valid_filters_str)
 
     def build_context(
