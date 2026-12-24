@@ -1,39 +1,57 @@
 # Harness agents as workflow steps
 
-Claude Code (`ClaudeAgent`) and Codex (`CodexAgent`) can run as steps of an Agno `Workflow`, next to
-native Agno agents and teams. Use one as a step's agent, or list it directly in `steps`, `Parallel`,
-`Loop`, `Condition` or `Router`, as you would an Agno agent.
+A workflow can pass a coding agent’s result to the next step, route a request or run independent reviews in parallel. Start with a shipping policy. Does an order of exactly $100 qualify for free shipping?
 
-```python
-from agno.agents.claude import ClaudeAgent
-from agno.workflow import Parallel, Step, Workflow
+Follow the [Claude setup](../claude-agent-sdk/README.md) and set `OPENAI_API_KEY` for the Agno writer. For examples with Codex, also follow the [Codex setup](../codex/README.md). Model calls can incur charges.
 
-engineer = ClaudeAgent(id="claude-engineer", name="Claude Engineer", cwd="/path/to/project", db=db)
-workflow = Workflow(
-    steps=[Step(name="build", agent=engineer), Parallel(claude_reviewer, codex_reviewer), Step(name="summary", agent=writer)],
-    db=db,
-)
-workflow.run("Add a test for the 100 dollar boundary", session_id="build")
+From the repository root, run the first example in your activated environment.
+
+```bash
+python cookbook/06_coding_agents/harness_workflows/claude_step.py
 ```
+
+Look for a proposed test where `shipping_fee(100)` returns `0`. On the second turn, check whether Claude remembers that case. The script uses a temporary copy of the [sample project](../sample_project/README.md) and deletes that copy and its SQLite database when it exits.
 
 ## Cookbooks
 
-| Cookbook | What it shows |
+| Example | What to look for |
 |---|---|
-| [`claude_step.py`](claude_step.py) | Claude Code writes and runs a test, then an Agno agent summarises; a second run of the session asks Claude about the file it wrote, and it answers from its own conversation. |
-| [`parallel_review.py`](parallel_review.py) | Claude Code and Codex review the same code in a `Parallel`, each in its own conversation, and an Agno agent merges the reviews. |
-| [`loop_until_green.py`](loop_until_green.py) | A `Loop` runs Claude Code until it reports that the tests pass. |
-| [`router_step.py`](router_step.py) | A `Router` sends change requests to Claude Code and questions to Codex. |
-| [`sandboxed_step.py`](sandboxed_step.py) | Claude Code in its own Docker container as a step: across two runs of a session it writes a file, then edits the same file on its computer. |
-| [`workflow_agentos.py`](workflow_agentos.py) | A build, review and summary workflow behind AgentOS. The workflow page shows each step's agent, and the harness agents are also served on their own. |
+| [claude_step.py](claude_step.py) | A writer summarizes a test proposed by Claude. A follow-up asks Claude to recall the subtotal. |
+| [parallel_review.py](parallel_review.py) | Claude and Codex review shipping.py in parallel. An editor combines their findings. |
+| [router_step.py](router_step.py) | Send a shipping question to Codex, then route a suggested docstring change to Claude. |
+| [loop_until_green.py](loop_until_green.py) | Let Claude edit and run tests until it reports success or reaches the iteration limit. See the precautions below. |
+| [workflow_agentos.py](workflow_agentos.py) | Serve the proposal, review and summary steps as one workflow. |
+| [sandboxed_step.py](sandboxed_step.py) | Save and update a note across two workflow runs in Docker. |
+
+The local review examples give Claude only the Read tool and configure Codex for read-only access with approvals denied. They return suggestions as text. A working directory cannot isolate a local SDK. Use a disposable development environment with no sensitive files.
+
+## Serve the workflow locally
 
 ```bash
-export OPENAI_API_KEY=...          # Codex and the Agno steps
-export CLAUDE_CODE_OAUTH_TOKEN=... # or ANTHROPIC_API_KEY, for Claude Code
-.venvs/demo/bin/python cookbook/06_coding_agents/harness_workflows/claude_step.py
+python cookbook/06_coding_agents/harness_workflows/workflow_agentos.py
 ```
 
-Each cookbook works on a temporary copy of the [sample project](../sample_project/README.md), since Claude edits files there. The sandboxed cookbook also needs the runtime image and Postgres (see its docstring and the [sandbox README](../sandbox/README.md)).
+In another terminal, send a request to the loopback server.
+
+```bash
+curl http://127.0.0.1:7777/workflows/build-and-review/runs \
+  -F session_id=shipping -F stream=false \
+  -F message='Propose a test for the $100 threshold in shipping.py, review it and summarize.'
+```
+
+The response should explain the test and its expected result. You can also address `/agents/claude-engineer/runs` and `/agents/codex-reviewer/runs` directly. To build the app in Python, use `create_agent_os().get_app()`. Keep this unauthenticated server on loopback. Stop it with Ctrl+C to release its temporary project and database.
+
+## Carry a file across Docker turns
+
+Use a local Docker daemon and an isolated development PostgreSQL database. Export `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` for Claude inside the container. Follow the [Docker setup](../sandbox/README.md) and start the local database only if needed.
+
+```bash
+python cookbook/06_coding_agents/sandbox/build_image.py --tag agno-sandbox:local
+./cookbook/scripts/run_pgvector.sh
+python cookbook/06_coding_agents/harness_workflows/sandboxed_step.py
+```
+
+Claude gets Read and Write inside Docker. It writes `handoff.txt` and then updates it in the same session. Check for Bluebird, “check shipping” and “check returns” in the second answer. The examples retain state in PostgreSQL and checkpoints in `~/.agno/sandbox/checkpoints`. Use `AGNO_SANDBOX_DB_URL` for another database, `AGNO_SANDBOX_IMAGE` for another runtime image or `AGNO_SANDBOX_SUBNET` if the default subnet overlaps an existing network.
 
 ## Stop a loop after a passing test report
 
@@ -58,7 +76,3 @@ Look for a corrected threshold of 100 in the final test. The loop stops when the
 
 - Workflows saved as Studio components cannot reference a harness agent as a step yet.
 - A harness step does not receive the workflow's run metadata; Agno agents read it from the run context, which harness agents ignore.
-
-## Local server
-
-Running `workflow_agentos.py` creates a fresh copy of the shipping project with local SQLite storage. To build the same app programmatically, call `create_agent_os().get_app()`. Keep the server on loopback and use a disposable development environment. The coding agents can edit files and run commands with your permissions.

@@ -1,23 +1,14 @@
-"""
-A Harness Workflow behind AgentOS
-=================================
-Serves a workflow in which Claude Code writes a test, Codex reviews it and an Agno agent
-summarises both. The workflow's page in the AgentOS UI shows each step's agent, and the
-Claude and Codex agents are also served on their own: running them directly saves their
-runs in their own sessions, separate from the workflow's.
+"""Serve a three-step review workflow and its two coding agents.
 
-    .venvs/demo/bin/python cookbook/06_coding_agents/harness_workflows/workflow_agentos.py
-    curl -N -X POST localhost:7777/workflows/build-and-review/runs \\
-        -F message="Add a test for the 100 dollar boundary" -F stream=true
-
-Requires OPENAI_API_KEY (Codex and the summary step) and ANTHROPIC_API_KEY or
-CLAUDE_CODE_OAUTH_TOKEN (Claude Code). See README.md.
+The local agents inspect a temporary copy of the shipping project.
+See README.md for setup and the expected results.
 """
 
 import os
 import shutil
-import tempfile
+from contextlib import asynccontextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
 from agno.agents.claude import ClaudeAgent
@@ -25,38 +16,43 @@ from agno.agents.codex import CodexAgent
 from agno.db.sqlite import SqliteDb
 from agno.os import AgentOS
 from agno.workflow import Step, Workflow
+from fastapi import FastAPI
 
 
 def create_agent_os() -> AgentOS:
-    """Give this server a fresh project copy and local session storage."""
-    # ---------------------------------------------------------------------------
-    # Configure the Example
-    # ---------------------------------------------------------------------------
-    workspace = Path(tempfile.mkdtemp(prefix="harness-workflow-os-"))
-    shutil.copytree(
-        Path(__file__).resolve().parents[1] / "sample_project",
-        workspace,
-        dirs_exist_ok=True,
-    )
-    db = SqliteDb(db_file=str(workspace / "workflow.db"))
+    temp = TemporaryDirectory()
+    folder = temp.name
+    workspace = Path(folder) / "project"
+    shutil.copytree(Path(__file__).resolve().parents[1] / "sample_project", workspace)
+    db = SqliteDb(db_file=f"{folder}/runs.db")
 
-    # ---------------------------------------------------------------------------
-    # Create the Workflow
-    # ---------------------------------------------------------------------------
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        try:
+            yield
+        finally:
+            db.close()
+            temp.cleanup()
+
     engineer = ClaudeAgent(
         id="claude-engineer",
         name="Claude Engineer",
-        description="Writes and runs Python tests in the project",
-        model="claude-sonnet-4-6",
+        description="Reads shipping.py and proposes test cases in text",
+        model="claude-sonnet-5-5",
         cwd=str(workspace),
-        permission_mode="bypassPermissions",
+        system_prompt=f"Use Read to inspect files in {workspace}. Return proposed changes as text.",
+        tools=["Read"],
+        allowed_tools=["Read"],
+        permission_mode="dontAsk",
+        setting_sources=[],
+        strict_mcp_config=True,
         db=db,
     )
     reviewer = CodexAgent(
         id="codex-reviewer",
         name="Codex Reviewer",
-        description="Reviews code and tests read-only; never edits files",
-        model=os.getenv("CODEX_MODEL", "gpt-5.6-luna"),
+        description="Checks proposed cases against shipping.py without changing files",
+        model=os.getenv("CODEX_MODEL", "gpt-6.1-terra"),
         cwd=str(workspace),
         sandbox_mode="read-only",
         approval_mode="deny_all",
@@ -67,7 +63,7 @@ def create_agent_os() -> AgentOS:
         id="writer",
         name="Writer",
         model="openai:gpt-6.1-terra",
-        instructions="Summarise the change and the review in three short lines for a product manager.",
+        instructions="Summarize the proposed test and review in three short lines for a product manager.",
     )
     workflow = Workflow(
         id="build-and-review",
@@ -80,14 +76,12 @@ def create_agent_os() -> AgentOS:
         db=db,
     )
 
-    # ---------------------------------------------------------------------------
-    # Create AgentOS
-    # ---------------------------------------------------------------------------
     return AgentOS(
         id="harness-workflows",
         agents=[engineer, reviewer],
         workflows=[workflow],
         telemetry=False,
+        lifespan=lifespan,
     )
 
 

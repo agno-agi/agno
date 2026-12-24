@@ -1,37 +1,68 @@
 # Harness agents as team members
 
-Claude Code (`ClaudeAgent`) and Codex (`CodexAgent`) can be members of an Agno `Team`, next to
-native Agno agents. The leader is a normal Agno model that decides what to delegate; each harness
-does its share with its own model, tools and workspace; the team collects every member's run as it
-does for any member.
+An Agno leader delegates tasks to coding agents and a writer. Start with a shipping policy. Does an order of exactly $100 qualify for free shipping?
 
-```python
-from agno.agents.claude import ClaudeAgent
-from agno.team import Team
+Follow the [Claude setup](../claude-agent-sdk/README.md) and set `OPENAI_API_KEY` for the leader and writer. For examples with Codex, also follow the [Codex setup](../codex/README.md). Model calls can incur charges.
 
-engineer = ClaudeAgent(id="claude-engineer", name="Claude Engineer", role="Writes and runs code", cwd="/path/to/project", db=db)
-team = Team(model="openai:gpt-6.1-terra", members=[engineer, writer], add_history_to_context=True, db=db)
-team.run("Add a test for the 100 dollar boundary and run it", session_id="review")
+From the repository root, run the first example in your activated environment.
+
+```bash
+python cookbook/06_coding_agents/harness_teams/claude_member.py
 ```
+
+Look for a proposed test where `shipping_fee(100)` returns `0`. On the second turn, check whether Claude remembers that case. The script uses a temporary copy of the [sample project](../sample_project/README.md) and deletes that copy and its SQLite database when it exits.
 
 ## Cookbooks
 
-| Cookbook | What it shows |
+| Example | What to look for |
 |---|---|
-| [`claude_member.py`](claude_member.py) | Claude Code writes and runs a test for the leader; a second turn asks it about the file it made, and it answers from its own conversation. |
-| [`codex_member.py`](codex_member.py) | Codex reviews the project read-only; a follow-up turn goes back to Codex, which continues the same thread. |
-| [`mixed_team.py`](mixed_team.py) | Claude Code writes, Codex reviews and an Agno agent summarises, in one team run. |
-| [`team_agentos.py`](team_agentos.py) | A Claude Code, Codex and Agno team behind AgentOS, self-contained: the team page lists both harness members, and the leader involves only the members a request needs. |
-| [`sandboxed_member.py`](sandboxed_member.py) | Claude Code in its own Docker container as a team member: across two team turns it writes a file, then edits the same file on its computer. |
-| [`sandboxed_team_agentos.py`](sandboxed_team_agentos.py) | That team behind AgentOS with a durable queue on Postgres: a background team run is a queued job, and the leader delegates to the sandboxed member inside it. |
+| [claude_member.py](claude_member.py) | A Claude engineer proposes a test. An Agno writer explains the result. A follow-up asks the engineer to recall the case. |
+| [codex_member.py](codex_member.py) | Codex reads the original sample project. The team reuses the Codex thread and SQLite file in `harness_teams/tmp` across runs. |
+| [mixed_team.py](mixed_team.py) | Claude proposes tests for a $100 order and a negative subtotal. Codex checks them and a writer summarizes the review. |
+| [team_agentos.py](team_agentos.py) | Serve the mixed team and its members individually. |
+| [sandboxed_member.py](sandboxed_member.py) | Ask the engineer to save and update a note across two team turns in Docker. |
+| [sandboxed_team_agentos.py](sandboxed_team_agentos.py) | Run that team through a durable PostgreSQL queue. |
+
+The local review examples give Claude only the Read tool and configure Codex for read-only access with approvals denied. They return suggestions as text. A working directory cannot isolate a local SDK. Use a disposable development environment with no sensitive files.
+
+## Serve the team locally
 
 ```bash
-export OPENAI_API_KEY=...          # leader, Codex and the Agno writer
-export CLAUDE_CODE_OAUTH_TOKEN=... # or ANTHROPIC_API_KEY, for Claude Code
-.venvs/demo/bin/python cookbook/06_coding_agents/harness_teams/claude_member.py
+python cookbook/06_coding_agents/harness_teams/team_agentos.py
 ```
 
-The Claude cookbooks work on a temporary copy of the [sample project](../sample_project/README.md), since Claude edits files there; Codex reads the project in place, read-only. The sandboxed cookbooks also need the runtime image and Postgres (see their docstrings and the [sandbox README](../sandbox/README.md)).
+In another terminal, send a request to the loopback server.
+
+```bash
+curl http://127.0.0.1:7777/teams/mixed-team/runs \
+  -F session_id=shipping -F stream=false \
+  -F message='Propose a test for the $100 threshold in shipping.py, review it and summarize.'
+```
+
+The response should explain the test and its expected result. You can also address `/agents/claude-engineer/runs` and `/agents/codex-reviewer/runs` directly. To build the app in Python, use `create_agent_os().get_app()`. Keep this unauthenticated server on loopback. Stop it with Ctrl+C to release its temporary project and database.
+
+## Carry a file across Docker turns
+
+Use a local Docker daemon and an isolated development PostgreSQL database. Export `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` for Claude inside the container. The leader also needs `OPENAI_API_KEY`. Follow the [Docker setup](../sandbox/README.md) and start the local database only if needed.
+
+```bash
+python cookbook/06_coding_agents/sandbox/build_image.py --tag agno-sandbox:local
+./cookbook/scripts/run_pgvector.sh
+python cookbook/06_coding_agents/harness_teams/sandboxed_member.py
+```
+
+Claude gets Read and Write inside Docker. It writes `handoff.txt` and then updates it in the same session. Check for Bluebird, “check shipping” and “check returns” in the second answer. The examples retain state in PostgreSQL and checkpoints in `~/.agno/sandbox/checkpoints`. Use `AGNO_SANDBOX_DB_URL` for another database, `AGNO_SANDBOX_IMAGE` for another runtime image or `AGNO_SANDBOX_SUBNET` if the default subnet overlaps an existing network.
+
+For a queued request, start the Docker team server with `python cookbook/06_coding_agents/harness_teams/sandboxed_team_agentos.py`. Submit a new job from another terminal and replace `RUN_ID` in the second command with the returned run ID.
+
+```bash
+curl http://127.0.0.1:7777/teams/sandboxed-team/runs \
+  -F session_id=release-demo -F background=true -F stream=false \
+  -F message='Save a handoff note for Bluebird in release.txt and report its name.'
+curl 'http://127.0.0.1:7777/teams/sandboxed-team/runs/RUN_ID?session_id=release-demo'
+```
+
+Repeat the second request until the job finishes. Stop the server with Ctrl+C. The local checkpoint directory works for one host. Multiple replicas need a checkpoint store they can all access.
 
 ## How membership works
 
@@ -45,7 +76,3 @@ The Claude cookbooks work on a temporary copy of the [sample project](../sample_
 
 - Saving a team with harness members as a Studio component: the harness members are not serialized.
 - If a member's native conversation cannot be resumed, for example on another machine without Claude's database-backed transcript store, it starts a new conversation without the team history; the leader still passes the context it chooses in the task.
-
-## Local server
-
-Running `team_agentos.py` creates a fresh copy of the shipping project with local SQLite storage. To build the same app programmatically, call `create_agent_os().get_app()`. Keep the server on loopback and use a disposable development environment. The coding agents can edit files and run commands with your permissions.

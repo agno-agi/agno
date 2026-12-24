@@ -1,19 +1,14 @@
-"""
-Claude Code, Codex and an Agno Agent in One Team
-================================================
-Three members with different runtimes behind one leader: Claude Code writes a test,
-Codex reviews it read-only, and a native Agno agent writes the summary. The leader
-decides the order. Each harness keeps its own conversation for this session, so the
-two never mix, and every member run lands in the team's run as usual.
+"""Have Claude propose tests and Codex review them before the writer summarizes.
 
-Requires OPENAI_API_KEY (leader, Codex, writer) and ANTHROPIC_API_KEY or
-CLAUDE_CODE_OAUTH_TOKEN (Claude Code). See README.md.
+The local agents inspect a temporary copy of the shipping project.
+See README.md for setup and the expected results.
 """
 
 import os
 import shutil
-import tempfile
+from contextlib import closing
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
 from agno.agents.claude import ClaudeAgent
@@ -22,63 +17,64 @@ from agno.db.sqlite import SqliteDb
 from agno.team import Team
 
 if __name__ == "__main__":
-    # ---------------------------------------------------------------------------
-    # Configure the Example
-    # ---------------------------------------------------------------------------
-    workspace = Path(tempfile.mkdtemp(prefix="mixed-team-"))
-    shutil.copytree(
-        Path(__file__).resolve().parents[1] / "sample_project",
-        workspace,
-        dirs_exist_ok=True,
-    )
-    db = SqliteDb(db_file=str(workspace / "team.db"))
+    with (
+        TemporaryDirectory() as folder,
+        closing(SqliteDb(db_file=f"{folder}/runs.db")) as db,
+    ):
+        workspace = Path(folder) / "project"
+        shutil.copytree(
+            Path(__file__).resolve().parents[1] / "sample_project", workspace
+        )
 
-    # ---------------------------------------------------------------------------
-    # Create the Team
-    # ---------------------------------------------------------------------------
-    engineer = ClaudeAgent(
-        id="claude-engineer",
-        name="Claude Engineer",
-        role="Writes and runs Python tests in the project",
-        model="claude-sonnet-4-6",
-        cwd=str(workspace),
-        permission_mode="bypassPermissions",
-        db=db,
-    )
-    reviewer = CodexAgent(
-        id="codex-reviewer",
-        name="Codex Reviewer",
-        role="Reviews code and tests read-only; never edits files",
-        model=os.getenv("CODEX_MODEL", "gpt-5.6-luna"),
-        cwd=str(workspace),
-        sandbox_mode="read-only",
-        approval_mode="deny_all",
-        reasoning_effort="low",
-        db=db,
-    )
-    writer = Agent(
-        id="writer",
-        name="Writer",
-        role="Writes a three-line summary for a product manager",
-        model="openai:gpt-6.1-terra",
-    )
-    team = Team(
-        id="mixed-team",
-        name="Mixed Team",
-        model="openai:gpt-6.1-terra",
-        members=[engineer, reviewer, writer],
-        instructions="""First have the Claude Engineer write and run the test, then the Codex Reviewer review it, then the Writer summarise both. Keep your own final answer to the Writer's summary.""",
-        # The leader remembers earlier turns of the session, so a follow-up can refer to them.
-        add_history_to_context=True,
-        db=db,
-    )
+        engineer = ClaudeAgent(
+            id="claude-engineer",
+            name="Claude Engineer",
+            role="Reads shipping.py and proposes test cases in text",
+            model="claude-sonnet-5-5",
+            cwd=str(workspace),
+            system_prompt=f"Use Read to inspect files in {workspace}. Return proposed changes as text.",
+            tools=["Read"],
+            allowed_tools=["Read"],
+            permission_mode="dontAsk",
+            setting_sources=[],
+            strict_mcp_config=True,
+            db=db,
+        )
+        reviewer = CodexAgent(
+            id="codex-reviewer",
+            name="Codex Reviewer",
+            role="Checks proposed cases against shipping.py without changing files",
+            model=os.getenv("CODEX_MODEL", "gpt-6.1-terra"),
+            cwd=str(workspace),
+            sandbox_mode="read-only",
+            approval_mode="deny_all",
+            reasoning_effort="low",
+            db=db,
+        )
+        writer = Agent(
+            id="writer",
+            name="Writer",
+            role="Writes a three-line summary for a product manager",
+            model="openai:gpt-6.1-terra",
+        )
+        team = Team(
+            id="mixed-team",
+            name="Mixed Team",
+            model="openai:gpt-6.1-terra",
+            # Team also supports external agents at runtime.
+            members=[engineer, reviewer, writer],  # type: ignore[list-item]
+            instructions="""\
+Ask the Claude Engineer to read shipping.py and propose test cases.
+Send the proposal to the Codex Reviewer to check against the code.
+Ask the Writer to summarize the proposal and review.
+""",
+            add_history_to_context=True,
+            db=db,
+        )
 
-    # ---------------------------------------------------------------------------
-    # Run the Team
-    # ---------------------------------------------------------------------------
-    team.print_response(
-        "Add test_shipping.py covering the 100 dollar boundary and a negative subtotal for shipping.py.",
-        session_id="mixed-review",
-        stream=True,
-        show_member_responses=True,
-    )
+        team.print_response(
+            "Propose and review test cases for a $100 subtotal and a negative subtotal.",
+            session_id="mixed-review",
+            stream=True,
+            show_member_responses=True,
+        )

@@ -1,5 +1,57 @@
 # Test log: harness agents as team members
 
+### claude_member.py · 2026-12-24
+
+**Status:** PASS (offline)
+
+**Description:** Ran `cookbook/06_coding_agents/harness_teams/claude_member.py` in both development and demo with temporary SQLite storage and scripted model and SDK responses. The leader delegated both turns to Claude and the writer.
+
+**Result:** The second Claude turn resumed the first SDK session. The temporary project and SQLite file disappeared on exit. Live provider behavior remains unverified.
+
+---
+
+### mixed_team.py · 2026-12-24
+
+**Status:** PASS (offline)
+
+**Description:** Ran `cookbook/06_coding_agents/harness_teams/mixed_team.py` in both development and demo with temporary SQLite storage and scripted model and SDK responses. The scripted leader delegated a proposed test to Claude, Codex and the writer.
+
+**Result:** Both SDKs received requests. Claude had only Read and Codex used read-only permissions with escalation denied. Live provider behavior remains unverified.
+
+---
+
+### team_agentos.py · 2026-12-24
+
+**Status:** PASS (offline)
+
+**Description:** Ran `cookbook/06_coding_agents/harness_teams/team_agentos.py` in both development and demo with temporary SQLite storage and scripted model and SDK responses. Used the in-process app to fetch `/config` and post non-streaming runs for `mixed-team` and both coding agents.
+
+**Result:** All requests completed successfully. Shutdown removed the project and database. Live provider behavior remains unverified.
+
+---
+
+### sandboxed_member.py · 2026-12-24
+
+**Status:** PASS (offline)
+
+**Description:** Ran `cookbook/06_coding_agents/harness_teams/sandboxed_member.py` in both development and demo through configuration only. Docker, database connections and provider calls were disabled. Captured two team requests for the Docker handoff.
+
+**Result:** Both prompts used one session. The serialized Claude options include only Read and Write. No container or persistence behavior was exercised. Live provider behavior remains unverified.
+
+---
+
+### sandboxed_team_agentos.py · 2026-12-24
+
+**Status:** PASS (offline)
+
+**Description:** Ran `cookbook/06_coding_agents/harness_teams/sandboxed_team_agentos.py` in both development and demo through configuration only. Docker, database connections and provider calls were disabled. Built the app with a durable queue and inspected its team run route without starting the worker.
+
+**Result:** The queue and AgentOS used the same database object. No job was submitted or executed. Live provider behavior remains unverified.
+
+## Earlier runs
+
+The following entries describe previous versions of these examples.
+
 ### claude_member.py
 
 **Status:** PASS (claude-sonnet-4-6 member, gpt-5.6-luna leader and writer)

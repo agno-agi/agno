@@ -4,6 +4,58 @@
 
 **PASS offline** — Exercised `python cookbook/06_coding_agents/harness_workflows/loop_until_green.py` with temporary projects, real workflow and SQLite, and scripted Claude turns in development and demo. A first-turn success stopped after one step. A second-turn success resumed the original conversation. Three negative reports exhausted the loop. The script imported without creating files. The live agent and its tool commands were not run.
 
+### claude_step.py · 2026-12-24
+
+**Status:** PASS (offline)
+
+**Description:** Ran `cookbook/06_coding_agents/harness_workflows/claude_step.py` in both development and demo with temporary SQLite storage and scripted model and SDK responses. Ran the Claude and writer steps twice in one session.
+
+**Result:** The second step sequence resumed the first Claude conversation. The project and SQLite file were removed on exit. Live provider behavior remains unverified.
+
+---
+
+### router_step.py · 2026-12-24
+
+**Status:** PASS (offline)
+
+**Description:** Ran `cookbook/06_coding_agents/harness_workflows/router_step.py` in both development and demo with temporary SQLite storage and scripted model and SDK responses. Exercised both routes against a temporary project.
+
+**Result:** The router sent the fee question to Codex and the proposed docstring change to Claude. Both runs completed. Live provider behavior remains unverified.
+
+---
+
+### workflow_agentos.py · 2026-12-24
+
+**Status:** PASS (offline)
+
+**Description:** Ran `cookbook/06_coding_agents/harness_workflows/workflow_agentos.py` in both development and demo with temporary SQLite storage and scripted model and SDK responses. Used the in-process app to fetch `/config` and post non-streaming runs for `build-and-review` and both coding agents.
+
+**Result:** The workflow and standalone runs completed. Shutdown removed temporary state. Live provider behavior remains unverified.
+
+---
+
+### sandboxed_step.py · 2026-12-24
+
+**Status:** PASS (offline)
+
+**Description:** Ran `cookbook/06_coding_agents/harness_workflows/sandboxed_step.py` in both development and demo through configuration only. Docker, database connections and provider calls were disabled. Captured both Docker workflow requests and checked the Claude settings.
+
+**Result:** The step used Read and Write and kept the same session ID across both prompts. Checkpoint restore was not exercised. Live provider behavior remains unverified.
+
+---
+
+### parallel_review.py · 2026-12-24
+
+**Status:** PASS (offline)
+
+**Description:** Ran `cookbook/06_coding_agents/harness_workflows/parallel_review.py` in both development and demo with temporary SQLite storage and scripted model and SDK responses. Ran two independent review branches and the editor step.
+
+**Result:** Both scripted providers received a review request. The workflow reached the merge step and completed. Live provider behavior remains unverified.
+
+## Earlier runs
+
+The following entries describe previous versions of these examples.
+
 ### claude_step.py
 
 **Status:** PASS (claude-sonnet-4-6 step, gpt-5.6-luna summary)
