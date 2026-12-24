@@ -1,6 +1,20 @@
 # reliability test log
 
-## 2026-12-24 · Offline checks
+## 2026-12-24 · Results and failure cases
+
+The development and demo environments used temporary directories with network access blocked. Imports ran without credentials. Model responses came from local transport fixtures. All model examples raised a run error on a simulated provider rejection. SQLite files stayed in the temporary directories. The 49 focused performance and reliability unit tests passed in each environment.
+
+### [db_logging.py](db_logging.py)
+
+**PASS** A factorial call and a skipped call stored separate passing and failing verdicts. Each lookup used its own run ID. Missing rows and missing results raised clear errors.
+
+### [reliability_async.py](reliability_async.py)
+
+**PASS** The awaited evaluation passed for a factorial execution and listed a missing tool when the agent skipped it.
+
+---
+
+## 2026-12-24 · Earlier offline checks
 
 Used the demo environment with a temporary working directory, network access blocked and provider keys unset. Paid paths used simulated model responses. Database writes stayed in temporary SQLite files.
 

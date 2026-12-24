@@ -1,6 +1,20 @@
 # team test log
 
-## 2026-12-24 · Offline checks
+## 2026-12-24 · Results and failure cases
+
+The development and demo environments used temporary directories with network access blocked. Imports ran without credentials. Model responses came from local transport fixtures. All model examples raised a run error on a simulated provider rejection.
+
+### [ai_news.py](ai_news.py)
+
+**PASS** Delegation and the member’s local search both passed. Delegation alone reported a missing search.
+
+### [stock_quote.py](stock_quote.py)
+
+**PASS** The team delegated and retrieved the fictional NOVA price. Looking up ACME failed the argument check. Skipping the lookup failed the tool check.
+
+---
+
+## 2026-12-24 · Earlier offline checks
 
 Used the demo environment with a temporary working directory, network access blocked and provider keys unset. Paid paths used simulated model responses. Database writes stayed in temporary SQLite files.
 

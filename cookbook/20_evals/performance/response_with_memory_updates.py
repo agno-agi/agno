@@ -10,6 +10,7 @@ from agno.eval.performance import PerformanceEval
 def main():
     db = SqliteDb(db_file="tmp/evals/performance_response_with_memory_updates.db")
 
+    user_id = str(uuid4())
     agent = Agent(
         model="openai:gpt-6.1-terra",
         instructions="Answer in one sentence.",
@@ -20,7 +21,7 @@ def main():
     def answer():
         response = agent.run(
             "My name is Tom and I live in New York. Please remember that.",
-            user_id=str(uuid4()),
+            user_id=user_id,
         )
         response.raise_for_status()
         print(response.content)
@@ -36,6 +37,8 @@ def main():
     )
 
     evaluation.run(print_summary=True)
+    memories = db.get_user_memories(user_id=user_id)
+    print("Memories saved for this user:", len(memories))
 
 
 if __name__ == "__main__":

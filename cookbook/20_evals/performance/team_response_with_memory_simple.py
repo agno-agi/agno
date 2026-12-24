@@ -17,6 +17,7 @@ def get_weather(city: str) -> str:
 def main():
     db = SqliteDb(db_file="tmp/evals/team_simple.db")
 
+    user_id = str(uuid4())
     weather_agent = Agent(
         name="Weather",
         role="Look up weather for a city.",
@@ -37,7 +38,7 @@ def main():
 
     async def plan_trip():
         response = await team.arun(
-            "I love hiking. What is the weather like in Seattle?", user_id=str(uuid4())
+            "I love hiking. What is the weather like in Seattle?", user_id=user_id
         )
         response.raise_for_status()
         print(response.content)
@@ -52,6 +53,10 @@ def main():
     )
 
     asyncio.run(evaluation.arun(print_results=True, print_summary=True))
+
+    # User memories in storage are separate from the Python allocations above.
+    memories = db.get_user_memories(user_id=user_id)
+    print("Memories saved for this user:", len(memories))
 
 
 if __name__ == "__main__":

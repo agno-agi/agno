@@ -9,13 +9,15 @@ from agno.tools.calculator import CalculatorTools
 agent = Agent(
     model="openai:gpt-6.1-terra",
     tools=[CalculatorTools()],
-    instructions="Use the calculator tools for each operation in the order requested.",
+    instructions="Use the factorial tool for this calculation.",
 )
 
 
 async def main():
     response = await agent.arun("Calculate 10 factorial.")
     response.raise_for_status()
+    print("Answer:", response.content)
+
     evaluation = ReliabilityEval(
         telemetry=False, agent_response=response, expected_tool_calls=["factorial"]
     )

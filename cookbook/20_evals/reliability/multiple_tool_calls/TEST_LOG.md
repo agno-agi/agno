@@ -1,6 +1,16 @@
 # multiple_tool_calls test log
 
-## 2026-12-24 · Offline checks
+## 2026-12-24 · Results and failure cases
+
+The development and demo environments used temporary directories with network access blocked. Imports ran without credentials. Model responses came from local transport fixtures. All model examples raised a run error on a simulated provider rejection.
+
+### [calculator.py](calculator.py)
+
+**PASS** The two checks agreed on the expected pair. When the second tool was missing or a third tool ran, the strict check failed and the permissive one passed.
+
+---
+
+## 2026-12-24 · Earlier offline checks
 
 Used the demo environment with a temporary working directory, network access blocked and provider keys unset. Paid paths used simulated model responses. Database writes stayed in temporary SQLite files.
 

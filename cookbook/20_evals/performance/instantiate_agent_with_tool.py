@@ -6,23 +6,21 @@ from agno.agent import Agent
 from agno.eval.performance import PerformanceEval
 
 
-def get_weather(city: Literal["nyc", "sf"]):
-    """Use this to get weather information."""
-    if city == "nyc":
-        return "It might be cloudy in nyc"
-    elif city == "sf":
-        return "It's always sunny in sf"
-
-
-tools = [get_weather]
+def get_weather(city: Literal["nyc", "sf"]) -> str:
+    """Return the sample forecast for a city."""
+    return {"nyc": "Cloudy", "sf": "Sunny"}[city]
 
 
 def instantiate_agent():
-    return Agent(model="openai:gpt-6.1-terra", tools=tools)  # type: ignore
+    return Agent(
+        model="openai:gpt-6.1-terra",
+        instructions="Answer in one sentence.",
+        tools=[get_weather],
+    )
 
 
 instantiation_perf = PerformanceEval(
-    name="Agent Instantiation",
+    name="Agent construction with a weather tool",
     func=instantiate_agent,
     num_iterations=10,
     warmup_runs=1,

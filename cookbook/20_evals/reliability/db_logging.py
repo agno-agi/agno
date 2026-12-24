@@ -1,6 +1,7 @@
 """Save the outcome of a factorial tool check and read it from SQLite."""
 
 from agno.agent import Agent
+from agno.db.schemas.evals import EvalRunRecord
 from agno.db.sqlite import SqliteDb
 from agno.eval.reliability import ReliabilityEval
 from agno.tools.calculator import CalculatorTools
@@ -11,7 +12,7 @@ if __name__ == "__main__":
     agent = Agent(
         model="openai:gpt-6.1-terra",
         tools=[CalculatorTools()],
-        instructions="Use the calculator tools for each operation in the order requested.",
+        instructions="Use the factorial tool for this calculation.",
     )
 
     response = agent.run("Calculate 10 factorial.")
@@ -23,7 +24,12 @@ if __name__ == "__main__":
         expected_tool_calls=["factorial"],
         db=db,
     )
-    evaluation.run(print_results=True)
+    result = evaluation.run(print_results=True)
+    if result is None:
+        raise RuntimeError("No tool evaluation returned.")
 
-    for record in db.get_eval_runs(limit=1):
-        print("Saved evaluation", record.run_id, record.name)
+    record = db.get_eval_run(result.run_id)
+    if not isinstance(record, EvalRunRecord):
+        raise RuntimeError(f"Could not load evaluation {result.run_id}.")
+    print("Saved evaluation:", record.run_id)
+    print("Stored verdict:", record.eval_data["eval_status"])
