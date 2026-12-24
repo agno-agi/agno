@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator
 
 from agno.agent import Agent
 from agno.run.agent import RunContentEvent, RunOutputEvent
-from agno.run.workflow import StepStartedEvent, WorkflowErrorEvent
+from agno.run.workflow import StepErrorEvent, StepStartedEvent, WorkflowErrorEvent
 from agno.workflow import Step, StepInput, StepOutput, Workflow
 
 planner = Agent(
@@ -46,8 +46,8 @@ async def show_plan(workflow: Workflow, topic: str, metadata: dict[str, str]) ->
     ):
         if isinstance(event, StepStartedEvent):
             print(f"\n{event.step_name}:")
-        elif isinstance(event, WorkflowErrorEvent):
-            raise RuntimeError(event.content)
+        elif isinstance(event, (StepErrorEvent, WorkflowErrorEvent)):
+            raise RuntimeError(event.error)
         elif isinstance(event, RunContentEvent) and event.content:
             print(event.content, end="", flush=True)
     print()
