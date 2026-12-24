@@ -1,100 +1,46 @@
-"""
-Early Stop Parallel
-===================
+"""Check the room and equipment together. Try --projector to prepare the workshop."""
 
-Demonstrates stopping the workflow from within a step running inside a `Parallel` block.
-"""
+import argparse
 
-from agno.agent import Agent
-from agno.tools.hackernews import HackerNewsTools
-from agno.tools.websearch import WebSearchTools
-from agno.workflow import Step, Workflow
-from agno.workflow.parallel import Parallel
-from agno.workflow.types import StepInput, StepOutput
-
-# ---------------------------------------------------------------------------
-# Create Agents
-# ---------------------------------------------------------------------------
-researcher = Agent(name="Researcher", tools=[HackerNewsTools(), WebSearchTools()])
-writer = Agent(name="Writer")
-reviewer = Agent(name="Reviewer")
+from agno.workflow import Parallel, Step, StepInput, StepOutput, Workflow
 
 
-# ---------------------------------------------------------------------------
-# Define Functions
-# ---------------------------------------------------------------------------
-def content_safety_checker(step_input: StepInput) -> StepOutput:
-    content = step_input.input or ""
-
-    if "unsafe" in content.lower() or "dangerous" in content.lower():
-        return StepOutput(
-            step_name="Safety Checker",
-            content="[ALERT] UNSAFE CONTENT DETECTED! Content contains dangerous material. Stopping entire workflow immediately for safety review.",
-            stop=True,
-        )
-    return StepOutput(
-        step_name="Safety Checker",
-        content="[PASS] Content safety verification passed. Material is safe to proceed.",
-        stop=False,
-    )
+def check_room(step_input: StepInput) -> StepOutput:
+    return StepOutput(content="Room available.")
 
 
-def quality_checker(step_input: StepInput) -> StepOutput:
-    content = step_input.input or ""
-
-    if len(content) < 10:
-        return StepOutput(
-            step_name="Quality Checker",
-            content="[WARN] Quality check failed: Content too short for processing.",
-            stop=False,
-        )
-    return StepOutput(
-        step_name="Quality Checker",
-        content="[PASS] Quality check passed. Content meets processing standards.",
-        stop=False,
-    )
+def check_equipment(step_input: StepInput) -> StepOutput:
+    if step_input.input != "projector":
+        return StepOutput(content="Projector missing.", stop=True)
+    return StepOutput(content="Projector available.")
 
 
-# ---------------------------------------------------------------------------
-# Define Steps
-# ---------------------------------------------------------------------------
-research_hn_step = Step(name="Research HackerNews", agent=researcher)
-research_web_step = Step(name="Research Web", agent=researcher)
-safety_check_step = Step(name="Safety Check", executor=content_safety_checker)
-quality_check_step = Step(name="Quality Check", executor=quality_checker)
-write_step = Step(name="Write Article", agent=writer)
-review_step = Step(name="Review Article", agent=reviewer)
+def prepare_workshop(step_input: StepInput) -> StepOutput:
+    return StepOutput(content="Workshop ready.")
 
-# ---------------------------------------------------------------------------
-# Create Workflow
-# ---------------------------------------------------------------------------
-workflow = Workflow(
-    name="Content Creation with Parallel Safety Checks",
-    description="Creates content with parallel safety and quality checks that can stop the workflow",
-    steps=[
-        Parallel(
-            research_hn_step,
-            research_web_step,
-            safety_check_step,
-            quality_check_step,
-            name="Research and Validation Phase",
-        ),
-        write_step,
-        review_step,
-    ],
-)
 
-# ---------------------------------------------------------------------------
-# Run Workflow
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    print("=== Testing Parallel Early Termination with Safety Check ===")
-    print("Expected: Safety check should detect 'unsafe' and stop the entire workflow")
-    print(
-        "Note: All parallel steps run concurrently, but safety check will stop the workflow"
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--projector", action="store_true", help="Include a projector in the room."
     )
-    print()
+    args = parser.parse_args()
 
-    workflow.print_response(
-        input="Write about unsafe and dangerous AI developments that could harm society",
+    workflow = Workflow(
+        name="Workshop equipment",
+        steps=[
+            Parallel(
+                Step(name="Room", executor=check_room),
+                Step(name="Equipment", executor=check_equipment),
+                name="Resources",
+            ),
+            Step(name="Workshop", executor=prepare_workshop),
+        ],
     )
+
+    # Both checks can run. A stop prevents the subsequent preparation step.
+    result = workflow.run("projector" if args.projector else "whiteboard")
+    for step in result.step_results or []:
+        outputs = step if isinstance(step, list) else step.steps or [step]
+        for item in outputs:
+            print(item.step_name, item.content)
