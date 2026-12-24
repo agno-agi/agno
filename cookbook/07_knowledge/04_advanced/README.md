@@ -15,7 +15,7 @@ and set `OPENAI_API_KEY`. OpenAI embeddings and model responses can incur charge
 | [Knowledge tools](04_knowledge_tools.py) | Let the agent search the coffee guide and recommend a low-acid brewing method. |
 | [Knowledge protocol](05_knowledge_protocol.py) | Wrap a glossary with synchronous and asynchronous retrieval. |
 | [Prefix search](06_prefix_search.py) | Compare standard and prefix keyword matches in the same temporary PgVector table. |
-| [Per-user isolation](07_per_user_isolation/README.md) | Compare private, shared and admin views across 18 vector backends. |
+| [Per-user isolation](07_per_user_isolation/README.md) | Compare private and shared notes with an unscoped search across 18 vector backends. |
 
 ## Setup by example
 
