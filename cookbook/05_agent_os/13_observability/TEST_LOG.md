@@ -1,5 +1,33 @@
 # Test Log: 13_observability
 
+## 24 December 2026
+
+Ran the [documented examples](README.md) twice in fresh working directories
+using the demo environment and local Agno. Tests intercepted model invocations
+and blocked outbound sockets. Uvicorn served requests on ephemeral loopback
+ports. Local storage, tracing, filtering and aggregation used the real code.
+Live model calls and a ClickHouse server remain untested.
+
+### basic.py
+
+**PASS offline** Two requests returned trace IDs and detail trees with agent and model spans.
+
+### read_traces.py
+
+**PASS offline** Looked up both run IDs. The sync and async trees each included a model span. No database remained on exit.
+
+### filtering.py
+
+**PASS offline** Sent two requests per round. Verified the schema and the Python search command. Posting the printed query returned the same two then four run IDs across the two agents.
+
+### metrics.py
+
+**PASS offline** Refreshed daily totals twice. One session persisted, the run count rose from one to two and token usage rose from five to ten.
+
+### traces_to_clickhouse.py
+
+**PASS offline with stand-ins** The actual ClickHouse adapter sent trace and span inserts to a mocked driver. SQLite stored the session. A separate SQLite trace stand-in verified the API readback and span trees. Omitting the database ID returned 400 in both configurations. Live ClickHouse writes and reads were not exercised.
+
 ### os_metrics.py (2026-12-24)
 
 **PASS offline** — Started the [documented example](README.md) twice on isolated loopback ports with external connections blocked. A scripted model powered two agent runs per start. Real SQLite persisted two then four runs with token totals 10 then 20. Checked refresh status, sessions, runs, tokens, latency and models. Live model usage was not tested.

@@ -109,7 +109,7 @@ For Goals, Projects, Tasks, Sources and Routines, start with [Company OS](../08_
 | `10_knowledge` | `OPENAI_API_KEY` | Local SQLite and Chroma |
 | `11_learnings` | `OPENAI_API_KEY` | Local SQLite |
 | `12_scheduler` | `OPENAI_API_KEY` | `agno[scheduler]` and `./cookbook/scripts/run_pgvector.sh` |
-| `13_observability` | `OPENAI_API_KEY` | Local SQLite; Postgres and ClickHouse only for the split trace-store example |
+| `13_observability` | `OPENAI_API_KEY` | Local SQLite and OpenTelemetry. The split trace store also needs a development ClickHouse instance. |
 | `14_mcp` | `OPENAI_API_KEY`; `OS_SECURITY_KEY` for PAT security; provider values for AuthKit OAuth | Local SQLite and an MCP client |
 | `15_a2a` | `OPENAI_API_KEY`; `OPENWEATHER_API_KEY` for the weather specialist | Standalone servers on ports 7779, 7782, and 7783; Node.js, `npx`, and internet access for OpenBNB |
 | `16_agui` | `OPENAI_API_KEY`; `GOOGLE_API_KEY` for the media example | Local AG-UI servers; a CopilotKit frontend is optional for interactive UI testing |
