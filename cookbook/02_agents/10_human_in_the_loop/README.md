@@ -22,7 +22,7 @@ Use the same command with a filename below. Install `httpx` for Hacker News, `dd
 | --- | --- |
 | [Review a Hacker News lookup](confirmation_required.py) | Enter `y` to fetch the headlines or press Enter to decline. Try both decisions and compare the results. |
 | [Review two sources independently](confirmation_advanced.py) | Approve the club notes and decline the web search. Reverse the decisions on a second run. Only approved material should appear in the summary. |
-| [Confirm a documentation search through MCP](confirmation_required_mcp_toolkit.py) | Connecting lists the tools. Only `search_agno` is available to the model. Approve a search or press Enter to decline it. |
+| [Confirm a documentation search through MCP](confirmation_required_mcp_toolkit.py) | The default server uses `search_agno`. To use Docs Agent v2, set `DOCS_MCP_URL` to its `/mcp` endpoint for `search_docs`. The agent exposes only the selected search tool. Approve the query or press Enter to decline. |
 | [Require confirmation for a toolkit](confirmation_toolkit.py) | Review the proposed search terms. Press Enter to decline. News search is disabled so the model has no second search tool. |
 | [Review changes to a watchlist](confirmation_with_session_state.py) | Compare the empty list before the decision with the list after resuming. Approve once and decline once in separate runs. |
 | [Provide a tool result from the application](external_tool_execution.py) | Look for `receipts.csv` in the names supplied by the application. The tool takes no path or command from the model. |

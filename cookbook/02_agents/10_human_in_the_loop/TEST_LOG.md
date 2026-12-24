@@ -26,7 +26,7 @@
 
 **Description:** Confirm a documentation search through MCP. Run `python cookbook/02_agents/10_human_in_the_loop/confirmation_required_mcp_toolkit.py`.
 
-**Result:** An in-memory MCP server exposed search and feedback. Only search reached the model. The approved query ran once and the declined query never ran. Verified twice in development and demo with synthetic model and service responses.
+**Result:** An in-memory MCP server advertised both search names and a feedback tool. Each configuration exposed only its selected search. The async stream resumed for both decisions and only the approved call reached the server. Verified twice in development and demo with synthetic model and service responses.
 
 ---
 
