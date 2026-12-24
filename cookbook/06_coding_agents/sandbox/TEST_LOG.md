@@ -147,3 +147,13 @@ Stopped each execution at the simulated Docker constructor before any container 
 **Result:** Only direct execution requested a container provider.
 
 ---
+
+### clone_any_repository.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/06_coding_agents/sandbox/clone_any_repository.py` with simulated Docker, storage, agent and run tools in the development and demo environments.
+
+**Result:** The four modes selected the intended repositories and permissions. A different default branch and a detached checkout displayed correctly. Edit reused the conversation when reading the diff. A refused request, failed run, absent clone and unavailable diff surfaced errors. Import created no clients. Ruff and mypy passed. No Docker, GitHub, PostgreSQL, Claude or live permission checks ran.
+
+---

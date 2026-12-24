@@ -34,7 +34,7 @@ Import the classes from the package, for example `from agno.sandbox.docker impor
 | `agentcore/` | Deploying the runtime to Amazon Bedrock AgentCore and running the same agents there. Start with [agentcore/README.md](agentcore/README.md), which has the step-by-step setup. |
 | `Dockerfile`, `build_image.py` | The one runtime image both providers use; `build_image.py --tag agno-sandbox:local` builds it from the package sources. |
 | `warm_turns.py` | Provider-neutral: four coordinator turns on Docker or AgentCore showing warm reuse and the cold fallback, with create and restore counted per turn. |
-| `clone_any_repository.py` | Coding agents that start with no repository: cloning on demand, ready repositories, a clone that fails, and reading what an agent changed, checked step by step. |
+| `clone_any_repository.py` | Choose a prepared workspace, an on-demand clone, a missing repository or a second turn with an edit. |
 
 Each folder keeps its own `TEST_LOG.md`.
 
@@ -146,17 +146,26 @@ A Codex agent in a sandbox uses `sandbox_mode="full-access"`: Codex's own comman
 Linux namespaces, which cannot be created inside the sandbox container, so the container is the
 boundary. With `workspace-write`, every command waits for an approval to run outside it.
 
-`clone_any_repository.py` runs these behaviors end to end with public repositories and no
-GitHub token, through the run and read tools Super Agent uses, and checks each result: what
-the agent list says of each coding agent, the start-up token report, a clone the agent makes
-itself, two ready repositories (one at its default branch), an edit on a second turn read back
-with `read_sandbox_changes`, and a listed repository that cannot be cloned. It needs Docker,
-PostgreSQL, `ANTHROPIC_API_KEY` and an image built from this checkout:
+### Inspect a repository through Super Agent's tools
+
+[Clone a public repository](clone_any_repository.py) uses one Claude agent. It needs Docker, a disposable PostgreSQL database, `ANTHROPIC_API_KEY` and an image built from this checkout. Model calls cost money. GitHub and Anthropic must be reachable from the sandbox. No GitHub token is needed.
+
+Set `SANDBOX_DATABASE_URL` or use the local cookbook database on port 5532. Each invocation creates a new schema and session. Run data stays in PostgreSQL and checkpoints stay in `tmp/clone-any-repository`. Use `SANDBOX_CHECKPOINTS` and `SANDBOX_IMAGE` to change the directory or image.
 
 ```bash
 .venvs/demo/bin/python cookbook/06_coding_agents/sandbox/build_image.py --tag agno-sandbox:local
 .venvs/demo/bin/python cookbook/06_coding_agents/sandbox/clone_any_repository.py
 ```
+
+The default mode gives Claude only the Read tool. Look for the first line of the Hello-World README, then compare its default branch and revision with Spoon-Knife on `main`. The script gets the paths and revisions from saved run metadata.
+
+Try one of these options on the second command.
+
+- `--mode on-demand` starts empty. It enables Bash and preapproves one specific public clone command. Check for the resulting Hello-World path.
+- `--mode missing` requests a nonexistent repository. The run can complete and still report a clone failure.
+- `--mode edit` enables Read and Edit. A second turn restores the workspace and edits the README. Inspect the uncommitted diff from `read_sandbox_changes`. The agent has no shell tool in this mode.
+
+### GitHub access for other repositories
 
 Public GitHub repositories need no token. For a private repository, or for the agent to
 push, set a token in the sandbox's `env`: `GH_TOKEN`, `GITHUB_TOKEN` or `GITHUB_READ_TOKEN`.
