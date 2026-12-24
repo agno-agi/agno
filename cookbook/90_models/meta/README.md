@@ -14,4 +14,4 @@ Run each command from the repository root. Install any extra packages in its row
 
 | Command | Extra packages | What to check |
 | --- | --- | --- |
-| `python cookbook/90_models/meta/retry.py MODEL_ID` | — | Replace `MODEL_ID` with a model available to your account. Add `--no-retries` to turn off Agno retries. SDK retry settings can still apply. |
+| `python cookbook/90_models/meta/retry.py MODEL_ID` | — | Replace `MODEL_ID` with a model available to your account. Add `--no-retries` to turn off Agno retries. SDK retries are disabled. |

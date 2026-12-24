@@ -28,3 +28,11 @@ python cookbook/90_models/openrouter/chat/image_generation.py
 ```
 
 Try another illustration style, or [compare with the Responses API](../responses/README.md).
+
+## Limit retries
+
+OpenRouter may apply its own routing policy. The [retry example](retry.py) asks for a workshop title. It disables SDK retries and lets Agno retry temporary errors after one, two and four seconds. Add `--no-retries` to allow a single attempt.
+
+```bash
+python cookbook/90_models/openrouter/chat/retry.py openai/gpt-5-mini
+```

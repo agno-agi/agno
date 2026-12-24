@@ -20,6 +20,8 @@ if __name__ == "__main__":
         model=Nexus(
             id=args.model_id,
             api_key="nexus-local",
+            # Let Agno retry without extra attempts from the SDK.
+            max_retries=0,
             retries=0 if args.no_retries else 3,
             delay_between_retries=1,
             exponential_backoff=True,

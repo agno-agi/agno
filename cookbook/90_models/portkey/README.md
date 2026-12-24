@@ -36,7 +36,7 @@ python cookbook/90_models/portkey/tool_use.py --async --stream
 ## Check the result
 
 - [Structured output](structured_output.py) needs a model with JSON Schema support. Compare the characters and plot in the validated movie script. Change the setting and try again.
-- [Retry](retry.py) takes a model ID on the command line. Agno can retry a failed request three times, independently of any gateway policy. Add `--no-retries` to disable Agno retries.
+- [Retry](retry.py) takes a model ID on the command line. Agno can retry a failed request three times, independently of any gateway policy. The script disables SDK retries. Add `--no-retries` to disable Agno retries.
 
 ```sh
 python cookbook/90_models/portkey/structured_output.py

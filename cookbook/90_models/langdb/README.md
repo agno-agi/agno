@@ -45,7 +45,7 @@ python cookbook/90_models/langdb/finance_agent.py
 python cookbook/90_models/langdb/structured_output.py
 ```
 
-[Retry](retry.py) takes the model ID as an argument. A retryable error can trigger three more attempts. Add `--no-retries` to disable Agno retries.
+[Retry](retry.py) takes the model ID as an argument. A retryable error can trigger three more attempts. The script disables SDK retries. Add `--no-retries` to disable Agno retries.
 
 ```sh
 python cookbook/90_models/langdb/retry.py "$LANGDB_MODEL_ID"

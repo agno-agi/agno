@@ -182,3 +182,11 @@ python cookbook/90_models/anthropic/web_search.py
 - Ask for the population standard deviation of the numbers 1 through 10. It rounds to 2.872. The mean is 5.5.
 - Check the file link returned by DeepWiki. Keep the MCP server name and toolset name in sync.
 - Compare fetching one specified Wikipedia page with searching python.org for release notes. The search script prints the reported search count when available.
+
+## Limit retries
+
+The [retry example](retry.py) asks for a workshop title. It disables SDK retries and lets Agno retry temporary errors after one, two and four seconds. Add `--no-retries` to allow a single attempt.
+
+```bash
+python cookbook/90_models/anthropic/retry.py claude-sonnet-4-6
+```

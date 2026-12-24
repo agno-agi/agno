@@ -32,7 +32,7 @@ Add `--async` to stream the answer asynchronously.
 python cookbook/90_models/fireworks/structured_output.py
 ```
 
-[Retry](retry.py) takes the model ID as an argument. A retryable error can trigger three additional attempts. Add `--no-retries` to disable Agno retries.
+[Retry](retry.py) takes the model ID as an argument. A retryable error can trigger three additional attempts. The script disables SDK retries. Add `--no-retries` to disable Agno retries.
 
 ```sh
 python cookbook/90_models/fireworks/retry.py accounts/fireworks/models/gpt-oss-120b

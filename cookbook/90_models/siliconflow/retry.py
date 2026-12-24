@@ -31,6 +31,8 @@ if __name__ == "__main__":
         model=Siliconflow(
             id=args.model_id,
             base_url=endpoint,
+            # Let Agno retry without extra attempts from the SDK.
+            max_retries=0,
             retries=0 if args.no_retries else 3,
             delay_between_retries=1,
             exponential_backoff=True,

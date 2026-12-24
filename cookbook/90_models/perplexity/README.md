@@ -59,3 +59,11 @@ Run an Agent on Perplexity's Decisions API, filling an `output_schema`:
 ```shell
 python cookbook/90_models/perplexity/decisions_agent.py
 ```
+
+## Limit retries
+
+The [retry example](retry.py) asks for a workshop title. It disables SDK retries and lets Agno retry temporary errors after one, two and four seconds. Add `--no-retries` to allow a single attempt.
+
+```bash
+python cookbook/90_models/perplexity/retry.py sonar-pro
+```

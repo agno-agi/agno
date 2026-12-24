@@ -44,7 +44,7 @@ python cookbook/90_models/cometapi/multi_model.py gpt-5-mini gpt-5.2
 
 ## Set a retry limit
 
-[Ask for a workshop title](retry.py) with a model ID. Use `--no-retries` to disable Agno's retries.
+[Ask for a workshop title](retry.py) with a model ID. The script disables SDK retries. Use `--no-retries` to disable Agno's retries.
 
 ```bash
 python cookbook/90_models/cometapi/retry.py gpt-5-mini

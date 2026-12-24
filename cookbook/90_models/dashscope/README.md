@@ -22,4 +22,4 @@ python cookbook/90_models/dashscope/basic.py
 | `python cookbook/90_models/dashscope/image_agent_bytes.py` | — | Read the bundled receipt as bytes with `qwen-vl-plus`. Check the items and total against the receipt. |
 | `python cookbook/90_models/dashscope/thinking_agent.py` | — | Ask `qvq-max` to reconcile the line items with the total on the bundled receipt. Look for taxes or other charges. |
 | `python cookbook/90_models/dashscope/knowledge_tools.py` | `lancedb tantivy` | Set `OPENAI_API_KEY` for embeddings. Search two notes in a temporary hybrid index. Look for Birch Studio and a portable projector, then try a group of 15. |
-| `python cookbook/90_models/dashscope/retry.py MODEL_ID` | — | Replace `MODEL_ID` with a model available to your account. Add `--no-retries` to turn off Agno retries. SDK retry settings can still apply. |
+| `python cookbook/90_models/dashscope/retry.py MODEL_ID` | — | Replace `MODEL_ID` with a model available to your account. Add `--no-retries` to turn off Agno retries. SDK retries are disabled. |

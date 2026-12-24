@@ -36,4 +36,4 @@ Compare the Python release date with its announcement. This example streams by d
 python cookbook/90_models/deepinfra/json_output.py
 ```
 
-[Retry](retry.py) takes a model ID, for example `python cookbook/90_models/deepinfra/retry.py microsoft/phi-4`. Model errors can trigger up to three additional attempts. Add `--no-retries` to turn off Agno retries.
+[Retry](retry.py) takes a model ID, for example `python cookbook/90_models/deepinfra/retry.py microsoft/phi-4`. Model errors can trigger up to three additional attempts. The script disables SDK retries. Add `--no-retries` to turn off Agno retries.

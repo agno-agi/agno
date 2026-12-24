@@ -21,6 +21,8 @@ if __name__ == "__main__":
             id=args.model_id,
             # The OpenAI-compatible SDK appends /chat/completions.
             base_url="https://chat.intern-ai.org.cn/api/v1/",
+            # Let Agno retry without extra attempts from the SDK.
+            max_retries=0,
             retries=0 if args.no_retries else 3,
             delay_between_retries=1,
             exponential_backoff=True,

@@ -78,6 +78,6 @@ python cookbook/90_models/deepseek/reasoning_effort.py --effort high
 # Toggling thinking mode on/off
 python cookbook/90_models/deepseek/thinking_mode.py
 
-# Compare with --no-retries to disable Agno retries on temporary failures.
+# SDK retries are off. Add --no-retries to allow only one attempt.
 python cookbook/90_models/deepseek/retry.py deepseek-v4-flash
 ```

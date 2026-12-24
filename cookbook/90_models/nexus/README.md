@@ -50,7 +50,7 @@ The default streams one answer. Use `--async` for the async client or `--no-stre
 
 ## Try retries
 
-[Retry](retry.py) takes the route declared in `nexus.toml`. Retryable failures can trigger up to three additional attempts. Add `--no-retries` to disable Agno retries.
+[Retry](retry.py) takes the route declared in `nexus.toml`. Retryable failures can trigger up to three additional attempts. The script disables SDK retries. Add `--no-retries` to disable Agno retries.
 
 ```sh
 python cookbook/90_models/nexus/retry.py anthropic/claude-sonnet-4-6

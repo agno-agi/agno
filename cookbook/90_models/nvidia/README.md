@@ -17,4 +17,4 @@ python cookbook/90_models/nvidia/basic.py
 | --- | --- | --- |
 | `python cookbook/90_models/nvidia/basic.py` | — | Write a two-sentence story about a clock that stops at noon. Change the time and compare the ending. |
 | `python cookbook/90_models/nvidia/tool_use.py` | `ddgs` | Look for a recent rail story in France and open the cited source to verify the date. |
-| `python cookbook/90_models/nvidia/retry.py MODEL_ID` | — | Replace `MODEL_ID` with a model available to your account. Add `--no-retries` to turn off Agno retries. SDK retry settings can still apply. |
+| `python cookbook/90_models/nvidia/retry.py MODEL_ID` | — | Replace `MODEL_ID` with a model available to your account. Add `--no-retries` to turn off Agno retries. SDK retries are disabled. |

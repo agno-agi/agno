@@ -148,7 +148,7 @@ python cookbook/90_models/vllm/db.py
 python cookbook/90_models/vllm/memory.py
 ```
 
-[Retry](retry.py) takes the served model ID. Run `python cookbook/90_models/vllm/retry.py Qwen/Qwen2.5-7B-Instruct`. Add `--no-retries` to disable Agno’s retries.
+[Retry](retry.py) takes the served model ID. Run `python cookbook/90_models/vllm/retry.py Qwen/Qwen2.5-7B-Instruct`. The script disables SDK retries. Add `--no-retries` to disable Agno’s retries.
 
 ### Generate a Python function
 

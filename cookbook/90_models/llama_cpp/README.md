@@ -37,3 +37,11 @@ python cookbook/90_models/llama_cpp/tool_use.py
 ```
 
 Stop the server with Ctrl+C in the first terminal. Downloaded model files remain on disk.
+
+## Limit retries
+
+Use a model on port 8080. The [retry example](retry.py) asks for a workshop title. It disables SDK retries and lets Agno retry temporary errors after one, two and four seconds. Add `--no-retries` to allow a single attempt.
+
+```bash
+python cookbook/90_models/llama_cpp/retry.py ggml-org/gpt-oss-20b-GGUF
+```

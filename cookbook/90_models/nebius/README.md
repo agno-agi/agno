@@ -20,4 +20,4 @@ python cookbook/90_models/nebius/basic.py
 | `python cookbook/90_models/nebius/structured_output.py` | — | Generate a mystery set in New York and print the validated movie pitch. Check the characters and ending. Choose a model with JSON schema support. |
 | `python cookbook/90_models/nebius/db.py` | `sqlalchemy` | Use a temporary SQLite database to carry a workshop location into the next turn. Check for the Cedar room at 10 am and two saved turns. |
 | `python cookbook/90_models/nebius/knowledge.py` | `lancedb` | Set `OPENAI_API_KEY` for embeddings. Index a curry recipe in a temporary LanceDB directory. Check for an 11-minute simmer and lime zest off the heat. |
-| `python cookbook/90_models/nebius/retry.py MODEL_ID` | — | Replace `MODEL_ID` with a model available to your account. Add `--no-retries` to turn off Agno retries. SDK retry settings can still apply. |
+| `python cookbook/90_models/nebius/retry.py MODEL_ID` | — | Replace `MODEL_ID` with a model available to your account. Add `--no-retries` to turn off Agno retries. SDK retries are disabled. |

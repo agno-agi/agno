@@ -22,6 +22,8 @@ if __name__ == "__main__":
         model=Portkey(
             id=args.model_id,
             portkey_api_key=environ["PORTKEY_API_KEY"],
+            # Let Agno retry without extra attempts from the SDK.
+            max_retries=0,
             retries=0 if args.no_retries else 3,
             delay_between_retries=1,
             exponential_backoff=True,

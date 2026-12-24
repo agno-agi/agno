@@ -1,5 +1,13 @@
 # TEST_LOG
 
+### 2026-12-24 · [Retry limits](retry.py)
+
+**Status:** PASS (offline, development and demo)
+
+**Description:** Counted serialized SDK requests at the HTTP transport. Import and `--help` made no requests. Delays were simulated.
+
+**Result:** Persistent HTTP 503s previously made 12 requests, or three with `--no-retries`. With SDK retries disabled the counts were four and one. Success and HTTP 400 each took one attempt. A 503 followed by success took two. No live request was sent.
+
 Tested 2026-09-01 with a live `GROQ_API_KEY`, agno @ main (1b7800746). Only the
 file below has been run; no other cookbook in this directory has a recorded
 result yet.

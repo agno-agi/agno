@@ -28,4 +28,4 @@ Run each command from the repository root. Install any extra packages in its row
 | `python cookbook/90_models/together/image_agent_bytes.py` | — | Read the same receipt as bytes and send it to the model. Check the total against the receipt. |
 | `python cookbook/90_models/together/image_agent_with_memory.py` | — | Ask for the receipt total, then divide it among three diners. The second request includes conversation history. |
 | `python cookbook/90_models/together/image_url.py` | — | Send the model a public bridge URL. Use `--follow-up` for a second request that includes chat history and may send the URL again. |
-| `python cookbook/90_models/together/retry.py MODEL_ID` | — | Replace `MODEL_ID` with a model available to your account. Add `--no-retries` to turn off Agno retries. SDK retry settings can still apply. |
+| `python cookbook/90_models/together/retry.py MODEL_ID` | — | Replace `MODEL_ID` with a model available to your account. Add `--no-retries` to turn off Agno retries. SDK retries are disabled. |

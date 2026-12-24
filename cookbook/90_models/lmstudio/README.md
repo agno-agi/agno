@@ -27,7 +27,7 @@ python cookbook/90_models/lmstudio/tool_use.py --stream
 | [structured_output.py](structured_output.py) | Use a model with JSON Schema support. Inspect the setting and characters in the validated movie script. |
 | [db.py](db.py) | Install `sqlalchemy`. The second turn should recall the room and time stored in temporary SQLite history. |
 | [memory.py](memory.py) | Install `sqlalchemy` and use a model with tool calling. The agent saves lunch preferences for a dinner conversation. Memory and summaries can add model requests. |
-| [retry.py](retry.py) | Supply the loaded model ID, for example `python cookbook/90_models/lmstudio/retry.py qwen2.5-7b-instruct-1m`. Add `--no-retries` to turn off Agno retries. |
+| [retry.py](retry.py) | Supply the loaded model ID, for example `python cookbook/90_models/lmstudio/retry.py qwen2.5-7b-instruct-1m`. The script disables SDK retries. Add `--no-retries` to turn off Agno retries. |
 
 ## Retrieve a recipe
 
