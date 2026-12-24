@@ -51,7 +51,7 @@ python cookbook/06_coding_agents/codex/codex_native_sdk.py
 
 The prompt, model and corresponding execution settings match `codex_basic.py`.
 The native example creates an `AsyncCodex` client, a thread and a turn, then
-prints text deltas from `turn.stream()`.
+prints text deltas from `turn.stream()`. If no text deltas arrive, it uses the completed message. An incomplete or failed turn exits nonzero. Set `CODEX_MODEL` to override the default `gpt-6.1-terra` for both examples.
 Agno manages those calls and returns a `RunOutput`. Codex still executes the
 agent loop; its native thread ID is distinct from an Agno run/session ID.
 
@@ -117,16 +117,9 @@ to both streaming and non-streaming, sync and async runs.
 python cookbook/06_coding_agents/codex/codex_tools.py
 ```
 
-This time the policy is not supplied in the prompt: the harness must read
-`shipping.py` and `orders.json`. The script uses `print_response(..., stream=True)` to render the answer and
-Tool Calls panel, and returns the final `RunOutput` with tool results. Expect fees of 8, 0 and 0 dollars.
-The script checks that at least one tool succeeded; the live test also checks
-fixture contents in the returned tool results. Inspect the final explanation yourself.
+Compare the answer with the tool result previews printed below it. Codex needs to read `shipping.py` and `orders.json` in the [sample project](../sample_project/). Expect fees of 8, 0 and 0 dollars. A missing successful tool result stops the script, even if the model offered an answer.
 
-The thread uses `sandbox_mode="read-only"` and `approval_mode="deny_all"`.
-Shell reads are translated into Agno tool events. Codex can inherit other local
-configuration; this is a local integration exercise, not a tenant-isolation
-demonstration. We do not use full-access mode or auto-approve escalation.
+This example uses native read-only permissions and denies escalation. Codex can still issue local read commands and inherit local configuration. Use the bundled project and check your SDK settings. The working directory does not isolate the process.
 
 ## 4. Serve the same review through AgentOS
 

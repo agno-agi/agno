@@ -43,7 +43,7 @@ python cookbook/06_coding_agents/claude-agent-sdk/claude_native_sdk.py
 ```
 
 The prompt, model and corresponding execution settings match `claude_basic.py`.
-The native example iterates `query()` messages and checks `ResultMessage`.
+The native example prints text deltas from `query()` and checks `ResultMessage`. If there were no deltas, it prints the final answer. An incomplete or failed turn exits nonzero.
 The Agno adapter uses a per-run `ClaudeSDKClient`, wraps output in `RunOutput`,
 and translates streaming messages into Agno events. Both delegate the actual
 loop to Claude; Agno does not replace it.
@@ -172,20 +172,24 @@ Each exercise has its own setup and validation history in [TEST_LOG.md](TEST_LOG
 
 ## Durable transcripts
 
-Claude Code keeps each conversation as a JSONL transcript on the local disk of the machine that ran it. When `ClaudeAgent` has a database that supports transcript storage, every transcript line is also mirrored into the `agno_transcripts` table, and a later turn on any machine resumes the conversation from the database instead of the local file.
-
-`transcript_store.py` runs the whole flow and prints the table after each step. Replica A runs a turn and stores a fact. Replica B is a second agent instance with a different working directory, so replica A's local transcript is invisible to it. It resumes from the database, answers from the stored conversation, and appends its own lines to the same transcript.
+Run [transcript_store.py](transcript_store.py) with your Claude login after the setup above. Both turns can incur charges.
 
 ```bash
-.venvs/demo/bin/python cookbook/06_coding_agents/claude-agent-sdk/transcript_store.py
-.venvs/demo/bin/python cookbook/06_coding_agents/claude-agent-sdk/transcript_store.py --postgres
+python cookbook/06_coding_agents/claude-agent-sdk/transcript_store.py
 ```
 
-The `--postgres` flag uses the container from `cookbook/scripts/run_pgvector.sh`. A normal `claude login` or `ANTHROPIC_API_KEY` is enough: for a store-backed resume the SDK writes the transcript into a temporary config directory and copies the caller's credentials into it, including macOS Keychain logins.
+The first instance stores a sample release codename. The second uses another local workspace and a new database connection with the same project key and Agno session ID. Compare the native session IDs and entry counts. Expect `cobalt-orchard-742` in the second answer and more transcript entries. The script requires native resume so a missing SDK session cannot silently switch to reconstructed history.
 
-Use PostgreSQL in production. Transcript storage supports PostgresDb, AsyncPostgresDb, SqliteDb, and AsyncSqliteDb. `project_key` defaults to the agent id; set a stable tenant-specific value when sharing a database. Other database adapters retain local-file resume behavior. Workspace files are not persisted by this store.
+The default SQLite database is temporary. To keep the sessions, install the PostgreSQL dependencies and set `TRANSCRIPT_DB_URL` to a dedicated PostgreSQL database using a `postgresql+psycopg://` connection URL. The optional command can create tables and persist both turns.
 
-The `agno_transcripts` table is created on first use. A development database that ran an earlier build of this feature has an older table shape and raises a schema mismatch; drop the table and it is recreated.
+```bash
+uv pip install 'psycopg[binary]'
+python cookbook/06_coding_agents/claude-agent-sdk/transcript_store.py --postgres
+```
+
+Agno stores the SDK conversation separately from the display history. The transcript can contain environment details and conversation content. Use sample inputs and protect the database. This example prints counts and entry types. It does not transfer working files or demonstrate recovery from a production outage.
+
+Use a stable project key for the same application and tenant across replicas. Transcript storage is available with PostgresDb, AsyncPostgresDb, SqliteDb and AsyncSqliteDb. A custom session store or native file checkpointing changes the storage path.
 
 ## Retries
 

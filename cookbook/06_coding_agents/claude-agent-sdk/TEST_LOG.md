@@ -1,5 +1,21 @@
 # Claude cookbook test log
 
+### transcript_store.py · 2026-12-24
+
+**Status:** PASS (offline)
+
+**Description:** Ran `cookbook/06_coding_agents/claude-agent-sdk/transcript_store.py` in both development and demo with temporary state and scripted SDK events. Reopened real SQLite with two agent instances using scripted Claude session events.
+
+**Result:** Native resume retained the same session ID and appended a transcript entry. An empty store, missing PostgreSQL URL, changed session ID, stale mirror and failed second turn stopped the script. No PostgreSQL connection was made. Live provider behavior remains unverified.
+
+### claude_native_sdk.py · 2026-12-24
+
+**Status:** PASS (offline)
+
+**Description:** Ran `cookbook/06_coding_agents/claude-agent-sdk/claude_native_sdk.py` in both development and demo with temporary state and scripted SDK events. Replayed Claude message types against the native entry point.
+
+**Result:** Streamed text and the final-message fallback each printed one answer. Empty, incomplete and failed responses exited nonzero. Live provider behavior remains unverified.
+
 ### metrics.py · 2026-12-24
 
 **Status:** PASS (offline)

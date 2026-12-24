@@ -1,5 +1,13 @@
 # Test log
 
+### attachment_staging.py · 2026-12-24
+
+**Status:** PASS (offline)
+
+**Description:** Ran `cookbook/06_coding_agents/attachment_safety/attachment_staging.py` in both development and demo with temporary state and scripted SDK events. Compared default cleanup with --keep using two local workspaces.
+
+**Result:** The recorded Read paths followed the current workspace. Cleanup removed default staging and retained both copies in keep mode until exit. Missing tools surfaced a warning and a failed follow-up exited nonzero. Live provider behavior remains unverified.
+
 ### test_media_staging_safety.py
 
 **Status:** PASS
@@ -33,4 +41,3 @@ Both required formatting and validation scripts passed in the established
 **Result:** Nothing left after the failed staging; replica B read the restored file from its own workspace (`Read` on `replica-b/.agno/uploads/<run>/notes.txt`) and nothing was written under replica A; Claude's `upper.txt` went with the run folder; the symlink case ended ERROR after one attempt with `retryable: False` and `error_type: input_check_error`, and nothing was written into the linked directory.
 
 ---
-

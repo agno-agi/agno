@@ -1,39 +1,28 @@
-# Attachment staging safety
+# Inspect staged attachments
 
-Claude and Codex stage file/image inputs inside the active workspace under
-`.agno/uploads/<run_id>`. Restoring a session on another workspace restores
-attachments there and tells the harness their new paths. A stored absolute path
-is a historical locator, never permission to write to another directory.
-
-Staging rejects traversal run IDs and existing symlink upload directories/files.
-A failed staging operation removes its newly created files, including partial
-writes, while preserving preexisting files. Failure restoring older inputs also
-cleans newly staged current inputs, even when `keep_uploads=True`.
-
-After the turn, a run folder that the staging created is removed whole, including
-anything the harness wrote next to the inputs; a folder that already existed keeps
-everything except the staged inputs. A staging rejection (traversal run id, symlink)
-is a `MediaStagingError`, an input check error: it is never retried by the agent's
-`retries` and AgentOS reports it as an input problem.
-
-These filesystem checks are not a substitute for a sandbox that isolates
-concurrently executing hostile code. Configure a private workspace per session.
-
-Run the cookbook to watch the behaviour with a live ClaudeAgent: a simulated staging
-failure leaving nothing behind, a session continued on a replica with a different
-workspace, a file Claude writes beside an attachment, and a symlinked uploads
-directory refused without retries:
+Start with the [Claude setup](../claude-agent-sdk/README.md), then run one command from the repository root with that environment active. Each invocation sends two provider requests and can incur charges.
 
 ```bash
-.venvs/demo/bin/python cookbook/06_coding_agents/attachment_safety/attachment_staging.py
+python cookbook/06_coding_agents/attachment_safety/attachment_staging.py
+python cookbook/06_coding_agents/attachment_safety/attachment_staging.py --keep
 ```
 
-Run the deterministic regression scenarios without model credentials:
+The first turn reads a sample note and reports the owner, Priya Raman. A new agent instance uses the same session and a different workspace. It receives no new attachment. Check that its Read path points into `second/` and look for `tangerine-88` in the answer. An answer alone cannot establish that Claude reopened the file.
+
+By default each turn removes the staged inputs after use. With `--keep`, look for `notes.txt` under both workspaces until the script exits. Both modes use temporary SQLite and remove the demo folder at exit. SDK state can persist separately.
+
+## Where the files go
+
+Agno stages file bytes under the current workspace's `.agno/uploads/<run_id>/`. The session retains the original input. A historical path can help explain a relocation. It does not authorize writing outside the active workspace.
+
+When staging creates a run directory, normal cleanup removes that entire directory, including files added beside the inputs. A preexisting directory retains unrelated files. Store durable outputs elsewhere.
+
+Failed staging rolls back newly created files. Agno rejects symlinked upload directories and unsafe run IDs before launching the SDK. Such input errors do not trigger agent retries. Keep each working directory private. These checks do not isolate concurrently running code.
+
+## Verify failure behavior offline
+
+The framework tests cover partial writes, refused paths, restoration failures, retry behavior and cleanup of files added by the harness. Run them in the development environment without model credentials.
 
 ```bash
 .venv/bin/python -m pytest libs/agno/tests/unit/agents/test_media_staging_safety.py -q
 ```
-
-The suite covers both harness wrappers, current/prior input failures, path
-confinement, preexisting file preservation and cleanup. See `TEST_LOG.md` for
-recorded validation.

@@ -24,7 +24,7 @@ prompt = "Shipping costs 8 dollars below 100 dollars and is free at or above 100
 # ---------------------------------------------------------------------------
 agent = CodexAgent(
     id="codex-basic",
-    model=os.getenv("CODEX_MODEL", "gpt-5.6-luna"),
+    model=os.getenv("CODEX_MODEL", "gpt-6.1-terra"),
     cwd=str(workspace),
     sandbox_mode="read-only",
     approval_mode="deny_all",

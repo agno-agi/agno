@@ -1,5 +1,29 @@
 # Codex cookbook test log
 
+### codex_basic.py · 2026-12-24
+
+**Status:** PASS (offline)
+
+**Description:** Ran `cookbook/06_coding_agents/codex/codex_basic.py` in both development and demo with temporary state and scripted SDK events. Compared the prompt and defaults with the native SDK path.
+
+**Result:** The read-only thread received the same shipping prompt and default model and rendered the fixture answer. Live provider behavior remains unverified.
+
+### codex_native_sdk.py · 2026-12-24
+
+**Status:** PASS (offline)
+
+**Description:** Ran `cookbook/06_coding_agents/codex/codex_native_sdk.py` in both development and demo with temporary state and scripted SDK events. Replayed Codex SDK events without starting its native process.
+
+**Result:** Thread creation requested read-only access and denied escalation. Both streaming and completed-message paths produced one answer. Empty, incomplete and failed responses exited nonzero. Live provider behavior remains unverified.
+
+### codex_tools.py · 2026-12-24
+
+**Status:** PASS (offline)
+
+**Description:** Ran `cookbook/06_coding_agents/codex/codex_tools.py` in both development and demo with temporary state and scripted SDK events. Compared simulated Codex file tool outcomes.
+
+**Result:** The successful response showed tool evidence. Failure and no-tool responses exited nonzero even when the provider returned prose. Live provider behavior remains unverified.
+
 ### codex_metrics.py · 2026-12-24
 
 **Status:** PASS (offline)
