@@ -12,9 +12,10 @@ from agno.db.sqlite import SqliteDb
 from agno.knowledge.embedder.google import GeminiEmbedder
 from agno.knowledge.knowledge import Knowledge
 from agno.models.google import Gemini
-from agno.vectordb.lancedb import LanceDb
 
 if __name__ == "__main__":
+    from agno.vectordb.lancedb import LanceDb
+
     with (
         TemporaryDirectory() as directory,
         closing(
@@ -37,6 +38,9 @@ if __name__ == "__main__":
             ),
         )
 
+        if knowledge.vector_db.get_count() < 1:
+            raise RuntimeError("Check the embedding configuration. The index is empty.")
+
         agent = Agent(
             model=Gemini(id="gemini-3.7-flash"),
             knowledge=knowledge,
@@ -52,13 +56,17 @@ if __name__ == "__main__":
             instructions="Search the recipe notes for cooking instructions.",
         )
 
-        agent.print_response(
-            "I prefer brown rice. Find the Moonlight curry recipe and list the steps.",
-            stream=True,
+        response = agent.run(
+            "I prefer brown rice. Find the Moonlight curry recipe and list the steps."
         )
-        agent.print_response(
-            "What rice does the recipe suggest? How does that compare with my preference?",
-            stream=True,
+        response.raise_for_status()
+        print(response.content)
+
+        response = agent.run(
+            "What rice does the recipe suggest? How does that compare with my preference?"
         )
+        response.raise_for_status()
+        print(response.content)
+
         for memory in agent.get_user_memories() or []:
             print(f"Saved memory: {memory.memory}")

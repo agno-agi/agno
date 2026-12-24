@@ -17,7 +17,7 @@ if __name__ == "__main__":
         id="gemini-3.7-flash",
         vertexai=True,
         project_id=environ["GOOGLE_CLOUD_PROJECT"],
-        location="us-central1",
+        location="global",
         credentials=credentials,
     )
 

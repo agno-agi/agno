@@ -13,14 +13,15 @@ if __name__ == "__main__":
     diagram = cookbook / "04_workflows/assets/parallel_steps.png"
 
     agent = Agent(
-        model=Gemini(id="gemini-3.7-flash", response_modalities=["Text", "Image"])
+        model=Gemini(id="gemini-3.1-flash-image", response_modalities=["TEXT", "IMAGE"])
     )
     response = agent.run(
         "Highlight parallel branches with different colors. Preserve all text, connections and layout.",
         images=[Image(filepath=diagram)],
     )
+    response.raise_for_status()
     if not response.images or not response.images[0].content:
-        raise RuntimeError(response.content or "The model returned no image.")
+        raise RuntimeError("The model returned no edited image.")
 
     suffix = guess_extension(response.images[0].mime_type or "image/png") or ".bin"
     with NamedTemporaryFile(prefix="agno-", suffix=suffix, delete=False) as output:

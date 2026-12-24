@@ -1,8 +1,6 @@
 # Google Gemini Cookbook
 
-> Note: Fork and clone this repository if needed
->
-> This cookbook is for testing Gemini models.
+Run one script at a time from the repository root. Model requests, searches, uploads and storage can incur charges. Choose an account with access to the model and features used by the script. Only send data you can share with Google.
 
 ### 1. Create and activate a virtual environment
 
@@ -13,18 +11,18 @@ source ~/.venvs/aienv/bin/activate
 
 ### 2. Export environment variables
 
-If you want to use the Gemini API, you need to export the following environment variables:
+For the Gemini API, set `GOOGLE_API_KEY` and leave `GOOGLE_GENAI_USE_VERTEXAI` unset. The Files API and File Search examples use this configuration.
 
 ```shell
-export GOOGLE_API_KEY=***
+export GOOGLE_API_KEY="your-api-key"
 ```
 
-If you want to use Vertex AI, you need to export the following environment variables:
+For Vertex AI, use a separate shell with Application Default Credentials. Set your project and a location supported by the requested model. The Gemini 3.7 Flash examples use the global endpoint.
 
 ```shell
 export GOOGLE_GENAI_USE_VERTEXAI="true"
 export GOOGLE_CLOUD_PROJECT="your-project-id"
-export GOOGLE_CLOUD_LOCATION="your-location"
+export GOOGLE_CLOUD_LOCATION="global"
 ```
 
 ### 3. Install libraries
@@ -109,6 +107,24 @@ The [local input](pdf_input_local.py) sends a small PDF inline. The [upload exam
 python cookbook/90_models/google/gemini/pdf_input_local.py
 ```
 
+### Compare local data with URL inputs
+
+The [travel receipts](../../../99_docs/sample_files/receipts.csv) total £54. Change one amount and check the largest expense. The two PDF scripts pass a public HTTPS URL to Gemini. The second keeps the first reply in memory for a shopping list. Use a public video you can share to try another timestamp.
+
+```shell
+python cookbook/90_models/google/gemini/csv_input.py
+python cookbook/90_models/google/gemini/external_url_input.py
+python cookbook/90_models/google/gemini/pdf_input_url.py
+python cookbook/90_models/google/gemini/video_input_youtube.py
+```
+
+For S3, configure AWS credentials with read access to one demo PDF. Set `AWS_DEFAULT_REGION` for the bucket, `S3_BUCKET` to its name and `S3_PDF_KEY` to the object key. The script sends Gemini a signed link valid for up to ten minutes. Anyone with the link can read the file during that time. Keep the link out of logs.
+
+```shell
+uv pip install boto3
+python cookbook/90_models/google/gemini/s3_url_file_input.py
+```
+
 ### Search the sample files
 
 Use a Gemini API key with access to File Search. Uploads, indexing and queries can incur charges. The scripts create remote stores, then ask Gemini to remove those stores and their contents on exit. Check your account if cleanup fails.
@@ -121,7 +137,9 @@ python cookbook/90_models/google/gemini/file_search_image_upload.py
 
 Start with the [manual](documents/technical_manual.md) and check the instructions for an amber light. The second script searches two stores. Its first question uses a metadata filter to select technical material. The second asks about both pairing and color options. The receipt example requires access to the multimodal embedding model `models/gemini-embedding-2`.
 
-### 12. Run Agent with thinking budget configuration
+### 12. Set a thinking budget
+
+This puzzle uses a token budget on Gemini 2.5 Pro. Try a larger budget and compare the crossings. For Gemini 3 Pro, see [thinking levels](gemini_3_pro_thinking_level.py).
 
 ```shell
 python cookbook/90_models/google/gemini/agent_with_thinking_budget.py
@@ -133,7 +151,9 @@ python cookbook/90_models/google/gemini/agent_with_thinking_budget.py
 python cookbook/90_models/google/gemini/url_context.py
 ```
 
-### 14. Run agent with URL context + Search Grounding
+### 14. Combine URL context and Google Search
+
+Check the overview against the page itself and the latest release against the cited source.
 
 ```shell
 python cookbook/90_models/google/gemini/url_context_with_search.py
@@ -145,18 +165,23 @@ python cookbook/90_models/google/gemini/url_context_with_search.py
 python cookbook/90_models/google/gemini/search.py
 ```
 
-### 16. Run agent with Google Search Grounding
+### 16. Ground a market summary in Google Search
+
+Look for two dated developments and their sources. Change the market to compare results.
 
 ```shell
 python cookbook/90_models/google/gemini/grounding.py
 ```
 
-### 17. Run agent with Vertex AI Search
+### 17. Use Vertex AI and a search data store
 
-Configure Google credentials and the project and location above. Set `VERTEX_DATASTORE_ID` to the ID of an existing global data store. The [explicit credentials example](vertexai_with_credentials.py) also needs `GOOGLE_APPLICATION_CREDENTIALS` pointing to your local service account file.
+Configure Vertex AI as above. Start with the story, then try reading the sample Cloud Storage PDF with an identity that can access the object. For the policy question, set `VERTEX_DATASTORE_ID` to an existing global data store ID you can query. Adapt the question to the indexed documents. The final script reads `GOOGLE_APPLICATION_CREDENTIALS` as a service account JSON file. Keep credentials outside the checkout and use only a trusted file.
 
 ```shell
+python cookbook/90_models/google/gemini/vertexai.py
+python cookbook/90_models/google/gemini/gcs_file_input.py
 python cookbook/90_models/google/gemini/vertex_ai_search.py
+python cookbook/90_models/google/gemini/vertexai_with_credentials.py
 ```
 
 ### 18. Run a basic agent on Gemini 3.8 Flash
@@ -191,7 +216,7 @@ python cookbook/90_models/google/gemini/gemini_4_argon_tech_evaluation.py
 
 ## Search with memory
 
-Use Gemini with both chat history and a recipe index. This makes extra model and embedding calls. Both databases are temporary.
+Use Gemini with both chat history and a recipe index. This makes extra model and embedding calls. Both databases are temporary. Check that the recipe suggests jasmine rice while the diner prefers brown rice.
 
 ```shell
 uv pip install lancedb sqlalchemy
@@ -228,11 +253,12 @@ Look for the script paths for custom chunking and retrieval, followed by the num
 
 ## Compare model settings and output types
 
-Use `GOOGLE_API_KEY` with models that support the requested output. These requests can incur charges. The image and speech examples print a new file path in the system temporary directory. They leave the files there for inspection.
+Use `GOOGLE_API_KEY` with models that support the requested output. These requests can incur charges. The illustration and editing examples use `gemini-3.1-flash-image`. Editing sends the [parallel workflow diagram](../../../04_workflows/assets/parallel_steps.png). The speech example uses `gemini-2.5-flash-preview-tts`. The image and speech examples print a new file path in the system temporary directory. They leave the files there for inspection.
 
 ```shell
 python cookbook/90_models/google/gemini/gemini_3_pro_thinking_level.py
 python cookbook/90_models/google/gemini/image_generation.py
+python cookbook/90_models/google/gemini/image_editing.py
 python cookbook/90_models/google/gemini/text_to_speech.py
 ```
 

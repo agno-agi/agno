@@ -12,7 +12,7 @@ if __name__ == "__main__":
         add_history_to_context=True,
     )
 
-    agent.print_response(
+    response = agent.run(
         "Pick a recipe from the PDF and list its ingredients.",
         files=[
             File(
@@ -21,6 +21,11 @@ if __name__ == "__main__":
             )
         ],
     )
-    agent.print_response(
+    response.raise_for_status()
+    print(response.content)
+
+    response = agent.run(
         "Turn those ingredients into a shopping list grouped by grocery aisle."
     )
+    response.raise_for_status()
+    print(response.content)

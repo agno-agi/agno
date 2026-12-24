@@ -32,6 +32,7 @@ if __name__ == "__main__":
             raise RuntimeError("Gemini returned no file name.")
         name = uploaded.name
         cleanup.callback(client.files.delete, name=name)
+        print("Temporary upload", name)
 
         for _ in range(30):
             if uploaded.state != FileState.PROCESSING:
@@ -48,6 +49,7 @@ if __name__ == "__main__":
         if not cache.name:
             raise RuntimeError("Gemini returned no cache name.")
         cleanup.callback(client.caches.delete, name=cache.name)
+        print("Temporary cache", cache.name)
 
         model.cached_content = cache.name
         agent = Agent(model=model)

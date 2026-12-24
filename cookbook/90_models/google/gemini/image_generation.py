@@ -8,7 +8,7 @@ from agno.models.google import Gemini
 
 if __name__ == "__main__":
     agent = Agent(
-        model=Gemini(id="gemini-3.7-flash", response_modalities=["Text", "Image"])
+        model=Gemini(id="gemini-3.1-flash-image", response_modalities=["TEXT", "IMAGE"])
     )
     response = agent.run(
         "Draw a watercolor illustration of a cat in a willow tree "

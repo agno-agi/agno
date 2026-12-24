@@ -115,3 +115,33 @@ Each script imported without side effects and ran twice in isolated development 
 
 Retrieval ran in the development environment. The demo environment lacks LanceDB, so it only imported the retrieval examples.
 Session examples ran in both environments.
+
+## 2026-12-24 · Offline provider checks
+
+All listed scripts imported without credentials in both the development and demo environments. Each ran twice using real Agno adapters and simulated SDK responses in both environments except where noted. Media, credentials and remote file operations used test doubles. Additional HTTP checks intercepted requests from the installed Google SDK before any connection. No external requests were made. Live availability and responses remain unverified.
+
+| Script | Status | Observed |
+| --- | --- | --- |
+| [agent_with_thinking_budget.py](agent_with_thinking_budget.py) | PASS offline | Gemini 2.5 Pro received a thinking budget of 1,280 tokens. |
+| [csv_input.py](csv_input.py) | PASS offline | The bundled travel expense CSV reached the model as inline bytes. |
+| [external_url_input.py](external_url_input.py) | PASS offline | The request used the public PDF URI without downloading it locally. |
+| [file_search_advanced.py](file_search_advanced.py) | PASS offline | The first request had the technical metadata filter. The second searched both stores without it. Partial creation, indexing, timeout and request failures ran cleanup in reverse order. |
+| [file_search_basic.py](file_search_basic.py) | PASS offline | The request referenced its new manual store. Verified missing input, upload failure, indexing error, timeout and model error. Cleanup targeted only the created store. |
+| [file_upload_with_cache.py](file_upload_with_cache.py) | PASS offline | An active upload populated a five-minute cache used by two requests. Checked stalled and failed uploads, failed cache creation and request errors. Cleanup removed the cache before the upload. |
+| [gcs_file_input.py](gcs_file_input.py) | PASS offline | The Vertex AI request preserved the Cloud Storage PDF URI. |
+| [gemini_2_to_3.py](gemini_2_to_3.py) | PASS offline | Flash used the real calculator. SQLite history transferred the first reply to Pro. The temporary database was removed. |
+| [gemini_3_pro.py](gemini_3_pro.py) | PASS offline | The async prompts executed the calculator, returned 84 and carried the first answer into the follow-up. The temporary database was removed. |
+| [gemini_3_pro_thinking_level.py](gemini_3_pro_thinking_level.py) | PASS offline | The asynchronous stream requested low thinking effort. |
+| [grounding.py](grounding.py) | PASS offline | The request included the Google Search tool. |
+| [image_editing.py](image_editing.py) | PASS offline | Checked the diagram path and image-capable model. Placeholder bytes reached a new temporary file. Empty and failed results raised errors. |
+| [image_generation.py](image_generation.py) | PASS offline | Checked both text and image modalities. Placeholder bytes reached a new temporary file. Empty and failed results raised errors. |
+| [parallel_grounding.py](parallel_grounding.py) | PASS offline | The Vertex AI request used the Parallel tool with a placeholder API key. |
+| [pdf_input_url.py](pdf_input_url.py) | PASS offline | Verified the public PDF URI and in-memory history. A failed first request stopped the shopping list request. |
+| [s3_url_file_input.py](s3_url_file_input.py) | PASS offline | Demo only. Boto3 signed a placeholder object for 600 seconds using synthetic credentials. The URL reached the fake model without appearing in output. The development environment lacks boto3. |
+| [storage_and_memory.py](storage_and_memory.py) | PASS offline | Development only. A simulated search tool call retrieved 11 minutes and jasmine rice from temporary LanceDB with fixed embeddings. SQLite held the conversation and a simulated memory. Empty index and model failures stopped execution. The demo environment lacks LanceDB. |
+| [text_to_speech.py](text_to_speech.py) | PASS offline | Substituted placeholder content and a fake converter. Checked temporary output and rejection of missing audio and provider errors. No speech was produced or played. |
+| [url_context_with_search.py](url_context_with_search.py) | PASS offline | The request enabled both Google Search and URL Context. |
+| [vertex_ai_search.py](vertex_ai_search.py) | PASS offline | The lookup referenced a global Vertex AI data store under the test project. |
+| [vertexai.py](vertexai.py) | PASS offline | Verified Vertex AI routing using test credentials. |
+| [vertexai_with_credentials.py](vertexai_with_credentials.py) | PASS offline | A fake credential loader received the requested scope and file path. Checked project and global location. No credential file was read. |
+| [video_input_youtube.py](video_input_youtube.py) | PASS offline | Verified that Gemini received a YouTube URI. No video was fetched. |
