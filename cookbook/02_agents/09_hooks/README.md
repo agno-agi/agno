@@ -1,21 +1,36 @@
-# 09_hooks
+# Agent hooks
 
-Examples for pre-hooks, post-hooks, tool hooks, and stream lifecycle hooks.
+Run from the repository root in an activated environment. Install the dependencies and set `OPENAI_API_KEY`. Model requests can incur charges. Use sample data.
 
-## Files
-- `post_hook_output.py` - Run a hook after the agent responds.
-- `pre_hook_input.py` - Run a hook before the agent processes input.
-- `session_state_hooks.py` - Hooks that read and modify session state.
-- `stream_hook.py` - Hook into the streaming lifecycle.
-- `tool_hooks.py` - Middleware hooks that wrap every tool call.
+```bash
+uv pip install -e libs/agno openai
+```
 
-## Prerequisites
-- Load environment variables with `direnv allow` (including `OPENAI_API_KEY`).
-- Create the demo environment with `./scripts/demo_setup.sh`, then run cookbooks with `.venvs/demo/bin/python`.
-- Some examples require optional local services (for example pgvector) or provider-specific API keys.
+## Rewrite the question before planning
 
-## Run
-- `.venvs/demo/bin/python cookbook/02_agents/09_hooks/<file>.py`
+```bash
+python cookbook/02_agents/09_hooks/input_transformation_pre_hook.py
+```
+
+Compare the original meeting notes with the question that reaches the planner. The editor makes a separate model request. The pre-hook replaces the input only if it gets a nonempty question.
+
+## Format the result after planning
+
+```bash
+python cookbook/02_agents/09_hooks/output_transformation_post_hook.py
+python cookbook/02_agents/09_hooks/output_transformation_post_hook.py --outline
+```
+
+The post-hook adds a heading and a dated review note. With `--outline`, another agent extracts supplies and timed steps first. If that optional step fails, the handout uses the original plan.
+
+## Review a draft before displaying it
+
+```bash
+python cookbook/02_agents/09_hooks/post_hook_output.py
+python cookbook/02_agents/09_hooks/post_hook_output.py --review
+```
+
+A length check runs first. With `--review`, a second agent checks the draft for completeness, tone and safety. A rejected draft can remain in the run output, so check the status before printing the text. Model reviews can miss problems.
 
 ## Review a budget question before answering
 
@@ -34,3 +49,7 @@ python cookbook/02_agents/09_hooks/pre_hook_input.py
 ## Track topics with a pre-hook
 
 Run `python cookbook/02_agents/09_hooks/session_state_hooks.py` with `agno`, `openai` and `OPENAI_API_KEY`. Before each answer a second agent extracts topics from the new question. The hook adds new topics to the same in-memory session. Compare the list after each answer, then change the second question. Starting the script again clears the list. Each question makes two model requests and can incur charges.
+
+## More hooks
+
+Explore [message history](message_history_hooks.py), [stream events](stream_hook.py) and [tool calls](tool_hooks.py).

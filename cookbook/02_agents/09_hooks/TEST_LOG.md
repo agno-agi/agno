@@ -1,5 +1,39 @@
 # Test Log -- 09_hooks
 
+## Offline checks on 24 December 2026
+
+The development and demo interpreters ran each example with simulated OpenAI responses in a temporary directory. Imports made no requests. Ruff, mypy and the cookbook pattern check passed. No live API calls were made.
+
+### post_hook_output.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Check a reply locally and optionally ask for a review. Entry point `python cookbook/02_agents/09_hooks/post_hook_output.py`.
+
+**Result:** Eleven cases covered accepted drafts, both length limits, failed generation and failed, malformed or negative reviews. Rejected text stayed out of the printed reply.
+
+---
+
+### input_transformation_pre_hook.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Rewrite meeting notes before planning. Entry point `python cookbook/02_agents/09_hooks/input_transformation_pre_hook.py`.
+
+**Result:** Four cases verified the rewritten question reached the planner, blank or failed edits stopped before planning, and a failed planner produced no answer.
+
+---
+
+### output_transformation_post_hook.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Format a dated workshop handout. Entry point `python cookbook/02_agents/09_hooks/output_transformation_post_hook.py`.
+
+**Result:** Five cases verified local formatting, a structured checklist, fallback after malformed or failed formatting and no handout after failed generation.
+
+---
+
 ## 2026-12-24 · Review a budget question before answering
 
 Each command below identifies an entry point replayed twice in both the development and demo environments. The offline checks used temporary state and local model responses. Imports made no requests or `tmp/` directory. Ruff, scoped mypy and the pattern check passed. Live responses, timing and provider access remain unverified.
