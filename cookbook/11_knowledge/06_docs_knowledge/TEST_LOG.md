@@ -1,5 +1,59 @@
 # DocsKnowledge cookbook checks
 
+## 2026-12-24 · Published Pages guide companions
+
+These checks used both development and demo Python. The page results, refresh reports and model responses were synthetic. Network calls and PostgreSQL connections were blocked. No site was crawled and no provider was called. Live search ranking, page publication and PostgreSQL persistence remain unverified.
+
+### 01_index.py
+
+**Status:** PASS (offline)
+
+**Description:** Constructed the collection and intercepted its refresh.
+
+**Result:** The script printed the simulated completion report.
+
+---
+
+### 04_refresh.py
+
+**Status:** PASS (offline)
+
+**Description:** Invoked the progress callback during an asynchronous refresh.
+
+**Result:** The script used the same collection as 01 and reported one page checked and one updated.
+
+---
+
+### 07_full_page.py
+
+**Status:** PASS (offline)
+
+**Description:** Returned one search hit and checked its revision and the 24,000-character expansion limit.
+
+**Result:** The script printed a matching page, fell back to the excerpt when the page exceeded the limit and requested a fresh search when the revision changed.
+
+---
+
+### 10_page_context.py
+
+**Status:** PASS (offline)
+
+**Description:** Used real search formatting and page context with in-memory SQLite for the two agent turns.
+
+**Result:** The tool rounded the score to three decimal places. Both prompts contained the expanded page and the second search included the first question as an alternative.
+
+---
+
+### 11_shared_tools.py
+
+**Status:** PASS (offline)
+
+**Description:** Checked the separate manual refresh, the search and browse tools, a one-case SearchEval and the AgentOS app without server startup.
+
+**Result:** The expected fixture path ranked first. The agent and MCP configuration shared the same tools. An in-process request to `/config` returned HTTP 200 with Manual Assistant. No MCP client connection was tested.
+
+---
+
 ## 2026-12-24 · Offline checks
 
 Run `.venv/bin/python -m pytest -q cookbook/scripts/tests/test_knowledge_imports.py` from the repository root to check safe imports. Paths below are relative to this folder.
