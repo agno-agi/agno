@@ -1,40 +1,25 @@
-"""
-Gemini Interactions - Antigravity streaming
-============================================
-
-Stream the Antigravity agent's progress (tool calls, intermediate text,
-generated artifacts) instead of waiting for the final result.
-
-Antigravity runs in the foreground - the stream stays open for the duration
-of the autonomous loop. No background reconnect is needed.
-"""
+"""Compare synchronous and asynchronous streaming from Antigravity."""
 
 import asyncio
 
 from agno.agent import Agent
 from agno.models.google import GeminiInteractions
 
-agent = Agent(
-    model=GeminiInteractions(
-        agent="antigravity-preview-09-2026",
-        environment="remote",
-    ),
-    markdown=True,
-)
-
 if __name__ == "__main__":
-    # --- Sync streaming ---
+    agent = Agent(
+        model=GeminiInteractions(
+            agent="antigravity-preview-09-2026",
+            environment="remote",
+        )
+    )
     agent.print_response(
-        "Read Hacker News, summarize the top 5 stories, and save the "
-        "summary as a Markdown report.",
+        "Read Hacker News and summarize three current headlines with links.",
         stream=True,
     )
-
-    # --- Async streaming ---
     asyncio.run(
         agent.aprint_response(
-            "Find the three most-starred new Python repos on GitHub this "
-            "week and write a one-paragraph blurb for each.",
+            "Find three new Python projects on GitHub. Include a link and "
+            "a sentence about each project.",
             stream=True,
         )
     )

@@ -218,3 +218,15 @@ upgraded to google-genai 2.5.0 in `.venvs/demo` to satisfy the public
 ### 2026-12-24 · `deep_research_file_search.py`
 
 **PASS** for [offline execution checks](../../TEST_LOG.md#2026-12-24--import-safety-and-reruns). No requests on import. The request included the mock store ID, background execution and server-side storage. Checked cleanup after upload failure, indexing failure, a polling timeout, a request exception and an error result. The script requested deletion only for the store it created. Live requests remain unverified.
+
+## 2026-12-24 · Offline provider checks
+
+All listed scripts imported without credentials in both the development and demo environments. Each ran twice using real Agno adapters and simulated SDK responses in both environments. Additional HTTP checks intercepted requests from the installed Google SDK before any connection. No external requests were made. Live availability and responses remain unverified.
+
+| Script | Status | Observed |
+| --- | --- | --- |
+| [antigravity.py](antigravity.py) | PASS offline | The request selected a fresh remote environment and server-side storage. Simulated failure propagated. |
+| [antigravity_environment_config.py](antigravity_environment_config.py) | PASS offline | The SDK accepted the repository source and target. Verified the environment ID lookup, explicit reuse and missing IDs. |
+| [antigravity_multi_turn.py](antigravity_multi_turn.py) | PASS offline | Three requests chained the previous interaction IDs and reused one environment. SQLite closed and disappeared. Missing IDs and a failed second request stopped the run. |
+| [antigravity_streaming.py](antigravity_streaming.py) | PASS offline | Both the synchronous and asynchronous streams consumed simulated interaction events. |
+| [deep_research_file_search.py](deep_research_file_search.py) | PASS offline | Verified File Search, Google Search and URL Context together, background polling and cleanup of only the new store. Checked missing input, upload failure, indexing error, timeout and model error. |

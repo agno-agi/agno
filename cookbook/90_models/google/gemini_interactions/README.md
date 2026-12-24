@@ -1,23 +1,15 @@
 # Gemini Interactions API
 
-Examples using Google's Interactions API with Agno.
-
-The Interactions API is a new primitive that provides:
-
-- **Server-side conversation history** - Only send new messages each turn, not the full history
-- **Implicit caching** - Prior turns are cached server-side for lower costs and latency
-- **Typed execution steps** - Responses contain discriminated content types for better observability
-- **Background execution** - Support for long-running tasks
-- **Multimodal I/O** - Image, audio, video, and document inputs; image and audio generation
+Run these examples from the repository root with a Google API key. The Interactions API can store conversations and run managed agents in remote environments. Requests and hosted tools can incur charges.
 
 ## Setup
 
 ```bash
-pip install -U google-genai
+python -m pip install -U agno google-genai
 export GOOGLE_API_KEY=your-api-key
 ```
 
-Requires `google-genai>=2.0.0`.
+Use an up-to-date Google SDK. Preview agent availability varies by account. Leave `GOOGLE_GENAI_USE_VERTEXAI` unset.
 
 ## Examples
 
@@ -43,7 +35,6 @@ from agno.models.google import GeminiInteractions
 
 agent = Agent(
     model=GeminiInteractions(id="gemini-3.5-flash"),
-    markdown=True,
 )
 agent.print_response("Hello!")
 ```
@@ -91,13 +82,38 @@ agent = Agent(
 ## Notes
 
 - The Interactions API is experimental and may change in future versions
-- Interactions are stored server-side for 55 days (paid) / 1 day (free tier)
+- Review your account’s retention settings before sharing any data.
 - System instructions and tools must be re-sent each turn (they are interaction-scoped)
-- For model requests, set `store=False` to disable server-side persistence. Deep Research requires server-side storage.
+- For model requests, set `store=False` to disable server-side persistence. Agno requests server-side storage for both Antigravity and Deep Research.
+
+## Run Antigravity
+
+These examples use `antigravity-preview-09-2026` in the foreground. The hosted agent can access the network, run code and create remote files. Use only demo data and environments containing no secrets. Keep the connection open until the run completes. Files created there remain remote.
+
+```shell
+python cookbook/90_models/google/gemini_interactions/antigravity.py
+python cookbook/90_models/google/gemini_interactions/antigravity_streaming.py
+```
+
+The first script requests a packing list and saves it remotely. The streaming example makes two independent requests to compare synchronous and asynchronous output from public web research.
+
+The environment example provisions a remote workspace with the public Agno repository. It asks for folder names and prints the environment ID. Run the second command with that ID to reuse the same workspace before it expires. Use only a workspace from this demo.
+
+```shell
+python cookbook/90_models/google/gemini_interactions/antigravity_environment_config.py
+python cookbook/90_models/google/gemini_interactions/antigravity_environment_config.py --environment-id YOUR_ENVIRONMENT_ID
+```
+
+The three-turn example uses a temporary SQLite session. It continues the interaction using history and reuses the remote environment to turn a CSV into two versions of a report. Check that the final total is 54. Change the attendance figures and run the script again to start fresh. Closing SQLite does not delete the hosted interaction.
+
+```shell
+python -m pip install sqlalchemy
+python cookbook/90_models/google/gemini_interactions/antigravity_multi_turn.py
+```
 
 ## Ground Deep Research in a brochure
 
-Use `GOOGLE_API_KEY` with access to Deep Research and File Search. Uploading, indexing and research can incur charges. The script uploads the [fictional Alder brochure](../gemini/documents/product_brochure.md) to a new search store and asks Google to remove that store on exit. Gemini retains the background interaction. The local polling limit is ten minutes for research. The task may continue remotely after a timeout. Check your account before rerunning if a task times out or cleanup fails.
+Use `GOOGLE_API_KEY` with access to Deep Research and File Search. Uploading, indexing and research can incur charges. The script uploads the [fictional Alder brochure](../gemini/documents/product_brochure.md) to a new search store, enables Google Search and URL context, and asks Google to remove that store on exit. Gemini retains the background interaction. The local polling limit is ten minutes for research. The task may continue remotely after a timeout. Check your account before rerunning if a task times out or cleanup fails.
 
 ```shell
 python cookbook/90_models/google/gemini_interactions/deep_research_file_search.py

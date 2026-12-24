@@ -14,7 +14,11 @@ if __name__ == "__main__":
     brochure = (
         Path(__file__).resolve().parents[1] / "gemini/documents/product_brochure.md"
     )
+    if not brochure.is_file():
+        raise FileNotFoundError(brochure)
     model = GeminiInteractions(
+        search=True,
+        url_context=True,
         agent="deep-research-preview-04-2026",
         thinking_summaries="auto",
         agent_max_wait=600,
@@ -27,6 +31,7 @@ if __name__ == "__main__":
         raise RuntimeError("Gemini returned no store name.")
 
     try:
+        print("Temporary store", store.name)
         operation = stores.upload_to_file_search_store(
             file_search_store_name=store.name,
             file=brochure,
