@@ -458,3 +458,13 @@ Both environments imported the module without creating files. The development en
 **Status:** PASS (offline)
 
 **Result:** Started the ASGI app with local Slack credentials and verified 401 for missing or invalid tokens, 403 for a role change by an ordinary user and 200 for the admin grant. The platform role survived a restart. Missing and short secrets failed before database setup.
+
+### super_agent.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/05_agent_os/17_slack/super_agent.py` in development and demo with simulated server startup and temporary SQLite in place of PostgreSQL. Demo used the local development Slack dependency.
+
+**Result:** Import and server setup created no sample task. Two explicit preparations created distinct ready Tasks held for a manual start. Checked blank operator rejection, the configured mapping and the local workflow step. Two framework tests covered mapped and unmapped senders. No Slack traffic, live database, model or queue worker.
+
+---

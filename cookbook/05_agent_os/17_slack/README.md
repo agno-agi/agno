@@ -614,14 +614,22 @@ read-only repository access only.
 
 ## Super Agent
 
-`super_agent.py` serves AgentOS's built-in Super Agent (`agent_os.manager`). It
-is built inside AgentOS, so the interface is added after construction:
+[Run a sample investigation](super_agent.py) with the built-in Super Agent and a durable queue. Use a private test workspace. The bot can post real messages and the manager can incur model charges. Only the member named by `SLACK_OPERATOR_ID` is mapped to the operator. This restricts Slack senders. Keep the other HTTP routes private.
 
-```python
-agent_os = AgentOS(..., company=CompanyConfig(model=model), manager=OSManager(model=model))
-agent_os.interfaces.append(Slack(team=agent_os.manager))
-app = agent_os.get_app()
+Use a dedicated PostgreSQL database. Set `COMPANY_DB_URL` to its connection URL. Tasks, sessions and queue state persist under `slack_super_agent`. Set `SLACK_TOKEN`, `SLACK_SIGNING_SECRET`, `OPENAI_API_KEY` and `SLACK_OPERATOR_ID` in the server terminal. Follow the Slack setup above and forward only the Slack endpoint to the listener on port 7777.
+
+```bash
+uv pip install -e 'libs/agno[os,postgres,slack]' openai
+python cookbook/05_agent_os/17_slack/super_agent.py
 ```
+
+Starting the server leaves sample creation to you. In a second terminal with the same `COMPANY_DB_URL`, prepare one investigation.
+
+```bash
+python cookbook/05_agent_os/17_slack/super_agent.py --prepare
+```
+
+This writes a ready Task to the default Project. It waits for an explicit start. Send the printed request to the bot and ask for progress in the same thread. The sample workflow waits 60 seconds before returning a fictional cause. Set `TASK_SECONDS` on the server to change the delay. Stop it with Ctrl+C.
 
 - When a Task will open a PR, **Start Task** approves the displayed revision,
   executor and repository. If the brief or attached context changes, Super Agent
