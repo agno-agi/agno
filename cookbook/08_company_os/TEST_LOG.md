@@ -20,4 +20,5 @@
 | [Feedback applications](10_examples/TEST_LOG.md) | PASS for offline setup and restart | PostgreSQL, no live model |
 | [Weekly review](06_routines/TEST_LOG.md) | PASS | Local pause, resume and restart without model calls |
 | [Findings](07_findings/TEST_LOG.md) | PASS offline | Scripted agent, scheduled local reviews and simulated Slack setup |
+| [Review proposals](08_attention/TEST_LOG.md) | PASS | Temporary SQLite and 14 route tests |
 | [Manage a playbook](09_files/TEST_LOG.md) | PASS | Offline SQLite and aiosqlite |

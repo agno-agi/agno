@@ -23,11 +23,13 @@ Each example runs independently from the repository root.
 | [Review a release](06_routines/) | Turn sample release notes into a proposed task | Local SQLite and OpenAI for a review |
 | [Schedule a weekly review](06_routines/#review-a-goal-on-a-schedule) | Enable a paused Routine and keep the schedule across restarts | Local SQLite and OpenAI for a review |
 | [Report Findings](07_findings/) | Connect two pilot updates and track what needs attention | SQLite and OpenAI, optional Slack |
+| [Review proposals](08_attention/) | Compare company-wide and Goal-specific counts | Temporary SQLite |
+| [Explore company files](09_files/#find-and-attach-a-page) | Search across folders and attach the rules to one task | Temporary SQLite |
 | [Manage a playbook](09_files/) | Record a decision and resolve a wiki edit conflict | Temporary SQLite and aiosqlite |
 | [Customer feedback](10_examples/) | Compare human acceptance with a Routine policy | PostgreSQL and OpenAI |
 
 Use the [demo setup](../../scripts/demo_setup.sh) for all the lessons.
-The [cookbook runner](../scripts/README.md) runs ten offline scripts.
+The [cookbook runner](../scripts/README.md) runs twelve offline scripts.
 Run `manage_tasks.py` separately because it constructs an agent.
 
 ```bash
