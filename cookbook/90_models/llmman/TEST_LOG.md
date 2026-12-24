@@ -1,4 +1,22 @@
-# TEST_LOG
+# Llmman test log
+
+## 24 December 2026
+
+Ran the [three commands](README.md#run-the-examples) twice in the demo environment with network sockets blocked. The SDK sent requests to an intercepted transport. The model server and external search service were not used.
+
+### basic.py
+
+**PASS offline** Verified the model ID and local endpoint, a complete answer and a second streaming request with simulated events.
+
+### tool_use.py
+
+**PASS offline** The model fixture selected the news tool. The stubbed search received a three-result limit and the next model request included its article. A reply that skipped the tool raised the expected error.
+
+### structured_output.py
+
+**PASS offline** The SDK requested JSON Schema. The printed JSON matched the movie fixture. An invalid response failed validation.
+
+## Earlier checks
 
 **Environment:** Windows 11, Python 3.12, `llmman serve qwen3:0.6b-q4_K_M` on `127.0.0.1:17434`.
 

@@ -20,7 +20,7 @@ The docs declare a source for each example unless marked *related*.
 - [Teams](#teams) (166)
 - [Tools](#tools) (274)
 - [Workflows](#workflows) (139)
-- [Related guides](#related-guides) (123)
+- [Related guides](#related-guides) (126)
 - [Historical scripts](#historical-scripts) (8)
 
 ## AgentOS
@@ -2046,6 +2046,9 @@ These guides refer to scripts or illustrate the same task. Their snippets can di
 - [Wiki](https://docs.agno.com/context-providers/providers/wiki) · [`15_wiki_git.py`](../12_context/15_wiki_git.py), [`15a_wiki_notion.py`](../12_context/15a_wiki_notion.py)
 - [Workspace](https://docs.agno.com/context-providers/providers/workspace) · [`13_workspace.py`](../12_context/13_workspace.py)
 - [ClickHouse](https://docs.agno.com/database/providers/clickhouse/overview) · [`traces_to_clickhouse.py`](../05_agent_os/13_observability/traces_to_clickhouse.py)
+- [Basic Llmman Agent](https://docs.agno.com/models/providers/local/llmman/usage/basic) · [`basic.py`](../90_models/llmman/basic.py)
+- [Llmman Structured Outputs](https://docs.agno.com/models/providers/local/llmman/usage/structured-output) · [`structured_output.py`](../90_models/llmman/structured_output.py)
+- [Llmman Agent with Tools](https://docs.agno.com/models/providers/local/llmman/usage/tool-use) · [`tool_use.py`](../90_models/llmman/tool_use.py)
 - [File Upload](https://docs.agno.com/models/providers/native/anthropic/usage/file-upload) · [`pdf_input_file_upload.py`](../90_models/anthropic/pdf_input_file_upload.py)
 - [vLLM](https://docs.agno.com/reference/knowledge/embedder/vllm) · [`vllm_embedder_local.py`](../07_knowledge/09_archive/embedders/vllm_embedder_local.py), [`vllm_embedder_remote.py`](../07_knowledge/09_archive/embedders/vllm_embedder_remote.py)
 - [Install and Setup](https://docs.agno.com/sdk/setup) · [`sorting_hat.py`](sorting_hat.py), [`workbench.py`](workbench.py)

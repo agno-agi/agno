@@ -14,15 +14,15 @@ class MovieScript(BaseModel):
     ending: str
 
 
-agent = Agent(
-    model=Llmman(id="qwen3:0.6b-q4_K_M"),
-    instructions="Write a movie script based on the user's story idea.",
-    output_schema=MovieScript,
-)
-
 if __name__ == "__main__":
-    response = agent.run("New York")
-    if isinstance(response.content, MovieScript):
-        print(response.content.model_dump_json(indent=2))
-    else:
-        raise RuntimeError(f"Expected a movie script, got {response.content}")
+    agent = Agent(
+        model=Llmman(id="qwen3:0.6b-q4_K_M"),
+        instructions="Turn the story idea into a short movie script.",
+        output_schema=MovieScript,
+    )
+
+    response = agent.run("A New York subway conductor finds a ticket dated tomorrow.")
+    response.raise_for_status()
+    if not isinstance(response.content, MovieScript):
+        raise RuntimeError("The model did not return a valid MovieScript.")
+    print(response.content.model_dump_json(indent=2))

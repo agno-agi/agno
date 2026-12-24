@@ -1,32 +1,16 @@
-"""
-Llmman Basic
-============
+"""Compare a complete answer with a streamed answer from the same local model."""
 
-Cookbook example for `llmman/basic.py`.
-Refer to- cookbook/90_models/llmman/README.md for installation steps
-"""
-
-from agno.agent import Agent, RunOutput  # noqa
+from agno.agent import Agent
 from agno.models.llmman import Llmman
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(model=Llmman(id="qwen3:0.6b-q4_K_M"), markdown=True)
-
-# The string syntax works too: Agent(model="llmman:qwen3:0.6b-q4_K_M", markdown=True)
-
-# Get the response in a variable
-# run: RunOutput = agent.run("Share a 2 sentence horror story")
-# print(run.content)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Sync ---
-    agent.print_response("Share a 2 sentence horror story")
+    agent = Agent(model=Llmman(id="qwen3:0.6b-q4_K_M"))
+    prompt = "Tell me a two-sentence story about a lighthouse during a storm."
 
-    # --- Sync + Streaming ---
-    agent.print_response("Share a 2 sentence horror story", stream=True)
+    result = agent.run(prompt)
+    result.raise_for_status()
+    print("Complete response")
+    print(result.content)
+
+    print("Streamed response")
+    agent.print_response(prompt, stream=True)

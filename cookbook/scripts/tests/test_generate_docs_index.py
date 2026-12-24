@@ -13,6 +13,14 @@ import pytest
 from cookbook.scripts import generate_docs_index as index
 
 
+@pytest.mark.parametrize("lesson", ["basic", "structured-output", "tool-use"])
+def test_llmman_guide_uses_related_file_until_source_is_declared(lesson: str) -> None:
+    route = f"models/providers/local/llmman/usage/{lesson}"
+    path = f"cookbook/90_models/llmman/{lesson.replace('-', '_')}.py"
+    assert index.references(route, {}, "") == ([path], "related")
+    assert index.references(route, {"source": path}, "") == ([path], "")
+
+
 def test_checked_in_index_links_resolve_locally() -> None:
     """Catch moved scripts in CI without needing the companion docs checkout."""
     content = index.INDEX.read_text(encoding="utf-8")

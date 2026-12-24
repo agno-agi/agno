@@ -42,6 +42,13 @@ MOVED_PREFIXES = {
 
 # Guides can name a file without linking its cookbook counterpart.
 RELATED = {
+    "models/providers/local/llmman/usage/basic": ["cookbook/90_models/llmman/basic.py"],
+    "models/providers/local/llmman/usage/structured-output": [
+        "cookbook/90_models/llmman/structured_output.py"
+    ],
+    "models/providers/local/llmman/usage/tool-use": [
+        "cookbook/90_models/llmman/tool_use.py"
+    ],
     "examples/agent-os/factories/input-schema-factory": [
         "cookbook/05_agent_os/21_factories/02_with_input_schema.py"
     ],
