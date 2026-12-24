@@ -1,5 +1,15 @@
 # Documentation guide runs
 
+### Workflow, Team, model and tool guides · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Regenerated the index after adding 79 guide routes and a second example for the Gemini Interactions guide. The [models](models/TEST_LOG.md) and [tools](tools/TEST_LOG.md) logs cover the six new guide scripts.
+
+**Result:** All 61 index tests passed. The proposed docs matched all 2,148 route associations, including when the 80 reviewed routes used only their links in the updated pages. The Gemini test now checks both lessons and keeps an explicit source authoritative. These checks cover links and local files. Live providers and publication were outside the test.
+
+---
+
 ### AgentOS and human review guides · 24 December 2026
 
 **Status:** PASS (offline)

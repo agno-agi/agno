@@ -1,14 +1,17 @@
 # Documentation examples
 
 [Browse the documentation index](INDEX.md) to find the script behind an example.
-Most scripts live in their topic folders. This folder holds the examples written
-for the setup, [AgentOS](agent_os/), [session state](state/) and [human review](hitl/) guides.
+Most scripts live in their topic folders. This folder holds runnable examples
+written specifically for guides, including [session state](state/).
 
 ## Run the guides
 
 From the repository root, run [the demo setup script](../../scripts/demo_setup.sh)
-and set `OPENAI_API_KEY`. Model calls can incur charges.
+and set `OPENAI_API_KEY` for the OpenAI examples. Model calls can incur charges.
+Other providers have their own setup instructions.
 
+- [Models](models/) compares two ways to get structured output from Mercury and shows how to reuse a Claude response. See the folder for provider keys.
+- [Tools](tools/) covers the calling agent, tool replacement, a stopping condition and a news lookup that asks before fetching headlines.
 - [Human review](hitl/) covers confirmation, collecting missing fields and providing external results. Try the streaming reservation with a sample workshop. The script makes no real booking.
 - [AgentOS](agent_os/) covers a local market analyst over A2A and AG-UI, a research demo and messaging interfaces. Follow the setup in that folder before starting a server. Use dedicated test accounts for chat examples because they can send messages.
 

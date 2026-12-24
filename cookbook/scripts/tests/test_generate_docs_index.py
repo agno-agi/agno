@@ -27,8 +27,8 @@ from cookbook.scripts import generate_docs_index as index
             "cookbook/03_teams/19_multimodal/image_to_text.py",
         ),
         (
-            "models/providers/native/google/gemini-interactions",
-            "cookbook/90_models/google/gemini_interactions/multi_turn.py",
+            "workflows/usage/examples/router-choices/dynamic-selector",
+            "cookbook/04_workflows/05_conditional_branching/step_choices_parameter.py",
         ),
         ("tools/mcp/usage/notion", "cookbook/91_tools/mcp/notion_mcp_agent.py"),
     ],
@@ -37,6 +37,27 @@ def test_inline_guides_link_existing_scripts(route: str, source: str) -> None:
     assert index.references(route, {}, "") == ([source], "related")
     declared = "cookbook/99_docs/custom.py"
     assert index.references(route, {"source": declared}, "") == ([declared], "")
+
+
+def test_gemini_interactions_preserves_both_guides_when_one_is_linked() -> None:
+    route = "models/providers/native/google/gemini-interactions"
+    folder = "cookbook/90_models/google/gemini_interactions"
+    turns = f"{folder}/multi_turn.py"
+    charts = f"{folder}/deep_research_visualization.py"
+    page = f"[Multi-turn](https://github.com/agno-agi/agno/blob/main/{turns})"
+    assert index.references(route, {}, "") == ([charts, turns], "related")
+    assert index.references(route, {}, page) == ([charts, turns], "related")
+    assert index.references(route, {"source": turns}, page) == ([turns], "")
+
+
+def test_attaching_tools_links_both_agent_and_team_scripts() -> None:
+    assert index.references("tools/attaching-tools", {}, "") == (
+        [
+            "cookbook/91_tools/other/add_tool_after_initialization.py",
+            "cookbook/99_docs/tools/replace_team_tools.py",
+        ],
+        "related",
+    )
 
 
 @pytest.mark.parametrize("lesson", ["basic", "structured-output", "tool-use"])

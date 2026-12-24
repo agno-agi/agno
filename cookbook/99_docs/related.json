@@ -322,11 +322,41 @@
   "knowledge/vector-stores/elasticsearch/usage/elasticsearch-db-hybrid-search": [
     "cookbook/11_knowledge/05_integrations/vector_dbs/elasticsearch/03_hybrid_search.py"
   ],
+  "models/providers/cloud/aws-claude/usage/structured-output": [
+    "cookbook/90_models/aws/claude/structured_output.py"
+  ],
+  "models/providers/cloud/aws-claude/usage/tool-use": [
+    "cookbook/90_models/aws/claude/tool_use.py"
+  ],
+  "models/providers/cloud/azure-ai-foundry/overview": [
+    "cookbook/90_models/azure/ai_foundry/demo_cohere.py"
+  ],
+  "models/providers/cloud/azure-foundry-claude/usage/thinking": [
+    "cookbook/90_models/azure/claude/thinking.py"
+  ],
+  "models/providers/cloud/azure-foundry-claude/usage/tool-use": [
+    "cookbook/90_models/azure/claude/tool_use.py"
+  ],
+  "models/providers/cloud/ibm-watsonx/usage/async-basic": [
+    "cookbook/90_models/ibm/watsonx/basic.py"
+  ],
+  "models/providers/cloud/ibm-watsonx/usage/async-tool-use": [
+    "cookbook/90_models/ibm/watsonx/tool_use.py"
+  ],
+  "models/providers/cloud/ibm-watsonx/usage/tool-use": [
+    "cookbook/90_models/ibm/watsonx/tool_use.py"
+  ],
   "models/providers/gateways/cerebras-openai/usage/basic": [
     "cookbook/90_models/cerebras_openai/basic.py"
   ],
+  "models/providers/gateways/cerebras-openai/usage/tool-use": [
+    "cookbook/90_models/cerebras_openai/tool_use.py"
+  ],
   "models/providers/gateways/cerebras/usage/basic": [
     "cookbook/90_models/cerebras/basic.py"
+  ],
+  "models/providers/gateways/cerebras/usage/tool-use": [
+    "cookbook/90_models/cerebras/tool_use.py"
   ],
   "models/providers/gateways/cloudflare/usage/basic": [
     "cookbook/90_models/cloudflare/basic.py"
@@ -337,14 +367,62 @@
   "models/providers/gateways/cloudflare/usage/tool-use": [
     "cookbook/90_models/cloudflare/tool_use.py"
   ],
+  "models/providers/gateways/cometapi/usage/basic": [
+    "cookbook/90_models/cometapi/basic.py"
+  ],
   "models/providers/gateways/cometapi/usage/tool-use": [
     "cookbook/90_models/cometapi/tool_use.py"
+  ],
+  "models/providers/gateways/deepinfra/usage/tool-use": [
+    "cookbook/90_models/deepinfra/tool_use.py"
+  ],
+  "models/providers/gateways/groq/usage/deep-knowledge": [
+    "cookbook/90_models/groq/deep_knowledge.py"
+  ],
+  "models/providers/gateways/groq/usage/reasoning-agent": [
+    "cookbook/90_models/groq/reasoning_agent.py"
+  ],
+  "models/providers/gateways/groq/usage/tool-use": [
+    "cookbook/90_models/groq/tool_use.py"
   ],
   "models/providers/gateways/huggingface/usage/tool-use": [
     "cookbook/90_models/huggingface/tool_use.py"
   ],
   "models/providers/gateways/langdb/usage/basic": [
     "cookbook/90_models/langdb/basic.py"
+  ],
+  "models/providers/gateways/langdb/usage/basic-stream": [
+    "cookbook/90_models/langdb/basic.py"
+  ],
+  "models/providers/gateways/neosantara/usage/async-basic": [
+    "cookbook/90_models/neosantara/basic.py"
+  ],
+  "models/providers/gateways/neosantara/usage/async-basic-stream": [
+    "cookbook/90_models/neosantara/basic.py"
+  ],
+  "models/providers/gateways/neosantara/usage/async-tool-use": [
+    "cookbook/90_models/neosantara/tool_use.py"
+  ],
+  "models/providers/gateways/nexus/usage/async-tool-use": [
+    "cookbook/90_models/nexus/tool_use.py"
+  ],
+  "models/providers/gateways/nvidia/usage/async-tool-use": [
+    "cookbook/90_models/nvidia/tool_use.py"
+  ],
+  "models/providers/gateways/requesty/usage/basic": [
+    "cookbook/90_models/requesty/basic.py"
+  ],
+  "models/providers/gateways/requesty/usage/tool-use": [
+    "cookbook/90_models/requesty/tool_use.py"
+  ],
+  "models/providers/local/llama-cpp/usage/basic": [
+    "cookbook/90_models/llama_cpp/basic.py"
+  ],
+  "models/providers/local/llama-cpp/usage/tool-use": [
+    "cookbook/90_models/llama_cpp/tool_use.py"
+  ],
+  "models/providers/local/llama-cpp/usage/tool-use-stream": [
+    "cookbook/90_models/llama_cpp/tool_use.py"
   ],
   "models/providers/local/llmman/usage/basic": [
     "cookbook/90_models/llmman/basic.py"
@@ -355,14 +433,64 @@
   "models/providers/local/llmman/usage/tool-use": [
     "cookbook/90_models/llmman/tool_use.py"
   ],
+  "models/providers/local/lmstudio/usage/basic": [
+    "cookbook/90_models/lmstudio/basic.py"
+  ],
+  "models/providers/local/lmstudio/usage/tool-use": [
+    "cookbook/90_models/lmstudio/tool_use.py"
+  ],
+  "models/providers/local/vllm/usage/async-basic": [
+    "cookbook/90_models/vllm/basic.py"
+  ],
+  "models/providers/local/vllm/usage/async-basic-stream": [
+    "cookbook/90_models/vllm/basic.py"
+  ],
+  "models/providers/local/vllm/usage/async-tool-use": [
+    "cookbook/90_models/vllm/tool_use.py"
+  ],
+  "models/providers/local/vllm/usage/basic": [
+    "cookbook/90_models/vllm/basic.py"
+  ],
+  "models/providers/local/vllm/usage/basic-stream": [
+    "cookbook/90_models/vllm/basic.py"
+  ],
+  "models/providers/native/anthropic/usage/cache-response": [
+    "cookbook/99_docs/models/claude_response_cache.py"
+  ],
+  "models/providers/native/anthropic/usage/web-fetch": [
+    "cookbook/90_models/anthropic/web_fetch.py"
+  ],
+  "models/providers/native/cohere/usage/tool-use": [
+    "cookbook/90_models/cohere/tool_use.py"
+  ],
+  "models/providers/native/dashscope/usage/basic": [
+    "cookbook/90_models/dashscope/basic.py"
+  ],
   "models/providers/native/deepseek/usage/reasoning-effort": [
     "cookbook/90_models/deepseek/reasoning_effort.py"
+  ],
+  "models/providers/native/deepseek/usage/structured-output": [
+    "cookbook/90_models/deepseek/structured_output.py"
   ],
   "models/providers/native/deepseek/usage/thinking-mode": [
     "cookbook/90_models/deepseek/thinking_mode.py"
   ],
+  "models/providers/native/deepseek/usage/tool-use": [
+    "cookbook/90_models/deepseek/tool_use.py"
+  ],
   "models/providers/native/google/gemini-interactions": [
+    "cookbook/90_models/google/gemini_interactions/deep_research_visualization.py",
     "cookbook/90_models/google/gemini_interactions/multi_turn.py"
+  ],
+  "models/providers/native/google/overview": [
+    "cookbook/90_models/google/gemini/thinking_agent.py",
+    "cookbook/90_models/google/gemini/url_context.py"
+  ],
+  "models/providers/native/google/usage/flash-thinking": [
+    "cookbook/90_models/google/gemini/thinking_agent.py"
+  ],
+  "models/providers/native/google/usage/interactions-basic": [
+    "cookbook/90_models/google/gemini_interactions/basic.py"
   ],
   "models/providers/native/google/usage/interactions-deep-research": [
     "cookbook/90_models/google/gemini_interactions/deep_research.py"
@@ -385,11 +513,41 @@
   "models/providers/native/google/usage/interactions-deep-research-visualization": [
     "cookbook/90_models/google/gemini_interactions/deep_research_visualization.py"
   ],
+  "models/providers/native/google/usage/interactions-multi-turn": [
+    "cookbook/90_models/google/gemini_interactions/multi_turn.py"
+  ],
+  "models/providers/native/google/usage/interactions-search": [
+    "cookbook/90_models/google/gemini_interactions/search.py"
+  ],
+  "models/providers/native/google/usage/interactions-structured-output": [
+    "cookbook/90_models/google/gemini_interactions/structured_output.py"
+  ],
+  "models/providers/native/google/usage/interactions-thinking": [
+    "cookbook/90_models/google/gemini_interactions/thinking.py"
+  ],
+  "models/providers/native/google/usage/interactions-tool-use": [
+    "cookbook/90_models/google/gemini_interactions/tool_use.py"
+  ],
+  "models/providers/native/google/usage/structured-output": [
+    "cookbook/90_models/google/gemini/structured_output.py"
+  ],
+  "models/providers/native/google/usage/url-context": [
+    "cookbook/90_models/google/gemini/url_context.py"
+  ],
   "models/providers/native/inception/usage/basic": [
     "cookbook/90_models/inception/basic.py"
   ],
+  "models/providers/native/inception/usage/structured-output": [
+    "cookbook/99_docs/models/mercury_output_modes.py"
+  ],
   "models/providers/native/inception/usage/tool-use": [
     "cookbook/90_models/inception/tool_use.py"
+  ],
+  "models/providers/native/meta/usage/async-basic": [
+    "cookbook/90_models/meta/llama/basic.py"
+  ],
+  "models/providers/native/meta/usage/async-stream": [
+    "cookbook/90_models/meta/llama/basic.py"
   ],
   "models/providers/native/meta/usage/basic": [
     "cookbook/90_models/meta/llama/basic.py"
@@ -403,6 +561,18 @@
   "models/providers/native/mistral/usage/tool-use": [
     "cookbook/90_models/mistral/tool_use.py"
   ],
+  "models/providers/native/openai/responses/usage/async-tool-use": [
+    "cookbook/90_models/openai/responses/tool_use.py"
+  ],
+  "models/providers/native/perplexity/usage/async-basic": [
+    "cookbook/90_models/perplexity/basic.py"
+  ],
+  "models/providers/native/perplexity/usage/async-basic-stream": [
+    "cookbook/90_models/perplexity/basic.py"
+  ],
+  "models/providers/native/xiaomi/overview": [
+    "cookbook/90_models/xiaomi/basic.py"
+  ],
   "models/providers/native/xiaomi/usage/basic": [
     "cookbook/90_models/xiaomi/basic.py"
   ],
@@ -411,6 +581,9 @@
   ],
   "models/providers/native/xiaomi/usage/string-model": [
     "cookbook/90_models/xiaomi/string_model.py"
+  ],
+  "models/providers/native/xiaomi/usage/structured-output": [
+    "cookbook/90_models/xiaomi/structured_output.py"
   ],
   "models/providers/native/xiaomi/usage/thinking-mode": [
     "cookbook/90_models/xiaomi/thinking_mode.py"
@@ -484,6 +657,52 @@
   "state/team/overview": [
     "cookbook/03_teams/21_state/overwrite_stored_session_state.py"
   ],
+  "teams/delegation": [
+    "cookbook/03_teams/02_modes/broadcast/01_basic.py",
+    "cookbook/03_teams/02_modes/broadcast/03_research_sweep.py",
+    "cookbook/03_teams/02_modes/coordinate/02_with_tools.py",
+    "cookbook/03_teams/02_modes/route/01_basic.py",
+    "cookbook/03_teams/02_modes/tasks/01_basic.py"
+  ],
+  "teams/running-teams": [
+    "cookbook/03_teams/02_modes/coordinate/02_with_tools.py",
+    "cookbook/03_teams/02_modes/tasks/10_multi_run_session.py",
+    "cookbook/03_teams/02_modes/tasks/11_streaming_events.py",
+    "cookbook/03_teams/08_streaming/team_events.py",
+    "cookbook/03_teams/08_streaming/team_streaming.py"
+  ],
+  "teams/usage/basic-team": [
+    "cookbook/03_teams/02_modes/coordinate/02_with_tools.py"
+  ],
+  "teams/usage/respond-directly": [
+    "cookbook/03_teams/02_modes/route/01_basic.py"
+  ],
+  "teams/usage/streaming": [
+    "cookbook/03_teams/02_modes/coordinate/02_with_tools.py",
+    "cookbook/03_teams/08_streaming/team_streaming.py"
+  ],
+  "tools/agent": [
+    "cookbook/91_tools/hackernews_tools.py",
+    "cookbook/91_tools/python_function_as_tool.py"
+  ],
+  "tools/attaching-tools": [
+    "cookbook/91_tools/other/add_tool_after_initialization.py",
+    "cookbook/99_docs/tools/replace_team_tools.py"
+  ],
+  "tools/creating-tools/python-functions": [
+    "cookbook/91_tools/python_function_as_tool.py",
+    "cookbook/99_docs/tools/agent_parameter.py",
+    "cookbook/99_docs/tools/confirm_headlines.py"
+  ],
+  "tools/exceptions": [
+    "cookbook/91_tools/exceptions/retry_tool_call.py",
+    "cookbook/91_tools/exceptions/retry_tool_call_from_post_hook.py",
+    "cookbook/91_tools/exceptions/stop_agent_exception.py",
+    "cookbook/99_docs/tools/stop_at_limit.py"
+  ],
+  "tools/hooks": [
+    "cookbook/91_tools/tool_hooks/pre_and_post_hooks.py"
+  ],
   "tools/mcp/usage/notion": [
     "cookbook/91_tools/mcp/notion_mcp_agent.py"
   ],
@@ -493,7 +712,43 @@
   "tools/toolkits/others/google-slides": [
     "cookbook/91_tools/google/slides/basic.py"
   ],
+  "tools/toolkits/others/notion": [
+    "cookbook/91_tools/notion_tools.py"
+  ],
+  "tools/toolkits/social/x": [
+    "cookbook/91_tools/x_tools.py"
+  ],
   "tools/usage/team-with-custom-tools": [
     "cookbook/03_teams/03_tools/custom_tools.py"
+  ],
+  "workflows/usage/condition-steps-workflow-stream": [
+    "cookbook/04_workflows/02_conditional_execution/condition_basic.py"
+  ],
+  "workflows/usage/condition-with-list-of-steps": [
+    "cookbook/04_workflows/02_conditional_execution/condition_with_list.py"
+  ],
+  "workflows/usage/examples/router-choices/dynamic-selector": [
+    "cookbook/04_workflows/05_conditional_branching/step_choices_parameter.py"
+  ],
+  "workflows/usage/examples/router-choices/nested-selector": [
+    "cookbook/04_workflows/05_conditional_branching/nested_choices.py"
+  ],
+  "workflows/usage/examples/router-choices/string-selector": [
+    "cookbook/04_workflows/05_conditional_branching/string_selector.py"
+  ],
+  "workflows/usage/loop-iterative-accumulation": [
+    "cookbook/04_workflows/03_loop_execution/loop_iterative_accumulation.py"
+  ],
+  "workflows/usage/loop-steps-workflow": [
+    "cookbook/04_workflows/03_loop_execution/loop_basic.py"
+  ],
+  "workflows/usage/loop-with-parallel-steps-stream": [
+    "cookbook/04_workflows/03_loop_execution/loop_with_parallel.py"
+  ],
+  "workflows/usage/router-steps-workflow": [
+    "cookbook/04_workflows/05_conditional_branching/router_basic.py"
+  ],
+  "workflows/usage/router-with-loop-steps": [
+    "cookbook/04_workflows/05_conditional_branching/router_with_loop.py"
   ]
 }
