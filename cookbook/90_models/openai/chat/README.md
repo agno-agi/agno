@@ -1,47 +1,54 @@
-# OpenAI Cookbook
+# OpenAI examples
 
-> Note: Fork and clone this repository if needed
+Start with [basic.py](basic.py). The text, image and PDF examples use OpenAI
+Responses. The `gpt-audio` examples use Chat Completions. The custom role
+map connects to Mistral through its OpenAI-compatible endpoint.
 
-### 1. Create and activate a virtual environment
+### 1. Create a virtual environment
 
-```shell
+```bash
 python3 -m venv ~/.venvs/aienv
 source ~/.venvs/aienv/bin/activate
 ```
 
-### 2. Export your `OPENAI_API_KEY`
+### 2. Set credentials
 
-```shell
-export OPENAI_API_KEY=***
-```
+Set `OPENAI_API_KEY` in your shell for the OpenAI examples. Keep it private.
+Model requests, searches and tool calls can incur charges. Each command
+below runs independently from the repository root.
 
 ### 3. Install libraries
 
-```shell
-uv pip install -U openai ddgs duckdb yfinance agno
+```bash
+python -m pip install -U agno openai
 ```
 
 ### Retry examples
 
 The [retry walkthrough](../../README.md#try-a-request-with-retries) uses OpenAI Responses. [Normal requests](with_retries.py) can incur charges. [The invalid model example](retry.py) intentionally triggers a provider error. A 400 or 404 response stops the request immediately.
 
-### 4. Run basic Agent
+### 4. Run a single prompt
 
-```shell
-python cookbook/90_models/openai/chat/basic.py
+Add `--stream` to see the reply arrive in pieces. Add `--async` to use the asynchronous API. Combine the flags to stream asynchronously. Each command makes one model request.
+
+```bash
+python cookbook/90_models/openai/chat/basic.py --stream
 ```
 
-### 5. Run Agent with Tools
+### 5. Search with a tool
 
-- DuckDuckGo Search
+The agent can send the query to a search service. Look for Friday visiting hours and a link to the Louvre. Change the question to try another museum.
 
-```shell
+```bash
+python -m pip install -U ddgs
 python cookbook/90_models/openai/chat/tool_use.py
 ```
 
-### 6. Run Agent that returns structured output
+### 6. Request a typed movie pitch
 
-```shell
+Look for the title, setting, character names and storyline. Compare the default strict schema with `--mode guided` and `--mode json`. Each run requests one pitch.
+
+```bash
 python cookbook/90_models/openai/chat/structured_output.py
 ```
 
@@ -130,7 +137,9 @@ python cookbook/90_models/openai/chat/audio_output_agent.py
 python cookbook/90_models/openai/chat/audio_output_stream.py
 ```
 
-### 14. Run Agent that returns web search citations
+### 14. Inspect web search citations
+
+Check the title and URL of each citation below the response. When no links are returned the example says so. Search requests can incur additional charges.
 
 ```shell
 python cookbook/90_models/openai/chat/citations.py

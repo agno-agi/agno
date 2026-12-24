@@ -1,30 +1,17 @@
-"""Run `uv pip install ddgs` to install dependencies."""
-
-import asyncio
+"""Find a museum's opening hours with a web search tool."""
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIChat
 from agno.tools.websearch import WebSearchTools
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    tools=[WebSearchTools()],
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Sync ---
-    agent.print_response("Whats happening in France?")
-
-    # --- Sync + Streaming ---
-    agent.print_response("Whats happening in France?", stream=True)
-
-    # --- Async + Streaming ---
-    asyncio.run(agent.aprint_response("Whats happening in France?", stream=True))
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        tools=[WebSearchTools(enable_news=False)],
+        instructions="""\
+Use web search to find the museum's official visitor page.
+Give the opening hours and the source URL. Say if you cannot verify the hours.
+""",
+    )
+    reply = agent.run("When can I visit the Louvre on Fridays?")
+    reply.raise_for_status()
+    print(reply.content)

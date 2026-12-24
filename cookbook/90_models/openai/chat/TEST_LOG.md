@@ -1,5 +1,45 @@
 # TEST_LOG
 
+### basic.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Choose how to run a single prompt. Run from the repository root with `.venvs/demo/bin/python cookbook/90_models/openai/chat/basic.py`.
+
+**Result:** The four flag combinations each made one SDK request, selected the intended streaming mode and printed the scripted answer. Ran in both environments with simulated HTTP and no network access.
+
+---
+
+### structured_output.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Turn a film idea into a typed movie pitch. Run from the repository root with `.venvs/demo/bin/python cookbook/90_models/openai/chat/structured_output.py`.
+
+**Result:** The SDK sent a strict schema, a guided schema and JSON mode respectively. Each response parsed into a MoviePitch and printed both character names. Ran in both environments with simulated HTTP and no network access.
+
+---
+
+### tool_use.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Find museum hours using a search tool. Run from the repository root with `.venvs/demo/bin/python cookbook/90_models/openai/chat/tool_use.py`.
+
+**Result:** A scripted tool request triggered one simulated DDGS search. Its URL reached the second model request. Ran in both environments with simulated HTTP and no network access.
+
+---
+
+### citations.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Read the source titles and URLs from OpenAI web search. Run from the repository root with `.venvs/demo/bin/python cookbook/90_models/openai/chat/citations.py`.
+
+**Result:** A supplied citation printed its source name and URL. A separate request without annotations printed the fallback message. Ran in both environments with simulated HTTP and no network access.
+
+---
+
 ### audio_output_agent.py
 
 **Status:** PASS (offline, 24 December 2026)
