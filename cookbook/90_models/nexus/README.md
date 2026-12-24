@@ -1,40 +1,10 @@
-# Nexus Cookbook
+# Nexus
 
-> Note: Fork and clone this repository if needed
+Route an Agno request through a local Nexus gateway to Claude Sonnet 4.6. The gateway sends prompts and tool results to Anthropic, which can incur charges.
 
-### 1. Create and activate a virtual environment
+## Start the gateway
 
-```shell
-python3 -m venv ~/.venvs/aienv
-source ~/.venvs/aienv/bin/activate
-```
-
-### 2. Download and set Nexus up:
-
-[Nexus documentation](https://nexusrouter.com/docs).
-
-### 3. Configure the keys for the basic example
-
-```shell
-export OPENAI_API_KEY=***
-export ANTHROPIC_API_KEY=***
-```
-
-### 4. Install libraries
-
-```shell
-uv pip install -U openai agno
-```
-
-### 5. Run basic Agent
-
-```shell
-python cookbook/90_models/nexus/basic.py
-```
-
-## Search the web with Claude through a local Nexus gateway
-
-Use the [Nexus installation instructions](https://nexusrouter.com/docs/installation). For this example only the gateway needs `ANTHROPIC_API_KEY`. Model calls can incur charges. In a separate directory, save this loopback configuration as `nexus.toml`.
+[Install Nexus](https://nexusrouter.com/docs/installation). In a dedicated terminal set `ANTHROPIC_API_KEY` for an account with access to Claude Sonnet 4.6. Save this file as `nexus.toml` in a new directory.
 
 ```toml
 [server]
@@ -54,12 +24,36 @@ api_key = "{{ env.ANTHROPIC_API_KEY }}"
 [llm.providers.anthropic.models."claude-sonnet-4-6"]
 ```
 
-Start `nexus` in that directory. In a second terminal install `agno openai ddgs`. The client sends a placeholder token to `http://localhost:8000/llm/v1/`. This configuration has no client authentication. Stop the gateway with Ctrl+C when finished.
+Run `nexus` in that directory. Keep this gateway on loopback because it has no client authentication. The scripts pass a placeholder token to `http://localhost:8000/llm/v1/`. Keep the upstream provider key in the gateway terminal.
 
-Run the [tool example](tool_use.py) from the repository root. It can send queries to public search services. Look for a Python version, release date and announcement URL. Check the date against the link.
+## Ask for a short story
 
-```shell
+In a second terminal, activate a Python environment at the Agno repository root. [Basic](basic.py) asks for a two-sentence mystery. Change the setting and try again.
+
+```sh
+uv pip install -U agno openai
+python cookbook/90_models/nexus/basic.py --stream
+```
+
+Remove `--stream` to wait for the complete answer. Add `--async` to either mode for the asynchronous client.
+
+## Search the web
+
+[Search](tool_use.py) sends queries to public search services. The model can receive search results in a follow-up request. Look for a Python version, release date and announcement URL. Check the date against the link.
+
+```sh
+uv pip install ddgs
 python cookbook/90_models/nexus/tool_use.py
 ```
 
-The default streams one answer. Append `--async` for the asynchronous client or `--no-stream` for a complete response. Combine both flags to wait for the async answer.
+The default streams one answer. Use `--async` for the async client or `--no-stream` to wait for a complete response. Both flags work together.
+
+## Try retries
+
+[Retry](retry.py) takes the route declared in `nexus.toml`. Retryable failures can trigger up to three additional attempts. Add `--no-retries` to disable Agno retries.
+
+```sh
+python cookbook/90_models/nexus/retry.py anthropic/claude-sonnet-4-6
+```
+
+Stop the gateway with Ctrl+C in the first terminal when finished.

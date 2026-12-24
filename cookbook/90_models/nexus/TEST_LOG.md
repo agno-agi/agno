@@ -1,5 +1,17 @@
 # TEST_LOG
 
+## 2026-12-24 · Nexus examples
+
+**Status:** PASS for offline checks in development and demo.
+
+**Description:** Imported every script below in an empty directory without credentials, output or working-directory files. Exercised the [README](README.md) entry points with real adapters, test credentials and intercepted requests. No gateway, external service or search engine was contacted.
+
+**Result:** The client sent the placeholder bearer token to the loopback gateway path with the configured Claude route. Repeated all three scripts without provider keys. With unrelated OpenAI and Anthropic credentials present, neither key went into the requests.
+
+- [basic.py](basic.py) Sync and async calls, each with and without streaming, made one request per invocation.
+- [tool_use.py](tool_use.py) All four modes offered only web search. The tool requested up to three results and sent the fixture result back to the model.
+- [retry.py](retry.py) Verified the supplied model ID and three configured retries or none. The first success and a terminal HTTP 400 each used one request.
+
 ### tool_use.py
 
 **Status:** PASS (offline, 24 December 2026)
