@@ -10,7 +10,7 @@ import re
 import subprocess
 import sys
 import tarfile
-from collections import defaultdict
+from collections import Counter, defaultdict
 from itertools import groupby
 from pathlib import Path
 from typing import Iterator
@@ -21,6 +21,12 @@ import yaml
 COOKBOOK = Path(__file__).resolve().parents[1]
 INDEX = COOKBOOK / "99_docs/INDEX.md"
 DOCS_REF = "d523a641af575dcff4f785085b50a51c4e4aa2ac"
+
+# Remove each one-way mapping when the pinned docs use the new folder.
+MOVED_PREFIXES = {
+    "cookbook/integrations/": "cookbook/92_integrations/",
+    "cookbook/observability/": "cookbook/24_observability/",
+}
 
 # Guides can name a file without linking its cookbook counterpart.
 RELATED = {
@@ -90,7 +96,7 @@ def references(route: str, metadata: dict, text: str) -> tuple[list[str], str]:
     return sorted(paths), "related"
 
 
-def script_link(route: str, path: str) -> tuple[str, bool]:
+def script_link(route: str, path: str, moves: Counter[str]) -> tuple[str, bool]:
     if (
         not isinstance(path, str)
         or not re.fullmatch(SOURCE_PATH, path)
@@ -98,6 +104,12 @@ def script_link(route: str, path: str) -> tuple[str, bool]:
     ):
         raise ValueError(f"{route} has an invalid cookbook path {path!r}")
     source = COOKBOOK.parent / path
+    if not source.exists() and not source.is_symlink():
+        for old, new in MOVED_PREFIXES.items():
+            if path.startswith(old):
+                source = COOKBOOK.parent / (new + path.removeprefix(old))
+                moves[old] += 1
+                break
     if source.is_file() and source.resolve().is_relative_to(COOKBOOK):
         target = os.path.relpath(source, INDEX.parent).replace(os.sep, "/")
         archived = False
@@ -110,6 +122,7 @@ def script_link(route: str, path: str) -> tuple[str, bool]:
 
 
 def render(repo: Path, revision: str) -> str:
+    moves: Counter[str] = Counter()
     groups: dict[str, list[tuple[str, str]]] = defaultdict(list)
     for route, metadata, text in sorted(
         read_pages(repo, revision), key=lambda page: page[0]
@@ -123,7 +136,7 @@ def render(repo: Path, revision: str) -> str:
         if not paths:
             groups["Standalone examples"].append((route, row))
             continue
-        links, archived = zip(*(script_link(route, path) for path in paths))
+        links, archived = zip(*(script_link(route, path, moves) for path in paths))
         if any(archived):
             group = "Historical scripts"
         elif example:
@@ -136,6 +149,11 @@ def render(repo: Path, revision: str) -> str:
             row += f" ({label})"
         groups[group].append((route, row))
 
+    for old, count in sorted(moves.items()):
+        print(
+            f"Resolved {count} docs links from {old} to {MOVED_PREFIXES[old]}",
+            file=sys.stderr,
+        )
     if not groups:
         raise ValueError("No cookbook examples found under content/docs")
     tail = ["Related guides", "Standalone examples", "Historical scripts"]

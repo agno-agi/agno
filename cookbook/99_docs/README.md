@@ -67,3 +67,19 @@ run the command without `--check`, then review the index diff. An unexpected
 missing script fails generation. Check the historical and standalone sections
 for remaining gaps. The check verifies local paths and index freshness. It
 doesn't execute the scripts or compare code blocks with their sources.
+
+### Move a linked directory
+
+When a folder moves before a docs update, the generator checks the original
+file first. For integrations and observability, it can also look under the
+new folder listed in `MOVED_PREFIXES`. It reports how many links used each
+mapping. The relative path inside the folder must stay the same.
+
+1. Regenerate the index without `--check`, review the changed links and run
+   the check again. Run `.venv/bin/python -m pytest cookbook/scripts/tests/test_generate_docs_index.py`
+   to verify the local links without a docs checkout.
+2. Prepare the matching docs changes. Update source metadata, commands,
+   code block titles and links to the current branch. Preserve URLs pinned
+   to older commits where the original paths still exist.
+3. Once the pinned docs revision uses the new paths, remove the corresponding
+   mapping and rerun the check. The index should remain unchanged.

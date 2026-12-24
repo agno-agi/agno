@@ -139,3 +139,70 @@ def test_reject_invalid_source(
     stub_archive(monkeypatch, {"examples/agents/a": f"---\nsource: {path}\n---\n"})
     assert index.main() == 1
     assert not index.INDEX.exists()
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("integrations", "92_integrations"),
+        ("observability", "24_observability"),
+    ],
+)
+def test_index_uses_new_folder_only_after_move(
+    cookbook: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    old: str,
+    new: str,
+) -> None:
+    path = f"cookbook/{old}/team/example.py"
+    stub_archive(
+        monkeypatch, {"examples/integrations/demo": f"---\nsource: {path}\n---\n"}
+    )
+    original = cookbook.parent / path
+    replacement = cookbook / new / "team/example.py"
+    for source in (original, replacement):
+        source.parent.mkdir(parents=True)
+        source.touch()
+
+    assert index.main() == 0
+    assert f"](../{old}/team/example.py)" in index.INDEX.read_text()
+    assert capsys.readouterr().err == ""
+
+    original.unlink()
+    sys.argv.append("--check")
+    assert index.main() == 1
+    sys.argv.pop()
+    assert index.main() == 0
+    assert f"](../{new}/team/example.py)" in index.INDEX.read_text()
+    assert f"from cookbook/{old}/ to cookbook/{new}/" in capsys.readouterr().err
+    sys.argv.append("--check")
+    assert index.main() == 0
+
+    replacement.unlink()
+    assert index.main() == 1
+
+
+def test_prefix_moves_do_not_match_siblings_or_escape_cookbook(
+    cookbook: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    replacement = cookbook / "92_integrations"
+    replacement.mkdir()
+    sibling = cookbook / "92_integrations_extra"
+    sibling.mkdir()
+    (sibling / "example.py").touch()
+    stub_archive(
+        monkeypatch,
+        {"examples/demo": "---\nsource: cookbook/integrations_extra/example.py\n---\n"},
+    )
+    assert index.main() == 1
+
+    outside = cookbook.parent / "outside.py"
+    outside.touch()
+    (replacement / "escape.py").symlink_to(outside)
+    stub_archive(
+        monkeypatch,
+        {"examples/demo": "---\nsource: cookbook/integrations/escape.py\n---\n"},
+    )
+    assert index.main() == 1
+    assert not index.INDEX.exists()
