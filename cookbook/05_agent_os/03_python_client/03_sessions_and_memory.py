@@ -1,11 +1,7 @@
-"""Manage AgentOS sessions and user memories with the Python client.
+"""Follow a session and save a preference using the Python client.
 
-The example creates a named agent session, runs in it, inspects its history
-(including run previews and paginated runs), and exercises create/read/update/delete memory calls.
-
-Prerequisites: start ``_server.py`` and set OPENAI_API_KEY.
-Run: .venvs/demo/bin/python cookbook/05_agent_os/03_python_client/03_sessions_and_memory.py
-Try: inspect the named session before the example cleans it up.
+Start _server.py with OPENAI_API_KEY. The client uses a new sample user
+and removes only that user's tutorial session and memory when it exits.
 """
 
 import asyncio
@@ -15,17 +11,11 @@ from uuid import uuid4
 from agno.client import AgentOSClient
 from agno.db.base import SessionType
 
-BASE_URL = "http://localhost:7778"
+BASE_URL = "http://127.0.0.1:7778"
 AGENT_ID = "assistant"
 
 
-# ---------------------------------------------------------------------------
-# Create the Client
-# ---------------------------------------------------------------------------
-
-
 async def manage_session_and_memory() -> None:
-    """Exercise the session lifecycle and memory CRUD APIs."""
     client = AgentOSClient(base_url=BASE_URL)
     user_id = f"python-client-{uuid4().hex}"
 
@@ -34,7 +24,7 @@ async def manage_session_and_memory() -> None:
         session = await client.create_session(
             session_type=SessionType.AGENT,
             user_id=user_id,
-            session_name="Python client session",
+            session_name="Workshop planning",
             agent_id=AGENT_ID,
         )
         session_id = session.session_id
@@ -43,12 +33,12 @@ async def manage_session_and_memory() -> None:
 
         run = await client.run_agent(
             agent_id=AGENT_ID,
-            message="Remember that this request belongs to our SDK tutorial.",
+            message="Give me a three-item checklist for hosting a workshop.",
             session_id=session_id,
             user_id=user_id,
         )
         run.raise_for_status()
-        print(f"Created run: {run.run_id}")
+        print(run.content)
 
         sessions = await client.get_sessions(
             session_type=SessionType.AGENT,
@@ -94,16 +84,16 @@ async def manage_session_and_memory() -> None:
 
         renamed = await client.rename_session(
             session_id=session_id,
-            session_name="Renamed Python client session",
+            session_name="Workshop checklist",
             session_type=SessionType.AGENT,
             user_id=user_id,
         )
         print(f"Renamed session: {renamed.session_name}")
 
         memory = await client.create_memory(
-            memory="The user prefers concise SDK examples.",
+            memory="The user prefers concise workshop checklists.",
             user_id=user_id,
-            topics=["preferences", "sdk"],
+            topics=["preferences", "workshops"],
         )
         memory_id = memory.memory_id
         cleanup.push_async_callback(client.delete_memory, memory_id, user_id=user_id)
@@ -117,9 +107,9 @@ async def manage_session_and_memory() -> None:
 
         updated = await client.update_memory(
             memory_id=memory_id,
-            memory="The user prefers concise, typed SDK examples.",
+            memory="The user prefers concise, numbered workshop checklists.",
             user_id=user_id,
-            topics=["preferences", "sdk", "typing"],
+            topics=["preferences", "workshops", "numbered"],
         )
         print(f"Updated memory: {updated.memory}")
 

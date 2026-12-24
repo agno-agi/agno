@@ -1,17 +1,14 @@
-"""Run an agent through AgentOS with normal and streaming responses.
+"""Ask the assistant to split a bill. Try --stream to follow the calculation.
 
-The stream is parsed into typed Agno events so applications can handle
-content, tools, completion, and errors explicitly.
-
-Prerequisites: start ``_server.py`` and set OPENAI_API_KEY.
-Run: .venvs/demo/bin/python cookbook/05_agent_os/03_python_client/02_run_and_stream.py
-Try: watch the calculator tool events arrive before the final content.
+Start _server.py with OPENAI_API_KEY in another terminal.
 """
 
+import argparse
 import asyncio
 
 from agno.client import AgentOSClient
 from agno.run.agent import (
+    RunCancelledEvent,
     RunCompletedEvent,
     RunContentEvent,
     RunErrorEvent,
@@ -20,36 +17,24 @@ from agno.run.agent import (
     ToolCallStartedEvent,
 )
 
-BASE_URL = "http://localhost:7778"
+BASE_URL = "http://127.0.0.1:7778"
 AGENT_ID = "assistant"
 
 
-# ---------------------------------------------------------------------------
-# Create the Client
-# ---------------------------------------------------------------------------
-
-
-async def cancel_active_run(client: AgentOSClient, run_id: str) -> None:
-    """Cancel an active agent run."""
-    await client.cancel_agent_run(AGENT_ID, run_id)
-
-
-async def run_examples() -> None:
-    """Run one complete response and one typed event stream."""
+async def main(stream: bool) -> None:
     client = AgentOSClient(base_url=BASE_URL)
+    question = "Use the calculator to divide a $126 lunch bill among 6 people. What does each owe?"
 
-    response = await client.run_agent(
-        agent_id=AGENT_ID,
-        message="What is 17 multiplied by 23? Use the calculator.",
-    )
-    print(f"Non-streaming run: {response.run_id}")
-    print(response.content)
+    if not stream:
+        response = await client.run_agent(agent_id=AGENT_ID, message=question)
+        response.raise_for_status()
+        print(response.content)
+        return
 
-    print("\nStreaming response:")
-    async for event in client.run_agent_stream(
-        agent_id=AGENT_ID,
-        message="Use the calculator to add 41 and 1, then explain the result.",
-    ):
+    # Finish reading the stream so the HTTP connection closes cleanly.
+    completed = False
+    error = None
+    async for event in client.run_agent_stream(agent_id=AGENT_ID, message=question):
         if isinstance(event, RunStartedEvent):
             print(f"Run started: {event.run_id}")
         elif isinstance(event, ToolCallStartedEvent):
@@ -60,21 +45,25 @@ async def run_examples() -> None:
             print(f"Tool completed: {tool_name}")
         elif isinstance(event, RunContentEvent) and event.content is not None:
             print(event.content, end="", flush=True)
+        elif isinstance(event, RunCancelledEvent):
+            error = "Run cancelled."
         elif isinstance(event, RunCompletedEvent):
-            print(f"\nRun completed: {event.run_id}")
+            completed = True
         elif isinstance(event, RunErrorEvent):
-            raise RuntimeError(event.content or "Agent run failed")
+            error = event.content or "Agent run failed."
 
-    print(
-        "\nTeams and workflows use the same pattern through "
-        "run_team/run_team_stream and run_workflow/run_workflow_stream."
-    )
-    print("Cancel an active run with await client.cancel_agent_run(agent_id, run_id).")
+    print()
+    if error:
+        raise RuntimeError(error)
+    if not completed:
+        raise RuntimeError("The stream ended without a final result.")
 
-
-# ---------------------------------------------------------------------------
-# Run the Example
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    asyncio.run(run_examples())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--stream",
+        action="store_true",
+        help="Print tool and text events as they arrive.",
+    )
+    asyncio.run(main(parser.parse_args().stream))

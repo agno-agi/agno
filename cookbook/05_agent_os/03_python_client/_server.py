@@ -5,7 +5,7 @@ one eval suite on port 7778. Set OS_SECURITY_KEY before starting it to enable Be
 
 Prerequisites: OPENAI_API_KEY for model, embedding, and evaluation calls.
 Run: .venvs/demo/bin/python cookbook/05_agent_os/03_python_client/_server.py
-Try: open http://localhost:7778/docs after the server starts.
+Try: open http://127.0.0.1:7778/docs after the server starts.
 """
 
 import os
@@ -19,10 +19,6 @@ from agno.os import AgentOS, AgentOSSettings
 from agno.team import Team
 from agno.tools.calculator import CalculatorTools
 from agno.workflow import Step, Workflow
-
-# ---------------------------------------------------------------------------
-# Create the AgentOS
-# ---------------------------------------------------------------------------
 
 
 def create_agent_os() -> AgentOS:
@@ -65,7 +61,7 @@ Search the knowledge base when the user asks about uploaded content.""",
     qa_workflow = Workflow(
         id="qa-workflow",
         name="QA Workflow",
-        steps=[Step(name="Answer", agent=assistant)],
+        steps=[Step(name="Answer", agent=assistant, max_retries=0)],
     )
 
     assistant_quality = EvalSuite(

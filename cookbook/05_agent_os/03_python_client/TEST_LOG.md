@@ -1,5 +1,137 @@
 # Python client test log
 
+### 01_connect.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/03_python_client/01_connect.py`. Checked on loopback in the development and demo environments with simulated providers.
+
+**Result:** Both discovery modes returned the same agent, team and workflow IDs without model requests.
+
+---
+
+### 02_run_and_stream.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/03_python_client/02_run_and_stream.py`. Checked on loopback in the development and demo environments with simulated providers.
+
+**Result:** Both modes divided 126 by 6 and printed 21. A failed provider stopped each mode. The stream closed cleanly.
+
+---
+
+### 03_sessions_and_memory.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/03_python_client/03_sessions_and_memory.py`. Checked on loopback in the development and demo environments with simulated providers.
+
+**Result:** Two separate sample users saw one preview each, a renamed session and a new preference. Both cleanup calls succeeded.
+
+---
+
+### 04_knowledge.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/03_python_client/04_knowledge.py`. Checked on loopback in the development and demo environments with simulated providers.
+
+**Result:** Two successful searches returned the new note. A failed search also removed its own upload. The unrelated note remained in the database.
+
+---
+
+### 05_evals.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/03_python_client/05_evals.py`. Checked on loopback in the development and demo environments with simulated providers.
+
+**Result:** Reliability, accuracy, smoke, background, posted and cancellation modes ran separately. The stored cancellation was visible. An unavailable judge raised a missing score error.
+
+---
+
+### 06_auth.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/03_python_client/06_auth.py`. Checked on loopback in the development and demo environments with simulated providers.
+
+**Result:** The client listed calculator tools without a model key. With --ask the server made one simulated request. A missing server key stopped the client.
+
+---
+
+### 07_background_agent.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/03_python_client/07_background_agent.py`. Checked on loopback in the development and demo environments with simulated providers.
+
+**Result:** The client waited for readiness and retrieved the saved answer.
+
+---
+
+### 08_background_team.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/03_python_client/08_background_team.py`. Checked on loopback in the development and demo environments with simulated providers.
+
+**Result:** A second client retrieved the result. A new submission with --submit-only was resumed by its two IDs without a second model call.
+
+---
+
+### 09_background_workflow.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/03_python_client/09_background_workflow.py`. Checked on loopback in the development and demo environments with simulated providers.
+
+**Result:** The result contained the expected Answer step.
+
+---
+
+### _server.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/03_python_client/_server.py`. Checked on loopback in the development and demo environments with simulated providers.
+
+**Result:** Loopback requests used temporary SQLite and Chroma storage. The workflow made one attempt when the simulated model failed.
+
+---
+
+### 10_run_team.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/03_python_client/10_run_team.py`. Checked on loopback in the development and demo environments with simulated providers.
+
+**Result:** Both modes delegated to a member and printed the team answer once. A failed team stream surfaced the error.
+
+---
+
+### 11_run_workflow.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/03_python_client/11_run_workflow.py`. Checked on loopback in the development and demo environments with simulated providers.
+
+**Result:** Both modes printed the workflow answer once. A failed agent step still produced a workflow completion event. The client preserved the error.
+
+---
+
+### 12_compare_evals.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/03_python_client/12_compare_evals.py`. Checked on loopback in the development and demo environments with simulated providers.
+
+**Result:** A fresh comparison passed. Reusing the baseline with a missing tool call showed a drop from one pass to zero. A stalled status timed out in a separate check.
+
+---
+
+## Earlier checks
+
 Tested live on 2026-07-24 from the pinned Agno source worktree with
 `.venvs/demo/bin/python` and the repository's `direnv` environment. The live
 suite covered model responses, streaming tool events, embeddings, evaluations,

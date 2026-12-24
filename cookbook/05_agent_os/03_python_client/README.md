@@ -1,66 +1,78 @@
 # Python client
 
-Use `AgentOSClient` to discover and call a running AgentOS from Python. This
-lesson covers configuration, agent runs, typed streaming events, sessions,
-memory, knowledge, evaluations, and central Bearer authentication.
-
-## Files
-
-| File | Concept |
-|---|---|
-| `_server.py` | Shared AgentOS server with an agent, team, workflow, knowledge base, and eval suite |
-| `01_connect.py` | Synchronous and asynchronous configuration discovery |
-| `02_run_and_stream.py` | Non-streaming runs, typed SSE events, and cancellation |
-| `03_sessions_and_memory.py` | Session lifecycle and memory CRUD |
-| `04_knowledge.py` | Upload, status polling, list, search, and delete |
-| `05_evals.py` | Accuracy and reliability evaluations, and eval suite runs, polling, and cancellation |
-| `06_auth.py` | Default Bearer authentication headers |
-| `07_background_agent.py` | Wait for AgentOS and run an agent in the background |
-| `08_background_team.py` | Retrieve a team run from a second client |
-| `09_background_workflow.py` | Inspect workflow results and failed steps |
-
-## Prerequisites
-
-- Use `.venvs/demo/bin/python` from the repository root.
-- Set `OPENAI_API_KEY` for model, embedding, and evaluation calls.
-- Model calls, embeddings and evaluations can incur charges. Start with `01_connect.py` for discovery alone.
-- No external database is required. The server uses SQLite and local Chroma
-  storage under `tmp/`.
+Start one local server, then choose a Python client that does what you need.
+For discovery alone, you can leave the model key unset.
 
 ## Start the server
+
+Use the demo environment at the repository root with Agno's `os`, `sqlite`
+and `chromadb` extras and `openai` installed. Leave `OS_SECURITY_KEY` and
+JWT settings unset except for the authentication example. The server binds
+to `127.0.0.1:7778` and keeps SQLite and Chroma data under `tmp/`. Use
+sample data. Set `OPENAI_API_KEY` on the server before starting it for
+model calls, embeddings and evaluations. Those requests can incur charges.
 
 ```bash
 .venvs/demo/bin/python cookbook/05_agent_os/03_python_client/_server.py
 ```
 
-The server owns port `7778`. Its component IDs are stable:
-
-- Agent: `assistant`
-- Team: `research-team`
-- Workflow: `qa-workflow`
-- Eval suite: `assistant-quality`
-
-In another terminal, run any client:
+In a second terminal, inspect the configuration.
 
 ```bash
 .venvs/demo/bin/python cookbook/05_agent_os/03_python_client/01_connect.py
-.venvs/demo/bin/python cookbook/05_agent_os/03_python_client/02_run_and_stream.py
-.venvs/demo/bin/python cookbook/05_agent_os/03_python_client/03_sessions_and_memory.py
-.venvs/demo/bin/python cookbook/05_agent_os/03_python_client/04_knowledge.py
-.venvs/demo/bin/python cookbook/05_agent_os/03_python_client/05_evals.py
 ```
 
-Use `get_config()` for synchronous discovery or `await aget_config()`
-for asynchronous discovery. Agent, team and workflow submissions are
-asynchronous and share the same call shape.
+Look for `assistant`, `research-team` and `qa-workflow`. Add `--async` to
+use `aget_config()`. The [server](_server.py) also registers an evaluation
+suite called `assistant-quality`. Use `create_agent_os().get_app()` to build
+the application from Python. Stop the server with Ctrl+C.
 
-`03_sessions_and_memory.py` uses a new user ID for each run. It removes
-its own memory and session on exit. Evaluation records from `05_evals.py`
-remain in SQLite. A cancellation can arrive after a short suite completes.
+## Files
 
-The server opens SQLite and Chroma inside `create_agent_os()`. Use
-`create_agent_os().get_app()` if you want the app object. Stop the
-server with Ctrl+C before changing the security key.
+Run one command at a time. Each of these clients accepts `--stream`
+to display the answer as events arrive.
+
+```bash
+.venvs/demo/bin/python cookbook/05_agent_os/03_python_client/02_run_and_stream.py --stream
+.venvs/demo/bin/python cookbook/05_agent_os/03_python_client/10_run_team.py
+.venvs/demo/bin/python cookbook/05_agent_os/03_python_client/11_run_workflow.py
+```
+
+| Example | What to look for |
+|---|---|
+| [Agent](02_run_and_stream.py) | Calculator events before the share of a lunch bill |
+| [Team](10_run_team.py) | Workshop topics in the team's final reply |
+| [Workflow](11_run_workflow.py) | A single answer, even when the completion event contains all the text |
+| [Sessions and memory](03_sessions_and_memory.py) | A workshop checklist, a run preview and a saved preference. Each invocation removes its own memory and session. |
+| [Knowledge](04_knowledge.py) | A new note for each workshop. Search is filtered to its ID. After indexing, the client deletes the note even if search fails. If indexing stalls or fails, inspect the printed ID. |
+| [Evaluations](05_evals.py) | A stored calculator evaluation. Choose one mode per run. |
+| [Authentication](06_auth.py) | Read the assistant's tools with a bearer token. Add `--ask` for an authenticated model request. |
+| [Background agent](07_background_agent.py) | Wait for server readiness and then the answer |
+| [Background team](08_background_team.py) | Use a second client to retrieve a team result |
+| [Background workflow](09_background_workflow.py) | Inspect failed steps before using the output |
+| [Compare evaluations](12_compare_evals.py) | Compare the same calculator check across two suite runs |
+
+## Choose an evaluation
+
+```bash
+.venvs/demo/bin/python cookbook/05_agent_os/03_python_client/05_evals.py
+.venvs/demo/bin/python cookbook/05_agent_os/03_python_client/05_evals.py smoke
+.venvs/demo/bin/python cookbook/05_agent_os/03_python_client/12_compare_evals.py
+```
+
+The default `reliability` mode checks whether the calculator received
+10 and 5 for multiplication. Use `accuracy` to grade an answer with a
+second model. Check the returned answer as well as the score. A model
+error with nonempty text can still be graded. An empty score list stops
+the script.
+
+The `smoke` mode selects one registered case. Use `background` for both
+cases, `cancel` to request cancellation or `posted` to send a case in the
+request. Cancellation can race with completion. Read the saved suite status.
+
+The comparison script runs the smoke case twice. Add `--baseline RUN_ID`
+to reuse a previous smoke run and submit just the candidate. Evaluation
+records remain in SQLite. A polling timeout leaves the server run alone.
 
 ## Structured messages
 
