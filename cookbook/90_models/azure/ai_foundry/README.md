@@ -15,6 +15,15 @@ python cookbook/90_models/azure/ai_foundry/demo_cohere.py
 
 Look for the solution to the mystery in the second sentence. To try another model, set `FOUNDRY_DEPLOYMENT` to your Mistral deployment, update the key and endpoint if needed, and run `python cookbook/90_models/azure/ai_foundry/demo_mistral.py`.
 
+### Search for current news
+
+Choose a deployment with tool calling. The [search example](foundry_search.py) uses the OpenAI-compatible endpoint and sends queries to external search providers. Check the rail news sources and change the country.
+
+```bash
+uv pip install ddgs
+python cookbook/90_models/azure/ai_foundry/foundry_search.py
+```
+
 ### Read a receipt
 
 Select a deployment that accepts images. This sends the [sample receipt](../../../11_knowledge/testing_resources/restaurant_invoice.jpeg) to Foundry. Review it before running, then compare the line items and total with the image.

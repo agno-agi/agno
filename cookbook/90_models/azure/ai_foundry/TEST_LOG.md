@@ -10,6 +10,7 @@
 
 - `basic.py` and `tool_use.py` each selected one mode per invocation across sync, async and both streaming options. The search fixture returned a source that reached the follow-up provider call.
 - `basic.py` and `tool_use.py` closed the classic client after each run. `image_agent.py` and `image_agent_bytes.py` both sent the fixture JPEG with high detail to the classic adapter.
+- `foundry_search.py` sent the tool definition to the OpenAI-compatible endpoint, used the search fixture and streamed the answer after passing the result back.
 - `foundry_image.py` sent the same fixture to the OpenAI-compatible endpoint using the configured vision deployment. The OpenAI SDK used version 3.76.1 in development and 3.6.0 in demo.
 - `structured_output.py` accepted a valid movie and rejected both malformed and failed replies.
 - `db.py` saved two turns and included the room and prior answer on the second request. Repeated twice with fresh temporary SQLite databases.
