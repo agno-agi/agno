@@ -1,51 +1,30 @@
-"""
-Portkey Basic
-=============
+"""Ask Portkey how an AI gateway routes requests."""
 
-Cookbook example for `portkey/basic.py`.
-"""
-
-from agno.agent import Agent, RunOutput  # noqa
-from agno.models.portkey import Portkey
 import asyncio
+from argparse import ArgumentParser
+from os import environ
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
+from agno.agent import Agent
 
-# Create model using Portkey
-model = Portkey(
-    id="@first-integrati-707071/gpt-5-nano",
-)
-
-agent = Agent(model=model, markdown=True)
-
-# Get the response in a variable
-# run: RunOutput = agent.run("What is Portkey and why would I use it as an AI gateway?")
-# print(run.content)
-
-# Print the response in the terminal
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Sync ---
-    agent.print_response("What is Portkey and why would I use it as an AI gateway?")
-
-    # --- Sync + Streaming ---
-    agent.print_response(
-        "What is Portkey and why would I use it as an AI gateway?", stream=True
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--async", dest="use_async", action="store_true", help="Use the async client."
     )
+    parser.add_argument(
+        "--stream", action="store_true", help="Print the answer as it arrives."
+    )
+    args = parser.parse_args()
 
-    # --- Async ---
-    asyncio.run(
-        agent.aprint_response(
-            "What is Portkey and why would I use it as an AI gateway?"
+    from agno.models.portkey import Portkey
+
+    agent = Agent(
+        model=Portkey(
+            id=environ["PORTKEY_MODEL_ID"], portkey_api_key=environ["PORTKEY_API_KEY"]
         )
     )
-
-    # --- Async + Streaming ---
-    asyncio.run(
-        agent.aprint_response("Share a breakfast recipe.", markdown=True, stream=True)
-    )
+    question = "What is Portkey and why would I use it as an AI gateway?"
+    if args.use_async:
+        asyncio.run(agent.aprint_response(question, stream=args.stream))
+    else:
+        agent.print_response(question, stream=args.stream)

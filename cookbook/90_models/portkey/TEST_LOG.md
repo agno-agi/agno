@@ -1,5 +1,19 @@
 # TEST_LOG
 
+## 2026-12-24 · Portkey examples
+
+**Status:** PASS for offline checks in development and demo.
+
+**Description:** Imported every script below in an empty directory without credentials, output or working-directory files. Exercised the [README](README.md) entry points with real adapters, test credentials and intercepted requests. No gateway, external service or search engine was contacted.
+
+**Result:** The SDK received the workspace model ID and explicit gateway key. The serialized requests included the Portkey API key header and no virtual key. Missing required environment values stopped before HTTP. Both environments used the locally cached portkey-ai 2.3.4 wheel.
+
+- [basic.py](basic.py) Sync and async calls, each with and without streaming, made one request per invocation.
+- [tool_use.py](tool_use.py) All four modes offered only web search. The tool requested up to three results and sent the fixture result back to the model.
+- [fallback.py](fallback.py) Serialized one gateway request with both model IDs in order and the fallback strategy. Identical model IDs and a conflicting virtual key stopped before the request. Gateway failover was not exercised.
+- [structured_output.py](structured_output.py) Sent a JSON Schema request and parsed a typed movie script. Malformed JSON and a simulated HTTP 400 each raised errors.
+- [retry.py](retry.py) Verified the supplied model ID and three configured retries or none. The first success and a terminal HTTP 400 each used one request.
+
 ### 2026-12-24 · `retry.py`
 
 **PASS** for [offline retry checks](../TEST_LOG.md). Import made no request. HTTP 400 and 404 stopped immediately, transient failures recovered, and repeated 503s exhausted three retries. The optional SDK was unavailable, so a substitute model class used the same Agno retry loop. No live calls.
