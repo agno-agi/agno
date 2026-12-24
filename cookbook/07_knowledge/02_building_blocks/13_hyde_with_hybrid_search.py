@@ -79,7 +79,7 @@ if __name__ == "__main__":
     knowledge = Knowledge(
         vector_db=vector_db,
         query_transformer=HyDE(
-            model=OpenAIResponses(id="gpt-5.6-luna"),
+            model=OpenAIResponses(id="gpt-6.1-terra"),
             # Keep the question in the search string, so the keyword half of hybrid search
             # still matches on the words the user actually typed.
             include_query=True,

@@ -5,20 +5,13 @@ from os import environ
 from agno.db.postgres import PostgresDb
 from agno.knowledge import DocsKnowledge
 
-# ---------------------------------------------------------------------------
-# Create documentation knowledge
-# ---------------------------------------------------------------------------
-
-docs = DocsKnowledge(
-    db=PostgresDb(db_url=environ["DB_URL"]),
-    url=environ.get("LOCAL_DOCS_URL", "http://host.docker.internal:3000"),
-    public_url="http://localhost:3000",
-    format="fumadocs",
-)
-
-# ---------------------------------------------------------------------------
-# Run example
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
+    docs = DocsKnowledge(
+        db=PostgresDb(db_url=environ["DB_URL"]),
+        url=environ.get("LOCAL_DOCS_URL", "http://host.docker.internal:3000"),
+        public_url="http://localhost:3000",
+        format="fumadocs",
+    )
+
     print(docs.refresh())

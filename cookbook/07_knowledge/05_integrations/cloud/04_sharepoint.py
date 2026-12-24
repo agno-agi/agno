@@ -1,81 +1,45 @@
-"""
-SharePoint Integration
-=======================
-Load files and folders from SharePoint document libraries into your Knowledge base.
+"""Search a file or folder in a SharePoint site’s default drive with OpenAI embeddings."""
 
-Features:
-- Load single files or entire folders from SharePoint
-- Uses Azure AD client credentials with Sites.Read.All permission
-
-Requirements:
-- Azure AD App Registration with Sites.Read.All permission
-- Client ID, Client Secret, and Tenant ID
-
-Environment Variables:
-    AZURE_TENANT_ID     - Azure AD tenant ID
-    AZURE_CLIENT_ID     - App registration client ID
-    AZURE_CLIENT_SECRET - App registration client secret
-    SHAREPOINT_HOSTNAME - SharePoint hostname (e.g. contoso.sharepoint.com)
-"""
-
-import asyncio
-from os import getenv
+from argparse import ArgumentParser
+from os import environ
 
 from agno.knowledge.knowledge import Knowledge
 from agno.knowledge.remote_content import SharePointConfig
-from agno.vectordb.qdrant import Qdrant
 
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-
-sharepoint = SharePointConfig(
-    id="company-sharepoint",
-    name="Company SharePoint",
-    tenant_id=getenv("AZURE_TENANT_ID"),
-    client_id=getenv("AZURE_CLIENT_ID"),
-    client_secret=getenv("AZURE_CLIENT_SECRET"),
-    hostname=getenv("SHAREPOINT_HOSTNAME"),
-)
-
-knowledge = Knowledge(
-    name="SharePoint Knowledge",
-    vector_db=Qdrant(
-        collection="sharepoint_knowledge",
-        url="http://localhost:6333",
-    ),
-    content_sources=[sharepoint],
-)
-
-# ---------------------------------------------------------------------------
-# Run Demo
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("path", help="File path relative to the drive")
+    parser.add_argument("--folder", action="store_true", help="Index a folder instead")
+    parser.add_argument("--query", default="What changed in the latest report?")
+    args = parser.parse_args()
+    if not args.path.strip(" /") or (args.path.endswith("/") and not args.folder):
+        parser.error("Provide a file path or use --folder with a nonempty folder name.")
 
-    async def main():
-        # Single file
-        print("\n" + "=" * 60)
-        print("SharePoint: single file")
-        print("=" * 60 + "\n")
+    from agno.vectordb.qdrant import Qdrant
 
-        await knowledge.ainsert(
-            name="Policy Doc",
-            remote_content=sharepoint.file("Shared Documents/policy.pdf"),
+    source = SharePointConfig(
+        id="sharepoint",
+        name="Reports",
+        hostname=environ["SHAREPOINT_HOSTNAME"],
+        site_path=environ.get("SHAREPOINT_SITE_PATH"),
+        tenant_id=environ["AZURE_TENANT_ID"],
+        client_id=environ["AZURE_CLIENT_ID"],
+        client_secret=environ["AZURE_CLIENT_SECRET"],
+    )
+    knowledge = Knowledge(
+        vector_db=Qdrant(collection="sharepoint_reports", location=":memory:"),
+        content_sources=[source],
+    )
+    content = (
+        source.folder(args.path.rstrip("/")) if args.folder else source.file(args.path)
+    )
+    knowledge.insert(remote_content=content)
+
+    matches = knowledge.search(args.query, max_results=3)
+    if not matches:
+        raise SystemExit(
+            "No results. Check the path, read permissions and embedding key."
         )
-
-        # Folder
-        print("\n" + "=" * 60)
-        print("SharePoint: folder")
-        print("=" * 60 + "\n")
-
-        await knowledge.ainsert(
-            name="All Shared Docs",
-            remote_content=sharepoint.folder("Shared Documents/"),
-        )
-
-        results = knowledge.search("What is the policy?")
-        for doc in results:
-            print("- %s" % doc.name)
-
-    asyncio.run(main())
+    for match in matches:
+        print(f"{match.name} — {match.content[:240]}")

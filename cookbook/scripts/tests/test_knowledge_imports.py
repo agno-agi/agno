@@ -31,19 +31,15 @@ SCYLLA = VECTOR_DBS / "05_scylladb.py"
 BUILDING_BLOCKS = ROOT / "02_building_blocks"
 PRODUCTION = ROOT / "03_production"
 ADVANCED = ROOT / "04_advanced"
+CLOUD = ROOT / "05_integrations/cloud"
+DOCS = ROOT / "06_docs_knowledge"
 EXAMPLES = [
-    *sorted(ISOLATION.glob("*_db.py")),
-    *sorted(BUILDING_BLOCKS.glob("*.py")),
-    *sorted(PRODUCTION.glob("*.py")),
-    *sorted(ADVANCED.glob("*.py")),
+    *sorted(path for path in ROOT.rglob("*.py") if "09_archive" not in path.parts),
     ELASTIC,
     COUCHBASE,
     WEAVIATE,
     QDRANT,
     CHROMA,
-    *sorted(GETTING_STARTED.glob("*.py")),
-    *sorted(VECTOR_DBS.glob("*.py")),
-    *sorted(RAG.glob("*.py")),
 ]
 
 
@@ -76,8 +72,13 @@ def providers(path, monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("path", EXAMPLES, ids=lambda p: p.stem)
-def test_import_does_no_work(path, providers, capsys):
-    runpy.run_path(str(path))
+def test_import_does_no_work(path, providers, capsys, monkeypatch):
+    monkeypatch.delenv("DB_URL", raising=False)
+    monkeypatch.delenv("DOCS_URL", raising=False)
+    with patch("os.getenv") as getenv:
+        runpy.run_path(str(path))
+        if "09_archive" not in path.parts:
+            getenv.assert_not_called()
     for module in providers.values():
         assert not module.method_calls
         assert not module.called
@@ -124,6 +125,10 @@ def vector_store(providers):
     ids=lambda p: p.stem,
 )
 def test_isolated_storage_on_two_failed_runs(path, providers, monkeypatch):
+    if path.name == "singlestore_db.py":
+        for key in ("DATABASE", "USERNAME", "PASSWORD", "HOST"):
+            monkeypatch.setenv(f"SINGLESTORE_{key}", "offline")
+        monkeypatch.setenv("SINGLESTORE_PORT", "3306")
     monkeypatch.setenv("PINECONE_API_KEY", "offline")
     knowledge = providers["agno.knowledge.knowledge"].Knowledge.return_value
     knowledge.insert.side_effect = DemoFailure
@@ -347,3 +352,76 @@ def test_agent_can_discover_filter_keys(path, providers):
     assert providers["agno.agent"].Agent.call_args.kwargs[
         "enable_agentic_knowledge_filters"
     ]
+
+
+@pytest.mark.parametrize(
+    "path", [CLOUD / "01_aws.py", CLOUD / "06_multi_source.py"], ids=lambda p: p.stem
+)
+def test_s3_download_failures_leave_local_files_untouched(
+    path, providers, monkeypatch, tmp_path
+):
+    monkeypatch.setenv("AWS_S3_BUCKET", "example")
+    monkeypatch.setattr(sys, "argv", [str(path), "reports/setup.md"])
+    providers["agno.vectordb.qdrant"].Qdrant.return_value.get_count.return_value = 1
+    source = providers["agno.knowledge.remote_content"].S3Config.return_value
+    original = tmp_path / "storage/setup.md"
+    original.parent.mkdir()
+    original.write_text("keep")
+    staged = []
+
+    def insert(*, remote_content, **kwargs):
+        if remote_content is source.file.return_value:
+            # Agno stages non-PDF S3 downloads under the working directory.
+            local = Path.cwd() / "storage/setup.md"
+            staged.append(local)
+            assert local != original
+            local.parent.mkdir(exist_ok=True)
+            local.write_text("download")
+            raise DemoFailure
+
+    knowledge = providers["agno.knowledge.knowledge"].Knowledge.return_value
+    knowledge.insert.side_effect = insert
+    with pytest.raises(DemoFailure):
+        runpy.run_path(str(path), run_name="__main__")
+    assert Path.cwd() == tmp_path
+    assert original.read_text() == "keep"
+    assert not staged[0].exists()
+
+
+@pytest.mark.parametrize("path", sorted(CLOUD.glob("0[1-4]*.py")), ids=lambda p: p.stem)
+def test_cloud_requires_a_nonempty_path_before_setup(path, providers, monkeypatch):
+    for args in ([], ["--folder", "/"]):
+        monkeypatch.setattr(sys, "argv", [str(path), *args])
+        with pytest.raises(SystemExit) as error:
+            runpy.run_path(str(path), run_name="__main__")
+        assert error.value.code == 2
+        providers["agno.knowledge.knowledge"].Knowledge.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "path", [DOCS / "03_agent_os.py", DOCS / "11_shared_tools.py"], ids=lambda p: p.stem
+)
+def test_docs_server_reuses_the_index(path, providers, monkeypatch):
+    monkeypatch.setenv("DB_URL", "offline")
+    monkeypatch.setenv("DOCS_URL", "https://docs.example.org")
+    app = runpy.run_path(str(path))["app"]
+    agent_os = providers["agno.os"]
+    assert app() is agent_os.AgentOS.return_value.get_app.return_value
+    docs = providers["agno.knowledge"].DocsKnowledge.return_value
+    docs.refresh.assert_not_called()
+    if path.name == "11_shared_tools.py":
+        tools = providers["agno.agent"].Agent.call_args.kwargs["tools"]
+        assert agent_os.MCPConfig.call_args.kwargs["tools"] is tools
+    else:
+        assert agent_os.AgentOS.call_args.kwargs["knowledge"] == [docs]
+
+
+@pytest.mark.parametrize("path", [DOCS / "11_shared_tools.py"], ids=lambda p: p.stem)
+def test_shared_tools_refuses_to_refresh_during_check(path, providers, monkeypatch):
+    monkeypatch.setattr(
+        sys, "argv", [str(path), "--check", "question", "/start", "--refresh"]
+    )
+    with pytest.raises(SystemExit) as error:
+        runpy.run_path(str(path), run_name="__main__")
+    assert error.value.code == 2
+    providers["agno.db.postgres"].PostgresDb.assert_not_called()

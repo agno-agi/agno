@@ -19,13 +19,13 @@ print(report)
 
 Install the local checkout with `pip install -e 'libs/agno[pages,openai,os]'`. Use PostgreSQL with pgvector and a synchronous psycopg or psycopg2 driver. For a local database you can use `./cookbook/scripts/run_pgvector.sh`. The setup role needs permission to create the tables and indexes. Have an administrator install the vector extension first if necessary.
 
+Set `OPENAI_API_KEY` before running. **The first refresh embeds the entire site.** Start with a small site you control to limit cost. Searches also call the embedder. The two custom vector examples each build a separate index. Use a dedicated database. A successful refresh can remove pages missing from the site. The conversation in `10_page_context.py` also saves the two turns in PostgreSQL.
+
 ```bash
 export DB_URL=postgresql+psycopg://ai:ai@localhost:5532/ai
 export DOCS_URL=https://docs.agno.com
 python cookbook/07_knowledge/06_docs_knowledge/01_index.py
 ```
-
-Set `OPENAI_API_KEY` before running. **The first refresh embeds the entire site.** Start with a small site you control to limit cost. Searches also call the embedder. The two custom vector examples each build a separate index.
 
 | Example | What to try |
 | --- | --- |
@@ -109,7 +109,7 @@ Construction validates configuration without opening a connection. Run `refresh(
 
 Concurrent callers on the same instance share setup. Setup runs separately from refresh jobs. Up to two collections can initialize at once per process. Time spent waiting for a setup worker counts toward the 60-second setup timeout. The read timeout starts after setup finishes. If setup fails, the next request can retry. You can call `setup()` or `await asetup()` at startup to catch a mismatched source or schema before accepting traffic.
 
-After running `01_index.py`, start the AgentOS example with Python or run `uvicorn 03_agent_os:app` from this directory.
+After running `01_index.py`, start the AgentOS example with Python or run `uvicorn 03_agent_os:app --factory --port 7777` from this directory. Check [the server configuration](http://127.0.0.1:7777/config) for Docs Agent. Stop the server with Ctrl+C.
 
 ```python
 def check_index(discovered: int, published: int) -> None:
@@ -156,6 +156,8 @@ python 11_shared_tools.py --refresh
 python 11_shared_tools.py --check "How do I create an agent?" /first-agent
 python 11_shared_tools.py
 ```
+
+The server also starts with `uvicorn 11_shared_tools:app --factory --port 7777`. Look for Manual Assistant at [the configuration endpoint](http://127.0.0.1:7777/config) and stop with Ctrl+C.
 
 Choose a question and an indexed site path for `--check`. It prints a direct search
 and page read, then runs one separate evaluation search for the same question.

@@ -1,49 +1,34 @@
-"""
-Docling Reader: Data Files
-===========================
-Examples of using Docling to process spreadsheet and data files.
+"""Use a Docling HTML export to answer questions about a product catalog."""
 
-Supported formats:
-- XLSX: Microsoft Excel spreadsheets
-- CSV: Comma-separated values files
+from pathlib import Path
 
-Docling preserves table structure and formatting from spreadsheets.
-
-Run `uv pip install docling openai-whisper` to install dependencies.
-"""
-
-import asyncio
-
-from agno.knowledge.reader.docling_reader import DoclingReader
-from utils import get_agent, get_knowledge
-
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-
-knowledge = get_knowledge(table_name="docling_data")
-agent = get_agent(knowledge)
-
-# ---------------------------------------------------------------------------
-# Run Demo
-# ---------------------------------------------------------------------------
+from agno.agent import Agent
+from agno.knowledge.knowledge import Knowledge
 
 if __name__ == "__main__":
+    from agno.knowledge.reader.docling_reader import DoclingReader
+    from agno.vectordb.qdrant import Qdrant
 
-    async def main():
-        # --- XLSX file - Sample products with HTML output ---
-        print("\n" + "=" * 60)
-        print("XLSX file - Sample Products (HTML output)")
-        print("=" * 60 + "\n")
-
-        await knowledge.ainsert(
-            name="Sample_Products",
-            path="cookbook/07_knowledge/testing_resources/sample_products.xlsx",
-            reader=DoclingReader(output_format="html"),
+    products = (
+        Path(__file__).resolve().parents[3] / "testing_resources/sample_products.xlsx"
+    )
+    index = Qdrant(collection="products", location=":memory:")
+    knowledge = Knowledge(vector_db=index)
+    knowledge.insert(
+        name="Products",
+        path=str(products),
+        reader=DoclingReader(output_format="html"),
+    )
+    if not index.get_count():
+        raise SystemExit(
+            "No products indexed. Check the Docling conversion and embedding key."
         )
-        agent.print_response(
-            "What products are available and what are their prices?",
-            stream=True,
-        )
 
-    asyncio.run(main())
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        knowledge=knowledge,
+        search_knowledge=True,
+    )
+    agent.print_response(
+        "Which products cost less than $100? Include their prices.", stream=True
+    )

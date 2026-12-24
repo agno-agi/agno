@@ -6,25 +6,24 @@ from agno.agent import Agent
 from agno.db.postgres import PostgresDb
 from agno.knowledge import DocsKnowledge
 from agno.os import AgentOS
+from fastapi import FastAPI
 
-# ---------------------------------------------------------------------------
-# Create documentation knowledge
-# ---------------------------------------------------------------------------
 
-db = PostgresDb(db_url=environ["DB_URL"])
-docs = DocsKnowledge(db=db, url=environ["DOCS_URL"])
-agent = Agent(
-    name="Docs Agent",
-    model="openai:gpt-6.1-terra",
-    knowledge=docs,
-    search_knowledge=True,
-)
-agent_os = AgentOS(db=db, agents=[agent], knowledge=[docs])
-app = agent_os.get_app()
+def app() -> FastAPI:
+    """Expose the existing index without refreshing the site."""
+    db = PostgresDb(db_url=environ["DB_URL"])
+    docs = DocsKnowledge(db=db, url=environ["DOCS_URL"])
+    agent = Agent(
+        name="Docs Agent",
+        model="openai:gpt-6.1-terra",
+        knowledge=docs,
+        search_knowledge=True,
+    )
+    agent_os = AgentOS(db=db, agents=[agent], knowledge=[docs])
+    return agent_os.get_app()
 
-# ---------------------------------------------------------------------------
-# Run example
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    agent_os.serve(app=app)
+    import uvicorn
+
+    uvicorn.run(app, factory=True, host="127.0.0.1", port=7777)

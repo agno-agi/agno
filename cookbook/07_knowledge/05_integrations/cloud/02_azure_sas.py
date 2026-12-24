@@ -1,79 +1,46 @@
-"""
-Azure Integration: Blob Storage (SAS Token)
-=============================================
-Load files and folders from Azure Blob Storage containers using SAS token authentication.
+"""Search Azure Blob Storage using a shared access signature with OpenAI embeddings."""
 
-Features:
-- Load single files or entire prefixes (folders)
-- Uses SAS (Shared Access Signature) token for authentication
-
-Requirements:
-- Azure Storage Account with a SAS token
-
-Environment Variables:
-    AZURE_SAS_TOKEN            - SAS token
-    AZURE_STORAGE_ACCOUNT_NAME - Storage account name
-    AZURE_CONTAINER_NAME       - Container name
-
-Run `uv pip install azure-storage-blob` to install dependencies.
-"""
-
-import asyncio
-from os import getenv
+from argparse import ArgumentParser
+from os import environ
 
 from agno.knowledge.knowledge import Knowledge
 from agno.knowledge.remote_content import AzureBlobConfig
-from agno.vectordb.chroma import ChromaDb
 
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-
-azure_blob = AzureBlobConfig(
-    id="company-blob-sas",
-    name="Company Blob Storage SAS",
-    sas_token=getenv("AZURE_SAS_TOKEN"),
-    storage_account=getenv("AZURE_STORAGE_ACCOUNT_NAME"),
-    container=getenv("AZURE_CONTAINER_NAME"),
-)
-
-knowledge = Knowledge(
-    name="Azure Blob Knowledge (SAS)",
-    vector_db=ChromaDb(
-        collection="azure_blob_knowledge_sas",
-    ),
-    content_sources=[azure_blob],
-)
-
-# ---------------------------------------------------------------------------
-# Run Demo
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("path", help="File path relative to the container")
+    parser.add_argument("--folder", action="store_true", help="Index a folder instead")
+    parser.add_argument("--query", default="What changed in the latest report?")
+    args = parser.parse_args()
+    if not args.path.strip(" /") or (args.path.endswith("/") and not args.folder):
+        parser.error("Provide a file path or use --folder with a nonempty folder name.")
 
-    async def main():
-        # Single file
-        print("\n" + "=" * 60)
-        print("Azure Blob Storage (SAS): single file")
-        print("=" * 60 + "\n")
+    from agno.vectordb.qdrant import Qdrant
 
-        await knowledge.ainsert(
-            name="Report",
-            remote_content=azure_blob.file("reports/annual-report.pdf"),
+    source = AzureBlobConfig(
+        id="azure_sas",
+        name="Reports",
+        storage_account=environ["AZURE_STORAGE_ACCOUNT_NAME"],
+        container=environ["AZURE_CONTAINER_NAME"],
+        sas_token=environ["AZURE_SAS_TOKEN"],
+    )
+    knowledge = Knowledge(
+        vector_db=Qdrant(collection="azure_sas_reports", location=":memory:"),
+        content_sources=[source],
+    )
+    # If a blob is missing, the Azure loader also checks for a folder at that path.
+    content = (
+        source.folder(args.path.rstrip("/") + "/")
+        if args.folder
+        else source.file(args.path)
+    )
+    knowledge.insert(remote_content=content)
+
+    matches = knowledge.search(args.query, max_results=3)
+    if not matches:
+        raise SystemExit(
+            "No results. Check the path, read permissions and embedding key."
         )
-
-        # Folder
-        print("\n" + "=" * 60)
-        print("Azure Blob Storage (SAS): folder")
-        print("=" * 60 + "\n")
-
-        await knowledge.ainsert(
-            name="All Docs",
-            remote_content=azure_blob.folder("documents/"),
-        )
-
-        results = knowledge.search("What were the annual results?")
-        for doc in results:
-            print("- %s" % doc.name)
-
-    asyncio.run(main())
+    for match in matches:
+        print(f"{match.name} — {match.content[:240]}")

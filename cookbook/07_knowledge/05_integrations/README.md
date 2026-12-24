@@ -6,16 +6,19 @@ Specific reader, cloud storage, and vector database integrations.
 
 1. For examples using a local Qdrant server, run `./cookbook/scripts/run_qdrant.sh`.
 2. Set `OPENAI_API_KEY` for examples using OpenAI.
-3. For cloud: set provider-specific credentials (see each file)
-4. For managed DBs: install provider packages (see each file)
+3. Review [cloud access and embedding costs](cloud/README.md) before indexing remote files.
+4. Install the provider packages listed for each managed database.
 
 ## Readers
 
+See the [reader setup](readers/README.md). The two local examples need no API key.
+
 | File | Formats |
 |------|---------|
-| [readers/01_documents.py](./readers/01_documents.py) | PDF, DOCX, PPTX, Excel |
+| [readers/01_documents.py](./readers/01_documents.py) | Local PDF and Excel |
 | [readers/02_data.py](./readers/02_data.py) | CSV, JSON |
-| [readers/03_web.py](./readers/03_web.py) | Website, YouTube, ArXiv, Firecrawl |
+| [readers/03_web.py](./readers/03_web.py) | Web page and remote PDF |
+| [Docling](readers/docling/README.md) | Office documents, images, audio, markup and PDF exports |
 
 ## Cloud Storage
 
@@ -23,8 +26,11 @@ Specific reader, cloud storage, and vector database integrations.
 |------|----------|
 | [cloud/01_aws.py](./cloud/01_aws.py) | S3 buckets |
 | [cloud/02_azure.py](./cloud/02_azure.py) | Azure Blob Storage |
+| [cloud/02_azure_sas.py](./cloud/02_azure_sas.py) | Azure Blob Storage with SAS |
 | [cloud/03_gcp.py](./cloud/03_gcp.py) | Google Cloud Storage |
 | [cloud/04_sharepoint.py](./cloud/04_sharepoint.py) | SharePoint |
+| [cloud/05_github_dynamic_repo.py](./cloud/05_github_dynamic_repo.py) | Two public GitHub repositories |
+| [cloud/06_multi_source.py](./cloud/06_multi_source.py) | GitHub and S3 |
 
 ## Retrieval integrations
 

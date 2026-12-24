@@ -39,7 +39,7 @@ Paths below are relative to this folder.
 
 **Status:** PASS (offline)
 
-**Description:** Verified quiet import and storage isolation.
+**Description:** Verified that import skips credential lookup and each run isolates storage.
 
 **Result:** Two simulated failures used distinct collections. Each search index mapped to the matching collection and both cleanup calls ran. The separate import with installed packages was skipped because an optional dependency was unavailable.
 
@@ -139,7 +139,7 @@ Paths below are relative to this folder.
 
 **Status:** PASS (offline)
 
-**Description:** Verified quiet import and storage isolation.
+**Description:** Verified that import skips credential lookup and each run isolates storage.
 
 **Result:** Two simulated failures used different storage names and invoked cleanup on the run’s own database object. A separate network-blocked import with installed packages also passed.
 

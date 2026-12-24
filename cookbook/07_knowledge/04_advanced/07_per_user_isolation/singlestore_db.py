@@ -16,7 +16,7 @@ Requirements:
 """
 
 import asyncio
-from os import getenv
+from os import environ
 from typing import List
 from uuid import uuid4
 
@@ -24,7 +24,7 @@ from agno.agent import Agent
 from agno.knowledge.document import Document
 from agno.knowledge.knowledge import Knowledge
 from agno.vectordb.singlestore import SingleStore
-from sqlalchemy.engine import create_engine
+from sqlalchemy.engine import URL, create_engine
 
 # ---------------------------------------------------------------------------
 # Setup
@@ -33,17 +33,6 @@ from sqlalchemy.engine import create_engine
 ALICE_SALARY = "Alice's salary is $180,000. Reviewed annually in March."
 BOB_SALARY = "Bob's salary is $215,000. Reviewed annually in June."
 HOLIDAYS = "The company is closed on January 1, July 4, and December 25."
-
-USERNAME = getenv("SINGLESTORE_USERNAME")
-PASSWORD = getenv("SINGLESTORE_PASSWORD")
-HOST = getenv("SINGLESTORE_HOST")
-PORT = getenv("SINGLESTORE_PORT")
-DATABASE = getenv("SINGLESTORE_DATABASE")
-
-
-def get_engine():
-    db_url = f"mysql+pymysql://{USERNAME}:{PASSWORD}@{HOST}:{PORT}/{DATABASE}?charset=utf8mb4"
-    return create_engine(db_url)
 
 
 def show(label: str, results: List[Document]) -> None:
@@ -57,10 +46,20 @@ def show(label: str, results: List[Document]) -> None:
 if __name__ == "__main__":
     demo_name = f"demo_{uuid4().hex[:24]}"
     print(f"Using {demo_name} for this run.")
+    database = environ["SINGLESTORE_DATABASE"]
+    db_url = URL.create(
+        "mysql+pymysql",
+        username=environ["SINGLESTORE_USERNAME"],
+        password=environ["SINGLESTORE_PASSWORD"],
+        host=environ["SINGLESTORE_HOST"],
+        port=int(environ["SINGLESTORE_PORT"]),
+        database=database,
+        query={"charset": "utf8mb4"},
+    )
     vector_db = SingleStore(
         collection=demo_name,
-        schema=DATABASE,
-        db_engine=get_engine(),
+        schema=database,
+        db_engine=create_engine(db_url),
     )
 
     vector_db.create()

@@ -7,13 +7,6 @@ from agno.db.postgres import PostgresDb
 from agno.knowledge import DocsKnowledge
 from agno.knowledge.page import PageSyncProgress
 
-# ---------------------------------------------------------------------------
-# Create documentation knowledge
-# ---------------------------------------------------------------------------
-
-db = PostgresDb(db_url=environ["DB_URL"])
-docs = DocsKnowledge(db=db, url=environ["DOCS_URL"])
-
 
 def progress(event: PageSyncProgress) -> None:
     if event.stage == "publishing":
@@ -22,9 +15,8 @@ def progress(event: PageSyncProgress) -> None:
         )
 
 
-# ---------------------------------------------------------------------------
-# Run example
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
+    db = PostgresDb(db_url=environ["DB_URL"])
+    docs = DocsKnowledge(db=db, url=environ["DOCS_URL"])
+
     print(asyncio.run(docs.arefresh(on_progress=progress)))

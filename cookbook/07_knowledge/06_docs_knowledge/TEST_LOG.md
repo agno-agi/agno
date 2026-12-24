@@ -1,5 +1,123 @@
 # DocsKnowledge cookbook checks
 
+## 2026-12-24 · Offline checks
+
+Run `.venv/bin/python -m pytest -q cookbook/scripts/tests/test_knowledge_imports.py` from the repository root to check safe imports. Paths below are relative to this folder.
+
+These checks ran without PostgreSQL, live pages or paid model calls. Database connections were blocked. Refresh, search and model calls were intercepted. The two app factories were also exercised through local TestClient requests without server startup.
+
+### 01_index.py
+
+**Status:** PASS (offline)
+
+**Description:** Checked import behavior and the example’s execution path.
+
+**Result:** The configured collection reached the intercepted refresh.
+
+---
+
+### 02_agent.py
+
+**Status:** PASS (offline)
+
+**Description:** Checked import behavior and the example’s execution path.
+
+**Result:** Agent construction reached the intercepted question.
+
+---
+
+### 03_agent_os.py
+
+**Status:** PASS (offline)
+
+**Description:** Checked import behavior and the example’s execution path.
+
+**Result:** The app factory returned HTTP 200 at /config and listed Docs Agent without refreshing.
+
+---
+
+### 04_refresh.py
+
+**Status:** PASS (offline)
+
+**Description:** Checked import behavior and the example’s execution path.
+
+**Result:** The progress callback was passed to an intercepted async refresh.
+
+---
+
+### 05_embedding.py
+
+**Status:** PASS (offline)
+
+**Description:** Checked import behavior and the example’s execution path.
+
+**Result:** The custom collection reached the intercepted refresh.
+
+---
+
+### 06_pgvector.py
+
+**Status:** PASS (offline)
+
+**Description:** Checked import behavior and the example’s execution path.
+
+**Result:** The PgVector configuration reached the intercepted refresh.
+
+---
+
+### 07_full_page.py
+
+**Status:** PASS (offline)
+
+**Description:** Checked import behavior and the example’s execution path.
+
+**Result:** An empty search produced a visible message.
+
+---
+
+### 08_filesystem.py
+
+**Status:** PASS (offline)
+
+**Description:** Checked import behavior and the example’s execution path.
+
+**Result:** Intercepted filesystem browsing and the agent request ran in order.
+
+---
+
+### 09_local.py
+
+**Status:** PASS (offline)
+
+**Description:** Checked import behavior and the example’s execution path.
+
+**Result:** The local site configuration reached the intercepted refresh.
+
+---
+
+### 10_page_context.py
+
+**Status:** PASS (offline)
+
+**Description:** Checked import behavior and the example’s execution path.
+
+**Result:** The example built the context provider and reached both intercepted turns.
+
+---
+
+### 11_shared_tools.py
+
+**Status:** PASS (offline)
+
+**Description:** Checked import behavior and the example’s execution path.
+
+**Result:** The app factory returned HTTP 200 at /config and listed Manual Assistant. Tests checked the shared tool list and rejected simultaneous refresh and check modes. MCP traffic and live search evaluation remain unverified.
+
+---
+
+## Earlier checks before the app factory changes
+
 Ran the scripts in this directory against disposable PostgreSQL with pgvector.
 The harness supplied deterministic OpenAI embedding responses and a one-page
 site. It exercised the chat examples' search and filesystem tools in place of

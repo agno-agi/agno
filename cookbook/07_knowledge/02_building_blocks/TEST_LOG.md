@@ -138,7 +138,7 @@ Paths below are relative to this folder.
 
 **Status:** PASS (offline)
 
-**Description:** Verified quiet import and storage isolation.
+**Description:** Verified quiet import and storage isolation. The HyDE model object and the agent both use the Terra model ID.
 
 **Result:** Two simulated failures used different storage names and invoked cleanup on the run’s own database object. A separate network-blocked import with installed packages also passed.
 

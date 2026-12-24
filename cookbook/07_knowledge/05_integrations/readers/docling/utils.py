@@ -1,64 +1,23 @@
-"""
-Docling Reader: Shared Utilities
-=================================
-Common setup and utilities for Docling reader examples.
+"""List the formats available to Docling and check audio dependencies."""
 
-Docling uses IBM's advanced document conversion library to extract content from multiple document formats.
-
-Supported formats examples::
-- PDF: PDFs with advanced layout understanding and text extraction
-- DOCX: Microsoft Word documents with structure preservation
-- PPTX: PowerPoint presentations
-- Markdown: Markdown files
-- CSV: CSV spreadsheets
-- XLSX: Excel spreadsheets
-
-Output formats examples:
-- markdown: Preserves structure and formatting
-- text: Plain text output
-- json: Lossless serialization with full document structure
-- html: HTML with image embedding/referencing support
-- doctags: Markup format with full content and layout characteristics
-
-Key features:
-- Advanced document structure understanding
-- Better handling of complex layouts (tables, columns, etc.)
-- Multiple output formats for different use cases
-- Ideal for complex documents with rich formatting
-
-Run `uv pip install docling openai-whisper` to install python dependencies.
-System requirement ffmpeg (https://www.ffmpeg.org/download.html) for audio formats.
-
-See also: 01_documents.py for PDF/DOCX, 02_data.py for CSV/JSON and 03_web.py for web sources.
-"""
-
-import warnings
-
-from agno.agent import Agent
-from agno.knowledge.embedder.openai import OpenAIEmbedder
-from agno.knowledge.knowledge import Knowledge
-from agno.models.openai import OpenAIResponses
-from agno.vectordb.lancedb import LanceDb, SearchType
-
-# Suppress Whisper FP16 warnings when running on CPU
-warnings.filterwarnings("ignore", message="FP16 is not supported on CPU")
+from agno.knowledge.document import Document
 
 
-def get_knowledge(table_name: str = "docling_reader") -> Knowledge:
-    return Knowledge(
-        vector_db=LanceDb(
-            uri="tmp/lancedb",
-            table_name=table_name,
-            search_type=SearchType.hybrid,
-            embedder=OpenAIEmbedder(id="text-embedding-3-small"),
-        ),
-    )
+def preview(label: str, documents: list[Document]) -> None:
+    """Show the first chunk and surface failed conversions."""
+    if not documents or not documents[0].content.strip():
+        raise SystemExit(f"Docling returned no content for {label}.")
+    print(f"\n{label} — {len(documents)} chunks")
+    print(documents[0].content[:400])
 
 
-def get_agent(knowledge: Knowledge) -> Agent:
-    return Agent(
-        model=OpenAIResponses(id="gpt-5.2"),
-        knowledge=knowledge,
-        search_knowledge=True,
-        markdown=True,
-    )
+if __name__ == "__main__":
+    from agno.knowledge.reader.docling_reader import DoclingReader
+
+    formats = DoclingReader.get_supported_content_types()
+    print("Supported types", ", ".join(item.value for item in formats))
+    missing = DoclingReader.get_missing_read_time_packages()
+    if missing:
+        print("Missing audio dependencies", ", ".join(missing))
+    else:
+        print("Audio dependencies detected.")

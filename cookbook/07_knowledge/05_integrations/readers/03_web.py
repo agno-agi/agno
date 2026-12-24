@@ -1,80 +1,39 @@
-"""
-Web Readers: Website, YouTube, ArXiv, Firecrawl
-=================================================
-Readers for web-based content sources.
-
-Supported web sources:
-- WebsiteReader: Crawls web pages and extracts content
-- YouTubeReader: Extracts transcripts from YouTube videos
-- ArxivReader: Fetches academic papers from ArXiv
-- FirecrawlReader: Advanced web scraping via Firecrawl API
-
-See also: 01_documents.py for PDF/DOCX, 02_data.py for CSV/JSON.
-"""
-
-import asyncio
+"""Give an agent one web page and a PDF loaded directly from a URL."""
 
 from agno.agent import Agent
-from agno.knowledge.embedder.openai import OpenAIEmbedder
 from agno.knowledge.knowledge import Knowledge
-from agno.knowledge.reader.website_reader import WebsiteReader
-from agno.models.openai import OpenAIResponses
-from agno.vectordb.qdrant import Qdrant
-from agno.vectordb.search import SearchType
-
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-
-qdrant_url = "http://localhost:6333"
-
-knowledge = Knowledge(
-    vector_db=Qdrant(
-        collection="web_readers",
-        url=qdrant_url,
-        search_type=SearchType.hybrid,
-        embedder=OpenAIEmbedder(id="text-embedding-3-small"),
-    ),
-)
-
-agent = Agent(
-    model=OpenAIResponses(id="gpt-5.2"),
-    knowledge=knowledge,
-    search_knowledge=True,
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Demo
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
+    from agno.knowledge.reader.website_reader import WebsiteReader
+    from agno.vectordb.qdrant import Qdrant
 
-    async def main():
-        # --- Website: crawl and extract content ---
-        print("\n" + "=" * 60)
-        print("READER: Website (crawl and extract)")
-        print("=" * 60 + "\n")
+    index = Qdrant(collection="web_readers", location=":memory:")
+    knowledge = Knowledge(vector_db=index)
 
-        # WebsiteReader crawls pages up to max_depth and max_links
-        website_reader = WebsiteReader(max_depth=1, max_links=5)
-        await knowledge.ainsert(
-            name="Agno Docs",
-            url="https://docs.agno.com/introduction",
-            reader=website_reader,
-        )
-        agent.print_response("What is Agno?", stream=True)
+    # public_only fetches a single page without crawling its links.
+    knowledge.insert(
+        name="Agno Docs",
+        url="https://docs.agno.com",
+        reader=WebsiteReader(allowed_hosts=["docs.agno.com"], public_only=True),
+    )
+    pages = index.get_count()
+    if not pages:
+        raise SystemExit("No website content indexed. Check the URL and embedding key.")
 
-        # --- URL: direct URL loading (auto-detected) ---
-        print("\n" + "=" * 60)
-        print("READER: Direct URL (auto-detected)")
-        print("=" * 60 + "\n")
+    # Knowledge selects the PDF reader from the URL.
+    knowledge.insert(
+        name="Recipes",
+        url="https://agno-public.s3.amazonaws.com/recipes/thai_recipes_short.pdf",
+    )
+    if index.get_count() == pages:
+        raise SystemExit("No PDF content indexed. Check the URL and PDF reader.")
 
-        # URLs ending in .pdf, .md, .txt etc. are auto-detected
-        await knowledge.ainsert(
-            name="Recipes",
-            url="https://agno-public.s3.amazonaws.com/recipes/ThaiRecipes.pdf",
-        )
-        agent.print_response("What Thai recipes are available?", stream=True)
-
-    asyncio.run(main())
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        knowledge=knowledge,
+        search_knowledge=True,
+    )
+    agent.print_response("What is Agno? Cite the source.", stream=True)
+    agent.print_response(
+        "What Thai recipes are available? Cite the source.", stream=True
+    )

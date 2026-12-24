@@ -40,11 +40,6 @@ ALICE_SALARY = "Alice's salary is $180,000. Reviewed annually in March."
 BOB_SALARY = "Bob's salary is $215,000. Reviewed annually in June."
 HOLIDAYS = "The company is closed on January 1, July 4, and December 25."
 
-# Fallbacks match ./cookbook/scripts/run_couchbase.sh.
-CB_USER = getenv("COUCHBASE_USER", "Administrator")
-CB_PASS = getenv("COUCHBASE_PASSWORD", "password")
-CB_CONN = getenv("COUCHBASE_CONNECTION_STRING", "couchbase://localhost")
-
 BUCKET = "per_user_demo"
 SCOPE = "iso_scope"
 DIMS = 1536  # text-embedding-3-small
@@ -140,6 +135,11 @@ def show(label: str, results: List[Document]) -> None:
 
 
 if __name__ == "__main__":
+    # Fallbacks match ./cookbook/scripts/run_couchbase.sh.
+    CB_USER = getenv("COUCHBASE_USER", "Administrator")
+    CB_PASS = getenv("COUCHBASE_PASSWORD", "password")
+    CB_CONN = getenv("COUCHBASE_CONNECTION_STRING", "couchbase://localhost")
+
     demo_name = f"demo_{uuid4().hex[:24]}"
     print(f"Using {demo_name} for this run.")
     vector_db = CouchbaseSearch(
