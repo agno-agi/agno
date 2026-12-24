@@ -8,6 +8,14 @@
   "agent-os/interfaces/slack/features": [
     "cookbook/05_agent_os/17_slack/authorize_senders.py"
   ],
+  "agent-os/multi-framework/background": [
+    "cookbook/06_coding_agents/claude-agent-sdk/background_cancel.py",
+    "cookbook/06_coding_agents/codex/background_cancel.py"
+  ],
+  "agent-os/multi-framework/retries": [
+    "cookbook/06_coding_agents/claude-agent-sdk/claude_retries.py",
+    "cookbook/06_coding_agents/codex/codex_retries.py"
+  ],
   "agent-os/run-your-os": [
     "cookbook/99_docs/agno_assist.py"
   ],
@@ -374,6 +382,17 @@
   "hooks/usage/agent/input-validation-pre-hook": [
     "cookbook/02_agents/09_hooks/pre_hook_input.py"
   ],
+  "input-output/structured-input/team": [
+    "cookbook/03_teams/04_structured_input_output/input_formats.py",
+    "cookbook/03_teams/04_structured_input_output/input_schema.py",
+    "cookbook/03_teams/04_structured_input_output/pydantic_input.py"
+  ],
+  "input-output/structured-output/team": [
+    "cookbook/03_teams/04_structured_input_output/json_schema_output.py",
+    "cookbook/03_teams/04_structured_input_output/output_schema_override.py",
+    "cookbook/03_teams/04_structured_input_output/pydantic_output.py",
+    "cookbook/03_teams/04_structured_input_output/structured_output_streaming.py"
+  ],
   "knowledge/published-pages": [
     "cookbook/11_knowledge/06_docs_knowledge/01_index.py",
     "cookbook/11_knowledge/06_docs_knowledge/04_refresh.py",
@@ -450,20 +469,126 @@
   "models/providers/cloud/azure-ai-foundry/overview": [
     "cookbook/90_models/azure/ai_foundry/demo_cohere.py"
   ],
+  "models/providers/cloud/azure-ai-foundry/usage/basic": [
+    "cookbook/90_models/azure/ai_foundry/basic.py"
+  ],
+  "models/providers/cloud/azure-ai-foundry/usage/basic-stream": [
+    "cookbook/90_models/azure/ai_foundry/basic.py"
+  ],
+  "models/providers/cloud/azure-ai-foundry/usage/image-agent": [
+    "cookbook/90_models/azure/ai_foundry/foundry_image.py",
+    "cookbook/90_models/azure/ai_foundry/image_agent.py"
+  ],
+  "models/providers/cloud/azure-ai-foundry/usage/knowledge": [
+    "cookbook/90_models/azure/ai_foundry/knowledge.py"
+  ],
+  "models/providers/cloud/azure-ai-foundry/usage/storage": [
+    "cookbook/90_models/azure/ai_foundry/db.py"
+  ],
+  "models/providers/cloud/azure-ai-foundry/usage/structured-output": [
+    "cookbook/90_models/azure/ai_foundry/structured_output.py"
+  ],
+  "models/providers/cloud/azure-ai-foundry/usage/tool-use": [
+    "cookbook/90_models/azure/ai_foundry/foundry_search.py",
+    "cookbook/90_models/azure/ai_foundry/tool_use.py"
+  ],
+  "models/providers/cloud/azure-foundry-claude/overview": [
+    "cookbook/90_models/azure/claude/basic.py"
+  ],
+  "models/providers/cloud/azure-foundry-claude/usage/basic": [
+    "cookbook/90_models/azure/claude/basic.py"
+  ],
   "models/providers/cloud/azure-foundry-claude/usage/thinking": [
     "cookbook/90_models/azure/claude/thinking.py"
   ],
   "models/providers/cloud/azure-foundry-claude/usage/tool-use": [
     "cookbook/90_models/azure/claude/tool_use.py"
   ],
+  "models/providers/cloud/azure-openai/overview": [
+    "cookbook/90_models/azure/openai/basic.py"
+  ],
+  "models/providers/cloud/azure-openai/usage/basic": [
+    "cookbook/90_models/azure/openai/basic.py"
+  ],
+  "models/providers/cloud/azure-openai/usage/basic-stream": [
+    "cookbook/90_models/azure/openai/basic.py"
+  ],
+  "models/providers/cloud/azure-openai/usage/knowledge": [
+    "cookbook/90_models/azure/openai/knowledge.py"
+  ],
+  "models/providers/cloud/azure-openai/usage/storage": [
+    "cookbook/90_models/azure/openai/db.py"
+  ],
+  "models/providers/cloud/azure-openai/usage/structured-output": [
+    "cookbook/90_models/azure/openai/structured_output.py"
+  ],
+  "models/providers/cloud/azure-openai/usage/tool-use": [
+    "cookbook/90_models/azure/openai/tool_use.py"
+  ],
+  "models/providers/cloud/ibm-watsonx/overview": [
+    "cookbook/90_models/ibm/watsonx/basic.py"
+  ],
   "models/providers/cloud/ibm-watsonx/usage/async-basic": [
+    "cookbook/90_models/ibm/watsonx/basic.py"
+  ],
+  "models/providers/cloud/ibm-watsonx/usage/async-basic-stream": [
     "cookbook/90_models/ibm/watsonx/basic.py"
   ],
   "models/providers/cloud/ibm-watsonx/usage/async-tool-use": [
     "cookbook/90_models/ibm/watsonx/tool_use.py"
   ],
+  "models/providers/cloud/ibm-watsonx/usage/basic": [
+    "cookbook/90_models/ibm/watsonx/basic.py"
+  ],
+  "models/providers/cloud/ibm-watsonx/usage/basic-stream": [
+    "cookbook/90_models/ibm/watsonx/basic.py"
+  ],
+  "models/providers/cloud/ibm-watsonx/usage/image-agent-bytes": [
+    "cookbook/90_models/ibm/watsonx/image_agent_bytes.py"
+  ],
+  "models/providers/cloud/ibm-watsonx/usage/knowledge": [
+    "cookbook/90_models/ibm/watsonx/knowledge.py"
+  ],
+  "models/providers/cloud/ibm-watsonx/usage/storage": [
+    "cookbook/90_models/ibm/watsonx/db.py"
+  ],
+  "models/providers/cloud/ibm-watsonx/usage/structured-output": [
+    "cookbook/90_models/ibm/watsonx/structured_output.py"
+  ],
   "models/providers/cloud/ibm-watsonx/usage/tool-use": [
     "cookbook/90_models/ibm/watsonx/tool_use.py"
+  ],
+  "models/providers/cloud/vertexai-claude/overview": [
+    "cookbook/90_models/vertexai/claude/basic.py"
+  ],
+  "models/providers/cloud/vertexai-claude/usage/basic": [
+    "cookbook/90_models/vertexai/claude/basic.py"
+  ],
+  "models/providers/cloud/vertexai-claude/usage/basic-stream": [
+    "cookbook/90_models/vertexai/claude/basic.py"
+  ],
+  "models/providers/cloud/vertexai-claude/usage/image-input-bytes": [
+    "cookbook/90_models/vertexai/claude/image_input_bytes.py",
+    "cookbook/90_models/vertexai/claude/image_search.py"
+  ],
+  "models/providers/cloud/vertexai-claude/usage/image-input-url": [
+    "cookbook/90_models/vertexai/claude/image_input_url.py",
+    "cookbook/90_models/vertexai/claude/image_search.py"
+  ],
+  "models/providers/cloud/vertexai-claude/usage/pdf-input-bytes": [
+    "cookbook/90_models/vertexai/claude/pdf_input_bytes.py"
+  ],
+  "models/providers/cloud/vertexai-claude/usage/pdf-input-local": [
+    "cookbook/90_models/vertexai/claude/pdf_input_local.py"
+  ],
+  "models/providers/cloud/vertexai-claude/usage/pdf-input-url": [
+    "cookbook/90_models/vertexai/claude/pdf_input_url.py"
+  ],
+  "models/providers/cloud/vertexai-claude/usage/structured-output": [
+    "cookbook/90_models/vertexai/claude/structured_output.py"
+  ],
+  "models/providers/cloud/vertexai-claude/usage/tool-use": [
+    "cookbook/90_models/vertexai/claude/tool_use.py"
   ],
   "models/providers/gateways/cerebras-openai/usage/basic": [
     "cookbook/90_models/cerebras_openai/basic.py"
@@ -486,7 +611,23 @@
   "models/providers/gateways/cloudflare/usage/tool-use": [
     "cookbook/90_models/cloudflare/tool_use.py"
   ],
+  "models/providers/gateways/cometapi/overview": [
+    "cookbook/90_models/cometapi/basic.py",
+    "cookbook/90_models/cometapi/list_models.py"
+  ],
+  "models/providers/gateways/cometapi/usage/async-basic": [
+    "cookbook/90_models/cometapi/basic.py"
+  ],
+  "models/providers/gateways/cometapi/usage/async-basic-stream": [
+    "cookbook/90_models/cometapi/basic.py"
+  ],
+  "models/providers/gateways/cometapi/usage/async-tool-use": [
+    "cookbook/90_models/cometapi/tool_use.py"
+  ],
   "models/providers/gateways/cometapi/usage/basic": [
+    "cookbook/90_models/cometapi/basic.py"
+  ],
+  "models/providers/gateways/cometapi/usage/basic-stream": [
     "cookbook/90_models/cometapi/basic.py"
   ],
   "models/providers/gateways/cometapi/usage/tool-use": [
@@ -513,6 +654,9 @@
   "models/providers/gateways/langdb/usage/basic-stream": [
     "cookbook/90_models/langdb/basic.py"
   ],
+  "models/providers/gateways/neosantara/overview": [
+    "cookbook/90_models/neosantara/basic.py"
+  ],
   "models/providers/gateways/neosantara/usage/async-basic": [
     "cookbook/90_models/neosantara/basic.py"
   ],
@@ -520,6 +664,18 @@
     "cookbook/90_models/neosantara/basic.py"
   ],
   "models/providers/gateways/neosantara/usage/async-tool-use": [
+    "cookbook/90_models/neosantara/tool_use.py"
+  ],
+  "models/providers/gateways/neosantara/usage/basic": [
+    "cookbook/90_models/neosantara/basic.py"
+  ],
+  "models/providers/gateways/neosantara/usage/basic-stream": [
+    "cookbook/90_models/neosantara/basic.py"
+  ],
+  "models/providers/gateways/neosantara/usage/structured-output": [
+    "cookbook/90_models/neosantara/structured_output.py"
+  ],
+  "models/providers/gateways/neosantara/usage/tool-use": [
     "cookbook/90_models/neosantara/tool_use.py"
   ],
   "models/providers/gateways/nexus/usage/async-tool-use": [
@@ -1133,6 +1289,10 @@
   "tools/attaching-tools": [
     "cookbook/91_tools/other/add_tool_after_initialization.py",
     "cookbook/99_docs/tools/replace_team_tools.py"
+  ],
+  "tools/caching": [
+    "cookbook/91_tools/other/cache_tool_calls.py",
+    "cookbook/91_tools/tool_decorator/cache_tool_calls.py"
   ],
   "tools/creating-tools/python-functions": [
     "cookbook/91_tools/python_function_as_tool.py",

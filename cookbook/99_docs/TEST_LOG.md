@@ -92,3 +92,13 @@ to `POST /agents/{agent_id}/runs` and shut down cleanly.
 **Description:** Checked 45 inline examples against their existing cookbook scripts at `30154b8393`. Compared Python syntax trees after removing module docstrings and lifting the main guard. Four blocks appeared inside other documentation components.
 
 **Result:** All 45 guides resolved to one active script each. They are listed as related guides because they do not declare a source. The index check passed against the pinned docs revision and all 52 generator tests passed. This check verified the mapping only. Other code blocks on a guide page can cover separate tasks.
+
+---
+
+### 99_docs/INDEX.md · Tools, Teams, coding agents and model providers
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Added 49 guides with 62 script associations. Checked the generated index against the pinned documentation at `d523a641af`. Rebuilt it again after applying the proposed page updates to a temporary copy.
+
+**Result:** All 61 generator tests and the index check passed. The same 2,343 pages resolved to 1,889 distinct paths before and after the proposed documentation edits. All 1,788 primary Python blocks matched their active source files in the temporary copy. This checks source alignment and link targets. External services and the published site were not tested.
