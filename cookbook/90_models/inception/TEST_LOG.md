@@ -1,5 +1,19 @@
 # TEST_LOG
 
+## 2026-12-24 · Offline request checks
+
+**Status:** PASS in development and demo environments.
+
+**Description:** Imported the scripts from empty directories without credentials or local writes. Ran the examples with the OpenAI SDK and intercepted requests before transmission.
+
+**Result:** Verified the endpoint, model and response handling with simulated replies. Missing API keys did not trigger any request. Live model access and answer quality remain unverified.
+
+- [basic.py](basic.py) sent one request in each of the four combinations of sync, async and streaming.
+- [tool_use.py](tool_use.py) streamed a tool call and included the simulated search result in a second request.
+- [structured_output.py](structured_output.py) requested a JSON object first and JSON Schema second. Both replies parsed as movie scripts. Invalid JSON on either request and an initial HTTP 400 surfaced errors.
+
+## Earlier live checks
+
 All examples run against the live Inception OpenAI-compatible endpoint
 (`https://api.inceptionlabs.ai/v1`) with `INCEPTION_API_KEY` set, on
 2026-05-29. Default model id is `mercury-2` (the `mercury` model is
