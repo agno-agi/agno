@@ -29,11 +29,11 @@ or live model calls were made.
 
 ### Chat decisions and linked work
 
-**Status** PASS for 464 cases, one optional provider check skipped
+**Status** PASS for all 465 cases across three environments
 
 **Description** Ran six focused suites covering decisions, acceptance,
 approvals, continuation, linked work and task tools.
 
 **Result** 461 passed in the development environment. Three AWS provider
-cases passed on a second run in the demo environment. One Mistral adapter
-case needs the optional SDK.
+cases passed on a second run in the demo environment. The Mistral adapter case
+passed with the locally cached Mistral SDK 3.14.0 in an isolated folder.
