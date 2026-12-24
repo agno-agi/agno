@@ -73,3 +73,15 @@ Session examples ran in both environments.
 **Status:** PASS offline. Imported without credentials and ran every script twice in both development and demo environments. The provider SDK used simulated HTTP responses with network access blocked. Remote data and model output were simulated. No live provider or answer quality checks.
 
 - `python cookbook/90_models/perplexity/web_search.py` — Captured a streamed Sonar Pro request for two dated headlines with source links. Search results were simulated.
+
+## 2026-12-24 · Provider guide checks
+
+**PASS offline** in development and demo environments. Each file imported in a fresh process without credentials or optional model packages. Available `--help` commands also ran. Real Agno adapters and OpenAI clients used simulated HTTP responses with network access blocked. Demo used the development installation of LanceDB. No live provider, model availability or answer quality checks.
+
+| Script | Status | Observation |
+| --- | --- | --- |
+| `basic.py` | PASS | Checked the selected model, endpoint and one request in each sync, async and streaming combination. |
+| `web_search.py` | PASS | Checked the day and month filters, top_k of five and the absence of client-side tools. |
+| `memory.py` | PASS | Repeated with separate SQLite databases. The OpenAI Responses fixture called add_memory once per run. Sonar summarized both sessions and received the saved preference at dinner. |
+| `knowledge.py` | PASS | Two temporary indexes with fixed embeddings. Both prompts included the recipe. No function tools were sent. |
+| `structured_output.py` | PASS | Checked JSON schema mode and the typed movie pitch. Missing fields raised an error. |

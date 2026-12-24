@@ -1,50 +1,52 @@
-# Perplexity Cookbook
+# Perplexity
 
-> Note: Fork and clone this repository if needed
+Set `PERPLEXITY_API_KEY` for an account with access to `sonar-pro`. Activate your environment and run the commands from the repository root. Hosted requests can incur charges.
 
-### 1. Create and activate a virtual environment
+## Write a short story
 
-```shell
-python3 -m venv ~/.venvs/aienv
-source ~/.venvs/aienv/bin/activate
-```
-
-### 2. Export your `PERPLEXITY_API_KEY`
-
-```shell
-export PERPLEXITY_API_KEY=***
-```
-
-### 3. Install libraries
-
-```shell
-uv pip install -U openai ddgs duckdb agno
-```
-
-### 4. Run basic Agent
-
-```shell
+```bash
+uv pip install -e libs/agno openai
 python cookbook/90_models/perplexity/basic.py
 ```
 
-### 5. Search for recent headlines
+The default streams a single story. Use `--async` for the asynchronous client, `--no-stream` for a complete reply, or both. Change the setting and compare the ending.
 
-Sonar Pro handles the search in the provider request. Requests can incur charges. Compare the two publication dates and check the source links, then try another country.
+## Search recent headlines
 
-```shell
+Ask Sonar Pro to search recent US headlines. Compare the dates and open the two source links. Set `--month` to expand the search from a day to a month. The script passes both search controls through `request_params` to Sonar.
+
+```bash
 python cookbook/90_models/perplexity/web_search.py
+python cookbook/90_models/perplexity/web_search.py --month
 ```
 
-### 6. Run Agent with Knowledge
+## Validate a movie pitch
 
-Set `OPENAI_API_KEY` for the OpenAI embedder. Embedding and model requests can incur charges. The script indexes a short curry recipe in a temporary LanceDB folder. Change the cooking time and check the answer.
+Generate a mystery set in New York. Check the printed JSON for its setting, characters and ending.
 
-```shell
-uv pip install lancedb openai
+```bash
+python cookbook/90_models/perplexity/structured_output.py
+```
+
+## Search a recipe
+
+Set `OPENAI_API_KEY` for embeddings. Index a short recipe in a temporary LanceDB directory. Check for an 11-minute simmer and lime zest added after turning off the heat. Agno adds the retrieved recipe to the prompt. Both embedding and model calls can incur charges.
+
+```bash
+uv pip install lancedb
 python cookbook/90_models/perplexity/knowledge.py
 ```
 
-### Decisions API
+## Memory across sessions
+
+Set `OPENAI_API_KEY` for memory extraction. Sonar answers the user and summarizes each session. The OpenAI memory model also receives the conversation. Check that the dinner request recalls a preference from lunch. SQLite data lasts for one run. Both services can incur charges.
+
+```bash
+uv pip install sqlalchemy
+python cookbook/90_models/perplexity/memory.py
+```
+
+## Decisions API
 
 Ask typed questions and get probabilities back with Perplexity's Decisions API.
 
@@ -56,13 +58,4 @@ Run an Agent on Perplexity's Decisions API, filling an `output_schema`:
 
 ```shell
 python cookbook/90_models/perplexity/decisions_agent.py
-```
-
-## Memory across sessions
-
-Set `PERPLEXITY_API_KEY` for chat and summaries and `OPENAI_API_KEY` for memory extraction. Sonar answers the user. A separate OpenAI model receives the conversation and calls the tools that write memories. Both services can incur charges. Look for a saved lunch preference before the dinner suggestion. The temporary SQLite database is removed when the script exits.
-
-```shell
-uv pip install sqlalchemy openai
-python cookbook/90_models/perplexity/memory.py
 ```
