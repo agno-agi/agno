@@ -1,35 +1,23 @@
+"""Compare automatic and explicit MIME types for the same local JPEG."""
+
+from argparse import ArgumentParser
 from pathlib import Path
 
-import httpx
 from agno.agent import Agent
 from agno.media import Image
-from agno.models.openai import OpenAIChat
 
-agent = Agent(
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    markdown=True,
-)
+if __name__ == "__main__":
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("photo", type=Path, help="A JPEG photo to describe")
+    photo = parser.parse_args().photo
+    if not photo.is_file() or photo.suffix.lower() not in {".jpg", ".jpeg"}:
+        parser.error("Provide the path to a local JPEG file.")
 
-image_path = Path(__file__).parent.joinpath("sample.jpg")
-
-if not image_path.exists():
-    resp = httpx.get(
-        "https://picsum.photos/id/1/640/480",
-        headers={"User-Agent": "agno-cookbook/1.0"},
-        follow_redirects=True,
-    )
-    image_path.write_bytes(resp.content)
-
-# Auto-detect MIME from file extension (.jpg -> image/jpeg)
-agent.print_response(
-    "Tell me about this image.",
-    images=[Image(filepath=image_path)],
-    stream=True,
-)
-
-# Explicit MIME type override
-agent.print_response(
-    "What do you see?",
-    images=[Image(filepath=image_path, mime_type="image/jpeg")],
-    stream=True,
-)
+    agent = Agent(model="openai:gpt-6.1-terra")
+    for label, image in (
+        ("From the filename", Image(filepath=photo)),
+        ("Explicit MIME type", Image(filepath=photo, mime_type="image/jpeg")),
+    ):
+        result = agent.run("Describe the main subject in one sentence.", images=[image])
+        result.raise_for_status()
+        print(f"{label}: {result.content}")

@@ -51,3 +51,17 @@
 | Script | Status | Observed offline |
 | --- | --- | --- |
 | `text_to_speech_agent.py` | PASS | Intercepted a file write with sample bytes. Empty responses raised an error. |
+
+## 2026-12-24 · OpenAI audio, images and PDF retrieval
+
+All five scripts imported without credentials, network access or file writes. Each ran twice with simulated OpenAI responses and surfaced an HTTP 400 failure. The checks used temporary files, placeholder bytes and a local in-memory substitute for PostgreSQL. No live model, media or database service was tested.
+
+| Script | Status | Observed offline |
+| --- | --- | --- |
+| `audio_input_agent.py` | PASS | Sent WAV bytes for text output, streamed the answer and stopped on a provider error. |
+| `audio_input_and_output_multi_turn.py` | PASS | Verified three turns with prior audio IDs and distinct outputs. Missing and malformed audio failed before a write. |
+| `image_agent_file.py` | PASS | Both requests sent identical JPEG data and the same question. Missing files and incorrect extensions failed locally. |
+| `generate_images.py` | PASS | Retrieved one image per run through in-memory history. Empty image data and a tool failure produced no output files. |
+| `knowledge.py` | PASS | Retrieved passages from two separate PDFs and reused the first index on a repeat question. Missing configuration, an empty index and a blank PDF stopped the run. |
+
+Focused unit tests for OpenAI media inputs, file inputs, tools and PgVector passed (142 tests).

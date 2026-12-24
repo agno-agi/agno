@@ -57,34 +57,47 @@ python cookbook/90_models/openai/chat/memory.py
 python cookbook/90_models/openai/chat/db.py
 ```
 
-### 9. Run Agent that uses knowledge
+### 9. Ask a question about a PDF
+
+Set `PGVECTOR_DB_URL` to the SQLAlchemy URL for a development PostgreSQL database with pgvector. Use the `postgresql+psycopg://` driver. The script stores text and embeddings in a table named `ai.cookbook_pdf_<hash>`. Run it again with a different question to reuse the same index.
+
+These examples send data to OpenAI and can incur charges. Use only files you can share. The PDF example sends extracted text for embedding, then sends the question and retrieved passages to OpenAI Responses.
 
 ```shell
-python cookbook/90_models/openai/chat/knowledge.py
+uv pip install -U "psycopg[binary]" pgvector pypdf sqlalchemy
+python cookbook/90_models/openai/chat/knowledge.py program.pdf "Where does the workshop take place?"
 ```
 
-### 10. Run Agent that generates an image using Dall-E
+### 10. Retrieve an image from the last run
+
+OpenAI Responses calls the image tool once. The script retrieves the image from the in-memory session, saves it in the system temporary directory and prints the path.
 
 ```shell
 python cookbook/90_models/openai/chat/generate_images.py
 ```
 
-### 11. Run Agent that analyzes an image
+### 11. Analyze a photo
+
+Compare how OpenAI Responses handles a JPEG with automatic and explicit MIME types. This sends the same file twice.
+
+```shell
+python cookbook/90_models/openai/chat/image_agent_file.py photo.jpg
+```
+
+You can also try the image and memory examples.
 
 ```shell
 python cookbook/90_models/openai/chat/image_agent.py
-```
-
-or
-
-```shell
 python cookbook/90_models/openai/chat/image_agent_with_memory.py
 ```
 
-### 12. Run Agent that analyzes audio
+### 12. Ask about a recording
+
+Use a short WAV recording of speech. These examples use `gpt-audio` through Chat Completions. The first streams a written summary. The second uses three turns of conversation and saves each spoken reply to a separate WAV file in the system temporary directory. It prints each path and leaves playback to you.
 
 ```shell
-python cookbook/90_models/openai/chat/audio_input_agent.py
+python cookbook/90_models/openai/chat/audio_input_agent.py recording.wav
+python cookbook/90_models/openai/chat/audio_input_and_output_multi_turn.py recording.wav
 ```
 
 ### 13. Run Agent that generates audio

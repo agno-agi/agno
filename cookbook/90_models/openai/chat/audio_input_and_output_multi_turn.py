@@ -1,73 +1,49 @@
-"""
-Openai Audio Input And Output Multi Turn
-========================================
+"""Ask three questions about a recording and save each spoken reply as a WAV file."""
 
-Cookbook example for `openai/chat/audio_input_and_output_multi_turn.py`.
-"""
-
+from argparse import ArgumentParser
+from base64 import b64decode
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
-import requests
-from agno.agent import Agent, RunOutput  # noqa
+from agno.agent import Agent
+from agno.db.in_memory import InMemoryDb
 from agno.media import Audio
 from agno.models.openai import OpenAIChat
-from agno.utils.audio import write_audio_to_file
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-# Fetch the audio file and convert it to a base64 encoded string
-url = "https://openaiassets.blob.core.windows.net/$web/API/docs/audio/alloy.wav"
-response = requests.get(url)
-response.raise_for_status()
-wav_data = response.content
-
-# Provide the agent with the audio file and audio configuration and get result as text + audio
-agent = Agent(
-    model=OpenAIChat(
-        id="gpt-audio",
-        modalities=["text", "audio"],
-        audio={"voice": "alloy", "format": "wav"},
-    ),
-    # Set add_history_to_context=true to add the previous chat history to the context sent to the Model.
-    add_history_to_context=True,
-    # Number of historical responses to add to the messages.
-    num_history_runs=3,
-)
-run_output: RunOutput = agent.run(
-    input="What is in this audio?", audio=[Audio(content=wav_data, format="wav")]
-)
-
-filename = Path(__file__).parent.joinpath("tmp/conversation_response_1.wav")
-filename.unlink(missing_ok=True)
-filename.parent.mkdir(parents=True, exist_ok=True)
-
-# Save the response audio to a file
-if run_output.response_audio is not None:
-    write_audio_to_file(audio=run_output.response_audio.content, filename=str(filename))
-
-run_output: RunOutput = agent.run("Tell me something more about the audio")
-
-filename = Path(__file__).parent.joinpath("tmp/conversation_response_2.wav")
-filename.unlink(missing_ok=True)
-
-# Save the response audio to a file
-if run_output.response_audio is not None:
-    write_audio_to_file(audio=run_output.response_audio.content, filename=str(filename))
-
-run_output: RunOutput = agent.run("Now tell me a 5 second story")
-
-filename = Path(__file__).parent.joinpath("tmp/conversation_response_3.wav")
-filename.unlink(missing_ok=True)
-
-# Save the response audio to a file
-if run_output.response_audio is not None:
-    write_audio_to_file(audio=run_output.response_audio.content, filename=str(filename))
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    pass
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("recording", type=Path, help="A short WAV recording of speech")
+    recording = parser.parse_args().recording
+    if not recording.is_file() or recording.suffix.lower() != ".wav":
+        parser.error("Provide the path to a local WAV file.")
+
+    clip = Audio(content=recording.read_bytes(), format="wav")
+    agent = Agent(
+        model=OpenAIChat(
+            id="gpt-audio",
+            modalities=["text", "audio"],
+            audio={"voice": "alloy", "format": "wav"},
+        ),
+        db=InMemoryDb(),
+        add_history_to_context=True,
+        num_history_runs=3,
+    )
+
+    questions = [
+        "What is the speaker's main point?",
+        "Which detail from the recording supports that point?",
+        "How would you explain that point in one short sentence?",
+    ]
+    for turn, question in enumerate(questions, start=1):
+        # Only the first turn needs the recording. Follow-ups use the session history.
+        reply = agent.run(question, audio=[clip] if turn == 1 else None)
+        reply.raise_for_status()
+        if not reply.response_audio or not reply.response_audio.content:
+            raise RuntimeError(f"No audio returned for turn {turn}.")
+
+        wav = b64decode(reply.response_audio.content, validate=True)
+        with NamedTemporaryFile(
+            prefix=f"turn-{turn}-", suffix=".wav", delete=False
+        ) as output:
+            output.write(wav)
+        print(f"Turn {turn} saved to {output.name}")
