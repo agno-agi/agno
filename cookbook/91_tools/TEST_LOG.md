@@ -1,5 +1,21 @@
 # Test Log
 
+### twelvelabs_tools.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Ran the real toolkit in the demo environment with a simulated
+TwelveLabs SDK and intercepted the agent prompt. Blocked network access.
+
+**Result:** The default and custom text queries printed dimensions without
+vectors. Video embedding polled and retrieved two timed segments. The agent
+exposed only `analyze_video`. Blank queries, malformed options, missing keys,
+insecure or credentialed URLs, empty vectors and failed tasks all stopped.
+The toolkit suite passed 22 tests and skipped two live checks. No media or
+provider requests were sent.
+
+---
+
 ### direct_invocation.py
 
 **Status:** PASS

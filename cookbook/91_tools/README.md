@@ -74,6 +74,26 @@ tools = MCPTools(servers=["npx", "-y", "@anthropic/mcp-server-filesystem"])
 agent = Agent(tools=[tools])
 ```
 
+## TwelveLabs
+
+Run [twelvelabs_tools.py](twelvelabs_tools.py) from the repository root.
+Install the `agno[twelvelabs]` extra and add `openai` for analysis.
+
+Set `TWELVELABS_API_KEY` and choose one operation. Each command makes a paid
+request. Only `--analyze` also needs `OPENAI_API_KEY`. Use a public HTTPS
+video you have permission to share with the services involved.
+
+```bash
+.venvs/demo/bin/python cookbook/91_tools/twelvelabs_tools.py --text "A flower opening in sunlight"
+.venvs/demo/bin/python cookbook/91_tools/twelvelabs_tools.py --embed-video https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4
+.venvs/demo/bin/python cookbook/91_tools/twelvelabs_tools.py --analyze https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4
+```
+
+With no arguments the script embeds the flower description. Both embedding
+commands print the Marengo model and vector size. Video embedding waits
+for the task to finish and lists the time range of each segment. The analysis
+agent uses Pegasus to describe the action in the video.
+
 ## Workspace speech
 
 `sixtydb_tools.py` uses 60db workspace voices. Set `SIXTYDB_API_KEY` and the
