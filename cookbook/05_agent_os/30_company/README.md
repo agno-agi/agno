@@ -110,7 +110,7 @@ To see one Routine's work across all its runs, use its ID from `GET /company/rou
 
 The filter applies before pagination and combines with `status` for Tasks or
 `acknowledged` for Findings. Repeated reports of the same record appear once.
-Try these filters with the [weekly review](../../08_company_os/06_routines/#review-a-goal-on-a-schedule) after running it.
+Try both filters with [a bounded release review](../../08_company_os/06_routines/#accept-one-task-from-a-release-review).
 
 With `findings:read` and `findings:write`, an agent or Routine can call
 `acknowledge_goal_findings(goal_id="pilots", finding_id="...")` for one Finding
@@ -905,8 +905,10 @@ retaining a known old ID explicitly is necessary for those references.
 
 | File | Demonstrates |
 | --- | --- |
-| `06_execute_tasks.py` | Durable execution, duplicate starts, ordinary run history and attention with no model call. |
-| `12_task_board.py` | Direct start from Backlog, `last_run`, `allowed_transitions` and a board read by status with no model call. |
+| [Execute a Task](../../08_company_os/04_tasks/#run-a-task-on-a-durable-queue) | Run approved work on the durable queue, inspect its history and see what needs review. |
+| [Start from the board](../../08_company_os/04_tasks/#start-directly-from-the-board) | Choose a workflow from Backlog and read the board by status. |
+| [Shared task session](../../08_company_os/04_tasks/#share-a-task-session) | See who started each revision and who owns the session. |
+| [Accept one proposal](../../08_company_os/06_routines/#accept-one-task-from-a-release-review) | Use a bounded policy with a local release note and two workflows. |
 | `13_start_tasks_from_chat.py` | Super Agent starts a human-accepted Task, answers unrelated questions while it runs, and says it finished on the next message without being asked. Add `--serve` to try it from the AgentOS UI on `localhost:7777` with a seeded, accepted Task. Live model; PostgreSQL. |
 | `14_work_to_done_in_chat.py` | A person takes work from a proposal to Done in a Super Agent chat: approve the Project, accept the Task on Mini Agent, start it, read the result and complete it. Each decision pauses for the person's confirmation. Mini Agent runs another agent to do the work, and the Task records it. Live model; PostgreSQL. |
 | `19_ask_and_start_in_one_message.py` | A person asks Super Agent for work in one message. The Task is created accepted with that person recorded, and started, with no confirmation. A second message adds a Task that stays Ready. Live model; PostgreSQL. |
@@ -914,30 +916,9 @@ retaining a known old ID explicitly is necessary for those references.
 | `22_slack_channel_source.py` | A Slack channel as a Source: `Source(type="slack", reference="#bugs")`. A Routine reads the threads started within the window and proposes a Task whose evidence link is the thread's permalink. The Task waits in Backlog for a person, and a second scan adds no duplicate. Live model; PostgreSQL; a Slack bot that is a member of the channel. |
 | `17_continue_tasks_from_chat.py` | A worker stops at a decision; what it ran is read from its run. The person's answer from chat sends the Task back after they confirm, and Super Agent starts it again on the same worker session. `--serve` adds the UI demo. Live model; PostgreSQL. |
 
-`06_execute_tasks.py` starts an accepted workflow Task through its ordinary run
-route and the durable queue, waits for In review, reads paged history and checks
-attention. It makes no provider calls. Start PostgreSQL with
-`./cookbook/scripts/run_pgvector.sh`, then run:
-
-```bash
-.venv/bin/python cookbook/05_agent_os/30_company/06_execute_tasks.py
-COMPANY_DB=postgres .venv/bin/python cookbook/05_agent_os/30_company/06_execute_tasks.py
-```
-
-The default stores Company records and sessions in temporary SQLite, with a
-PostgreSQL queue. `COMPANY_DB=postgres` uses PostgreSQL for both. The example
-creates and removes its own database schema. `COMPANY_QUEUE_DB_URL` overrides
-the local PostgreSQL URL. SQLite follows the queue's existing development
-fallback; use PostgreSQL session storage for production attempt fencing.
-
-`12_task_board.py` starts a Backlog Task by naming its workflow executor in the
-run request, repeats the start, waits for In review, and reads each board column
-with the `status` filter. It makes no provider calls. With PostgreSQL running, run:
-
-```bash
-.venv/bin/python cookbook/05_agent_os/30_company/12_task_board.py
-COMPANY_DB=postgres .venv/bin/python cookbook/05_agent_os/30_company/12_task_board.py
-```
+Use the [durable queue example](../../08_company_os/04_tasks/#run-a-task-on-a-durable-queue)
+to try both an accepted Task and a direct start from Backlog. The example uses
+PostgreSQL for the queue and stores records in PostgreSQL or local SQLite.
 
 POST `/company/tasks/{id}/runs` accepts an optional `attempt`. Without it, the request
 joins the reserved attempt, otherwise it starts the next one. Repeating
@@ -1645,10 +1626,9 @@ New dispatch refuses a disabled Task owner and follows the user directory's
 configured failure policy. An authorized collaborator can still cancel existing
 work after its owner is disabled; recovery can still project a completed result.
 
-`09_task_session_ownership.py` demonstrates Alice starting attempt 1 and Bob
-starting attempt 2, with both runs owned by Alice and distinct `started_by` entries.
-Run it with SQLite or `COMPANY_DB=postgres`; it uses a local workflow and the durable
-PostgreSQL queue without a model call.
+[Share a task session](../../08_company_os/04_tasks/#share-a-task-session)
+shows Alice starting attempt 1 and Bob starting attempt 2. Alice owns both runs.
+The `started_by` entries identify who started each attempt.
 
 Starting AgentOS without Company disables an existing automation schedule with
 `disabled_reason="company_off"`. Enabling Company again re-enables that row;
@@ -1664,16 +1644,10 @@ acceptance or dispatch, without cancelling a database transaction. Releases matc
 both the worker ID and the claim timestamp on the built-in scheduler adapters,
 so an expired invocation cannot release a later claim by that same worker.
 
-Run both behaviors without a model call:
-
-```bash
-COMPANY_AUTOMATION=1 .venv/bin/python cookbook/05_agent_os/30_company/06_execute_tasks.py
-COMPANY_AUTOMATION=1 COMPANY_DB=postgres .venv/bin/python cookbook/05_agent_os/30_company/06_execute_tasks.py
-```
-
-The example advances the existing schedule's due time to avoid an hour-long
-wait. The poller still claims the schedule, and Tasks still enter the ordinary
-executor run route and durable queue. A pending submission retains its original
+Try [scheduled pickup](../../08_company_os/04_tasks/#let-the-scheduler-pick-up-ready-work)
+or [a bounded policy](../../08_company_os/06_routines/#accept-one-task-from-a-release-review).
+The examples use a one-minute automation check. The poller claims the schedule
+and Tasks enter the ordinary executor run route and durable queue. A pending submission retains its original
 attempt on restart. The queue owns execution retry limits; new ticks do not
 start additional attempts for running or failed Tasks. A human can request a
 retry using the existing run route. Returning queued work to Backlog prevents

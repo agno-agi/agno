@@ -87,3 +87,41 @@ inside `AgentOS(...)` with these two arguments.
 goals=[documentation],
 manager=OSManager(model=OpenAIResponses(id="gpt-6.1-terra"), access_docs=False),
 ```
+
+## Accept one task from a release review
+
+Use a disposable PostgreSQL database with Agno's `os`, `postgres` and
+`scheduler` extras installed. Set `COMPANY_QUEUE_DB_URL` or use the
+local default `postgresql+psycopg://ai:ai@localhost:5532/ai`. This example
+keeps its data in the `company_intake_demo` schema. It uses two Python
+workflows and the bundled [release notes](release_notes.md). It makes no
+model calls and leaves the guide unchanged.
+
+```bash
+.venvs/demo/bin/python cookbook/08_company_os/06_routines/bounded_intake.py
+```
+
+In another terminal, find `docs.review-release` and use its `id` below.
+
+```bash
+curl -sS http://127.0.0.1:7777/company/routines
+curl -sS -X POST http://127.0.0.1:7777/company/routines/ROUTINE_ID/trigger
+```
+
+The trigger can take about 30 seconds while the scheduler checks the
+workflow run. The review reads the Python requirement and proposes a
+Project and a Task. The policy allows one acceptance within an hour,
+requires evidence from `release-notes` and selects the `edit` workflow.
+
+```bash
+curl -sS 'http://127.0.0.1:7777/company/tasks?routine_id=ROUTINE_ID'
+curl -sS 'http://127.0.0.1:7777/company/findings?routine_id=ROUTINE_ID'
+```
+
+Allow a minute for the automation check. Look for `in_review` and a
+proposed edit that changes Python 3.9 to 3.11. The Findings list is
+empty. Trigger the review again. The proposal key keeps the same Task.
+
+The initial policy and its expiry are stored when the Routine is first
+created. Restarting the server keeps them. Use a fresh demo database for
+a new acceptance window. Stop with Ctrl+C.

@@ -27,3 +27,23 @@
 **Description:** Ran `python cookbook/08_company_os/04_tasks/task_handoff.py` normally and with `-O` in temporary SQLite.
 
 **Result:** The review named the Windows check, printed the activation reminder and read the attached PowerShell result. Fourteen focused framework cases covering optional Goals and task context passed, including the contents delivered to a worker. No model calls.
+
+---
+
+### execute_tasks.py
+
+**Status:** PASS
+
+**Description:** Started the AgentOS application in process. Submitted the documented requests with isolated PostgreSQL 18 and repeated them with SQLite records and a PostgreSQL queue. Enabled the one-minute scheduler in a separate PostgreSQL run.
+
+**Result:** Both direct and accepted starts returned HTTP 202. The release note reached review, history held one run per task, board and attention reads succeeded, and a late direct start returned HTTP 409. The scheduler picked up Ready work without a run request. Related tests covered duplicate starts, queue recovery, board filters, policy checks and project completion. No model calls.
+
+---
+
+### task_session_ownership.py
+
+**Status:** PASS
+
+**Description:** Used the application in process with its own signed Alice and Bob tokens, a temporary PostgreSQL 18 queue and both PostgreSQL and SQLite record stores. Verified invalid token rejection.
+
+**Result:** The two attempts shared Alice's session. Task transitions identified Alice and Bob in order. Both runs listed Alice as owner. Sixteen workflow authorization and ownership regression cases passed on the four SQL adapters.
