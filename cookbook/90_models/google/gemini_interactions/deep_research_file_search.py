@@ -1,74 +1,56 @@
-"""
-Gemini Interactions - Deep Research with File Search
-=====================================================
+"""Compare a fictional lamp brochure with public sources using Deep Research.
 
-Ground the Deep Research agent on your own documents.
-
-This cookbook is self-contained: it creates a File Search store, uploads a
-sample document, waits for indexing, then runs a Deep Research task that
-searches that store alongside the public web.
-
-Setup steps (done here in code so the example runs end to end):
-  1. client.file_search_stores.create(...)            -> store with .name
-  2. client.file_search_stores.upload_to_file_search_store(store, file)
-  3. poll client.operations.get(op) until op.done
-  4. pass store.name to GeminiInteractions(file_search_store_names=[...])
-
-In production you would create/populate the store once (offline) and only
-reference it by name at query time.
+Gemini stores the background interaction and may charge for indexing and
+research. Removing the demo store does not cancel a background task.
 """
 
-import tempfile
-import time
 from pathlib import Path
+from time import sleep
 
 from agno.agent import Agent
 from agno.models.google import GeminiInteractions
-from google import genai
-
-# ---------------------------------------------------------------------------
-# 1-3. Create a File Search store and upload a document
-# ---------------------------------------------------------------------------
-client = genai.Client()
-
-store = client.file_search_stores.create(
-    config={"display_name": "agno-deep-research-demo"}
-)
-print(f"Created store: {store.name}")
-
-# A small sample document to ground the research on.
-sample = Path(tempfile.gettempdir()) / "agno_fy2025_summary.txt"
-sample.write_text(
-    "Agno FY2025 internal summary.\n"
-    "Revenue grew 240% year over year, driven by AgentOS adoption.\n"
-    "Headcount doubled. The flagship launch was the Antigravity integration.\n"
-)
-
-operation = client.file_search_stores.upload_to_file_search_store(
-    file_search_store_name=store.name,
-    file=str(sample),
-    config={"display_name": "fy2025-summary"},
-)
-print("Uploading + indexing document...")
-while not operation.done:
-    time.sleep(3)
-    operation = client.operations.get(operation)
-print("Document indexed.")
-
-# ---------------------------------------------------------------------------
-# 4. Run Deep Research grounded on the store
-# ---------------------------------------------------------------------------
-agent = Agent(
-    model=GeminiInteractions(
-        agent="deep-research-preview-04-2026",
-        thinking_summaries="auto",
-        file_search_store_names=[store.name],
-    ),
-    markdown=True,
-)
 
 if __name__ == "__main__":
-    agent.print_response(
-        "Using our internal FY2025 summary, compare our reported growth drivers "
-        "against current public news about the AI agent framework market."
+    brochure = (
+        Path(__file__).resolve().parents[1] / "gemini/documents/product_brochure.md"
     )
+    model = GeminiInteractions(
+        agent="deep-research-preview-04-2026",
+        thinking_summaries="auto",
+        agent_max_wait=600,
+        timeout=60,
+    )
+    client = model.get_client()
+    stores = client.file_search_stores
+    store = stores.create(config={"display_name": "Alder desk lamp"})
+    if not store.name:
+        raise RuntimeError("Gemini returned no store name.")
+
+    try:
+        operation = stores.upload_to_file_search_store(
+            file_search_store_name=store.name,
+            file=brochure,
+            config={"display_name": "Alder brochure", "mime_type": "text/markdown"},
+        )
+        for _ in range(60):
+            if operation.done:
+                break
+            sleep(2)
+            operation = client.operations.get(operation)
+        if not operation.done:
+            raise TimeoutError("The brochure was not indexed in time.")
+        if operation.error:
+            raise RuntimeError(f"Indexing failed ({operation.error}).")
+
+        model.file_search_store_names = [store.name]
+        agent = Agent(model=model)
+        print("The brochure is indexed. Deep Research can take several minutes.")
+        response = agent.run(
+            "Use File Search to find the fictional Alder lamp's controls and finishes. "
+            "Compare them with two desk lamps from public manufacturer pages. "
+            "Cite the brochure and the two pages separately.",
+        )
+        response.raise_for_status()
+        print(response.content)
+    finally:
+        stores.delete(name=store.name, config={"force": True})

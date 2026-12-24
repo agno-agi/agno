@@ -74,3 +74,7 @@
 | `pdf_input_url.py` | PASS | Checked PDF URL in the agent input. |
 | `prompt_caching.py` | PASS | Checked shared system text, cache settings and two prompts. |
 | `prompt_caching_extended.py` | PASS | Checked shared system text, cache settings and two prompts. |
+
+### 2026-12-24 · `markdown_input.py`
+
+**PASS** for [offline execution checks](../TEST_LOG.md#2026-12-24--import-safety-and-reruns). No requests on import. Claude’s message formatter received both meeting and train times from a Markdown attachment. The example read the existing itinerary and wrote no notes file. A simulated model failure left no output. Live requests remain unverified.

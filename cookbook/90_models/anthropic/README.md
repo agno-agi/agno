@@ -114,3 +114,11 @@ model = Claude(
 - `"medium"` - Balanced approach with moderate savings
 - `"high"` - Default, high capability for complex reasoning
 - `"max"` - Absolute maximum capability (Opus 4.6 only)
+
+## Read a Markdown itinerary
+
+With `ANTHROPIC_API_KEY` set, this paid request sends the [workshop itinerary](../../99_docs/sample_files/itinerary.md) as Markdown. Check that the answer gives the meeting time and the interval before the return train. Try asking which day the workshop takes place.
+
+```shell
+python cookbook/90_models/anthropic/markdown_input.py
+```

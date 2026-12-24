@@ -20,3 +20,7 @@
 | --- | --- | --- |
 | `image_agent_bytes.py` | PASS | Checked image bytes in the agent input. |
 | `thinking_agent.py` | PASS | Checked image path in the agent input. |
+
+### 2026-12-24 · `knowledge_tools.py`
+
+**PASS** for [offline execution checks](../TEST_LOG.md#2026-12-24--import-safety-and-reruns). No requests on import. A real hybrid LanceDB search through KnowledgeTools returned both the seating capacity and projector notes using substitute embeddings. The initial run, rerun and a simulated model failure used distinct temporary indexes. All three were removed. Live requests remain unverified.

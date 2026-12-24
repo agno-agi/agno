@@ -207,3 +207,13 @@ Compare streamed and non-streamed responses in a single Gemini Pro session.
 uv pip install sqlalchemy
 python cookbook/90_models/google/gemini/gemini_3_pro.py
 ```
+
+## Ask two questions about a cached file
+
+Use a Gemini API key and a model with explicit caching. Leave `GOOGLE_GENAI_USE_VERTEXAI` unset. The script uploads the [Knowledge section of the examples index](../../../99_docs/INDEX.md#knowledge) as text, creates a five-minute cache and makes two requests. Caching and requests can incur charges. The script asks Google to delete the cache and file on exit. Check your account if cleanup fails.
+
+```shell
+python cookbook/90_models/google/gemini/file_upload_with_cache.py
+```
+
+Look for the script paths for custom chunking and retrieval, followed by the number of tokens read from the cache. Try a question about per-user isolation.

@@ -57,3 +57,14 @@ python cookbook/90_models/dashscope/image_agent_bytes.py
 
 For more information about Qwen models and capabilities, visit:
 - [Model Studio Console](https://modelstudio.console.alibabacloud.com/)
+
+## Search workshop notes
+
+Set `OPENAI_API_KEY` for embeddings and `DASHSCOPE_API_KEY` for the model. Both services can incur charges. The agent searches two short notes in a temporary LanceDB index that is removed on exit.
+
+```shell
+uv pip install lancedb
+python cookbook/90_models/dashscope/knowledge_tools.py
+```
+
+Look for Birch Studio and a portable projector. Change the group size to 15 and ask which room has a projector installed.

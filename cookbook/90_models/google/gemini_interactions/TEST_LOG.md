@@ -214,3 +214,7 @@ upgraded to google-genai 2.5.0 in `.venvs/demo` to satisfy the public
 **Result:** All three turns completed without errors. Second and third turns sent `previous_interaction_id` (confirmed via 2 occurrences in the debug log) and the sandbox state carried forward. Each turn's `ToolExecution` records (list_files, code_execution, browser ops, etc.) populated `run_response.tools`.
 
 ---
+
+### 2026-12-24 · `deep_research_file_search.py`
+
+**PASS** for [offline execution checks](../../TEST_LOG.md#2026-12-24--import-safety-and-reruns). No requests on import. The request included the mock store ID, background execution and server-side storage. Checked cleanup after upload failure, indexing failure, a polling timeout, a request exception and an error result. The script requested deletion only for the store it created. Live requests remain unverified.

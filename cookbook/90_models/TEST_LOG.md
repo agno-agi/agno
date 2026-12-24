@@ -50,3 +50,20 @@ python -m pytest -q -p no:cacheprovider \
 ```
 
 Live model availability, URL reachability, response quality, caching, actual uploads and remote cleanup remain unverified.
+
+## 2026-12-24 · Import safety and reruns
+
+**PASS** for `anthropic/markdown_input.py`, `dashscope/knowledge_tools.py`, `meta/llama/async_knowledge.py`, `google/gemini/file_upload_with_cache.py` and `google/gemini_interactions/deep_research_file_search.py`.
+
+- Each script passed Ruff lint, import sorting, formatting, mypy, Python 3.9 syntax parsing and the cookbook pattern checker. The expanded checker flagged 11 import-time calls in the prior versions of these five files and zero in the updated scripts.
+- A Python 3.12 check blocked outbound network access and ran `runpy.run_path` from temporary working directories. Imports made no requests. Direct runs covered two successes per script and 15 failure cases across the five scripts.
+- The checks used real local LanceDB indexes with synthetic embeddings and a Llama stand-in. Six temporary indexes were removed. Claude formatted the Markdown input. Both Gemini examples built requests with simulated service responses. The tests verified polling limits, cleanup order and handling of error results.
+- All 24 selected Deep Research tests passed with the network blocked.
+
+```bash
+python -m pytest -q -p no:cacheprovider \
+  libs/agno/tests/unit/models/google/test_gemini_interactions.py::TestDeepResearchAgentPath \
+  libs/agno/tests/unit/models/google/test_gemini_interactions.py::TestAgentBackgroundPolling
+```
+
+No uploads, downloads, paid requests or external writes took place. Live model quality, indexing, cache availability, background behavior and remote deletion remain unverified.

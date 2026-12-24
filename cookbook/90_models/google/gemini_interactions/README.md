@@ -93,4 +93,14 @@ agent = Agent(
 - The Interactions API is experimental and may change in future versions
 - Interactions are stored server-side for 55 days (paid) / 1 day (free tier)
 - System instructions and tools must be re-sent each turn (they are interaction-scoped)
-- Set `store=False` to disable server-side persistence
+- For model requests, set `store=False` to disable server-side persistence. Deep Research requires server-side storage.
+
+## Ground Deep Research in a brochure
+
+Use `GOOGLE_API_KEY` with access to Deep Research and File Search. Uploading, indexing and research can incur charges. The script uploads the [fictional Alder brochure](../gemini/documents/product_brochure.md) to a new search store and asks Google to remove that store on exit. Gemini retains the background interaction. The local polling limit is ten minutes for research. The task may continue remotely after a timeout. Check your account before rerunning if a task times out or cleanup fails.
+
+```shell
+python cookbook/90_models/google/gemini_interactions/deep_research_file_search.py
+```
+
+Compare the cited finishes with the brochure and check the two manufacturer sources. Try asking about brightness controls instead.

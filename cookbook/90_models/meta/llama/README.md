@@ -22,6 +22,12 @@ Set `OPENAI_API_KEY` for the OpenAI embedder. Embedding and model requests can i
 python cookbook/90_models/meta/llama/knowledge.py
 ```
 
+The async version awaits both indexing and the response. It uses the same API keys and a separate temporary index. Check for an 11-minute simmer and lime zest after the heat is off.
+
+```shell
+python cookbook/90_models/meta/llama/async_knowledge.py
+```
+
 ## Memory across sessions
 
 The agent uses saved preferences from one session in another. Memories and summaries can trigger extra model calls. The temporary SQLite database is removed when the script exits.

@@ -55,3 +55,7 @@
 | `video_input_file_upload.py` | PASS | Checked upload, activation, processing failure, timeout and cleanup. |
 | `video_input_local_file_upload.py` | PASS | Verified that Gemini sent the local MP4 inline as video/mp4. |
 | `video_input_youtube.py` | PASS | Checked video URL in the agent input. |
+
+### 2026-12-24 · `file_upload_with_cache.py`
+
+**PASS** for [offline execution checks](../../TEST_LOG.md#2026-12-24--import-safety-and-reruns). No requests on import. Both questions used the same simulated cache. The request used the Knowledge index section, and the example printed cache metrics. Tested upload failure, processing failure and timeout, cache creation and deletion failures, a request exception and an error result. A failed first request prevented the second. File cleanup ran even when cache deletion failed. Live requests remain unverified.

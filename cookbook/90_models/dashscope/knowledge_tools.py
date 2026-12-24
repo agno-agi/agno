@@ -1,10 +1,10 @@
-"""
-Here is a tool with reasoning capabilities to allow agents to search and analyze information from a knowledge base.
+"""Use DashScope knowledge tools to check a workshop booking.
 
-1. Run: `uv pip install openai agno lancedb sqlalchemy` to install the dependencies
-2. Export your OPENAI_API_KEY
-3. Run: `cookbook/90_models/dashscope/knowledge_tools.py` to run the agent
+Set DASHSCOPE_API_KEY and OPENAI_API_KEY. Both model and embedding
+requests can incur charges. The local index is temporary.
 """
+
+from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
 from agno.knowledge.embedder.openai import OpenAIEmbedder
@@ -13,44 +13,31 @@ from agno.models.dashscope import DashScope
 from agno.tools.knowledge import KnowledgeTools
 from agno.vectordb.lancedb import LanceDb, SearchType
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-# Create a knowledge containing information from a URL
-agno_docs = Knowledge(
-    # Use LanceDB as the vector database and store embeddings in the `agno_docs` table
-    vector_db=LanceDb(
-        uri="tmp/lancedb",
-        table_name="agno_docs",
-        search_type=SearchType.hybrid,
-        embedder=OpenAIEmbedder(id="text-embedding-3-small"),
-    ),
-)
-# Add content to the knowledge
-agno_docs.insert(url="https://docs.agno.com/llms-full.txt")
-
-knowledge_tools = KnowledgeTools(
-    knowledge=agno_docs,
-    enable_think=True,
-    enable_search=True,
-    enable_analyze=True,
-    add_few_shot=True,
-)
-
-agent = Agent(
-    model=DashScope(id="qwen-plus"),
-    tools=[knowledge_tools],
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
-    agent.print_response(
-        "How do I build a team of agents in agno?",
-        markdown=True,
-        stream=True,
-    )
+    with TemporaryDirectory() as directory:
+        knowledge = Knowledge(
+            vector_db=LanceDb(
+                uri=f"{directory}/index",
+                table_name="workshop",
+                search_type=SearchType.hybrid,
+                embedder=OpenAIEmbedder(id="text-embedding-3-small"),
+            )
+        )
+        knowledge.insert(
+            name="Studio capacity",
+            text_content="Cedar Studio seats 18 people. Birch Studio seats 32 people.",
+        )
+        knowledge.insert(
+            name="Projectors",
+            text_content="Cedar Studio has a projector. Birch Studio needs a portable projector.",
+        )
+
+        agent = Agent(
+            model=DashScope(id="qwen-plus"),
+            tools=[KnowledgeTools(knowledge=knowledge, add_few_shot=True)],
+        )
+        agent.print_response(
+            "Search the workshop notes. Which studio can seat 25 people, "
+            "and what do I need to bring to show slides?",
+            stream=True,
+        )

@@ -26,3 +26,7 @@
 | --- | --- | --- |
 | `image_input_bytes.py` | PASS | Checked image bytes in the agent input. |
 | `image_input_file.py` | PASS | Checked image path in the agent input. |
+
+### 2026-12-24 · `async_knowledge.py`
+
+**PASS** for [offline execution checks](../../TEST_LOG.md#2026-12-24--import-safety-and-reruns). No requests on import. Async indexing added one recipe to LanceDB. The model input included the simmer time and lime zest. The check used a stand-in for the unavailable Llama SDK and substitute embeddings. The initial run, rerun and one failure left no temporary index. Live requests remain unverified.
