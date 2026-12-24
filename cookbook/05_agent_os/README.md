@@ -112,7 +112,7 @@ Pass `docs_enabled=False` to `AgentOS` to turn off the
 | `18_telegram` | Telegram bot tokens; provider keys used by each served entity | `agno[telegram]` and a public HTTPS callback; construction smoke is valid without live bots |
 | `19_whatsapp` | Meta access, phone-number, verify-token, and app-secret values; provider keys used by each served entity | A Meta app and public HTTPS callback; construction smoke is valid without live phone numbers |
 | `20_remote` | `OPENAI_API_KEY`; `GOOGLE_API_KEY` for ADK; `OS_SECURITY_KEY` for the auth example | AgentOS on 7780, Agno A2A on 7781, Google ADK on 8001, and gateway on 7777 |
-| `21_factories` | `OPENAI_API_KEY` | Local SQLite; no external service |
+| `21_factories` | `OPENAI_API_KEY`, optional `FACTORY_DEMO_DATABASE_URL` for 08 | SQLite for 01 to 07, PostgreSQL for 08 |
 | `22_studio` | `OPENAI_API_KEY`; `ANTHROPIC_API_KEY` for Claude-backed runs | Local synchronous SQLite for Registry and components CRUD |
 | `23_skills` | `OPENAI_API_KEY` | Local sample-skill files with executable Python scripts |
 | `24_showcase` | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `OS_SECURITY_KEY` | `./cookbook/scripts/run_pgvector.sh`, internet access, and tracing |

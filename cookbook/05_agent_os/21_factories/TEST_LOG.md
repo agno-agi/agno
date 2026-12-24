@@ -1,3 +1,90 @@
+## 24 December 2026 · Factory request examples
+
+All eight entry points ran with the server launcher intercepted and model
+responses supplied locally. We exercised the real HTTP routes in process,
+with temporary SQLite databases for 01 to 07 and an isolated PostgreSQL 18
+container for 08. These checks did not measure model output quality.
+
+### 01_basic.py
+
+**Status:** PASS (offline)
+
+**Description:** Used the caller's name to configure the assistant.
+
+**Result:** Discovery and the run returned HTTP 200. The model received the caller's name.
+
+---
+
+### 02_with_input_schema.py
+
+**Status:** PASS (offline)
+
+**Description:** Submitted a validated skeptic configuration.
+
+**Result:** The model received the selected persona. See the separate live check below for the valid and invalid depth requests.
+
+---
+
+### 03_with_jwt_rbac.py
+
+**Status:** PASS (offline)
+
+**Description:** Used the server's signed tokens for all three roles.
+
+**Result:** Viewer and admin saw the document tool. Only admin saw the invitation preview. Guest returned 403 without invoking a model.
+
+---
+
+### 04_tiered_model.py
+
+**Status:** PASS (offline)
+
+**Description:** Compared requests with the two signed tier tokens.
+
+**Result:** The standard request used low reasoning effort and enterprise used high.
+
+---
+
+### 05_team_factory.py
+
+**Status:** PASS (offline)
+
+**Description:** Ran the registered support team with a caller ID.
+
+**Result:** The team request completed with the caller's name in the instructions. Separate resolution tests checked membership. No live delegation was tested.
+
+---
+
+### 06_workflow_factory.py
+
+**Status:** PASS (offline)
+
+**Description:** Submitted a draft to the content pipeline.
+
+**Result:** The workflow completed with two model invocations and the supplied tenant name in the writer instructions.
+
+---
+
+### 07_async_factory.py
+
+**Status:** PASS (offline)
+
+**Description:** Called the sync and async endpoints in order for one user.
+
+**Result:** The SQLite lookup found the earlier session and the second model request included a returning-user greeting.
+
+---
+
+### 08_durable_queue.py
+
+**Status:** PASS (offline)
+
+**Description:** Submitted a background job to the durable writer and polled its run ID and session ID.
+
+**Result:** HTTP 202 led to COMPLETED. The PostgreSQL-backed worker received the requested limerick style and stopped with the server.
+
+---
+
 ## 24 December 2026
 
 ### 02_with_input_schema.py
