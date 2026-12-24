@@ -1,3 +1,13 @@
+### recipe_search.py with local PostgreSQL · 24 December 2026
+
+**Status:** PASS (offline, simulated model and embeddings)
+
+**Description:** Ran `python cookbook/11_knowledge/05_integrations/rag/recipe_search.py --pgvector` with a disposable PostgreSQL 18.1 database in place of the development URL. Repeated with `--traditional` and with a local PDF in both modes.
+
+**Result:** Both Python environments executed four real hybrid searches. The retrieved soup passage reached the model and the tea distractor stayed out. Each run removed its own table. A fifth run failed during generation and also removed its table. The earlier checks below used simulated database results.
+
+---
+
 ### recipe_search.py
 
 **Status:** PASS (offline, 24 December 2026)
