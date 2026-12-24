@@ -1,150 +1,112 @@
-"""
-Return an externally executed tool result to AgentOS
-====================================================
+"""Simulate mail delivery in a client and return its receipt to a paused team.
 
-A member agent requests ``send_email``, but ``external_execution=True`` keeps
-the side effect outside the AgentOS process. The client reads the requested
-arguments, performs a deterministic stand-in for the external action, stores
-the result on the returned requirement, and continues the paused team run.
-
-Prerequisites: OPENAI_API_KEY
-Run: .venvs/demo/bin/python cookbook/05_agent_os/05_human_in_the_loop/external_execution.py
-Try: Run this file with --demo in another terminal
+Set OPENAI_API_KEY on the server. Run this file, then run it with --demo
+in a second terminal. The example uses only sample data.
 """
 
 import argparse
 import json
-from typing import Any
 
 import httpx
+import uvicorn
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS
+from agno.run.requirement import RunRequirement
 from agno.team import Team
 from agno.tools import tool
+from fastapi import FastAPI
 
-# ---------------------------------------------------------------------------
-# Create External Execution Team
-# ---------------------------------------------------------------------------
-
-BASE_URL = "http://localhost:7777"
+BASE_URL = "http://127.0.0.1:7777"
 TEAM_ID = "communications-team"
-SESSION_ID = "external-execution-demo"
+RUNS = f"/teams/{TEAM_ID}/runs"
 
 
 @tool(external_execution=True)
 def send_email(to: str, subject: str, body: str) -> str:
-    """Describe an email operation that must run in the client process."""
+    """Ask the client to deliver an email."""
     return ""
 
 
-db = SqliteDb(
-    id="external-execution-db",
-    db_file="tmp/agent_os_hitl_external_execution.db",
-)
-
-email_agent = Agent(
-    id="email-agent",
-    name="Email Agent",
-    model=OpenAIResponses(id="gpt-5.5"),
-    db=db,
-    tools=[send_email],
-    instructions=(
-        "When asked to send an email, call send_email immediately. "
-        "Do not simulate the result or ask follow-up questions."
-    ),
-)
-
-communications_team = Team(
-    id=TEAM_ID,
-    name="Communications Team",
-    model=OpenAIResponses(id="gpt-5.5"),
-    db=db,
-    members=[email_agent],
-    instructions="Delegate every email request to the Email Agent.",
-    store_member_responses=True,
-)
-
-agent_os = AgentOS(
-    id="external-execution-os",
-    db=db,
-    agents=[email_agent],
-    teams=[communications_team],
-)
-app = agent_os.get_app()
-
-
-def execute_pending_tools(requirements: list[dict[str, Any]]) -> None:
-    """Attach one external result to every pending tool requirement."""
-    for requirement in requirements:
-        tool_execution = requirement.get("tool_execution") or {}
-        if not tool_execution.get("external_execution_required"):
-            continue
-        arguments = tool_execution.get("tool_args") or {}
-        print(
-            "External client sent email to "
-            f"{arguments.get('to')} with subject {arguments.get('subject')}"
-        )
-        result = "External mail provider accepted message demo-message-001"
-        requirement["external_execution_result"] = result
-        tool_execution["result"] = result
+def app() -> FastAPI:
+    db = SqliteDb(
+        id="external-execution-db", db_file="tmp/agent_os_hitl_external_execution.db"
+    )
+    writer = Agent(
+        id="email-agent",
+        name="Email Agent",
+        model="openai:gpt-6.1-terra",
+        db=db,
+        tools=[send_email],
+        instructions="""\
+Call send_email with the requested recipient, subject and body.
+Wait for the client receipt before reporting the outcome.""",
+    )
+    team = Team(
+        id=TEAM_ID,
+        name="Communications Team",
+        model="openai:gpt-6.1-terra",
+        db=db,
+        members=[writer],
+        instructions="Delegate the message to the Email Agent and report its receipt.",
+        store_member_responses=True,
+    )
+    return AgentOS(
+        id="external-execution-os", db=db, agents=[writer], teams=[team]
+    ).get_app()
 
 
 def run_demo() -> None:
-    """Pause for external execution, attach the result, and continue the run."""
-    with httpx.Client(base_url=BASE_URL, timeout=120.0) as client:
+    with httpx.Client(base_url=BASE_URL, timeout=120) as client:
         response = client.post(
-            f"/teams/{TEAM_ID}/runs",
+            RUNS,
             data={
                 "message": (
                     "Email ops@example.com with subject 'Maintenance' and body "
                     "'The maintenance window starts at 18:00 UTC.'"
                 ),
-                "session_id": SESSION_ID,
                 "stream": "false",
             },
         )
         response.raise_for_status()
-        paused = response.json()
-        if paused["status"] != "PAUSED":
-            raise RuntimeError(f"Expected PAUSED, got {paused['status']}")
+        run = response.json()
+        print("Initial status:", run["status"])
+        if run["status"] != "PAUSED":
+            print(run.get("content"))
+            return
+        pending = run.get("requirements") or []
+        if len(pending) != 1:
+            raise ValueError("The client handles one email at a time.")
+        request = RunRequirement.from_dict(pending[0])
+        tool_call = request.tool_execution
+        if (
+            not tool_call
+            or tool_call.tool_name != "send_email"
+            or not request.needs_external_execution
+        ):
+            raise ValueError("Only a client-side email request can be simulated.")
 
-        requirements = paused.get("requirements") or []
-        if not requirements:
-            raise RuntimeError("The paused team run returned no requirements")
-        execute_pending_tools(requirements)
-
+        # No email leaves this process.
+        print("Email preview:", tool_call.tool_args)
+        request.set_external_execution_result("Simulated delivery. Receipt demo-001.")
         response = client.post(
-            f"/teams/{TEAM_ID}/runs/{paused['run_id']}/continue",
+            f"{RUNS}/{run['run_id']}/continue",
             data={
-                "requirements": json.dumps(requirements),
-                "session_id": paused["session_id"],
+                "requirements": json.dumps([request.to_dict()]),
+                "session_id": run["session_id"],
                 "stream": "false",
             },
         )
         response.raise_for_status()
-        continued = response.json()
-        if continued["status"] != "COMPLETED":
-            raise RuntimeError(f"Expected COMPLETED, got {continued['status']}")
-        print(f"Final status: {continued['status']}")
-        print(f"Result: {continued.get('content')}")
+        run = response.json()
+        print(run["status"], run.get("content"))
 
-
-# ---------------------------------------------------------------------------
-# Run External Execution Team
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--demo",
-        action="store_true",
-        help="Run the HTTP client against a server already listening on port 7777.",
-    )
+    parser.add_argument("--demo", action="store_true", help="Call the running server.")
     args = parser.parse_args()
-
     if args.demo:
         run_demo()
     else:
-        agent_os.serve(app=app, port=7777)
+        uvicorn.run(app(), host="127.0.0.1", port=7777)

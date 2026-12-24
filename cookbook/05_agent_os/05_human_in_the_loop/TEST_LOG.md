@@ -1,5 +1,45 @@
 # Test Log: 05_human_in_the_loop
 
+### basic.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/05_human_in_the_loop/basic.py`. Start the server, then run with `--demo` and with `--demo --approve`.
+
+**Result:** The loopback server paused in both environments. Only approval returned the simulated billing restart to the model. Three unexpected requests were refused. All model responses in this batch were simulated.
+
+---
+
+### user_input.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/05_human_in_the_loop/user_input.py`. Run with `--demo`, then add `--destination Osaka`.
+
+**Result:** Both environments handled the two survey pauses and returned the answers to the team. The second pause included the completed first question, which the client skipped. Unknown, repeated and empty fields stopped before another submission.
+
+---
+
+### external_execution.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/05_human_in_the_loop/external_execution.py`. Run the server and use `--demo` twice.
+
+**Result:** Both environments previewed a sample message and returned the local receipt to the member. Two unsupported tool requests stopped before continuation. No email was sent.
+
+---
+
+### team_approval.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/05_human_in_the_loop/team_approval.py`. Start the server and run with `--demo`, trying both decisions for the leader and the member.
+
+**Result:** Four distinct SQLite sessions per environment. Rejection returned a rejected tool result. Approval returned the matching simulation. The member's approval belonged to the member run. Two mismatched release requests remained pending.
+
+---
+
 Offline recheck on 24 December 2026 passed in both environments. Both workflow decisions passed with the dictionary input schema. Both deployment decisions passed with an explicit required approval.
 
 ### with_approval_record.py

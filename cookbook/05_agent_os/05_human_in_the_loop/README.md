@@ -33,15 +33,58 @@ matching HTTP continuation client behind `--demo`.
 |---|---|
 | `basic.py` | Confirm an ephemeral agent tool and resend the updated `tools` payload. |
 | `user_input.py` | Resolve two successive member-tool input pauses through a team's `requirements` payload. |
-| `external_execution.py` | Execute a side effect in the client, attach its result, and continue the team. |
+| `external_execution.py` | Simulate email delivery in the client, attach its result, and continue the team. |
 | `with_approval_record.py` | List, resolve, and continue one persistent required approval. |
 | `audit_record.py` | Decline or accept a simulated tool call and read back its audit record. |
 | `team_approval.py` | Compare persistent approval tools owned by a team leader and a member agent. |
 | `workflow_hitl.py` | Resolve pre-step confirmation, step user input, and post-step output review over HTTP. |
 
-## Try both review outcomes
+## Try a paused run
 
-Run one server at a time. Each command below uses its own local session. Stop a server with Ctrl+C before starting another. These examples keep session data in SQLite under `tmp/`.
+Start the server in one terminal with `OPENAI_API_KEY` set. Use the same file with `--demo` in another terminal. Each request starts a fresh session in SQLite under `tmp/` and can incur model charges. Stop the server with Ctrl+C before switching examples.
+
+### Confirm a simulated billing restart
+
+```bash
+python cookbook/05_agent_os/05_human_in_the_loop/basic.py
+```
+
+In the second terminal, decline the first request, then approve a new one.
+
+```bash
+python cookbook/05_agent_os/05_human_in_the_loop/basic.py --demo
+python cookbook/05_agent_os/05_human_in_the_loop/basic.py --demo --approve
+```
+
+The client reviews only the billing restart. It sends the decision through the agent's `tools` payload. No service is restarted.
+
+### Answer a trip survey
+
+Start [user_input.py](user_input.py). The team delegates the survey to a member. The client calls `provide_user_input` on open requirements and skips answers from earlier rounds. Look for Ada, the destination and a budget of 2500 USD.
+
+```bash
+python cookbook/05_agent_os/05_human_in_the_loop/user_input.py --demo
+python cookbook/05_agent_os/05_human_in_the_loop/user_input.py --demo --destination Osaka
+```
+
+### Return a simulated mail receipt
+
+Start [external_execution.py](external_execution.py). The client prints the message preview and calls `set_external_execution_result` with a local receipt. No email is sent. Change the subject and compare the preview.
+
+```bash
+python cookbook/05_agent_os/05_human_in_the_loop/external_execution.py --demo
+```
+
+### Compare approval owners
+
+Start [team_approval.py](team_approval.py). Try the leader's release and the database specialist's change. Both are simulations. Add `--approve` to either command to approve a new request.
+
+```bash
+python cookbook/05_agent_os/05_human_in_the_loop/team_approval.py --demo
+python cookbook/05_agent_os/05_human_in_the_loop/team_approval.py --demo --member
+```
+
+Compare the tool owner and decision. For a delegated tool, the record belongs to the member's run. The client resolves the matching record and continues the parent team. Inspect the decisions in `tmp/agent_os_team_approval.db`.
 
 ### Review a release without a model
 
@@ -66,32 +109,6 @@ python cookbook/05_agent_os/05_human_in_the_loop/with_approval_record.py
 ```
 
 In a second terminal, run the same file with `--demo` to reject the simulated deployment or `--approve` to allow it. The client checks that the proposed service is billing and the version is 2.4.1. It resolves that specific approval and then continues the run. Model calls can incur charges. No deployment happens. The approval remains in `tmp/agent_os_required_approval.db`.
-
-## Run an example
-
-Terminal 1:
-
-```bash
-.venvs/demo/bin/python cookbook/05_agent_os/05_human_in_the_loop/basic.py
-```
-
-Terminal 2:
-
-```bash
-.venvs/demo/bin/python cookbook/05_agent_os/05_human_in_the_loop/basic.py --demo
-```
-
-Use the same two-terminal pattern for the other files. `workflow_hitl.py` is
-credentials-free because every workflow step uses a local executor function.
-
-Agent pauses serialize pending decisions in `tools`. Team pauses serialize
-`RunRequirement` objects in `requirements`. Workflow pauses serialize
-`StepRequirement` objects in `step_requirements`. Send the same shape back to
-the component-specific nested `/continue` route after resolving it.
-
-For persistent team approvals, the approval record remains the administrative
-decision of record. The continuation payload also carries that approved
-decision into the paused team or member requirement.
 
 See [`cookbook/04_workflows/08_human_in_the_loop`](../../04_workflows/08_human_in_the_loop)
 for the complete workflow HITL primitive matrix.
