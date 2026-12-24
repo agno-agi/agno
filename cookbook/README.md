@@ -72,7 +72,7 @@ Hundreds of examples. Copy, paste, run.
 [93_components](./93_components) — Save agents, teams and workflows to a database and load them back, so a running system can be versioned, shared and restored.
 
 ### Environments
-[environments](./environments) — Verification and dataset generation. Run an agent K times against hard tasks, score every attempt, read the pass-rate grid, and export the passing trajectories as a fine-tuning dataset.
+[22_environments](./22_environments) — Verification and dataset generation. Run an agent K times against hard tasks, score every attempt, read the pass-rate grid, and export the passing trajectories as a fine-tuning dataset.
 
 ### Data Labeling
 [data_labeling](./data_labeling) — Agents for labeling, classification, and synthetic data generation, from single-label prompts to juries and DPO pair generation.

@@ -8,8 +8,8 @@ data_labeling/_*/data/generated/
 
 # environments numbered folders commit hand-written task fixtures in data/;
 # rollout exports and saved baselines stay ignored via data/generated/
-!environments/_*/data/
-environments/_*/data/generated/
+!22_environments/_*/data/
+22_environments/_*/data/generated/
 
 # quickstart commits its small, versioned knowledge fixture.
 !00_quickstart/data/
