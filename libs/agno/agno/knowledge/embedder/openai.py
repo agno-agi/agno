@@ -1,5 +1,6 @@
+import asyncio
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 
 from typing_extensions import Literal
 
@@ -19,6 +20,31 @@ try:
     from openai.types.create_embedding_response import CreateEmbeddingResponse
 except ImportError:
     raise ImportError("`openai` not installed")
+
+
+if TYPE_CHECKING:
+    from agno.knowledge.embedder.azure_openai import AzureOpenAIEmbedder
+
+
+def _configured_clients(
+    embedder: Union["OpenAIEmbedder", "AzureOpenAIEmbedder"],
+) -> Tuple[Optional[OpenAIClient], Optional[AsyncOpenAI]]:
+    """Return only caller-supplied clients, ignoring clients cached by earlier requests."""
+    sync_client, async_client = embedder.openai_client, embedder.async_client
+    return (
+        sync_client if sync_client is not getattr(embedder, "_default_client", None) else None,
+        async_client if async_client is not getattr(embedder, "_default_async_client", None) else None,
+    )
+
+
+async def _acreate_embedding(
+    embedder: Union["OpenAIEmbedder", "AzureOpenAIEmbedder"], params: Dict[str, Any]
+) -> CreateEmbeddingResponse:
+    # A supplied gateway can carry its own credentials, URL and transport.
+    sync_client, async_client = _configured_clients(embedder)
+    if sync_client is not None and async_client is None:
+        return await asyncio.to_thread(sync_client.embeddings.create, **params)
+    return await embedder.aclient.embeddings.create(**params)
 
 
 @dataclass
@@ -69,6 +95,7 @@ class OpenAIEmbedder(Embedder):
         if self.client_params:
             filtered_params.update(self.client_params)
         self.async_client = AsyncOpenAI(**filtered_params)
+        self._default_async_client = self.async_client
         return self.async_client
 
     def response(self, text: str) -> CreateEmbeddingResponse:
@@ -122,7 +149,7 @@ class OpenAIEmbedder(Embedder):
             req.update(self.request_params)
 
         try:
-            response: CreateEmbeddingResponse = await self.aclient.embeddings.create(**req)
+            response: CreateEmbeddingResponse = await _acreate_embedding(self, req)
             entry = first_embedding(response.data, "OpenAI")
             return entry.embedding if entry else []
         except Exception as e:
@@ -143,7 +170,7 @@ class OpenAIEmbedder(Embedder):
             req.update(self.request_params)
 
         try:
-            response = await self.aclient.embeddings.create(**req)
+            response = await _acreate_embedding(self, req)
             entry = first_embedding(response.data, "OpenAI")
             embedding = entry.embedding if entry else []
             usage = response.usage
@@ -184,7 +211,7 @@ class OpenAIEmbedder(Embedder):
                 req.update(self.request_params)
 
             try:
-                response: CreateEmbeddingResponse = await self.aclient.embeddings.create(**req)
+                response: CreateEmbeddingResponse = await _acreate_embedding(self, req)
                 batch_embeddings = pad_batch_embeddings(
                     [data.embedding for data in response.data], batch_texts, "OpenAI"
                 )

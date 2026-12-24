@@ -189,10 +189,63 @@ def test_native_upsert_cannot_destroy_an_ingested_page(backend, tmp_path):
         fetch.return_value = (AGENTS, b"<main>Original instructions for agents</main>")
         assert knowledge.ingest(url=AGENTS, max_pages=1).indexed == [AGENTS]
         assert knowledge.ingest(url=AGENTS, max_pages=1).skipped == [AGENTS]
+        fetch.return_value = (AGENTS + "/", b"<main>Original instructions for agents</main>")
+        moved = knowledge.ingest(url=AGENTS + "/", max_pages=1)
+        assert "cannot safely replace" in moved.failed[AGENTS]
+        row = knowledge.get_content()[0][0]
+        assert row.metadata["_agno"]["citation_url"] == row.metadata["_agno"]["fetch_url"] == AGENTS
+        assert knowledge.search("agents")[0].meta_data["url"] == AGENTS
         fetch.return_value = (AGENTS, b"<main>Changed instructions for agents</main>")
         result = knowledge.ingest(url=AGENTS, max_pages=1)
         assert "cannot safely replace" in result.failed[AGENTS]
         assert "Original instructions" in knowledge.search("agents")[0].content
+
+
+@pytest.mark.parametrize("backend", ["chromadb", "qdrant_client"])
+@pytest.mark.asyncio
+async def test_async_gateway_used_for_insert_only_stores(backend, tmp_path):
+    pytest.importorskip(backend)
+    pytest.importorskip("bs4")
+    openai = pytest.importorskip("openai")
+    import httpx
+
+    from agno.db.sqlite import SqliteDb
+    from agno.knowledge.embedder.openai import OpenAIEmbedder
+
+    calls = []
+
+    def respond(request):
+        calls.append(request.url.host)
+        return httpx.Response(200, json={"data": [{"index": 0, "embedding": [1.0, 0.0, 0.0]}], "model": "test"})
+
+    async with openai.AsyncOpenAI(
+        api_key="unused",
+        base_url="https://gateway.example/v1",
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(respond)),
+    ) as gateway:
+        embedder = OpenAIEmbedder(dimensions=3, async_client=gateway)
+        # A previous sync operation can have initialized the default client.
+        with patch("agno.knowledge.embedder.openai.OpenAIClient") as default:
+            assert embedder.client is default.return_value
+        if backend == "chromadb":
+            from agno.vectordb.chroma import ChromaDb
+
+            vector = ChromaDb(collection="docs_" + uuid4().hex, embedder=embedder, path=str(tmp_path))
+        else:
+            from agno.vectordb.qdrant import Qdrant
+
+            vector = Qdrant(collection="docs", location=":memory:", embedder=embedder)
+
+        knowledge = Knowledge(content_db=SqliteDb(db_file=str(tmp_path / "catalog.db")), vector_db=vector)
+        with (
+            patch("agno.knowledge.reader._website_ingest.afetch_public_page") as fetch,
+            patch("agno.knowledge.embedder.openai.OpenAIClient", side_effect=AssertionError("Wrong provider")),
+        ):
+            fetch.return_value = (AGENTS, b"<main>Guide for agents</main>")
+            assert (await knowledge.aingest(url=AGENTS, max_pages=1, user_id="alice")).indexed == [AGENTS]
+            assert (await knowledge.aingest(url=AGENTS, max_pages=1, user_id="alice")).skipped == [AGENTS]
+            assert calls == ["gateway.example"]
+            assert not gateway.is_closed()
 
 
 def test_chroma_interrupted_first_insert_can_be_removed_and_reingested(tmp_path):

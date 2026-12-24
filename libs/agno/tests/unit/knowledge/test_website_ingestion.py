@@ -421,10 +421,10 @@ def test_paired_urls_keep_one_page_across_refreshes(kb, site, first):
         assert kb.ingest(url=md, max_pages=1).indexed == [md]
     kb.ingest(url=SITE, instructions="teams", max_pages=2)
     site[url] = "<main>Rendered revision</main>"
-    assert kb.ingest(url=url, max_pages=1).updated == [source]
+    # The report URL must not switch an unchanged page from Markdown to HTML.
     assert kb.ingest(url=url, max_pages=1).skipped == [source]
     row = next(row for row in kb.get_content()[0] if row.metadata["_agno"]["source_url"] == source)
-    assert refresh_url(row) == url
+    assert refresh_url(row) == md
     site[md] = "# Guide\n\nNew revision"
     assert kb.ingest(url=md, max_pages=1).updated == [source]
     assert source in kb.ingest(url=SITE, instructions="teams", max_pages=2).skipped
@@ -681,7 +681,8 @@ def test_html_citation_uses_the_exact_page_url(kb, site, vector_db):
     assert doc.meta_data["url"] == url and doc.content.startswith(f"Source: {url}\n")
 
 
-def test_sync_only_embedding_gateway_is_used_by_both_apis(kb, site, vector_db):
+@pytest.mark.parametrize("batched", [False, True])
+def test_sync_only_embedding_gateway_is_used_by_both_apis(kb, site, vector_db, batched):
     import httpx
 
     openai = pytest.importorskip("openai")
@@ -701,10 +702,43 @@ def test_sync_only_embedding_gateway_is_used_by_both_apis(kb, site, vector_db):
         ) as gateway,
         patch("agno.knowledge.embedder.openai.AsyncOpenAI", side_effect=AssertionError("Unexpected client")),
     ):
-        vector_db.embedder = OpenAIEmbedder(dimensions=2, openai_client=gateway)
+        vector_db.embedder = OpenAIEmbedder(dimensions=2, openai_client=gateway, enable_batch=batched)
         url = SITE + "/teams/overview.md"
         assert kb.ingest(url=url, max_pages=1).indexed == [url]
+        # Other async operations can leave a default client cached on the embedder.
+        with patch("agno.knowledge.embedder.openai.AsyncOpenAI") as default:
+            assert vector_db.embedder.aclient is default.return_value
+        assert asyncio.run(vector_db.embedder.async_get_embedding("Other text")) == [1.0, 0.0]
         site[url] = "# Updated\n\nChanges"
         assert asyncio.run(kb.aingest(url=url, max_pages=1)).updated == [url]
         assert not gateway.is_closed()
-    assert calls == ["https://gateway.example/v1/embeddings"] * 2
+        site[url] += " again"
+        assert kb.ingest(url=url, max_pages=1).updated == [url]
+    assert calls == ["https://gateway.example/v1/embeddings"] * 4
+
+
+@pytest.mark.asyncio
+async def test_insert_only_store_without_gateway_support_fails_before_embedding(kb, site, vector_db):
+    pytest.importorskip("openai")
+    from agno.knowledge.embedder.openai import OpenAIEmbedder
+
+    del vector_db._replace_ingested_page
+    gateway = AsyncMock()
+    vector_db.embedder = OpenAIEmbedder(async_client=gateway)
+    url = SITE + "/teams/overview.md"
+    report = await kb.aingest(url=url, max_pages=1)
+    assert "requires a synchronous embedding client" in report.failed[url]
+    gateway.embeddings.create.assert_not_called()
+    assert not vector_db.writes
+
+
+@pytest.mark.parametrize("suffix", ["/", "/index.html"])
+def test_report_url_reuses_original_fetch_and_citation(kb, site, vector_db, suffix):
+    url = SITE + "/guide"
+    site[url + suffix] = "<main>Instructions</main>"
+    first = kb.ingest(url=url + suffix, max_pages=1)
+    assert first.indexed == [url]
+    assert kb.ingest(url=first.indexed[0], max_pages=1).skipped == [url]
+    site[url + suffix] = "<main>New instructions</main>"
+    assert kb.ingest(url=url, max_pages=1).updated == [url]
+    assert vector_db.upserted_documents[-1].meta_data["url"] == url + suffix

@@ -141,11 +141,16 @@ async def test_lance_failed_refresh_and_interrupted_catalog_commit(tmp_path):
     assert contents() == before
 
 
-def test_sync_calls_do_not_share_loop_bound_clients(vector_db):
+@pytest.mark.parametrize("provider", ["openai", "openai_like", "azure"])
+def test_sync_calls_do_not_share_loop_bound_clients(vector_db, provider):
     pytest.importorskip("openai")
+    from agno.knowledge.embedder.azure_openai import AzureOpenAIEmbedder
     from agno.knowledge.embedder.openai import OpenAIEmbedder
+    from agno.knowledge.embedder.openai_like import OpenAILikeEmbedder
 
-    vector_db.embedder = OpenAIEmbedder(api_key="unused")
+    cls = {"openai": OpenAIEmbedder, "openai_like": OpenAILikeEmbedder, "azure": AzureOpenAIEmbedder}[provider]
+    vector_db.embedder = cls(api_key="unused")
+    factory = "azure_openai.AsyncAzureOpenAIClient" if provider == "azure" else "openai.AsyncOpenAI"
     kb = Knowledge(vector_db=vector_db)
 
     async def use_client():
@@ -153,15 +158,15 @@ def test_sync_calls_do_not_share_loop_bound_clients(vector_db):
             assert embedder.enable_batch
             return embedder.aclient
 
-    with patch(
-        "agno.knowledge.embedder.openai.AsyncOpenAI", side_effect=lambda **kwargs: SimpleNamespace(close=AsyncMock())
-    ):
+    with patch("agno.knowledge.embedder." + factory, side_effect=lambda **kwargs: SimpleNamespace(close=AsyncMock())):
         first = asyncio.run(use_client())
         # A search between runs creates a cached client, not a user-supplied gateway.
-        with patch("agno.knowledge.embedder.openai.OpenAIClient"):
-            cached = vector_db.embedder.client
+        if provider != "azure":
+            with patch("agno.knowledge.embedder.openai.OpenAIClient"):
+                cached = vector_db.embedder.client
         second = asyncio.run(use_client())
-        assert vector_db.embedder.client is cached
+        if provider != "azure":
+            assert vector_db.embedder.client is cached
     assert first is not second and vector_db.embedder.async_client is None
     first.close.assert_awaited_once()
     second.close.assert_awaited_once()

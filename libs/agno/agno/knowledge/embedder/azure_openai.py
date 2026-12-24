@@ -11,6 +11,7 @@ from agno.knowledge.embedder.base import (
     pad_batch_embeddings,
     raise_embedding_error,
 )
+from agno.knowledge.embedder.openai import _acreate_embedding
 from agno.utils.log import log_warning, logger
 
 try:
@@ -99,6 +100,7 @@ class AzureOpenAIEmbedder(Embedder):
             _client_params.update(self.client_params)
 
         self.async_client = AsyncAzureOpenAIClient(**_client_params)
+        self._default_async_client = self.async_client
         return self.async_client
 
     def _response(self, text: str) -> CreateEmbeddingResponse:
@@ -149,7 +151,7 @@ class AzureOpenAIEmbedder(Embedder):
         if self.request_params:
             _request_params.update(self.request_params)
 
-        return await self.aclient.embeddings.create(**_request_params)
+        return await _acreate_embedding(self, _request_params)
 
     async def async_get_embedding(self, text: str) -> List[float]:
         """Async version of get_embedding using the native Azure OpenAI async client."""
@@ -204,7 +206,7 @@ class AzureOpenAIEmbedder(Embedder):
                 req.update(self.request_params)
 
             try:
-                response: CreateEmbeddingResponse = await self.aclient.embeddings.create(**req)
+                response: CreateEmbeddingResponse = await _acreate_embedding(self, req)
                 batch_embeddings = pad_batch_embeddings(
                     [data.embedding for data in response.data], batch_texts, "AzureOpenAI"
                 )

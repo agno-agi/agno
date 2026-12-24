@@ -128,6 +128,7 @@ async def _discover(url: str, allowed_hosts: Optional[List[str]] = None, *, sing
     explicit_index = is_sitemap_url(url) or _is_markdown_index(url)
     seed = _candidate(url)
     section_url = seed.url if not explicit_index and urlsplit(seed.url).path else None
+    seed_urls = {seed.url, seed.url + ".md", seed.url + "/index.md"}
     limited = False
 
     def schedule(target: str, depth: int) -> None:
@@ -216,9 +217,11 @@ async def _discover(url: str, allowed_hosts: Optional[List[str]] = None, *, sing
         report.sources.append(requested)
 
     while True:
-        if not queue and not pages and not explicit_index:
-            schedule(root + "/sitemap_index.xml", 0)
-            if not queue:
+        if not queue and not explicit_index:
+            if not pages:
+                schedule(root + "/sitemap_index.xml", 0)
+            # Versioned sitemaps sometimes list only the landing page.
+            if not queue and pages.keys() <= seed_urls:
                 schedule(url, 0)
         if not queue or len(pages) >= _MAX_CANDIDATES:
             break
@@ -238,7 +241,7 @@ async def _discover(url: str, allowed_hosts: Optional[List[str]] = None, *, sing
     if queue or limited or len(pages) >= _MAX_CANDIDATES:
         report.warnings.append("Discovery limit reached")
     # A directory can have indexed children without a landing page of its own.
-    if not explicit_index and (not section_url or not pages or url in report.sources):
+    if not explicit_index and (not section_url or not pages or (url in report.sources and seed_urls.isdisjoint(pages))):
         if len(pages) < _MAX_CANDIDATES:
             pages.setdefault(seed.url, seed)
     # Prefer the exact rendered URL from discovery over a Fumadocs default.
@@ -255,11 +258,7 @@ async def _discover(url: str, allowed_hosts: Optional[List[str]] = None, *, sing
     report.pages = list(pages.values())
     if not pages:
         report.warnings.append("No eligible pages found")
-    elif (
-        section_url
-        and len(report.pages) == 1
-        and report.pages[0].url in (section_url, section_url + ".md", section_url + "/index.md")
-    ):
+    elif section_url and len(report.pages) == 1 and report.pages[0].url in seed_urls:
         report.warnings.append(
             f"Only this page was found. To discover the whole site, start at the site root ({root})."
         )

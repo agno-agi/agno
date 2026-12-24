@@ -204,12 +204,15 @@ async def _ingest(
     # Two index entries may resolve to the same previously paired page.
     unique: dict[str, Candidate] = {}
     for page in selected:
-        await resolve_page(knowledge, page, user_id)
+        try:
+            await resolve_page(knowledge, page, user_id, single_page=max_pages == 1 and page_fetcher is None)
+        except PageStorageError as exc:
+            report.failed[page.url] = str(exc)
         if page.url not in unique or page.markdown_url:
             unique[page.url] = page
-    selected = list(unique.values())
     report.selected = list(unique)
-    progress(f"Selected {len(selected)} pages ({report.selection})")
+    selected = [page for page in unique.values() if page.url not in report.failed]
+    progress(f"Selected {len(report.selected)} pages ({report.selection})")
     fetched = await _extract(selected, allowed_hosts=allowed_hosts, page_fetcher=page_fetcher)
     async with page_embedder(knowledge) as embedder:
         provider_error = None

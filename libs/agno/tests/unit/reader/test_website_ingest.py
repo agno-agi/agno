@@ -258,3 +258,17 @@ async def test_repeated_redirects_produce_one_discovery_warning(monkeypatch):
     discovery = await site._discover(ROOT)
     assert len(discovery.warnings) == 1
     assert "www.product.example" in discovery.warnings[0]
+
+
+async def test_sparse_index_reads_links_only_within_the_seed_section(serve):
+    seed = ROOT + "/en/latest/"
+    seen = serve(
+        {
+            ROOT
+            + "/sitemap.xml": "<urlset><url><loc>/en/latest/</loc></url><url><loc>/en/stable/</loc></url></urlset>",
+            seed: '<a href="user/install/">Install</a><a href="user/quickstart/">Start</a><a href="/other">Other</a>',
+        }
+    )
+    result = await site._discover(seed)
+    assert {page.url for page in result.pages} == {seed.rstrip("/"), seed + "user/install", seed + "user/quickstart"}
+    assert seen.count(seed) == 1 and not result.warnings
