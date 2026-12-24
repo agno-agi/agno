@@ -205,6 +205,12 @@ if __name__ == "__main__":
     [
         "Path('demo.md').write_text('demo')",
         "destination.write_bytes(content)",
+        "os.remove(DB_FILE)",
+        "os.unlink(path)",
+        "db_file.unlink(missing_ok=True)",
+        "Path('tmp').rmdir()",
+        "os.removedirs(directory)",
+        "shutil.rmtree(state_dir)",
         "httpx.get(url)",
         "requests.post(url, data=data)",
         "db.insert(url=source)",
@@ -242,6 +248,7 @@ def test_unrelated_collection_operations_are_allowed(tmp_path: Path) -> None:
     script.write_text(
         '''"""Use default settings."""
 values.insert(0, settings.get("mode"))
+values.remove(item)
 model = factory.create()
 app = agent_os.get_app()
 if __name__ == "__main__":

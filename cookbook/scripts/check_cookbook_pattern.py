@@ -71,6 +71,13 @@ def _data_operation(func: ast.Attribute, keywords: list[ast.keyword]) -> bool:
             for kw in keywords
         )
     owner = func.value
+    if func.attr in {"unlink", "rmdir"}:
+        return True
+    if isinstance(owner, ast.Name):
+        if owner.id == "os" and func.attr in {"remove", "removedirs"}:
+            return True
+        if owner.id == "shutil" and func.attr == "rmtree":
+            return True
     if isinstance(owner, ast.Name) and owner.id in {"requests", "httpx"}:
         return func.attr in {"get", "post", "put", "patch", "delete", "request"}
     if isinstance(owner, ast.Attribute):
