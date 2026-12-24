@@ -12,6 +12,14 @@ Use the [demo environment](../../scripts/demo_setup.sh) from the repository root
 
 Look for Jane's original name and tennis hobby, then her corrected name alone. Try changing the stored hobby.
 
+For a second local check, compare the oldest and newest records with
+[chronological search](memory_manager/04_memory_search.py). The runner
+uses the default arguments for both scripts and skips model calls.
+
+```bash
+python cookbook/scripts/cookbook_runner.py cookbook/14_memory -r --batch
+```
+
 ## Try an agent
 
 Set `OPENAI_API_KEY` before running any of the eight agent examples below. Each sends prompts and relevant memories to OpenAI. Memory extraction can make additional paid requests. Use sample data. Scripts 03 and 08 also send queries to web search services.

@@ -13,3 +13,14 @@ Use `.venvs/demo/bin/python cookbook/14_memory/memory_manager/<file>`. These che
 | `05_db_tools_control.py` | PASS with fixture | Agentic requests exposed only the add and update tools to the memory manager |
 
 No live model output was evaluated.
+
+### Local runner check on 24 December 2026
+
+**Status** PASS
+
+**Description** With the OpenAI key unset, the batch runner ran
+`01_standalone_memory.py` and `04_memory_search.py` without arguments.
+
+**Result** Both completed using in-memory SQLite. The runner omitted
+agentic search. Token-counting previews remain outside the offline list
+because a first run may download tokenizer data.
