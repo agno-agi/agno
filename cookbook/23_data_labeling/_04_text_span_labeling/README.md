@@ -14,7 +14,7 @@ locate it.
 ## When to use
 
 - NER on customer support tickets to populate a contact graph.
-- PII detection before storing user input.
+- Preview a redaction on synthetic data.
 - Highlighting claims or evidence in a longer document.
 
 If you just want a typed object rather than spans, use
@@ -22,9 +22,11 @@ If you just want a typed object rather than spans, use
 
 ## Run
 
+Install `agno openai` and set `OPENAI_API_KEY`. Run from the repository root. Each script sends one to three example inputs to OpenAI and can incur charges.
+
+Compare each returned span with the original string. The script reports the first exact occurrence and skips unmatched text. The second example sends a fictional message to the provider before redacting it. It prints a draft that can miss details. Use synthetic input and review the result.
+
 ```bash
 python cookbook/23_data_labeling/_04_text_span_labeling/basic.py
 python cookbook/23_data_labeling/_04_text_span_labeling/pii_redaction.py
 ```
-
-Requires `GOOGLE_API_KEY`.

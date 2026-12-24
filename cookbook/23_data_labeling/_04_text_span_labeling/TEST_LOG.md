@@ -30,3 +30,23 @@ Tested 2026-07-18 against `gemini-3.5-flash`, agno 2.7.4.
 **Result:** All four PII items detected: person_name 'Jane Doe', phone '415-555-0199', email 'jane.doe@example.com', credit_card '4242 4242 4242 4242'. Redacted output: "Customer [PERSON_NAME] called from [PHONE] about her order. She asked us to email [EMAIL] with the receipt. Card on file ends [CREDIT_CARD]." Run took about 2.9s.
 
 ---
+
+### basic.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/23_data_labeling/_04_text_span_labeling/basic.py` twice in development and demo with scripted Responses API outputs.
+
+**Result:** The Berlin offsets sliced the original input correctly. A fabricated entity was skipped. A simulated provider rejection also propagated.
+
+---
+
+### pii_redaction.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/23_data_labeling/_04_text_span_labeling/pii_redaction.py` twice in development and demo with scripted Responses API outputs.
+
+**Result:** All four synthetic details were absent from the displayed draft. The script printed the label names.
+
+---
