@@ -146,6 +146,7 @@ def test_recursive_batch_rejects_support_files_and_symlinks(examples: Path) -> N
             "client.files.upload(file=path)\nif __name__ == '__main__': main()",
             "import time",
         ),
+        ("memory_manager.clear()\nif __name__ == '__main__': main()", "import time"),
         ("print('unguarded')", "missing main guard"),
         ("if:", "cannot parse"),
     ],

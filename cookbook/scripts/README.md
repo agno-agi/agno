@@ -45,7 +45,7 @@ still get the client check. Run the suite from the repository root with
 `python -m pytest -q cookbook/scripts/tests`.
 
 Recheck the list whenever a script or dependency changes. The runner and pattern checker detect common operations at import time,
-including model runs, file writes, HTTP requests, knowledge inserts and
-provider uploads. They inspect source code and cannot follow every alias
+including model runs, file writes, HTTP requests, knowledge inserts,
+provider uploads and calls that clear memories or delete sessions. They inspect source code and cannot follow every alias
 or helper call. Review those calls too. Scripts inherit access to your
 environment, files and network.

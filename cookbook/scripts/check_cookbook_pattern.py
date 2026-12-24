@@ -70,7 +70,24 @@ def _data_operation(func: ast.Attribute, keywords: list[ast.keyword]) -> bool:
             kw.arg in {"url", "path", "text_content", "remote_content"}
             for kw in keywords
         )
+    if func.attr in {
+        "clear_memories",
+        "clear_user_memories",
+        "aclear_user_memories",
+        "delete_user_memory",
+        "delete_user_memories",
+        "delete_session",
+        "delete_sessions",
+        "adelete_session",
+    }:
+        return True
     owner = func.value
+    if func.attr == "clear":
+        # Avoid flagging list.clear() and other local collection operations.
+        if isinstance(owner, ast.Name):
+            return owner.id in {"memory_manager", "db"}
+        if isinstance(owner, ast.Attribute):
+            return owner.attr in {"memory_manager", "db"}
     if func.attr in {"unlink", "rmdir"}:
         return True
     if isinstance(owner, ast.Name):

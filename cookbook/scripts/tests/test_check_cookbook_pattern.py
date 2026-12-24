@@ -211,6 +211,18 @@ if __name__ == "__main__":
         "Path('tmp').rmdir()",
         "os.removedirs(directory)",
         "shutil.rmtree(state_dir)",
+        "memory_manager.clear()",
+        "team.memory_manager.clear()",
+        "db.clear()",
+        "agent.db.clear()",
+        "db.clear_memories()",
+        "manager.clear_user_memories(user_id='demo')",
+        "asyncio.run(manager.aclear_user_memories(user_id='demo'))",
+        "manager.delete_user_memory(memory_id='demo')",
+        "db.delete_user_memories(memory_ids=['demo'])",
+        "agent.delete_session(session_id='demo')",
+        "db.delete_sessions(session_ids=['demo'])",
+        "asyncio.run(team.adelete_session(session_id='demo'))",
         "httpx.get(url)",
         "requests.post(url, data=data)",
         "db.insert(url=source)",
@@ -249,6 +261,8 @@ def test_unrelated_collection_operations_are_allowed(tmp_path: Path) -> None:
         '''"""Use default settings."""
 values.insert(0, settings.get("mode"))
 values.remove(item)
+values.clear()
+settings.cache.clear()
 model = factory.create()
 app = agent_os.get_app()
 if __name__ == "__main__":
