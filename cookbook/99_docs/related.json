@@ -360,6 +360,175 @@
     "cookbook/03_teams/09_context_management/filter_tool_calls_from_history.py",
     "cookbook/03_teams/17_dependencies/dependencies_to_members.py"
   ],
+  "database/chat-history": [
+    "cookbook/03_teams/01_quickstart/04_respond_directly_with_history.py",
+    "cookbook/10_storage/sqlite/sqlite_for_agent.py"
+  ],
+  "database/overview": [
+    "cookbook/10_storage/sqlite/sqlite_for_agent.py"
+  ],
+  "database/providers/async-mongo/usage/async-mongodb-for-agent": [
+    "cookbook/10_storage/mongo/async_mongo/async_mongodb_for_agent.py"
+  ],
+  "database/providers/async-mongo/usage/async-mongodb-for-team": [
+    "cookbook/10_storage/mongo/async_mongo/async_mongodb_for_team.py"
+  ],
+  "database/providers/async-mongo/usage/async-mongodb-for-workflow": [
+    "cookbook/10_storage/mongo/async_mongo/async_mongodb_for_workflow.py"
+  ],
+  "database/providers/async-mysql/usage/async-mysql-for-agent": [
+    "cookbook/10_storage/mysql/async_mysql/async_mysql_for_agent.py"
+  ],
+  "database/providers/async-mysql/usage/async-mysql-for-team": [
+    "cookbook/10_storage/mysql/async_mysql/async_mysql_for_team.py"
+  ],
+  "database/providers/async-mysql/usage/async-mysql-for-workflow": [
+    "cookbook/10_storage/mysql/async_mysql/async_mysql_for_workflow.py"
+  ],
+  "database/providers/async-postgres/usage/async-postgres-for-agent": [
+    "cookbook/10_storage/postgres/async_postgres/async_postgres_for_agent.py"
+  ],
+  "database/providers/async-postgres/usage/async-postgres-for-team": [
+    "cookbook/10_storage/postgres/async_postgres/async_postgres_for_team.py"
+  ],
+  "database/providers/async-postgres/usage/async-postgres-for-workflow": [
+    "cookbook/10_storage/postgres/async_postgres/async_postgres_for_workflow.py"
+  ],
+  "database/providers/async-sqlite/usage/async-sqlite-for-agent": [
+    "cookbook/10_storage/sqlite/async_sqlite/async_sqlite_for_agent.py"
+  ],
+  "database/providers/async-sqlite/usage/async-sqlite-for-team": [
+    "cookbook/10_storage/sqlite/async_sqlite/async_sqlite_for_team.py"
+  ],
+  "database/providers/async-sqlite/usage/async-sqlite-for-workflow": [
+    "cookbook/10_storage/sqlite/async_sqlite/async_sqlite_for_workflow.py"
+  ],
+  "database/providers/dynamodb/usage/dynamodb-for-agent": [
+    "cookbook/10_storage/dynamodb/dynamo_for_agent.py"
+  ],
+  "database/providers/dynamodb/usage/dynamodb-for-team": [
+    "cookbook/10_storage/dynamodb/dynamo_for_team.py"
+  ],
+  "database/providers/dynamodb/usage/dynamodb-for-workflow": [
+    "cookbook/10_storage/dynamodb/dynamo_for_workflow.py"
+  ],
+  "database/providers/firestore/usage/firestore-for-agent": [
+    "cookbook/10_storage/firestore/firestore_for_agent.py"
+  ],
+  "database/providers/firestore/usage/firestore-for-team": [
+    "cookbook/10_storage/firestore/firestore_for_team.py"
+  ],
+  "database/providers/firestore/usage/firestore-for-workflow": [
+    "cookbook/10_storage/firestore/firestore_for_workflow.py"
+  ],
+  "database/providers/gcs/usage/gcs-for-agent": [
+    "cookbook/10_storage/gcs/gcs_json_for_agent.py"
+  ],
+  "database/providers/gcs/usage/gcs-for-team": [
+    "cookbook/10_storage/gcs/gcs_json_for_team.py"
+  ],
+  "database/providers/gcs/usage/gcs-for-workflow": [
+    "cookbook/10_storage/gcs/gcs_json_for_workflow.py"
+  ],
+  "database/providers/in-memory/usage/in-memory-for-agent": [
+    "cookbook/10_storage/in_memory/in_memory_storage_for_agent.py"
+  ],
+  "database/providers/in-memory/usage/in-memory-for-team": [
+    "cookbook/10_storage/in_memory/in_memory_storage_for_team.py"
+  ],
+  "database/providers/in-memory/usage/in-memory-for-workflow": [
+    "cookbook/10_storage/in_memory/in_memory_storage_for_workflow.py"
+  ],
+  "database/providers/json/usage/json-for-agent": [
+    "cookbook/10_storage/json_db/json_for_agent.py"
+  ],
+  "database/providers/json/usage/json-for-team": [
+    "cookbook/10_storage/json_db/json_for_team.py"
+  ],
+  "database/providers/json/usage/json-for-workflow": [
+    "cookbook/10_storage/json_db/json_for_workflows.py"
+  ],
+  "database/providers/mongo/usage/mongodb-for-agent": [
+    "cookbook/10_storage/mongo/mongodb_for_agent.py"
+  ],
+  "database/providers/mongo/usage/mongodb-for-team": [
+    "cookbook/10_storage/mongo/mongodb_for_team.py"
+  ],
+  "database/providers/mongo/usage/mongodb-for-workflow": [
+    "cookbook/10_storage/mongo/mongodb_for_workflow.py"
+  ],
+  "database/providers/mysql/usage/mysql-for-agent": [
+    "cookbook/10_storage/mysql/mysql_for_agent.py"
+  ],
+  "database/providers/mysql/usage/mysql-for-team": [
+    "cookbook/10_storage/mysql/mysql_for_team.py"
+  ],
+  "database/providers/mysql/usage/mysql-for-workflow": [
+    "cookbook/10_storage/mysql/mysql_for_workflow.py"
+  ],
+  "database/providers/postgres/usage/postgres-for-agent": [
+    "cookbook/10_storage/postgres/postgres_for_agent.py"
+  ],
+  "database/providers/postgres/usage/postgres-for-team": [
+    "cookbook/10_storage/postgres/postgres_for_team.py"
+  ],
+  "database/providers/postgres/usage/postgres-for-workflow": [
+    "cookbook/10_storage/postgres/postgres_for_workflow.py"
+  ],
+  "database/providers/redis/usage/redis-for-agent": [
+    "cookbook/10_storage/redis/redis_for_agent.py"
+  ],
+  "database/providers/redis/usage/redis-for-team": [
+    "cookbook/10_storage/redis/redis_for_team.py"
+  ],
+  "database/providers/redis/usage/redis-for-workflow": [
+    "cookbook/10_storage/redis/redis_for_workflow.py"
+  ],
+  "database/providers/selecting-tables": [
+    "cookbook/10_storage/examples/selecting_tables.py"
+  ],
+  "database/providers/singlestore/usage/singlestore-for-agent": [
+    "cookbook/10_storage/singlestore/singlestore_for_agent.py"
+  ],
+  "database/providers/singlestore/usage/singlestore-for-team": [
+    "cookbook/10_storage/singlestore/singlestore_for_team.py"
+  ],
+  "database/providers/singlestore/usage/singlestore-for-workflow": [
+    "cookbook/10_storage/singlestore/singlestore_for_workflow.py"
+  ],
+  "database/providers/sqlite/usage/sqlite-for-agent": [
+    "cookbook/10_storage/sqlite/sqlite_for_agent.py"
+  ],
+  "database/providers/sqlite/usage/sqlite-for-team": [
+    "cookbook/10_storage/sqlite/sqlite_for_team.py"
+  ],
+  "database/providers/sqlite/usage/sqlite-for-workflow": [
+    "cookbook/10_storage/sqlite/sqlite_for_workflow.py"
+  ],
+  "database/providers/surrealdb/usage/surrealdb-for-agent": [
+    "cookbook/10_storage/surrealdb/surrealdb_for_agent.py"
+  ],
+  "database/providers/surrealdb/usage/surrealdb-for-team": [
+    "cookbook/10_storage/surrealdb/surrealdb_for_team.py"
+  ],
+  "database/providers/surrealdb/usage/surrealdb-for-workflow": [
+    "cookbook/10_storage/surrealdb/surrealdb_for_workflow.py"
+  ],
+  "database/providers/valkey/usage/valkey-for-agent": [
+    "cookbook/10_storage/valkey/valkey_for_agent.py"
+  ],
+  "database/providers/valkey/usage/valkey-for-team": [
+    "cookbook/10_storage/valkey/valkey_for_team.py"
+  ],
+  "database/providers/valkey/usage/valkey-for-workflow": [
+    "cookbook/10_storage/valkey/valkey_for_workflow.py"
+  ],
+  "database/session-storage": [
+    "cookbook/10_storage/examples/selecting_tables.py",
+    "cookbook/10_storage/sqlite/sqlite_for_agent.py",
+    "cookbook/10_storage/sqlite/sqlite_for_team.py",
+    "cookbook/10_storage/sqlite/sqlite_for_workflow.py"
+  ],
   "dependencies/agent/access-dependencies-in-tool": [
     "cookbook/02_agents/15_dependencies/dependencies_in_tools.py"
   ],
@@ -437,6 +606,69 @@
   ],
   "evals/agent-as-judge/usage/agent-as-judge-with-guidelines": [
     "cookbook/20_evals/agent_as_judge/agent_as_judge_with_guidelines.py"
+  ],
+  "evals/performance/overview": [
+    "cookbook/20_evals/performance/async_function.py",
+    "cookbook/20_evals/performance/instantiate_agent.py",
+    "cookbook/20_evals/performance/instantiate_agent_with_tool.py",
+    "cookbook/20_evals/performance/instantiate_team.py",
+    "cookbook/20_evals/performance/response_with_memory_updates.py",
+    "cookbook/20_evals/performance/response_with_storage.py",
+    "cookbook/20_evals/performance/simple_response.py",
+    "cookbook/20_evals/performance/team_response_with_memory_simple.py"
+  ],
+  "evals/performance/usage/performance-agent-instantiation": [
+    "cookbook/20_evals/performance/instantiate_agent.py"
+  ],
+  "evals/performance/usage/performance-async": [
+    "cookbook/20_evals/performance/async_function.py"
+  ],
+  "evals/performance/usage/performance-db-logging": [
+    "cookbook/20_evals/performance/db_logging.py"
+  ],
+  "evals/performance/usage/performance-instantiation-with-tool": [
+    "cookbook/20_evals/performance/instantiate_agent_with_tool.py"
+  ],
+  "evals/performance/usage/performance-simple-response": [
+    "cookbook/20_evals/performance/simple_response.py"
+  ],
+  "evals/performance/usage/performance-team-instantiation": [
+    "cookbook/20_evals/performance/instantiate_team.py"
+  ],
+  "evals/performance/usage/performance-team-with-memory": [
+    "cookbook/20_evals/performance/team_response_with_memory_simple.py"
+  ],
+  "evals/performance/usage/performance-with-memory": [
+    "cookbook/20_evals/performance/response_with_memory_updates.py"
+  ],
+  "evals/performance/usage/performance-with-storage": [
+    "cookbook/20_evals/performance/response_with_storage.py"
+  ],
+  "evals/reliability/overview": [
+    "cookbook/20_evals/reliability/multiple_tool_calls/calculator.py",
+    "cookbook/20_evals/reliability/single_tool_calls/calculator.py",
+    "cookbook/20_evals/reliability/team/ai_news.py"
+  ],
+  "evals/reliability/usage/basic": [
+    "cookbook/20_evals/reliability/single_tool_calls/calculator.py"
+  ],
+  "evals/reliability/usage/reliability-async": [
+    "cookbook/20_evals/reliability/reliability_async.py"
+  ],
+  "evals/reliability/usage/reliability-db-logging": [
+    "cookbook/20_evals/reliability/db_logging.py"
+  ],
+  "evals/reliability/usage/reliability-single-tool": [
+    "cookbook/20_evals/reliability/single_tool_calls/calculator.py"
+  ],
+  "evals/reliability/usage/reliability-team-advanced": [
+    "cookbook/20_evals/reliability/team/stock_quote.py"
+  ],
+  "evals/reliability/usage/reliability-with-multiple-tools": [
+    "cookbook/20_evals/reliability/multiple_tool_calls/calculator.py"
+  ],
+  "evals/reliability/usage/reliability-with-teams": [
+    "cookbook/20_evals/reliability/team/ai_news.py"
   ],
   "evals/suite/overview": [
     "cookbook/20_evals/knowledge/history.py",
@@ -674,6 +906,19 @@
     "cookbook/11_knowledge/06_docs_knowledge/10_page_context.py",
     "cookbook/11_knowledge/06_docs_knowledge/11_shared_tools.py"
   ],
+  "knowledge/vector-stores/chroma/overview": [
+    "cookbook/11_knowledge/05_integrations/vector_dbs/06_local_agent.py"
+  ],
+  "knowledge/vector-stores/chroma/usage/async-chroma-db": [
+    "cookbook/11_knowledge/05_integrations/vector_dbs/06_local_agent.py"
+  ],
+  "knowledge/vector-stores/chroma/usage/chroma-db": [
+    "cookbook/11_knowledge/05_integrations/vector_dbs/06_local_agent.py",
+    "cookbook/11_knowledge/05_integrations/vector_dbs/07_remove_vectors.py"
+  ],
+  "knowledge/vector-stores/chroma/usage/chroma-hybrid-search": [
+    "cookbook/11_knowledge/05_integrations/vector_dbs/06_local_agent.py"
+  ],
   "knowledge/vector-stores/elasticsearch/overview": [
     "cookbook/11_knowledge/05_integrations/vector_dbs/elasticsearch/01_vector_search.py",
     "cookbook/11_knowledge/05_integrations/vector_dbs/elasticsearch/02_async_search.py",
@@ -687,6 +932,32 @@
   ],
   "knowledge/vector-stores/elasticsearch/usage/elasticsearch-db-hybrid-search": [
     "cookbook/11_knowledge/05_integrations/vector_dbs/elasticsearch/03_hybrid_search.py"
+  ],
+  "knowledge/vector-stores/lancedb/overview": [
+    "cookbook/11_knowledge/05_integrations/vector_dbs/06_local_agent.py"
+  ],
+  "knowledge/vector-stores/lancedb/usage/async-lance-db": [
+    "cookbook/11_knowledge/05_integrations/vector_dbs/06_local_agent.py"
+  ],
+  "knowledge/vector-stores/lancedb/usage/lance-db": [
+    "cookbook/11_knowledge/05_integrations/vector_dbs/06_local_agent.py",
+    "cookbook/11_knowledge/05_integrations/vector_dbs/07_remove_vectors.py"
+  ],
+  "knowledge/vector-stores/lancedb/usage/lance-db-hybrid-search": [
+    "cookbook/11_knowledge/05_integrations/vector_dbs/06_local_agent.py"
+  ],
+  "knowledge/vector-stores/qdrant/overview": [
+    "cookbook/11_knowledge/05_integrations/vector_dbs/06_local_agent.py"
+  ],
+  "knowledge/vector-stores/qdrant/usage/async-qdrant-db": [
+    "cookbook/11_knowledge/05_integrations/vector_dbs/06_local_agent.py"
+  ],
+  "knowledge/vector-stores/qdrant/usage/qdrant-db": [
+    "cookbook/11_knowledge/05_integrations/vector_dbs/06_local_agent.py",
+    "cookbook/11_knowledge/05_integrations/vector_dbs/07_remove_vectors.py"
+  ],
+  "knowledge/vector-stores/qdrant/usage/qdrant-db-hybrid-search": [
+    "cookbook/11_knowledge/05_integrations/vector_dbs/06_local_agent.py"
   ],
   "memory/team/team-with-agentic-memory": [
     "cookbook/03_teams/06_memory/02_team_with_agentic_memory.py"
@@ -2086,6 +2357,78 @@
   ],
   "observability/traceloop": [
     "cookbook/24_observability/traceloop_op.py"
+  ],
+  "reasoning/usage/agents/basic-cot": [
+    "cookbook/16_reasoning/tools/check_history.py"
+  ],
+  "reasoning/usage/agents/capture-reasoning-content-cot": [
+    "cookbook/16_reasoning/tools/capture_reasoning_content_reasoning_tools.py"
+  ],
+  "reasoning/usage/agents/non-reasoning-model-cot": [
+    "cookbook/16_reasoning/tools/check_fibonacci.py"
+  ],
+  "reasoning/usage/models/azure-ai-foundry/azure-ai-foundry": [
+    "cookbook/16_reasoning/models/azure_openai/foundry_responses.py"
+  ],
+  "reasoning/usage/models/azure-openai/reasoning-model-gpt4-1": [
+    "cookbook/16_reasoning/models/azure_openai/reasoning_model_gpt_4_1.py"
+  ],
+  "reasoning/usage/models/deepseek/deepseek-reasoner": [
+    "cookbook/16_reasoning/models/deepseek/ethical_dilemma.py"
+  ],
+  "reasoning/usage/models/groq/groq": [
+    "cookbook/16_reasoning/models/groq/gpt_oss.py"
+  ],
+  "reasoning/usage/models/groq/groq-plus-claude": [
+    "cookbook/16_reasoning/models/groq/gpt_oss_plus_claude.py"
+  ],
+  "reasoning/usage/models/ollama/ollama": [
+    "cookbook/16_reasoning/models/ollama/reasoning_model_deepseek.py"
+  ],
+  "reasoning/usage/models/openai/gpt5-mini": [
+    "cookbook/16_reasoning/models/openai/gpt_5_mini.py"
+  ],
+  "reasoning/usage/models/openai/gpt5-mini-tools": [
+    "cookbook/16_reasoning/models/openai/gpt_5_mini_with_tools.py"
+  ],
+  "reasoning/usage/models/openai/reasoning-effort": [
+    "cookbook/16_reasoning/models/openai/gpt_5_mini_with_tools.py"
+  ],
+  "reasoning/usage/models/openai/reasoning-model-gpt4-1": [
+    "cookbook/16_reasoning/models/openai/reasoning_model_gpt_4_1.py"
+  ],
+  "reasoning/usage/models/openai/reasoning-summary": [
+    "cookbook/16_reasoning/models/openai/reasoning_summary.py"
+  ],
+  "reasoning/usage/models/xai/reasoning-effort": [
+    "cookbook/16_reasoning/models/xai/reasoning_effort.py"
+  ],
+  "reasoning/usage/tools/azure-openai-reasoning-tools": [
+    "cookbook/16_reasoning/tools/azure_openai_reasoning_tools.py"
+  ],
+  "reasoning/usage/tools/capture-reasoning-content-reasoning-tools": [
+    "cookbook/16_reasoning/tools/capture_reasoning_content_reasoning_tools.py"
+  ],
+  "reasoning/usage/tools/cerebras-llama-reasoning-tools": [
+    "cookbook/16_reasoning/tools/cerebras_reasoning_tools.py"
+  ],
+  "reasoning/usage/tools/claude-reasoning-tools": [
+    "cookbook/16_reasoning/tools/claude_reasoning_tools.py"
+  ],
+  "reasoning/usage/tools/gemini-reasoning-tools": [
+    "cookbook/16_reasoning/tools/gemini_reasoning_tools.py"
+  ],
+  "reasoning/usage/tools/groq-reasoning-tools": [
+    "cookbook/16_reasoning/tools/groq_finance_agent.py"
+  ],
+  "reasoning/usage/tools/ollama-reasoning-tools": [
+    "cookbook/16_reasoning/tools/ollama_reasoning_tools.py"
+  ],
+  "reasoning/usage/tools/openai-reasoning-tools": [
+    "cookbook/16_reasoning/tools/openai_reasoning_tools.py"
+  ],
+  "reasoning/usage/tools/reasoning-tools": [
+    "cookbook/16_reasoning/tools/reasoning_tools.py"
   ],
   "reference/models/n1n": [
     "cookbook/90_models/n1n/basic.py",

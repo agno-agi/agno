@@ -1,5 +1,15 @@
 # Documentation guide runs
 
+### Database providers, reasoning, evaluation and vector stores · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Generated the index from the pinned documentation. Compared it with the result from applying the local guide proposals to a temporary export and dropping the supplemental mappings for these pages.
+
+**Result:** The index gained 109 guides and 125 references. Every new association was discoverable from the updated pages. The 2,751 pages point to 1,974 distinct cookbook paths. All 51 database usage pages have a matching adapter, component and sync or async example. The proposals introduced no new unresolved local page links.
+
+---
+
 ### Client calls, evaluations and retrieval · 24 December 2026
 
 **Status:** PASS (offline)
