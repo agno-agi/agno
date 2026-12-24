@@ -38,3 +38,12 @@
 | Script | Status | Observed offline |
 | --- | --- | --- |
 | `metrics.py` | PASS | The tool request and answer each reported 18 synthetic tokens. The run reported 36. |
+
+## 2026-12-24 · Local sample and upload checks
+
+Each script imported without side effects and ran twice in isolated development and demo environments. Network calls and media reads were blocked. Only placeholder bytes and simulated model replies were used. The optional SDK was unavailable. An adapter stand-in exercised the script and Agno run logic. The actual provider adapter remains unverified. No live provider or model availability checks were made.
+
+| File | Status | Observation |
+| --- | --- | --- |
+| [image_input_bytes.py](image_input_bytes.py) | PASS (offline) | Placeholder bytes matched the sample path. |
+| [image_input_file.py](image_input_file.py) | PASS (offline) | The request referenced the correct bundled file. |

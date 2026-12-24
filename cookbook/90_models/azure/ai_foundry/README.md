@@ -1,8 +1,12 @@
-# Azure AI Interface Cookbook
+# Azure AI Foundry (classic)
 
-> Note: Fork and clone this repository if needed
->
-> Note: This cookbook is for the Azure AI Interface model. It uses the `AzureAIFoundry` class with the `Phi-4` model. Please change the model ID to the one you want to use.
+These examples use the legacy `azure-ai-inference` SDK. Use an existing compatible deployment and verify that it supports the requested inputs. The image examples send a sample receipt to Azure and can incur charges.
+
+Install `azure-ai-inference` and `aiohttp`. Set `AZURE_API_KEY` and point `AZURE_ENDPOINT` at the Llama 4 Scout deployment. Compare the total for [a path](image_agent.py) and [raw bytes](image_agent_bytes.py).
+
+```shell
+python cookbook/90_models/azure/ai_foundry/image_agent.py
+```
 
 ### 1. Create and activate a virtual environment
 

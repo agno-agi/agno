@@ -74,3 +74,11 @@ raw API calls, two full cookbook runs).
 | --- | --- | --- |
 | `transcription_agent.py` | PASS | The Groq transcription request included the sample URL. The script printed the simulated text. |
 | `translation_agent.py` | PASS | Only the chosen file reached the translation request. A missing path stopped before either provider was contacted. |
+
+## 2026-12-24 · Local sample and upload checks
+
+Each script imported without side effects and ran twice in isolated development and demo environments. Network calls and media reads were blocked. Only placeholder bytes and simulated model replies were used. The demo interpreter loaded the provider adapter. The development interpreter used a stand-in for the missing SDK. No live provider or model availability checks were made.
+
+| File | Status | Observation |
+| --- | --- | --- |
+| [image_agent.py](image_agent.py) | PASS (offline) | The request referenced the correct bundled file. |

@@ -24,3 +24,11 @@
 | Script | Status | Observed offline |
 | --- | --- | --- |
 | `image_agent.py` | PASS | Checked image path in the agent input. |
+
+## 2026-12-24 · Local sample and upload checks
+
+Each script imported without side effects and ran twice in isolated development and demo environments. Network calls and media reads were blocked. Only placeholder bytes and simulated model replies were used. The demo interpreter loaded the provider adapter. The development interpreter used a stand-in for the missing SDK. No live provider or model availability checks were made.
+
+| File | Status | Observation |
+| --- | --- | --- |
+| [image_agent.py](image_agent.py) | PASS (offline) | The request referenced the correct bundled file. |

@@ -25,3 +25,12 @@ A Python 3.12 check used `runpy.run_path` to import each file and execute its ma
 ### 2026-12-24 · `retry.py`
 
 **PASS** for [offline retry checks](../../TEST_LOG.md). Import made no request. HTTP 400 and 404 stopped immediately, transient failures recovered, and repeated 503s exhausted three retries. The check used the provider model class with simulated responses. No live calls.
+
+## 2026-12-24 · Local sample and upload checks
+
+Each script imported without side effects and ran twice in isolated development and demo environments. Network calls and media reads were blocked. Only placeholder bytes and simulated model replies were used. The optional SDK was unavailable. An adapter stand-in exercised the script and Agno run logic. The actual provider adapter remains unverified. No live provider or model availability checks were made.
+
+| File | Status | Observation |
+| --- | --- | --- |
+| [demo_gemma.py](demo_gemma.py) | PASS (offline) | The request referenced the correct bundled file. |
+| [image_agent.py](image_agent.py) | PASS (offline) | The request referenced the correct bundled file. |

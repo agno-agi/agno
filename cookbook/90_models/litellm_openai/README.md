@@ -9,7 +9,7 @@ source ~/.venvs/aienv/bin/activate
 ```
 
 ### 2. Export your `LITELLM_API_KEY`
-Whichever model you use- openai, huggingface, xai, the api key will be by the name of `LITELLM_API_KEY`
+Use `LITELLM_API_KEY` for the client. The proxy needs separate credentials for the upstream provider.
 
 ```shell
 export LITELLM_API_KEY=***
@@ -43,4 +43,18 @@ python cookbook/90_models/litellm_openai/basic.py
 
 ```shell
 python cookbook/90_models/litellm_openai/tool_use.py
+```
+
+### 7. Transcribe a recording
+
+Run this example against a local proxy serving `gpt-audio` on port 4000. The proxy forwards the sample MP3 to OpenAI and can incur charges. Start it in one terminal with `OPENAI_API_KEY` set.
+
+```shell
+litellm --model gpt-audio --host 127.0.0.1 --port 4000
+```
+
+In a second terminal, run the example from the repository root. Compare the transcript with the one-sentence summary.
+
+```shell
+python cookbook/90_models/litellm_openai/audio_input_agent.py
 ```

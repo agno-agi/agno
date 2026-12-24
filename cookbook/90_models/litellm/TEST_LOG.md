@@ -62,3 +62,15 @@ Each import made zero requests. The nine scripts made 18 simulated requests on t
 | `pdf_input_url.py` | PASS | Encoded the simulated download as a PDF and retained the answer for the follow-up. |
 | `structured_output.py` | PASS | LiteLLM received a JSON object format followed by the MovieScript schema. |
 | `tool_use.py` | PASS | The local tool returned 24 in each mode. Each request included the tool result on the next call. |
+
+## 2026-12-24 · Local sample and upload checks
+
+Each script imported without side effects and ran twice in isolated development and demo environments. Network calls and media reads were blocked. Only placeholder bytes and simulated model replies were used. The demo interpreter loaded the provider adapter. The development interpreter used a stand-in for the missing SDK. No live provider or model availability checks were made.
+
+| File | Status | Observation |
+| --- | --- | --- |
+| [audio_input_agent.py](audio_input_agent.py) | PASS (offline) | Placeholder bytes matched the sample path. |
+| [image_agent.py](image_agent.py) | PASS (offline) | The request referenced the correct bundled file. |
+| [image_agent_bytes.py](image_agent_bytes.py) | PASS (offline) | Placeholder bytes matched the sample path. |
+| [pdf_input_bytes.py](pdf_input_bytes.py) | PASS (offline) | Placeholder bytes matched the sample path. |
+| [pdf_input_local.py](pdf_input_local.py) | PASS (offline) | The request referenced the correct bundled file. The second turn included the previous answer. |

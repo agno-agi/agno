@@ -42,6 +42,8 @@ python cookbook/90_models/together/structured_output.py
 
 ### 7. Read a local receipt image
 
+Set `TOGETHER_VISION_MODEL_ID` to a vision model available to your account. Each command below sends the bundled receipt to Together and can incur charges. Compare the total in both requests, then try splitting it among more diners.
+
 ```shell
 python cookbook/90_models/together/image_agent.py
 ```

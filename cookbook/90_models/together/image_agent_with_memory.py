@@ -1,5 +1,6 @@
 """Ask a follow-up question without attaching the receipt again."""
 
+from os import environ
 from pathlib import Path
 
 from agno.agent import Agent
@@ -12,7 +13,7 @@ if __name__ == "__main__":
     image_path = cookbook / "11_knowledge/testing_resources/restaurant_invoice.jpeg"
 
     agent = Agent(
-        model=Together(id="meta-llama/Llama-Vision-Free"),
+        model=Together(id=environ["TOGETHER_VISION_MODEL_ID"]),
         num_history_runs=3,
         db=InMemoryDb(),
         add_history_to_context=True,

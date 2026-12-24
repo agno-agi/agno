@@ -4,9 +4,10 @@ from pathlib import Path
 
 from agno.agent import Agent
 from agno.media import File
-from agno.models.litellm import LiteLLM
 
 if __name__ == "__main__":
+    from agno.models.litellm import LiteLLM
+
     cookbook = Path(__file__).resolve().parents[2]
     pdf_path = cookbook / "11_knowledge/testing_resources/cv_1.pdf"
 

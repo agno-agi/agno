@@ -4,11 +4,12 @@ from pathlib import Path
 
 from agno.agent import Agent
 from agno.media import Image
-from agno.models.ollama import Ollama
-
-agent = Agent(model=Ollama(id="gemma3:12b"))
 
 if __name__ == "__main__":
+    from agno.models.ollama import Ollama
+
+    agent = Agent(model=Ollama(id="gemma3:12b"))
+
     cookbook = Path(__file__).resolve().parents[3]
     receipt = cookbook / "11_knowledge/testing_resources/restaurant_invoice.png"
     agent.print_response(

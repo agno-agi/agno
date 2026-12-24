@@ -4,9 +4,10 @@ from pathlib import Path
 
 from agno.agent import Agent
 from agno.media import Image
-from agno.models.aws import Claude
 
 if __name__ == "__main__":
+    from agno.models.aws import Claude
+
     cookbook = Path(__file__).resolve().parents[3]
     image_path = cookbook / "11_knowledge/testing_resources/restaurant_invoice.jpeg"
 

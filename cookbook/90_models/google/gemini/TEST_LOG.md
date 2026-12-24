@@ -79,3 +79,21 @@
 | --- | --- | --- |
 | `imagen_tool.py` | PASS | The Gemini API client received the test key. PNG bytes reached separate files through the tool result. |
 | `imagen_tool_advanced.py` | PASS | Vertex AI received the configured project and location. JPEG bytes reached separate files through the tool result. |
+
+## 2026-12-24 · Local sample and upload checks
+
+Each script imported without side effects and ran twice in isolated development and demo environments. Network calls and media reads were blocked. Only placeholder bytes and simulated model replies were used. Both environments constructed the provider adapter. No live provider or model availability checks were made.
+
+| File | Status | Observation |
+| --- | --- | --- |
+| [audio_input_bytes_content.py](audio_input_bytes_content.py) | PASS (offline) | Placeholder bytes matched the sample path. |
+| [audio_input_file_upload.py](audio_input_file_upload.py) | PASS (offline) | The uploaded ID was used and removed on success and model error. A simulated failed state stopped the run before inference and triggered cleanup. |
+| [audio_input_local_file_upload.py](audio_input_local_file_upload.py) | PASS (offline) | The request referenced the correct bundled file. |
+| [file_search_image_upload.py](file_search_image_upload.py) | PASS (offline) | A simulated temporary store was removed on success, failed indexing and model error. |
+| [image_input.py](image_input.py) | PASS (offline) | The request referenced the correct bundled file. |
+| [image_input_file_upload.py](image_input_file_upload.py) | PASS (offline) | The uploaded ID was used and removed on success and model error. A simulated failed state stopped the run before inference and triggered cleanup. |
+| [pdf_input_file_upload.py](pdf_input_file_upload.py) | PASS (offline) | The uploaded ID was used and removed on success and model error. A simulated failed state stopped the run before inference and triggered cleanup. |
+| [pdf_input_local.py](pdf_input_local.py) | PASS (offline) | The request referenced the correct bundled file. The second turn included the previous answer. |
+| [video_input_bytes_content.py](video_input_bytes_content.py) | PASS (offline) | Placeholder bytes matched the sample path. |
+| [video_input_file_upload.py](video_input_file_upload.py) | PASS (offline) | The uploaded ID was used and removed on success and model error. A simulated failed state stopped the run before inference and triggered cleanup. |
+| [video_input_local_file_upload.py](video_input_local_file_upload.py) | PASS (offline) | The request referenced the correct bundled file. |

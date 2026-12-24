@@ -16,3 +16,12 @@
 | --- | --- | --- |
 | `image_agent_bytes.py` | PASS | Checked image bytes in the agent input. |
 | `pdf_agent_bytes.py` | PASS | Checked PDF bytes in the agent input. |
+
+## 2026-12-24 · Local sample and upload checks
+
+Each script imported without side effects and ran twice in isolated development and demo environments. Network calls and media reads were blocked. Only placeholder bytes and simulated model replies were used. The demo interpreter loaded the provider adapter. The development interpreter used a stand-in for the missing SDK. No live provider or model availability checks were made.
+
+| File | Status | Observation |
+| --- | --- | --- |
+| [image_agent_bytes.py](image_agent_bytes.py) | PASS (offline) | Placeholder bytes matched the sample path. |
+| [pdf_agent_bytes.py](pdf_agent_bytes.py) | PASS (offline) | Placeholder bytes matched the sample path. |

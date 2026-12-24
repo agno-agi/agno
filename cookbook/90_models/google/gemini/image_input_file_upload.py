@@ -29,9 +29,11 @@ if __name__ == "__main__":
         if uploaded.state != FileState.ACTIVE:
             raise RuntimeError(f"Upload did not become active ({uploaded.state}).")
 
-        agent.print_response(
+        reply = agent.run(
             "List the items and prices on this receipt. What total did the customer pay?",
             files=[File(external=uploaded)],
         )
+        reply.raise_for_status()
+        print(reply.content)
     finally:
         files.delete(name=name)

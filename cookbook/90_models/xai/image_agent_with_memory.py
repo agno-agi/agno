@@ -12,7 +12,7 @@ if __name__ == "__main__":
     image_path = cookbook / "11_knowledge/testing_resources/restaurant_invoice.jpeg"
 
     agent = Agent(
-        model=xAI(id="grok-2-vision-latest"),
+        model=xAI(id="grok-4.5"),
         num_history_runs=3,
         db=InMemoryDb(),
         add_history_to_context=True,

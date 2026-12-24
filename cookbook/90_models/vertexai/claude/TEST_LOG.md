@@ -30,3 +30,13 @@
 | `pdf_input_bytes.py` | PASS | Checked PDF bytes in the agent input. |
 | `pdf_input_local.py` | PASS | Checked PDF path in the agent input. |
 | `prompt_caching.py` | PASS | Checked shared system text, cache settings and two prompts. |
+
+## 2026-12-24 · Local sample and upload checks
+
+Each script imported without side effects and ran twice in isolated development and demo environments. Network calls and media reads were blocked. Only placeholder bytes and simulated model replies were used. Both environments constructed the provider adapter. No live provider or model availability checks were made.
+
+| File | Status | Observation |
+| --- | --- | --- |
+| [image_input_bytes.py](image_input_bytes.py) | PASS (offline) | Placeholder bytes matched the sample path. |
+| [pdf_input_bytes.py](pdf_input_bytes.py) | PASS (offline) | Placeholder bytes matched the sample path. |
+| [pdf_input_local.py](pdf_input_local.py) | PASS (offline) | The request referenced the correct bundled file. |

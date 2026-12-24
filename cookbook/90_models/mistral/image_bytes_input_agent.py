@@ -4,13 +4,14 @@ from pathlib import Path
 
 from agno.agent import Agent
 from agno.media import Image
-from agno.models.mistral.mistral import MistralChat
 
 if __name__ == "__main__":
+    from agno.models.mistral.mistral import MistralChat
+
     cookbook = Path(__file__).resolve().parents[2]
     image_path = cookbook / "11_knowledge/testing_resources/restaurant_invoice.jpeg"
 
-    agent = Agent(model=MistralChat(id="pixtral-12b-2409"))
+    agent = Agent(model=MistralChat(id="ministral-14b-2512"))
 
     agent.print_response(
         "List the items and prices on this receipt. What total did the customer pay?",

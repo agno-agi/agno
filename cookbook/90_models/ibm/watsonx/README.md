@@ -2,21 +2,7 @@
 
 [Models overview](https://dataplatform.cloud.ibm.com/docs/content/wsj/analyze-data/fm-models.html?context=wx)
 
-Some of the supported models:
-
-- `ibm/granite-20b-code-instruct`
-- `ibm/granite-3-2b-instruct`
-- `ibm/granite-3-8b-instruct`
-- `meta-llama/llama-3-1-70b-instruct`
-- `meta-llama/llama-3-1-8b-instruct`
-- `meta-llama/llama-3-2-11b-vision-instruct`
-- `meta-llama/llama-3-3-70b-instruct`
-- `mistralai/mistral-large`
-- `mistralai/mistral-small-24b-instruct-2501`
-- `mistralai/mixtral-8x7b-instruct-v01`
-- `mistralai/pixtral-12b`
-
-> Note: Fork and clone this repository if needed
+Check which models are available in your region.
 
 ### 1. Create and activate a virtual environment
 
@@ -25,12 +11,12 @@ python3 -m venv ~/.venvs/aienv
 source ~/.venvs/aienv/bin/activate
 ```
 
-### 2. Export your AWS Credentials
+### 2. Configure watsonx.ai
 
 ```shell
 export IBM_WATSONX_API_KEY=***
 export IBM_WATSONX_PROJECT_ID=***
-export IBM_WATSONX_URL=*** (optional, defaults to https://eu-de.ml.cloud.ibm.com)
+# Set IBM_WATSONX_URL if your service is outside eu-de.
 ```
 
 ### 3. Install libraries
@@ -77,7 +63,9 @@ uv pip install lancedb openai
 python cookbook/90_models/ibm/watsonx/knowledge.py
 ```
 
-### 9. Run Agent that uses images
+### 9. Read a receipt from JPEG bytes
+
+Confirm your deployment has access to `mistralai/mistral-small-3-1-24b-instruct-2503`. The script sends the receipt to IBM and can incur charges. Compare the extracted prices with the printed total.
 
 ```shell
 python cookbook/90_models/ibm/watsonx/image_agent_bytes.py

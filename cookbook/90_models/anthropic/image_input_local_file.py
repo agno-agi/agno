@@ -10,7 +10,7 @@ if __name__ == "__main__":
     cookbook = Path(__file__).resolve().parents[2]
     image_path = cookbook / "11_knowledge/testing_resources/restaurant_invoice.jpeg"
 
-    agent = Agent(model=Claude(id="claude-sonnet-4-20250514"))
+    agent = Agent(model=Claude(id="claude-sonnet-4-6"))
 
     agent.print_response(
         "List the items and prices on this receipt. What total did the customer pay?",

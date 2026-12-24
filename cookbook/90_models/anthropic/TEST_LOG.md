@@ -89,3 +89,16 @@
 | `prompt_caching_multi_block.py` | PASS | Verified the default five-minute tool and system blocks and the alternate one-hour system blocks. Ran the local calculator. |
 | `prompt_caching_with_dynamic_block.py` | PASS | The cached prefix stayed identical while the uncached timestamp changed. |
 | `web_search.py` | PASS | Checked the built-in search request, simulated usage count and missing metrics fallback. |
+
+## 2026-12-24 · Local sample and upload checks
+
+Each script imported without side effects and ran twice in isolated development and demo environments. Network calls and media reads were blocked. Only placeholder bytes and simulated model replies were used. Both environments constructed the provider adapter. No live provider or model availability checks were made.
+
+| File | Status | Observation |
+| --- | --- | --- |
+| [image_input_bytes.py](image_input_bytes.py) | PASS (offline) | Placeholder bytes matched the sample path. |
+| [image_input_file_upload.py](image_input_file_upload.py) | PASS (offline) | The uploaded ID was used and removed on success and model error. |
+| [image_input_local_file.py](image_input_local_file.py) | PASS (offline) | The request referenced the correct bundled file. |
+| [pdf_input_bytes.py](pdf_input_bytes.py) | PASS (offline) | Placeholder bytes matched the sample path. A model failure propagated. |
+| [pdf_input_file_upload.py](pdf_input_file_upload.py) | PASS (offline) | The uploaded ID was used and removed on success and model error. |
+| [pdf_input_local.py](pdf_input_local.py) | PASS (offline) | The request referenced the correct bundled file. A model failure propagated. |

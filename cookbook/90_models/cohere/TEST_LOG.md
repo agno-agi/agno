@@ -31,3 +31,12 @@
 | `image_agent.py` | PASS | Checked image URL in the agent input. |
 | `image_agent_bytes.py` | PASS | Checked image bytes in the agent input. |
 | `image_agent_local_file.py` | PASS | Checked image path in the agent input. |
+
+## 2026-12-24 · Local sample and upload checks
+
+Each script imported without side effects and ran twice in isolated development and demo environments. Network calls and media reads were blocked. Only placeholder bytes and simulated model replies were used. The optional SDK was unavailable. An adapter stand-in exercised the script and Agno run logic. The actual provider adapter remains unverified. No live provider or model availability checks were made.
+
+| File | Status | Observation |
+| --- | --- | --- |
+| [image_agent_bytes.py](image_agent_bytes.py) | PASS (offline) | Placeholder bytes matched the sample path. |
+| [image_agent_local_file.py](image_agent_local_file.py) | PASS (offline) | The request referenced the correct bundled file. |

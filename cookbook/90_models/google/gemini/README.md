@@ -101,6 +101,14 @@ Compare the timestamp from the video bytes with the [local attachment](video_inp
 python cookbook/90_models/google/gemini/video_input_bytes_content.py
 ```
 
+### Ask about a sample PDF
+
+The [local input](pdf_input_local.py) sends a small PDF inline. The [upload example](pdf_input_file_upload.py) waits for the Gemini Files API to report that the PDF is active. It requests deletion of its own upload after the two questions. Compare the follow-up with the first answer.
+
+```shell
+python cookbook/90_models/google/gemini/pdf_input_local.py
+```
+
 ### Search the sample files
 
 Use a Gemini API key with access to File Search. Uploads, indexing and queries can incur charges. The scripts create remote stores, then ask Gemini to remove those stores and their contents on exit. Check your account if cleanup fails.

@@ -29,9 +29,11 @@ if __name__ == "__main__":
         if uploaded.state != FileState.ACTIVE:
             raise RuntimeError(f"Upload did not become active ({uploaded.state}).")
 
-        agent.print_response(
+        reply = agent.run(
             "Transcribe this recording and summarize the main idea in one sentence.",
             files=[File(external=uploaded)],
         )
+        reply.raise_for_status()
+        print(reply.content)
     finally:
         files.delete(name=name)

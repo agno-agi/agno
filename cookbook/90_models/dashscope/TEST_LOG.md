@@ -24,3 +24,12 @@
 ### 2026-12-24 · `knowledge_tools.py`
 
 **PASS** for [offline execution checks](../TEST_LOG.md#2026-12-24--import-safety-and-reruns). No requests on import. A real hybrid LanceDB search through KnowledgeTools returned both the seating capacity and projector notes using substitute embeddings. The initial run, rerun and a simulated model failure used distinct temporary indexes. All three were removed. Live requests remain unverified.
+
+## 2026-12-24 · Local sample and upload checks
+
+Each script imported without side effects and ran twice in isolated development and demo environments. Network calls and media reads were blocked. Only placeholder bytes and simulated model replies were used. Both environments constructed the provider adapter. No live provider or model availability checks were made.
+
+| File | Status | Observation |
+| --- | --- | --- |
+| [image_agent_bytes.py](image_agent_bytes.py) | PASS (offline) | Placeholder bytes matched the sample path. |
+| [thinking_agent.py](thinking_agent.py) | PASS (offline) | The request referenced the correct bundled file. |

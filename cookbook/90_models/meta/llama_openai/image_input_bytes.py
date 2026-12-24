@@ -4,9 +4,10 @@ from pathlib import Path
 
 from agno.agent import Agent
 from agno.media import Image
-from agno.models.meta import LlamaOpenAI
 
 if __name__ == "__main__":
+    from agno.models.meta import LlamaOpenAI
+
     cookbook = Path(__file__).resolve().parents[3]
     image_path = cookbook / "11_knowledge/testing_resources/restaurant_invoice.jpeg"
 

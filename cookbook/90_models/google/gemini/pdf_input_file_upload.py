@@ -30,12 +30,16 @@ if __name__ == "__main__":
         if uploaded.state != FileState.ACTIVE:
             raise RuntimeError(f"Upload did not become active ({uploaded.state}).")
 
-        agent.print_response(
+        reply = agent.run(
             "Summarize the candidate's work experience and name two skills supported by the PDF.",
             files=[File(external=uploaded)],
         )
-        agent.print_response(
+        reply.raise_for_status()
+        print(reply.content)
+        reply = agent.run(
             "Which interview question would help verify the first skill you listed?"
         )
+        reply.raise_for_status()
+        print(reply.content)
     finally:
         files.delete(name=name)

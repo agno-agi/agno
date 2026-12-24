@@ -85,8 +85,35 @@ python cookbook/90_models/anthropic/image_input_file_upload.py
 
 The third script creates an upload and requests its deletion in a `finally` block. The [Gemini File Search examples](google/gemini/README.md#search-the-sample-files) also create temporary remote stores. If cleanup fails or you interrupt a script, check your provider account for remaining resources.
 
+### Find a sample by provider
+
+Run from the repository root in the demo environment. These scripts use [bundled files](../11_knowledge/testing_resources/). Check model availability and only send files you have permission to share. Hosted calls can incur charges. For temporary SQLite history, install `sqlalchemy`.
+
+| Provider | Additional packages | Setup |
+| --- | --- | --- |
+| [AI/ML API](aimlapi/image_agent.py) | `openai` | Set `AIMLAPI_API_KEY`. |
+| [Anthropic](anthropic/image_input_bytes.py) | `anthropic` | Set `ANTHROPIC_API_KEY` for Claude Sonnet 4.6. |
+| [Amazon Bedrock](aws/bedrock/image_agent_bytes.py) | `boto3` | Set `AWS_REGION` and configure AWS credentials for a role with Bedrock model access. |
+| [Claude on Bedrock](aws/claude/image_agent.py) | `boto3 "anthropic[bedrock]"` | Set `AWS_REGION` and configure AWS credentials for a role that can invoke the Claude inference profile. |
+| [Azure AI Foundry (classic)](azure/ai_foundry/image_agent.py) | `azure-ai-inference aiohttp` | Use an existing classic deployment with the legacy SDK. Set `AZURE_API_KEY` and point `AZURE_ENDPOINT` at your Llama 4 Scout deployment. |
+| [Cohere](cohere/image_agent_bytes.py) | `cohere` | Set `CO_API_KEY` for Command A Vision. |
+| [CometAPI](cometapi/image_agent.py) | `openai` | Set `COMETAPI_KEY`. |
+| [DashScope](dashscope/image_agent_bytes.py) | `openai` | Set `DASHSCOPE_API_KEY` for the selected vision model. |
+| [Google Gemini](google/gemini/image_input.py) | `google-genai` | Set `GOOGLE_API_KEY` and leave `GOOGLE_GENAI_USE_VERTEXAI` unset. |
+| [Groq](groq/image_agent.py) | `groq` | Set `GROQ_API_KEY`. Confirm the selected model accepts images. |
+| [IBM watsonx.ai](ibm/watsonx/image_agent_bytes.py) | `ibm-watsonx-ai` | Set `IBM_WATSONX_API_KEY` and `IBM_WATSONX_PROJECT_ID`. Use `IBM_WATSONX_URL` for your region and confirm Mistral Small 3.1 vision access. |
+| [LiteLLM](litellm/image_agent.py) | `litellm openai` | Set `OPENAI_API_KEY` for the underlying OpenAI model. |
+| [LiteLLM proxy](litellm_openai/audio_input_agent.py) | `"litellm[proxy]" openai` | Start a local proxy with `litellm --model gpt-audio --host 127.0.0.1 --port 4000` and `OPENAI_API_KEY` in its environment. Set `LITELLM_API_KEY` for the client. |
+| [Meta Llama](meta/llama/image_input_bytes.py) | `llama-api-client` | Set `LLAMA_API_KEY` for the native Llama API. |
+| [Meta Llama (compatible endpoint)](meta/llama_openai/image_input_bytes.py) | `llama-api-client openai` | Set `LLAMA_API_KEY` for the OpenAI-compatible Llama endpoint. |
+| [Mistral](mistral/image_bytes_input_agent.py) | `"mistralai>=2.0.0" "httpx2!=2.16.1"` | Set `MISTRAL_API_KEY` for Ministral 14B. |
+| [Ollama](ollama/chat/image_agent.py) | `ollama` | Start a local Ollama server with the named model already installed. |
+| [Together](together/image_agent.py) | `openai` | Set `TOGETHER_API_KEY` and set `TOGETHER_VISION_MODEL_ID` to an image-capable model available to your account. |
+| [Claude on Vertex AI](vertexai/claude/image_input_bytes.py) | `"anthropic[vertex]"` | Configure Application Default Credentials. Set `ANTHROPIC_VERTEX_PROJECT_ID` and `CLOUD_ML_REGION` for a deployment with Claude Sonnet 4.6 access. |
+| [xAI](xai/image_agent.py) | `openai` | Set `XAI_API_KEY` and confirm your deployment supports image input with `grok-4.5`. |
+
 ## Other examples
 
-Examples that use web search, finance tools or a remote MCP server can send data to those services. The [OpenAI search example](openai/responses/websearch_builtin_tool.py) gives the agent a save tool in a new temporary folder and prints the folder path.
+Examples that use web search, finance tools or a remote MCP server can send data to those services. The [OpenAI search example](openai/responses/websearch_builtin_tool.py) gives the agent a save tool in a new temporary folder and prints the report path.
 
 Look for `basic.py` for a first response, `tool_use.py` for function calling and `structured_output.py` for typed data. Available examples vary by provider.
