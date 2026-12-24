@@ -1,39 +1,26 @@
 # Groq Cookbook
 
-> Note: Fork and clone this repository if needed
+Run from the Agno repository root in an activated environment. Set `GROQ_API_KEY` for an account with access to the model you choose. Model requests and hosted tools can incur charges.
 
-### 1. Create and activate a virtual environment
+## Ask for one story
 
-```shell
-python3 -m venv ~/.venvs/aienv
-source ~/.venvs/aienv/bin/activate
-```
-
-### 2. Export your `GROQ_API_KEY`
-
-```shell
-export GROQ_API_KEY=***
-```
-
-### 3. Install libraries
-
-```shell
-uv pip install -U groq ddgs duckdb yfinance agno
-```
-
-### 4. Run basic Agent
-
-```shell
+```bash
+uv pip install -e libs/agno groq
 python cookbook/90_models/groq/basic.py
 ```
 
-### 5. Run Agent with Tools
+Add `--stream` to print the answer as it arrives or `--async` to use the async client. Combine the flags to stream asynchronously. Each invocation asks for one story.
 
-- DuckDuckGo Search
+## Compare articles with a search tool
 
-```shell
+[Web search and article extraction](tool_use.py) sends queries to a search provider and requests to article websites. Newspaper creates a cache in the system temporary directory. Inspect the links in the answer. Add `--async` to use asynchronous streaming.
+
+```bash
+uv pip install ddgs newspaper4k lxml_html_clean
 python cookbook/90_models/groq/tool_use.py
 ```
+
+## Research with a search provider
 
 The research examples use Groq and a search provider. Both can incur charges. Each script asks for two city searches, limits the agent to two tool calls and leaves a report in a new temporary directory. Open the printed path and check the sources. Exa restricts results to the past 90 days. Seltz defaults to five results per query. Try the same topic in your city.
 
@@ -51,13 +38,13 @@ uv pip install seltz
 python cookbook/90_models/groq/research_agent_seltz.py
 ```
 
-### 6. Run Agent that returns structured output
+## Validate a movie pitch in JSON mode
 
 ```shell
 python cookbook/90_models/groq/structured_output.py
 ```
 
-### 7. Run Agent that uses storage
+## Recall a follow-up from chat history
 
 Use a temporary SQLite database to keep a workshop conversation together. Change the room in the first prompt and check the answer to the second.
 
@@ -66,7 +53,7 @@ uv pip install sqlalchemy
 python cookbook/90_models/groq/db.py
 ```
 
-### 8. Run Agent that uses knowledge
+## Retrieve a recipe
 
 Set `OPENAI_API_KEY` for the OpenAI embedder. Embedding and model requests can incur charges. The script indexes a short curry recipe in a temporary LanceDB folder. Change the cooking time and check the answer.
 
@@ -75,7 +62,9 @@ uv pip install lancedb openai
 python cookbook/90_models/groq/knowledge.py
 ```
 
-### 9. Run Agent that analyzes an image
+## Read a receipt
+
+The script sends a bundled receipt to Groq. Compare the prices with the original.
 
 ```shell
 python cookbook/90_models/groq/image_agent.py
@@ -86,6 +75,7 @@ python cookbook/90_models/groq/image_agent.py
 Set `GROQ_API_KEY` for an account with access to the models in these examples. Model calls and hosted tools can incur charges.
 
 ```shell
+uv pip install ddgs yfinance
 python cookbook/90_models/groq/browser_search.py
 python cookbook/90_models/groq/agent_team.py
 python cookbook/90_models/groq/reasoning_agent.py

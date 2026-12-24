@@ -1,37 +1,35 @@
-"""Please install dependencies using:
-uv pip install openai ddgs newspaper4k lxml_html_clean agno
-"""
+"""Search for two articles and compare what the sources say."""
 
 import asyncio
+from argparse import ArgumentParser
 
 from agno.agent import Agent
 from agno.models.groq import Groq
-from agno.tools.newspaper4k import Newspaper4kTools
 from agno.tools.websearch import WebSearchTools
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=Groq(id="openai/gpt-oss-120b"),
-    tools=[WebSearchTools(), Newspaper4kTools()],
-    description="You are a senior NYT researcher writing an article on a topic.",
-    instructions=[
-        "For a given topic, search for the top 5 links.",
-        "Then read each URL and extract the article text, if a URL isn't available, ignore it.",
-        "Analyse and prepare an NYT worthy article based on the information.",
-    ],
-    markdown=True,
-    add_datetime_to_context=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Sync + Streaming ---
-    agent.print_response("Simulation theory", stream=True)
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("--async", dest="use_async", action="store_true")
+    args = parser.parse_args()
 
-    # --- Async + Streaming ---
-    asyncio.run(agent.aprint_response("Simulation theory", stream=True))
+    # Newspaper creates its cache directories when imported.
+    from agno.tools.newspaper4k import Newspaper4kTools
+
+    agent = Agent(
+        model=Groq(id="openai/gpt-oss-120b"),
+        tools=[
+            WebSearchTools(include_tools=["web_search"]),
+            Newspaper4kTools(article_length=4000),
+        ],
+        instructions="""\
+Search for two articles on the topic. Read each article before citing it.
+Compare their claims in one paragraph and include the links.
+Tell me if a source is unavailable.
+""",
+        tool_call_limit=4,
+    )
+    prompt = "What evidence do researchers cite for and against simulation theory?"
+    if args.use_async:
+        asyncio.run(agent.aprint_response(prompt, stream=True))
+    else:
+        agent.print_response(prompt, stream=True)

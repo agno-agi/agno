@@ -119,3 +119,20 @@ Session examples ran in both environments.
 - `python cookbook/90_models/groq/reasoning_agent.py` — The second GPT-OSS request included the first stage’s response text.
 - `python cookbook/90_models/groq/research_agent_exa.py` — Verified two searches with auto mode and a 90-day filter. Each run saved a separate temporary report. Missing search credentials stopped before directory creation.
 - `python cookbook/90_models/groq/research_agent_seltz.py` — Verified two searches with a substitute Seltz SDK and five results requested per query. Each run saved a separate temporary report. Missing search credentials stopped before directory creation.
+
+## 2026-12-24 · Provider guides
+
+Development and demo environments both passed the imports and commands below with local responses, a temporary working directory and network access blocked. The command format is `python cookbook/90_models/groq/FILE.py` with one option combination per run. Direct runs can incur charges. The tests used Groq 1.7.0, local search and article fixtures, temporary SQLite and LanceDB databases and fixed embeddings. Storage and knowledge ran twice. The recording tests used a URL and an inert byte marker. No audio was fetched, generated or played. Credentials, live data, provider access and response quality remain unverified.
+
+| Script | Modes checked | Status | Observed offline |
+| --- | --- | --- | --- |
+| [basic.py](basic.py) | default, `--stream`, `--async`, `--async --stream` | PASS | All four modes sent one request per invocation. |
+| [tool_use.py](tool_use.py) | default, `--async` | PASS | Both streaming modes returned a web search result and article text to the model. Importing the script created no Newspaper cache. |
+| [db.py](db.py) | default | PASS | Two fresh databases each recorded two turns. The second request included the first meeting location. |
+| [knowledge.py](knowledge.py) | default | PASS | Both fresh LanceDB indexes retrieved the recipe and included the cooking time in the Groq request. |
+| [metrics.py](metrics.py) | default | PASS | The tool request and answer each had 13 fixture tokens. The run reported 26. |
+| [browser_search.py](browser_search.py) | default | PASS | The GPT-OSS request included the hosted browser tool. |
+| [structured_output.py](structured_output.py) | default | PASS | JSON mode was selected and the result parsed as a MovieScript. |
+| [translation_agent.py](translation_agent.py) | `path/to/recording.mp3` | PASS | Inert bytes reached the translation endpoint after one OpenAI tool call. No audio was generated or played. |
+| [transcription_agent.py](transcription_agent.py) | default | PASS | The transcription endpoint received only the URL and request options. No recording was fetched or played. |
+| [image_agent.py](image_agent.py) | default | PASS | The request contained the bundled JPEG and the answer appeared in the terminal. |
