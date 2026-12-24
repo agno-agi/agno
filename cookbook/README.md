@@ -10,7 +10,7 @@ Hundreds of examples. Copy, paste, run.
 
 **Want to build something complete?** Browse [examples](./examples) — small products you can run and point your AI apps at. Two files per folder: one builds the agent and serves it, `test.py` drives it from the command line.
 
-**Want to explore a particular topic?** Find your use case below.
+**Following a guide?** Find the [runnable documentation examples](./99_docs) or look up a page in the [example index](./99_docs/INDEX.md).
 
 ---
 
@@ -102,17 +102,18 @@ Check cookbook Python structure pattern:
 python3 cookbook/scripts/check_cookbook_pattern.py --base-dir cookbook/00_quickstart
 ```
 
-Run a folder of cookbooks non-interactively (uses `.venvs/demo/bin/python` unless you pass `--python-bin`):
+Preview the reviewed examples in a folder before you run them. The runner skips
+unlisted scripts and excludes paid model calls from the default batch.
 
 ```bash
-python3 cookbook/scripts/cookbook_runner.py cookbook/00_quickstart
+python cookbook/scripts/cookbook_runner.py cookbook/05_agent_os/30_company --dry-run
+python cookbook/scripts/cookbook_runner.py cookbook/05_agent_os/30_company --batch --json-report .context/cookbook-run.json
 ```
 
-Write machine-readable run report:
-
-```bash
-python3 cookbook/scripts/cookbook_runner.py cookbook/00_quickstart --json-report .context/cookbook-run.json
-```
+Add `--include-models` to both commands to include reviewed model examples.
+Running a specific Python file bypasses the batch list. Check the folder README
+for prerequisites and side effects. See the [runner guide](./scripts/README.md)
+for selection rules and test reports.
 
 ---
 

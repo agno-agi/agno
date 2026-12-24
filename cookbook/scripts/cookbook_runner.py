@@ -1,18 +1,15 @@
-"""Run cookbook scripts and report what passed.
+"""Preview or run cookbook examples.
 
-Cookbooks make real model calls, so a full folder is slow and expensive. This
-runner exists to make that survivable: it CAPTURES each script's output so a
-failure can be triaged from the report instead of by scrolling the terminal,
-shows live progress, and can run several scripts at once.
-
-    python cookbook/scripts/cookbook_runner.py cookbook/environments/_00_quickstart
-    python cookbook/scripts/cookbook_runner.py cookbook/environments -r --concurrency 4
-    python cookbook/scripts/cookbook_runner.py cookbook/environments -r --pattern basic.py
+Preview a folder with --dry-run. Use --batch for reviewed local examples
+and add --include-models to allow paid calls. Passing one Python file runs
+it directly, even if it is outside the reviewed list. Review its effects first.
 """
 
 from __future__ import annotations
 
+import ast
 import json
+import re
 import subprocess
 import sys
 import time
@@ -34,16 +31,27 @@ from rich.progress import (
     TimeElapsedColumn,
 )
 from rich.table import Table
+from rich.text import Text
 
-SKIP_FILE_NAMES = {"__init__.py", "__main__.py"}
-# `data` holds fixtures and generated exports, never runnable examples.
-SKIP_DIR_NAMES = {"__pycache__", "data"}
+if __package__:
+    from .check_cookbook_pattern import ImportCalls, is_main_guard
+else:
+    from check_cookbook_pattern import ImportCalls, is_main_guard
+
+COOKBOOK = Path(__file__).resolve().parents[1]
+BATCH_FILE = Path(__file__).with_name("batch.txt")
+# Agno can log a failed run and still return normally to the example.
+RUN_ERROR = re.compile(
+    r"^[ \t]*ERROR[ \t]+(?:Error in (?:Agent|Team(?: task)?) run(?: \([^)]+\))?:"
+    r"|Error creating eval run:|(?:API connection error|Model authentication error|Error) from OpenAI API:).*",
+    re.MULTILINE,
+)
 # Enough tail to hold a traceback and the failing assertion, without pasting a
 # whole rollout transcript into the report.
 FAILURE_TAIL_LINES = 40
 
 console = Console()
-app = typer.Typer(add_completion=False, help=__doc__)
+app = typer.Typer(add_completion=False)
 
 
 @dataclass
@@ -69,16 +77,119 @@ def resolve_python(python_bin: Optional[str]) -> str:
     return demo.as_posix() if demo.exists() else sys.executable
 
 
-def discover(directory: Path, recursive: bool, pattern: Optional[str]) -> List[Path]:
+def read_batch() -> dict[Path, tuple[str, str]]:
+    entries = {}
+    for number, line in enumerate(
+        BATCH_FILE.read_text(encoding="utf-8").splitlines(), 1
+    ):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        fields = line.split(maxsplit=2)
+        if len(fields) != 3 or fields[0] not in {"local", "model"}:
+            raise ValueError(
+                f"{BATCH_FILE}:{number}: expected local/model, path and description"
+            )
+        mode, name, note = fields
+        path = Path(name)
+        if (
+            path.is_absolute()
+            or ".." in path.parts
+            or path.suffix != ".py"
+            or path in entries
+        ):
+            raise ValueError(f"{BATCH_FILE}:{number}: invalid or duplicate path {name}")
+        entries[path] = (mode, note)
+    return entries
+
+
+def _skip_reason(path: Path) -> Optional[str]:
+    """Reject common mistakes even for a listed file. Review still matters."""
+    if any(re.fullmatch(r"(?:\d+_)?_?archives?", part) for part in path.parts):
+        return "archive"
+    if any(part in {"scripts", "tests", "data", "__pycache__"} for part in path.parts):
+        return "tooling, tests or data"
+    if path.name.startswith("test_") or path.name.endswith("_test.py"):
+        return "test"
+    if re.match(r"^_(?!\d)", path.name) or path.name in {"helpers.py", "utils.py"}:
+        return "support module"
+    if path.name == "server.py" or path.name.endswith("_server.py"):
+        return "server"
+    return None
+
+
+def _check_entry(script: Path, mode: str) -> Optional[str]:
+    try:
+        tree = ast.parse(script.read_bytes(), filename=str(script))
+    except (OSError, SyntaxError, ValueError) as exc:
+        return f"cannot parse script ({exc})"
+    if not any(is_main_guard(stmt) for stmt in tree.body):
+        return "missing main guard"
+    visitor = ImportCalls()
+    visitor.visit(tree)
+    if visitor.calls:
+        return "work at import time"
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+        if name in {
+            "input",
+            "ask",
+            "serve",
+            "cli_app",
+            "TestClient",
+            "ASGITransport",
+            "drop",
+            "drop_table",
+        }:
+            return f"requires individual review ({name})"
+        if mode == "local" and name in {
+            "Agent",
+            "Team",
+            "Workflow",
+            "print_response",
+            "aprint_response",
+            "run_rollouts",
+        }:
+            return f"possible model call ({name})"
+    return None
+
+
+@dataclass
+class Selection:
+    script: Path
+    selected: bool
+    reason: str
+
+
+def discover(
+    directory: Path, recursive: bool, pattern: Optional[str], include_models: bool
+) -> list[Selection]:
+    entries = read_batch()
     walker = directory.rglob("*.py") if recursive else directory.glob("*.py")
-    found = [
-        path
-        for path in walker
-        if path.name not in SKIP_FILE_NAMES
-        and not any(part in SKIP_DIR_NAMES for part in path.parts)
-        and (pattern is None or fnmatch(path.name, pattern))
-    ]
-    return sorted(found)
+    plan = []
+    for script in sorted(walker):
+        if pattern is not None and not fnmatch(script.name, pattern):
+            continue
+        if script.is_symlink() or not script.is_file():
+            plan.append(Selection(script, False, "not a regular file or is a symlink"))
+            continue
+        try:
+            path = script.resolve().relative_to(COOKBOOK)
+        except ValueError:
+            plan.append(Selection(script, False, "outside cookbook"))
+            continue
+        reason = _skip_reason(path)
+        if reason or path not in entries:
+            plan.append(Selection(script, False, reason or "not in batch.txt"))
+            continue
+        mode, note = entries[path]
+        reason = _check_entry(script, mode)
+        if not reason and mode == "model" and not include_models:
+            reason = f"needs --include-models ({note})"
+        plan.append(Selection(script, reason is None, reason or f"{mode} - {note}"))
+    return plan
 
 
 def _as_text(value: object) -> str:
@@ -114,8 +225,10 @@ def run_once(script: Path, python_bin: str, timeout: int) -> Result:
             # -u keeps the child's stdout unbuffered: without it a timed-out
             # script's partial output dies with the kill, and a timeout is
             # exactly when you want to see how far it got.
-            [python_bin, "-u", script.as_posix()],
+            [python_bin, "-u", "--", script.as_posix()],
+            stdin=subprocess.DEVNULL,
             capture_output=True,
+            errors="replace",
             text=True,
             timeout=timeout if timeout > 0 else None,
             check=False,
@@ -140,15 +253,18 @@ def run_once(script: Path, python_bin: str, timeout: int) -> Result:
         )
 
     duration = round(time.perf_counter() - start, 2)
-    combined = _as_text(completed.stdout) + _as_text(completed.stderr)
-    if completed.returncode == 0:
+    combined = _as_text(completed.stdout) + "\n" + _as_text(completed.stderr)
+    logged = RUN_ERROR.search(re.sub(r"\x1b\[[\d;]*m", "", combined))
+    if completed.returncode == 0 and not logged:
         return Result(script.as_posix(), "PASS", 0, duration)
     return Result(
         script=script.as_posix(),
         status="FAIL",
         returncode=completed.returncode,
         duration_seconds=duration,
-        error=_first_exception_line(combined),
+        error=logged.group().strip()[:200]
+        if logged
+        else _first_exception_line(combined),
         output_tail=combined.splitlines()[-FAILURE_TAIL_LINES:],
     )
 
@@ -183,7 +299,7 @@ def render_summary(results: List[Result], root: Path) -> None:
             name,
             f"[{style}]{result.status}[/{style}]{retry_note}",
             f"{result.duration_seconds}s",
-            result.error or "",
+            Text(result.error or ""),
         )
     console.print(table)
 
@@ -198,13 +314,26 @@ def render_summary(results: List[Result], root: Path) -> None:
     for result in failed:
         console.print(f"\n[red]{'-' * 70}[/red]\n[red]{result.script}[/red]")
         for line in result.output_tail:
-            console.print(f"  {line}", highlight=False)
+            console.print(f"  {line}", highlight=False, markup=False)
 
 
-@app.command()
+@app.command(help=__doc__)
 def main(
-    directory: Path = typer.Argument(
-        ..., exists=True, file_okay=False, help="Folder of cookbooks to run."
+    target: Path = typer.Argument(
+        ..., exists=True, help="Folder to preview or batch, or one explicit .py file."
+    ),
+    dry_run: bool = typer.Option(
+        False,
+        "--dry-run",
+        help="Show selected and skipped files with reasons. Run nothing.",
+    ),
+    batch: bool = typer.Option(
+        False, "--batch", help="Run reviewed local examples from batch.txt."
+    ),
+    include_models: bool = typer.Option(
+        False,
+        "--include-models",
+        help="Include reviewed model examples in a folder selection. May incur charges.",
     ),
     recursive: bool = typer.Option(
         False, "--recursive", "-r", help="Include subfolders."
@@ -216,7 +345,7 @@ def main(
         1, "--concurrency", "-c", min=1, help="Scripts to run at once."
     ),
     timeout_seconds: int = typer.Option(
-        1800, "--timeout-seconds", help="Per-script timeout. 0 disables."
+        1800, "--timeout-seconds", min=0, help="Per-script timeout. 0 disables."
     ),
     retries: int = typer.Option(
         0, "--retries", min=0, help="Retries for a failing script."
@@ -225,21 +354,55 @@ def main(
         None, "--python-bin", help="Defaults to .venvs/demo/bin/python."
     ),
     json_report: Optional[Path] = typer.Option(
-        None, "--json-report", help="Write machine-readable results."
+        None, "--json-report", help="Write machine-readable results after execution."
     ),
     list_only: bool = typer.Option(
         False, "--list", help="List what would run, then exit."
     ),
 ) -> None:
-    scripts = discover(directory, recursive, pattern)
-    if not scripts:
-        console.print(f"[yellow]No scripts found under {directory}[/yellow]")
-        raise typer.Exit(1)
+    if target.is_file():
+        if target.suffix != ".py" or target.is_symlink():
+            raise typer.BadParameter("Choose a regular .py file.")
+        if batch or include_models or recursive or pattern is not None:
+            raise typer.BadParameter(
+                "Folder options cannot be used with an explicit file."
+            )
+        directory = target.parent
+        plan = [
+            Selection(
+                target, True, "explicit file - may make paid calls or change data"
+            )
+        ]
+    else:
+        if not (batch or dry_run or list_only):
+            raise typer.BadParameter(
+                "Preview a folder with --dry-run or run reviewed examples with --batch."
+            )
+        directory = target
+        try:
+            plan = discover(directory, recursive, pattern, include_models)
+        except (OSError, ValueError) as exc:
+            raise typer.BadParameter(str(exc)) from exc
 
+    scripts = [item.script for item in plan if item.selected]
+    skipped = [item for item in plan if not item.selected]
+    if dry_run:
+        for item in plan:
+            action = "RUN" if item.selected else "SKIP"
+            typer.echo(f"{action} {item.script} ({item.reason})")
+        typer.echo(
+            f"Dry run: {len(scripts)} selected, {len(skipped)} skipped. No scripts executed."
+        )
+        return
     if list_only:
         for script in scripts:
-            console.print(script.as_posix())
-        raise typer.Exit(0)
+            typer.echo(script.as_posix())
+        return
+    if not scripts:
+        typer.echo("No eligible scripts. Use --dry-run to see why.", err=True)
+        raise typer.Exit(1)
+    if skipped:
+        typer.echo(f"Skipped {len(skipped)} files. Use --dry-run for details.")
 
     interpreter = resolve_python(python_bin)
     console.print(
@@ -294,6 +457,9 @@ def main(
                 "failed": sum(1 for item in results if item.status == "FAIL"),
                 "timed_out": sum(1 for item in results if item.status == "TIMEOUT"),
             },
+            "skipped": [
+                {"script": str(item.script), "reason": item.reason} for item in skipped
+            ],
             "results": [asdict(item) for item in results],
         }
         json_report.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")

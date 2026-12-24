@@ -1,0 +1,6 @@
+# Mode, path relative to cookbook/, and expected effects. Review before adding.
+local 05_agent_os/30_company/01_manage_goals.py Temporary SQLite database
+local 05_agent_os/30_company/02_manage_projects.py Temporary SQLite database
+model 02_agents/01_quickstart/agent_with_instructions.py OpenAI response
+model 02_agents/01_quickstart/basic_agent.py OpenAI response
+model environments/_00_quickstart/_01_first_env.py OpenAI rollouts (16 attempts)

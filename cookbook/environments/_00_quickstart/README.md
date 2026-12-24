@@ -30,11 +30,14 @@ One file:
 python cookbook/environments/_00_quickstart/_01_first_env.py
 ```
 
-The whole folder, in order, with the shared runner:
+Preview and run the reviewed examples from [the batch list](../../scripts/batch.txt).
+The first environment makes 16 attempts and uses paid model calls.
 
 ```bash
 python cookbook/scripts/cookbook_runner.py cookbook/environments/_00_quickstart \
-    --batch --timeout-seconds 1800 --json-report /tmp/quickstart.json
+    --dry-run --include-models
+python cookbook/scripts/cookbook_runner.py cookbook/environments/_00_quickstart \
+    --batch --include-models --timeout-seconds 1800 --json-report /tmp/quickstart.json
 ```
 
 Each file makes real model calls, so `OPENAI_API_KEY` must be set and a full
