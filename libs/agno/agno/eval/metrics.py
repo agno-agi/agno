@@ -49,7 +49,7 @@ class Metric:
 
     def _summarize(self, values: Sequence[Optional[float]], *, gate: bool, require_all: bool = False) -> MetricResult:
         observed = [v for v in values if v is not None]
-        value = self.aggregate(observed)
+        value = self.aggregate(observed) if observed else None
         passed = None
         if gate and self.threshold is not None:
             passed = (
