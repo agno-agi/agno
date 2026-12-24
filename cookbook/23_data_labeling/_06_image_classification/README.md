@@ -19,11 +19,11 @@ text on the image), use [`_07_image_extraction/`](../_07_image_extraction/).
 
 ## Run
 
+Install `agno google-genai httpx` and set `GOOGLE_API_KEY`. These commands use remote samples and can incur charges. Run from the repository root.
+
+The basic script labels one public image per run. Try `--sample krakow` to change the scene, or choose `gallery1` or `gallery2`. Look for a single label.
+
 ```bash
 python cookbook/23_data_labeling/_06_image_classification/basic.py
 python cookbook/23_data_labeling/_06_image_classification/multilabel.py
 ```
-
-Requires `GOOGLE_API_KEY`. The samples use stable public image URLs
-(Google sample assets and the agno public S3 bucket) - swap in your own
-image URLs or local paths in the `Image(...)` call.

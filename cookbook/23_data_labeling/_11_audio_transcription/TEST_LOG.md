@@ -41,3 +41,13 @@ Tested 2026-07-18 against `gemini-3.5-flash`, agno 2.7.4.
 **Result:** 25 segments returned from 0.0 to 116.0 with monotonically non-decreasing times, e.g. [0.0, 2.1] "How many people are there in your family?". Known model quirk observed: past the one-minute mark the model flattens mm:ss into decimal (59.3 jumps to 103.3, i.e. 1:03.3 read as 103.3 seconds), so absolute values after 60s are inflated while ordering stays correct.
 
 ---
+
+### basic.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/23_data_labeling/_11_audio_transcription/basic.py` twice in development and demo with placeholder bytes and simulated Gemini output.
+
+**Result:** The request contained the expected audio type and printed the sample transcript. A simulated 404 stopped before the model call. No downloads or live model requests were made.
+
+---

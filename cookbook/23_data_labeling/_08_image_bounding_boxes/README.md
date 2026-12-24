@@ -32,10 +32,12 @@ Multiply by the actual image width/height to get pixel coordinates.
 
 ## Run
 
+Install `agno google-genai httpx` and set `GOOGLE_API_KEY`. These commands use remote samples and can incur charges. Run from the repository root.
+
+The basic script sends one public image. It checks that the right and bottom edges stay inside the image. Compare the output with the multi-object version.
+
 ```bash
 python cookbook/23_data_labeling/_08_image_bounding_boxes/basic.py
 python cookbook/23_data_labeling/_08_image_bounding_boxes/with_confidence.py
 python cookbook/23_data_labeling/_08_image_bounding_boxes/multi_object.py
 ```
-
-Requires `GOOGLE_API_KEY`.

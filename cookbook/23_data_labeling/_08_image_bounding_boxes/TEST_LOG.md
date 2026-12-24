@@ -41,3 +41,13 @@ Tested 2026-07-18 against `gemini-3.5-flash`, agno 2.7.4.
 **Result:** Box returned with `confidence='high'`: `label='the main subject'`, `x=0.354`, `y=0.115`, `width=0.332`, `height=0.521` — nearly identical to the basic.py box, with the same prompt-echo label quirk.
 
 ---
+
+### basic.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/23_data_labeling/_08_image_bounding_boxes/basic.py` twice in development and demo with placeholder bytes and simulated Gemini output.
+
+**Result:** The script accepted a box ending at the image boundary and rejected one extending below the image. No downloads or live model requests were made.
+
+---

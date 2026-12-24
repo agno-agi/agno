@@ -20,10 +20,12 @@ For typed call/meeting fields rather than a raw transcript, see
 
 ## Run
 
+Install `agno google-genai httpx` and set `GOOGLE_API_KEY`. These commands use remote samples and can incur charges. Run from the repository root.
+
+The basic script downloads a spoken MP3 sample and sends it to Gemini. Look for the words in the recording. Compare with the speaker turns variant.
+
 ```bash
 python cookbook/23_data_labeling/_11_audio_transcription/basic.py
 python cookbook/23_data_labeling/_11_audio_transcription/with_diarization.py
 python cookbook/23_data_labeling/_11_audio_transcription/with_timestamps.py
 ```
-
-Requires `GOOGLE_API_KEY`.

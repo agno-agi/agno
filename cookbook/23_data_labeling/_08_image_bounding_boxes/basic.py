@@ -1,58 +1,33 @@
-"""
-Image Bounding Boxes - Basic
-============================
+"""Return the main subject and its location within a picture."""
 
-Detect a single object in an image and return its bounding box. The model
-emits normalized coordinates so the result is resolution-independent.
-"""
-
-from agno.agent import Agent, RunOutput
+from agno.agent import Agent
 from agno.media import Image
 from pydantic import BaseModel, Field
-from rich.pretty import pprint
 
 
-# ---------------------------------------------------------------------------
-# Schema
-# ---------------------------------------------------------------------------
 class BoundingBox(BaseModel):
-    label: str = Field(..., description="What the box contains")
-    x: float = Field(..., ge=0.0, le=1.0, description="Top-left x in [0, 1]")
-    y: float = Field(..., ge=0.0, le=1.0, description="Top-left y in [0, 1]")
-    width: float = Field(..., ge=0.0, le=1.0, description="Width in [0, 1]")
-    height: float = Field(..., ge=0.0, le=1.0, description="Height in [0, 1]")
+    label: str
+    x: float = Field(ge=0, le=1, description="Left edge as a fraction of image width")
+    y: float = Field(ge=0, le=1, description="Top edge as a fraction of image height")
+    width: float = Field(gt=0, le=1, description="Fraction of image width")
+    height: float = Field(gt=0, le=1, description="Fraction of image height")
 
 
-# ---------------------------------------------------------------------------
-# Agent Instructions
-# ---------------------------------------------------------------------------
-instructions = """\
-Locate the main subject of the image and return its bounding box in
-normalized coordinates. Coordinates are relative to the full image:
-- x, y: top-left corner, each in [0, 1]
-- width, height: size, each in [0, 1]
-
-The box should be tight: include the subject and exclude as much background
-as possible without clipping the subject.
-"""
-
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-agent = Agent(
-    model="google:gemini-3.5-flash",
-    instructions=instructions,
-    output_schema=BoundingBox,
-)
-
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    url = "https://www.gstatic.com/webp/gallery/2.jpg"
-    run: RunOutput = agent.run(
-        "Locate the main subject of this image.", images=[Image(url=url)]
+    agent = Agent(
+        model="google:gemini-3.5-flash",
+        instructions="""\
+Fit a box tightly around the main subject. Measure from the top left.
+Use values from 0 to 1 relative to the full image dimensions.
+""",
+        output_schema=BoundingBox,
     )
-    pprint({"url": url, "result": run.content})
+    image = Image(url="https://www.gstatic.com/webp/gallery/2.jpg")
+    result = agent.run("Locate the main subject.", images=[image])
+    result.raise_for_status()
+    box = result.content
+    if not isinstance(box, BoundingBox):
+        raise ValueError("Expected a bounding box.")
+    if box.x + box.width > 1 or box.y + box.height > 1:
+        raise ValueError("The box extends beyond the image.")
+    print(box.model_dump_json(indent=2))

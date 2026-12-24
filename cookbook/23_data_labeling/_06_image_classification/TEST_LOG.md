@@ -30,3 +30,13 @@ Tested 2026-07-18 against `gemini-3.5-flash`, agno 2.7.4.
 **Result:** krakow_mariacki.jpg -> `['outdoor', 'nighttime', 'architecture']`; elephants/giraffes/zebras sunset -> `['outdoor', 'daytime', 'nature']`. Both tag sets coherent with image content; each run returned a validated `Tagging` object; per-image latency 2.8-5.6s.
 
 ---
+
+### basic.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/23_data_labeling/_06_image_classification/basic.py` twice in development and demo with placeholder bytes and simulated Gemini output.
+
+**Result:** All four sample options selected distinct URLs and returned a scene label. No downloads or live model requests were made.
+
+---
