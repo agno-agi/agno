@@ -107,3 +107,33 @@ The development environment supplied A2A 1.x, AG-UI and Slack Bolt. The demo env
 No network service, real bot, model, search provider, market feed or media tool ran. The checks used synthetic local request signatures and tested the application routes. Public callback registration and message delivery remain unverified. Database persistence used SQLite only. PostgreSQL, vector storage, MCP, provider access and charges remain unverified.
 
 Ruff formatting, lint and import order, scoped mypy and the cookbook pattern check passed for the 12 scripts.
+
+### agentos_knowledge.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/99_docs/agent_os/agentos_knowledge.py` in both environments with SQLite and Chroma substituting for PostgreSQL and pgvector. Embedding responses were simulated.
+
+**Result:** A missing URL stopped setup. The empty start and two seeded starts returned both expected knowledge IDs. The review policy and release FAQ stayed in separate stores without duplicates.
+
+---
+
+### registry_app.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/99_docs/agent_os/registry_app.py` in both environments through the local API with SQLite and Chroma substituting for PostgreSQL and pgvector.
+
+**Result:** The registry returned all eleven resource categories, including the triage workflow. Filtering returned the calculator and web search tools. The urgency check distinguished sample inputs. No model or search calls.
+
+---
+
+### scheduler_app.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/99_docs/agent_os/scheduler_app.py` in both environments using a temporary SQLite scheduler and in-process HTTP.
+
+**Result:** The scheduler started and stopped. The client created, read and deleted a weekly schedule. Only ticket 42 exceeded seven days in the sample tool. No live model call, PostgreSQL server or scheduled execution was tested.
+
+---

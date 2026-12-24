@@ -150,3 +150,55 @@ curl -fsS http://127.0.0.1:7777/agents/workshop-assistant/runs \
 ```
 
 Look for the Cedar room at 10 am. Try an Agno question to use the documentation tools. For web research, change the run path to `/teams/research-team/runs` and ask for a three-point comparison with source links.
+
+## Manage two stores, a registry or a schedule
+
+Use one server at a time. Each requires a dedicated PostgreSQL database. Set `AGENTOS_DEMO_DB_URL` to its `postgresql+psycopg://` connection URL. Enable pgvector for the knowledge and registry examples. Startup can create tables. Set `OPENAI_API_KEY` for embeddings, model calls and scheduled runs. Changes persist between launches.
+
+```bash
+uv pip install -e 'libs/agno[os,postgres,pgvector,scheduler]' openai ddgs
+```
+
+### Separate knowledge stores
+
+[Manage Knowledge](https://docs.agno.com/agent-os/knowledge/manage-knowledge) uses [agentos_knowledge.py](agentos_knowledge.py). The optional `--seed` writes two notes using paid embeddings. Omit it to start without adding the samples.
+
+```bash
+python cookbook/99_docs/agent_os/agentos_knowledge.py --seed
+```
+
+In another terminal, run `curl -fsS http://127.0.0.1:7777/config`. Look for `documents_knowledge` and `faq_knowledge` in `knowledge.knowledge_instances`. List each store with its ID. Compare the review policy with the release FAQ.
+
+```bash
+KNOWLEDGE_ID="paste-one-store-id"
+curl -fsS "http://127.0.0.1:7777/knowledge/content?knowledge_id=$KNOWLEDGE_ID"
+```
+
+### Support catalog
+
+[The Registry guide](https://docs.agno.com/agent-os/studio/registry) uses [registry_app.py](registry_app.py). Inspect the resources Studio authors can select. The support article store starts empty.
+
+```bash
+python cookbook/99_docs/agent_os/registry_app.py
+```
+
+In a second terminal, look for `calculator` and `websearch`. Change `tool` to `workflow` to find the triage workflow.
+
+```bash
+curl -fsS 'http://127.0.0.1:7777/registry?resource_type=tool'
+```
+
+### Weekly ticket review
+
+[The Scheduler guide](https://docs.agno.com/agent-os/scheduler/overview) uses [scheduler_app.py](scheduler_app.py). Use an empty database. The poller can run previously saved schedules and incur charges. The script registers an agent and a sample ticket tool. It creates no schedule by itself.
+
+```bash
+python cookbook/99_docs/agent_os/scheduler_app.py
+```
+
+In a second terminal, try a single paid request before creating a weekly schedule. Expect ticket 42. Change the threshold to one day and look for both tickets. Disable any recurring schedule you create in the guide.
+
+```bash
+curl -fsS http://127.0.0.1:7777/agents/ticket-review/runs \
+  -F 'message=List only tickets open for more than seven days.' -F stream=false
+```
