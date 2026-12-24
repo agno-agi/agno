@@ -1,5 +1,25 @@
 # Test Log: 23_skills
 
+### basic.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/23_skills/basic.py`. Run the server, then repeat the command with `--demo`.
+
+**Result:** In development and demo, the real HTTP run loaded the ticket instructions, executed the bundled script once and returned its JSON. The read-only control returned source without execution. Model responses were simulated. The host inventory skill was absent from both requests.
+
+---
+
+### sample_skills/ticket-summary/scripts/count_tickets.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/23_skills/sample_skills/ticket-summary/scripts/count_tickets.py`. Count the three sample tickets locally.
+
+**Result:** Both interpreters printed JSON with two open tickets and one closed. AgentOS received the same counts with exit code zero.
+
+---
+
 Tested on 2026-07-24 against Agno source commit
 `45bfff9f2aa6ec11b7386c3cd3bf6d1141d005dc`.
 
