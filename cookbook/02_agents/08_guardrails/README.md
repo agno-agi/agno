@@ -18,6 +18,18 @@ Examples for input/output safety checks and policy enforcement.
 ## Run
 - `.venvs/demo/bin/python cookbook/02_agents/<directory>/<file>.py`
 
+## Block or mask an email address
+
+Use only synthetic inputs. Set `OPENAI_API_KEY` in an activated virtual environment. Masking allows the request to reach the model and can incur charges.
+
+```bash
+uv pip install -U agno openai
+python cookbook/02_agents/08_guardrails/pii_detection.py
+python cookbook/02_agents/08_guardrails/pii_detection.py --mask
+```
+
+The first command stops before the model call and returns `ERROR`. With `--mask`, the guardrail replaces the matching address with asterisks before the model sees the question. Look for a reply about correcting the receipt. The example sends no email. Pattern matching can miss personal details.
+
 ## Check a question for prompt injection
 
 Check a science question before the model runs.

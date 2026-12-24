@@ -1,5 +1,15 @@
 # Team guardrails
 
+### pii_detection.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/03_teams/18_guardrails/pii_detection.py`. Try the default command, then add `--mask`.
+
+**Result:** In both environments four kinds of synthetic data stopped before any model call. With masking enabled the intercepted model request contained asterisks and no raw address. The team delegated to the writer and returned its reply.
+
+---
+
 ### prompt_injection.py
 
 **Status:** PASS (offline, 24 December 2026)
