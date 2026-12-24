@@ -51,3 +51,23 @@ and `product-c`. That grid was rejected; `product-c` was replaced by the harder
 `product-d` boundary and K was raised to six before this PASS was recorded.
 
 ---
+
+### basic.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/22_environments/_11_export_provenance/basic.py` twice through the example entry point in development and demo.
+
+**Result:** The file and its sidecar contained one conversation and the sample policy identifier.
+
+---
+
+### inspect_sidecar.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/22_environments/_11_export_provenance/inspect_sidecar.py` twice through the example entry point in development and demo.
+
+**Result:** The answer 5 came from cartons attempt index 1. The row carried score 1.
+
+---
