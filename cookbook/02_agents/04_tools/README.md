@@ -17,3 +17,17 @@ Examples for callable tool factories, tool choice, and tool call limits.
 
 ## Run
 - `.venvs/demo/bin/python cookbook/02_agents/04_tools/<file>.py`
+
+## Choose members from session state
+
+Run from the Agno repository root in an activated environment with `OPENAI_API_KEY` set. Each script below can make multiple paid model requests. Use sample data.
+
+```bash
+uv pip install -e libs/agno openai
+```
+
+[03_team_callable_members.py](03_team_callable_members.py) · Choose a writer or a research and writing team from each run's state. The first request offers only Writer. The second offers Researcher and Writer. Change needs_research to see the member list change.
+
+```bash
+python cookbook/02_agents/04_tools/03_team_callable_members.py
+```

@@ -38,3 +38,23 @@ If a tool pauses for confirmation, Agno leaves the context message out of the sa
 - compaction/team_compaction_events.py - Stream `TeamCompactionStarted` / `TeamCompactionCompleted` and show what was reclaimed.
 - compaction/team_compaction_searchable_archive.py - Let the team leader search the history that was compacted away.
 - compaction/team_compaction_members.py - Compact a member's own history with a `compaction` on the member.
+
+## Compare examples with earlier tool calls
+
+Run from the Agno repository root in an activated environment with `OPENAI_API_KEY` set. Each script below can make multiple paid model requests. Use sample data. Any session data here lasts only for the current process.
+
+```bash
+uv pip install -e libs/agno openai
+```
+
+[few_shot_learning.py](few_shot_learning.py) · Give a support team examples of when to troubleshoot and when to escalate. Compare a first request with a follow-up that names a troubleshooting step. Change the sample replies and look for the new style.
+
+```bash
+python cookbook/03_teams/09_context_management/few_shot_learning.py
+```
+
+[filter_tool_calls_from_history.py](filter_tool_calls_from_history.py) · Limit the delegation calls replayed from earlier team requests. Each delegation is a tool call by the leader. With one delegation per request, expect one earlier call in the third context and three in storage. Try a limit of zero.
+
+```bash
+python cookbook/03_teams/09_context_management/filter_tool_calls_from_history.py
+```

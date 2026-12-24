@@ -1,54 +1,27 @@
-"""
-Tool Call Metrics
-=============================
-
-Demonstrates tool execution timing metrics.
-Each tool call records start_time, end_time, and duration.
-"""
+"""Compare model usage with tool timings for two local inventory lookups."""
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIChat
-from agno.tools.yfinance import YFinanceTools
-from rich.pretty import pprint
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
+
+def units_available(product: str) -> int:
+    """Return the available quantity in the sample inventory."""
+    return {"notebooks": 8, "folders": 21}.get(product.lower(), 0)
+
+
 agent = Agent(
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    tools=[YFinanceTools()],
-    markdown=True,
+    model="openai:gpt-6.1-terra",
+    tools=[units_available],
+    instructions="Call units_available once for each product. Report both counts.",
 )
 
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    run_output = agent.run("What is the stock price of AAPL and NVDA?")
-
-    # Run-level metrics show total tokens across all model calls
-    print("=" * 50)
-    print("RUN METRICS")
-    print("=" * 50)
-    pprint(run_output.metrics)
-
-    # Each tool call in the run carries its own timing metrics
-    print("=" * 50)
-    print("TOOL CALL METRICS")
-    print("=" * 50)
-    if run_output.tools:
-        for tool_call in run_output.tools:
-            print(f"Tool: {tool_call.tool_name}")
-            if tool_call.metrics:
-                pprint(tool_call.metrics)
-            print("-" * 40)
-
-    # Per-model breakdown from details
-    print("=" * 50)
-    print("MODEL DETAILS")
-    print("=" * 50)
-    if run_output.metrics and run_output.metrics.details:
-        for model_type, model_metrics_list in run_output.metrics.details.items():
-            print(f"\n{model_type}:")
-            for model_metric in model_metrics_list:
-                pprint(model_metric)
+    response = agent.run("How many notebooks and folders do we have?")
+    print(response.content)
+    for call in response.tools or []:
+        if call.metrics:
+            print(call.tool_name, call.tool_args, "seconds", call.metrics.duration)
+    if response.metrics:
+        print("Run tokens", response.metrics.total_tokens)
+        for role, models in (response.metrics.details or {}).items():
+            for model in models:
+                print(role, model.id, "tokens", model.total_tokens)

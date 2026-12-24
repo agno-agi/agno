@@ -1,3 +1,29 @@
+# Test log
+
+## 2026-12-24 · Compare two ways to save a preference
+
+Each command below identifies an entry point replayed twice in both the development and demo environments. The offline checks used temporary state and local model responses. Imports made no requests or `tmp/` directory. Ruff, scoped mypy and the pattern check passed. Live responses, timing and provider access remain unverified.
+
+### 02_team_with_agentic_memory.py
+
+**Status:** PASS (offline)
+
+**Description:** Let a team decide when to save a preference and recall it in a new session.
+
+`python cookbook/03_teams/06_memory/02_team_with_agentic_memory.py`
+
+**Result:** The team requested a memory update. The manager saved the hobby and the new session received it. A second user had no saved memory.
+
+### 01_team_with_memory_manager.py
+
+**Status:** PASS (offline)
+
+**Description:** Use a memory manager to extract preferences automatically after team runs.
+
+`python cookbook/03_teams/06_memory/01_team_with_memory_manager.py`
+
+**Result:** The manager automatically stored the hiking preference. It reached the next session for the same user. A second user had no saved memory.
+
 # Validation run 2026-02-15T01:00:30
 
 ### Pattern Check

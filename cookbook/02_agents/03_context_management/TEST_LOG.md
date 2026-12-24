@@ -1,5 +1,29 @@
 # Test Log -- 03_context_management
 
+## 2026-12-24 · Compare history with examples
+
+Each command below identifies an entry point replayed twice in both the development and demo environments. The offline checks used temporary state and local model responses. Imports made no requests or `tmp/` directory. Ruff, scoped mypy and the pattern check passed. Live responses, timing and provider access remain unverified.
+
+### filter_tool_calls_from_history.py
+
+**Status:** PASS (offline)
+
+**Description:** Compare past tool calls in a weather request with the full session history.
+
+`python cookbook/02_agents/03_context_management/filter_tool_calls_from_history.py`
+
+**Result:** Three calls were stored. The third request replayed exactly one earlier tool call without provider-side chaining.
+
+### few_shot_learning.py
+
+**Status:** PASS (offline)
+
+**Description:** Teach a support agent a reply pattern with two example conversations.
+
+`python cookbook/02_agents/03_context_management/few_shot_learning.py`
+
+**Result:** Both user and assistant message pairs reached the model before the new support question.
+
 ## 2026-12-24 · Offline prefetch checks
 
 Both development and demo environments imported this script without credentials or creating an agent or index. Each environment ran the example twice with network access blocked, fixed embeddings and scripted model responses. Chroma used distinct in-memory collections for the two runs. Live provider behavior and model decisions remain unverified.

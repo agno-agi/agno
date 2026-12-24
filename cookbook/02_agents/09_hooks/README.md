@@ -16,3 +16,17 @@ Examples for pre-hooks, post-hooks, tool hooks, and stream lifecycle hooks.
 
 ## Run
 - `.venvs/demo/bin/python cookbook/02_agents/09_hooks/<file>.py`
+
+## Review a budget question before answering
+
+Run from the Agno repository root in an activated environment with `OPENAI_API_KEY` set. Each script below can make multiple paid model requests. Use sample data. Expect validation errors for the rejected examples.
+
+```bash
+uv pip install -e libs/agno openai
+```
+
+[pre_hook_input.py](pre_hook_input.py) · Check a budget question with a second agent before answering it. Compare the accepted question with the vague, unrelated and unsafe examples. Check the returned statuses. A model can classify an input differently on another run.
+
+```bash
+python cookbook/02_agents/09_hooks/pre_hook_input.py
+```

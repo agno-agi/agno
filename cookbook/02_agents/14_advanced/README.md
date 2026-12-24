@@ -70,3 +70,17 @@ whichever form was used. A follow-up model is stored by identity only (`id`, `na
 `provider`), never with credentials or request headers; register the live model in a
 `Registry` to keep custom endpoints or connection settings when the component is
 recreated.
+
+## Read individual tool timings
+
+Run from the Agno repository root in an activated environment with `OPENAI_API_KEY` set. Each script below can make multiple paid model requests. Use sample data.
+
+```bash
+uv pip install -e libs/agno openai
+```
+
+[tool_call_metrics.py](tool_call_metrics.py) · Compare model usage with tool timings for two local inventory lookups. Look for separate calls for notebooks and folders, the overall token count and the per-model breakdown. Request just one product to compare.
+
+```bash
+python cookbook/02_agents/14_advanced/tool_call_metrics.py
+```

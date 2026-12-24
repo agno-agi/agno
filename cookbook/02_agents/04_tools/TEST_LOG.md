@@ -1,5 +1,19 @@
 # Test Log -- 04_tools
 
+## 2026-12-24 · Choose members from session state
+
+Each command below identifies an entry point replayed twice in both the development and demo environments. The offline checks used temporary state and local model responses. Imports made no requests or `tmp/` directory. Ruff, scoped mypy and the pattern check passed. Live responses, timing and provider access remain unverified.
+
+### 03_team_callable_members.py
+
+**Status:** PASS (offline)
+
+**Description:** Choose a writer or a research and writing team from each run's state.
+
+`python cookbook/02_agents/04_tools/03_team_callable_members.py`
+
+**Result:** The factory exposed one member then two. The writer received the researcher's findings on the second request.
+
 **Tested:** 2026-02-13
 **Environment:** .venvs/demo/bin/python, pgvector: running
 

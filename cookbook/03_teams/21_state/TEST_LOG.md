@@ -1,3 +1,19 @@
+# Test log
+
+## 2026-12-24 · Keep a shared shopping list
+
+Each command below identifies an entry point replayed twice in both the development and demo environments. The offline checks used temporary state and local model responses. Imports made no requests or `tmp/` directory. Ruff, scoped mypy and the pattern check passed. Live responses, timing and provider access remain unverified.
+
+### agentic_session_state.py
+
+**Status:** PASS (offline)
+
+**Description:** Track shopping list changes across two requests in one team session.
+
+`python cookbook/03_teams/21_state/agentic_session_state.py`
+
+**Result:** The delegated shopper updated the shared list twice. The second request received the earlier list and the saved state ended with milk and bread.
+
 # Validation run 2026-02-15T00:44:54
 
 ## Pattern Check

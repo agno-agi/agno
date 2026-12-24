@@ -1,5 +1,19 @@
 # Test Log -- 09_hooks
 
+## 2026-12-24 · Review a budget question before answering
+
+Each command below identifies an entry point replayed twice in both the development and demo environments. The offline checks used temporary state and local model responses. Imports made no requests or `tmp/` directory. Ruff, scoped mypy and the pattern check passed. Live responses, timing and provider access remain unverified.
+
+### pre_hook_input.py
+
+**Status:** PASS (offline)
+
+**Description:** Check a budget question with a second agent before answering it.
+
+`python cookbook/02_agents/09_hooks/pre_hook_input.py`
+
+**Result:** Four assessments produced one planning request and three rejected inputs. The hook also rejected an exception, a malformed result and an unsuccessful status.
+
 **Tested:** 2026-02-13
 **Environment:** .venvs/demo/bin/python, pgvector: running
 

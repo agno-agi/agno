@@ -1,3 +1,29 @@
+# Test log
+
+## 2026-12-24 · Compare examples with earlier tool calls
+
+Each command below identifies an entry point replayed twice in both the development and demo environments. The offline checks used temporary state and local model responses. Imports made no requests or `tmp/` directory. Ruff, scoped mypy and the pattern check passed. Live responses, timing and provider access remain unverified.
+
+### few_shot_learning.py
+
+**Status:** PASS (offline)
+
+**Description:** Give a support team examples of when to troubleshoot and when to escalate.
+
+`python cookbook/03_teams/09_context_management/few_shot_learning.py`
+
+**Result:** The leader received the example messages, then delegated to the helper and specialist on successive questions.
+
+### filter_tool_calls_from_history.py
+
+**Status:** PASS (offline)
+
+**Description:** Limit the delegation calls replayed from earlier team requests.
+
+`python cookbook/03_teams/09_context_management/filter_tool_calls_from_history.py`
+
+**Result:** Three delegation calls were stored. The last request contained exactly one earlier delegation and used explicit history.
+
 # Validation run 2026-02-15T00:39:12
 
 ## Pattern Check

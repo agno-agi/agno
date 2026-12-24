@@ -14,3 +14,17 @@ Examples for runtime dependency injection and dynamic runtime inputs.
 
 ## Run
 - `.venvs/demo/bin/python cookbook/02_agents/<directory>/<file>.py`
+
+## Add context to a single request
+
+Run from the Agno repository root in an activated environment with `OPENAI_API_KEY` set. Each script below can make multiple paid model requests. Use sample data.
+
+```bash
+uv pip install -e libs/agno openai
+```
+
+[dependencies_on_run.py](dependencies_on_run.py) · Pass a reader profile and a time budget to one agent run. The user prompt omits the reader and the available time. Change 15 minutes to five and compare the suggested exercise.
+
+```bash
+python cookbook/02_agents/15_dependencies/dependencies_on_run.py
+```

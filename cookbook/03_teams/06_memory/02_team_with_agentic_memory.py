@@ -1,47 +1,37 @@
-"""
-Team With Agentic Memory
-========================
-
-Demonstrates team-level agentic memory creation and updates during runs.
-"""
+"""Let a team decide when to save a preference and recall it in a new session."""
 
 from agno.agent import Agent
-from agno.db.postgres import PostgresDb
-from agno.models.openai import OpenAIResponses
+from agno.db.in_memory import InMemoryDb
+from agno.memory import MemoryManager
 from agno.team import Team
 
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-db_url = "postgresql+psycopg://ai:ai@localhost:5532/ai"
-db = PostgresDb(db_url=db_url)
-john_doe_id = "john_doe@example.com"
-
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
-agent = Agent(
-    model=OpenAIResponses(id="gpt-5-mini"),
+guide = Agent(
+    name="Guide",
+    id="guide",
+    model="openai:gpt-6.1-terra",
+    role="Suggest a weekend activity that suits the visitor's hobby.",
 )
 
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
 team = Team(
-    model=OpenAIResponses(id="gpt-5-mini"),
-    members=[agent],
-    db=db,
+    model="openai:gpt-6.1-terra",
+    members=[guide],
+    db=InMemoryDb(),
+    memory_manager=MemoryManager(model="openai:gpt-6.1-terra"),
     enable_agentic_memory=True,
+    add_memories_to_context=True,
+    instructions="""\
+When asked to remember a hobby, use update_user_memory.
+For recommendations, tell the guide which hobby the visitor enjoys.
+""",
 )
 
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
     team.print_response(
-        "My name is John Doe and I like to hike in the mountains on weekends.",
-        stream=True,
-        user_id=john_doe_id,
+        "Remember that I enjoy birdwatching.", user_id="sam", session_id="intro"
     )
+    for memory in team.get_user_memories(user_id="sam") or []:
+        print("Saved", memory.memory)
 
-    team.print_response("What are my hobbies?", stream=True, user_id=john_doe_id)
+    team.print_response(
+        "What should I do this weekend?", user_id="sam", session_id="weekend"
+    )

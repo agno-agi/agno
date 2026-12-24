@@ -17,3 +17,17 @@ Examples for team-level metrics: run metrics, streaming metrics, session metrics
 
 ## Run
 - `.venvs/demo/bin/python cookbook/03_teams/22_metrics/<file>.py`
+
+## Time one member tool
+
+Run from the Agno repository root in an activated environment with `OPENAI_API_KEY` set. Each script below can make multiple paid model requests. Use sample data.
+
+```bash
+uv pip install -e libs/agno openai
+```
+
+[04_team_tool_metrics.py](04_team_tool_metrics.py) · Compare team, member and tool metrics for a single inventory lookup. Find the team and member token counts and the duration of the stock_count call. Try asking for pens. Timings vary.
+
+```bash
+python cookbook/03_teams/22_metrics/04_team_tool_metrics.py
+```

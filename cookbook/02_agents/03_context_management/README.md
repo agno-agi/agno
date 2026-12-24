@@ -118,3 +118,23 @@ Azure OpenAI and caching on other providers were not measured.
 
 ## Run
 - `.venvs/demo/bin/python cookbook/02_agents/03_context_management/<file>.py`
+
+## Compare history with examples
+
+Run from the Agno repository root in an activated environment with `OPENAI_API_KEY` set. Each script below can make multiple paid model requests. Use sample data. Any session data here lasts only for the current process.
+
+```bash
+uv pip install -e libs/agno openai
+```
+
+[filter_tool_calls_from_history.py](filter_tool_calls_from_history.py) · Compare past tool calls in a weather request with the full session history. With one tool call per turn, the third request includes one prior call and the session stores three. Set the limit to zero and compare the counts.
+
+```bash
+python cookbook/02_agents/03_context_management/filter_tool_calls_from_history.py
+```
+
+[few_shot_learning.py](few_shot_learning.py) · Teach a support agent a reply pattern with two example conversations. Look for a short suggestion followed by a question. Remove the second message pair and compare the style.
+
+```bash
+python cookbook/02_agents/03_context_management/few_shot_learning.py
+```

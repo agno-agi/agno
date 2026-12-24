@@ -1,66 +1,35 @@
-"""
-Team With Memory Manager
-========================
-
-Demonstrates persistent team memory updates through MemoryManager.
-"""
-
-from uuid import uuid4
+"""Use a memory manager to extract preferences automatically after team runs."""
 
 from agno.agent import Agent
-from agno.db.postgres import PostgresDb
+from agno.db.in_memory import InMemoryDb
 from agno.memory import MemoryManager
-from agno.models.openai import OpenAIResponses
 from agno.team import Team
-from rich.pretty import pprint
 
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-db_url = "postgresql+psycopg://ai:ai@localhost:5532/ai"
-db = PostgresDb(db_url=db_url)
-
-session_id = str(uuid4())
-john_doe_id = "john_doe@example.com"
-
-memory_manager = MemoryManager(model=OpenAIResponses(id="gpt-5-mini"))
-memory_manager.clear()
-
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
-agent = Agent(
-    model=OpenAIResponses(id="gpt-5-mini"),
+planner = Agent(
+    name="Planner",
+    id="planner",
+    model="openai:gpt-6.1-terra",
+    role="Suggest a short outing based on a visitor's interests.",
 )
 
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
 team = Team(
-    model=OpenAIResponses(id="gpt-5-mini"),
-    memory_manager=memory_manager,
-    members=[agent],
-    db=db,
+    model="openai:gpt-6.1-terra",
+    members=[planner],
+    db=InMemoryDb(),
+    memory_manager=MemoryManager(model="openai:gpt-6.1-terra"),
     update_memory_on_run=True,
+    add_memories_to_context=True,
+    instructions="""\
+Acknowledge a new visitor's interests.
+When asked for ideas, give the planner the visitor's interests.
+""",
 )
 
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    team.print_response(
-        "My name is John Doe and I like to hike in the mountains on weekends.",
-        stream=True,
-        user_id=john_doe_id,
-        session_id=session_id,
-    )
-    team.print_response(
-        "What are my hobbies?",
-        stream=True,
-        user_id=john_doe_id,
-        session_id=session_id,
-    )
+    team.print_response("I like mountain hikes.", user_id="sam", session_id="intro")
+    for memory in team.get_user_memories(user_id="sam") or []:
+        print("Saved", memory.memory)
 
-    memories = team.get_user_memories(user_id=john_doe_id)
-    print("John Doe's memories:")
-    pprint(memories)
+    team.print_response(
+        "Suggest a Saturday outing.", user_id="sam", session_id="saturday"
+    )

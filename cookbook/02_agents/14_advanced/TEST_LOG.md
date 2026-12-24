@@ -1,5 +1,19 @@
 # Test Log -- 14_advanced
 
+## 2026-12-24 · Read individual tool timings
+
+Each command below identifies an entry point replayed twice in both the development and demo environments. The offline checks used temporary state and local model responses. Imports made no requests or `tmp/` directory. Ruff, scoped mypy and the pattern check passed. Live responses, timing and provider access remain unverified.
+
+### tool_call_metrics.py
+
+**Status:** PASS (offline)
+
+**Description:** Compare model usage with tool timings for two local inventory lookups.
+
+`python cookbook/02_agents/14_advanced/tool_call_metrics.py`
+
+**Result:** Two tool calls returned 8 and 21. The script printed individual durations and a model breakdown alongside the run total.
+
 ## 24 December 2026
 
 Ran twice in each of the development and demo environments with network access blocked. Model replies were scripted. The local tools and event handlers ran directly.

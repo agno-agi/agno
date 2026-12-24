@@ -36,3 +36,17 @@ driven through AgentOS routes lives in
 .venvs/demo/bin/python cookbook/03_teams/14_run_control/model_inheritance.py
 .venvs/demo/bin/python cookbook/03_teams/14_run_control/retries.py
 ```
+
+## Check the actual cancellation outcome
+
+Run from the Agno repository root in an activated environment with `OPENAI_API_KEY` set. Each script below can make multiple paid model requests. Use sample data.
+
+```bash
+uv pip install -e libs/agno openai
+```
+
+[cancel_run.py](cancel_run.py) · Request cancellation from a timer and read the parent team's terminal event. The timer requests cancellation after two seconds. Read the first terminal team event for the outcome. A fast run can finish before the timer fires.
+
+```bash
+python cookbook/03_teams/14_run_control/cancel_run.py
+```

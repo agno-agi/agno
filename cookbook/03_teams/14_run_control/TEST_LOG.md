@@ -1,3 +1,19 @@
+# Test log
+
+## 2026-12-24 · Check the actual cancellation outcome
+
+Each command below identifies an entry point replayed twice in both the development and demo environments. The offline checks used temporary state and local model responses. Imports made no requests or `tmp/` directory. Ruff, scoped mypy and the pattern check passed. Live responses, timing and provider access remain unverified.
+
+### cancel_run.py
+
+**Status:** PASS (offline)
+
+**Description:** Request cancellation from a timer and read the parent team's terminal event.
+
+`python cookbook/03_teams/14_run_control/cancel_run.py`
+
+**Result:** The fast request finished normally. A held response let the timer cancel a real run. The script kept the cancellation despite a later completion event. A simulated provider failure returned a separate error status.
+
 # Validation run 2026-02-15T00:41:43
 
 ## Pattern Check
