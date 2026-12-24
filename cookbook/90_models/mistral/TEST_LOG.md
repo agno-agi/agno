@@ -2,7 +2,7 @@
 
 ## 2026-12-24 · Offline provider examples
 
-Imported each script without credentials and ran it twice with fixtures in both Python environments. No live requests. The optional provider SDK was unavailable. Import stand-ins let Agno exercise the adapter configuration and agent flow with simulated model output. Native SDK serialization remains unverified.
+Imported each script without credentials and ran it twice with fixtures in both Python environments. No live requests. Initial tests used stand-ins for missing SDK imports. A second run used locally cached SDKs (Mistral 3.14.0 and 2.9.4). Each script serialized a request to the expected endpoint. The transport stopped before sending it. Agent responses were simulated.
 
 | Script | Status | Observed offline |
 | --- | --- | --- |

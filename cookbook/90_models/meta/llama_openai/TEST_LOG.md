@@ -2,7 +2,7 @@
 
 ## 2026-12-24 · Offline provider examples
 
-Imported each script without credentials and ran it twice with fixtures in both Python environments. No live requests. The OpenAI client serialized requests and received simulated HTTP responses. The sibling native provider SDK was unavailable, so its imports used stand-ins.
+Imported each script without credentials and ran it twice with fixtures in both Python environments. No live requests. The OpenAI client serialized requests and received simulated HTTP responses. Repeated with the locally cached native SDK (Llama 0.6.0) in place of import stand-ins.
 
 | Script | Status | Observed offline |
 | --- | --- | --- |
