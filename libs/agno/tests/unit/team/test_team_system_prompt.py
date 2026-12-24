@@ -283,3 +283,22 @@ def test_inner_members_of_a_sub_team_render_without_ids():
     # The sub-team's own prompt keeps its members' ids: there they are delegable.
     sub_content = sub.get_system_message(session=_session()).content
     assert 'id="inner"' in sub_content
+
+
+def test_async_toolkit_functions_appear_only_in_the_async_member_roster():
+    from agno.tools import Toolkit
+
+    async def search_notes(query: str):
+        return query
+
+    async def summarize_notes(text: str):
+        return text[:80]
+
+    tools = Toolkit(name="research", tools=[search_notes, summarize_notes])
+    team = Team(members=[Agent(name="Researcher", tools=[tools])], add_member_tools_to_context=True)
+    async_roster = team.get_members_system_message_content(async_mode=True)
+    sync_roster = team.get_members_system_message_content(async_mode=False)
+
+    for name in ("search_notes", "summarize_notes"):
+        assert name in async_roster
+        assert name not in sync_roster
