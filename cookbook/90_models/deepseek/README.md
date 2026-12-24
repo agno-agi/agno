@@ -51,10 +51,12 @@ uv pip install -U openai ddgs duckdb yfinance agno
 
 ## Examples
 
+Run `basic.py` from the repository root. The default streams a single story. Use `--async` for the asynchronous client, `--no-stream` for a complete reply, or both. Change the setting and compare the ending.
+
 Model requests may incur charges. Check the safety rule at each river crossing in the puzzle. In the tool example, look for Birch, a room with 24 seats for a group of 36.
 
 ```shell
-# Basic agent (sync, async, streaming)
+# Stream a single story
 python cookbook/90_models/deepseek/basic.py
 
 # Tool use
@@ -69,8 +71,9 @@ python cookbook/90_models/deepseek/reasoning_agent.py
 # Thinking with two local tools. Check for a 12-seat shortfall. Model requests can incur charges.
 python cookbook/90_models/deepseek/thinking_tool_calls.py
 
-# Controlling reasoning effort
+# Compare the default max setting with high in separate runs
 python cookbook/90_models/deepseek/reasoning_effort.py
+python cookbook/90_models/deepseek/reasoning_effort.py --effort high
 
 # Toggling thinking mode on/off
 python cookbook/90_models/deepseek/thinking_mode.py

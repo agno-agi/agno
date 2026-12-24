@@ -94,3 +94,12 @@ Tested against the DeepSeek V4 API (`DEEPSEEK_API_KEY` set) on 2026-05-29.
 **Description:** Imported the script and checked the command line in isolated development and demo interpreters. Both environments loaded the provider adapter. Two additional checks in the demo environment intercepted SDK requests for a success and a 404.
 
 **Result:** A first-attempt success and terminal 400 and 404 errors each made one invocation. A 429 and 503 recovered on the third attempt. Four 503s exhausted the retry budget with simulated waits of one, two and four seconds. With `--no-retries`, the first 503 propagated. No provider or server was contacted.
+
+## 2026-12-24 · Provider guide checks
+
+**PASS offline** in development and demo environments. Each file imported in a fresh process without credentials or optional model packages. Available `--help` commands also ran. Real Agno adapters and OpenAI clients used simulated HTTP responses with network access blocked. No live provider, model availability or answer quality checks.
+
+| Script | Status | Observation |
+| --- | --- | --- |
+| `basic.py` | PASS | Checked the selected model, endpoint and one request in each sync, async and streaming combination. |
+| `reasoning_effort.py` | PASS | Checked both reasoning_effort values and thinking enabled. An unsupported effort stopped before sending. |
