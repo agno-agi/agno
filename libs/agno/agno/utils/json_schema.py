@@ -1,5 +1,5 @@
 from enum import Enum
-from typing import Annotated, Any, Dict, Literal, Optional, Union, get_args, get_origin
+from typing import Annotated, Any, Dict, Literal, Optional, Sequence, Union, get_args, get_origin
 
 from pydantic import BaseModel
 
@@ -96,6 +96,23 @@ def inline_pydantic_schema(schema: Dict[str, Any]) -> Dict[str, Any]:
     return process_schema(schema, frozenset())
 
 
+def _enum_schema_for_values(values: Sequence[Any]) -> Dict[str, Any]:
+    """Return the JSON schema dict for a non-empty list of enum or Literal values.
+
+    Bool is checked before int because bool subclasses int in Python.
+    """
+    value_list = list(values)
+    if all(isinstance(arg, str) for arg in value_list):
+        return {"type": "string", "enum": value_list}
+    if all(isinstance(arg, bool) for arg in value_list):
+        return {"type": "boolean", "enum": value_list}
+    if all(isinstance(arg, int) and not isinstance(arg, bool) for arg in value_list):
+        return {"type": "integer", "enum": value_list}
+    if all(isinstance(arg, (int, float)) and not isinstance(arg, bool) for arg in value_list):
+        return {"type": "number", "enum": value_list}
+    return {"enum": value_list}
+
+
 def get_json_schema_for_arg(type_hint: Any) -> Optional[Dict[str, Any]]:
     # log_info(f"Getting JSON schema for arg: {t}")
     type_args = get_args(type_hint)
@@ -110,22 +127,7 @@ def get_json_schema_for_arg(type_hint: Any) -> Optional[Dict[str, Any]]:
                 return None
             return get_json_schema_for_arg(type_args[0])
         if type_origin is Literal:
-            # Handle Literal types - check all values to determine the appropriate JSON type
-            # Order matters: check bool before int since bool is a subclass of int in Python
-            if type_args:
-                if all(isinstance(arg, str) for arg in type_args):
-                    return {"type": "string", "enum": list(type_args)}
-                elif all(isinstance(arg, bool) for arg in type_args):
-                    return {"type": "boolean", "enum": list(type_args)}
-                elif all(isinstance(arg, int) and not isinstance(arg, bool) for arg in type_args):
-                    return {"type": "integer", "enum": list(type_args)}
-                elif all(isinstance(arg, (int, float)) and not isinstance(arg, bool) for arg in type_args):
-                    # Mixed int/float or pure float - use "number" which covers both
-                    return {"type": "number", "enum": list(type_args)}
-                else:
-                    # Fallback for mixed or other types - just provide enum without type
-                    return {"enum": list(type_args)}
-            return {"type": "string"}
+            return _enum_schema_for_values(type_args) if type_args else {"type": "string"}
         elif type_origin in (list, tuple, set, frozenset):
             json_schema_for_items = get_json_schema_for_arg(type_args[0]) if type_args else {"type": "string"}
             return {"type": "array", "items": json_schema_for_items}
@@ -147,7 +149,7 @@ def get_json_schema_for_arg(type_hint: Any) -> Optional[Dict[str, Any]]:
 
     if isinstance(type_hint, type) and issubclass(type_hint, Enum):
         enum_values = [member.value for member in type_hint]
-        return {"type": "string", "enum": enum_values}
+        return _enum_schema_for_values(enum_values) if enum_values else {"type": "string", "enum": []}
 
     if isinstance(type_hint, type) and issubclass(type_hint, BaseModel):
         # Get the schema and inline it

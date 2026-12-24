@@ -481,3 +481,18 @@ def test_get_json_schema_dataclass_annotated_fields():
     schema = get_json_schema({"p": Point})
     assert schema["properties"]["p"]["properties"]["x"] == {"type": "integer"}
     assert schema["properties"]["p"]["properties"]["y"] == {"type": "integer"}
+
+
+def test_get_json_schema_for_non_string_enums():
+    from enum import Enum, IntEnum
+
+    class Priority(IntEnum):
+        LOW = 1
+        HIGH = 2
+
+    class FloatScale(Enum):
+        HALF = 0.5
+        FULL = 1.0
+
+    assert get_json_schema_for_arg(Priority) == {"type": "integer", "enum": [1, 2]}
+    assert get_json_schema_for_arg(FloatScale) == {"type": "number", "enum": [0.5, 1.0]}
