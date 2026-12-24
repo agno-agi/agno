@@ -16,3 +16,11 @@
 | Script | Status | Observed offline |
 | --- | --- | --- |
 | `demo_qwen_2_5_32B.py` | PASS | One recipe was indexed. The retrieved 11-minute simmer time reached the model prompt. |
+
+## 2026-12-24 · Provider requests and tools
+
+**Status:** PASS offline. Imported without credentials and ran each example twice in development and demo where dependencies were available. Provider SDK requests used a local test transport with simulated responses. Network access was blocked. Live provider access, tool availability and answer quality remain unverified. Development used the Groq SDK installed in the demo environment. External data used fixtures.
+
+- `python cookbook/90_models/groq/reasoning/demo_deepseek_qwen.py` — Both Qwen stages ran and the second received the first stage’s text.
+- `python cookbook/90_models/groq/reasoning/demo_qwen_2_5_32B.py` — Fixed vectors with real LanceDB brought the recipe and the 18:40 start time into the prompt. The index was removed on exit. Empty insertion stopped before chat. Development only, demo lacks LanceDB.
+- `python cookbook/90_models/groq/reasoning/finance_agent.py` — Price, fundamentals and analyst recommendations from a simulated ticker all reached the final request.

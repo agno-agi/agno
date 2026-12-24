@@ -108,3 +108,14 @@ Each script imported without side effects and ran twice in isolated development 
 
 Retrieval ran in the development environment. The demo environment lacks LanceDB, so it only imported the retrieval examples.
 Session examples ran in both environments.
+
+## 2026-12-24 · Provider requests and tools
+
+**Status:** PASS offline. Imported without credentials and ran each example twice in development and demo. Provider SDK requests used a local test transport with simulated responses. Network access was blocked. Live provider access, tool availability and answer quality remain unverified. Development used the Groq SDK installed in the demo environment. External data used fixtures.
+
+- `python cookbook/90_models/groq/agent_team.py` — Seven simulated Groq requests covered delegation to both members, a news lookup, an NVDA quote and both replies reaching the leader.
+- `python cookbook/90_models/groq/browser_search.py` — The Groq request contained the hosted browser search tool. No web search was made.
+- `python cookbook/90_models/groq/metrics.py` — A real seat lookup fed the second request. Simulated token counts showed 13 for each message and 26 for the run. Also checked the no-tool case.
+- `python cookbook/90_models/groq/reasoning_agent.py` — The second GPT-OSS request included the first stage’s response text.
+- `python cookbook/90_models/groq/research_agent_exa.py` — Verified two searches with auto mode and a 90-day filter. Each run saved a separate temporary report. Missing search credentials stopped before directory creation.
+- `python cookbook/90_models/groq/research_agent_seltz.py` — Verified two searches with a substitute Seltz SDK and five results requested per query. Each run saved a separate temporary report. Missing search credentials stopped before directory creation.

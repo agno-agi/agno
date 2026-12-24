@@ -1,34 +1,33 @@
 """Combine a news search and a stock quote using two Groq agents."""
 
-from agno.agent import Agent
-from agno.models.groq import Groq
-from agno.team import Team
-from agno.tools.websearch import WebSearchTools
-from agno.tools.yfinance import YFinanceTools
-
 if __name__ == "__main__":
+    from agno.agent import Agent
+    from agno.models.groq import Groq
+    from agno.team import Team
+    from agno.tools.websearch import WebSearchTools
+    from agno.tools.yfinance import YFinanceTools
+
     web_agent = Agent(
         name="Web Agent",
-        role="Search the web for information",
+        role="Find a recent Nvidia news report and cite its publication date and URL.",
         model=Groq(id="openai/gpt-oss-120b"),
-        tools=[WebSearchTools()],
-        instructions="Always include sources",
+        tools=[WebSearchTools(enable_search=False, fixed_max_results=3)],
     )
 
     finance_agent = Agent(
         name="Finance Agent",
-        role="Get financial data",
+        role="Look up the latest available NVDA quote on Yahoo Finance.",
         model=Groq(id="openai/gpt-oss-120b"),
         tools=[YFinanceTools()],
-        instructions="Use tables to display data",
     )
 
     agent_team = Team(
         members=[web_agent, finance_agent],
         model=Groq(id="openai/gpt-oss-120b"),
         instructions="""\
-Always include sources.
-Use tables to display data.
+Ask both specialists for their findings.
+Put the dated headline, source link and quote in a table.
+Label the quote as potentially delayed.
 """,
         show_members_responses=False,
     )

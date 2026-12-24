@@ -35,7 +35,7 @@ python cookbook/90_models/groq/basic.py
 python cookbook/90_models/groq/tool_use.py
 ```
 
-The research examples send queries to Groq and a search provider. Both can incur charges. Each script saves a report in a new temporary directory and prints its path. Compare the sources or change the topic to your city.
+The research examples use Groq and a search provider. Both can incur charges. Each script asks for two city searches, limits the agent to two tool calls and leaves a report in a new temporary directory. Open the printed path and check the sources. Exa restricts results to the past 90 days. Seltz defaults to five results per query. Try the same topic in your city.
 
 For Exa, set `EXA_API_KEY`.
 
@@ -80,6 +80,20 @@ python cookbook/90_models/groq/knowledge.py
 ```shell
 python cookbook/90_models/groq/image_agent.py
 ```
+
+## Compare search, teamwork and reasoning
+
+Set `GROQ_API_KEY` for an account with access to the models in these examples. Model calls and hosted tools can incur charges.
+
+```shell
+python cookbook/90_models/groq/browser_search.py
+python cookbook/90_models/groq/agent_team.py
+python cookbook/90_models/groq/reasoning_agent.py
+```
+
+- Groq hosts the browser search. Compare the answer with the date and link on the park website.
+- The team delegates a news lookup to one member and a Yahoo Finance quote to another. Check the source date and ticker. Quotes may be delayed.
+- The reasoning example uses two GPT-OSS calls. The second receives the first stage’s text to compare 9.11 and 9.90. See the [Qwen and finance examples](reasoning/README.md) for other tasks.
 
 ## Inspect tool call metrics
 

@@ -1,27 +1,33 @@
 """Use Seltz search with Groq and save a short report in a new directory."""
 
+from os import getenv
 from pathlib import Path
 from tempfile import mkdtemp
 
-from agno.agent import Agent
-from agno.models.groq import Groq
-from agno.tools.seltz import SeltzTools
-
 if __name__ == "__main__":
+    from agno.agent import Agent
+    from agno.models.groq import Groq
+    from agno.tools.seltz import SeltzTools
+
+    if not getenv("GROQ_API_KEY") or not getenv("SELTZ_API_KEY"):
+        raise SystemExit("Set GROQ_API_KEY and SELTZ_API_KEY before running.")
+
     report = Path(mkdtemp(prefix="agno-research-")) / "report.md"
     agent = Agent(
         model=Groq(id="openai/gpt-oss-120b"),
-        tools=[SeltzTools(max_results=10, show_results=True)],
+        tools=[SeltzTools(max_results=5)],
         instructions="""\
-Run three searches using different keywords.
+Search for urban cooling projects in two cities, using one query per city.
 Compare the sources and write a short report with links to the evidence.
 Flag any claims that the sources disagree about.
 """,
+        tool_call_limit=2,
         save_response_to_file=str(report),
     )
 
-    agent.print_response(
-        "How are cities using trees to cool public spaces?", stream=True
-    )
-    if report.is_file():
-        print("Report saved to", report)
+    response = agent.run("How are cities using trees to cool public spaces?")
+    response.raise_for_status()
+    print(response.content)
+    if not report.is_file():
+        raise RuntimeError(f"Could not save the report to {report}.")
+    print("Report saved to", report)

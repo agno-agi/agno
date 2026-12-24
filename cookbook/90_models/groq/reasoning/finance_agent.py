@@ -1,16 +1,21 @@
 """Build a stock report with a Groq reasoning model and Yahoo Finance."""
 
-from agno.agent import Agent
-from agno.models.groq import Groq
-from agno.tools.yfinance import YFinanceTools
-
 if __name__ == "__main__":
+    from agno.agent import Agent
+    from agno.models.groq import Groq
+    from agno.tools.yfinance import YFinanceTools
+
     finance_agent = Agent(
-        model=Groq(id="deepseek-r1-distill-llama-70b-specdec"),
-        tools=[YFinanceTools()],
+        model=Groq(id="openai/gpt-oss-120b"),
+        tools=[
+            YFinanceTools(
+                enable_stock_fundamentals=True, enable_analyst_recommendations=True
+            )
+        ],
         instructions="""\
-Use tables to display data where possible.
-Always call the tool before you answer.
+Use all three Yahoo Finance tools and report missing data explicitly.
+Show the price, fundamentals and analyst counts in a table.
+Label the quote as potentially delayed. Do not give investment advice.
 """,
         add_datetime_to_context=True,
     )

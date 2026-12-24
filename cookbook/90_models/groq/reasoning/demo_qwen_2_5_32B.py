@@ -1,4 +1,4 @@
-"""Ask Groq about a recipe stored in a temporary LanceDB index.
+"""Ask Qwen on Groq to adjust a recipe schedule using retrieved notes.
 
 Install lancedb. Set OPENAI_API_KEY for the embedding requests.
 Both the model and embedding calls may incur charges.
@@ -6,13 +6,13 @@ Both the model and embedding calls may incur charges.
 
 from tempfile import TemporaryDirectory
 
-from agno.agent import Agent
-from agno.knowledge.embedder.openai import OpenAIEmbedder
-from agno.knowledge.knowledge import Knowledge
-from agno.models.groq import Groq
-from agno.vectordb.lancedb import LanceDb
-
 if __name__ == "__main__":
+    from agno.agent import Agent
+    from agno.knowledge.embedder.openai import OpenAIEmbedder
+    from agno.knowledge.knowledge import Knowledge
+    from agno.models.groq import Groq
+    from agno.vectordb.lancedb import LanceDb
+
     with TemporaryDirectory() as directory:
         knowledge = Knowledge(
             vector_db=LanceDb(
@@ -30,15 +30,23 @@ if __name__ == "__main__":
             ),
         )
 
+        if knowledge.vector_db.get_count() < 1:
+            raise RuntimeError(
+                "Check the embedding configuration. The recipe was not indexed."
+            )
+
         agent = Agent(
-            model=Groq(id="Qwen-2.5-32b"),
+            model=Groq(id="qwen/qwen3.6-27b"),
             knowledge=knowledge,
             add_knowledge_to_context=True,
             search_knowledge=False,
-            instructions="Answer from the recipe notes and mention any missing details.",
+            instructions="""\
+Use the recipe notes for the timing and ingredients.
+Say which details are missing instead of guessing.
+""",
         )
 
         agent.print_response(
-            "How long should I simmer the Moonlight curry and when do I add the lime zest?",
+            "If the Moonlight curry starts simmering at 18:40, when should I turn off the heat and add lime zest?",
             stream=True,
         )
