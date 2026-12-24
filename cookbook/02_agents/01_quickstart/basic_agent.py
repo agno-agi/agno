@@ -1,25 +1,12 @@
-"""
-Basic Agent
-=============================
-
-Basic Agent Quickstart.
-"""
+"""Turn a short update into a one-sentence summary."""
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-agent = Agent(
-    name="Quickstart Agent",
-    model=OpenAIResponses(id="gpt-5.2"),
-)
+agent = Agent(model="openai:gpt-6.1-terra")
 
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
     agent.print_response(
-        "Say hello and introduce yourself in one sentence.", stream=True
+        "Summarize this update in one sentence for the workshop attendees. "
+        "We moved Monday's workshop to Room 8. The start time is still 10 AM.",
+        stream=True,
     )

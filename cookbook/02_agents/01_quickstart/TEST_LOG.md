@@ -1,5 +1,39 @@
 # Agent quickstart test log
 
+## 24 December 2026
+
+All three examples ran twice in both the development and demo environments with isolated temporary directories. The OpenAI SDK received simulated streaming events. The news search used a local fixture. Each import was quiet. No live search, model quality or provider access was tested.
+
+### basic_agent.py
+
+**Status:** PASS (offline)
+
+**Description:** Stream a workshop update with `python cookbook/02_agents/01_quickstart/basic_agent.py`.
+
+**Result:** The request included Room 8. The terminal showed the sample summary with the room and start time.
+
+---
+
+### agent_with_instructions.py
+
+**Status:** PASS (offline)
+
+**Description:** Turn notes into action items with `python cookbook/02_agents/01_quickstart/agent_with_instructions.py`.
+
+**Result:** The request contained the original meeting notes. The terminal displayed the sample action items with missing details marked.
+
+---
+
+### agent_with_tools.py
+
+**Status:** PASS (offline)
+
+**Description:** Search for a headline with `python cookbook/02_agents/01_quickstart/agent_with_tools.py`.
+
+**Result:** Only `search_news` was offered. It requested the past week and limited the search to three results. The sample story reached the model and the terminal showed its link. A separate empty search returned the sample no-match message.
+
+---
+
 ### agent_with_instructions.py (2026-12-15)
 
 **Status:** PASS

@@ -1,27 +1,15 @@
-"""
-Agent With Tools
-=============================
-
-Agent With Tools Quickstart.
-"""
+"""Find one recent AI safety headline and give the reader a link to check."""
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
 from agno.tools.duckduckgo import DuckDuckGoTools
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
 agent = Agent(
-    name="Tool-Enabled Agent",
-    model=OpenAIResponses(id="gpt-5.2"),
-    tools=[DuckDuckGoTools()],
+    model="openai:gpt-6.1-terra",
+    tools=[DuckDuckGoTools(enable_search=False, fixed_max_results=3, timelimit="w")],
+    instructions="""Use the news search tool to find a relevant story from the past week.
+Summarize it in one sentence and include its publication date and source URL.
+If there is no matching story, say so.""",
 )
 
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    agent.print_response(
-        "Find one recent AI safety headline and summarize it.", stream=True
-    )
+    agent.print_response("What happened in AI safety this week?", stream=True)
