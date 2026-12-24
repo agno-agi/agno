@@ -1,24 +1,13 @@
-"""
-Text Multilabel Classification - With Confidence
-================================================
+"""Report confidence separately for each restaurant tag."""
 
-Adds per-tag confidence. Useful for downstream routing: low-confidence tags
-can be flagged for human review while high-confidence ones land straight in
-the training set.
-"""
+from typing import Literal
 
-from typing import List, Literal
-
-from agno.agent import Agent, RunOutput
+from agno.agent import Agent
 from pydantic import BaseModel, Field
-from rich.pretty import pprint
 
 Aspect = Literal["food", "service", "value", "atmosphere", "cleanliness"]
 
 
-# ---------------------------------------------------------------------------
-# Schema
-# ---------------------------------------------------------------------------
 class Tag(BaseModel):
     aspect: Aspect
     confidence: Literal["high", "medium", "low"] = Field(
@@ -27,40 +16,29 @@ class Tag(BaseModel):
 
 
 class Tagging(BaseModel):
-    tags: List[Tag]
+    tags: list[Tag]
 
 
-# ---------------------------------------------------------------------------
-# Agent Instructions
-# ---------------------------------------------------------------------------
 instructions = """\
-Tag the review with every aspect the reviewer addresses. For each tag,
-report confidence:
-- high   - explicit, unambiguous mention
-- medium - implicit or partial mention
-- low    - inferred, hedged, or could be the reviewer just venting
+Identify each aspect the review discusses and give each tag its own confidence.
+Use high for explicit statements, medium for hints and low for uncertain inferences.
 """
 
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-agent = Agent(
-    model="google:gemini-3.5-flash",
-    instructions=instructions,
-    output_schema=Tagging,
-)
-
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        instructions=instructions,
+        output_schema=Tagging,
+    )
     samples = [
         "Pasta was excellent and the server brought refills without asking.",
         "Not sure I'd come back. Something was off.",
         "Cocktails were $22. The room is loud. Food was fine.",
     ]
     for text in samples:
-        run: RunOutput = agent.run(text)
-        pprint({"input": text, "result": run.content})
+        run = agent.run(text)
+        run.raise_for_status()
+        if not isinstance(run.content, Tagging):
+            raise ValueError("Expected a Tagging result.")
+        print(text)
+        print(run.content.model_dump_json(indent=2))

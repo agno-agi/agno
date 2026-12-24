@@ -1,24 +1,13 @@
-"""
-Text Multilabel Classification - Hierarchical
-=============================================
+"""Assign a topic and subtopic to each news item."""
 
-Tags drawn from a two-level taxonomy: a parent category and a child within
-that category. Useful when the label space is large and naturally nested
-(news topics, product catalogs, support categories).
-"""
+from typing import Literal
 
-from typing import List, Literal
-
-from agno.agent import Agent, RunOutput
+from agno.agent import Agent
 from pydantic import BaseModel, Field
-from rich.pretty import pprint
 
 ParentTopic = Literal["sports", "politics", "tech", "business", "health"]
 
 
-# ---------------------------------------------------------------------------
-# Schema
-# ---------------------------------------------------------------------------
 class HierarchicalTag(BaseModel):
     parent: ParentTopic
     child: str = Field(
@@ -33,33 +22,20 @@ class HierarchicalTag(BaseModel):
 
 
 class Tagging(BaseModel):
-    tags: List[HierarchicalTag]
+    tags: list[HierarchicalTag]
 
 
-# ---------------------------------------------------------------------------
-# Agent Instructions
-# ---------------------------------------------------------------------------
 instructions = """\
-Tag the news article with all parent/child pairs it covers. The child must
-be a meaningful subtopic of the parent, and should reflect what the article
-is actually about - not every entity mentioned in passing.
+Identify the topics the article covers and name a specific subtopic for each one.
+Skip any subject mentioned only in passing.
 """
 
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-agent = Agent(
-    model="google:gemini-3.5-flash",
-    instructions=instructions,
-    output_schema=Tagging,
-)
-
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        instructions=instructions,
+        output_schema=Tagging,
+    )
     samples = [
         "The Fed held rates steady as markets reacted to a surprise jobs report. "
         "Tech stocks led the rally, with AI chipmakers up 4 percent.",
@@ -67,5 +43,9 @@ if __name__ == "__main__":
         "The board is reportedly courting a replacement from Spain.",
     ]
     for text in samples:
-        run: RunOutput = agent.run(text)
-        pprint({"input": text, "result": run.content})
+        run = agent.run(text)
+        run.raise_for_status()
+        if not isinstance(run.content, Tagging):
+            raise ValueError("Expected a Tagging result.")
+        print(text)
+        print(run.content.model_dump_json(indent=2))

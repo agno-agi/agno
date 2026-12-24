@@ -20,10 +20,12 @@ If exactly one label applies, use
 
 ## Run
 
+Install `agno openai` and set `OPENAI_API_KEY`. Run from the repository root. Each script sends one to three example inputs to OpenAI and can incur charges.
+
+One review can cover service and food. Compare the flat aspect list with a confidence for each tag. The hierarchy example uses news articles.
+
 ```bash
 python cookbook/23_data_labeling/_02_text_multilabel_classification/basic.py
 python cookbook/23_data_labeling/_02_text_multilabel_classification/with_confidence.py
 python cookbook/23_data_labeling/_02_text_multilabel_classification/hierarchical.py
 ```
-
-Requires `GOOGLE_API_KEY`.

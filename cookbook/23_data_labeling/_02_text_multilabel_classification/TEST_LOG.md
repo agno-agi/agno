@@ -41,3 +41,33 @@ Tested 2026-07-18 against `gemini-3.5-flash`, agno 2.7.4.
 **Result:** "Pasta was excellent and the server brought refills without asking." -> food/high, service/high; "Not sure I'd come back. Something was off." -> atmosphere/low, food/low, service/low (this run tagged the vague review with three low-confidence guesses rather than an empty list); "Cocktails were $22. The room is loud. Food was fine." -> food/high, atmosphere/high, value/high.
 
 ---
+
+### basic.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/23_data_labeling/_02_text_multilabel_classification/basic.py` twice in development and demo with scripted Responses API outputs.
+
+**Result:** Three reviews produced lists of allowed aspects.
+
+---
+
+### hierarchical.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/23_data_labeling/_02_text_multilabel_classification/hierarchical.py` twice in development and demo with scripted Responses API outputs.
+
+**Result:** Both news examples returned typed parent and child topics.
+
+---
+
+### with_confidence.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/23_data_labeling/_02_text_multilabel_classification/with_confidence.py` twice in development and demo with scripted Responses API outputs.
+
+**Result:** Each tag included its own confidence.
+
+---
