@@ -102,3 +102,13 @@ to `POST /agents/{agent_id}/runs` and shut down cleanly.
 **Description:** Added 49 guides with 62 script associations. Checked the generated index against the pinned documentation at `d523a641af`. Rebuilt it again after applying the proposed page updates to a temporary copy.
 
 **Result:** All 61 generator tests and the index check passed. The same 2,343 pages resolved to 1,889 distinct paths before and after the proposed documentation edits. All 1,788 primary Python blocks matched their active source files in the temporary copy. This checks source alignment and link targets. External services and the published site were not tested.
+
+---
+
+### 99_docs/INDEX.md · Coding agents, labeling, local models and hosted providers
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Added 82 guides and 109 script associations. Checked the index against documentation revision `d523a641af` and rebuilt it in a temporary copy with the proposed edits.
+
+**Result:** All 61 index tests and the index check passed. Both copies resolved the same 2,425 routes to 1,921 distinct paths. All 1,788 primary example blocks in the proposed pages matched the active scripts. The check covered source text and links. It did not run live services or build the full site.
