@@ -1,5 +1,15 @@
 # Test Log: cookbook/00_quickstart
 
+### agent_with_guardrails.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/00_quickstart/agent_with_guardrails.py`. Show the outcome and explanation for each sample request.
+
+**Result:** With simulated OpenAI responses, one request reached the model and the three guardrails each returned an error with its reason. The script stopped on a separate HTTP 400 for the initial question. Both environments passed.
+
+---
+
 ## 24 December 2026
 
 The development and demo interpreters used the local framework. A clean Python 3.12 environment used the quickstart lock with Agno 3.3.6. The same checks passed in all three. The SDK received simulated model and embedding responses. Yahoo Finance used sample records. No live model, embedding or market data requests ran.
