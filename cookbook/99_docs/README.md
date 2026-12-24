@@ -1,0 +1,69 @@
+# Documentation examples
+
+[Browse the documentation index](INDEX.md) to find the script behind an example.
+Most scripts live in their topic folders. This folder holds the examples written
+for the setup and AgentOS guides.
+
+## Run the guides
+
+From the repository root, run [the demo setup script](../../scripts/demo_setup.sh)
+and set `OPENAI_API_KEY`. Model calls can incur charges.
+
+### Sorting Hat
+
+Follow [Install and Setup](https://docs.agno.com/sdk/setup) to try a single agent.
+[Sorting Hat](sorting_hat.py) reads the [sample files](sample_files/) and prints a
+proposed folder tree. It has no shell or file editing tools.
+
+```bash
+.venvs/demo/bin/python cookbook/99_docs/sorting_hat.py
+```
+
+### Workbench
+
+[Workbench](workbench.py) takes the [setup guide](https://docs.agno.com/sdk/setup)
+one step further by serving an agent with memory. Ask when the return train leaves,
+then ask how much the train ticket and lunch cost together.
+
+```bash
+.venvs/demo/bin/python cookbook/99_docs/workbench.py
+```
+
+Both file examples give the agent read-only access to the samples. Keep the
+workspace limited to files you are comfortable sharing with the model.
+
+### Agno Assist
+
+[Run AgentOS locally](https://docs.agno.com/agent-os/run-your-os) with
+[Agno Assist](agno_assist.py). Ask how to give an agent session history and look
+for links to the relevant docs. This example connects to `https://mcp.agno.com`.
+
+```bash
+.venvs/demo/bin/python cookbook/99_docs/agno_assist.py
+```
+
+Workbench and Agno Assist both serve on [localhost:7777](http://localhost:7777).
+Start one at a time and stop it with Ctrl+C before switching. The servers store
+local data in `tmp/workbench.db` and `tmp/agno.db`, respectively.
+
+## Update the index
+
+Keep a single copy of each example. When adding a docs page, set its `source`
+to a path such as `cookbook/99_docs/agno_assist.py`. Use `curated_source` for
+pages that adapt the script by hand. A *related* example links to a script
+or illustrates the same task without declaring it as the source.
+
+With a local checkout of `agno-docs` next to this repository, run the check
+from the Agno repository root. It reads a pinned Git commit and ignores local
+docs edits.
+
+```bash
+.venv/bin/python cookbook/scripts/generate_docs_index.py --docs-repo ../agno-docs --check
+```
+
+To review another docs commit, pass its full commit ID with `--docs-ref`.
+To adopt it, update `DOCS_REF` in the [generator](../scripts/generate_docs_index.py),
+run the command without `--check`, then review the index diff. An unexpected
+missing script fails generation. Check the historical and standalone sections
+for remaining gaps. The check verifies local paths and index freshness. It
+doesn't execute the scripts or compare code blocks with their sources.

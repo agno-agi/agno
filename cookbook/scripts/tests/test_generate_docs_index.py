@@ -1,0 +1,127 @@
+"""Tests for the offline documentation index."""
+
+from __future__ import annotations
+
+import io
+import sys
+import tarfile
+from pathlib import Path
+
+import pytest
+
+from cookbook.scripts import generate_docs_index as index
+
+
+@pytest.fixture
+def cookbook(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    folder = tmp_path / "cookbook"
+    (folder / "99_docs").mkdir(parents=True)
+    (folder / "02_agents").mkdir()
+    (folder / "02_agents/example.py").touch()
+    monkeypatch.setattr(index, "COOKBOOK", folder)
+    monkeypatch.setattr(index, "INDEX", folder / "99_docs/INDEX.md")
+    monkeypatch.setattr(sys, "argv", ["generate_docs_index.py", "--docs-repo", "docs"])
+    return folder
+
+
+def stub_archive(monkeypatch: pytest.MonkeyPatch, pages: dict[str, str]) -> None:
+    data = io.BytesIO()
+    with tarfile.open(fileobj=data, mode="w") as tree:
+        for path, text in pages.items():
+            member = tarfile.TarInfo(f"content/docs/{path}.mdx")
+            member.size = len(text.encode())
+            tree.addfile(member, io.BytesIO(text.encode()))
+
+    def archive(command: list[str]) -> bytes:
+        assert command == [
+            "git",
+            "-C",
+            "docs",
+            "archive",
+            index.DOCS_REF,
+            "--",
+            "content/docs",
+        ]
+        return data.getvalue()
+
+    monkeypatch.setattr(index.subprocess, "check_output", archive)
+
+
+def test_source_precedence_and_guide_links(
+    cookbook: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (cookbook / "99_docs/agno_assist.py").touch()
+    stub_archive(
+        monkeypatch,
+        {
+            "examples/models/test/model": "---\ntitle: Model\ncurated_source: cookbook/02_agents/example.py\n---\n",
+            "examples/agents/index": "---\ntitle: Agent\nsource: cookbook/02_agents/example.py\n---\ncookbook/old.py",
+            "examples/tools/custom": "---\ntitle: Custom\n---\n```python\nprint(1)\n```",
+            "examples/tools/link": "https://github.com/agno-agi/agno/blob/main/cookbook/02_agents/example.py",
+            "(sdk)/agent-os/run-your-os": '---\ntitle: Guide\n---\n```python title="agno_assist.py"',
+            "how-to/test": '```python title="cookbook/02_agents/example.py"',
+            "how-to/inline": "```python\nprint(1)\n```",
+            "_snippets/ignore": "---\nsource: cookbook/missing.py\n---\n",
+        },
+    )
+    assert index.main() == 0
+    result = index.INDEX.read_text()
+    assert "[Agent](https://docs.agno.com/examples/agents)" in result
+    assert result.count("](../02_agents/example.py)") == 4
+    assert result.count("(curated)") == result.count("(related)") == 1
+    assert (
+        result.index("## Agents")
+        < result.index("### test")
+        < result.index("## Related guides")
+    )
+    assert (
+        "[Guide](https://docs.agno.com/agent-os/run-your-os) · [`agno_assist.py`](agno_assist.py)"
+        in result
+    )
+    assert "how-to/inline" not in result
+    assert result.index("## Standalone examples") < result.index("[Custom]")
+
+
+def test_check_detects_stale_index_and_missing_files(
+    cookbook: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stub_archive(
+        monkeypatch,
+        {"examples/agents/a": "---\nsource: cookbook/02_agents/example.py\n---\n"},
+    )
+    assert index.main() == 0
+    original = index.INDEX.read_bytes()
+    sys.argv.append("--check")
+    assert index.main() == 0
+    index.INDEX.write_text("stale")
+    assert index.main() == 1
+    assert index.INDEX.read_text() == "stale"
+    index.INDEX.write_bytes(original)
+    (cookbook / "02_agents/example.py").unlink()
+    assert index.main() == 1
+    assert index.INDEX.read_bytes() == original
+
+
+def test_history_is_limited_to_known_pages(
+    cookbook: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page = "---\nsource: cookbook/10_reasoning/models/openai/o3_mini.py\n---\n"
+    stub_archive(monkeypatch, {"examples/reasoning/models/openai/o3-mini": page})
+    assert index.main() == 0
+    original = index.INDEX.read_text()
+    assert "## Historical scripts" in original
+    assert f"/blob/{index.ARCHIVE_REF}/cookbook/" in original
+    stub_archive(monkeypatch, {"examples/reasoning/new": page})
+    assert index.main() == 1
+    assert index.INDEX.read_text() == original
+
+
+@pytest.mark.parametrize(
+    "path", ["cookbook/../outside.py", "/tmp/example.py", "cookbook/02_agents", "null"]
+)
+def test_reject_invalid_source(
+    cookbook: Path, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    stub_archive(monkeypatch, {"examples/agents/a": f"---\nsource: {path}\n---\n"})
+    assert index.main() == 1
+    assert not index.INDEX.exists()

@@ -1,0 +1,219 @@
+#!/usr/bin/env python3
+"""Build the cookbook's documentation index from a committed agno-docs tree."""
+
+from __future__ import annotations
+
+import argparse
+import io
+import os
+import re
+import subprocess
+import sys
+import tarfile
+from collections import defaultdict
+from itertools import groupby
+from pathlib import Path
+from typing import Iterator
+from urllib.parse import quote
+
+import yaml
+
+COOKBOOK = Path(__file__).resolve().parents[1]
+INDEX = COOKBOOK / "99_docs/INDEX.md"
+DOCS_REF = "d523a641af575dcff4f785085b50a51c4e4aa2ac"
+
+# Guides can name a file without linking its cookbook counterpart.
+RELATED = {
+    "agent-os/run-your-os": ["cookbook/99_docs/agno_assist.py"],
+    "sdk/setup": ["cookbook/99_docs/sorting_hat.py", "cookbook/99_docs/workbench.py"],
+    "examples/storage/mongo/mongodb-for-agent": [
+        "cookbook/06_storage/mongo/mongodb_for_agent.py"
+    ],
+    "examples/tools/mcp/parallel": ["cookbook/91_tools/mcp/parallel.py"],
+}
+
+# Only these exact pages can link to a retired script at its last verified revision.
+ARCHIVE_REF = "8f36eaf2d18e91afa7b327eec66a3cd3685dcb87"
+RETIRED = {
+    "examples/models/aimlapi/image-agent-bytes": "cookbook/90_models/aimlapi/image_agent_bytes.py",
+    "examples/models/openai/responses/reasoning-o3-mini": "cookbook/90_models/openai/responses/reasoning_o3_mini.py",
+    "examples/reasoning/models/openai/o3-mini": "cookbook/10_reasoning/models/openai/o3_mini.py",
+    "examples/reasoning/models/openai/o3-mini-with-tools": "cookbook/10_reasoning/models/openai/o3_mini_with_tools.py",
+    "examples/tools/dalle-tools": "cookbook/91_tools/dalle_tools.py",
+    "tools/toolkits/others/dalle": "cookbook/91_tools/dalle_tools.py",
+}
+
+SOURCE_PATH = r"cookbook/[-\w./]+\.py\b"
+GITHUB_LINK = re.compile(r"github\.com/agno-agi/agno/blob/[^/]+/(" + SOURCE_PATH + ")")
+FENCE_TITLE = re.compile(
+    r"""(?m)^```(?:python|py)\b.*?\btitle=["'](""" + SOURCE_PATH + r""")["']"""
+)
+EXAMPLE_PATH = re.compile(r"(?<![\w./])" + SOURCE_PATH)
+PYTHON_FENCE = re.compile(r"(?m)^\s*(?:`{3,}|~{3,})(?:python|py)\b")
+
+
+def read_pages(repo: Path, revision: str) -> Iterator[tuple[str, dict, str]]:
+    """Read only tracked pages from Git, including in a dirty checkout."""
+    archive = subprocess.check_output(
+        ["git", "-C", str(repo), "archive", revision, "--", "content/docs"]
+    )
+    with tarfile.open(fileobj=io.BytesIO(archive)) as tree:
+        for member in tree:
+            if not member.isfile() or not member.name.endswith(".mdx"):
+                continue
+            parts = Path(member.name).relative_to("content/docs").with_suffix("").parts
+            if "_snippets" in parts:
+                continue
+            route = "/".join(
+                part for part in parts if not part.startswith("(")
+            ).removesuffix("/index")
+            page = tree.extractfile(member)
+            assert page is not None
+            text = page.read().decode()
+            header = re.match(r"^---\n(.*?)\n---\n", text, re.DOTALL)
+            metadata = yaml.safe_load(header[1]) if header else {}
+            yield route, metadata or {}, text
+
+
+def references(route: str, metadata: dict, text: str) -> tuple[list[str], str]:
+    """Keep explicit source metadata distinct from illustrative code."""
+    for key, label in [("source", ""), ("curated_source", "curated")]:
+        if key in metadata:
+            return [metadata[key]], label
+    paths = set(GITHUB_LINK.findall(text)) | set(FENCE_TITLE.findall(text))
+    if route.startswith("examples/"):
+        paths.update(EXAMPLE_PATH.findall(text))
+    paths.update(RELATED.get(route, []))
+    return sorted(paths), "related"
+
+
+def script_link(route: str, path: str) -> tuple[str, bool]:
+    if (
+        not isinstance(path, str)
+        or not re.fullmatch(SOURCE_PATH, path)
+        or ".." in Path(path).parts
+    ):
+        raise ValueError(f"{route} has an invalid cookbook path {path!r}")
+    source = COOKBOOK.parent / path
+    if source.is_file() and source.resolve().is_relative_to(COOKBOOK):
+        target = os.path.relpath(source, INDEX.parent).replace(os.sep, "/")
+        archived = False
+    elif RETIRED.get(route) == path:
+        archived = True
+        target = f"https://github.com/agno-agi/agno/blob/{ARCHIVE_REF}/{path}"
+    else:
+        raise ValueError(f"{route} points to a missing script {path}")
+    return f"[`{source.name}`]({target})", archived
+
+
+def render(repo: Path, revision: str) -> str:
+    groups: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    for route, metadata, text in sorted(
+        read_pages(repo, revision), key=lambda page: page[0]
+    ):
+        example = route.startswith("examples/")
+        paths, label = references(route, metadata, text)
+        if not paths and not (example and PYTHON_FENCE.search(text)):
+            continue
+        title = metadata.get("title") or route
+        row = f"- [{title}](https://docs.agno.com/{quote(route)})"
+        if not paths:
+            groups["Standalone examples"].append((route, row))
+            continue
+        links, archived = zip(*(script_link(route, path) for path in paths))
+        if any(archived):
+            group = "Historical scripts"
+        elif example:
+            topic = route.split("/")[1]
+            group = {"agent-os": "AgentOS"}.get(topic, topic.capitalize())
+        else:
+            group = "Related guides"
+        row += " · " + ", ".join(links)
+        if label and example:
+            row += f" ({label})"
+        groups[group].append((route, row))
+
+    if not groups:
+        raise ValueError("No cookbook examples found under content/docs")
+    tail = ["Related guides", "Standalone examples", "Historical scripts"]
+    sections = sorted(groups.keys() - set(tail)) + [
+        key for key in tail if key in groups
+    ]
+    lines = [
+        "# Documentation examples",
+        "",
+        "Open a page on docs.agno.com or follow the filename to its cookbook script.",
+        "The docs declare a source for each example unless marked *related*.",
+        "*Curated* pages adapt a source by hand. [How to update this index](README.md#update-the-index)",
+        "",
+    ]
+    for section in sections:
+        slug = section.lower().replace(" ", "-")
+        lines.append(f"- [{section}](#{slug}) ({len(groups[section])})")
+    descriptions = {
+        "Related guides": "These guides refer to scripts or illustrate the same task. Their snippets can differ.",
+        "Standalone examples": "These pages include Python code without an identified cookbook script.",
+        "Historical scripts": "These pages reference retired scripts. File links open an earlier version on GitHub.",
+    }
+    for section in sections:
+        lines.extend(["", f"## {section}", ""])
+        if section in descriptions:
+            lines.extend([descriptions[section], ""])
+        if section == "Models":
+            providers = {
+                name: [row for _, row in rows]
+                for name, rows in groupby(
+                    groups[section],
+                    key=lambda page: (
+                        page[0].split("/")[2] if page[0].count("/") > 2 else "overview"
+                    ),
+                )
+            }
+            lines.append(" · ".join(f"[{name}](#{name})" for name in providers))
+            for name, rows in providers.items():
+                lines.extend(["", f"### {name}", "", *rows])
+        else:
+            lines.extend(row for _, row in groups[section])
+    return "\n".join(lines) + "\n"
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--docs-repo", type=Path, required=True, help="Local agno-docs Git checkout"
+    )
+    parser.add_argument(
+        "--docs-ref",
+        default=DOCS_REF,
+        help="Full docs commit ID (defaults to the pinned commit)",
+    )
+    parser.add_argument(
+        "--check", action="store_true", help="Fail if INDEX.md needs to be regenerated"
+    )
+    args = parser.parse_args()
+    if not re.fullmatch(r"[0-9a-f]{40}", args.docs_ref):
+        parser.error("--docs-ref must be a full Git commit ID")
+    try:
+        content = render(args.docs_repo, args.docs_ref)
+        if args.check:
+            if not INDEX.exists() or INDEX.read_text(encoding="utf-8") != content:
+                print(
+                    "99_docs/INDEX.md is stale. Regenerate it without --check.",
+                    file=sys.stderr,
+                )
+                return 1
+        else:
+            INDEX.write_text(content, encoding="utf-8")
+    except (
+        ValueError,
+        OSError,
+        subprocess.CalledProcessError,
+        yaml.YAMLError,
+    ) as error:
+        print(error, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
