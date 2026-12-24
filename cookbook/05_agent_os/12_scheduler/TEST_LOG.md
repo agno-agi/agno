@@ -189,3 +189,23 @@ The checks used temporary SQLite adapters, real schedule managers, mocked HTTP a
 **Result:** A prior row stopped seeding. The observer printed a passing suite summary and raised on a failed run without an eval ID.
 
 ---
+
+### 01_run_in_agentos.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/05_agent_os/12_scheduler/01_run_in_agentos.py` with SQLite substituted for PostgreSQL and the server listener intercepted in both environments.
+
+**Result:** Both modes ran twice. Default startup left the table empty. Recurring mode created one minute schedule and removed it on interruption. Both refused an unrelated schedule. The observer handled success, absent schedule, failure and timeout using simulated HTTP history. No live polling or paid calls.
+
+---
+
+### 02_rest_api.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/05_agent_os/12_scheduler/02_rest_api.py` against the schedules router on SQLite with simulated executor responses in both environments.
+
+**Result:** Two independent greetings each produced a single successful history row. A failed execution surfaced its status and all three schedules were removed. A separate two-page history regression and 47 other scheduler router tests passed in development.
+
+---

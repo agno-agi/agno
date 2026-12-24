@@ -72,8 +72,8 @@ the Task it is processing to its run endpoint.
 
 | File | What it teaches |
 |---|---|
-| `01_run_in_agentos.py` | Seed a Postgres schedule before serving, let the poller claim it naturally, and observe persisted history. |
-| `02_rest_api.py` | Use raw HTTP for CRUD, enable/disable, manual trigger, and `{data, meta}` pagination. |
+| `01_run_in_agentos.py` | Serve an idle scheduler or opt into a recurring greeting with `--minute`. |
+| `02_rest_api.py` | Trigger a single on-demand greeting over HTTP and show its history. |
 | `03_manage_with_python.py` | Use sync and async `ScheduleManager` APIs, including `page`, `cron`, validation, retry, and timeout settings. |
 | `04_scheduler_tools_agent.py` | Let an agent create a schedule while preserving a configured default endpoint and payload. |
 | `05_schedule_eval_suite.py` | Schedule a registered eval suite and read the suite's eval run from the schedule run. |
@@ -98,35 +98,37 @@ you finish. The minute examples repeat until stopped and remove their own schedu
 normal shutdown. Each server requires its own empty schedule table. After an
 interrupted run inspect your development database before restarting.
 
-## Natural execution
+## Trigger one greeting
 
-Start the scheduler-enabled server:
-
-```bash
-.venvs/demo/bin/python cookbook/05_agent_os/12_scheduler/01_run_in_agentos.py
-```
-
-In another terminal, start the observer:
+Start the scheduler with no recurring work. Keep this server running only for the walkthrough.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/12_scheduler/01_run_in_agentos.py --demo
+python cookbook/05_agent_os/12_scheduler/01_run_in_agentos.py
 ```
 
-The server creates a fresh `* * * * *` schedule before startup. It does not
-force the row due before the HTTP listener exists. The poller checks every five
-seconds, claims the next naturally due minute, calls the agent as a background
-non-streaming run, and persists the result. The observer waits up to 200
-seconds for a new `success` history row, covering the minute boundary, poll
-interval, configured 120-second run timeout, and a small margin.
-
-With that server still running, exercise the REST surface:
+In another terminal, create an on-demand schedule and trigger a single paid greeting.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/12_scheduler/02_rest_api.py
+python cookbook/05_agent_os/12_scheduler/02_rest_api.py
 ```
 
-The list and history routes return an object with `data` and `meta`; they do
-not return a bare list. Pagination uses `page`, not `offset`.
+The client omits `cron`, so the poller leaves this schedule idle. Look for one successful run ID and its attempt number. The client removes its schedule and history after the request. Agent session data may remain in PostgreSQL. Stop the server before switching modes.
+
+## Watch a recurring greeting
+
+The following option starts a paid call every minute until you stop the server.
+
+```bash
+python cookbook/05_agent_os/12_scheduler/01_run_in_agentos.py --minute
+```
+
+In another terminal, wait for the next completed run.
+
+```bash
+python cookbook/05_agent_os/12_scheduler/01_run_in_agentos.py --demo
+```
+
+Look for the schedule run ID and the underlying agent run ID. The observer ignores earlier runs and waits up to 200 seconds. Stop the server with Ctrl+C. It removes its own minute schedule on normal shutdown.
 
 ## Python management
 

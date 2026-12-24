@@ -1,28 +1,15 @@
-"""
-Run a Schedule inside AgentOS
-=============================
+"""Serve on-demand schedules, or use --minute to run a paid greeting every minute."""
 
-Serve a Postgres-backed AgentOS scheduler, seed one minute schedule before
-startup, and observe a naturally claimed run appear in persisted history.
-
-Prerequisites: OPENAI_API_KEY and ./cookbook/scripts/run_pgvector.sh
-Run: .venvs/demo/bin/python cookbook/05_agent_os/12_scheduler/01_run_in_agentos.py
-Try: Run this file with --demo in another terminal and wait for the next minute
-"""
-
+import argparse
 import os
-import sys
 import time
+from contextlib import closing
 
 import httpx
 from agno.agent import Agent
 from agno.db.postgres import PostgresDb
 from agno.os import AgentOS
 from agno.scheduler import ScheduleManager
-
-# ---------------------------------------------------------------------------
-# Create Scheduled AgentOS
-# ---------------------------------------------------------------------------
 
 BASE_URL = "http://127.0.0.1:7777"
 DATABASE_URL = os.getenv(
@@ -44,12 +31,7 @@ OBSERVER_TIMEOUT_SECONDS = (
 
 
 def seed_schedule(manager: ScheduleManager) -> str:
-    """Create a fresh schedule whose first due time follows server startup."""
-    if manager.list(limit=1):
-        raise RuntimeError(
-            "This demo needs an empty schedule table. Use a fresh development database."
-        )
-
+    """Allow time for the server to start before the next minute boundary."""
     seconds_to_next_minute = 60 - (int(time.time()) % 60)
     if seconds_to_next_minute < 12:
         time.sleep(seconds_to_next_minute + 1)
@@ -74,113 +56,94 @@ def seed_schedule(manager: ScheduleManager) -> str:
 def watch_natural_run() -> None:
     """Wait for the poller to create a new persisted schedule-run row."""
     with httpx.Client(base_url=BASE_URL, timeout=30.0) as client:
-        health_response = client.get("/health")
-        health_response.raise_for_status()
-        config_response = client.get("/config")
-        config_response.raise_for_status()
-        config = config_response.json()
-
-        schedules_response = client.get(
-            "/schedules",
-            params={"limit": 100, "page": 1},
-        )
-        schedules_response.raise_for_status()
-        schedules_payload = schedules_response.json()
+        schedules = client.get("/schedules")
+        schedules.raise_for_status()
         schedule = next(
-            (
-                item
-                for item in schedules_payload["data"]
-                if item["name"] == SCHEDULE_NAME
-            ),
+            (row for row in schedules.json()["data"] if row["name"] == SCHEDULE_NAME),
             None,
         )
-        if schedule is None:
-            raise RuntimeError(f"Schedule not found: {SCHEDULE_NAME}")
+        if not schedule:
+            raise RuntimeError(
+                "Start 01_run_in_agentos.py with --minute for this observer."
+            )
 
-        runs_path = f"/schedules/{schedule['id']}/runs"
-        initial_response = client.get(runs_path, params={"limit": 100, "page": 1})
-        initial_response.raise_for_status()
-        initial_ids = {run["id"] for run in initial_response.json()["data"]}
+        path = f"/schedules/{schedule['id']}/runs"
+        initial = client.get(path)
+        initial.raise_for_status()
+        previous = {row["id"] for row in initial.json()["data"]}
 
-        print(f"Health: {health_response.json()['status']}")
-        print(f"AgentOS: {config['os_id']}")
-        print(f"Agent: {config['agents'][0]['id']}")
-        print(f"Schedule: {schedule['id']}")
-        print("Waiting for the next natural cron firing...")
-
+        print("Waiting for the next minute greeting...")
         deadline = time.monotonic() + OBSERVER_TIMEOUT_SECONDS
         while time.monotonic() < deadline:
-            history_response = client.get(
-                runs_path,
-                params={"limit": 100, "page": 1},
-            )
-            history_response.raise_for_status()
-            history = history_response.json()
-            new_runs = [run for run in history["data"] if run["id"] not in initial_ids]
-            finished = [
-                run
-                for run in new_runs
-                if run["status"]
-                in {"success", "failed", "paused", "cancelled", "timeout"}
-            ]
-            if finished:
-                run = finished[0]
+            response = client.get(path)
+            response.raise_for_status()
+            for run in response.json()["data"]:
+                if run["id"] in previous or run["status"] == "running":
+                    continue
                 if run["status"] != "success":
                     raise RuntimeError(
-                        f"Natural schedule run ended with {run['status']}: "
-                        f"{run.get('error')}"
+                        f"Schedule ended with {run['status']}: {run.get('error')}"
                     )
-                print(f"Schedule run: {run['id']}")
-                print(f"Agent run: {run['run_id']}")
-                print(f"History total: {history['meta']['total_count']}")
-                print(f"Status: {run['status']}")
+                print(f"Schedule run {run['id']} completed. Agent run: {run['run_id']}")
                 return
             time.sleep(2)
+    raise TimeoutError("No new greeting finished in time.")
 
-    raise TimeoutError(
-        f"No natural schedule run completed within {OBSERVER_TIMEOUT_SECONDS} seconds"
+
+def serve(every_minute: bool) -> None:
+    db = PostgresDb(
+        id="scheduler-agent-os-db",
+        db_url=DATABASE_URL,
+        schedules_table="agent_os_scheduler_schedules",
+        schedule_runs_table="agent_os_scheduler_runs",
     )
 
+    scheduled_agent = Agent(
+        id=AGENT_ID,
+        name="Scheduled Greeter",
+        model="openai:gpt-6.1-terra",
+        db=db,
+        instructions="Reply with one concise sentence confirming the scheduled run.",
+    )
 
-# ---------------------------------------------------------------------------
-# Run Scheduled AgentOS or Observer
-# ---------------------------------------------------------------------------
+    agent_os = AgentOS(
+        id=OS_ID,
+        description="AgentOS with a Postgres-backed schedule poller.",
+        agents=[scheduled_agent],
+        db=db,
+        scheduler=True,
+        telemetry=False,
+        scheduler_poll_interval=SCHEDULER_POLL_INTERVAL_SECONDS,
+        scheduler_base_url=BASE_URL,
+    )
+    app = agent_os.get_app()
 
-if __name__ == "__main__":
-    if "--demo" in sys.argv:
-        watch_natural_run()
-    else:
-        db = PostgresDb(
-            id="scheduler-agent-os-db",
-            db_url=DATABASE_URL,
-            schedules_table="agent_os_scheduler_schedules",
-            schedule_runs_table="agent_os_scheduler_runs",
-        )
-
-        scheduled_agent = Agent(
-            id=AGENT_ID,
-            name="Scheduled Greeter",
-            model="openai:gpt-6.1-terra",
-            db=db,
-            instructions="Reply with one concise sentence confirming the scheduled run.",
-        )
-
-        agent_os = AgentOS(
-            id=OS_ID,
-            description="AgentOS with a Postgres-backed schedule poller.",
-            agents=[scheduled_agent],
-            db=db,
-            scheduler=True,
-            scheduler_poll_interval=SCHEDULER_POLL_INTERVAL_SECONDS,
-            scheduler_base_url=BASE_URL,
-        )
-        app = agent_os.get_app()
-
-        manager = ScheduleManager(db)
-        schedule_id = seed_schedule(manager)
+    with closing(ScheduleManager(db)) as manager:
+        if manager.list(limit=1):
+            raise RuntimeError(
+                "Use a fresh development database with an empty schedule table."
+            )
+        schedule_id = seed_schedule(manager) if every_minute else None
         try:
             agent_os.serve(app=app, host="127.0.0.1", port=7777)
         finally:
-            # A normal shutdown retires only the schedule created above.
-            manager.delete(schedule_id)
-            manager.close()
+            if schedule_id is not None:
+                manager.delete(schedule_id)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--minute",
+        action="store_true",
+        help="Schedule a paid greeting every minute until stopped.",
+    )
+    mode.add_argument(
+        "--demo", action="store_true", help="Watch an existing minute schedule."
+    )
+    args = parser.parse_args()
+    if args.demo:
+        watch_natural_run()
+    else:
+        serve(args.minute)
