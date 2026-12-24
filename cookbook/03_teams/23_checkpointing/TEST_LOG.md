@@ -22,10 +22,8 @@
 
 ### 03_checkpoint_endpoints.py
 
-**Status:** NOT RUN (requires OPENAI_API_KEY)
+**Status:** PASS offline on 24 December 2026
 
-**Description:** Exercises the team `/checkpoints` timeline and snapshot GET endpoints via an in-process TestClient.
+**Description:** Ran the [server and checkpoint requests](README.md#inspect-and-continue-a-run) with a scripted model on isolated loopback ports and a temporary SQLite database. External sockets were blocked.
 
-**Result:** Syntax/compile verified. Not executed.
-
----
+**Result:** Two runs completed across a restart. The earlier snapshot contained four messages with a delegation. Continuing from that boundary produced a new run with the expected parent ID and index. The original timeline stayed intact after continuation and restart. No live model was called.

@@ -27,15 +27,14 @@ The default `checkpoint="runs"` writes only at terminal states (`COMPLETED`,
 `PAUSED`, `CANCELLED`, `ERROR`). If a worker crashes mid-run, the session row
 exists but this `run_id` was never recorded — the work is lost.
 
-`checkpoint="tool-batch"` trades extra writes for recoverability. It's real
-write-amplification on the `session.runs` JSON column in 2.x — opt in
-deliberately for long research runs and crash-recoverable workflows, not for
-chatty agents.
+`checkpoint="tool-batch"` trades extra writes for recoverability. Use it when you want to resume after a completed tool batch.
 
-`checkpoint="tools"` (per-tool writes) is reserved for 3.0 and raises
-`NotImplementedError` today.
+`checkpoint="tools"` currently raises `NotImplementedError`.
 
 ## Running
+
+Run one example at a time from the repository root. Model calls require
+`OPENAI_API_KEY` and can incur charges. The third example starts a server.
 
 ```bash
 .venvs/demo/bin/python cookbook/02_agents/18_checkpointing/01_crash_recovery.py
@@ -45,3 +44,38 @@ chatty agents.
 
 Each example uses a local SQLite DB so the persisted state can be inspected
 with any SQLite client.
+
+## Inspect and continue a run
+
+Start `03_checkpoint_endpoints.py` with `OPENAI_API_KEY` set. The server listens
+on `127.0.0.1:7777` and keeps runs in `tmp/agent_checkpoint_endpoints.db`.
+The sample population figures are illustrative. Creating and continuing runs
+can incur model charges. In another
+terminal with `curl` and `jq`, ask for a comparison and list the checkpoints.
+
+```bash
+runs=http://127.0.0.1:7777/agents/travel-agent/runs
+result=$(curl -fsS "$runs" -F stream=false \
+  -F 'message=Use the sample figures to compare Paris, Tokyo and Lagos.')
+run_id=$(printf '%s' "$result" | jq -er '.run_id')
+session_id=$(printf '%s' "$result" | jq -er '.session_id')
+timeline=$(curl -fsS "$runs/$run_id/checkpoints?session_id=$session_id")
+printf '%s' "$timeline" | jq '.checkpoints'
+```
+
+Look for a boundary with `is_latest` set to `false`. If you only see the final
+entry, repeat the request and explicitly ask for the get_population tool.
+Otherwise, inspect the first earlier snapshot and continue from its
+`message_index`.
+
+```bash
+index=$(printf '%s' "$timeline" | jq -er 'first(.checkpoints[] | select(.is_latest == false) | .message_index)')
+curl -fsS "$runs/$run_id/checkpoints/$index?session_id=$session_id" | jq '.checkpoint, .snapshot.messages'
+curl -fsS "$runs/$run_id/continue" -F stream=false -F "session_id=$session_id" \
+  -F "continue_from=$index" -F 'input=Use just the figure for Paris.' \
+  | jq '{content, run_id, forked_from_run_id, forked_from_message_index}'
+```
+
+The new run should point back to the original run ID and the selected message
+index. Fetch the original timeline again to see that it is unchanged.
+Stop the server with Ctrl+C.
