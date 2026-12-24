@@ -6,6 +6,24 @@ Run the commands from the Agno repository root in an activated virtual environme
 
 Use sample data. Model, embedding, search and image requests can reach external providers and incur charges. Chat bots send real messages, may download attachments and store sessions in SQLite files under `tmp/`. Use dedicated test accounts and a fresh working directory for demo data.
 
+## Discover agents over MCP
+
+Use a dedicated local instance. Set the same private `OS_SECURITY_KEY` in both terminals and set `OPENAI_API_KEY` for the client. The server stores data in `tmp/mcp_basic.db`. The client sends the server configuration to its model and can incur charges.
+
+```bash
+uv pip install -e 'libs/agno[os,sqlite,mcp]' openai
+python cookbook/05_agent_os/14_mcp/basic.py
+```
+
+In the second terminal, check that the request without credentials returns 401. If it succeeds, stop and check the server's security key before continuing.
+
+```bash
+curl -i http://127.0.0.1:7777/config
+python cookbook/99_docs/agent_os/inspect_agentos.py
+```
+
+Look for the Operations Agent and its ID, `operations-agent`. Only `get_agentos_config` is available to the client agent. Try asking for just the IDs. The key itself grants broader access, so keep it private. Stop the server with Ctrl+C.
+
 ## Support, release notes and approvals
 
 Install the server dependencies and set `OPENAI_API_KEY` in the server terminal. All three servers save conversations in SQLite. Model requests can incur charges.

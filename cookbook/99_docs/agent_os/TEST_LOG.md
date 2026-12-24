@@ -1,5 +1,15 @@
 # AgentOS guide checks
 
+### inspect_agentos.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/99_docs/agent_os/inspect_agentos.py`. Start `cookbook/05_agent_os/14_mcp/basic.py` with a private test key before running the client.
+
+**Result:** The local server returned 401 without credentials and 200 with the key. In both environments the real MCP client exposed just the configuration tool to the agent. The tool supplied the operations agent ID to the simulated model. Neither output nor model requests contained the test key.
+
+---
+
 Offline recheck on 24 December 2026 passed in both environments. The explicit required approval paused the deletion simulation and both resolutions passed.
 
 ## Local API guides, 24 December 2026
