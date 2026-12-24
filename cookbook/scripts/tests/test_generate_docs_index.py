@@ -144,6 +144,7 @@ def test_reject_invalid_source(
 @pytest.mark.parametrize(
     "old,new",
     [
+        ("02_agents/16_skills", "17_skills"),
         ("integrations", "92_integrations"),
         ("observability", "24_observability"),
     ],

@@ -63,6 +63,9 @@ Try the [metrics desk](./01_examples/metrics_desk), give an agent
 ### FileSystem
 [13_filesystem](./13_filesystem) — Give your agent a durable, private filesystem for its own working state: records of what it has processed, decisions, progress checkpoints. Database-backed by default, local disk optional.
 
+### Skills
+[17_skills](./17_skills) — Load a code review skill into an agent or a team, then try its reference files and scripts.
+
 ### Code Mode
 [18_code_mode](./18_code_mode) — Run fixed Python cells, call tools from a kernel and save session variables. Start with the example that needs no model.
 
