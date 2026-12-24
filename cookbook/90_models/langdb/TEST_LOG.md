@@ -1,5 +1,21 @@
 # TEST_LOG
 
+## 2026-12-24 · Gateway examples
+
+**Status:** PASS for offline checks in development and demo.
+
+**Description:** Imported 7 examples in separate empty directories without credentials, output or generated files. Used the [README](README.md) entry points with fixture data and intercepted provider HTTP requests. No live credentials, network calls or external services were used. The OpenAI SDK was 3.76.1 in development and 3.6.0 in demo.
+
+**Result:**
+
+- [basic.py](basic.py) Verified the project URL ending in `/book/v1/chat/completions`, the configured model ID and a single reply with and without streaming.
+- [agent.py](agent.py) The price tool requested NVDA and TSLA from a Yahoo Finance fixture. Both delivery modes sent the quotes back to the project model.
+- [finance_agent.py](finance_agent.py) The fundamentals tool supplied a fixture market cap for TSLA.
+- [web_search.py](web_search.py) The simulated search result reached the follow-up request.
+- [data_analyst.py](data_analyst.py) Queried real in-memory DuckDB twice in separate runs. Both returned 8.0 and Cloud Station and closed the connection.
+- [structured_output.py](structured_output.py) The same project model received JSON object and JSON Schema requests. Validated both replies. Malformed replies and HTTP 400 responses stopped execution.
+- [retry.py](retry.py) A supplied model ID reached the project with three retries configured or none. The first success and a terminal HTTP 400 each sent one request.
+
 ## 2026-12-24 · Offline provider examples
 
 Imported each script without credentials and ran it twice with fixtures in both Python environments. No live requests. The OpenAI client serialized requests and received simulated HTTP responses.
