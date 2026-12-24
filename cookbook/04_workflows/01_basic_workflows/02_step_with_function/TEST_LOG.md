@@ -1,5 +1,19 @@
 # Test Log: 04_workflows/01_basic_workflows/02_step_with_function
 
+## 24 December 2026 · Workflow guide checks
+
+Development and demo Python both ran the scripts from isolated temporary directories. Imports ran without keys. Model calls, where needed, used local responses with network access blocked.
+
+### [step_metadata.py](step_metadata.py)
+
+**PASS** · High priority and normal fallback both printed.
+
+### [streaming_agentos.py](streaming_agentos.py)
+
+**PASS** · An in-process AgentOS POST returned HTTP 200, streamed agent content and completed. Checked host and port without opening a listener.
+
+---
+
 ## 24 December 2026 · Workflow checks
 
 The development and demo environments used isolated directories with network access blocked. Model calls used scripted responses.

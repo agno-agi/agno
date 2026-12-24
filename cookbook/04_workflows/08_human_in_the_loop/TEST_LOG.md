@@ -1,5 +1,39 @@
 # Test Log
 
+## 24 December 2026 · Workflow guide checks
+
+Development and demo Python both ran the scripts from isolated temporary directories. Imports ran without keys. Model calls, where needed, used local responses with network access blocked.
+
+### [01_error_retry_skip.py](error/01_error_retry_skip.py)
+
+**PASS** · The deliberate timeout paused. Retry returned 12 and skip reported no count.
+
+### [01_router_user_selection.py](router/01_router_user_selection.py)
+
+**PASS** · Selected total, streamed to the pause and selected peak, then rejected an invalid choice.
+
+### [02_router_multi_selection.py](router/02_router_multi_selection.py)
+
+**PASS** · Reversed the order of edits and rejected a duplicate.
+
+### [04_router_confirmation.py](router/04_router_confirmation.py)
+
+**PASS** · Approved billing and cancelled on an empty answer.
+
+### [07_router_output_review.py](router/07_router_output_review.py)
+
+**PASS** · Approved the first draft, rerouted to detailed and approved, then cancelled a separate run.
+
+### [01_agent_confirmation.py](executor_hitl/01_agent_confirmation.py)
+
+**PASS** · Approved and rejected a simulated model tool request. Rejection prevented the lookup.
+
+### [01_step_confirmation_and_tool_confirmation.py](dual_level_hitl/01_step_confirmation_and_tool_confirmation.py)
+
+**PASS** · Step rejection made no model request. Tool rejection prevented preview and both approvals printed it.
+
+---
+
 ## 24 December 2026 · Workflow checks
 
 The development and demo environments used isolated directories with network access blocked. Model calls used scripted responses. Review state used temporary SQLite.

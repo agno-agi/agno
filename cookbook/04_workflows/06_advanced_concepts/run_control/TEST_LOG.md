@@ -1,5 +1,23 @@
 # TEST_LOG for cookbook/04_workflows/06_advanced_concepts/run_control
 
+## 24 December 2026 · Workflow guide checks
+
+Development and demo Python both ran the scripts from isolated temporary directories. Imports ran without keys. Model calls, where needed, used local responses with network access blocked.
+
+### [cancel_run.py](cancel_run.py)
+
+**PASS** · Main thread and worker requests prevented drafting. The control run finished.
+
+### [executor_events.py](executor_events.py)
+
+**PASS** · Only the expanded stream included content events.
+
+### [event_storage.py](event_storage.py)
+
+**PASS** · Step starts appeared live and were absent from the saved events.
+
+---
+
 ## 2026-12-24 — Remote workflow client
 
 **Status:** PASS offline in both environments.

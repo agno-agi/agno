@@ -10,7 +10,7 @@ uv pip install -U agno openai sqlalchemy
 
 ## Cancel a run between steps
 
-The outline completion event supplies the run ID. The script cancels that run before drafting. Add `--continue` to let both steps finish.
+Cancel after the outline and look for `Cancelled before drafting.` Add `--thread` to request cancellation from a worker thread or `--continue` to see the finished draft. The stream can also emit a completion event after cancellation, so check whether the draft step ran.
 
 ```bash
 python cookbook/04_workflows/06_advanced_concepts/run_control/cancel_run.py

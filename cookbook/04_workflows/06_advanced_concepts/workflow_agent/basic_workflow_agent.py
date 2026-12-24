@@ -1,156 +1,78 @@
-"""
-Basic Workflow Agent
-====================
-
-Demonstrates using `WorkflowAgent` to decide when to execute workflow steps versus answer from history.
-"""
+"""Write a new story, then ask a follow-up in the same workflow session."""
 
 import asyncio
+from argparse import ArgumentParser
 
 from agno.agent import Agent
-from agno.db.postgres import PostgresDb
-from agno.models.openai import OpenAIChat
-from agno.workflow import WorkflowAgent
-from agno.workflow.types import StepInput
-from agno.workflow.workflow import Workflow
+from agno.db.in_memory import InMemoryDb
+from agno.models.openai import OpenAIResponses
+from agno.run.agent import RunErrorEvent
+from agno.run.workflow import StepErrorEvent, WorkflowCompletedEvent, WorkflowErrorEvent
+from agno.workflow import Step, StepInput, StepOutput, Workflow, WorkflowAgent
 
-# ---------------------------------------------------------------------------
-# Create Agents
-# ---------------------------------------------------------------------------
-db_url = "postgresql+psycopg://ai:ai@localhost:5532/ai"
 
-story_writer = Agent(
-    model=OpenAIChat(id="gpt-5.2"),
-    instructions="You are tasked with writing a 100 word story based on a given topic",
+def format_story(step_input: StepInput) -> StepOutput:
+    print("Formatting a new story.")
+    return StepOutput(content=f"Story time\n{step_input.previous_step_content}")
+
+
+writer = Agent(
+    model="openai:gpt-6.1-terra",
+    instructions="Write a three-sentence story with a memorable detail about the main character.",
 )
-
-story_formatter = Agent(
-    model=OpenAIChat(id="gpt-5.2"),
-    instructions="You are tasked with breaking down a short story in prelogues, body and epilogue",
-)
-
-
-# ---------------------------------------------------------------------------
-# Define Function Step
-# ---------------------------------------------------------------------------
-def add_references(step_input: StepInput):
-    previous_output = step_input.previous_step_content
-
-    if isinstance(previous_output, str):
-        return previous_output + "\n\nReferences: https://www.agno.com"
-
-
-# ---------------------------------------------------------------------------
-# Create Workflow
-# ---------------------------------------------------------------------------
-workflow_agent = WorkflowAgent(model=OpenAIChat(id="gpt-5.2"), num_history_runs=4)
-
 workflow = Workflow(
-    name="Story Generation Workflow",
-    description="A workflow that generates stories, formats them, and adds references",
-    agent=workflow_agent,
-    steps=[story_writer, story_formatter, add_references],
-    db=PostgresDb(db_url),
+    name="Story time",
+    description="Write and format a new short story.",
+    agent=WorkflowAgent(model=OpenAIResponses(id="gpt-6.1-terra"), num_history_runs=4),
+    db=InMemoryDb(),
+    steps=[Step(name="Write", agent=writer, max_retries=0), format_story],
+)
+
+questions = (
+    "Tell a story about a husky named Max.",
+    "What was Max like in that story?",
 )
 
 
-# ---------------------------------------------------------------------------
-# Run Workflow
-# ---------------------------------------------------------------------------
-async def run_async_examples() -> None:
-    print("\n" + "=" * 80)
-    print("FIRST CALL (ASYNC): Tell me a story about a husky named Max")
-    print("=" * 80)
-    await workflow.aprint_response("Tell me a story about a husky named Max")
-
-    print("\n" + "=" * 80)
-    print("SECOND CALL (ASYNC): What was Max like?")
-    print("=" * 80)
-    await workflow.aprint_response("What was Max like?")
-
-    print("\n" + "=" * 80)
-    print("THIRD CALL (ASYNC): Now tell me about a cat named Luna")
-    print("=" * 80)
-    await workflow.aprint_response("Now tell me about a cat named Luna")
-
-    print("\n" + "=" * 80)
-    print("FOURTH CALL (ASYNC): Compare Max and Luna")
-    print("=" * 80)
-    await workflow.aprint_response("Compare Max and Luna")
+def show_event(event):
+    if isinstance(event, RunErrorEvent):
+        raise RuntimeError(event.content)
+    if isinstance(event, (StepErrorEvent, WorkflowErrorEvent)):
+        raise RuntimeError(event.error)
+    if isinstance(event, WorkflowCompletedEvent):
+        print(event.content)
 
 
-async def run_async_streaming_examples() -> None:
-    print("\n" + "=" * 80)
-    print("FIRST CALL (ASYNC STREAMING): Tell me a story about a dog named Rocky")
-    print("=" * 80)
-    await workflow.aprint_response(
-        "Tell me a story about a dog named Rocky",
-        stream=True,
-    )
-
-    print("\n" + "=" * 80)
-    print("SECOND CALL (ASYNC STREAMING): What was Rocky's personality?")
-    print("=" * 80)
-    await workflow.aprint_response("What was Rocky's personality?", stream=True)
-
-    print("\n" + "=" * 80)
-    print("THIRD CALL (ASYNC STREAMING): Now tell me a story about a cat named Luna")
-    print("=" * 80)
-    await workflow.aprint_response(
-        "Now tell me a story about a cat named Luna",
-        stream=True,
-    )
-
-    print("\n" + "=" * 80)
-    print("FOURTH CALL (ASYNC STREAMING): Compare Rocky and Luna")
-    print("=" * 80)
-    await workflow.aprint_response("Compare Rocky and Luna", stream=True)
+async def ask_async(stream: bool):
+    for question in questions:
+        print(question)
+        if stream:
+            async for event in workflow.arun(
+                question, session_id="story", stream=True, stream_events=True
+            ):
+                show_event(event)
+        else:
+            response = await workflow.arun(question, session_id="story")
+            response.raise_for_status()
+            print(response.content)
 
 
 if __name__ == "__main__":
-    print("\n" + "=" * 80)
-    print("FIRST CALL: Tell me a story about a husky named Max")
-    print("=" * 80)
-    workflow.print_response("Tell me a story about a husky named Max")
-
-    print("\n" + "=" * 80)
-    print("SECOND CALL: What was Max like?")
-    print("=" * 80)
-    workflow.print_response("What was Max like?")
-
-    print("\n" + "=" * 80)
-    print("THIRD CALL: Now tell me about a cat named Luna")
-    print("=" * 80)
-    workflow.print_response("Now tell me about a cat named Luna")
-
-    print("\n" + "=" * 80)
-    print("FOURTH CALL: Compare Max and Luna")
-    print("=" * 80)
-    workflow.print_response("Compare Max and Luna")
-
-    print("\n\n" + "=" * 80)
-    print("STREAMING MODE EXAMPLES")
-    print("=" * 80)
-
-    print("\n" + "=" * 80)
-    print("FIRST CALL (STREAMING): Tell me a story about a dog named Rocky")
-    print("=" * 80)
-    workflow.print_response("Tell me a story about a dog named Rocky", stream=True)
-
-    print("\n" + "=" * 80)
-    print("SECOND CALL (STREAMING): What was Rocky's personality?")
-    print("=" * 80)
-    workflow.print_response("What was Rocky's personality?", stream=True)
-
-    print("\n" + "=" * 80)
-    print("THIRD CALL (STREAMING): Now tell me a story about a cat named Luna")
-    print("=" * 80)
-    workflow.print_response("Now tell me about a cat named Luna", stream=True)
-
-    print("\n" + "=" * 80)
-    print("FOURTH CALL (STREAMING): Compare Rocky and Luna")
-    print("=" * 80)
-    workflow.print_response("Compare Rocky and Luna", stream=True)
-
-    asyncio.run(run_async_examples())
-    asyncio.run(run_async_streaming_examples())
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("--async", dest="use_async", action="store_true")
+    parser.add_argument("--stream", action="store_true")
+    options = parser.parse_args()
+    if options.use_async:
+        asyncio.run(ask_async(options.stream))
+    else:
+        for question in questions:
+            print(question)
+            if options.stream:
+                for event in workflow.run(
+                    question, session_id="story", stream=True, stream_events=True
+                ):
+                    show_event(event)
+            else:
+                response = workflow.run(question, session_id="story")
+                response.raise_for_status()
+                print(response.content)

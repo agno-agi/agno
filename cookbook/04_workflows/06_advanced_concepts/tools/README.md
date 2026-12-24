@@ -1,11 +1,9 @@
-# 04_workflows/06_advanced_concepts/tools
+# Give an agent a workflow tool
 
-## Scope
-Runnable workflow examples under: cookbook/04_workflows/06_advanced_concepts/tools
+From the Agno repository root, activate the demo environment and set `OPENAI_API_KEY`. OpenAI requests can incur charges.
 
-## Files
-- workflow_tools.py: Demonstrates workflow tools.
+The agent can call `run_workflow` with a topic and an audience. Inspect the printed tool arguments and the resulting outline. Try `--async` for the asynchronous call.
 
-## Prerequisites
-- Activate the demo environment: .venvs/demo/bin/python
-- Load API keys with direnv allow (requires a local .envrc file).
+```bash
+python cookbook/04_workflows/06_advanced_concepts/tools/workflow_tools.py
+```

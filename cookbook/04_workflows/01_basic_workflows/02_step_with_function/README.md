@@ -31,3 +31,29 @@ The named planning step combines the original topic with the preceding notes. Th
 [step_with_class.py](step_with_class.py)
 
 Configure the callable with a limit before the workflow starts. The default selects two Python articles. Compare `--limit 1` with `--async --limit 3` to see how the same formatting rule works in an asynchronous executor. The class example needs no key.
+
+## Supply request metadata
+
+No key is required. Run from the repository root in the demo environment.
+
+Compare two requests. `StepInput.additional_data` supplies the customer and priority for the first. The second falls back to normal priority.
+
+```bash
+python cookbook/04_workflows/01_basic_workflows/02_step_with_function/step_metadata.py
+```
+
+## Stream through AgentOS
+
+From the Agno repository root, activate the demo environment and set `OPENAI_API_KEY`. OpenAI requests can incur charges. Install `"agno[os]"` and `openai` first.
+
+Run the lesson planner on `127.0.0.1:7777`. It streams the writer’s events from a custom function and ends with a `StepOutput`. Use a private local machine with `OS_SECURITY_KEY` unset for the unauthenticated request. Stop with Ctrl+C.
+
+```bash
+python cookbook/04_workflows/01_basic_workflows/02_step_with_function/streaming_agentos.py
+```
+
+In a second terminal, submit a sample topic and watch for `RunContent` followed by `WorkflowCompleted`.
+
+```bash
+curl -N http://127.0.0.1:7777/workflows/lesson-plan/runs -F 'message=Sort titles' -F stream=true -F stream_events=true
+```

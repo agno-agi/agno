@@ -1,5 +1,23 @@
 # Test Log: 04_workflows/01_basic_workflows/01_sequence_of_steps
 
+## 24 December 2026 · Workflow guide checks
+
+Development and demo Python both ran the scripts from isolated temporary directories. Imports ran without keys. Model calls, where needed, used local responses with network access blocked.
+
+### [sequence_of_steps.py](sequence_of_steps.py)
+
+**PASS** · A simulated reviewer and writer produced release notes.
+
+### [sequence_with_functions.py](sequence_with_functions.py)
+
+**PASS** · All four sync, async and streaming combinations returned formatted release notes.
+
+### [mixed_execution.py](mixed_execution.py)
+
+**PASS** · The team delegated, then the writer received the formatted findings.
+
+---
+
 ## 24 December 2026 · Workflow checks
 
 The development and demo environments used isolated directories with network access blocked. Model calls used scripted responses.

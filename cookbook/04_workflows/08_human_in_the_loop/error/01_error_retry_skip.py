@@ -1,129 +1,54 @@
-"""
-Error HITL: Retry or Skip Failed Steps
+"""Choose whether to retry a failed stock check or finish without a count."""
 
-This example demonstrates how to use HITL when a step encounters an error.
-When a step with `on_error="pause"` fails, the workflow pauses and lets the user
-decide to either retry the step or skip it and continue with the next step.
-
-Use Case:
-- API calls that may fail due to rate limits or network issues
-- Operations that may timeout but could succeed on retry
-- Steps where intermittent failures are expected
-"""
-
-import random
+from contextlib import closing
+from tempfile import TemporaryDirectory
 
 from agno.db.sqlite import SqliteDb
-from agno.workflow import OnError
-from agno.workflow.step import Step
-from agno.workflow.types import HumanReview, StepInput, StepOutput
-from agno.workflow.workflow import Workflow
+from agno.workflow import HumanReview, OnError, Step, StepInput, StepOutput, Workflow
 
 
-# A function that randomly fails to simulate an unreliable operation
-def unreliable_api_call(step_input: StepInput) -> StepOutput:
-    """Simulates an API call that may fail randomly."""
-    if random.random() < 0.99:  # 99% chance of failure
-        raise Exception("API call failed: Connection timeout")
-
-    return StepOutput(
-        content="API call succeeded! Data fetched successfully.",
-        success=True,
-    )
-
-
-def process_data(step_input: StepInput) -> StepOutput:
-    """Process the data from the previous step."""
-    previous_content = step_input.previous_step_content or "No data"
-    return StepOutput(
-        content=f"Processed: {previous_content}",
-        success=True,
-    )
-
-
-def save_results(step_input: StepInput) -> StepOutput:
-    """Save the processed results."""
-    previous_content = step_input.previous_step_content or "No data"
-    return StepOutput(
-        content=f"Saved: {previous_content}",
-        success=True,
-    )
-
-
-# Create the workflow
-workflow = Workflow(
-    name="error_hitl_workflow",
-    db=SqliteDb(db_file="tmp/error_hitl.db"),
-    steps=[
-        Step(
-            name="fetch_data",
-            executor=unreliable_api_call,
-            human_review=HumanReview(
-                on_error=OnError.pause,  # Pause on error and let user decide
-            ),
-        ),
-        Step(
-            name="process_data",
-            executor=process_data,
-        ),
-        Step(
-            name="save_results",
-            executor=save_results,
-        ),
-    ],
-)
-
-
-def main():
-    print("=" * 60)
-    print("Error HITL: Retry or Skip Failed Steps")
-    print("=" * 60)
-    print("The 'fetch_data' step has a 70% chance of failing.")
-    print("When it fails, you can choose to retry or skip.")
-    print()
-
-    run_output = workflow.run("Fetch and process data")
-
-    while run_output.is_paused:
-        # Check for error requirements
-        if run_output.steps_with_errors:
-            for error_req in run_output.steps_with_errors:
-                print("\n" + "-" * 40)
-                print(f"Step '{error_req.step_name}' FAILED")
-                print(f"Error Type: {error_req.error_type}")
-                print(f"Error Message: {error_req.error_message}")
-                print(f"Retry Count: {error_req.retry_count}")
-                print("-" * 40)
-
-                user_choice = (
-                    input("\nWhat would you like to do? (retry/skip): ").strip().lower()
-                )
-
-                if user_choice == "retry":
-                    error_req.retry()
-                    print("Retrying the step...")
-                else:
-                    error_req.skip()
-                    print("Skipping the step and continuing...")
-
-        # Continue the workflow
-        run_output = workflow.continue_run(run_output)
-
-    print("\n" + "=" * 60)
-    print("Workflow completed!")
-    print("=" * 60)
-    print(f"Status: {run_output.status}")
-    print(f"Content: {run_output.content}")
-
-    # Show step results
-    if run_output.step_results:
-        print("\nStep Results:")
-        for result in run_output.step_results:
-            status = "SUCCESS" if result.success else "FAILED/SKIPPED"
-            print(
-                f"  [{result.step_name}] {status}: {result.content[:80] if result.content else 'No content'}..."
-            )
+def report(step_input: StepInput) -> StepOutput:
+    check = step_input.get_step_output("Stock")
+    if not check or not check.success or not check.content:
+        return StepOutput(content="Stock count unavailable.")
+    return StepOutput(content=f"Available: {check.content} notebooks.")
 
 
 if __name__ == "__main__":
-    main()
+    # Simulate one failed lookup before a successful retry.
+    readings = iter((None, 12))
+
+    def read_stock(step_input: StepInput) -> StepOutput:
+        count = next(readings)
+        if count is None:
+            raise TimeoutError("The stock check timed out.")
+        return StepOutput(content=str(count))
+
+    with (
+        TemporaryDirectory() as folder,
+        closing(SqliteDb(db_file=f"{folder}/review.db")) as db,
+    ):
+        workflow = Workflow(
+            name="Stock report",
+            db=db,
+            steps=[
+                Step(
+                    name="Stock",
+                    executor=read_stock,
+                    max_retries=0,
+                    human_review=HumanReview(on_error=OnError.pause),
+                ),
+                Step(name="Report", executor=report),
+            ],
+        )
+        result = workflow.run("Check notebook stock.")
+        if result.is_paused:
+            for error in result.steps_with_errors:
+                print(error.step_name, error.error_message)
+                if input("Retry? [y/N] ").strip().lower() in {"y", "yes"}:
+                    error.retry()
+                else:
+                    error.skip()
+            result = workflow.continue_run(result)
+        result.raise_for_status()
+        print(result.content)

@@ -1,12 +1,11 @@
-# 04_workflows/06_advanced_concepts/workflow_agent
+# Ask a workflow a follow-up question
 
-## Scope
-Runnable workflow examples under: cookbook/04_workflows/06_advanced_concepts/workflow_agent
+From the Agno repository root, activate the demo environment and set `OPENAI_API_KEY`. OpenAI requests can incur charges.
 
-## Files
-- basic_workflow_agent.py: Demonstrates basic workflow agent.
-- workflow_agent_with_condition.py: Demonstrates workflow agent with condition.
+Look for `Formatting a new story.` when the agent runs the steps. The follow-up can use the story stored in the same session. The model decides whether to run the steps again. Add `--stream`, `--async` or both.
 
-## Prerequisites
-- Activate the demo environment: .venvs/demo/bin/python
-- Load API keys with direnv allow (requires a local .envrc file).
+```bash
+python cookbook/04_workflows/06_advanced_concepts/workflow_agent/basic_workflow_agent.py
+```
+
+For a workflow with a conditional step, see [workflow_agent_with_condition.py](workflow_agent_with_condition.py).

@@ -36,3 +36,13 @@ The `Steps` group splits a task list, removes duplicates in order and adds check
 Two conditions inside `Parallel` check the input independently. The checklist reads nested outputs by name. Compare the guide and example together, the guide alone and an internal refactor. The checklist always includes the release notes.
 
 See also [executor events](../../06_advanced_concepts/run_control/executor_events.py), [file input](workflow_with_file_input.py) and [session metrics](workflow_with_session_metrics.py).
+
+## Combine a team, a function and an agent
+
+From the Agno repository root, activate the demo environment and set `OPENAI_API_KEY`. OpenAI requests can incur charges.
+
+A review team identifies customer-facing changes, a Python function formats its findings and a writer turns the result into a release announcement.
+
+```bash
+python cookbook/04_workflows/01_basic_workflows/01_sequence_of_steps/mixed_execution.py
+```
