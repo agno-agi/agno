@@ -1,4 +1,16 @@
-# Validation run 2026-02-15T00:43:14
+# Multimodal team checks
+
+### generate_image_with_team.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Create a picture book illustration with a team. Run `.venvs/demo/bin/python cookbook/03_teams/19_multimodal/generate_image_with_team.py` from the repository root.
+
+**Result:** In each successful run the leader sent the Designer’s brief to the Illustrator, which called the image tool once. The printed path contained the exact test bytes. An empty image response stopped the example without creating a file. Ran twice in both environments with scripted model replies and placeholder bytes. No image or video was generated.
+
+---
+
+## Validation run 2026-02-15T00:43:14
 
 ## Pattern Check
 **Status:** PASS

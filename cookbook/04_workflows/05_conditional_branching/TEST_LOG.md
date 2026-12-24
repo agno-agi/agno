@@ -1,5 +1,15 @@
 # TEST_LOG for cookbook/04_workflows/05_conditional_branching
 
+### selector_media_pipeline.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Route a scene to an image or a video storyboard. Run `.venvs/demo/bin/python cookbook/04_workflows/05_conditional_branching/selector_media_pipeline.py` from the repository root.
+
+**Result:** The default route sent the draft to the editor with no image calls. The image route wrote the exact test bytes once. An editor failure and an empty image result each failed the run. The image was available to the save step even though the router exposed no top-level images. Ran twice in both environments with scripted model replies and placeholder bytes. No image or video was generated.
+
+---
+
 Generated: 2026-02-08 16:39:09
 
 ### loop_in_choices.py

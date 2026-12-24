@@ -12,7 +12,11 @@ Examples for team workflows in multimodal.
 
 - audio_sentiment_analysis.py - Demonstrates audio sentiment analysis.
 - audio_to_text.py - Demonstrates audio to text.
-- generate_image_with_team.py - Demonstrates generate image with team.
+- [Create a picture book illustration with a team](generate_image_with_team.py)
+
+  Install `agno openai`. Set `OPENAI_API_KEY` and use an account with image generation access. Requests can incur charges. From the repository root, run `.venvs/demo/bin/python cookbook/03_teams/19_multimodal/generate_image_with_team.py`.
+
+  The team asks the Designer for a watercolor brief and passes it to the Illustrator. Look for the brief and a new PNG path in your temporary directory. Try changing the setting from a bookshop to a train station. Remove the image when you finish.
 - image_to_image_transformation.py - Demonstrates image to image transformation.
 - image_to_structured_output.py - Demonstrates image to structured output.
 - image_to_text.py - Demonstrates image to text.
