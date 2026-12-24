@@ -1,5 +1,69 @@
 # Test Log: 22_studio
 
+## Studio review · 24 December 2026
+
+The six checks below passed in the development and demo environments with temporary SQLite databases, in-process HTTP clients and simulated model responses. Imports created no databases. No real provider or server was contacted. The focused Studio tests also passed in both environments (186 each).
+
+### studio_hitl_agent.py · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Review the proposed calculator agent before saving it. Run `python cookbook/05_agent_os/22_studio/studio_hitl_agent.py`.
+
+**Result:** Interactive approval, decline and automatic approval worked. Declining saved no draft. Either question could come first. Invalid choices, altered proposals and a seventh continuation stopped before any extra draft was written.
+
+---
+
+### studio_hitl_agent_os.py · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Continue the paused AgentOS run using the HTTP client. Run `python cookbook/05_agent_os/22_studio/studio_hitl_agent_os.py`. Run the same command with `--demo` in a second terminal.
+
+**Result:** The local app saved a draft owned by the requester and hid it from another scoped user. The client refused changed inputs, publication, a repeated decision and a seventh continuation. Drafts survived app restart.
+
+---
+
+### standalone_studio_agent.py · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Compose a tutor and try two concurrent workflow edits. Run `python cookbook/05_agent_os/22_studio/standalone_studio_agent.py --workflow-only`.
+
+**Result:** The simulated Claude builder published two tutor versions under one author. The direct workflow ran with both keys absent, created draft 2 and returned version_conflict for the stale edit.
+
+---
+
+### inline_output_schema.py · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Load a stored schema and inspect structured output. Run `python cookbook/05_agent_os/22_studio/inline_output_schema.py`.
+
+**Result:** The simulated response loaded as a Person with the expected role. The unsupported uniqueItems constraint returned invalid_request.
+
+---
+
+### studio_tools_agent.py · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Publish an arithmetic agent over HTTP. Run `python cookbook/05_agent_os/22_studio/studio_tools_agent.py`. Run the same command with `--demo` in a second terminal.
+
+**Result:** The local app published version 1 for studio-demo-user. A second user could read it after publication. The client stopped on missing registry entries and a simulated connection failure.
+
+---
+
+### registry_learning.py · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Attach and detach a registered learning machine. Run `python cookbook/05_agent_os/22_studio/registry_learning.py`.
+
+**Result:** The default local run reused the registered machine, then detached it. The optional provider run was skipped.
+
+---
+
 ### studio_runner_direct.py · 24 December 2026
 
 **Status:** PASS (offline)

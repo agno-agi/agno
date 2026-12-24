@@ -10,7 +10,7 @@ Registry/Components HTTP contracts.
 
 | File | What it teaches |
 |---|---|
-| `standalone_studio_agent.py` | Walk the full lifecycle ladder (create a draft, validate, preview, publish, edit, publish) without starting AgentOS, plus direct-Python workflow composition with a compound loop step. |
+| `standalone_studio_agent.py` | Publish and revise a tutor with Claude, or build a review loop entirely in Python and handle a stale edit. |
 | `studio_tools_agent.py` | Serve a Studio Agent beside code-defined Agents and create a published component over HTTP as an owning user. |
 | `studio_hitl_agent.py` | Resolve structured feedback, free-text input, and confirmation pauses in a console process. |
 | `studio_hitl_agent_os.py` | Resolve the same pauses through AgentOS run and continuation endpoints. |
@@ -29,7 +29,7 @@ uv pip install --python .venvs/demo/bin/python -e "libs/agno[os]" anthropic open
 ```
 
 - `registry_and_components.py --demo` uses a running local server and requires no provider key. The default registry learning example also runs without a key.
-- Set `ANTHROPIC_API_KEY` for `standalone_studio_agent.py`. Set `OPENAI_API_KEY` for the inline schema, Studio agent, dispatcher and HITL examples. Provider requests can incur charges.
+- Set `ANTHROPIC_API_KEY` for the Claude tutor in `standalone_studio_agent.py`. The `--workflow-only` option needs no key. Set `OPENAI_API_KEY` for the inline schema, Studio agent, dispatcher and HITL examples. Provider requests can incur charges.
 - Studio servers default to `http://127.0.0.1:7777`. Start one at a time. Run `--demo` in another terminal and stop the server with Ctrl+C. Keep these unauthenticated examples on your machine. Use fresh sample data.
 - The server and console examples keep SQLite databases beside the scripts under `22_studio/tmp/`. Each demo creates new component IDs. Importing a module or starting a client alone creates no local database. Registry learning and the two dispatcher examples use temporary databases.
 
@@ -106,9 +106,10 @@ tools.
 `requires_confirmation_tools` defaults to the deletion-shaped operations
 (`archive_component`, `delete_version`, `delete_schedule`). Passing your own
 list replaces the default. The HITL lessons add `create_agent` and keep
-`archive_component` and `delete_version`. Their automatic replies only confirm
-the requested draft. They stop if a confirmation asks to publish it, change
-a different ID or run another operation.
+`archive_component` and `delete_version`. The only Studio operations these agents can
+call are `list_models`, `list_tools` and `create_agent`. An approved creation
+can still publish through `publish=True`, so inspect the arguments before
+confirming any call.
 
 ## Identity and ownership
 
@@ -203,9 +204,20 @@ Look for the stored schema title `Person`, a typed response for Dana and a refus
 
 ## Run standalone composition
 
-The standalone example uses `claude-sonnet-4-6` as the Studio Agent and walks
-the whole ladder, then composes a workflow (including a compound `loop` step)
-by calling the toolkit directly from Python:
+To try Studio without a model call, build a workflow using the Python methods
+on `StudioTools`. The script publishes a checker and a review loop in SQLite.
+It then simulates two editors saving changes from the same version. Look for
+`New draft: 2` and `version_conflict`. These direct calls create unowned
+components and leave the workflow ready to run.
+
+```bash
+.venvs/demo/bin/python cookbook/05_agent_os/22_studio/standalone_studio_agent.py --workflow-only
+```
+
+Omit the flag to start with a builder powered by `claude-sonnet-4-6`. It gets
+a new author ID and a limited set of tools to create, preview, publish and
+revise a math tutor. Compare the printed version history with the builder's
+summary. The direct workflow example runs next.
 
 ```bash
 .venvs/demo/bin/python cookbook/05_agent_os/22_studio/standalone_studio_agent.py
@@ -226,6 +238,9 @@ Then run its repeatable HTTP client from another terminal:
 ```
 
 Each server defaults to port 7777. Set the same `PORT` in both terminals to change it. An explicit `AGENT_OS_BASE_URL` overrides the client target. Only point the client at your own test server.
+
+Look for version 1 and the owner `studio-demo-user`. This demo asks the agent to
+publish immediately. To review a draft first, try the HITL examples below.
 
 Passing `include_agents` to `StudioTools` makes those code-defined Agents available
 to Team and Workflow composition and auto-enables their operations. A
@@ -273,28 +288,31 @@ The pause/resume mechanics used here (`RunRequirement`, `continue_run`, the
 [`../05_human_in_the_loop/`](../05_human_in_the_loop/); this folder only
 applies them to Studio composition.
 
-Both HITL examples deliberately start with only a component name. The Studio
-Agent must:
-
-1. ask a structured, multi-select tool question;
-2. request free-text Agent instructions;
-3. pause for confirmation on the exact `create_agent` call.
-
-The console lesson resolves live `RunRequirement` objects and calls
-`Agent.continue_run()`:
+The agent asks for tools and instructions in either order. Select
+`calculator`, `reasoning_tools` or both, and describe how the agent should help.
+Review the proposed `create_agent` arguments before deciding whether to save.
+Decline once and check that nothing was saved. Run again and approve the
+draft to see its ID and owner. The console resolves live `RunRequirement`
+objects and calls `Agent.continue_run()`.
 
 ```bash
 .venvs/demo/bin/python cookbook/05_agent_os/22_studio/studio_hitl_agent.py
 ```
 
-To accept the sample answers and approve the draft automatically, run the following command.
+The console's `--auto` mode and the HTTP client's `--demo` mode both use
+the calculator and fixed instructions for explaining arithmetic. They still
+call the model. Each approves only one matching draft after both answers,
+checks the owner and confirms that no version is live. A changed name, ID,
+model, tool list, instructions or request to publish stops the review. Both
+clients stop after at most six continuations.
 
 ```bash
 .venvs/demo/bin/python cookbook/05_agent_os/22_studio/studio_hitl_agent.py --auto
 ```
 
 The AgentOS lesson serializes paused executions in the run's `tools` array.
-Start it, then run the client in another terminal:
+Start the local server, then run the client in another terminal. Leave
+`AGENT_OS_BASE_URL` unset. Stop the server with Ctrl+C when finished.
 
 ```bash
 .venvs/demo/bin/python cookbook/05_agent_os/22_studio/studio_hitl_agent_os.py

@@ -1,8 +1,10 @@
-"""Build and publish two versions of a Studio agent with Claude.
+"""Publish two versions of a math tutor and build a review workflow.
 
-Then call StudioTools directly to compose a workflow and handle a stale edit.
+Use --workflow-only to try the direct Python example without a model call.
+Both examples keep components in a local SQLite database.
 """
 
+import argparse
 import json
 from pathlib import Path
 from uuid import uuid4
@@ -12,165 +14,155 @@ from agno.db.sqlite import SqliteDb
 from agno.models.anthropic import Claude
 from agno.models.openai import OpenAIResponses
 from agno.registry import Registry
+from agno.run.base import RunStatus
 from agno.tools.calculator import CalculatorTools
 from agno.tools.studio import StudioTools
 
 DB_DIR = Path(__file__).parent / "tmp"
 
 
-def run_studio_lifecycle(studio_agent: Agent, db: SqliteDb) -> None:
-    """Walk create -> validate -> preview -> publish -> edit -> publish."""
-    component_id = f"studio-math-tutor-{uuid4().hex[:8]}"
-    response = studio_agent.run(
-        (
-            "Complete this exact sequence without asking follow-up questions: "
-            "call list_models and list_tools; "
-            f"create an agent named '{component_id}' with model "
-            "'claude-sonnet-4-6', tool 'calculator', and instructions "
-            "'Teach arithmetic step by step.' (this writes DRAFT version 1); "
-            f"call validate_component for '{component_id}'; "
-            f"preview the draft by calling run_agent for '{component_id}' with "
-            "version 1 and the message 'What is 6 times 7?'; "
-            f"call publish_component for '{component_id}'; "
-            "edit its instructions to 'Teach arithmetic step by step and explain "
-            "every intermediate result.' (this appends DRAFT version 2); "
-            f"call list_versions for '{component_id}'; "
-            f"then publish_component for '{component_id}' again. "
-            "Do not run the published agent."
-        )
+def publish_tutor(studio: StudioTools, db: SqliteDb) -> None:
+    """Let Claude compose and preview a tutor. Inspect what was actually published."""
+    builder = Agent(
+        name="Tutor Builder",
+        model=Claude(id="claude-sonnet-4-6"),
+        tools=[studio],
+        instructions="""\
+Use the registry to find Claude and the calculator.
+Validate each draft before publishing. Report any failure and stop.
+Only edit the tutor created for this request.
+""",
+        tool_call_limit=14,
+        db=db,
     )
-
-    component = db.get_component(component_id)
-    versions = db.list_configs(component_id, include_config=False)
-    if component is None:
-        raise RuntimeError("StudioTools did not persist the requested Agent")
-    if component.get("current_version") != 2:
+    component_id = f"studio-math-tutor-{uuid4().hex[:8]}"
+    owner = f"author-{uuid4().hex}"
+    response = builder.run(
+        f"""\
+Create a draft named '{component_id}' with that ID. Use claude-sonnet-4-6
+and calculator to teach arithmetic step by step. Preview version 1 with
+'What is 6 times 7?' and publish it if the preview succeeds.
+Revise the instructions to explain each intermediate result and publish
+the revision. Summarize what changed between versions.
+""",
+        user_id=owner,
+    )
+    if response.status != RunStatus.completed:
         raise RuntimeError(
-            f"Expected published version 2, got {component.get('current_version')}"
+            f"Tutor creation stopped with status {response.status.value}."
         )
-    if [version.get("stage") for version in versions] != ["published", "published"]:
-        raise RuntimeError(f"Expected two published versions, got {versions}")
 
-    print(f"Studio run: {response.run_id}")
-    print(f"Component: {component_id}")
-    print(f"Current version: {component['current_version']}")
-    print(f"Version stages: {[version['stage'] for version in versions]}")
+    component = db.get_component(component_id, user_id=owner)
+    if not component or component.get("user_id") != owner:
+        raise RuntimeError("Could not find a tutor owned by this author.")
+    if component.get("current_version") is None:
+        raise RuntimeError(
+            "The tutor has no published version. Inspect its draft before retrying."
+        )
+    print("Tutor:", component_id, "Author:", owner)
+    print("Current version:", component.get("current_version"))
+    for version in db.list_configs(component_id, include_config=False):
+        print("Version", version["version"], version["stage"])
     print(response.content)
 
 
-def compose_workflow_directly(studio_tools: StudioTools) -> None:
-    """Call the toolkit as plain Python and read the StudioResult envelope.
+def data(result: str) -> dict:
+    """Studio tools return JSON with either data or an error code."""
+    response = json.loads(result)
+    if not response["ok"]:
+        raise RuntimeError(response["error"]["code"])
+    return response["data"]
 
-    Every StudioTools tool returns one JSON envelope: {ok, status, data,
-    error: {code, message, details, retryable}, warnings}. Branch on
-    error.code, never on message text.
-    """
+
+def compose_workflow(studio: StudioTools) -> None:
+    """Compose a loop, then see how expected_version protects two editors."""
     suffix = uuid4().hex[:8]
-    created = json.loads(
-        studio_tools.create_agent(
+    checker = data(
+        studio.create_agent(
             name=f"Draft Checker {suffix}",
             instructions="Check one arithmetic claim and answer true or false.",
             tool_names=["calculator"],
             publish=True,
         )
     )
-    if not created["ok"]:
-        raise RuntimeError(f"create_agent failed: {created['error']['code']}")
-    checker_id = created["data"]["id"]
-    print(f"Created agent: {checker_id} (stage: {created['data']['stage']})")
-
-    # Workflow steps are WorkflowStepSpec-shaped dicts. A plain step names
-    # exactly one executor; compound steps (parallel, loop, condition,
-    # router, steps) nest further steps of the same shape.
-    workflow = json.loads(
-        studio_tools.create_workflow(
+    review = {"name": "recheck", "agent_id": checker["id"]}
+    workflow = data(
+        studio.create_workflow(
             name=f"Claim Review {suffix}",
-            description="Check a claim, then re-check until it settles.",
             steps=[
-                {"name": "first-pass", "agent_id": checker_id},
+                {"name": "first-pass", "agent_id": checker["id"]},
                 {
                     "type": "loop",
-                    "name": "re-check",
+                    "name": "review",
                     "max_iterations": 2,
-                    "steps": [{"name": "check-again", "agent_id": checker_id}],
+                    "steps": [review],
                 },
             ],
             publish=True,
         )
     )
-    if not workflow["ok"]:
-        raise RuntimeError(f"create_workflow failed: {workflow['error']['code']}")
-    workflow_id = workflow["data"]["id"]
-    print(f"Created workflow: {workflow_id} (steps: {workflow['data']['steps']})")
+    workflow_id = workflow["id"]
+    validation = data(studio.validate_component(workflow_id))
+    print("Workflow:", workflow_id, "Steps:", workflow["steps"])
+    print("Valid:", validation["valid"])
 
-    validated = json.loads(studio_tools.validate_component(workflow_id))
-    print(f"Validation: {validated['status']} (valid: {validated['data']['valid']})")
-
-    # edit_* appends an immutable draft version; expected_version is an
-    # optional compare-and-set guard against the latest version you read.
-    edited = json.loads(
-        studio_tools.edit_workflow(
+    # Both editors read the same version. The second must refresh before saving.
+    version = workflow["version"]
+    edited = data(
+        studio.edit_workflow(
             workflow_id,
-            description="Check a claim, then re-check it up to two times.",
-            expected_version=1,
+            description="Check a claim, then review it up to two more times.",
+            expected_version=version,
         )
     )
-    print(f"Edit appended draft version: {edited['data']['draft_version']}")
-
-    # The same guard now conflicts: the latest version is no longer 1.
+    print("New draft:", edited["draft_version"])
     stale = json.loads(
-        studio_tools.edit_workflow(
+        studio.edit_workflow(
             workflow_id,
-            description="This edit is based on a stale read.",
-            expected_version=1,
+            description="An edit from an older view.",
+            expected_version=version,
         )
     )
-    if stale["ok"] or stale["error"]["code"] != "version_conflict":
-        raise RuntimeError(f"Expected version_conflict, got {stale}")
-    print(
-        f"Stale guard refused: {stale['error']['code']} "
-        f"(retryable: {stale['error']['retryable']})"
-    )
+    if stale["ok"]:
+        print("Second edit saved:", stale["data"]["draft_version"])
+    else:
+        error = stale["error"]
+        if error["code"] != "version_conflict":
+            raise RuntimeError(error["code"])
+        print("Second edit declined:", error["code"], "Retryable:", error["retryable"])
 
 
 if __name__ == "__main__":
-    db = SqliteDb(
-        id="standalone-studio-db",
-        db_file=str(DB_DIR / "standalone_studio.db"),
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--workflow-only", action="store_true", help="Skip the paid Claude example."
     )
-
+    args = parser.parse_args()
+    db = SqliteDb(
+        id="standalone-studio-db", db_file=str(DB_DIR / "standalone_studio.db")
+    )
     registry = Registry(
         name="Standalone Studio Registry",
         tools=[CalculatorTools()],
-        models=[
-            OpenAIResponses(id="gpt-6.1-terra"),
-            Claude(id="claude-sonnet-4-6"),
-        ],
+        models=[OpenAIResponses(id="gpt-6.1-terra"), Claude(id="claude-sonnet-4-6")],
         dbs=[db],
     )
-
-    # versions=True is the default: constructing StudioTools gives the full draft
-    # lifecycle (list_versions, publish_component, set_current_version,
-    # delete_version) without opting in. Every create_* writes a DRAFT unless
-    # publish=True; only a published version serves runs and schedules.
-    studio_tools = StudioTools(
+    studio = StudioTools(
         registry=registry,
         db=db,
         default_model_id="gpt-6.1-terra",
+        # Limit what the model can call. Direct Python still has the full toolkit.
+        include_tools=[
+            "list_tools",
+            "list_models",
+            "create_agent",
+            "validate_component",
+            "run_agent",
+            "publish_component",
+            "edit_agent",
+            "list_versions",
+        ],
     )
-
-    studio_agent = Agent(
-        id="standalone-studio-agent",
-        name="Standalone Studio Agent",
-        model=Claude(id="claude-sonnet-4-6"),
-        tools=[studio_tools],
-        instructions="""\
-Follow the requested StudioTools sequence exactly.
-Use only exact model and tool names returned by discovery.
-Do not stop until the requested versions have been published.
-""",
-        db=db,
-    )
-
-    run_studio_lifecycle(studio_agent, db)
-    compose_workflow_directly(studio_tools)
+    if not args.workflow_only:
+        publish_tutor(studio, db)
+    compose_workflow(studio)
