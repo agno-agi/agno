@@ -14,6 +14,7 @@ Each example runs independently from the repository root.
 | [Work without a Goal](04_tasks/#work-without-a-goal) | Compare a one-off Task with a Project | Temporary SQLite |
 | [Hand off test results](04_tasks/#hand-off-test-results) | Give the next Task a note and evidence | Temporary SQLite |
 | [Read a release twice](05_sources/) | Deduplicate work across two revisions | Temporary SQLite and Markdown |
+| [Triage bug reports](05_sources/#run-a-review) | Turn GitHub issues or Slack threads into proposals | SQLite, OpenAI and the selected service |
 | [Run tasks on a queue](04_tasks/#run-a-task-on-a-durable-queue) | Run accepted work or start from Backlog | PostgreSQL |
 | [Share a task session](04_tasks/#share-a-task-session) | Keep ownership across revisions | PostgreSQL |
 | [Accept one task](06_routines/#accept-one-task-from-a-release-review) | Limit automatic approvals to a single proposal | PostgreSQL |

@@ -8,7 +8,7 @@ PostgreSQL is supported for production, with the same sync and async methods.
 | [Manage Goals](../../08_company_os/02_goals/) | Create two owners' Goals, list unscoped or by owner, soft-delete, inspect and restore. |
 | [Read a release twice](../../08_company_os/05_sources/) | Read a Markdown Source and deduplicate a Task across scans without a model call. |
 | [Customer feedback](../../08_company_os/10_examples/customer_feedback/) | Review evidence, approve work and read the saved product brief in AgentOS. |
-| `21_github_source.py` | A GitHub repository's issues as a Source: a Routine on Mini Agent proposes Tasks with an issue link as evidence, and a second run proposes nothing twice. With `--chat`, a person asks Super Agent to monitor the repository and it creates the Goal, the Source and the Routine. Needs PostgreSQL and `OPENAI_API_KEY`. |
+| [GitHub issues](../../08_company_os/05_sources/#triage-github-issues) | Propose a task with evidence or set up a monitor from chat. |
 | [Findings](../../08_company_os/07_findings/) | Compare team updates, acknowledge a discovery and try Slack delivery. |
 
 Run with the development environment:
@@ -815,7 +815,7 @@ retaining a known old ID explicitly is necessary for those references.
 | `14_work_to_done_in_chat.py` | A person takes work from a proposal to Done in a Super Agent chat: approve the Project, accept the Task on Mini Agent, start it, read the result and complete it. Each decision pauses for the person's confirmation. Mini Agent runs another agent to do the work, and the Task records it. Live model; PostgreSQL. |
 | `19_ask_and_start_in_one_message.py` | A person asks Super Agent for work in one message. The Task is created accepted with that person recorded, and started, with no confirmation. A second message adds a Task that stays Ready. Live model; PostgreSQL. |
 | [Automatic feedback review](../../08_company_os/10_examples/automatic_feedback/) | Let a Routine propose and accept a documentation fix. Compare a declared policy with one a person authorizes. |
-| `22_slack_channel_source.py` | A Slack channel as a Source: `Source(type="slack", reference="#bugs")`. A Routine reads the threads started within the window and proposes a Task whose evidence link is the thread's permalink. The Task waits in Backlog for a person, and a second scan adds no duplicate. Live model; PostgreSQL; a Slack bot that is a member of the channel. |
+| [Slack threads](../../08_company_os/05_sources/#read-a-slack-thread) | Keep a thread and its replies together as evidence for one proposed task. |
 | `17_continue_tasks_from_chat.py` | A worker stops at a decision; what it ran is read from its run. The person's answer from chat sends the Task back after they confirm, and Super Agent starts it again on the same worker session. `--serve` adds the UI demo. Live model; PostgreSQL. |
 
 Use the [durable queue example](../../08_company_os/04_tasks/#run-a-task-on-a-durable-queue)
@@ -1344,7 +1344,7 @@ threads started in one channel, given by name, in the last `lookback_hours`: 24 
 default, 168 at most. Each thread is one document: the first message and the replies it
 has when it is read, with who wrote each and when. Its link is the permalink of the first
 message, which opens the thread in Slack, and its `path` in the index is the thread's
-timestamp. `22_slack_channel_source.py` runs it.
+timestamp. Try the [Slack example](../../08_company_os/05_sources/#read-a-slack-thread).
 
 - Name the channel on the Goal's Source. A channel the Slack bot is a member of can be a Source. What people
   write there reaches Task titles and briefs on the Company board, and from there what

@@ -11,6 +11,7 @@
 | [Archive related work](02_goals/TEST_LOG.md) | PASS | Offline SQLite |
 | [Work without a Goal and handoffs](04_tasks/TEST_LOG.md) | PASS | Offline SQLite |
 | [Read a release twice](05_sources/TEST_LOG.md) | PASS | Offline SQLite and Markdown |
+| [GitHub and Slack](05_sources/TEST_LOG.md) | PASS offline | Local HTTP and simulated reports |
 | [Queue and ownership](04_tasks/TEST_LOG.md) | PASS | Isolated PostgreSQL with SQLite and PostgreSQL records |
 | [Bounded intake](06_routines/TEST_LOG.md) | PASS | Loopback HTTP, scheduled pickup and PostgreSQL |
 | [Review a release](06_routines/TEST_LOG.md) | PASS | Local HTTP, SQLite and one live OpenAI review |

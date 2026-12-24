@@ -7,3 +7,27 @@
 **Description:** Ran `python cookbook/08_company_os/05_sources/heartbeat.py` with and without `-O` using temporary SQLite and two local Markdown revisions. No model calls.
 
 **Result:** Each scan printed the current text. Both retained the original run ID and one backlog task. Twelve related framework cases passed with sync and async SQLite, including repeat evidence, read tracking, stale hashes, completion and retention.
+
+### github_issues.py
+
+**Status** PASS offline on 24 December 2026
+
+**Description** Used a temporary SQLite database, loopback HTTP, a scripted
+model and a local GitHub response. Triggered the Routine twice and started
+a separate server with `--chat`.
+
+**Result** Both runs returned the same backlog task with the issue URL and
+hash. A chat request created a Goal, a GitHub Source and a scheduled Routine.
+No GitHub or model requests left the machine.
+
+### slack_threads.py
+
+**Status** PASS offline on 24 December 2026
+
+**Description** Ran two on-demand reviews through the local HTTP server
+with a simulated Slack thread, scripted Mini Agent and real intake tools.
+
+**Result** The same backlog task retained the thread permalink and a hash.
+The two Source suites passed 184 tests covering filtering, membership,
+duplicates, delivery and policy checks. Live Slack and model calls were
+not exercised.
