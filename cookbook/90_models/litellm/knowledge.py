@@ -32,7 +32,7 @@ if __name__ == "__main__":
         )
 
         agent = Agent(
-            model=LiteLLM(id="gpt-5.6-luna"),
+            model=LiteLLM(id="openai/gpt-5.6-luna"),
             knowledge=knowledge,
             add_knowledge_to_context=True,
             search_knowledge=False,

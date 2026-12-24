@@ -7,14 +7,9 @@ python3 -m venv ~/.venvs/aienv
 source ~/.venvs/aienv/bin/activate
 ```
 
-### 2. Export your API keys
-Regardless of the model used—OpenAI, Hugging Face, or XAI—the API key is referenced as `LITELLM_API_KEY`.
+### 2. Export your API key
 
-```shell
-export LITELLM_API_KEY=***
-```
-
-You can also reference the API key depending on the model you will use, e.g. `OPENAI_API_KEY` if you will use an OpenAI model like gpt-5.6-luna.
+For OpenAI models, set `OPENAI_API_KEY` and leave `LITELLM_API_KEY` unset. Agno passes `LITELLM_API_KEY` to every provider when set. Calls can incur charges.
 
 ```shell
 export OPENAI_API_KEY=***
@@ -23,24 +18,34 @@ export OPENAI_API_KEY=***
 ### 3. Install libraries
 
 ```shell
-uv pip install -U litellm ddgs duckdb yfinance agno
+uv pip install -U litellm agno
 ```
 
-### 4. Run an Agent
+### 4. Run an agent
+
+Stream a short story. The `openai/` prefix tells LiteLLM which provider to use.
+
+```shell
+python cookbook/90_models/litellm/basic_gpt.py
+```
+
+To try the Hugging Face model in `basic.py`, set `HUGGINGFACE_API_KEY` and run the following command.
 
 ```shell
 python cookbook/90_models/litellm/basic.py
 ```
 
-### 5. Run Agent with Tools
+### 5. Compare tool calls
 
-- Financial data
+Ask the same question in sync, streaming and async modes. The model calls a local function to look up a ticket price. Change the price and check the total for three tickets.
 
 ```shell
 python cookbook/90_models/litellm/tool_use.py
 ```
 
-### 6. Run Agent that returns structured output
+### 6. Compare structured output modes
+
+Both requests use the same movie script schema. The first requests a JSON object. The second sends the Pydantic schema to LiteLLM. Choose a model that supports both modes.
 
 ```shell
 python cookbook/90_models/litellm/structured_output.py
@@ -98,7 +103,7 @@ python cookbook/90_models/litellm/audio_input_agent.py
 python cookbook/90_models/litellm/pdf_input_local.py
 ```
 
-- Remote PDF URL
+- The URL example downloads a public recipe PDF and sends its contents to the model.
 
 ```shell
 python cookbook/90_models/litellm/pdf_input_url.py

@@ -17,14 +17,18 @@ if __name__ == "__main__":
     from agno.models.litellm import LiteLLM
 
     json_mode_agent = Agent(
-        model=LiteLLM(id="gpt-5.6-luna"),
+        model=LiteLLM(
+            id="openai/gpt-5.6-luna", supports_native_structured_outputs=True
+        ),
         output_schema=MovieScript,
         use_json_mode=True,
         instructions="Write a movie script and return a JSON object matching the schema.",
     )
 
     structured_output_agent = Agent(
-        model=LiteLLM(id="gpt-5.6-luna", supports_native_structured_outputs=True),
+        model=LiteLLM(
+            id="openai/gpt-5.6-luna", supports_native_structured_outputs=True
+        ),
         output_schema=MovieScript,
         structured_outputs=True,
         instructions="Write a movie script and return a JSON object matching the schema.",

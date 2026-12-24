@@ -1,40 +1,29 @@
-"""
-Litellm Tool Use
-================
-
-Cookbook example for `litellm/tool_use.py`.
-"""
+"""Compare sync, streaming and async LiteLLM calls to a local pricing tool."""
 
 import asyncio
 
 from agno.agent import Agent
-from agno.models.litellm import LiteLLM
-from agno.tools.yfinance import YFinanceTools
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
 
-openai_agent = Agent(
-    model=LiteLLM(
-        id="gpt-5.6-luna",
-        name="LiteLLM",
-    ),
-    markdown=True,
-    tools=[YFinanceTools()],
-)
+def ticket_price() -> int:
+    """Return the current price of one workshop ticket in dollars."""
+    return 24
 
-# Ask a question that would likely trigger tool use
 
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Sync ---
-    openai_agent.print_response("How is TSLA stock doing right now?")
+    from agno.models.litellm import LiteLLM
 
-    # --- Sync + Streaming ---
-    openai_agent.print_response("Whats happening in France?", stream=True)
+    agent = Agent(
+        model=LiteLLM(id="openai/gpt-5.6-luna"),
+        tools=[ticket_price],
+    )
+    question = "Look up the workshop ticket price. How much do three tickets cost?"
 
-    # --- Async ---
-    asyncio.run(openai_agent.aprint_response("What is happening in France?"))
+    print("Sync")
+    agent.print_response(question)
+
+    print("Streaming")
+    agent.print_response(question, stream=True)
+
+    print("Async")
+    asyncio.run(agent.aprint_response(question))

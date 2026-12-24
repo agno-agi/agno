@@ -17,7 +17,7 @@ if __name__ == "__main__":
         closing(SqliteDb(db_file=f"{directory}/chat.db")) as db,
     ):
         agent = Agent(
-            model=LiteLLM(id="gpt-5.6-luna"),
+            model=LiteLLM(id="openai/gpt-5.6-luna"),
             db=db,
             session_id="workshop",
             add_history_to_context=True,

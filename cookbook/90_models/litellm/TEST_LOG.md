@@ -44,3 +44,21 @@
 | --- | --- | --- |
 | `memory.py` | PASS | The first answer reached the second request and the saved conversation was printed. |
 | `metrics.py` | PASS | The tool request and answer each reported 18 synthetic tokens. The run reported 36. |
+
+## 2026-12-24 · OpenAI routing through LiteLLM
+
+LiteLLM 1.83.0 resolved all ten model settings to OpenAI using its local provider map. Network access was blocked. The examples used real Agno agents and simulated SDK replies, embeddings and URL content. No live model or provider feature was verified.
+
+Each import made zero requests. The nine scripts made 18 simulated requests on the success paths. Injecting errors on all 15 turns showed that Agno can log a provider error and continue to the next prompt. Check the logs even when a script exits successfully. Both temporary storage examples cleaned up after success and failure.
+
+| Script | Status | Observed offline |
+| --- | --- | --- |
+| `basic_gpt.py` | PASS | Streamed a simulated answer. |
+| `db.py` | PASS | SQLite saved two turns and the second request included the first answer. |
+| `image_agent.py` | PASS | Sent the sample receipt as a JPEG data URL. |
+| `image_agent_bytes.py` | PASS | Sent the same JPEG data as the file path example. |
+| `knowledge.py` | PASS | Retrieved the 11-minute simmer time from a temporary LanceDB index. |
+| `pdf_input_local.py` | PASS | Sent PDF bytes from the sample CV and retained the answer for the follow-up. |
+| `pdf_input_url.py` | PASS | Encoded the simulated download as a PDF and retained the answer for the follow-up. |
+| `structured_output.py` | PASS | LiteLLM received a JSON object format followed by the MovieScript schema. |
+| `tool_use.py` | PASS | The local tool returned 24 in each mode. Each request included the tool result on the next call. |
