@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Literal, Mapping, Optional, U
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 
+from agno.company.readers import SourceType
 from agno.db.schemas.sources import validate_source_fields
 from agno.registry._reserved import MINI_AGENT_ID
 
@@ -14,7 +15,7 @@ if TYPE_CHECKING:
 class Source(BaseModel):
     model_config = ConfigDict(extra="forbid")
     id: Optional[str] = None
-    type: Literal["git", "github", "markdown", "website", "slack"]
+    type: SourceType
     reference: str
     credential_ref: Optional[str] = None
     config: Dict[str, Any] = Field(default_factory=dict)
