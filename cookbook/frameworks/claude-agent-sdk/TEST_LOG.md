@@ -1,5 +1,9 @@
 # Claude cookbook test log
 
+### metrics_agentos.py · 2026-12-24
+
+**PASS local** — Ran the entry point for `.venvs/demo/bin/python cookbook/frameworks/claude-agent-sdk/metrics_agentos.py` in development and demo with Uvicorn on an ephemeral loopback port, temporary files and the framework's scripted SDK fixtures. The local server returned usage for JSON and streamed requests. The session and list agreed on 16 simulated tokens. An explicit refresh showed two runs and model usage. Replayed the README curl commands separately. The import created no app or database. Live SDK calls were not run.
+
 All examples now live in this directory. Earlier entries retain the paths and
 filenames used at the time of each run. See the final section for validation
 of the consolidated paths.

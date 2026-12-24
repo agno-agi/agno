@@ -207,6 +207,32 @@ persisted chat history to the prompt so context is not lost.
 
 Every run reports the token usage for the whole turn on `RunOutput.metrics` (input, cached input, output, reasoning and total), plus wall-clock `duration` measured by Agno and `time_to_first_token` when streaming. A turn with tool calls makes several model requests; Codex reports usage after each one, and the adapter sums them by taking the growth of the thread total over the turn, so a two-tool turn reports all three requests rather than only the last. Like the OpenAI API, `input_tokens` includes the cached prefix. Codex reports no cost. Completed runs are added to `session_data["session_metrics"]`, which AgentOS reads for the sessions list, the session view and the metrics page.
 
+### Compare two runs in AgentOS
+
+Start the local server from the repository root. The requests below use your signed-in SDK and can incur charges. Keep the unauthenticated server on loopback. The Codex workspace is read-only.
+
+```bash
+.venvs/demo/bin/python cookbook/frameworks/codex/codex_metrics_agentos.py
+```
+
+In another terminal with curl and jq installed, send one JSON request and one streamed request in the same session.
+
+```bash
+base=http://127.0.0.1:7777
+runs="$base/agents/codex-metrics/runs"
+curl -fsS "$runs" -F session_id=demo -F stream=false -F 'message=Reply with just OK.' | jq .metrics
+curl -fsSN "$runs" -F session_id=demo -F stream=true -F 'message=What is 17 times 3? Reply with just the number.' \
+  | sed -n 's/^data: //p' | jq 'select(.event=="RunCompleted") | .metrics'
+curl -fsS "$base/sessions/demo?type=agent" | jq .metrics
+curl -fsS "$base/sessions?type=agent" | jq '.data[] | {session_id, total_tokens}'
+curl -fsS -X POST "$base/metrics/refresh"
+curl -fsS "$base/metrics" | jq .
+```
+
+Add the first two `total_tokens` values. The session total and the sessions list should agree with the sum. After a refresh, look for `agent_runs_count` of two and a model breakdown for the day. If a refresh is already running, retry the last two requests once it finishes.
+
+Stop the server with Ctrl+C to discard its temporary workspace and SQLite database.
+
 ## Images and files
 
 Attachments use the effective SDK workspace: named `cwd` wins, then `turn_options["cwd"]`, then the thread workspace. Relative workspaces produce absolute attachment paths so Codex can open them after changing directories.

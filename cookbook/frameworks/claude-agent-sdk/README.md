@@ -231,10 +231,33 @@ Every run reports the tokens, cache usage and cost Claude Code returned for the 
 
 ```bash
 .venvs/demo/bin/python cookbook/frameworks/claude-agent-sdk/metrics.py
-.venvs/demo/bin/python cookbook/frameworks/claude-agent-sdk/metrics_agentos.py --verify
 ```
 
-`metrics_agentos.py` serves the agent through AgentOS; `--verify` drives two runs over HTTP and prints the run metrics, the session totals, the sessions list token column and the daily aggregation from `/metrics`.
+### Compare two runs in AgentOS
+
+Start the local server from the repository root. The requests below use your signed-in SDK and can incur charges. Keep the unauthenticated server on loopback. The agent has no built-in tools.
+
+```bash
+.venvs/demo/bin/python cookbook/frameworks/claude-agent-sdk/metrics_agentos.py
+```
+
+In another terminal with curl and jq installed, send one JSON request and one streamed request in the same session.
+
+```bash
+base=http://127.0.0.1:7777
+runs="$base/agents/claude-metrics/runs"
+curl -fsS "$runs" -F session_id=demo -F stream=false -F 'message=Reply with just OK.' | jq .metrics
+curl -fsSN "$runs" -F session_id=demo -F stream=true -F 'message=What is 17 times 3? Reply with just the number.' \
+  | sed -n 's/^data: //p' | jq 'select(.event=="RunCompleted") | .metrics'
+curl -fsS "$base/sessions/demo?type=agent" | jq .metrics
+curl -fsS "$base/sessions?type=agent" | jq '.data[] | {session_id, total_tokens}'
+curl -fsS -X POST "$base/metrics/refresh"
+curl -fsS "$base/metrics" | jq .
+```
+
+Add the first two `total_tokens` values. The session total and the sessions list should agree with the sum. After a refresh, look for `agent_runs_count` of two and a model breakdown for the day. If a refresh is already running, retry the last two requests once it finishes.
+
+Stop the server with Ctrl+C to discard its temporary workspace and SQLite database.
 
 `cache_read_tokens` counts every API call inside the turn. Claude Code's system prompt, tool schemas and project context are a cached prefix of roughly 15k tokens, and a turn with one tool call makes two API calls, so a cache read figure around 30k for such a turn is expected. Cached reads are billed at a tenth of the input price, which is why cost stays low.
 

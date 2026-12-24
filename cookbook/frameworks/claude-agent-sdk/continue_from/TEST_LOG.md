@@ -1,5 +1,9 @@
 # Test log
 
+### 05_agentos_api.py · 2026-12-24
+
+**PASS local** — Ran the entry point for `.venvs/demo/bin/python cookbook/frameworks/claude-agent-sdk/continue_from/05_agentos_api.py` in development and demo with Uvicorn on an ephemeral loopback port, temporary files and the framework's scripted SDK fixtures. The local server listed two tool checkpoints and the terminal step. Forking at the first checkpoint kept one tool result. A streamed follow-up from the end emitted RunCompleted. Both new runs pointed to the original. Replayed the README curl commands separately. The import created no app or database. Live SDK calls were not run.
+
 ## 2026-10-09
 
 Environment: demo venv, claude-agent-sdk, claude-sonnet-4-6, SQLite transcript storage in a temporary workspace per run. A finished run is always continued as a new sibling run with fork lineage. Assertions are on files, tool results and lineage, not on the model's wording.
