@@ -1,147 +1,76 @@
-"""
-Loop With Parallel
-==================
-
-Demonstrates a loop body that mixes `Parallel` and sequential steps before final content generation.
-"""
-
-import asyncio
-from typing import List
+"""Search two sources together on each pass, then decide whether to try again."""
 
 from agno.agent import Agent
 from agno.tools.hackernews import HackerNewsTools
 from agno.tools.websearch import WebSearchTools
-from agno.workflow import Loop, Parallel, Step, Workflow
-from agno.workflow.types import StepOutput
+from agno.workflow import Loop, Parallel, Step, StepOutput, Workflow
+from pydantic import BaseModel
 
-# ---------------------------------------------------------------------------
-# Create Agents
-# ---------------------------------------------------------------------------
-research_agent = Agent(
-    name="Research Agent",
-    role="Research specialist",
-    tools=[HackerNewsTools(), WebSearchTools()],
-    instructions="You are a research specialist. Research the given topic thoroughly.",
-    markdown=True,
+
+class Analysis(BaseModel):
+    ready: bool
+    notes: str
+
+
+def ready_to_write(outputs: list[StepOutput]) -> bool:
+    analysis = outputs[-1].content
+    return isinstance(analysis, Analysis) and analysis.ready
+
+
+scout = Agent(
+    model="openai:gpt-6.1-terra",
+    tools=[HackerNewsTools(enable_get_user_details=False)],
+    instructions="""\
+Look at the top five Hacker News stories.
+Return a relevant discussion with its URL, or say none matched.
+""",
+)
+reporter = Agent(
+    model="openai:gpt-6.1-terra",
+    tools=[WebSearchTools(fixed_max_results=3)],
+    instructions="""\
+Search the web for recent articles on the topic.
+List two relevant findings with URLs if available.
+""",
+)
+analyst = Agent(
+    model="openai:gpt-6.1-terra",
+    instructions="""\
+Compare the reports and describe the trend and any conflicting opinions.
+Set ready to true only when two distinct sources support a finding.
+Include the evidence and links in the notes.
+""",
+    output_schema=Analysis,
+)
+writer = Agent(
+    model="openai:gpt-6.1-terra",
+    instructions="""\
+Write a short, sourced trend report from the final analysis.
+If ready is false, explain the evidence gap instead.
+""",
 )
 
-analysis_agent = Agent(
-    name="Analysis Agent",
-    role="Data analyst",
-    instructions="You are a data analyst. Analyze and summarize research findings.",
-    markdown=True,
-)
-
-content_agent = Agent(
-    name="Content Agent",
-    role="Content creator",
-    instructions="You are a content creator. Create engaging content based on research.",
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Define Steps
-# ---------------------------------------------------------------------------
-research_hackernews_step = Step(
-    name="Research HackerNews",
-    agent=research_agent,
-    description="Research trending topics on HackerNews",
-)
-
-research_web_step = Step(
-    name="Research Web",
-    agent=research_agent,
-    description="Research additional information from web sources",
-)
-
-trend_analysis_step = Step(
-    name="Trend Analysis",
-    agent=analysis_agent,
-    description="Analyze trending patterns in the research",
-)
-
-sentiment_analysis_step = Step(
-    name="Sentiment Analysis",
-    agent=analysis_agent,
-    description="Analyze sentiment and opinions from the research",
-)
-
-content_step = Step(
-    name="Create Content",
-    agent=content_agent,
-    description="Create content based on research findings",
-)
-
-
-# ---------------------------------------------------------------------------
-# Define Loop Evaluator
-# ---------------------------------------------------------------------------
-def research_evaluator(outputs: List[StepOutput]) -> bool:
-    if not outputs:
-        return False
-
-    total_content_length = sum(len(output.content or "") for output in outputs)
-    if total_content_length > 500:
-        print(
-            f"[PASS] Research evaluation passed - found substantial content ({total_content_length} chars total)"
-        )
-        return True
-
-    print(
-        f"[FAIL] Research evaluation failed - need more substantial research (current: {total_content_length} chars)"
-    )
-    return False
-
-
-# ---------------------------------------------------------------------------
-# Create Workflow
-# ---------------------------------------------------------------------------
 workflow = Workflow(
-    name="Advanced Research and Content Workflow",
-    description="Research topics with parallel execution in a loop until conditions are met, then create content",
+    name="Investigate a trend",
     steps=[
         Loop(
-            name="Research Loop with Parallel Execution",
+            name="Check for agreement",
             steps=[
                 Parallel(
-                    research_hackernews_step,
-                    research_web_step,
-                    trend_analysis_step,
-                    name="Parallel Research & Analysis",
-                    description="Execute research and analysis in parallel for efficiency",
+                    Step(name="Check discussions", agent=scout),
+                    Step(name="Search articles", agent=reporter),
+                    name="Research",
                 ),
-                sentiment_analysis_step,
+                Step(name="Assess the evidence", agent=analyst),
             ],
-            end_condition=research_evaluator,
+            end_condition=ready_to_write,
             max_iterations=3,
         ),
-        content_step,
+        Step(name="Report", agent=writer),
     ],
 )
 
-# ---------------------------------------------------------------------------
-# Run Workflow
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    input_text = (
-        "Research the latest trends in AI and machine learning, then create a summary"
-    )
-
-    # Sync
     workflow.print_response(
-        input=input_text,
-    )
-
-    # Sync Streaming
-    workflow.print_response(
-        input=input_text,
-        stream=True,
-    )
-
-    # Async Streaming
-    asyncio.run(
-        workflow.aprint_response(
-            input=input_text,
-            stream=True,
-        )
+        "Are developers adopting AI code review tools?", stream=True
     )

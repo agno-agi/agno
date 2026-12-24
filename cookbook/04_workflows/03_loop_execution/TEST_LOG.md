@@ -1,23 +1,26 @@
-# TEST_LOG for cookbook/04_workflows/03_loop_execution
+# Loop workflow checks
 
-Generated: 2026-02-08 16:39:09
+## 24 December 2026
 
-### loop_basic.py
+**Status** PASS for isolated execution in both the development and demo environments.
 
-**Status:** FAIL
+Imported each script without credentials, then ran each default example twice per environment. Used real Agno workflows, the OpenAI SDK with local Responses fixtures, and simulated search results. The checks inspected tool results, the messages passed between steps and the final output. A synchronization barrier verified overlapping requests in the parallel examples. No provider was contacted. Live search quality, answer accuracy and cost remain unverified.
 
-**Description:** Executed with `.venvs/demo/bin/python` (mode: normal, timeout: 35s).
+| Script | Observed behavior |
+| --- | --- |
+| [loop_iterative_accumulation.py](loop_iterative_accumulation.py) | The real Python executor advanced 35 to 45 to 55 without model or tool fixtures. Inputs 40, 0 and −100 exercised one pass, five async passes and the ten-pass cap. |
+| [loop_basic.py](loop_basic.py) | Duplicate links prompted another pass. A second distinct URL stopped the loop. Verified one pass, two passes, a three-pass cap and async execution. The writer received the last notes. |
+| [loop_with_parallel.py](loop_with_parallel.py) | The two source requests overlapped on each default pass. Both results reached the analyst. The SDK requested the `Analysis` schema. Verified immediate readiness, readiness on the second pass, three unsuccessful passes and async execution. The writer received the final flag and notes. |
 
-**Result:** Timed out after 35s. DEBUG Creating new sync OpenAI client for model gpt-5.6-luna
+Run the examples manually using the [folder instructions](README.md). These static checks also passed from the repository root.
 
----
+```bash
+python cookbook/scripts/check_cookbook_pattern.py --base-dir cookbook/04_workflows/03_loop_execution
+ruff check cookbook/04_workflows/03_loop_execution
+ruff check --select I cookbook/04_workflows/03_loop_execution
+ruff format --check cookbook/04_workflows/03_loop_execution
+```
 
-### loop_with_parallel.py
+## Earlier results
 
-**Status:** FAIL
-
-**Description:** Executed with `.venvs/demo/bin/python` (mode: normal, timeout: 35s).
-
-**Result:** Timed out after 35s. DEBUG Creating new sync OpenAI client for model gpt-5.6-luna
-
----
+On 8 February 2026 both research examples timed out after 35 seconds. The earlier log had no result for the accumulation example.

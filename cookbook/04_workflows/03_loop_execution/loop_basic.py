@@ -1,124 +1,60 @@
-"""
-Loop Basic
-==========
+"""Repeat a research pass until the notes contain two distinct links."""
 
-Demonstrates loop-based workflow execution with an end-condition evaluator and max-iteration guard.
-"""
-
-import asyncio
-from typing import List
+import re
 
 from agno.agent import Agent
 from agno.tools.hackernews import HackerNewsTools
 from agno.tools.websearch import WebSearchTools
-from agno.workflow import Loop, Step, Workflow
-from agno.workflow.types import StepOutput
+from agno.workflow import Loop, Step, StepOutput, Workflow
 
-# ---------------------------------------------------------------------------
-# Create Agents
-# ---------------------------------------------------------------------------
-research_agent = Agent(
-    name="Research Agent",
-    role="Research specialist",
-    tools=[HackerNewsTools(), WebSearchTools()],
-    instructions="You are a research specialist. Research the given topic thoroughly.",
-    markdown=True,
+
+def has_two_links(outputs: list[StepOutput]) -> bool:
+    notes = outputs[-1].content or ""
+    links = {url.rstrip(".,") for url in re.findall(r"https?://[^\s)\]]+", notes)}
+    print(f"Found {len(links)} distinct links this pass.")
+    return len(links) >= 2
+
+
+scout = Agent(
+    model="openai:gpt-6.1-terra",
+    tools=[HackerNewsTools(enable_get_user_details=False)],
+    instructions="""\
+Inspect the top five Hacker News stories for the requested topic.
+Repeat the topic and include one relevant link if you find a match.
+""",
+)
+researcher = Agent(
+    model="openai:gpt-6.1-terra",
+    tools=[WebSearchTools(fixed_max_results=3)],
+    instructions="""\
+Search the web to supplement the scout's notes.
+Return two distinct findings if available, each with its source URL on a separate line.
+Include a relevant Hacker News link if supplied. Never invent a URL.
+""",
+)
+writer = Agent(
+    model="openai:gpt-6.1-terra",
+    instructions="""\
+Write a short update from the final research notes with links.
+Explicitly mention if fewer than two sources were available.
+""",
 )
 
-content_agent = Agent(
-    name="Content Agent",
-    role="Content creator",
-    instructions="You are a content creator. Create engaging content based on research.",
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Define Steps
-# ---------------------------------------------------------------------------
-research_hackernews_step = Step(
-    name="Research HackerNews",
-    agent=research_agent,
-    description="Research trending topics on HackerNews",
-)
-
-research_web_step = Step(
-    name="Research Web",
-    agent=research_agent,
-    description="Research additional information from web sources",
-)
-
-content_step = Step(
-    name="Create Content",
-    agent=content_agent,
-    description="Create content based on research findings",
-)
-
-
-# ---------------------------------------------------------------------------
-# Define Loop Evaluator
-# ---------------------------------------------------------------------------
-def research_evaluator(outputs: List[StepOutput]) -> bool:
-    if not outputs:
-        return False
-
-    for output in outputs:
-        if output.content and len(output.content) > 200:
-            print(
-                f"[PASS] Research evaluation passed - found substantial content ({len(output.content)} chars)"
-            )
-            return True
-
-    print("[FAIL] Research evaluation failed - need more substantial research")
-    return False
-
-
-# ---------------------------------------------------------------------------
-# Create Workflow
-# ---------------------------------------------------------------------------
 workflow = Workflow(
-    name="Research and Content Workflow",
-    description="Research topics in a loop until conditions are met, then create content",
+    name="Write a sourced update",
     steps=[
         Loop(
-            name="Research Loop",
-            steps=[research_hackernews_step, research_web_step],
-            end_condition=research_evaluator,
+            name="Gather sources",
+            steps=[
+                Step(name="Check headlines", agent=scout),
+                Step(name="Find supporting links", agent=researcher),
+            ],
+            end_condition=has_two_links,
             max_iterations=3,
         ),
-        content_step,
+        Step(name="Write update", agent=writer),
     ],
 )
 
-# ---------------------------------------------------------------------------
-# Run Workflow
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    input_text = (
-        "Research the latest trends in AI and machine learning, then create a summary"
-    )
-
-    # Sync
-    workflow.print_response(
-        input=input_text,
-    )
-
-    # Sync Streaming
-    workflow.print_response(
-        input=input_text,
-        stream=True,
-    )
-
-    # Async
-    asyncio.run(
-        workflow.aprint_response(
-            input=input_text,
-        )
-    )
-
-    # Async Streaming
-    asyncio.run(
-        workflow.aprint_response(
-            input=input_text,
-            stream=True,
-        )
-    )
+    workflow.print_response("How are developers using AI for code review?", stream=True)
