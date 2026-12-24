@@ -1,46 +1,58 @@
-"""
-Audio Input Output
-=============================
+"""Save a spoken summary of a short WAV recording."""
 
-Audio Input Output.
-"""
+import argparse
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 
-import requests
 from agno.agent import Agent
 from agno.media import Audio
 from agno.models.openai import OpenAIChat
 from agno.utils.audio import write_audio_to_file
-from rich.pretty import pprint
 
-# Fetch the audio file and convert it to a base64 encoded string
-url = "https://openaiassets.blob.core.windows.net/$web/API/docs/audio/alloy.wav"
-response = requests.get(url)
-response.raise_for_status()
-wav_data = response.content
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-agent = Agent(
-    model=OpenAIChat(
-        id="gpt-audio",
-        modalities=["text", "audio"],
-        audio={"voice": "sage", "format": "wav"},
-    ),
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
-if __name__ == "__main__":
-    run_response = agent.run(
-        "What's in these recording?",
-        audio=[Audio(content=wav_data, format="wav")],
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "recording",
+        nargs="?",
+        type=Path,
+        help="Path to a short WAV recording.",
     )
-
-    if run_response.response_audio is not None:
-        pprint(run_response.content)
-        write_audio_to_file(
-            audio=run_response.response_audio.content, filename="tmp/result.wav"
+    recording = parser.parse_args().recording
+    if recording is None:
+        recording = (
+            Path(__file__).resolve().parents[2]
+            / "07_knowledge/testing_resources/agno_description.wav"
         )
+    if not recording.is_file() or recording.suffix.lower() != ".wav":
+        parser.error("Provide a path to an existing WAV file.")
+
+    # Audio output with a voice and format requires the Chat Completions API.
+    agent = Agent(
+        model=OpenAIChat(
+            id="gpt-audio",
+            modalities=["text", "audio"],
+            audio={"voice": "sage", "format": "wav"},
+        ),
+    )
+    response = agent.run(
+        "Summarize this recording in one spoken sentence.",
+        audio=[Audio(content=recording.read_bytes(), format="wav")],
+    )
+    if response.content:
+        print(response.content)
+    if not response.response_audio or not response.response_audio.content:
+        print("No audio returned.")
+        return
+
+    # Give each reply a fresh filename so reruns keep previous recordings.
+    with NamedTemporaryFile(
+        prefix="reply-", suffix=".wav", dir=".", delete=False
+    ) as output:
+        filename = output.name
+    write_audio_to_file(audio=response.response_audio.content, filename=filename)
+    print(f"Saved the spoken reply to {filename}")
+
+
+if __name__ == "__main__":
+    main()

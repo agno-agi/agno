@@ -1,109 +1,52 @@
-"""
-Team With Agentic Knowledge Filters
-===================================
+"""Let the team select a metadata filter from a question about a candidate."""
 
-Demonstrates AI-driven dynamic knowledge filtering for team retrieval.
-"""
+from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
+from agno.db.in_memory import InMemoryDb
 from agno.knowledge.knowledge import Knowledge
-from agno.models.openai import OpenAIResponses
 from agno.team import Team
-from agno.utils.media import (
-    SampleDataFileExtension,
-    download_knowledge_filters_sample_data,
-)
-from agno.vectordb.lancedb import LanceDb
 
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-downloaded_cv_paths = download_knowledge_filters_sample_data(
-    num_files=5, file_extension=SampleDataFileExtension.PDF
-)
 
-vector_db = LanceDb(
-    table_name="recipes",
-    uri="tmp/lancedb",
-)
+def main() -> None:
+    from agno.vectordb.lancedb import LanceDb
 
-knowledge = Knowledge(
-    vector_db=vector_db,
-)
+    with TemporaryDirectory() as directory:
+        profiles = Knowledge(
+            # The team discovers available filter keys from the content catalog.
+            content_db=InMemoryDb(),
+            vector_db=LanceDb(uri=directory, table_name="profiles"),
+        )
+        profiles.insert(
+            text_content="Jordan Mitchell built data pipelines for a retailer.",
+            metadata={"candidate": "Jordan Mitchell"},
+        )
+        profiles.insert(
+            text_content="Taylor Brooks designed a mobile payments app.",
+            metadata={"candidate": "Taylor Brooks"},
+        )
 
-knowledge.insert_many(
-    [
-        {
-            "path": downloaded_cv_paths[0],
-            "metadata": {
-                "user_id": "jordan_mitchell",
-                "document_type": "cv",
-                "year": 2025,
-            },
-        },
-        {
-            "path": downloaded_cv_paths[1],
-            "metadata": {
-                "user_id": "taylor_brooks",
-                "document_type": "cv",
-                "year": 2025,
-            },
-        },
-        {
-            "path": downloaded_cv_paths[2],
-            "metadata": {
-                "user_id": "morgan_lee",
-                "document_type": "cv",
-                "year": 2025,
-            },
-        },
-        {
-            "path": downloaded_cv_paths[3],
-            "metadata": {
-                "user_id": "casey_jordan",
-                "document_type": "cv",
-                "year": 2025,
-            },
-        },
-        {
-            "path": downloaded_cv_paths[4],
-            "metadata": {
-                "user_id": "alex_rivera",
-                "document_type": "cv",
-                "year": 2025,
-            },
-        },
-    ]
-)
+        interviewer = Agent(
+            name="Interviewer",
+            role="Write one interview question based on the experience provided.",
+            model="openai:gpt-6.1-terra",
+        )
+        team = Team(
+            name="Interview Planning",
+            model="openai:gpt-6.1-terra",
+            members=[interviewer],
+            knowledge=profiles,
+            enable_agentic_knowledge_filters=True,
+            instructions="""\
+Search the profiles with the candidate filter set to the full name in the request.
+Give the matching experience to the Interviewer and include their question.
+""",
+        )
+        team.print_response(
+            "What has Taylor Brooks worked on? Suggest an interview question.",
+            stream=True,
+        )
 
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
-web_agent = Agent(
-    name="Knowledge Search Agent",
-    role="Handle knowledge search",
-    knowledge=knowledge,
-    model=OpenAIResponses(id="gpt-5-mini"),
-    instructions=["Always take into account filters"],
-)
 
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
-team_with_knowledge = Team(
-    name="Team with Knowledge",
-    members=[web_agent],
-    model=OpenAIResponses(id="gpt-5-mini"),
-    knowledge=knowledge,
-    show_members_responses=True,
-    markdown=True,
-    enable_agentic_knowledge_filters=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    team_with_knowledge.print_response(
-        "Tell me about Jordan Mitchell's work and experience with user_id as jordan_mitchell"
-    )
+    main()

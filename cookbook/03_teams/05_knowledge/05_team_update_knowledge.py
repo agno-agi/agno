@@ -1,73 +1,50 @@
-"""
-Team Update Knowledge
-====================
+"""Add a new playbook entry and look it up from a separate team session."""
 
-Demonstrates enabling `update_knowledge` so teams can persist new facts.
-"""
+from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
 from agno.knowledge.knowledge import Knowledge
-from agno.models.openai import OpenAIResponses
 from agno.team import Team
-from agno.vectordb.lancedb import LanceDb
-
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-team_knowledge = Knowledge(
-    vector_db=LanceDb(
-        table_name="team_update_knowledge",
-        uri="tmp/lancedb",
-    ),
-)
-team_knowledge.insert(
-    text_content=(
-        "Agno teams can coordinate multiple specialist agents for operational tasks "
-        "and can use shared memory utilities to stay aligned."
-    )
-)
 
 
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
-ops_agent = Agent(
-    name="Operations Team Member",
-    model=OpenAIResponses(id="gpt-5-mini"),
-    instructions=[
-        "Store reliable facts when users ask to remember them.",
-        "When asked, retrieve from knowledge first, then answer succinctly.",
-    ],
-)
+def main() -> None:
+    from agno.vectordb.lancedb import LanceDb
+
+    with TemporaryDirectory() as directory:
+        playbook = Knowledge(
+            vector_db=LanceDb(uri=directory, table_name="playbook"),
+        )
+        playbook.insert(
+            name="Triage lead",
+            text_content="The on-call engineer leads incident triage.",
+        )
+        coordinator = Agent(
+            name="Coordinator",
+            role="Turn the supplied playbook facts into a one-line handoff.",
+            model="openai:gpt-6.1-terra",
+        )
+        team = Team(
+            name="Operations Team",
+            model="openai:gpt-6.1-terra",
+            members=[coordinator],
+            knowledge=playbook,
+            update_knowledge=True,
+            instructions="""\
+When asked to save a fact, call add_to_knowledge.
+For handoffs, search the playbook and ask the Coordinator to summarize the facts.
+""",
+        )
+        team.print_response(
+            "Save this playbook fact. Incident triage runs every weekday at 09:30 UTC.",
+            session_id="editor",
+            stream=True,
+        )
+        team.print_response(
+            "Prepare a handoff. Who leads incident triage, and when does it run?",
+            session_id="reader",
+            stream=True,
+        )
 
 
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
-operations_team = Team(
-    name="Knowledge Ops Team",
-    model=OpenAIResponses(id="gpt-5-mini"),
-    members=[ops_agent],
-    knowledge=team_knowledge,
-    update_knowledge=True,
-    add_knowledge_to_context=True,
-    instructions=[
-        "You maintain an operations playbook for the team.",
-        "Use knowledge tools to remember and recall short business facts.",
-    ],
-)
-
-
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    operations_team.print_response(
-        "Remember: incident triage runs every weekday at 9:30 local time.",
-        stream=True,
-    )
-
-    operations_team.print_response(
-        "What does our playbook say about incident triage timing?",
-        stream=True,
-    )
+    main()

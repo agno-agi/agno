@@ -1,36 +1,39 @@
-"""
-Audio To Text
-=============================
+"""Transcribe a short MP3 recording and label each speaker."""
 
-Audio To Text.
-"""
+import argparse
+from pathlib import Path
 
-import requests
 from agno.agent import Agent
 from agno.media import Audio
-from agno.models.google import Gemini
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-agent = Agent(
-    model=Gemini(id="gemini-3.5-flash"),
-    markdown=True,
-)
 
-url = "https://agno-public.s3.us-east-1.amazonaws.com/demo_data/QA-01.mp3"
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "recording",
+        nargs="?",
+        type=Path,
+        help="Path to a short MP3 recording.",
+    )
+    recording = parser.parse_args().recording
+    if recording is None:
+        recording = (
+            Path(__file__).resolve().parents[2]
+            / "07_knowledge/testing_resources/agno_description.mp3"
+        )
+    if not recording.is_file() or recording.suffix.lower() != ".mp3":
+        parser.error("Provide a path to an existing MP3 file.")
 
-response = requests.get(url)
-audio_content = response.content
+    from agno.models.google import Gemini
 
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
-if __name__ == "__main__":
-    # Give a transcript of this audio conversation. Use speaker A, speaker B to identify speakers.
-
+    agent = Agent(model=Gemini(id="gemini-3.5-flash"))
     agent.print_response(
-        "Give a transcript of this audio conversation. Use speaker A, speaker B to identify speakers.",
-        audio=[Audio(content=audio_content)],
+        "Transcribe the recording verbatim. Label each voice Speaker A, Speaker B "
+        "and so on. Mark any unclear words as [inaudible].",
+        audio=[Audio(content=recording.read_bytes(), mime_type="audio/mpeg")],
         stream=True,
     )
+
+
+if __name__ == "__main__":
+    main()

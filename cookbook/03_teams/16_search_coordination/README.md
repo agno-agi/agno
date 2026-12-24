@@ -1,15 +1,19 @@
-# search coordination
+# Coordinating search
 
-Examples for team workflows in search_coordination.
+## Try a design review
 
-## Prerequisites
+The [coordinated search team](01_coordinated_agentic_rag.py) indexes two support design notes in a temporary LanceDB table. The Researcher searches the notes. The leader can pass the results to the Analyst and the Writer. The team chooses which members to call.
 
-- Load environment variables (for example, OPENAI_API_KEY) via direnv allow.
-- Use .venvs/demo/bin/python to run cookbook examples.
-- Some examples require additional services (for example PostgreSQL, LanceDB, or Infinity server) as noted in file docstrings.
+Run `./scripts/demo_setup.sh` from the repository root and set `CO_API_KEY` for Cohere and `OPENAI_API_KEY` for OpenAI. Embedding, reranking and model requests can incur charges. The script removes the table on exit.
 
-## Files
+```bash
+uv pip install --python .venvs/demo/bin/python cohere lancedb pyarrow openai
+.venvs/demo/bin/python cookbook/03_teams/16_search_coordination/01_coordinated_agentic_rag.py
+```
 
-- 01_coordinated_agentic_rag.py - Demonstrates coordinated agentic rag.
-- 02_coordinated_reasoning_rag.py - Demonstrates coordinated reasoning rag.
-- 03_distributed_infinity_search.py - Demonstrates distributed infinity search.
+Look for both sources in the final explanation. **Policy lookup** covers the refund rules and **Order lookup** covers the live status tool. Add a named note about the refund deadline and ask the team when to escalate a request.
+
+## Related examples
+
+- [02_coordinated_reasoning_rag.py](02_coordinated_reasoning_rag.py) distributes reasoning across several members.
+- [03_distributed_infinity_search.py](03_distributed_infinity_search.py) uses an Infinity reranking service and multiple knowledge sources.

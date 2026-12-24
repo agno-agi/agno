@@ -1,5 +1,17 @@
 # Test Log -- 12_multimodal
 
+## 2026-12-24 · Offline verification
+
+Imported each script without credentials or working-directory changes. The development interpreter ran the examples with network access blocked and scripted responses. The scripts ran with their repository samples and again with explicit file paths. Each rejected a missing input before sending a request. No audio was generated, downloaded or played. Live transcripts, speech quality and sentiment assessments remain unverified.
+
+| Script | Status | Observed result |
+| --- | --- | --- |
+| [audio_input_output.py](audio_input_output.py) | PASS (offline) | Checked the WAV input bytes, Sage voice and output format in the serialized Chat Completions request. The simulated response used inert placeholder bytes. The saved bytes matched and the two output paths differed. |
+| [audio_sentiment_analysis.py](audio_sentiment_analysis.py) | PASS (offline) | Checked that Gemini received a WAV part in its serialized request and that the next turn contained the prior answer from the in-memory database. |
+| [audio_to_text.py](audio_to_text.py) | PASS (offline) | Checked that the Gemini request contained the supplied MP3 bytes labeled as `audio/mpeg`. |
+
+## Earlier results
+
 **Tested:** 2026-02-13
 **Environment:** .venvs/demo/bin/python, pgvector: running
 

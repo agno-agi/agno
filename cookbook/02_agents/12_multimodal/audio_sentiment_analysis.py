@@ -1,46 +1,48 @@
-"""
-Audio Sentiment Analysis
-=============================
+"""Ask Gemini how a recording sounds, then ask which words support its interpretation."""
 
-Audio Sentiment Analysis.
-"""
+import argparse
+from pathlib import Path
 
-import requests
 from agno.agent import Agent
-from agno.db.sqlite import SqliteDb
+from agno.db.in_memory import InMemoryDb
 from agno.media import Audio
-from agno.models.google import Gemini
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-agent = Agent(
-    model=Gemini(id="gemini-3.5-flash"),
-    add_history_to_context=True,
-    markdown=True,
-    db=SqliteDb(
-        session_table="audio_sentiment_analysis_sessions",
-        db_file="tmp/audio_sentiment_analysis.db",
-    ),
-)
 
-url = "https://agno-public.s3.amazonaws.com/demo_data/sample_conversation.wav"
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "recording",
+        nargs="?",
+        type=Path,
+        help="Path to a short WAV recording.",
+    )
+    recording = parser.parse_args().recording
+    if recording is None:
+        recording = (
+            Path(__file__).resolve().parents[2]
+            / "07_knowledge/testing_resources/agno_description.wav"
+        )
+    if not recording.is_file() or recording.suffix.lower() != ".wav":
+        parser.error("Provide a path to an existing WAV file.")
 
-response = requests.get(url)
-audio_content = response.content
+    from agno.models.google import Gemini
 
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
+    agent = Agent(
+        model=Gemini(id="gemini-3.5-flash"),
+        db=InMemoryDb(),
+        add_history_to_context=True,
+    )
+    agent.print_response(
+        "Describe the tone of each speaker in this recording. Use Speaker A, "
+        "Speaker B and so on when there are multiple voices. Note any uncertainty.",
+        audio=[Audio(content=recording.read_bytes(), mime_type="audio/wav")],
+        stream=True,
+    )
+    agent.print_response(
+        "Which phrases support your interpretation? Quote one example per speaker.",
+        stream=True,
+    )
+
+
 if __name__ == "__main__":
-    # Give a sentiment analysis of this audio conversation. Use speaker A, speaker B to identify speakers.
-    agent.print_response(
-        "Give a sentiment analysis of this audio conversation. Use speaker A, speaker B to identify speakers.",
-        audio=[Audio(content=audio_content)],
-        stream=True,
-    )
-
-    agent.print_response(
-        "What else can you tell me about this audio conversation?",
-        stream=True,
-    )
+    main()

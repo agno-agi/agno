@@ -1,4 +1,24 @@
-# Validation run 2026-02-15T00:58:04
+# Knowledge test log
+
+## 2026-12-24 · Offline verification
+
+Imported each script without credentials or working-directory changes. The development interpreter ran the examples with network access blocked and scripted responses. Each example ran twice in an isolated working directory. Vector search used real temporary LanceDB tables with fixed embeddings. All temporary tables were removed. Live provider behavior and model choices remain unverified.
+
+The related team tests passed (17 cases).
+
+```bash
+python -m pytest -q libs/agno/tests/unit/team/test_knowledge_retriever_tool_priority.py libs/agno/tests/unit/team/test_apply_to_context.py
+```
+
+| Script | Status | Observed result |
+| --- | --- | --- |
+| [01_team_with_knowledge.py](01_team_with_knowledge.py) | PASS (offline) | The leader retrieved the support pilot from a real hybrid LanceDB search. It delegated to the Web Researcher, which called a simulated web search. |
+| [02_team_with_knowledge_filters.py](02_team_with_knowledge_filters.py) | PASS (offline) | Verified that only the Jordan Mitchell record reached the Interviewer after the fixed filter. |
+| [03_team_with_agentic_knowledge_filters.py](03_team_with_agentic_knowledge_filters.py) | PASS (offline) | The scripted leader supplied the Taylor Brooks filter. Only that profile appeared in the search result and the delegated task. |
+| [04_team_with_custom_retriever.py](04_team_with_custom_retriever.py) | PASS (offline) | Checked both automatic references and the search tool. The general request returned release sign-off steps. The mobile dependency selected the store review checklist. Both were passed to the Planner. |
+| [05_team_update_knowledge.py](05_team_update_knowledge.py) | PASS (offline) | The editor called `add_to_knowledge`. The reader retrieved the existing triage lead and the new 09:30 UTC schedule from LanceDB and passed them to the Coordinator. |
+
+## Validation run 2026-02-15T00:58:04
 
 ### Pattern Check
 
@@ -118,4 +138,3 @@ Traceback (most recent call last):
 ImportError: `lancedb` not installed. Please install using `pip install lancedb`
 
 ---
-

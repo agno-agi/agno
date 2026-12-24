@@ -1,5 +1,15 @@
 # Test Log -- 07_knowledge
 
+## 2026-12-24 · Offline verification
+
+Imported each script without credentials or working-directory changes. The development interpreter ran the examples with network access blocked and scripted responses. Each example ran twice in an isolated working directory. Vector search used real temporary LanceDB tables with fixed embeddings. All temporary tables were removed. Live provider behavior and model choices remain unverified.
+
+| Script | Status | Observed result |
+| --- | --- | --- |
+| [rag_custom_embeddings.py](rag_custom_embeddings.py) | PASS (offline) | Inserted ten distinct notes into a real temporary LanceDB table. The Sentence Transformers stand-ins supplied embeddings and scores. The reranker received all ten candidates and returned five skincare results across five languages. The actual models, downloads and ranking quality remain unverified. |
+
+## Earlier results
+
 **Tested:** 2026-02-13
 **Environment:** .venvs/demo/bin/python, pgvector: running
 

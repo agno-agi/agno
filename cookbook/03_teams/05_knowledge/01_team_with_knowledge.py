@@ -1,63 +1,55 @@
-"""
-Team With Knowledge
-=============================
+"""Combine a local project note with a public source found by a team member."""
 
-Demonstrates a team that combines knowledge-base retrieval with web search support.
-"""
-
-from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
-from agno.knowledge.embedder.openai import OpenAIEmbedder
 from agno.knowledge.knowledge import Knowledge
-from agno.models.openai import OpenAIResponses
 from agno.team import Team
-from agno.tools.websearch import WebSearchTools
-from agno.vectordb.lancedb import LanceDb, SearchType
 
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-cwd = Path(__file__).parent
-tmp_dir = cwd.joinpath("tmp")
-tmp_dir.mkdir(parents=True, exist_ok=True)
 
-agno_docs_knowledge = Knowledge(
-    vector_db=LanceDb(
-        uri=str(tmp_dir.joinpath("lancedb")),
-        table_name="agno_docs",
-        search_type=SearchType.hybrid,
-        embedder=OpenAIEmbedder(id="text-embedding-3-small"),
-    ),
-)
+def main() -> None:
+    from agno.tools.websearch import WebSearchTools
+    from agno.vectordb.lancedb import LanceDb, SearchType
 
-agno_docs_knowledge.insert(url="https://docs.agno.com/llms-full.txt")
+    with TemporaryDirectory() as directory:
+        knowledge = Knowledge(
+            vector_db=LanceDb(
+                uri=directory,
+                table_name="project_notes",
+                search_type=SearchType.hybrid,
+            ),
+        )
+        knowledge.insert(
+            name="Support pilot",
+            text_content=(
+                "Our support pilot uses an Agno team. A triage agent classifies "
+                "each ticket before a specialist prepares the response."
+            ),
+        )
 
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
-web_agent = Agent(
-    name="Web Search Agent",
-    role="Handle web search requests",
-    model=OpenAIResponses(id="gpt-5-mini"),
-    tools=[WebSearchTools()],
-    instructions=["Always include sources"],
-)
+        researcher = Agent(
+            name="Web Researcher",
+            role="Find official Agno documentation and cite the URL.",
+            model="openai:gpt-6.1-terra",
+            tools=[WebSearchTools()],
+        )
+        team = Team(
+            name="Project Guides",
+            model="openai:gpt-6.1-terra",
+            members=[researcher],
+            knowledge=knowledge,
+            instructions="""\
+Search the project notes for how the support pilot works.
+Ask the Web Researcher to find the Agno documentation on teams.
+Keep the pilot details separate from the public documentation and cite both.
+""",
+            show_members_responses=True,
+        )
+        team.print_response(
+            "Explain how our support pilot uses an Agno team. Where can I read more?",
+            stream=True,
+        )
 
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
-team_with_knowledge = Team(
-    name="Team with Knowledge",
-    members=[web_agent],
-    model=OpenAIResponses(id="gpt-5-mini"),
-    knowledge=agno_docs_knowledge,
-    show_members_responses=True,
-    markdown=True,
-)
 
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    team_with_knowledge.print_response("Tell me about the Agno framework", stream=True)
+    main()
