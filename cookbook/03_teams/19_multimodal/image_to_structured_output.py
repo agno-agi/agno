@@ -1,83 +1,59 @@
-"""
-Image To Structured Output
-==========================
+"""Turn a team’s visual notes into a typed movie pitch."""
 
-Demonstrates collaborative visual analysis with structured movie script output.
-"""
-
-from typing import List
+import argparse
+from pathlib import Path
 
 from agno.agent import Agent
 from agno.media import Image
-from agno.models.openai import OpenAIResponses
 from agno.team import Team
 from pydantic import BaseModel, Field
-from rich.pretty import pprint
 
 
 class MovieScript(BaseModel):
-    name: str = Field(..., description="Give a name to this movie")
-    setting: str = Field(
-        ..., description="Provide a nice setting for a blockbuster movie."
-    )
-    characters: List[str] = Field(..., description="Name of characters for this movie.")
+    name: str
+    setting: str
+    characters: list[str]
     storyline: str = Field(
-        ..., description="3 sentence storyline for the movie. Make it exciting!"
+        description="A three-sentence mystery with a surprise ending."
     )
 
 
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
-image_analyst = Agent(
-    name="Image Analyst",
-    role="Analyze visual content and extract key elements",
-    model=OpenAIResponses(id="gpt-5.2"),
-    instructions=[
-        "Analyze images for visual elements, setting, and characters",
-        "Focus on details that can inspire creative content",
-    ],
-)
-
-script_writer = Agent(
-    name="Script Writer",
-    role="Create structured movie scripts from visual inspiration",
-    model=OpenAIResponses(id="gpt-5.2"),
-    instructions=[
-        "Transform visual analysis into compelling movie concepts",
-        "Follow the structured output format precisely",
-    ],
-)
-
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
-movie_team = Team(
-    name="Movie Script Team",
-    members=[image_analyst, script_writer],
-    model=OpenAIResponses(id="gpt-5.2"),
-    instructions=[
-        "Create structured movie scripts from visual content.",
-        "Image Analyst: First analyze the image for visual elements and context.",
-        "Script Writer: Transform analysis into structured movie concepts.",
-        "Ensure all output follows the MovieScript schema precisely.",
-    ],
-    output_schema=MovieScript,
-)
-
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    response = movie_team.run(
-        "Write a movie about this image",
-        images=[
-            Image(
-                url="https://upload.wikimedia.org/wikipedia/commons/0/0c/GoldenGateBridge-001.jpg"
-            )
-        ],
-        stream=True,
-    )
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("image", nargs="?", type=Path, help="A local JPEG or PNG.")
+    path = parser.parse_args().image
+    if path is None:
+        path = (
+            Path(__file__).resolve().parents[2]
+            / "11_knowledge/testing_resources/restaurant_invoice.jpeg"
+        )
+    if not path.is_file() or path.suffix.lower() not in {".jpg", ".jpeg", ".png"}:
+        parser.error("Provide an existing JPEG or PNG file.")
 
-    for event in response:
-        pprint(event.content)
+    analyst = Agent(
+        name="Image Analyst",
+        model="openai:gpt-6.1-terra",
+        role="Pick two visible details that could be clues in a mystery.",
+    )
+    writer = Agent(
+        name="Writer",
+        model="openai:gpt-6.1-terra",
+        role="Turn the clues into a three-sentence mystery with a surprise ending.",
+    )
+    team = Team(
+        model="openai:gpt-6.1-terra",
+        members=[analyst, writer],
+        instructions="""\
+Ask the Image Analyst to find clues in the picture.
+Pass the clues to the Writer and return a movie pitch.
+""",
+        output_schema=MovieScript,
+    )
+    result = team.run(
+        "Pitch a mystery movie inspired by the details in this picture.",
+        images=[Image(filepath=path)],
+    )
+    result.raise_for_status()
+    if not isinstance(result.content, MovieScript):
+        raise SystemExit("Expected a structured movie pitch.")
+    print(result.content.model_dump_json(indent=2))

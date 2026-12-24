@@ -1,76 +1,52 @@
-"""
-Audio Sentiment Analysis
-========================
+"""Interpret the tone of a recording and ask for supporting quotes."""
 
-Demonstrates team-based transcription and sentiment analysis for audio conversations.
-"""
+import argparse
+from pathlib import Path
 
-import requests
 from agno.agent import Agent
-from agno.db.sqlite import SqliteDb
+from agno.db.in_memory import InMemoryDb
 from agno.media import Audio
 from agno.models.google import Gemini
 from agno.team import Team
 
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
-transcription_agent = Agent(
-    name="Audio Transcriber",
-    role="Transcribe audio conversations accurately",
-    model=Gemini(id="gemini-3.5-flash"),
-    instructions=[
-        "Transcribe audio with speaker identification",
-        "Maintain conversation structure and flow",
-    ],
-)
-
-sentiment_analyst = Agent(
-    name="Sentiment Analyst",
-    role="Analyze emotional tone and sentiment in conversations",
-    model=Gemini(id="gemini-3.5-flash"),
-    instructions=[
-        "Analyze sentiment for each speaker separately",
-        "Identify emotional patterns and conversation dynamics",
-        "Provide detailed sentiment insights",
-    ],
-)
-
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
-sentiment_team = Team(
-    name="Audio Sentiment Team",
-    members=[transcription_agent, sentiment_analyst],
-    model=Gemini(id="gemini-3.5-flash"),
-    instructions=[
-        "Analyze audio sentiment with conversation memory.",
-        "Audio Transcriber: First transcribe audio with speaker identification.",
-        "Sentiment Analyst: Analyze emotional tone and conversation dynamics.",
-    ],
-    add_history_to_context=True,
-    markdown=True,
-    db=SqliteDb(
-        session_table="audio_sentiment_team_sessions",
-        db_file="tmp/audio_sentiment_team.db",
-    ),
-)
-
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    url = "https://agno-public.s3.amazonaws.com/demo_data/sample_conversation.wav"
-    response = requests.get(url)
-    audio_content = response.content
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "recording", nargs="?", type=Path, help="Path to a short WAV file."
+    )
+    path = parser.parse_args().recording
+    if path is None:
+        path = (
+            Path(__file__).resolve().parents[2]
+            / "11_knowledge/testing_resources/agno_description.wav"
+        )
+    if not path.is_file() or path.suffix.lower() != ".wav":
+        parser.error("Provide an existing WAV file.")
 
-    sentiment_team.print_response(
-        "Give a sentiment analysis of this audio conversation. Use speaker A, speaker B to identify speakers.",
-        audio=[Audio(content=audio_content)],
+    transcriber = Agent(
+        name="Transcriber",
+        model=Gemini(id="gemini-3.5-flash"),
+        role="Transcribe the audio and label each speaker consistently.",
+    )
+    analyst = Agent(
+        name="Analyst",
+        model=Gemini(id="gemini-3.5-flash"),
+        role="Describe the tone of each speaker. Quote evidence and flag uncertainty.",
+    )
+    team = Team(
+        model=Gemini(id="gemini-3.5-flash"),
+        members=[transcriber, analyst],
+        db=InMemoryDb(),
+        add_history_to_context=True,
+        instructions="""\
+When given a recording, ask the Transcriber for a transcript.
+Send the transcript to the Analyst and return both results.
+Use the conversation history for follow-up questions.
+""",
+    )
+    team.print_response(
+        "Transcribe this recording and describe each speaker’s tone.",
+        audio=[Audio(content=path.read_bytes(), mime_type="audio/wav")],
         stream=True,
     )
-
-    sentiment_team.print_response(
-        "What else can you tell me about this audio conversation?",
-        stream=True,
-    )
+    team.print_response("Which phrases best support that interpretation?", stream=True)

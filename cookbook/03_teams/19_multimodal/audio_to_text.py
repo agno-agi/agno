@@ -1,65 +1,47 @@
-"""
-Audio To Text
-=============================
+"""Have a team transcribe a short recording and identify the main idea."""
 
-Demonstrates team-based audio transcription and follow-up content analysis.
-"""
+import argparse
+from pathlib import Path
 
-import requests
 from agno.agent import Agent
 from agno.media import Audio
 from agno.models.google import Gemini
 from agno.team import Team
 
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
-transcription_specialist = Agent(
-    name="Transcription Specialist",
-    role="Convert audio to accurate text transcriptions",
-    model=Gemini(id="gemini-3.5-flash"),
-    instructions=[
-        "Transcribe audio with high accuracy",
-        "Identify speakers clearly as Speaker A, Speaker B, etc.",
-        "Maintain conversation flow and context",
-    ],
-)
-
-content_analyzer = Agent(
-    name="Content Analyzer",
-    role="Analyze transcribed content for insights",
-    model=Gemini(id="gemini-3.5-flash"),
-    instructions=[
-        "Analyze transcription for key themes and insights",
-        "Provide summaries and extract important information",
-    ],
-)
-
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
-audio_team = Team(
-    name="Audio Analysis Team",
-    model=Gemini(id="gemini-3.5-flash"),
-    members=[transcription_specialist, content_analyzer],
-    instructions=[
-        "Work together to transcribe and analyze audio content.",
-        "Transcription Specialist: First convert audio to accurate text with speaker identification.",
-        "Content Analyzer: Analyze transcription for insights and key themes.",
-    ],
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    url = "https://agno-public.s3.us-east-1.amazonaws.com/demo_data/QA-01.mp3"
-    response = requests.get(url)
-    audio_content = response.content
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "recording", nargs="?", type=Path, help="Path to a short MP3 file."
+    )
+    path = parser.parse_args().recording
+    if path is None:
+        path = (
+            Path(__file__).resolve().parents[2]
+            / "11_knowledge/testing_resources/agno_description.mp3"
+        )
+    if not path.is_file() or path.suffix.lower() != ".mp3":
+        parser.error("Provide an existing MP3 file.")
 
-    audio_team.print_response(
-        "Give a transcript of this audio conversation. Use speaker A, speaker B to identify speakers.",
-        audio=[Audio(content=audio_content)],
+    transcriber = Agent(
+        name="Transcriber",
+        model=Gemini(id="gemini-3.5-flash"),
+        role="Transcribe the audio and label each speaker consistently.",
+    )
+    analyst = Agent(
+        name="Analyst",
+        model=Gemini(id="gemini-3.5-flash"),
+        role="Identify the main idea and one supporting detail in the transcript.",
+    )
+    team = Team(
+        model=Gemini(id="gemini-3.5-flash"),
+        members=[transcriber, analyst],
+        instructions="""\
+When given a recording, ask the Transcriber for a transcript.
+Send the transcript to the Analyst and return both results.
+""",
+    )
+    team.print_response(
+        "Transcribe this recording and summarize its main idea.",
+        audio=[Audio(content=path.read_bytes(), mime_type="audio/mpeg")],
         stream=True,
     )

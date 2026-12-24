@@ -203,3 +203,15 @@ DEBUG You coordinate a team of specialized AI agents to fulfill the user's
 **Description:** Ran twice in development and demo with simulated providers.
 
 **Result:** The team sent the style advice and original URL to the artist. The artist called only image_to_image and the team printed the returned URL and caption. A missing key or URL stopped the script. No live calls or generated images.
+
+## Local inputs, 2026-12-24
+
+Each example ran twice in development and demo with scripted provider responses. Imports made no requests. The image checks used JPEG and PNG inputs. Each file path argument was also tested with a missing file. No live calls or media generation.
+
+| Script | Status | Result |
+| --- | --- | --- |
+| [image_to_text.py](image_to_text.py) | PASS offline | The analyst received the picture. The writer received the analyst's clue and the team printed the story. |
+| [image_to_structured_output.py](image_to_structured_output.py) | PASS offline | The analyst received the picture. The leader printed valid JSON matching the MovieScript schema. |
+| [media_input_for_tool.py](media_input_for_tool.py) | PASS offline | The leader received the two monthly totals from the tool and asked the analyst about the $55 increase. Neither model received a JSON attachment or individual sales. |
+| [audio_to_text.py](audio_to_text.py) | PASS offline | The leader and transcriber received MP3 bytes labeled audio/mpeg. The analyst received the transcript. |
+| [audio_sentiment_analysis.py](audio_sentiment_analysis.py) | PASS offline | The leader and transcriber received WAV bytes labeled audio/wav. The follow-up request included the previous answer. The run created no session files. |

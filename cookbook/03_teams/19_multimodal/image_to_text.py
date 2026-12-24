@@ -1,62 +1,45 @@
-"""
-Image To Text
-=============================
+"""Have an analyst find clues in a picture and a writer turn them into a mystery."""
 
-Demonstrates collaborative image analysis and narrative generation.
-"""
-
+import argparse
 from pathlib import Path
 
 from agno.agent import Agent
 from agno.media import Image
-from agno.models.openai import OpenAIResponses
 from agno.team import Team
 
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
-image_analyzer = Agent(
-    name="Image Analyst",
-    role="Analyze and describe images in detail",
-    model=OpenAIResponses(id="gpt-5.2"),
-    instructions=[
-        "Analyze images carefully and provide detailed descriptions",
-        "Focus on visual elements, composition, and key details",
-    ],
-)
-
-creative_writer = Agent(
-    name="Creative Writer",
-    role="Create engaging stories and narratives",
-    model=OpenAIResponses(id="gpt-5.2"),
-    instructions=[
-        "Transform image descriptions into compelling fiction stories",
-        "Use vivid language and creative storytelling techniques",
-    ],
-)
-
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
-image_team = Team(
-    name="Image Story Team",
-    model=OpenAIResponses(id="gpt-5.2"),
-    members=[image_analyzer, creative_writer],
-    instructions=[
-        "Work together to create compelling fiction stories from images.",
-        "Image Analyst: First analyze the image for visual details and context.",
-        "Creative Writer: Transform the analysis into engaging fiction narratives.",
-        "Ensure the story captures the essence and mood of the image.",
-    ],
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    image_path = Path(__file__).parent.joinpath("sample.jpg")
-    image_team.print_response(
-        "Write a 3 sentence fiction story about the image",
-        images=[Image(filepath=image_path)],
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("image", nargs="?", type=Path, help="A local JPEG or PNG.")
+    path = parser.parse_args().image
+    if path is None:
+        path = (
+            Path(__file__).resolve().parents[2]
+            / "11_knowledge/testing_resources/restaurant_invoice.jpeg"
+        )
+    if not path.is_file() or path.suffix.lower() not in {".jpg", ".jpeg", ".png"}:
+        parser.error("Provide an existing JPEG or PNG file.")
+
+    analyst = Agent(
+        name="Image Analyst",
+        model="openai:gpt-6.1-terra",
+        role="Pick two visible details that could be clues in a mystery.",
+    )
+    writer = Agent(
+        name="Writer",
+        model="openai:gpt-6.1-terra",
+        role="Turn the clues into a three-sentence mystery with a surprise ending.",
+    )
+    team = Team(
+        model="openai:gpt-6.1-terra",
+        members=[analyst, writer],
+        instructions="""\
+Ask the Image Analyst to find clues in the picture.
+Pass the clues to the Writer and return the finished story.
+""",
+    )
+
+    team.print_response(
+        "Write a three-sentence mystery inspired by this picture.",
+        images=[Image(filepath=path)],
+        stream=True,
     )
