@@ -1,5 +1,23 @@
 # TEST_LOG for cookbook/04_workflows/06_advanced_concepts/run_control
 
+## 2026-12-24 — Offline verification
+
+**Status:** PASS in both development and demo environments.
+
+The commands below identify the runs replayed from the repository root. Each script was imported without credentials and run with temporary state and outbound connections blocked. OpenAI responses and interactive input were simulated. Agno executed the workflows, steps and tools. No paid calls were made. Model quality and live service access remain unverified.
+
+| Replayed command | Observed result |
+| --- | --- |
+| `python cookbook/04_workflows/06_advanced_concepts/run_control/cancel_run.py`<br>`python cookbook/04_workflows/06_advanced_concepts/run_control/cancel_run.py --continue` | PASS. The default run emitted cancellation and never drafted. The alternate run printed the draft. |
+| `python cookbook/04_workflows/06_advanced_concepts/run_control/deep_copy.py` | PASS. The copied workflow addressed all employees. The original retained its owner, developer audience and step name. |
+| `python cookbook/04_workflows/06_advanced_concepts/run_control/workflow_serialization.py` | PASS. Saved version 1 under the draft label and reloaded Research and Write. The temporary database directory was gone on return. |
+| `python cookbook/04_workflows/06_advanced_concepts/run_control/event_storage.py` | PASS. Parallel start, step start and content events appeared live and were omitted from storage. Completion events remained available. |
+| `python cookbook/04_workflows/06_advanced_concepts/run_control/executor_events.py`<br>`python cookbook/04_workflows/06_advanced_concepts/run_control/executor_events.py --include-agent` | PASS. Only the enabled stream contained RunContent. Both included RunCompleted and StepCompleted. |
+| `python cookbook/04_workflows/06_advanced_concepts/run_control/metrics.py` | PASS. The workflow reported overall duration and both step totals, each matching the fixture's 14 tokens. |
+| `python cookbook/04_workflows/06_advanced_concepts/run_control/workflow_cli.py` | PASS. The non-interactive branch submitted one prompt. A simulated terminal accepted a custom starter and another request before exiting. |
+
+## Earlier runs
+
 Generated: 2026-02-08 16:39:09
 
 ### cancel_run.py

@@ -1,59 +1,33 @@
-"""
-Workflow CLI
-============
-
-Demonstrates using `Workflow.cli_app()` for interactive command-line workflow runs.
-"""
+"""Start a workflow conversation in a terminal or run once in a pipeline."""
 
 import os
 import sys
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
-from agno.workflow import Workflow
-from agno.workflow.step import Step
+from agno.workflow import Step, Workflow
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-assistant_agent = Agent(
-    name="CLI Assistant",
-    model=OpenAIResponses(id="gpt-5.2"),
-    instructions="Answer clearly and provide concise, actionable output.",
-)
-
-# ---------------------------------------------------------------------------
-# Define Steps
-# ---------------------------------------------------------------------------
-assistant_step = Step(name="Assistant", agent=assistant_agent)
-
-# ---------------------------------------------------------------------------
-# Create Workflow
-# ---------------------------------------------------------------------------
-workflow = Workflow(
-    name="Workflow CLI Demo",
-    description="Simple workflow used to demonstrate the built-in CLI app.",
-    steps=[assistant_step],
-)
-
-# ---------------------------------------------------------------------------
-# Run Workflow
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    starter_prompt = os.getenv(
-        "WORKFLOW_CLI_PROMPT",
-        "Create a three-step plan for shipping a workflow feature.",
+    planner = Agent(
+        model="openai:gpt-6.1-terra",
+        instructions="""\
+Write a short rollout checklist for the requested change.
+Include a step for deciding when to roll back.
+""",
+    )
+    workflow = Workflow(
+        name="Release checklist",
+        steps=[Step(name="Plan", agent=planner)],
     )
 
+    prompt = os.getenv("WORKFLOW_CLI_PROMPT", "Add dark mode to a dashboard")
     if sys.stdin.isatty():
-        print("Starting interactive workflow CLI. Type 'exit' to stop.")
+        print("Enter another change to plan. Type exit or quit to stop.")
         workflow.cli_app(
-            input=starter_prompt,
+            input=prompt,
             stream=True,
             user="Developer",
+            emoji="",
             exit_on=["exit", "quit"],
         )
     else:
-        print("Non-interactive environment detected; running a single response.")
-        workflow.print_response(input=starter_prompt, stream=True)
-        print("Run this script in a terminal to use interactive cli_app mode.")
+        workflow.print_response(input=prompt, stream=True)
