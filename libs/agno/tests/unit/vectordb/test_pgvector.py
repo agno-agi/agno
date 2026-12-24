@@ -240,20 +240,21 @@ def test_insert_builds_records_and_uses_expected_ids(mock_pgvector, mock_embedde
         batch_records = args[1]
         assert isinstance(batch_records, list) and len(batch_records) == 2
 
-        # IDs now include content_hash for uniqueness
+        # IDs are stable per document id, independent of content_hash, so an
+        # upsert under a new content hash targets the same row as the insert.
         from hashlib import md5
 
-        expected_id_0 = md5(f"{docs[0].id}_{content_hash}".encode()).hexdigest()
+        expected_id_0 = md5(docs[0].id.encode()).hexdigest()
         cleaned_content_1 = docs[1].content.replace("\x00", "\ufffd")
         base_id_1 = md5(cleaned_content_1.encode()).hexdigest()
-        expected_id_1 = md5(f"{base_id_1}_{content_hash}".encode()).hexdigest()
+        expected_id_1 = md5(base_id_1.encode()).hexdigest()
 
-        # First record should use explicit id hashed with content_hash
+        # First record should use explicit id hashed without content_hash
         assert batch_records[0]["id"] == expected_id_0
         assert batch_records[0]["meta_data"] == {"k": "v", "tag": "t1"}
         assert batch_records[0]["filters"] == {"tag": "t1"}
 
-        # Second record should use content hash hashed with content_hash
+        # Second record should use content hash hashed without content_hash
         assert batch_records[1]["id"] == expected_id_1
         assert batch_records[1]["meta_data"] == {"m": 3, "tag": "t1"}
         assert batch_records[1]["filters"] == {"tag": "t1"}
@@ -295,16 +296,17 @@ def test_upsert_builds_records_and_sets_conflict_on_id(mock_pgvector, mock_embed
         batch_records = values_arg
         assert isinstance(batch_records, list) and len(batch_records) == 2
 
-        # IDs now include content_hash for uniqueness
+        # IDs are stable per document id, independent of content_hash, so an
+        # upsert under a new content hash targets the same row as the insert.
         from hashlib import md5
 
-        expected_id_0 = md5(f"{docs[0].id}_{content_hash}".encode()).hexdigest()
+        expected_id_0 = md5(docs[0].id.encode()).hexdigest()
         cleaned_content_1 = docs[1].content.replace("\x00", "\ufffd")
         base_id_1 = md5(cleaned_content_1.encode()).hexdigest()
-        expected_id_1 = md5(f"{base_id_1}_{content_hash}".encode()).hexdigest()
+        expected_id_1 = md5(base_id_1.encode()).hexdigest()
 
-        assert batch_records[0]["id"] == expected_id_0  # explicit id hashed with content_hash
-        assert batch_records[1]["id"] == expected_id_1  # content hash hashed with content_hash
+        assert batch_records[0]["id"] == expected_id_0  # explicit id hashed without content_hash
+        assert batch_records[1]["id"] == expected_id_1  # content hash hashed without content_hash
 
         # Ensure ON CONFLICT was invoked with index_elements=["id"] and executed
         after_values.on_conflict_do_update.assert_called()
@@ -312,6 +314,46 @@ def test_upsert_builds_records_and_sets_conflict_on_id(mock_pgvector, mock_embed
         assert "index_elements" in kwargs and kwargs["index_elements"] == ["id"]
         assert sess.execute.call_args[0][0] is upsert_stmt
         assert sess.commit.called
+
+
+def test_upsert_reuses_insert_record_id_across_content_hashes(mock_pgvector, mock_embedder):
+    """Regression test for #12002: upserting a Document id under a new content hash
+    must build the same row id as the original insert, so ON CONFLICT replaces
+    the existing row instead of inserting a duplicate ghost row."""
+    docs = [
+        Document(id="id-1", content="alpha", meta_data={"k": "v"}, name="A"),
+    ]
+
+    # Prepare session context manager mock
+    sess = MagicMock()
+    cm = MagicMock()
+    cm.__enter__.return_value = sess
+    mock_pgvector.Session.return_value = cm
+
+    # Build a chain of mocks: postgresql.insert(...).values(...).on_conflict_do_update(...)
+    with patch("agno.vectordb.pgvector.pgvector.postgresql.insert") as mock_insert:
+        insert_stmt = MagicMock(name="insert_stmt")
+        after_values = MagicMock(name="after_values")
+        after_values.excluded = MagicMock(name="excluded")  # used in set_ mapping
+        upsert_stmt = object()
+
+        mock_insert.return_value = insert_stmt
+        insert_stmt.values.return_value = after_values
+        after_values.on_conflict_do_update.return_value = upsert_stmt
+
+        mock_pgvector.insert("hash_one", docs, filters={"tag": "t1"})
+        insert_args, _ = sess.execute.call_args
+        insert_records = insert_args[1]
+        assert isinstance(insert_records, list) and len(insert_records) == 1
+        inserted_id = insert_records[0]["id"]
+
+        # Upsert the same document under a different content hash
+        mock_pgvector.upsert("hash_two", docs, filters={"tag": "t1"})
+        (values_arg,), _ = insert_stmt.values.call_args
+        assert isinstance(values_arg, list) and len(values_arg) == 1
+        assert values_arg[0]["id"] == inserted_id
+        assert values_arg[0]["content_hash"] == "hash_two"
+        assert values_arg[0]["content"] == "alpha"
 
 
 def test_search(mock_pgvector):
