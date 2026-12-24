@@ -10,7 +10,7 @@ Ran twice in each of the development and demo environments with network access b
 
 **Description:** Stream reasoning events and answer text. Run `.venvs/demo/bin/python cookbook/02_agents/14_advanced/reasoning_agent_events.py` from the repository root.
 
-**Result:** The asynchronous stream printed start and completion events followed by both answer chunks in order. A simulated provider error stopped the example.
+**Result:** The asynchronous stream printed the start and completion events, counted one reasoning update and printed both answer chunks in order. A simulated provider error stopped the example.
 
 ---
 

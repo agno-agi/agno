@@ -6,6 +6,7 @@ from agno.agent import Agent
 from agno.models.openai import OpenAIResponses
 from agno.run.agent import (
     ReasoningCompletedEvent,
+    ReasoningContentDeltaEvent,
     ReasoningStartedEvent,
     ReasoningStepEvent,
     RunContentEvent,
@@ -24,13 +25,16 @@ async def main() -> None:
         stream=True,
         stream_events=True,
     )
+    updates = 0
     async for event in events:
         if isinstance(event, RunErrorEvent):
             raise SystemExit(event.content or "The request failed.")
-        if isinstance(
-            event, (ReasoningStartedEvent, ReasoningStepEvent, ReasoningCompletedEvent)
-        ):
+        if isinstance(event, (ReasoningStartedEvent, ReasoningStepEvent)):
             print(event.event)
+        elif isinstance(event, ReasoningContentDeltaEvent):
+            updates += 1
+        elif isinstance(event, ReasoningCompletedEvent):
+            print(f"{event.event} (updates received: {updates})")
         elif isinstance(event, RunContentEvent) and event.content:
             print(event.content, end="", flush=True)
     print()
