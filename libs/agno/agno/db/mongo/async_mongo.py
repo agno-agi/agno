@@ -4588,6 +4588,17 @@ class AsyncMongoDb(AsyncBaseDb):
             log_debug(f"Error claiming schedule: {e}")
             return None
 
+    async def renew_schedule(self, schedule_id: str, worker_id: str, locked_at: int) -> Optional[int]:
+        """Refresh only the matching claim. Return its new timestamp or None if ownership changed."""
+        collection = await self._get_collection(table_type="schedules")
+        if collection is None:
+            return None
+        now = int(time.time())
+        result = await collection.update_one(
+            {"id": schedule_id, "locked_by": worker_id, "locked_at": locked_at}, {"$set": {"locked_at": now}}
+        )
+        return now if result.matched_count else None
+
     async def release_schedule(
         self,
         schedule_id: str,
@@ -4595,6 +4606,7 @@ class AsyncMongoDb(AsyncBaseDb):
         *,
         worker_id: Optional[str] = None,
         locked_at: Optional[int] = None,
+        claimed_at: Optional[int] = None,
         preserve_updated_at: bool = False,
     ) -> bool:
         try:
@@ -4605,11 +4617,14 @@ class AsyncMongoDb(AsyncBaseDb):
             updates: Dict[str, Any] = {"locked_by": None, "locked_at": None}
             if not preserve_updated_at:
                 updates["updated_at"] = int(time.time())
+            deadline: Any = next_run_at if next_run_at is not None else "$next_run_at"
+            if claimed_at is not None:
+                deadline = {"$cond": [{"$gt": ["$next_run_at", claimed_at]}, "$next_run_at", deadline]}
             updates["next_run_at"] = {
                 "$cond": [
                     {"$eq": ["$cron_expr", ""]},
                     None,
-                    next_run_at if next_run_at is not None else "$next_run_at",
+                    deadline,
                 ]
             }
 

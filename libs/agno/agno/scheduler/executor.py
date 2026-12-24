@@ -19,6 +19,7 @@ from agno.db.schemas.scheduler import (
     Schedule,
     match_run_endpoint,
 )
+from agno.scheduler.lease import ScheduleLease
 from agno.scheduler.run_id import new_schedule_run_id
 from agno.utils.log import log_error, log_info, log_warning
 
@@ -210,6 +211,7 @@ class ScheduleExecutor:
         run_record_id: Optional[str] = None
         run_dict: Dict[str, Any] = {}
 
+        lease = ScheduleLease(db, sched) if release_schedule else None
         try:
             schedule_id = sched.id
             # A control-plane-managed schedule must fire the exact component its
@@ -378,7 +380,7 @@ class ScheduleExecutor:
                 cancel_updates: Dict[str, Any] = {
                     "completed_at": int(time.time()),
                     "status": "cancelled",
-                    "error": "Execution cancelled during shutdown",
+                    "error": "Schedule claim lost" if lease and lease.lost else "Execution cancelled during shutdown",
                 }
                 try:
                     if asyncio.iscoroutinefunction(getattr(db, "update_schedule_run", None)):
@@ -390,8 +392,8 @@ class ScheduleExecutor:
             raise
 
         finally:
-            # Always release the schedule lock so it doesn't stay stuck
-            if release_schedule and schedule_id is not None:
+            # A displaced worker must not reschedule or disable its successor.
+            if lease is not None and schedule_id is not None and await lease.stop():
                 try:
                     next_run_at = next_run_for(sched.cron, sched.timezone or "UTC")
                 except Exception as e:
@@ -411,20 +413,7 @@ class ScheduleExecutor:
                         log_error(f"Failed to disable schedule {schedule_id} after cron failure: {exc}")
 
                 try:
-                    release_kwargs: Dict[str, Any] = {"next_run_at": next_run_at}
-                    # A poller can reclaim with the same worker ID. Match the
-                    # individual claim so an expired invocation cannot release it.
-                    # Older custom adapters retain their existing release API.
-                    parameters = signature(db.release_schedule).parameters
-                    if sched.locked_by is not None and "worker_id" in parameters:
-                        release_kwargs["worker_id"] = sched.locked_by
-                    if sched.locked_at is not None and "locked_at" in parameters:
-                        release_kwargs["locked_at"] = sched.locked_at
-                    release_kwargs.update(_preserve_updated_at(db, "release_schedule", sched))
-                    if asyncio.iscoroutinefunction(getattr(db, "release_schedule", None)):
-                        await db.release_schedule(schedule_id, **release_kwargs)
-                    else:
-                        db.release_schedule(schedule_id, **release_kwargs)
+                    await lease.release(next_run_at, **_preserve_updated_at(db, "release_schedule", sched))
                 except Exception as exc:
                     log_error(f"Failed to release schedule {schedule_id}: {exc}")
 

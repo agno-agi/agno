@@ -6112,6 +6112,21 @@ class AsyncSqliteDb(AsyncBaseDb):
             log_debug(f"Error claiming schedule: {e}")
             return None
 
+    async def renew_schedule(self, schedule_id: str, worker_id: str, locked_at: int) -> Optional[int]:
+        """Refresh only the matching claim. Return its new timestamp or None if ownership changed."""
+        table = await self._get_table(table_type="schedules")
+        if table is None:
+            return None
+        now = int(time.time())
+        statement = (
+            table.update()
+            .where(table.c.id == schedule_id, table.c.locked_by == worker_id, table.c.locked_at == locked_at)
+            .values(locked_at=now)
+        )
+        async with self.async_session_factory() as sess, sess.begin():
+            result = await sess.execute(statement)
+            return now if result.rowcount else None  # type: ignore[attr-defined]
+
     async def release_schedule(
         self,
         schedule_id: str,
@@ -6119,6 +6134,7 @@ class AsyncSqliteDb(AsyncBaseDb):
         *,
         worker_id: Optional[str] = None,
         locked_at: Optional[int] = None,
+        claimed_at: Optional[int] = None,
         preserve_updated_at: bool = False,
     ) -> bool:
         try:
@@ -6130,10 +6146,11 @@ class AsyncSqliteDb(AsyncBaseDb):
                 updates["updated_at"] = int(time.time())
             # A cron may be cleared while this claim is running. Never re-arm
             # an on-demand schedule using the executor's older schedule snapshot.
+            claim_start = claimed_at if claimed_at is not None else table.c.locked_at
             updates["next_run_at"] = case(
                 (table.c.cron_expr == "", None),
                 # The claim took a due row. A later deadline was set after the claim, e.g. by a cadence edit.
-                (table.c.next_run_at > table.c.locked_at, table.c.next_run_at),
+                (table.c.next_run_at > claim_start, table.c.next_run_at),
                 else_=next_run_at if next_run_at is not None else table.c.next_run_at,
             )
             statement = table.update().where(table.c.id == schedule_id)
