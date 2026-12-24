@@ -1,202 +1,71 @@
-"""
-Give an Agent Scheduler Tools
-=============================
+"""Turn a request into a saved schedule without dispatching the scheduled job."""
 
-Give one Agent a SchedulerTools toolkit with a stable default endpoint and
-payload, then verify the schedule it creates from a natural-language request.
+import argparse
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
-Prerequisites: OPENAI_API_KEY and ./cookbook/scripts/run_pgvector.sh
-Run: .venvs/demo/bin/python cookbook/05_agent_os/12_scheduler/04_scheduler_tools_agent.py
-Try: Run this file with --demo in another terminal
-"""
-
-import os
-import sys
-from typing import Optional
-from uuid import uuid4
-
-import httpx
 from agno.agent import Agent
-from agno.db.postgres import PostgresDb
+from agno.db.sqlite import SqliteDb
 from agno.os import AgentOS
+from agno.scheduler import ScheduleManager
 from agno.tools.scheduler import SchedulerTools
 
-# ---------------------------------------------------------------------------
-# Create Scheduler-Enabled Agent
-# ---------------------------------------------------------------------------
 
-BASE_URL = "http://127.0.0.1:7777"
-DATABASE_URL = os.getenv(
-    "SCHEDULER_DEMO_DB_URL",
-    "postgresql+psycopg://ai:ai@localhost:5532/ai",
-)
-AGENT_ID = "scheduler-tools-agent"
-OS_ID = "scheduler-tools-agent-os"
-DEFAULT_ENDPOINT = f"/agents/{AGENT_ID}/runs"
-DEFAULT_PAYLOAD = {
-    "message": "Return the scheduled daily operations brief in one sentence.",
-    "session_id": "scheduler-tools-execution",
-}
+def make_planner(db: SqliteDb) -> Agent:
+    scheduler = SchedulerTools(
+        db=db,
+        default_endpoint="/agents/daily-brief/runs",
+        default_timezone="UTC",
+        default_payload={"message": "Suggest one topic for today's team standup."},
+        include_tools=["create_schedule"],
+    )
 
+    def schedule_brief(cron: str) -> str:
+        """Set the UTC cron expression for the daily team brief."""
+        return scheduler.create_schedule(name="daily-brief", cron=cron)
 
-class StableSchedulerTools(SchedulerTools):
-    """Keep the agent-facing create schema on the configured execution target."""
-
-    def __deepcopy__(self, memo: dict[int, object]) -> "StableSchedulerTools":
-        """Share the toolkit's live database connection across copied agents."""
-        memo[id(self)] = self
-        return self
-
-    def create_schedule(
-        self,
-        name: str,
-        cron: str,
-        description: Optional[str] = None,
-        timezone: Optional[str] = None,
-    ) -> str:
-        """Create a schedule using this toolkit's fixed endpoint and payload."""
-        return super().create_schedule(
-            name=name,
-            cron=cron,
-            description=description,
-            timezone=timezone,
-        )
-
-    async def acreate_schedule(
-        self,
-        name: str,
-        cron: str,
-        description: Optional[str] = None,
-        timezone: Optional[str] = None,
-    ) -> str:
-        """Asynchronously create a schedule with the fixed execution target."""
-        return await super().acreate_schedule(
-            name=name,
-            cron=cron,
-            description=description,
-            timezone=timezone,
-        )
-
-
-def find_schedule(client: httpx.Client, schedule_name: str) -> dict | None:
-    """Return this lesson's schedule, if it exists."""
-    response = client.get("/schedules", params={"limit": 100, "page": 1})
-    response.raise_for_status()
-    return next(
-        (
-            schedule
-            for schedule in response.json()["data"]
-            if schedule["name"] == schedule_name
-        ),
-        None,
+    return Agent(
+        id="scheduler-tools-agent",
+        model="openai:gpt-6.1-terra",
+        db=db,
+        tools=[schedule_brief],
+        instructions="""Use schedule_brief to set the requested time in UTC.
+Explain the saved schedule. This preview does not run the job.""",
     )
 
 
-def run_agentic_demo() -> None:
-    """Ask the live agent to create a schedule and verify stored defaults."""
-    with httpx.Client(base_url=BASE_URL, timeout=180.0) as client:
-        health_response = client.get("/health")
-        health_response.raise_for_status()
-        config_response = client.get("/config")
-        config_response.raise_for_status()
-        config = config_response.json()
+def serve(db: SqliteDb, planner: Agent) -> None:
+    writer = Agent(id="daily-brief", model="openai:gpt-6.1-terra")
+    agent_os = AgentOS(
+        id="scheduler-tools-agent-os",
+        db=db,
+        agents=[planner, writer],
+        scheduler=False,
+    )
+    agent_os.serve(app=agent_os.get_app(), host="127.0.0.1", port=7777)
 
-        if config["os_id"] != OS_ID:
-            raise RuntimeError("Start 04_scheduler_tools_agent.py on port 7777.")
-        schedule_name = f"daily-brief-{uuid4().hex[:12]}"
-        run_response = client.post(
-            f"/agents/{AGENT_ID}/runs",
-            data={
-                "message": (
-                    f"Create a schedule named {schedule_name} for a daily run "
-                    "at 9:00 UTC."
-                ),
-                "stream": "false",
-                "session_id": schedule_name,
-            },
-        )
-        run_response.raise_for_status()
-        agent_run = run_response.json()
-        schedule = find_schedule(client, schedule_name)
-        if schedule is None:
-            raise RuntimeError("SchedulerTools did not create the requested schedule")
-        try:
-            if agent_run["status"] != "COMPLETED":
-                raise RuntimeError(f"Agent run ended with {agent_run['status']}")
-
-            if schedule["endpoint"] != DEFAULT_ENDPOINT:
-                raise RuntimeError(
-                    "SchedulerTools did not preserve the default endpoint"
-                )
-            if schedule["payload"] != DEFAULT_PAYLOAD:
-                raise RuntimeError(
-                    "SchedulerTools did not preserve the default payload"
-                )
-            if schedule["cron"] != "0 9 * * *" or schedule["timezone"] != "UTC":
-                raise RuntimeError("SchedulerTools created the wrong cron or timezone")
-
-            print(f"Health: {health_response.json()['status']}")
-            print(f"AgentOS: {config['os_id']}")
-            print(f"Agent: {config['agents'][0]['id']}")
-            print(f"Agent run: {agent_run['run_id']}")
-            print(f"Schedule: {schedule['id']}")
-            print(f"Cron: {schedule['cron']} {schedule['timezone']}")
-            print(f"Endpoint: {schedule['endpoint']}")
-            print(f"Payload: {schedule['payload']}")
-
-        finally:
-            delete_response = client.delete(f"/schedules/{schedule['id']}")
-            delete_response.raise_for_status()
-
-
-# ---------------------------------------------------------------------------
-# Run Scheduler AgentOS or Demo
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    if "--demo" in sys.argv:
-        run_agentic_demo()
-    else:
-        db = PostgresDb(
-            id="scheduler-tools-agent-db",
-            db_url=DATABASE_URL,
-            schedules_table="scheduler_tools_schedules",
-            schedule_runs_table="scheduler_tools_runs",
-        )
+    parser = argparse.ArgumentParser(description=__doc__)
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument(
+        "--serve", action="store_true", help="Serve both agents locally."
+    )
+    modes.add_argument("--demo", action="store_true", help="Run the preview (default).")
+    args = parser.parse_args()
 
-        scheduler_tools = StableSchedulerTools(
-            db=db,
-            default_endpoint=DEFAULT_ENDPOINT,
-            default_timezone="UTC",
-            default_payload=DEFAULT_PAYLOAD,
-            include_tools=["create_schedule"],
-        )
-
-        if scheduler_tools.manager.list(limit=1):
-            raise RuntimeError(
-                "This demo needs an empty schedule table. Use a fresh development database."
-            )
-
-        scheduler_agent = Agent(
-            id=AGENT_ID,
-            name="Scheduler Tools Agent",
-            model="openai:gpt-6.1-terra",
-            db=db,
-            tools=[scheduler_tools],
-            instructions="""Use create_schedule once to set up a recurring schedule.
-The create tool already fixes the canonical endpoint and payload.
-Use the exact name, time, timezone, and recurrence requested by the user.""",
-        )
-
-        agent_os = AgentOS(
-            id=OS_ID,
-            description="AgentOS exposing an agent with SchedulerTools.",
-            agents=[scheduler_agent],
-            db=db,
-            scheduler=True,
-            scheduler_poll_interval=5,
-            scheduler_base_url=BASE_URL,
-        )
-        app = agent_os.get_app()
-
-        agent_os.serve(app=app, host="127.0.0.1", port=7777)
+    with TemporaryDirectory() as folder:
+        db = SqliteDb(db_file=str(Path(folder) / "preview.db"))
+        try:
+            planner = make_planner(db)
+            if args.serve:
+                serve(db, planner)
+            else:
+                planner.print_response("Schedule a team brief every day at 09:00 UTC.")
+                schedules = ScheduleManager(db).list()
+                if not schedules:
+                    raise RuntimeError("The agent did not save a schedule.")
+                for schedule in schedules:
+                    print(f"{schedule.cron} {schedule.timezone} -> {schedule.endpoint}")
+        finally:
+            db.db_engine.dispose()

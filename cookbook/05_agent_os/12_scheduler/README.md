@@ -80,7 +80,7 @@ the Task it is processing to its run endpoint.
 
 ## Prerequisites
 
-Use a dedicated local PostgreSQL database. The examples default to the
+Skip PostgreSQL for the SchedulerTools preview. For the other examples, use a dedicated local PostgreSQL database. They default to the
 development database on port 5532. To use another test database, set
 `SCHEDULER_DEMO_DB_URL` and, for the async Python walkthrough,
 `SCHEDULER_DEMO_ASYNC_DB_URL`. The API examples use loopback port 7777.
@@ -95,7 +95,7 @@ export OPENAI_API_KEY=...
 `03_manage_with_python.py` does not call a model and only needs Postgres.
 The other examples make paid OpenAI calls. Stop each server with Ctrl+C when
 you finish. The minute examples repeat until stopped and remove their own schedule on
-normal shutdown. Each server requires its own empty schedule table. After an
+normal shutdown. Use empty schedule tables for the PostgreSQL servers. After an
 interrupted run inspect your development database before restarting.
 
 ## Trigger one greeting
@@ -147,23 +147,17 @@ scheduler service is needed for this walkthrough.
 
 ## SchedulerTools
 
-Stop the first server, then start the tools example:
+Preview a 09:00 UTC team brief with one paid agent run. This example uses temporary SQLite and needs no PostgreSQL or running server. Install `agno[scheduler]`, `sqlalchemy`, `openai` and `fastapi[standard]`.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/12_scheduler/04_scheduler_tools_agent.py
+python cookbook/05_agent_os/12_scheduler/04_scheduler_tools_agent.py
 ```
 
-In another terminal:
+Look for `0 9 * * * UTC -> /agents/daily-brief/runs`. The model supplies only the cron expression. The tool fixes the name, endpoint and message. Change the requested time and run it again. The old `--demo` command runs the same preview.
 
-```bash
-.venvs/demo/bin/python cookbook/05_agent_os/12_scheduler/04_scheduler_tools_agent.py --demo
-```
+Use `--serve` to explore the two agents at `http://127.0.0.1:7777/docs`. Submit a message to `scheduler-tools-agent` and inspect `GET /schedules`. Each request updates the same preview. The separate `daily-brief` agent has no scheduling tools. Model requests can incur charges.
 
-The agent has only the `create_schedule` tool. The demo requests a uniquely named schedule and removes the matching record after inspection. A small
-`SchedulerTools` subclass narrows the agent-facing create schema so callers
-cannot override its execution target. The client reads the stored row back and
-proves that the toolkit used the canonical
-`/agents/scheduler-tools-agent/runs` endpoint and its complete default payload.
+The preview has no dispatcher. Even an enabled row cannot run automatically in this example. The temporary database goes away on exit. Stop the server with Ctrl+C.
 
 ## Scheduled eval suites
 

@@ -1,5 +1,17 @@
 # Test Log: 12_scheduler
 
+### 04_scheduler_tools_agent.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/12_scheduler/04_scheduler_tools_agent.py`. Preview one schedule with the default command or `--demo`. Use `--serve` for the local API.
+
+**Result:** In development and demo the scripted model saved a 09:00 UTC job and updated the same job at noon through the in-process API. The target had no scheduling tools. No dispatcher ran. The default, `--demo` and `--serve` regression tests interrupted the process after the save and found no database left behind. All 152 selected scheduling tests passed in development. Live model behavior remains untested.
+
+---
+
+## Earlier versions
+
 Run again on 2026-12-05 on branch `feat/cron-name`, after the examples moved from
 `cron_expr` to `cron`, against live pgvector Postgres with this branch's `agno` on the path.
 `03_manage_with_python.py` passed: `ScheduleManager.update()` and `aupdate()` took `cron`,
