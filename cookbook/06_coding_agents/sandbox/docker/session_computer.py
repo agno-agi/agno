@@ -1,22 +1,7 @@
-"""Run several turns of one session, warm and cold, and see what each turn leaves behind.
+"""Inspect the workspace after a warm turn, a retry and a cold restore.
 
-The first turn of a session runs on a new container. When a turn completes the
-coordinator saves a checkpoint, pauses the container and only then marks the run
-completed; the next turn resumes that container with nothing to restore. A
-container that is gone or past its warm window is replaced by a new one restored
-from the checkpoint, so the checkpoint is always the recovery point. After each
-turn this example reads back
-what that left, using only public calls: the run row and the session in Postgres,
-and the checkpoint itself, opened from the checkpoint store.
-
-The fixture runtime stands in for Claude or Codex, so no model credentials are
-needed. It appends each turn's run id to workspace/fixture-effects.txt and keeps a
-native conversation id like theirs; every turn after the first must find the id
-the previous turn committed.
-
-Prerequisites:
-    ./cookbook/scripts/run_pgvector.sh
-    python cookbook/06_coding_agents/sandbox/build_image.py
+A fixture writes one run ID per execution. Compare the IDs and computer
+generations in the output. See README.md for PostgreSQL and Docker setup.
 """
 
 import os
@@ -25,9 +10,12 @@ from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from agno.db.postgres import PostgresDb
+from agno.run.agent import RunOutput
+from agno.run.base import RunStatus
 from agno.sandbox.checkpoint import CheckpointRef, FileCheckpointStore
 from agno.sandbox.coordinator import SandboxCoordinator
 from agno.sandbox.docker import DockerCheckpointTransfer, DockerSandbox
+from agno.session import AgentSession
 
 if __name__ == "__main__":
     db = PostgresDb(
@@ -41,62 +29,56 @@ if __name__ == "__main__":
         memory_mb=512,
     )
     session_id = "session-computer-" + uuid4().hex[:8]
-    turn = dict(agent_id="coder", sdk="fixture", env={"AGNO_SANDBOX_TEST_RUNTIME": "1"})
+    checkpoints = FileCheckpointStore(Path.home() / ".agno" / "sandbox" / "checkpoints")
+    coordinator = SandboxCoordinator(
+        db, sandbox, DockerCheckpointTransfer(sandbox, checkpoints)
+    )
 
-    def describe(run_id: str, checkpoints: FileCheckpointStore, scratch: Path) -> None:
-        """Print what a finished turn left in Postgres and in the checkpoint store."""
+    def show_turn(number: int, prompt: str) -> None:
+        run_id = f"{session_id}-{number}"
+        result = coordinator.run(
+            session_id,
+            run_id=run_id,
+            agent_id="coder",
+            sdk="fixture",
+            env={"AGNO_SANDBOX_TEST_RUNTIME": "1"},
+            input=prompt,
+        )
+        if result.status != RunStatus.completed:
+            raise SystemExit(f"Turn {number} ended with {result.status.value}.")
         run = db.get_run(run_id)
-        sandbox_metadata = run.metadata["sandbox"]
-        print(f"  run {run_id}: {run.status}, content {run.content!r}")
-        print(f"  ran on computer generation {sandbox_metadata['generation']}")
-        checkpoint = CheckpointRef(**sandbox_metadata["checkpoint"])
         session = db.get_session(session_id)
-        assert (
-            session.session_data["sandbox"]["checkpoint"]["sha256"] == checkpoint.sha256
-        )
+        if (
+            not isinstance(run, RunOutput)
+            or not run.metadata
+            or not isinstance(session, AgentSession)
+            or not session.session_data
+        ):
+            raise SystemExit("The stored run or session could not be opened.")
+        details = run.metadata["sandbox"]
+        checkpoint = CheckpointRef(**details["checkpoint"])
+        print("Generation:", details["generation"], "Resumed:", details["resumed"])
+        print("Run checkpoint:", checkpoint.sha256[:12])
         print(
-            f"  session now points at checkpoint {checkpoint.sha256[:12]} ({checkpoint.size} bytes)"
+            "Session checkpoint:",
+            session.session_data["sandbox"]["checkpoint"]["sha256"][:12],
         )
-        opened = scratch / uuid4().hex
-        checkpoints.restore(checkpoint, opened)
-        effects = (opened / "workspace" / "fixture-effects.txt").read_text().split()
-        print(
-            f"  inside that checkpoint, the workspace has every turn so far: {effects}"
-        )
+        with TemporaryDirectory() as directory:
+            opened = Path(directory) / "opened"
+            checkpoints.restore(checkpoint, opened)
+            print(
+                "Saved turns:",
+                (opened / "workspace/fixture-effects.txt").read_text().split(),
+            )
 
-    # Use storage every coordinator replica can reach; a temporary directory is for the example only.
-    with TemporaryDirectory() as directory:
-        root = Path(directory)
-        checkpoints = FileCheckpointStore(root / "checkpoints")
-        coordinator = SandboxCoordinator(
-            db, sandbox, DockerCheckpointTransfer(sandbox, checkpoints)
-        )
-
-        print("Turn 1: a new session starts on an empty computer.")
-        first = coordinator.run(
-            session_id, run_id=session_id + "-1", input="Write the first draft", **turn
-        )
-        describe(first.run_id, checkpoints, root)
-
-        print("Turn 2: turn 1's computer, resumed from its pause; nothing restored.")
-        second = coordinator.run(
-            session_id, run_id=session_id + "-2", input="Revise the draft", **turn
-        )
-        describe(second.run_id, checkpoints, root)
-        print(
-            "  the same generation as turn 1, so no restore happened; its checkpoint was still captured."
-        )
-        print("  turn 2 completing also means it found turn 1's native conversation.")
-
-        print("Retrying turn 2, say after a lost response:")
-        retry = coordinator.run(
-            session_id, run_id=second.run_id, input="Revise the draft", **turn
-        )
-        print(f"  {retry.status}, the stored result; the turn did not run again.")
-        describe(second.run_id, checkpoints, root)
-
-        print(
-            "Done: the computer kept warm for a next turn is removed; the checkpoint stays."
-        )
-        removed = coordinator.retire_computer(session_id, agent_id=turn["agent_id"])
-        print(f"  removed a warm computer: {removed}")
+    try:
+        print("Start a draft, then revise it on the same computer.")
+        show_turn(1, "Write the first draft")
+        show_turn(2, "Revise the draft")
+        print("Retry the revision using the same run ID.")
+        show_turn(2, "Revise the draft")
+        print("Retire the computer before the next turn.")
+        coordinator.retire_computer(session_id, agent_id="coder")
+        show_turn(3, "Publish a preview")
+    finally:
+        coordinator.retire_computer(session_id, agent_id="coder")

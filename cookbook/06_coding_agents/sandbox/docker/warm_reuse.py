@@ -1,14 +1,7 @@
-"""Pause a session's container between turns and resume it with nothing to restore.
+"""Compare a paused Docker container with a fresh generation.
 
-Shows the warm path next to the cold one, without model credentials:
-
-1. Run a turn's worth of work: write a file and leave a background process running.
-2. Pause the container. Files, memory and processes freeze in place; commands are refused.
-3. The next turn resumes it. ``create`` refuses a paused generation, because only the
-   caller that paused it knows its files are whole; ``resume`` brings it back with the
-   file there and the background process carrying on from where it stopped.
-4. Stop the container. That is the cold path: the files are gone and the generation
-   cannot restart, so recovery needs a new generation restored from a checkpoint.
+The temporary counter runs only inside the container. Watch the file and
+the process survive pause and resume. See README.md for setup.
 """
 
 import os
@@ -18,61 +11,74 @@ from uuid import uuid4
 from agno.sandbox import SandboxError
 from agno.sandbox.docker import DockerSandbox
 
+# Publish complete counter values so reads never see a half-written file.
+COUNTER = """
+import time
+from pathlib import Path
+Path("notes.txt").write_text("Written before the pause")
+for i in range(600):
+    Path("next").write_text(str(i))
+    Path("next").replace("ticks")
+    time.sleep(0.1)
+"""
+
 if __name__ == "__main__":
     sandbox = DockerSandbox(
-        image=os.environ.get("AGNO_SANDBOX_IMAGE", "python:3.12-slim"),
+        image=os.getenv("AGNO_SANDBOX_IMAGE", "python:3.12-slim"),
         namespace="warm-reuse-" + uuid4().hex,
         memory_mb=256,
     )
-    identity = {"session_id": "example", "agent_id": "coder"}
-    handle = sandbox.create(**identity)
+    handle = sandbox.create("example", agent_id="coder")
     try:
-        # Turn 1: leave state behind, on disk and as a live process.
-        sandbox.exec(handle, ["sh", "-c", "echo 'written in turn 1' > notes.txt"])
-        counter = "import time\nfor i in range(10**6):\n    open('ticks', 'w').write(str(i))\n    time.sleep(0.1)\n"
-        sandbox.exec(
-            handle, ["sh", "-c", 'nohup python -c "$0" >/dev/null 2>&1 &', counter]
+        started = sandbox.exec(
+            handle,
+            ["sh", "-c", 'nohup python -c "$0" </dev/null >/dev/null 2>&1 &', COUNTER],
         )
-        time.sleep(0.5)
-        before = int(sandbox.exec(handle, ["cat", "ticks"]).stdout or 0)
-        print(f"Turn 1 done: notes.txt written, background counter at {before}")
+        if started.exit_code:
+            raise SystemExit("Could not start the counter inside Docker.")
+        for _ in range(20):
+            reading = sandbox.exec(handle, ["cat", "ticks"])
+            if reading.exit_code == 0:
+                break
+            time.sleep(0.1)
+        else:
+            raise SystemExit(
+                "No counter appeared. Check the container's Python installation."
+            )
 
-        # Between turns: pause. Nothing is copied anywhere.
         sandbox.pause(handle)
-        print("Paused:", sandbox.get(handle.provider_ref).state)
+        print("Counter before pause:", reading.stdout)
         try:
             sandbox.exec(handle, ["cat", "notes.txt"])
         except SandboxError as error:
-            print("Command while paused refused:", error)
-        time.sleep(1.0)
-
-        # Turn 2: create will not guess why the generation is paused; the owner resumes it.
+            print("Command while paused:", error)
         try:
-            sandbox.create(**identity)
+            sandbox.create("example", agent_id="coder")
         except SandboxError as error:
-            print("Create while paused refused:", error)
+            print("Create while paused:", error)
+
         resumed = sandbox.resume(handle)
-        assert (
-            resumed.provider_ref == handle.provider_ref and resumed.state == "running"
-        )
-        print("Resumed the same container:", resumed.name)
-        print("notes.txt:", sandbox.exec(resumed, ["cat", "notes.txt"]).stdout.strip())
-        after = int(sandbox.exec(resumed, ["cat", "ticks"]).stdout)
-        print(f"Background counter continued: {before} -> {after}")
-        assert after >= before, "the frozen process must resume, not restart"
-
-        # The cold path for comparison: stop loses the tmpfs and the generation.
-        sandbox.stop(handle)
-        print("Stopped:", sandbox.get(handle.provider_ref).state)
-        try:
-            sandbox.create(**identity)
-        except SandboxError as error:
-            print("Create after stop refused:", error)
-        fresh = sandbox.create(**identity, generation=2)
-        missing = sandbox.exec(fresh, ["cat", "notes.txt"])
         print(
-            f"Generation 2 starts empty: exit {missing.exit_code}, restore a checkpoint to continue"
+            "Resumed the same container:", resumed.provider_ref == handle.provider_ref
         )
-        sandbox.destroy(fresh)
+        time.sleep(0.5)
+        for name in ("notes.txt", "ticks"):
+            value = sandbox.exec(resumed, ["cat", name])
+            if value.exit_code:
+                raise SystemExit(f"Could not read {name} after resume.")
+            print(name, "after resume:", value.stdout)
+
+        sandbox.stop(handle)
+        try:
+            sandbox.create("example", agent_id="coder")
+        except SandboxError as error:
+            print("Create after stop:", error)
     finally:
         sandbox.destroy(handle)
+
+    fresh = sandbox.create("example", agent_id="coder", generation=2)
+    try:
+        found = sandbox.exec(fresh, ["test", "-f", "notes.txt"])
+        print("Generation 2 has the previous note:", found.exit_code == 0)
+    finally:
+        sandbox.destroy(fresh)

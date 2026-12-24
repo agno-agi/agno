@@ -1,22 +1,7 @@
-"""Measure the runtime transports side by side under concurrent turns.
+"""Compare short polling, long polling and loopback HTTP on Docker.
 
-Each session's container runs one fixture turn (no model) that takes a few
-seconds. The host streams every turn to completion three ways and reports what
-each costs:
-
-- exec, poll loop: the runtime spawned over docker exec for every request, the
-  host sleeping between requests. The behaviour before long-poll existed.
-- exec, long-poll: still a docker exec per request, but the container holds each
-  poll until there is news, so far fewer requests.
-- http, long-poll: the container serves the runtime over HTTP on a port published
-  on the host's loopback; requests are pooled connections and the Docker daemon
-  is only used for lifecycle.
-
-    .venv/bin/python cookbook/06_coding_agents/sandbox/build_image.py --tag agno-sandbox:local
-    AGNO_SANDBOX_LOAD_SESSIONS=8 .venv/bin/python cookbook/06_coding_agents/sandbox/docker/runtime_transport_load.py
-
-Requests per turn and daemon calls per turn are what grow with concurrent users;
-the idle poll latency is the cost of one control request when nothing is pending.
+The fixture makes no model calls. Two concurrent containers per round
+are enough to compare request counts. See README.md for tuning.
 """
 
 import asyncio
@@ -28,36 +13,24 @@ from uuid import uuid4
 from agno.sandbox.client import RuntimeExecution, SandboxRuntimeClient
 from agno.sandbox.docker import DockerSandbox
 
-IMAGE = os.environ.get("AGNO_SANDBOX_IMAGE", "agno-sandbox:local")
-SESSIONS = int(os.environ.get("AGNO_SANDBOX_LOAD_SESSIONS", "8"))
-TURN_SECONDS = float(os.environ.get("AGNO_SANDBOX_LOAD_TURN_SECONDS", "3"))
 
+class MeasuredSandbox(DockerSandbox):
+    """Count runtime requests and Docker commands during the measured turns."""
 
-class Meter:
-    """Counts runtime requests and Docker daemon calls a provider makes, and times the requests."""
+    requests = 0
+    daemon_calls = 0
 
-    def __init__(self, provider: DockerSandbox) -> None:
-        self.requests: list = []
-        self.daemon_calls = 0
-        rpc, docker = provider.arpc, provider._docker
+    async def arpc(self, handle, operation, payload):
+        self.requests += 1
+        return await super().arpc(handle, operation, payload)
 
-        async def timed(handle, operation, payload):
-            started = time.perf_counter()
-            try:
-                return await rpc(handle, operation, payload)
-            finally:
-                self.requests.append(time.perf_counter() - started)
-
-        async def counted(*args, **kwargs):
-            self.daemon_calls += 1
-            return await docker(*args, **kwargs)
-
-        provider.arpc = timed  # type: ignore[method-assign]
-        provider._docker = counted  # type: ignore[method-assign]
+    async def _docker(self, *args, **kwargs):
+        self.daemon_calls += 1
+        return await super()._docker(*args, **kwargs)
 
 
 async def run_turn(
-    client: SandboxRuntimeClient, handle, index: int, wait: float
+    client: SandboxRuntimeClient, handle, index: int, wait: float, seconds: float
 ) -> float:
     started = time.perf_counter()
     execution = await client.astart(
@@ -66,42 +39,53 @@ async def run_turn(
         run_id=f"run-{index}",
         sdk="fixture",
         input="ping",
-        config={"delay": TURN_SECONDS},
+        config={"delay": seconds},
     )
     result = await client.await_result(execution, timeout=120, wait=wait)
-    assert (
-        result["type"] == "execution_finished" and result["run"]["content"] == "ping"
-    ), result
+    if (
+        result.get("type") != "execution_finished"
+        or result["run"].get("status") != "COMPLETED"
+    ):
+        raise RuntimeError(f"Fixture turn {index} did not complete.")
     return time.perf_counter() - started
 
 
-async def measure(label: str, runtime_port, wait: float) -> None:
-    provider = DockerSandbox(
-        IMAGE,
-        namespace="load-" + uuid4().hex[:8],
+async def measure(
+    label: str, runtime_port: int | None, wait: float, sessions: int, seconds: float
+) -> None:
+    provider = MeasuredSandbox(
+        os.getenv("AGNO_SANDBOX_IMAGE", "agno-sandbox:local"),
+        namespace="load-" + uuid4().hex,
         network="isolated",
-        # A host whose networks overlap the default range sets AGNO_SANDBOX_SUBNET to a free one.
-        subnet=os.environ.get("AGNO_SANDBOX_SUBNET", "172.30.0.0/22"),
+        subnet=os.getenv("AGNO_SANDBOX_SUBNET", "172.30.0.0/22"),
         memory_mb=256,
         runtime_port=runtime_port,
     )
     client = SandboxRuntimeClient(provider)
-    env = {"AGNO_SANDBOX_TEST_RUNTIME": "1"}
-    handles = await asyncio.gather(
-        *(
-            provider.acreate(f"session-{i}", agent_id="coder", env=env)
-            for i in range(SESSIONS)
-        )
-    )
-    meter = Meter(provider)
+    handles = []
     try:
+        # Keep each acquired handle for cleanup even if a later creation fails.
+        for index in range(sessions):
+            handles.append(
+                await provider.acreate(
+                    f"session-{index}",
+                    agent_id="coder",
+                    env={"AGNO_SANDBOX_TEST_RUNTIME": "1"},
+                )
+            )
+        provider.requests = provider.daemon_calls = 0
         started = time.perf_counter()
         turns = await asyncio.gather(
-            *(run_turn(client, handle, i, wait) for i, handle in enumerate(handles))
+            *(run_turn(client, h, i, wait, seconds) for i, h in enumerate(handles)),
+            return_exceptions=True,
         )
         wall = time.perf_counter() - started
-        requests, daemon_calls = len(meter.requests), meter.daemon_calls
-        # One control request with nothing pending: the per-request overhead of the transport.
+        durations = []
+        for outcome in turns:
+            if isinstance(outcome, BaseException):
+                raise outcome
+            durations.append(outcome)
+        requests, daemon_calls = provider.requests, provider.daemon_calls
         probe = []
         for index, handle in enumerate(handles):
             done = RuntimeExecution(handle, f"load-{index}", f"run-{index}")
@@ -109,22 +93,26 @@ async def measure(label: str, runtime_port, wait: float) -> None:
                 began = time.perf_counter()
                 await client.apoll(done, wait=0)
                 probe.append(time.perf_counter() - began)
+        print(
+            f"{label:<16} wall={wall:.2f}s  turn mean={statistics.mean(durations):.2f}s  "
+            f"requests/turn={requests / sessions:.1f}  daemon calls/turn={daemon_calls / sessions:.1f}  "
+            f"idle poll p50={statistics.median(probe) * 1000:.1f}ms  max={max(probe) * 1000:.1f}ms"
+        )
     finally:
-        await asyncio.gather(*(provider.adestroy(handle) for handle in handles))
-    print(
-        f"{label:<16} wall={wall:5.2f}s  turn mean={statistics.mean(turns):5.2f}s  "
-        f"requests/turn={requests / SESSIONS:5.1f}  daemon calls/turn={daemon_calls / SESSIONS:5.1f}  "
-        f"idle poll p50={statistics.median(probe) * 1000:6.1f}ms  max={max(probe) * 1000:6.1f}ms"
-    )
+        await asyncio.gather(*(provider.adestroy(h) for h in handles))
 
 
 async def main() -> None:
-    print(
-        f"image={IMAGE} sessions={SESSIONS} fixture turn={TURN_SECONDS:.0f}s, no model calls"
-    )
-    await measure("exec, poll loop", None, wait=0)
-    await measure("exec, long-poll", None, wait=10)
-    await measure("http, long-poll", 8765, wait=10)
+    sessions = int(os.getenv("AGNO_SANDBOX_LOAD_SESSIONS", "2"))
+    seconds = float(os.getenv("AGNO_SANDBOX_LOAD_TURN_SECONDS", "3"))
+    if not 1 <= sessions <= 8 or not 0 < seconds <= 60:
+        raise SystemExit(
+            "Use 1–8 sessions and a turn duration above 0 and at most 60 seconds."
+        )
+    print(f"Concurrent sessions: {sessions}. Seconds per fixture turn: {seconds}.")
+    await measure("exec, poll loop", None, 0, sessions, seconds)
+    await measure("exec, long-poll", None, 10, sessions, seconds)
+    await measure("http, long-poll", 8765, 10, sessions, seconds)
 
 
 if __name__ == "__main__":

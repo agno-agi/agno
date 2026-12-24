@@ -1,22 +1,8 @@
-"""Open a session's checkpoint from S3 many times and download it once.
+"""Compare the first S3 checkpoint read with later reads from a local cache.
 
-A host process that reads checkpoints, for example to turn an engineer agent's edits
-into a patch after each task, opens the same object again and again. Without a cache
-every open downloads the whole archive, up to 1 GiB. With cache_dir set, the store keeps
-each downloaded object on local disk under its digest and later opens cost a local hash
-instead of a download. The cache is bounded by cache_bytes and evicts the least recently
-opened objects, never one a caller still holds open.
-
-Give this process AWS credentials the way any boto3 client takes them, create a bucket,
-build the runtime image and run Postgres:
-
-    export AWS_PROFILE=... AWS_DEFAULT_REGION=us-east-1
-    export AGNO_SANDBOX_CHECKPOINT_BUCKET=your-dedicated-test-bucket
-    .venv/bin/python cookbook/06_coding_agents/sandbox/build_image.py --tag agno-sandbox:local
-    ./cookbook/scripts/run_pgvector.sh
-    .venv/bin/python cookbook/06_coding_agents/sandbox/docker/checkpoint_cache.py
-
-The fixture runtime stands in for Claude or Codex, so no model credentials are needed.
+Use a dedicated bucket and PostgreSQL. This example keeps the checkpoint
+and removes only the temporary local cache and its own warm computer.
+See README.md for setup. AWS requests and storage can incur charges.
 """
 
 import os
@@ -26,11 +12,12 @@ from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from agno.db.postgres import PostgresDb
+from agno.run.base import RunStatus
 from agno.sandbox.checkpoint import (
     CheckpointArchive,
-    CheckpointObjectNotFound,
     CheckpointRef,
 )
+from agno.sandbox.coordinator import SandboxCoordinator
 from agno.sandbox.docker import DockerSandbox
 from agno.sandbox.fixture import FixtureAgent
 from agno.sandbox.s3 import S3CheckpointStore
@@ -75,67 +62,42 @@ if __name__ == "__main__":
         )
         agent = FixtureAgent(id="engineer", db=db, sandbox=sandbox)
 
-        print("Turn 1 runs in a new computer and checkpoints to the bucket.")
-        run = agent.run("Write the first draft", session_id=session_id)
-        reference = CheckpointRef(**run.metadata["sandbox"]["checkpoint"])
-        print(
-            f"  run {run.run_id}: {run.status.value}, checkpoint {reference.sha256[:12]} ({reference.size} bytes)"
+        coordinator = SandboxCoordinator(
+            db, sandbox, sandbox.checkpoint_transfer(store)
         )
-
-        print(
-            "Opening that checkpoint five times, as a loop reading edits out of it would:"
-        )
-        for attempt in range(1, 6):
-            started = time.monotonic()
-            with store.open_archive(reference) as archive:
-                state = CheckpointArchive().restore(
-                    archive, root / f"restore-{attempt}"
-                )
-            elapsed = time.monotonic() - started
-            print(
-                f"  open {attempt}: {elapsed * 1000:.0f} ms, downloads so far: {len(downloads)}"
-            )
-        assert len(downloads) == 1, "every open after the first came from the cache"
-        assert state["binding"]["run_id"] == run.run_id
-
-        cached = [
-            path.name
-            for path in (root / "cache").iterdir()
-            if not path.name.startswith(".")
-        ]
-        print(f"Cache directory holds the object under its digest: {cached}")
-
-        print(
-            "Another store on this host, pointed at the same cache directory, does not download either:"
-        )
-        other = S3CheckpointStore(bucket, prefix=prefix, cache_dir=root / "cache")
-        other.client.meta.events.register(
-            "request-created.s3.GetObject", lambda **kwargs: downloads.append(1)
-        )
-        with other.open_archive(reference) as archive:
-            print(
-                f"  opened {archive.stat().st_size} bytes, downloads so far: {len(downloads)}"
-            )
-        assert len(downloads) == 1
-
-        print(
-            "The bucket is still the source of truth: a deleted object is reported missing even though it is cached."
-        )
-        store.delete(reference)
         try:
-            with store.open_archive(reference):
-                pass
-        except CheckpointObjectNotFound as error:
-            print(f"  {type(error).__name__}: {error}")
-        else:
-            raise RuntimeError("The deleted checkpoint was still available.")
+            run = agent.run("Write the first draft", session_id=session_id)
+            if run.status != RunStatus.completed or not run.metadata:
+                raise SystemExit(
+                    f"Could not checkpoint the turn. Status: {run.status.value}"
+                )
+            reference = CheckpointRef(**run.metadata["sandbox"]["checkpoint"])
+            print("Checkpoint:", store.key(reference), reference.size, "bytes")
 
-        generation = run.metadata["sandbox"]["generation"]
-        handle = sandbox.find(
-            session_id, agent_id=agent.get_id(), generation=generation, env=sandbox.env
-        )
-        if handle is not None:
-            sandbox.destroy(handle)
+            # Compare requests made by each open. Retries can also appear in the count.
+            for attempt in range(1, 6):
+                before = len(downloads)
+                started = time.monotonic()
+                with store.open_archive(reference) as archive:
+                    state = CheckpointArchive().restore(
+                        archive, root / f"restore-{attempt}"
+                    )
+                elapsed = time.monotonic() - started
+                print(
+                    f"Open {attempt}: {elapsed * 1000:.0f} ms, GETs: {len(downloads) - before}"
+                )
             print(
-                f"Removed the computer kept warm for a next turn, generation {generation}."
+                "Run in archive:", state["binding"]["run_id"], "Expected:", run.run_id
             )
+
+            # Another process on the same host can use the same cache.
+            other = S3CheckpointStore(bucket, prefix=prefix, cache_dir=root / "cache")
+            other.client.meta.events.register(
+                "request-created.s3.GetObject", lambda **kwargs: downloads.append(1)
+            )
+            before = len(downloads)
+            with other.open_archive(reference) as archive:
+                print("Reopened bytes:", archive.stat().st_size)
+            print("GETs with the second store:", len(downloads) - before)
+        finally:
+            coordinator.retire_computer(session_id, agent_id=agent.get_id())

@@ -1,6 +1,28 @@
 # Docker sandbox cookbooks
 
-`DockerSandbox` gives each session its own container on a Docker daemon you operate, for trusted teams. The concepts shared with other providers, the checkpoint archive, how a turn completes and the session coordinator, are in the [parent README](../README.md); this folder shows the Docker provider end to end.
+Run each example from the repository root in your activated development environment. Use a trusted local Docker daemon. Begin with [docker_execution.py](docker_execution.py). It writes and reopens `hello.txt` inside a container, then removes the container. This example and the pause demo use `python:3.12-slim` by default.
+
+```bash
+python cookbook/06_coding_agents/sandbox/docker/docker_execution.py
+```
+
+For the other examples, build the runtime image from the checkout. The session coordinator and agent examples also need a disposable PostgreSQL database. Start the local database only if needed or set `AGNO_SANDBOX_DB_URL`. See the [parent guide](../README.md) for storage and deployment details.
+
+```bash
+python cookbook/06_coding_agents/sandbox/build_image.py --tag agno-sandbox:local
+./cookbook/scripts/run_pgvector.sh
+```
+
+The Claude examples use `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` from your environment. Use only the one credential you need. Model calls and cloud storage can incur charges. Use dedicated resources. Checkpoints can include conversation history, attachments and ignored files.
+
+## Follow a turn through PostgreSQL
+
+```bash
+python cookbook/06_coding_agents/sandbox/docker/session_computer.py
+python cookbook/06_coding_agents/sandbox/docker/resume_after_disconnect.py
+```
+
+Both use a fixture inside Docker and need no model credentials. Compare the run IDs in the restored file. Retrying turn two should leave two IDs. Retiring the warm computer should force the third turn onto a fresh generation. In the second script the first caller stops waiting after five seconds. A second coordinator requests the same run and counts its occurrences in the saved file. Expect one. PostgreSQL and `~/.agno/sandbox/checkpoints` retain the runs and checkpoints.
 
 ## Warm reuse between turns
 
@@ -8,7 +30,7 @@
 .venv/bin/python cookbook/06_coding_agents/sandbox/docker/warm_reuse.py
 ```
 
-The example does a turn's worth of work, writing a file and leaving a background process running, then pauses the container. Pausing uses the kernel freezer: files, memory and processes stay exactly as they are, no bytes are copied anywhere, and commands are refused until the container resumes. The next turn calls `resume` and gets the same container back running, with the file present and the background process continuing from where it froze; `create` on the paused generation is refused. The example then stops the container to show the cold path: the tmpfs files are gone, the generation cannot restart, and the next turn needs generation 2 restored from a checkpoint.
+Inside the container, a short-lived counter updates a file while a note stays unchanged. Docker pauses the process with its files intact. Notice how the paused computer refuses commands and a second create request. After resume, compare the counter and note. A fresh generation starts without that note. A process left running between turns can resume later, so use this pattern only when you intend to retain in-memory state.
 
 `pause`, `resume` and their async counterparts are part of the `Sandbox` contract. A provider without a native pause raises `NotImplementedError`, so a caller can fall back to keeping the container running or to the cold path. A paused container is still tied to one host and still counts against its memory, so pausing complements checkpoints rather than replacing them: checkpoints remain the recovery path when the host or the container is gone.
 
@@ -19,7 +41,7 @@ export ANTHROPIC_API_KEY=...   # or CLAUDE_CODE_OAUTH_TOKEN
 .venv/bin/python cookbook/06_coding_agents/sandbox/docker/sandbox_claude.py
 ```
 
-`sandbox_claude.py` is a `ClaudeAgent` with a `PostgresDb` and `sandbox=DockerSandbox(image)`, nothing else. It runs two turns on a new session: the first writes and runs a file, the second asks what file was created. Each turn runs the whole Claude Code process in a container from the image; when it completes, its workspace and Claude Code's own conversation are checkpointed and the container is removed, and the next turn starts a fresh container restored from that checkpoint, which is how turn 2 knows the file name. The credential in the process environment (`ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`) is forwarded into the container. Checkpoints default to `~/.agno/sandbox/checkpoints`, which suits a single host.
+[sandbox_claude.py](sandbox_claude.py) gives Claude only Read and Write. The first turn asks for a release note in `release.txt`. The coordinator retires that session's warm container. Look for “Bluebird ships Friday” in the second answer and `False` for warm reuse. The session and checkpoint remain in PostgreSQL and `~/.agno/sandbox/checkpoints`.
 
 The agent needs the network to reach its model API, so this and every other cookbook with a real harness use `network="isolated"`: one bridge per host with a pinned subnet, `172.30.0.0/22` by default (see Boundaries). On a host where another Docker network already uses that range, `create` is refused with the overlap named; set `AGNO_SANDBOX_SUBNET` to a free range for the cookbooks, and `AGNO_TEST_SANDBOX_SUBNET` for the integration tests:
 
@@ -30,18 +52,33 @@ AGNO_TEST_SANDBOX_SUBNET=10.213.0.0/22 AGNO_TEST_RUNTIME_IMAGE=agno-sandbox:loca
 
 Every process sharing the host's bridge must use the same subnet; remove the bridge with `remove_network` while nothing is attached before changing it.
 
-`sandbox_claude_agentos.py` serves the same agent through AgentOS with a durable Postgres queue, plus Redis when `AGNO_SANDBOX_REDIS_URL` is set. Every API request submits to the queue, a dropped connection does not cancel the turn, and a second request on the same session waits for the first. With a queue, any replica may run the next attempt, so AgentOS refuses the host-local default store at startup. Set `AGNO_SANDBOX_CHECKPOINT_BUCKET` to keep checkpoints in S3, which every replica can read; unset, the cookbook names a directory on this host, which only a single replica can use.
+### Serve the note agent
+
+The queued example uses the same tools and PostgreSQL. The single-host setup uses a local checkpoint directory. Multiple replicas must share a store. Set `AGNO_SANDBOX_CHECKPOINT_BUCKET` for S3 and `AGNO_SANDBOX_REDIS_URL` for optional cross-replica streaming.
+
+Start the server with `python cookbook/06_coding_agents/sandbox/docker/sandbox_claude_agentos.py` and keep it on loopback. It has no authentication. In another terminal submit a background job, then replace `RUN_ID` with the returned ID and repeat the second request until the job finishes.
+
+```bash
+curl http://127.0.0.1:7777/agents/coder/runs \
+  -F session_id=note-demo -F stream=false -F background=true \
+  -F message='Write release.txt with one line, Bluebird ships Friday. Reply with the filename.'
+curl 'http://127.0.0.1:7777/agents/coder/runs/RUN_ID?session_id=note-demo'
+```
+
+Stop the server with Ctrl+C. Jobs and checkpoints persist. Choose an unused session ID for a new note and set `AGNO_SANDBOX_PORT` to change the port. The server exposes `create_agent_os()` for programmatic use.
 
 ## Checkpoints in S3
+
+Install `agno[s3]`, select an AWS profile and region, and set `AGNO_SANDBOX_CHECKPOINT_BUCKET` to a dedicated test bucket. Both examples retain objects under a unique `cookbook/` prefix and store the session in PostgreSQL. An S3-compatible endpoint can be configured with `AWS_ENDPOINT_URL_S3`.
 
 ```bash
 .venv/bin/python cookbook/06_coding_agents/sandbox/docker/sandbox_s3_checkpoints.py
 .venv/bin/python cookbook/06_coding_agents/sandbox/docker/checkpoint_cache.py
 ```
 
-`checkpoint_cache.py` checkpoints a fixture turn to the bucket, opens that checkpoint five times with `cache_dir=` set and counts the downloads boto3 actually makes: one. A second store on the same cache directory does not download either, and deleting the object from the bucket makes the next open fail even though the cache still holds a copy.
+[checkpoint_cache.py](checkpoint_cache.py) uses a fixture instead of a paid model. Follow the number of S3 GetObject requests on each of five opens, then reopen the same object with a second store. With a healthy connection, expect one download and local cache hits afterwards. The cache is temporary. A hit still checks that the bucket holds the expected object.
 
-`S3CheckpointStore` (`agno.sandbox.s3`, needs `agno[s3]`) keeps checkpoints in an S3-compatible bucket instead of a directory, so replicas that share no filesystem can restore each other's sessions; the queue worker's refusal of the host-local default does not apply to it. Each checkpoint is one object under `<prefix>/<sha256>.tar.gz`, content-addressed like the file store, with its digest and size as object metadata. `put` hashes the archive first and uploads nothing when the object already exists; above `part_size` (default 64 MiB) it uploads in parts, and a crashed upload leaves nothing readable under the key. `verify` is a HEAD plus a size and digest-metadata check; `open_archive` downloads the object, checks the bytes against the reference, and yields a read-only local path: a temporary copy under `scratch=` (the system temporary directory by default) that is removed when the caller is done, or, with `cache_dir=` set, an entry kept on local disk under its digest so later opens on this host cost a hash instead of a download. The cache is bounded by `cache_bytes=` (default 4 GiB), evicts the least recently opened objects, never removes one a caller holds open, and still asks the bucket whether the object exists, so a checkpoint retention removed is reported missing even while a copy lingers. Configure `bucket`, `prefix` and `region`; credentials come from the standard AWS environment and the deployment's role; set `AGNO_SANDBOX_CHECKPOINT_BUCKET` to a dedicated test bucket. Each run uses a new prefix. The cache demo deletes its own object. The two-turn example leaves checkpoints in the bucket. An S3-compatible service such as MinIO works through the standard `AWS_ENDPOINT_URL_S3` variable or the store's `endpoint_url` argument. The integration suites run against this store when `AGNO_TEST_S3_BUCKET` is set (with `AGNO_TEST_S3_ENDPOINT` for a local server), and the unit tests use moto in-process.
+[sandbox_s3_checkpoints.py](sandbox_s3_checkpoints.py) makes two Claude calls. Compare the object key and size with the second turn's answer. The coordinator retires the first computer before the second request, leaving the S3 object as the recovery point. The second turn should recover the release note with warm reuse set to `False`.
 
 ## Checkpoints in Postgres
 
@@ -57,6 +94,8 @@ Every process sharing the host's bridge must use the same subnet; remove the bri
 .venv/bin/python cookbook/06_coding_agents/sandbox/docker/sandbox_attachments.py
 ```
 
+[sandbox_attachments.py](sandbox_attachments.py) gives Claude only Read. Expect a red image and a release date of 2026-11-02, then “platform team” after a replacement. The script sends the sample bytes on turn one only. Use disposable data because the checkpoint retains the attachments.
+
 `run`/`arun` on a sandboxed `ClaudeAgent` or `CodexAgent` accept `images=` and `files=`, and the AgentOS run route accepts them as uploads (`-F files=@photo.png`). Only bytes cross into the sandbox: each attachment is written under `/workspace/.agno/uploads/<run_id>/` and named in the prompt, and the turn's checkpoint keeps it, so later turns on a new computer can still read it. Images given without a format take one from their file suffix or byte signature. A request carries at most 16 attachments and 512 KiB in total. URLs, media references and, over HTTP, server file paths are refused; audio and video are rejected. A `File` whose MIME type is not a document type is refused with a pointer to `images=`, but a `File` given without a MIME type is accepted as a document whatever its bytes, so pass pictures as `images=`. Queued runs store the attachments with the submission, so a retry sends the same bytes, and reusing an idempotency key with different attachments returns 409.
 
 ## A live Claude session in a sandbox
@@ -66,9 +105,9 @@ export ANTHROPIC_API_KEY=...   # or CLAUDE_CODE_OAUTH_TOKEN
 .venv/bin/python cookbook/06_coding_agents/sandbox/docker/claude_runtime.py
 ```
 
-The example runs two Claude turns on one session inside a container built from the runtime image, with a pause between them. Turn 1 asks Claude to write and run a program; its tool calls and content stream back through the runtime journal, the file lands in `/workspace`, and Claude Code's own session is kept under `/runtime/native` next to the local history database. The container is then paused and resumed. Turn 2 asks, without tools, what the previous turn did. Claude answers from its native session, and the example asserts the Claude session id recorded on the local session row is the same for both turns.
+Watch the tool events and Claude session ID as the first turn writes `release.txt`. After pause and resume, the second turn receives the expected native session ID and reads the same note. Only Read and Write are available. Both requests can incur charges. The runtime journal is local to this container.
 
-Only the selected model credential is forwarded into the container environment. `runtime_config` holds the `ClaudeAgent` settings (model, permission mode, allowed tools, turn limit); the runtime adds the workspace, the local database and the strict settings itself. The execution result is output, not a completed run: this example drives the runtime directly and writes nothing outside the container. `SandboxCoordinator` (see Session coordinator) is what checkpoints a result and commits it to the service database.
+The runtime receives the selected model credentials, workspace and local history database. This direct example removes the container on exit. Use a session coordinator to persist a checkpoint beyond its lifetime.
 
 ## Runtime transport: exec or an in-container server
 
@@ -83,10 +122,10 @@ shared = DockerSandbox("agno-sandbox:local", network="isolated", runtime_port=87
 Polls long-poll on both transports: the container holds a `poll` for up to `wait` seconds (default 10, cap 30) and answers as soon as the journal grows or the result lands, so an idle turn costs one request per `wait` and events arrive when they are written. `wait=0` restores the sleep-between-requests loop.
 
 ```bash
-AGNO_SANDBOX_LOAD_SESSIONS=8 .venv/bin/python cookbook/06_coding_agents/sandbox/docker/runtime_transport_load.py
+AGNO_SANDBOX_LOAD_SESSIONS=2 .venv/bin/python cookbook/06_coding_agents/sandbox/docker/runtime_transport_load.py
 ```
 
-The example runs the same concurrent fixture turns three ways and prints requests per turn, Docker daemon calls per turn and the cost of an idle poll. Requests and daemon calls per turn are what grow with concurrent users; the idle poll is the per-request overhead of the transport. The exec transport with a poll loop is the pre-long-poll behaviour and the reference point.
+Compare short polling, long polling and loopback HTTP using the same concurrent fixture turns. Two sessions run by default. Set `AGNO_SANDBOX_LOAD_SESSIONS` from 1 through 8 and `AGNO_SANDBOX_LOAD_TURN_SECONDS` above 0 and at most 60. Only the turns count toward the reported request and Docker command rates. Idle poll latency is measured separately.
 
 Every container gets its own bearer token, generated at create, delivered through the private env file and read back onto the handle as `runtime_token`, so any replica holding the handle can talk to the server and nothing else can. Where the token is inside the container, precisely: the supervisor takes it out of its environment at startup and hands it to the server on stdin, so the serving process holds it only in memory; workers are spawned without it, so the agent's tools do not find it in their environment; every `docker exec` from the host runs with the variable blanked. What remains: the token is delivered through the container's environment so the host can read it back from the daemon, and the exec-time environment of PID 1 and of the supervisor still contains it, readable through `/proc` by anything running as the same UID. A determined agent can therefore still recover it, and it only ever grants what that container's own server does, which the agent can already drive by writing the journal; a sandbox must not be able to reach another sandbox's port (see networking). Running the server under a separate UID is the follow-up that makes the token unreachable. The port is published on `runtime_host`, `127.0.0.1` by default, which only this host's replicas reach and which the container's gateway does not. With one Docker daemon shared by replicas on several hosts, set `runtime_host` to the daemon host's address those replicas can reach; that network must be trusted, since the token travels over plain HTTP, and the value is part of the generation's configuration, so every replica must use the same one. Hosted providers implement `rpc` against the same server and the same token through whatever port exposure they offer.
 
@@ -141,7 +180,7 @@ Runtime frames deliberately suppress service terminal events. `execution_finishe
 AGNO_SANDBOX_IMAGE=agno-sandbox:local .venv/bin/python cookbook/06_coding_agents/sandbox/docker/replace_computer.py
 ```
 
-The example clones a deterministic local Git fixture, edits tracked code, runs its tests, and creates ignored/untracked files and a native-state fixture. It captures one immutable checkpoint, destroys compute and its volumes, restores into generation 2, reruns the application tests, then retrieves an artifact after all compute is gone. No network or model credentials are required.
+All Git and Python commands run inside the container. The first generation clones a local repository and edits the calculator. Compare the addition example before and after restoring into generation two. Git status shows tracked, ignored and untracked changes. After both containers have gone, look for `Sum: 5` in the offline report and `thread.jsonl` without the placeholder credential file in the native directory. The checkpoint is temporary.
 
 `CheckpointTransfer` is the provider-neutral protocol a coordinator depends on: sync/async capture returning a `CheckpointRef`, restore returning the manifest state, and the `CheckpointStore` it uses. Only the transport differs per provider; the archive format, exclusions and store are shared. `DockerCheckpointTransfer` is its Docker implementation and provides sync/async capture and restore. Capture pauses compute for two bounded raw archive exports, resumes it, then validates and uploads the combined archive. Docker never extracts an untrusted archive on the service host. Restore verifies the immutable checkpoint, requires an empty computer, and writes directly into the writable managed volumes while preserving UID 1000 access. Failure after partial restoration stops that generation. The managed roots retain their configured ownership/permissions; permissions beneath the roots are restored.
 
@@ -175,7 +214,7 @@ This is the extraction path for a host process that needs a turn's results after
 
 A harness turn continues its own native conversation from files under `/runtime/native`. After a cold replacement those files come back from a checkpoint, and three guards make sure a restore that did not land whole cannot pass as a finished turn. First, the caller passes the native id it committed for the session as `native_session_id` on `start`; before the model runs, the runtime checks that the local database records exactly that conversation and otherwise reports an execution error with reason `native_state_missing`. This is the only check that catches a lost database, since without a session row the adapter would treat the turn as a new conversation. Second, the runtime constructs the adapters with `require_native_resume=True`, so when the SDK cannot resume the recorded native session the turn errors and the stored id is kept, instead of the laptop fallback of starting a new conversation with the chat history pasted into the prompt. Third, `strict_persistence=True` makes a failed local write fail the turn, and the runtime reads its own run row back before returning a result. Ordinary SDK users keep the fallback defaults unless they enable these options.
 
-The example walks the whole path on one Claude session, through five generations of the same container. Turn 1 runs, the session is checkpointed with `DockerCheckpointTransfer`, and the container is destroyed. Generation 2 is restored from the checkpoint and turn 2, with the committed native id as its expectation, recalls the conversation: the cold path working. Generation 3 is created with the restore skipped, standing in for a restore that did not land, and a turn without an expectation starts a new native session, answers NONE and reports COMPLETED: the old outcome, a fork a coordinator could not detect. Generation 4, restore skipped again, is refused before the model runs with `native_state_missing` when the committed id is passed. Generation 5 is the coordinator's reaction: replace the generation, restore the same checkpoint, start again with the same expectation, and the session is whole. A coordinator derives the expectation from the native id it published with the last committed checkpoint and leaves it unset for a session's first turn.
+The script offers no tools to Claude. Budget for four paid turns across five generations. The first saves a conversation about pineapple. Generations two and five restore that checkpoint and pass the expected session ID. The third starts with an empty workspace and no expected ID, so it can answer from a different conversation. The fourth requests the original session on empty storage. Look for `native_state_missing` before the model runs.
 
 ## AgentOS API execution
 

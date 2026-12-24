@@ -1,5 +1,123 @@
 # Test log: Docker sandbox cookbooks
 
+## Offline verification · 2026-12-24
+
+Used the development and demo environments with temporary files, scripted runtime responses and isolated service substitutes. Imports produced no filesystem changes. Docker, database connections, AWS, model calls and native SDK processes were disabled. These results cover offline behavior only.
+
+### checkpoint_cache.py
+
+**Status:** PASS (offline)
+
+**Description:** Exercised `cookbook/06_coding_agents/sandbox/docker/checkpoint_cache.py` with simulated compute.
+
+**Result:** The real local cache read a temporary archive from an in-memory S3 substitute. Five opens and a second store shared one simulated download. No delete call occurred. Missing setup and failed turns were covered.
+
+### claude_runtime.py
+
+**Status:** PASS (offline)
+
+**Description:** Exercised `cookbook/06_coding_agents/sandbox/docker/claude_runtime.py` with simulated compute.
+
+**Result:** Scripted journal events exercised Write and Read configuration, pause, resume and the expected native session ID. Missing credentials and a failed turn stopped execution.
+
+### docker_execution.py
+
+**Status:** PASS (offline)
+
+**Description:** Exercised `cookbook/06_coding_agents/sandbox/docker/docker_execution.py` with simulated compute.
+
+**Result:** Recorded the write, reopen and read on one simulated container and checked that a failed write still released it.
+
+### native_recovery.py
+
+**Status:** PASS (offline)
+
+**Description:** Exercised `cookbook/06_coding_agents/sandbox/docker/native_recovery.py` with simulated compute.
+
+**Result:** Scripted five computer generations, two restores and one deliberate missing-native-state refusal. Verified no tools were enabled. Checked missing setup and first-turn failure.
+
+### replace_computer.py
+
+**Status:** PASS (offline)
+
+**Description:** Exercised `cookbook/06_coding_agents/sandbox/docker/replace_computer.py` with simulated compute.
+
+**Result:** Compiled the in-container setup and calculator sources, captured the proposed Git and doctest commands, and restored a real temporary archive after two simulated generations. A failed first command stopped before capture and released its handle.
+
+### resume_after_disconnect.py
+
+**Status:** PASS (offline)
+
+**Description:** Exercised `cookbook/06_coding_agents/sandbox/docker/resume_after_disconnect.py` with simulated compute.
+
+**Result:** Simulated a caller cancellation and an early completion. Both reopened the same ID and showed one occurrence in a real temporary checkpoint. The failure path also requested retirement.
+
+### runtime_transport_load.py
+
+**Status:** PASS (offline)
+
+**Description:** Exercised `cookbook/06_coding_agents/sandbox/docker/runtime_transport_load.py` with simulated compute.
+
+**Result:** Exercised three transport configurations through the runtime client with scripted protocol replies. Confirmed two requests per turn in the synthetic case. Checked invalid counts, incomplete turns and cleanup after partial creation. No performance measurements were made.
+
+### sandbox_attachments.py
+
+**Status:** PASS (offline)
+
+**Description:** Exercised `cookbook/06_coding_agents/sandbox/docker/sandbox_attachments.py` with simulated compute.
+
+**Result:** Checked the supplied attachment bytes, Read-only tool selection, a follow-up with no new media and the retirement requests. Checked missing setup and first-turn failure.
+
+### sandbox_claude_agentos.py
+
+**Status:** PASS (offline)
+
+**Description:** Exercised `cookbook/06_coding_agents/sandbox/docker/sandbox_claude_agentos.py` with simulated compute.
+
+**Result:** Built the loopback app with a single-host store and with shared S3 plus Redis settings. Checked credential and tool restrictions and missing setup. No server or worker started.
+
+### sandbox_claude.py
+
+**Status:** PASS (offline)
+
+**Description:** Exercised `cookbook/06_coding_agents/sandbox/docker/sandbox_claude.py` with simulated compute.
+
+**Result:** Checked the Read and Write configuration, Docker network, two prompts and session-scoped retirement on both success and failure. Missing credentials stopped the example before setup.
+
+### sandbox_postgres_checkpoints.py
+
+**Status:** PASS (offline)
+
+**Description:** Exercised `cookbook/06_coding_agents/sandbox/docker/sandbox_postgres_checkpoints.py` with simulated compute.
+
+**Result:** Compiled the checkpoint row count query against a stand-in connection. Restored a real temporary archive, inspected two fixture run IDs and checked retirement on both success and failure.
+
+### sandbox_s3_checkpoints.py
+
+**Status:** PASS (offline)
+
+**Description:** Exercised `cookbook/06_coding_agents/sandbox/docker/sandbox_s3_checkpoints.py` with simulated compute.
+
+**Result:** Captured the listing under a unique bucket prefix and two simulated turns separated by session retirement. The script stopped on a missing key, missing bucket and failed turn. It issued no Docker CLI removal or S3 deletion.
+
+### session_computer.py
+
+**Status:** PASS (offline)
+
+**Description:** Exercised `cookbook/06_coding_agents/sandbox/docker/session_computer.py` with simulated compute.
+
+**Result:** Recorded the first turn, second turn, same-ID retry and third turn after retirement. Observed three entries in the restored file and a generation change. Checked the failed turn path.
+
+### warm_reuse.py
+
+**Status:** PASS (offline)
+
+**Description:** Exercised `cookbook/06_coding_agents/sandbox/docker/warm_reuse.py` with simulated compute.
+
+**Result:** Compiled the counter source without executing it. Simulated a paused computer, rejected commands, resume and a fresh generation. Checked cleanup after startup failure.
+
+---
+
 ### checkpoint_files.py · 2026-12-24
 
 **PASS local** — Ran `python cookbook/06_coding_agents/sandbox/docker/checkpoint_files.py` twice in each environment. A new store instance restored a real archive after the original temporary folder closed. The ignored file, transcript and metadata survived. The placeholder credential stayed excluded.
