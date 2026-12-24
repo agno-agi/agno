@@ -1,62 +1,41 @@
-"""
-Stop Agent Exception
-=============================
-
-Demonstrates stop agent exception.
-"""
+"""Stop the run when a shopping list needs more input from the user."""
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
 from agno.exceptions import StopAgentRun
-from agno.models.openai import OpenAIChat
 from agno.run import RunContext
-from agno.utils.log import logger
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
 
 
 def add_item(run_context: RunContext, item: str) -> str:
-    """Add an item to the shopping list."""
+    """Save one ingredient on the shopping list."""
     if run_context.session_state is None:
         run_context.session_state = {}
-
-    if "shopping_list" not in run_context.session_state:
-        run_context.session_state["shopping_list"] = []
-
-    run_context.session_state["shopping_list"].append(item)
-    len_shopping_list = len(run_context.session_state["shopping_list"])
-
-    if len_shopping_list < 3:
-        raise StopAgentRun(
-            f"Shopping list is: {run_context.session_state['shopping_list']}. We must stop the agent."  # type: ignore
-        )
-
-    logger.info(
-        f"The shopping list is now: {run_context.session_state.get('shopping_list')}"
-    )  # type: ignore
-    return f"The shopping list is now: {run_context.session_state.get('shopping_list')}"  # type: ignore
+    items = run_context.session_state.setdefault("shopping_list", [])
+    if item not in items:
+        items.append(item)
+    if len(items) < 3:
+        raise StopAgentRun(f"Saved {item}. Ask the shopper for more ingredients.")
+    return f"Shopping list {items}"
 
 
-agent = Agent(
-    model=OpenAIChat(id="gpt-5.2"),
-    session_id="stop_agent_exception_session",
-    db=SqliteDb(
-        session_table="stop_agent_exception_session",
-        db_file="tmp/stop_agent_exception.db",
-    ),
-    # Initialize the session state with empty shopping list
-    session_state={"shopping_list": []},
-    tools=[add_item],
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    agent.print_response("Add milk", stream=True)
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        tools=[add_item],
+        db=SqliteDb(db_url="sqlite:///:memory:"),
+        session_id="shopping",
+        instructions="""\
+Use add_item for the ingredient the shopper names.
+Never invent extra ingredients.
+""",
+        tool_call_limit=2,
+    )
+    result = agent.run("Add milk to my shopping list.")
+    result.raise_for_status()
+    print("Run status", result.status.value)
+    for call in result.tools or []:
+        print(call.tool_name, call.result)
     print(
-        f"Final session state: {agent.get_session_state(session_id='stop_agent_exception_session')}"
+        "Saved items",
+        agent.get_session_state(session_id="shopping").get("shopping_list"),
     )
