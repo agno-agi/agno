@@ -1,5 +1,25 @@
 # Test Log: 22_studio
 
+### studio_runner_direct.py · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Run a Studio agent directly. Run `python cookbook/05_agent_os/22_studio/studio_runner_direct.py`.
+
+**Result:** Both local components appeared in the list. The greeter ran and the second runner refused the calculator without making a model request. Two runs per development and demo environment used SQLite and simulated model responses.
+
+---
+
+### studio_runner_dispatcher.py · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Delegate to a Studio component. Run `python cookbook/05_agent_os/22_studio/studio_runner_dispatcher.py`.
+
+**Result:** The dispatcher listed the published component and ran the haiku writer. The sample haiku reached the dispatcher and the terminal showed its reply. Two runs per development and demo environment used SQLite and simulated model responses.
+
+---
+
 ### registry_learning.py · 2026-12-24
 
 **PASS local** — Ran `python cookbook/05_agent_os/22_studio/registry_learning.py` twice in both environments with sockets blocked. The example listed two namespaces, resolved the named machine by identity, refused an unknown name, showed user-specific and entity tools, initialized both default stores and detached the reference. A pre-existing database placeholder remained untouched on import and all runs. Checked the optional `--run` branch with a substitute for `print_response`. No live model call. The focused Studio, registry and learning suite passed 234 tests.

@@ -225,6 +225,9 @@ the code-defined Agent list.
 
 ## Run the dispatcher
 
+Both examples use a new SQLite database in a temporary directory. They publish components only in that database and discard it on exit. Set `OPENAI_API_KEY` first. Model requests can incur charges.
+
+
 `StudioRunnerTools` is the dispatch half of the Studio: it lists the components
 in the platform database and runs one by id, with no create/edit/archive
 surface. Mount it on a router or team lead that should hand work to built
@@ -251,6 +254,8 @@ code-defined members), because the rebuild would silently drop them.
 ```bash
 .venvs/demo/bin/python cookbook/05_agent_os/22_studio/studio_runner_direct.py
 ```
+
+Look for a greeting and a refusal for the calculator. Warnings about missing tools are expected for the runner without a registry. Pass `registry=registry` to that runner to let it resolve the calculator.
 
 ## Console versus AgentOS HITL
 
