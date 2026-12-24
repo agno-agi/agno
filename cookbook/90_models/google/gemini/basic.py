@@ -1,38 +1,25 @@
-"""
-Google Basic
-============
+"""Ask Gemini for a short story and choose how to display it."""
 
-Cookbook example for `google/gemini/basic.py`.
-"""
-
-from agno.agent import Agent, RunOutput  # noqa
-from agno.models.google import Gemini
 import asyncio
+from argparse import ArgumentParser
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(model=Gemini(id="gemini-3.7-flash"), markdown=True)
-
-# Get the response in a variable
-# run: RunOutput = agent.run("Share a 2 sentence horror story")
-# print(run.content)
-
-# Print the response in the terminal
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Sync ---
-    agent.print_response("Share a 2 sentence horror story")
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--stream", action="store_true", help="Print the answer as it arrives."
+    )
+    parser.add_argument(
+        "--async", dest="use_async", action="store_true", help="Use the async client."
+    )
+    args = parser.parse_args()
 
-    # --- Sync + Streaming ---
-    agent.print_response("Share a 2 sentence horror story", stream=True)
+    from agno.agent import Agent
+    from agno.models.google import Gemini
 
-    # --- Async ---
-    asyncio.run(agent.aprint_response("Share a 2 sentence horror story"))
+    agent = Agent(model=Gemini(id="gemini-3.7-flash"))
+    prompt = "Write a two-sentence horror story set in a library."
 
-    # --- Async + Streaming ---
-    asyncio.run(agent.aprint_response("Share a 2 sentence horror story", stream=True))
+    if args.use_async:
+        asyncio.run(agent.aprint_response(prompt, stream=args.stream))
+    else:
+        agent.print_response(prompt, stream=args.stream)

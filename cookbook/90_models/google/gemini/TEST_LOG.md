@@ -153,3 +153,23 @@ All listed scripts imported without credentials in both the development and demo
 **Description:** Inspected Gemini request parameters in development and demo using simulated SDK responses.
 
 **Result:** Both runs in each environment enabled URL context and supplied both recipe URLs. No network access. Recipe availability and live responses remain unverified.
+
+### basic.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/90_models/google/gemini/basic.py` with and without `--stream` in synchronous and asynchronous modes in both environments.
+
+**Result:** Imports were quiet. Each run made one simulated request and printed the story. Used Gemini response fixtures with no live requests.
+
+---
+
+### tool_use.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/90_models/google/gemini/tool_use.py` with and without `--stream` in synchronous and asynchronous modes in both environments.
+
+**Result:** Imports were quiet. Each run executed one web search against a fixture and passed its result to Gemini for the final answer. Used Gemini response fixtures with no live requests.
+
+---

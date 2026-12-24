@@ -31,15 +31,17 @@ export GOOGLE_CLOUD_LOCATION="global"
 uv pip install -U google-genai ddgs yfinance agno
 ```
 
-### 4. Run basic Agent
+### 4. Ask for a two-sentence story
+
+The script makes one request. Add `--stream` to watch it arrive, `--async` to use the asynchronous client, or both. The search example accepts the same options.
 
 ```shell
 python cookbook/90_models/google/gemini/basic.py
 ```
 
-### 5. Run Agent with Tools
+### 5. Search the web
 
-- DuckDuckGo Agent
+Check the dates and links in the two stories about the French space program. Change the topic to compare sources. The agent can send queries to external search services and make follow-up model requests.
 
 ```shell
 python cookbook/90_models/google/gemini/tool_use.py
