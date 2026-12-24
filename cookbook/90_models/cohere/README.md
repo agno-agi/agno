@@ -1,77 +1,33 @@
-# Cohere Cookbook
+# Cohere
 
-Run these examples from the repository root. Replace the API key placeholder with your own value.
-
-### 1. Create and activate a virtual environment
+From the repository root, activate a virtual environment and set `CO_API_KEY`. Model and embedding requests may incur charges.
 
 ```shell
-python3 -m venv ~/.venvs/aienv
-source ~/.venvs/aienv/bin/activate
+uv pip install -e libs/agno cohere
 ```
 
-### 2. Export your `CO_API_KEY`
+Check your account has access to `command-a-03-2025` for text and `command-a-vision-07-2025` for images.
 
-```shell
-export CO_API_KEY="your-api-key"
-```
-
-### 3. Install libraries
-
-```shell
-uv pip install -U cohere ddgs duckdb yfinance agno
-```
-
-### 4. Run basic Agent
+`basic.py` and `tool_use.py` run synchronously by default. Add `--async`, `--stream`, or both to select one mode per run.
 
 ```shell
 python cookbook/90_models/cohere/basic.py
+python cookbook/90_models/cohere/basic.py --async --stream
 ```
 
-### 5. Run Agent with Tools
+## Examples
 
-- DuckDuckGo Search
+Run each command from the repository root. Install any extra packages in its row with `uv pip install`.
 
-```shell
-python cookbook/90_models/cohere/tool_use.py
-```
-
-### 6. Run Agent that returns structured output
-
-```shell
-python cookbook/90_models/cohere/structured_output.py
-```
-
-### 7. Run Agent that uses storage
-
-Use a temporary SQLite database to keep a workshop conversation together. Change the room in the first prompt and check the answer to the second.
-
-```shell
-uv pip install sqlalchemy
-python cookbook/90_models/cohere/db.py
-```
-
-### 8. Run Agent that uses knowledge
-
-Set `OPENAI_API_KEY` for the OpenAI embedder. Embedding and model requests can incur charges. The script indexes a short curry recipe in a temporary LanceDB folder. Change the cooking time and check the answer.
-
-```shell
-uv pip install lancedb openai
-python cookbook/90_models/cohere/knowledge.py
-```
-
-### 9. Run Agent that uses memory
-
-The agent uses saved preferences from one session in another. Memories and summaries can trigger extra model calls. The temporary SQLite database is removed when the script exits.
-
-```shell
-uv pip install sqlalchemy
-python cookbook/90_models/cohere/memory.py
-```
-
-### 10. Identify a bridge
-
-Command A Vision receives a Wikimedia photo and identifies the bridge. Check the two clues against the image. Model requests can incur charges.
-
-```shell
-python cookbook/90_models/cohere/image_agent.py
-```
+| Command | Extra packages | What to check |
+| --- | --- | --- |
+| `python cookbook/90_models/cohere/basic.py` | — | Write a two-sentence story about a clock that stops at noon. Change the time and compare the ending. |
+| `python cookbook/90_models/cohere/tool_use.py` | `ddgs` | Use `ddgs` to find a recent rail story in France. Open the cited source to check the date. |
+| `python cookbook/90_models/cohere/structured_output.py` | — | Generate a mystery set in New York and print the validated movie pitch. Check the characters and ending. Add `--async` to await the result. |
+| `python cookbook/90_models/cohere/image_agent.py` | — | Fetch a public Wikimedia photo before calling Cohere. Compare the two visual clues with the photo. |
+| `python cookbook/90_models/cohere/image_agent_local_file.py` | — | Send the bundled receipt to the model. Compare the line items with the total. |
+| `python cookbook/90_models/cohere/image_agent_bytes.py` | — | Read the same receipt as bytes and send it to the model. Check the total against the receipt. |
+| `python cookbook/90_models/cohere/db.py` | `sqlalchemy` | Use a temporary SQLite database to carry a workshop location into the next turn. Check for the Cedar room at 10 am and two saved turns. |
+| `python cookbook/90_models/cohere/knowledge.py` | `openai lancedb` | Set `OPENAI_API_KEY` for embeddings. Index a curry recipe in a temporary LanceDB directory. Check for an 11-minute simmer and lime zest off the heat. |
+| `python cookbook/90_models/cohere/memory.py` | `sqlalchemy` | Save lunch preferences in one session and recall them in another. SQLite data lasts for this run. Memories and summaries may add model calls. |
+| `python cookbook/90_models/cohere/retry.py MODEL_ID` | — | Replace `MODEL_ID` with a model available to your account. Add `--no-retries` to turn off Agno retries. SDK retry settings can still apply. |
