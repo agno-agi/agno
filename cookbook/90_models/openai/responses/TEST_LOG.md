@@ -55,3 +55,19 @@ encrypted reasoning plus tool-call replay.
 **Result:** The agent calls `get_current_stock_price` and prints the NVDA report.
 
 ---
+
+## 2026-12-24 · Offline script checks
+
+[Import and execution checks](../../TEST_LOG.md) intercepted the calls before any external request. The provider model class was available. Live behavior remains unverified.
+
+| Script | Status | Observed offline |
+| --- | --- | --- |
+| `agent_flex_tier.py` | PASS | Captured one prompt with the configured model. |
+| `deep_research_agent.py` | PASS | Captured one prompt with the configured model. |
+| `reasoning_effort.py` | PASS | Captured one prompt with the configured model. |
+| `reasoning_gpt_5_6_sol.py` | PASS | Captured one prompt with the configured model. |
+| `structured_output.py` | PASS | Built JSON, strict and guided request formats. All three validated a sample script. |
+| `structured_output_with_tools.py` | PASS | Validated a sample movie script against the output schema. |
+| `tool_use_gpt_5.py` | PASS | Captured one prompt with the configured model. |
+| `tool_use_o3.py` | PASS | Captured one prompt with the configured model. |
+| `websearch_builtin_tool.py` | PASS | Verified that the file toolkit exposed only the save function in a temporary folder. |

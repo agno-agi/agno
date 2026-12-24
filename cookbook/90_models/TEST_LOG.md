@@ -10,3 +10,12 @@
 - The actual Agno retry loop ran against simulated responses with sleep intercepted. Each script passed five cases. Immediate success, HTTP 400 and HTTP 404 each took one attempt. HTTP 429 followed by HTTP 503 recovered on the third attempt after delays of one and two seconds. Four consecutive HTTP 503 errors exhausted the retries after delays of one, two and four seconds.
 
 These checks cover Agno's retry policy. Provider error mapping, authentication, SDK retries and live responses remain unverified.
+
+## 2026-12-24 · Structured output and direct responses
+
+**PASS** for 37 structured-output scripts and 48 direct-response scripts. The per-folder results identify the scripts and dependencies checked.
+
+- Ruff lint and formatting, mypy and the cookbook pattern checker passed on the 85 changed Python files.
+- A Python 3.12 check used `runpy.run_path` for both an import and a main-block run with outbound network access blocked. Import issued zero prompts. The main blocks issued 96 agent or team calls, matching the original scripts. The check intercepted responses before model or tool execution.
+- In 48 calls with a schema, a sample object passed Pydantic validation and a JSON round trip. The OpenAI Responses example produced three distinct request formats. The Gemini search examples built provider requests with a web search or sample data store.
+- The provider model class was available for 58 scripts. For 27 scripts with unavailable SDKs, a substitute model captured the settings. The service account loader used a fixture. Live provider responses, external tools, credentials and billing were outside these checks.

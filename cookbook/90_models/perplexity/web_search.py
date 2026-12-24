@@ -1,29 +1,9 @@
-"""
-Perplexity Web Search
-=====================
+"""Ask Perplexity for the latest US headlines."""
 
-Cookbook example for `perplexity/web_search.py`.
-"""
-
-from agno.agent import Agent, RunOutput  # noqa
+from agno.agent import Agent
 from agno.models.perplexity import Perplexity
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(model=Perplexity(id="sonar-pro"), markdown=True)
-
-# Print the response in the terminal
-agent.print_response("Show me top 2 news stories from USA?")
-
-# Get the response in a variable
-# run: RunOutput = agent.run("What is happening in the world today?")
-# print(run.content)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
-    pass
+    agent = Agent(model=Perplexity(id="sonar-pro"))
+
+    agent.print_response("What are the two biggest US news stories today?", stream=True)

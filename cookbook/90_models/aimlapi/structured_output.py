@@ -1,57 +1,28 @@
-"""
-Aimlapi Structured Output
-=========================
+"""Parse a movie script from AIMLAPI JSON mode."""
 
-Cookbook example for `aimlapi/structured_output.py`.
-"""
-
-from typing import List
-
-from agno.agent import Agent, RunOutput  # noqa
+from agno.agent import Agent
 from agno.models.aimlapi import AIMLAPI
 from pydantic import BaseModel, Field
-from rich.pretty import pprint  # noqa
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
 
 
 class MovieScript(BaseModel):
-    setting: str = Field(
-        ..., description="Provide a nice setting for a blockbuster movie."
-    )
-    ending: str = Field(
-        ...,
-        description="Ending of the movie. If not available, provide a happy ending.",
-    )
-    genre: str = Field(
-        ...,
-        description="Genre of the movie. If not available, select action, thriller or romantic comedy.",
-    )
-    name: str = Field(..., description="Give a name to this movie")
-    characters: List[str] = Field(..., description="Name of characters for this movie.")
-    storyline: str = Field(
-        ..., description="3 sentence storyline for the movie. Make it exciting!"
-    )
+    name: str
+    setting: str
+    genre: str
+    characters: list[str]
+    storyline: str = Field(description="Describe the plot in three sentences.")
+    ending: str
 
-
-json_mode_agent = Agent(
-    model=AIMLAPI(id="gpt-5.2"),
-    description="You help people write movie scripts.",
-    output_schema=MovieScript,
-    use_json_mode=True,
-)
-
-# Get the response in a variable
-json_mode_response: RunOutput = json_mode_agent.run("New York")
-pprint(json_mode_response.content)
-
-# json_mode_agent.print_response("New York")
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    pass
+    agent = Agent(
+        model=AIMLAPI(id="gpt-5.2"),
+        output_schema=MovieScript,
+        use_json_mode=True,
+        instructions="Write a movie script and return a JSON object matching the schema.",
+    )
+
+    response = agent.run("New York")
+    if not isinstance(response.content, MovieScript):
+        raise RuntimeError(f"Expected a movie script, got {response.content}")
+    print(response.content.model_dump_json(indent=2))

@@ -121,6 +121,8 @@ python cookbook/90_models/google/gemini/grounding.py
 
 ### 17. Run agent with Vertex AI Search
 
+Configure Google credentials and the project and location above. Set `VERTEX_DATASTORE_ID` to the ID of an existing global data store. The [explicit credentials example](vertexai_with_credentials.py) also needs `GOOGLE_APPLICATION_CREDENTIALS` pointing to your local service account file.
+
 ```shell
 python cookbook/90_models/google/gemini/vertex_ai_search.py
 ```

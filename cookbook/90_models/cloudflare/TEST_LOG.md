@@ -44,3 +44,11 @@ price-to-performance choice for each task.
 **Result:** Settled on `@cf/google/gemma-4-26b-a4b-it` — reliable in **both** modes (json mode and native structured outputs). Workers AI does not enforce strict `response_format`/`json_schema` server-side, so model capability matters more than the flag. Other function-calling-capable models behaved unevenly: `granite-4.0-h-micro` worked in json mode but not native; `gpt-oss-20b` worked native but not json; `gpt-oss-120b`, `llama-4-scout-17b-16e-instruct`, and `llama-3.3-70b-instruct-fp8-fast` failed both. Gemma 4 was the price-to-performance winner that handled both code paths cleanly.
 
 ---
+
+## 2026-12-24 · Offline script checks
+
+[Import and execution checks](../TEST_LOG.md) intercepted the calls before any external request. The provider model class was available. Live behavior remains unverified.
+
+| Script | Status | Observed offline |
+| --- | --- | --- |
+| `structured_output.py` | PASS | Validated a sample movie script for both output modes. |

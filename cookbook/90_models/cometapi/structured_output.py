@@ -1,43 +1,25 @@
-"""
-Cometapi Structured Output
-==========================
-
-Cookbook example for `cometapi/structured_output.py`.
-"""
-
-from typing import List
+"""Parse a movie script from CometAPI JSON mode."""
 
 from agno.agent import Agent
 from agno.models.cometapi import CometAPI
-from pydantic import BaseModel, Field
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
+from pydantic import BaseModel
 
 
 class MovieScript(BaseModel):
-    setting: str = Field(..., description="The setting of the movie")
-    protagonist: str = Field(..., description="Name of the protagonist")
-    antagonist: str = Field(..., description="Name of the antagonist")
-    plot: str = Field(..., description="The plot of the movie")
-    genre: str = Field(..., description="The genre of the movie")
-    scenes: List[str] = Field(..., description="List of scenes in the movie")
+    setting: str
+    protagonist: str
+    antagonist: str
+    plot: str
+    genre: str
+    scenes: list[str]
 
-
-agent = Agent(
-    model=CometAPI(id="gpt-5.2"),
-    description="You help people write movie scripts.",
-    output_schema=MovieScript,
-    use_json_mode=True,
-    markdown=True,
-)
-
-agent.print_response("Generate a movie script about a time-traveling detective")
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    pass
+    agent = Agent(
+        model=CometAPI(id="gpt-5.2"),
+        output_schema=MovieScript,
+        use_json_mode=True,
+        instructions="Write a movie script and return a JSON object matching the schema.",
+    )
+
+    agent.print_response("Generate a movie script about a time-traveling detective")

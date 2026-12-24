@@ -68,3 +68,12 @@ forced `parallel_tool_calls=False` via a library special-case that no longer
 matches.
 
 ---
+
+## 2026-12-24 · Offline script checks
+
+[Import and execution checks](../TEST_LOG.md) intercepted the calls before any external request. The optional SDK was unavailable, so a substitute model class captured the options. Live behavior remains unverified.
+
+| Script | Status | Observed offline |
+| --- | --- | --- |
+| `oss_gpt.py` | PASS | Captured one prompt with the configured model. |
+| `structured_output.py` | PASS | Validated a sample movie script against the output schema. |

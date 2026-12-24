@@ -43,6 +43,18 @@ python cookbook/90_models/openai/chat/retry.py
 
 Look for a model error. Agno stops immediately when it receives HTTP 400 or 404. Providers can report the same mistake differently, and some SDKs have their own retry policy. Replace the invalid ID with one your account can access to try a normal request.
 
+## Compare typed responses
+
+The [OpenAI Responses example](openai/responses/structured_output.py) sends three paid requests with the same movie prompt. Set `OPENAI_API_KEY` first.
+
+```bash
+python cookbook/90_models/openai/responses/structured_output.py
+```
+
+Compare JSON mode with strict and guided schema output. Change the setting from New York to another city. The [Cerebras](cerebras/structured_output.py) and [Azure AI Foundry](azure/ai_foundry/structured_output.py) examples compare strict and guided output using their provider settings.
+
 ## Other examples
+
+Examples that use web search, finance tools or a remote MCP server can send data to those services. The [OpenAI search example](openai/responses/websearch_builtin_tool.py) gives the agent a save tool in a new temporary folder and prints the folder path.
 
 Look for `basic.py` for a first response, `tool_use.py` for function calling and `structured_output.py` for typed data. Available examples vary by provider.

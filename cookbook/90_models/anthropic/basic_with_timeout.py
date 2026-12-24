@@ -1,24 +1,10 @@
-"""
-Anthropic Basic With Timeout
-============================
+"""Set a one-second timeout for Claude. Slow requests can fail before a reply
+arrives."""
 
-Cookbook example for `anthropic/basic_with_timeout.py`.
-"""
-
-from agno.agent import Agent, RunOutput  # noqa
+from agno.agent import Agent
 from agno.models.anthropic import Claude
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(model=Claude(id="claude-sonnet-4-5-20250929", timeout=1.0), markdown=True)
-
-agent.print_response("Share a 2 sentence horror story")
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
-    pass
+    agent = Agent(model=Claude(id="claude-sonnet-4-5-20250929", timeout=1.0))
+
+    agent.print_response("Tell a two-sentence horror story.")

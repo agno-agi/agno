@@ -1,52 +1,28 @@
-"""
-Anthropic Financial Analyst Thinking
-====================================
-
-Cookbook example for `anthropic/financial_analyst_thinking.py`.
-"""
+"""Combine Claude's interleaved thinking with a calculator and Yahoo Finance data."""
 
 from agno.agent import Agent
 from agno.models.anthropic import Claude
 from agno.tools.calculator import CalculatorTools
 from agno.tools.yfinance import YFinanceTools
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-# Complex multi-step reasoning problem that demonstrates interleaved thinking
-task = (
-    "I'm considering an investment portfolio. I want to invest $50,000 split equally "
-    "between Apple (AAPL) and Tesla (TSLA). Calculate how many shares of each I can buy "
-    "at current prices, then analyze what my total portfolio value would be if both stocks "
-    "increased by 15%. Also calculate what percentage return that represents on my initial investment. "
-    "Think through each step and show your reasoning process."
-)
-
-agent = Agent(
-    model=Claude(
-        id="claude-sonnet-4-5",
-        thinking={"type": "enabled", "budget_tokens": 2048},
-        betas=["interleaved-thinking-2025-05-14"],
-    ),
-    tools=[
-        CalculatorTools(),
-        YFinanceTools(),
-    ],
-    instructions=[
-        "You are a financial analysis assistant with access to calculator and stock price tools.",
-        "For complex problems, think through each step carefully before and after using tools.",
-        "Show your reasoning process and explain your calculations clearly.",
-        "Use the calculator tool for all mathematical operations to ensure accuracy.",
-    ],
-    markdown=True,
-)
-
-agent.print_response(task, stream=True)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
-    pass
+    task = (
+        "Split a hypothetical $50,000 equally between Apple and Tesla at today's "
+        "prices. Allow fractional shares. Show the share counts, then calculate "
+        "the portfolio value and return if both stocks rise by 15%."
+    )
+
+    agent = Agent(
+        model=Claude(
+            id="claude-sonnet-4-5",
+            thinking={"type": "enabled", "budget_tokens": 2048},
+            betas=["interleaved-thinking-2025-05-14"],
+        ),
+        tools=[CalculatorTools(), YFinanceTools()],
+        instructions="""\
+Look up both stock prices and state the date and source.
+Use the calculator for all arithmetic and show the formulas.
+""",
+    )
+
+    agent.print_response(task, stream=True)
