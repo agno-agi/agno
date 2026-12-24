@@ -75,3 +75,21 @@ Each script imported without side effects and ran twice in isolated development 
 
 Retrieval ran in the development environment. The demo environment lacks LanceDB, so it only imported the retrieval examples.
 Session examples ran in both environments.
+
+## 2026-12-24 · Offline replay
+
+Both development and demo environments used real Agno adapters and SDKs with simulated HTTP responses. Network access was blocked. Optional packages came from the local cache. No live provider or model availability checks.
+
+| Script | Status | Observation |
+| --- | --- | --- |
+| `basic.py` | PASS | One request per mode. Verified the prompt and streaming flag. Checked sync and async with streaming on and off. |
+| `tool_use.py` | PASS | The model called `get_current_stock_price` with AAPL and received the fixture quote. Checked sync and async with streaming on and off. |
+| `structured_output.py` | PASS | Parsed the fixture response into a movie script and checked the printed JSON. |
+| `image_input_file.py` | PASS | Verified the bundled JPEG in the model request. |
+| `image_input_bytes.py` | PASS | Verified the bundled JPEG in the model request. |
+| `image_search.py` | PASS | Checked JPEG bytes and a web tool round trip. Missing paths and invalid extensions stopped before the model call. |
+| `db.py` | PASS | Read back two turns and checked the room in the follow-up. |
+| `knowledge.py` | PASS | Found the recipe in the request using real LanceDB with fixed embeddings. |
+| `async_knowledge.py` | PASS | Found the recipe in the request using real LanceDB with fixed embeddings. |
+| `memory.py` | PASS | Read back the stored preference and summary and checked the second session’s prompt. |
+| `metrics.py` | PASS | Checked the local seat tool and 13 + 13 = 26 fixture tokens. |

@@ -1,32 +1,26 @@
-"""Run `uv pip install agno llama-api-client yfinance` to install dependencies."""
+"""Look up the AAPL quote with the native Meta Llama API and Yahoo Finance."""
 
 import asyncio
+from argparse import ArgumentParser
 
 from agno.agent import Agent
 from agno.models.meta import Llama
 from agno.tools.yfinance import YFinanceTools
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=Llama(id="Llama-4-Maverick-17B-128E-Instruct-FP8"),
-    tools=[YFinanceTools()],
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Sync ---
-    agent.print_response("What is the price of AAPL stock?")
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("--async", dest="use_async", action="store_true")
+    parser.add_argument(
+        "--stream", action="store_true", help="Print the reply as it arrives."
+    )
+    args = parser.parse_args()
 
-    # --- Sync + Streaming ---
-    agent.print_response("Tell me the price of AAPL stock", stream=True)
-
-    # --- Async ---
-    asyncio.run(agent.aprint_response("Whats the price of AAPL stock?"))
-
-    # --- Async + Streaming ---
-    asyncio.run(agent.aprint_response("Whats the price of AAPL stock?", stream=True))
+    agent = Agent(
+        model=Llama(id="Llama-4-Maverick-17B-128E-Instruct-FP8"),
+        tools=[YFinanceTools(enable_stock_price=True)],
+    )
+    prompt = "Use the price tool to report the latest available AAPL quote. Note that the quote may be delayed."
+    if args.use_async:
+        asyncio.run(agent.aprint_response(prompt, stream=args.stream))
+    else:
+        agent.print_response(prompt, stream=args.stream)

@@ -1,41 +1,22 @@
-"""
-Meta Basic
-==========
+"""Write one short story with the native Meta Llama API and choose how to receive it."""
 
-Cookbook example for `meta/llama/basic.py`.
-"""
-
-from agno.agent import Agent, RunOutput  # noqa
-from agno.models.meta import Llama
 import asyncio
+from argparse import ArgumentParser
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
+from agno.agent import Agent
+from agno.models.meta import Llama
 
-agent = Agent(
-    model=Llama(id="Llama-4-Maverick-17B-128E-Instruct-FP8"),
-    markdown=True,
-)
-
-# Get the response in a variable
-# run: RunOutput = agent.run("Share a 2 sentence horror story")
-# print(run.content)
-
-# Print the response in the terminal
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Sync ---
-    agent.print_response("Share a 2 sentence horror story")
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("--async", dest="use_async", action="store_true")
+    parser.add_argument(
+        "--stream", action="store_true", help="Print the reply as it arrives."
+    )
+    args = parser.parse_args()
 
-    # --- Sync + Streaming ---
-    agent.print_response("Share a 2 sentence horror story", stream=True)
-
-    # --- Async ---
-    asyncio.run(agent.aprint_response("Share a 2 sentence horror story"))
-
-    # --- Async + Streaming ---
-    asyncio.run(agent.aprint_response("Share a 2 sentence horror story", stream=True))
+    agent = Agent(model=Llama(id="Llama-4-Maverick-17B-128E-Instruct-FP8"))
+    prompt = "Write a two-sentence horror story about a clock that stops at noon."
+    if args.use_async:
+        asyncio.run(agent.aprint_response(prompt, stream=args.stream))
+    else:
+        agent.print_response(prompt, stream=args.stream)

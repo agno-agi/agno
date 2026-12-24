@@ -1,42 +1,17 @@
-# Meta Llama API Cookbook
+# Meta Llama API
 
-> Note: Fork and clone this repository if needed
-
-### 1. Create and activate a virtual environment
+From the repository root, activate a virtual environment and set `LLAMA_API_KEY`. Model and embedding requests may incur charges.
 
 ```shell
-python3 -m venv ~/.venvs/aienv
-source ~/.venvs/aienv/bin/activate
+uv pip install -e libs/agno llama-api-client openai
 ```
 
-### 2. Export your `LLAMA_API_KEY`
+Choose a model available to your account. The [native Llama examples](llama/README.md) use Meta’s SDK. The [OpenAI-compatible examples](llama_openai/README.md) and the retry example below use `LlamaOpenAI`. Install both packages for the compatible client.
 
-```shell
-export LLAMA_API_KEY=***
-```
+## Examples
 
-### 3. Install libraries
+Run each command from the repository root. Install any extra packages in its row with `uv pip install`.
 
-```shell
-uv pip install -U agno llama-api-client
-```
-
-If using LlamaOpenAI, install the following:
-
-```shell
-uv pip install -U agno openai
-```
-
-### 4. Run a basic Agent
-
-```shell
-python cookbook/90_models/meta/llama/basic.py
-```
-
-### 5. Run an Agent with Tools
-
-> Run `uv pip install ddgs` to install dependencies.
-
-```shell
-python cookbook/90_models/meta/llama/tool_use.py
-```
+| Command | Extra packages | What to check |
+| --- | --- | --- |
+| `python cookbook/90_models/meta/retry.py MODEL_ID` | — | Replace `MODEL_ID` with a model available to your account. Add `--no-retries` to turn off Agno retries. SDK retry settings can still apply. |
