@@ -42,7 +42,7 @@ def get_test_data_dir():
 def get_cookbook_data_dir():
     """Get the path to the cookbook test data directory"""
     repo_root = Path(__file__).parent.parent.parent.parent.parent.parent
-    return repo_root / "cookbook" / "07_knowledge" / "testing_resources"
+    return repo_root / "cookbook" / "11_knowledge" / "testing_resources"
 
 
 def get_filtered_data_dir():

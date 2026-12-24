@@ -9,7 +9,7 @@ from agno.models.openai.responses import OpenAIResponses
 
 if __name__ == "__main__":
     cookbook = Path(__file__).resolve().parents[3]
-    pdf_path = cookbook / "07_knowledge/testing_resources/cv_1.pdf"
+    pdf_path = cookbook / "11_knowledge/testing_resources/cv_1.pdf"
 
     agent = Agent(
         model=OpenAIResponses(id="gpt-5.2"),

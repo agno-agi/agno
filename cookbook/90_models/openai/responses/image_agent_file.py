@@ -11,7 +11,7 @@ from agno.models.openai import OpenAIResponses
 
 if __name__ == "__main__":
     cookbook = Path(__file__).resolve().parents[3]
-    receipt = cookbook / "07_knowledge/testing_resources/restaurant_invoice.jpeg"
+    receipt = cookbook / "11_knowledge/testing_resources/restaurant_invoice.jpeg"
     agent = Agent(model=OpenAIResponses(id="gpt-5.6-luna"))
     question = "List the receipt items and the total price."
 

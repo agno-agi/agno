@@ -44,7 +44,7 @@ python cookbook/90_models/google/gemini_3/14_csv_input.py
 
 - Replace the landmark path with your photograph. Compare the visible clues with what Google Search found.
 - The image example creates an original, then passes its bytes back for an edit. Compare the two printed paths. The speech example prints a WAV path. Both scripts leave new files in the system temporary directory.
-- The audio and video examples read local samples from the [test resources](../../../07_knowledge/testing_resources). Try `--youtube URL` with a public video instead of the sample MP4.
+- The audio and video examples read local samples from the [test resources](../../../11_knowledge/testing_resources). Try `--youtube URL` with a public video instead of the sample MP4.
 - The PDF example sends Google a public recipe URL. The CSV example sends three fictional sales records. Drama should lead by 40 tickets.
 
 ## Search, cache and remember

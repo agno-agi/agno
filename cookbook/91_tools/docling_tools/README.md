@@ -1,6 +1,6 @@
 # Convert documents with Docling
 
-Use the local Agno checkout and install `docling` in your environment. Run these examples from the repository root so the scripts can find [the bundled files](../../07_knowledge/testing_resources/README.md). Docling may download models on first use.
+Use the local Agno checkout and install `docling` in your environment. Run these examples from the repository root so the scripts can find [the bundled files](../../11_knowledge/testing_resources/README.md). Docling may download models on first use.
 
 ## Inspect a conversion
 
@@ -32,4 +32,4 @@ Install `easyocr` and run the local conversion. This example needs no model API 
 python cookbook/91_tools/docling_tools/ocr_example.py
 ```
 
-Look for headings in the first 800 characters. Try switching `pdf_force_full_page_ocr` off and compare the extracted text. To load converted documents into a knowledge base, see the [Docling reader examples](../../07_knowledge/05_integrations/readers/docling/README.md).
+Look for headings in the first 800 characters. Try switching `pdf_force_full_page_ocr` off and compare the extracted text. To load converted documents into a knowledge base, see the [Docling reader examples](../../11_knowledge/05_integrations/readers/docling/README.md).

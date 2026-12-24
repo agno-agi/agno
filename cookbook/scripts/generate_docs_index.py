@@ -36,6 +36,7 @@ MOVED_FILES = {
 MOVED_PREFIXES = {
     "cookbook/02_agents/16_skills/": "cookbook/17_skills/",
     "cookbook/06_storage/": "cookbook/10_storage/",
+    "cookbook/07_knowledge/": "cookbook/11_knowledge/",
     "cookbook/08_learning/06_quick_tests/": "cookbook/15_learning/06_variations/",
     "cookbook/08_learning/": "cookbook/15_learning/",
     "cookbook/09_evals/": "cookbook/20_evals/",

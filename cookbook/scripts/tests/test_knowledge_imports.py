@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-ROOT = Path(__file__).parents[2] / "07_knowledge"
+ROOT = Path(__file__).parents[2] / "11_knowledge"
 ISOLATION = ROOT / "04_advanced/07_per_user_isolation"
 ARCHIVE = ROOT / "09_archive/vector_dbs"
 ASYNC_EXAMPLES = [

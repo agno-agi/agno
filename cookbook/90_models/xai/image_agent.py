@@ -8,7 +8,7 @@ from agno.models.xai import xAI
 
 if __name__ == "__main__":
     cookbook = Path(__file__).resolve().parents[2]
-    image_path = cookbook / "07_knowledge/testing_resources/restaurant_invoice.jpeg"
+    image_path = cookbook / "11_knowledge/testing_resources/restaurant_invoice.jpeg"
 
     agent = Agent(model=xAI(id="grok-2-vision-latest"))
 

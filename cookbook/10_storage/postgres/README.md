@@ -153,7 +153,7 @@ keeps explicit CA paths and passes driver options through without substituting
 a bundle or retrying failed verification. Other drivers have their own options.
 See [libpq connection parameters](https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNECT-SSLROOTCERT).
 
-For [DocsKnowledge page sync](../../07_knowledge/06_docs_knowledge/README.md#postgresql-connections),
+For [DocsKnowledge page sync](../../11_knowledge/06_docs_knowledge/README.md#postgresql-connections),
 use a direct connection or a session pool. The optional `pooler_mode` keyword
 on either factory declares the upstream pooling mode independently of the
 port and SQLAlchemy pool settings.

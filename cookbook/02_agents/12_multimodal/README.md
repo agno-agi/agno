@@ -2,7 +2,7 @@
 
 ## Try a speech recording
 
-Run from the repository root after `./scripts/demo_setup.sh`. The three scripts below use a [WAV](../../07_knowledge/testing_resources/agno_description.wav) or [MP3](../../07_knowledge/testing_resources/agno_description.mp3) already in the repository. Each sends the recording to a paid model. To try your own short recording, pass its path as the first argument. Use only files you can share with the provider.
+Run from the repository root after `./scripts/demo_setup.sh`. The three scripts below use a [WAV](../../11_knowledge/testing_resources/agno_description.wav) or [MP3](../../11_knowledge/testing_resources/agno_description.mp3) already in the repository. Each sends the recording to a paid model. To try your own short recording, pass its path as the first argument. Use only files you can share with the provider.
 
 Set `GOOGLE_API_KEY` for Gemini. The first script prints a transcript. The second asks about tone, then requests supporting quotes using in-memory history. Try a two-speaker recording and compare the labels and quotes.
 

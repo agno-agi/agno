@@ -8,7 +8,7 @@ from agno.models.groq import Groq
 
 if __name__ == "__main__":
     cookbook = Path(__file__).resolve().parents[2]
-    image_path = cookbook / "07_knowledge/testing_resources/restaurant_invoice.jpeg"
+    image_path = cookbook / "11_knowledge/testing_resources/restaurant_invoice.jpeg"
 
     agent = Agent(
         model=Groq(id="qwen/qwen3.6-27b", request_params={"reasoning_effort": "none"})

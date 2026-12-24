@@ -10,7 +10,7 @@ agent = Agent(model=Ollama(id="gemma3:12b"))
 
 if __name__ == "__main__":
     cookbook = Path(__file__).resolve().parents[3]
-    receipt = cookbook / "07_knowledge/testing_resources/restaurant_invoice.png"
+    receipt = cookbook / "11_knowledge/testing_resources/restaurant_invoice.png"
     agent.print_response(
         "Write a three-sentence story about the meal on this receipt.",
         images=[Image(filepath=receipt)],

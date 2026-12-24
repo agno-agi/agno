@@ -9,7 +9,7 @@ from agno.models.google import Gemini
 if __name__ == "__main__":
     sample = (
         Path(__file__).resolve().parents[3]
-        / "07_knowledge/testing_resources/agno_description.mp3"
+        / "11_knowledge/testing_resources/agno_description.mp3"
     )
     agent = Agent(name="Audio Analyst", model=Gemini(id="gemini-3.7-flash"))
     agent.print_response(

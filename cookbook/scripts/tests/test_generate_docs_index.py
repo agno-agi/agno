@@ -164,6 +164,7 @@ def test_reject_invalid_source(
     [
         ("02_agents/16_skills", "17_skills"),
         ("06_storage", "10_storage"),
+        ("07_knowledge", "11_knowledge"),
         ("08_learning/06_quick_tests", "15_learning/06_variations"),
         ("08_learning", "15_learning"),
         ("09_evals", "20_evals"),

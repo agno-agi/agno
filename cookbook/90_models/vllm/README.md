@@ -67,8 +67,8 @@ vLLM embedders can load and run embedding models locally without requiring a ser
    ```
 
 5. **Examples**:
-   - Basic usage: `cookbook/07_knowledge/09_archive/embedders/vllm_embedder_local.py`
-   - With batching: `cookbook/07_knowledge/09_archive/embedders/vllm_embedder_remote.py`
+   - Basic usage: `cookbook/11_knowledge/09_archive/embedders/vllm_embedder_local.py`
+   - With batching: `cookbook/11_knowledge/09_archive/embedders/vllm_embedder_remote.py`
 
 ### Local vs Remote Mode
 
@@ -119,5 +119,5 @@ uv pip install sqlalchemy 'psycopg[binary]' ddgs
 
 ### Embeddings
 
-- [vllm_embedder_local.py](../../07_knowledge/09_archive/embedders/vllm_embedder_local.py) - Local embeddings
-- [vllm_embedder_remote.py](../../07_knowledge/09_archive/embedders/vllm_embedder_remote.py) - Remote embeddings
+- [vllm_embedder_local.py](../../11_knowledge/09_archive/embedders/vllm_embedder_local.py) - Local embeddings
+- [vllm_embedder_remote.py](../../11_knowledge/09_archive/embedders/vllm_embedder_remote.py) - Remote embeddings

@@ -19,7 +19,7 @@ if __name__ == "__main__":
         closing(SqliteDb(db_file=f"{directory}/chat.db")) as db,
     ):
         cookbook = Path(__file__).resolve().parents[2]
-        receipt = cookbook / "07_knowledge/testing_resources/restaurant_invoice.png"
+        receipt = cookbook / "11_knowledge/testing_resources/restaurant_invoice.png"
 
         agent = Agent(
             model=AIMLAPI(id="gpt-5.6-luna"),

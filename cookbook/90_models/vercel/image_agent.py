@@ -8,7 +8,7 @@ from agno.models.vercel import V0
 
 if __name__ == "__main__":
     cookbook = Path(__file__).resolve().parents[2]
-    image_path = cookbook / "07_knowledge/testing_resources/restaurant_invoice.jpeg"
+    image_path = cookbook / "11_knowledge/testing_resources/restaurant_invoice.jpeg"
 
     agent = Agent(model=V0(id="v0-1.0-md"))
 

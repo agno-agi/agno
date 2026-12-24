@@ -8,7 +8,7 @@ from agno.models.aws import Claude
 
 if __name__ == "__main__":
     cookbook = Path(__file__).resolve().parents[3]
-    image_path = cookbook / "07_knowledge/testing_resources/restaurant_invoice.jpeg"
+    image_path = cookbook / "11_knowledge/testing_resources/restaurant_invoice.jpeg"
 
     agent = Agent(model=Claude(id="global.anthropic.claude-sonnet-4-5-20250929-v1:0"))
 

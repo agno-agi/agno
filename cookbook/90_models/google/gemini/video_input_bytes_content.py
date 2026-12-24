@@ -8,7 +8,7 @@ from agno.models.google import Gemini
 
 if __name__ == "__main__":
     cookbook = Path(__file__).resolve().parents[3]
-    video_path = cookbook / "07_knowledge/testing_resources/agno_description.mp4"
+    video_path = cookbook / "11_knowledge/testing_resources/agno_description.mp4"
 
     agent = Agent(model=Gemini(id="gemini-3.7-flash"))
 

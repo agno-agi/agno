@@ -8,7 +8,7 @@ from agno.models.ibm import WatsonX
 
 if __name__ == "__main__":
     cookbook = Path(__file__).resolve().parents[3]
-    image_path = cookbook / "07_knowledge/testing_resources/restaurant_invoice.jpeg"
+    image_path = cookbook / "11_knowledge/testing_resources/restaurant_invoice.jpeg"
 
     agent = Agent(model=WatsonX(id="meta-llama/llama-3-2-11b-vision-instruct"))
 
