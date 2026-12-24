@@ -54,6 +54,9 @@ See [setup and storage details](vector_dbs/README.md) before starting a server.
 | [vector_dbs/09_pgvector_history.py](./vector_dbs/09_pgvector_history.py) | PgVector retrieval and PostgreSQL session history |
 | [vector_dbs/10_langchain_retriever.py](./vector_dbs/10_langchain_retriever.py) | LangChain and Chroma |
 | [vector_dbs/11_llamaindex_retriever.py](./vector_dbs/11_llamaindex_retriever.py) | LlamaIndex in-memory retrieval |
+| [vector_dbs/12_surrealdb.py](./vector_dbs/12_surrealdb.py) | In-memory SurrealDB search with sync and async clients |
+| [vector_dbs/13_milvus.py](./vector_dbs/13_milvus.py) | Milvus Lite dense and hybrid recipe search |
+| [vector_dbs/14_upstash.py](./vector_dbs/14_upstash.py) | Upstash hosted or OpenAI embeddings in a new namespace |
 | [Elasticsearch](vector_dbs/elasticsearch/README.md) | Vector, async and hybrid recipe search |
 
 ## Running

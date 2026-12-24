@@ -1,8 +1,8 @@
 # Vector databases
 
-Set `OPENAI_API_KEY` for embeddings. Examples 03, 05, 06, 08–11 and the Elasticsearch
-scripts also use an OpenAI agent. These calls can incur charges. Use development
-services and install the packages listed for the script you choose.
+Set `OPENAI_API_KEY` for embeddings or the agent model. These calls can incur
+charges. Use development services and install the packages listed for the
+script you choose.
 
 ## Try embedded search
 
@@ -137,6 +137,76 @@ The external library owns ingestion, filtering and access control.
 With LangChain, try `--vectorstore` to let Agno create the retriever.
 With LlamaIndex, use `--essay essay.txt` to ask about “low end eats the
 high end” in a local UTF-8 essay you can share with OpenAI.
+
+## Search two more local stores
+
+Both scripts use the same Massaman curry note. Look for the query and
+an ingredient list. Run one command from the repository root. Add
+`--pdf recipes.pdf` with a text PDF containing the recipe to replace the
+sample. Install `pypdf` for this option. Use a document you can send to OpenAI.
+
+### SurrealDB
+
+Install `surrealdb==2.0.0` and `openai`. [SurrealDB search](12_surrealdb.py)
+creates an in-memory database. Both connections close after the run.
+
+```bash
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/12_surrealdb.py
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/12_surrealdb.py --async
+```
+
+The async path supplies a sync client for the initial schema check and
+creates the index on the separate in-memory async client before ingestion.
+Each run starts empty, so the example uses inserts with `upsert=False`.
+
+### Milvus Lite
+
+Use a separate Python 3.12 environment with Agno on a platform that
+supports [Milvus Lite](https://milvus.io/docs/milvus_lite.md). The pins
+below were checked on Apple silicon. Lite 2.5.1 still imports the deprecated
+`pkg_resources` module. With Lite 3.0 and PyMilvus 3.0.1 the local adapter
+returned hits with no recipe text in our checks.
+
+```bash
+uv pip install openai pymilvus==2.6.9 milvus-lite==2.5.1 setuptools==80.10.2
+python cookbook/11_knowledge/05_integrations/vector_dbs/13_milvus.py
+python cookbook/11_knowledge/05_integrations/vector_dbs/13_milvus.py --async --hybrid
+python cookbook/11_knowledge/05_integrations/vector_dbs/13_milvus.py --remove
+```
+
+[Milvus Lite search](13_milvus.py) creates a temporary database and closes
+its local server on exit. `--hybrid` combines dense embeddings with sparse
+word matches. Indexing and search happen in the same process because the
+adapter hashes words with Python's process-specific hash. `--remove`
+removes the recipe by name and checks that the name is absent. Filtering
+on metadata is unreliable with this schema because the adapter writes it
+as a JSON string.
+
+## Search an Upstash development index
+
+[Upstash search](14_upstash.py) writes to a serverless index. Create a
+development index with a hosted embedding model in the
+[Upstash Console](https://console.upstash.com). Install `upstash-vector==0.8.0`
+and `openai`. Set `UPSTASH_VECTOR_REST_URL`, `UPSTASH_VECTOR_REST_TOKEN`
+and `OPENAI_API_KEY`. Both providers receive recipe text and can charge for use.
+
+```bash
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/14_upstash.py
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/14_upstash.py --async
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/14_upstash.py --remove-by metadata
+```
+
+Look for a generated namespace, query and ingredients. The script waits
+for indexing and requests cleanup of only that namespace. An interruption
+or failed cleanup can leave data there. The index persists.
+`--remove-by name` and `--remove-by metadata` request filtered deletion
+before namespace cleanup. A successful request does not verify a row count.
+
+For OpenAI embeddings, use a separate 1,536-dimensional index without a
+hosted model. Update the REST credentials and pass `--openai-embeddings`.
+The async agent path still uses synchronous Upstash writes and search.
+To use a local PDF you can share with both providers, install `pypdf`
+and add `--pdf recipes.pdf`.
 
 ## Try a server
 

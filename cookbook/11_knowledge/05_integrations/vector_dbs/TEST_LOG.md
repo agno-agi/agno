@@ -1,3 +1,54 @@
+## 2026-12-24 · Embedded stores and serverless search
+
+Both Python 3.12 environments passed the scoped imports and pattern checks.
+OpenAI requests used synthetic HTTP responses. Optional SDKs missing from
+the environments were loaded from cached wheels. No live model, remote
+service or external PDF was used.
+
+### 12_surrealdb.py
+
+**Status:** PASS (embedded SurrealDB 2.0.0)
+
+**Description:** Checked sync and async calls with a sample note and a
+generated text PDF. Also checked invalid input, a skipped search and a
+failed model response.
+
+**Result:** Both clients retrieved the curry passage and cuisine metadata.
+The initial upsert probe failed on record conversion. Inserting into a fresh
+index with `upsert=False` worked. The async client needed its own schema.
+All three failure paths stopped without printing an answer.
+
+### 13_milvus.py
+
+**Status:** PASS (PyMilvus 2.6.9, Milvus Lite 2.5.1)
+
+**Description:** Ran dense and hybrid retrieval, sync and async, with a local
+note or generated PDF. Checked removal by name and five failures covering
+missing input, skipped search, model error, refusal to remove and empty text.
+
+**Result:** The real local engine returned the text and Thai metadata on all
+eight successful paths. Name removal cleared the recipe. The async SDK
+requires awaiting `close()`. Temporary files and local servers were released.
+Separate probes found empty text with Lite 3.0 and inconsistent metadata
+deletion with 2.5.1. This example checks removal by name only.
+
+### 14_upstash.py
+
+**Status:** PASS (simulated Upstash HTTP transport)
+
+**Description:** Checked the installed or cached Upstash SDK with hosted and
+OpenAI embeddings, both agent modes, input from notes or PDF, and both
+filtered deletion requests. Ten failure cases covered missing settings,
+missing PDF, namespace collision, dimension mismatch, pending indexing,
+model failure, skipped search and rejected removal.
+
+**Result:** The SDK sent text or vectors as selected. The agent received the
+retrieved recipe. The worker verified the requested filter and cleanup
+namespace. A collision stopped before writing. Real Upstash indexing,
+persistence and deletion remain unverified.
+
+---
+
 ## 2026-12-24 · PgVector and external retrievers
 
 All four scripts passed credential-free imports and pattern checks in both
