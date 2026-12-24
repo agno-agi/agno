@@ -37,11 +37,17 @@
     "cookbook/05_agent_os/03_python_client/03_sessions_and_memory.py",
     "cookbook/05_agent_os/03_python_client/_server.py"
   ],
+  "agent-os/usage/demo": [
+    "cookbook/99_docs/agent_os/research_demo.py"
+  ],
   "agent-os/usage/extra-configuration": [
     "cookbook/05_agent_os/08_os_config/yaml_config.py"
   ],
   "agent-os/usage/hitl": [
     "cookbook/05_agent_os/05_human_in_the_loop/basic.py"
+  ],
+  "agent-os/usage/interfaces/a2a/agent-with-tools": [
+    "cookbook/99_docs/agent_os/finance_agent.py"
   ],
   "agent-os/usage/interfaces/a2a/basic": [
     "cookbook/05_agent_os/15_a2a/agent_card.py",
@@ -49,6 +55,9 @@
   ],
   "agent-os/usage/interfaces/a2a/team": [
     "cookbook/05_agent_os/15_a2a/team.py"
+  ],
+  "agent-os/usage/interfaces/ag-ui/agent-with-tools": [
+    "cookbook/99_docs/agent_os/finance_agent.py"
   ],
   "agent-os/usage/interfaces/ag-ui/basic": [
     "cookbook/05_agent_os/16_agui/basic.py"
@@ -71,8 +80,20 @@
   "agent-os/usage/interfaces/slack/multi-bot": [
     "cookbook/05_agent_os/17_slack/multiple_bots.py"
   ],
+  "agent-os/usage/interfaces/slack/multimodal-team": [
+    "cookbook/99_docs/agent_os/slack_media_team.py"
+  ],
+  "agent-os/usage/interfaces/slack/multimodal-workflow": [
+    "cookbook/99_docs/agent_os/slack_media_workflow.py"
+  ],
   "agent-os/usage/interfaces/slack/multiple-instances": [
     "cookbook/05_agent_os/17_slack/multiple_bots.py"
+  ],
+  "agent-os/usage/interfaces/slack/reasoning-agent": [
+    "cookbook/99_docs/agent_os/slack_finance.py"
+  ],
+  "agent-os/usage/interfaces/slack/research-assistant": [
+    "cookbook/99_docs/agent_os/slack_research.py"
   ],
   "agent-os/usage/interfaces/slack/streaming": [
     "cookbook/05_agent_os/17_slack/streaming_ux.py"
@@ -86,20 +107,44 @@
   "agent-os/usage/interfaces/telegram/agent-with-media": [
     "cookbook/05_agent_os/18_telegram/media.py"
   ],
+  "agent-os/usage/interfaces/telegram/agent-with-user-memory": [
+    "cookbook/99_docs/agent_os/chat_memory.py"
+  ],
   "agent-os/usage/interfaces/telegram/basic": [
     "cookbook/05_agent_os/18_telegram/basic.py"
   ],
   "agent-os/usage/interfaces/telegram/multiple-instances": [
     "cookbook/05_agent_os/18_telegram/multiple_instances.py"
   ],
+  "agent-os/usage/interfaces/telegram/reasoning-agent": [
+    "cookbook/99_docs/agent_os/telegram_research.py"
+  ],
   "agent-os/usage/interfaces/telegram/streaming": [
     "cookbook/05_agent_os/18_telegram/basic.py"
+  ],
+  "agent-os/usage/interfaces/telegram/streaming-workflow": [
+    "cookbook/99_docs/agent_os/telegram_streaming.py"
+  ],
+  "agent-os/usage/interfaces/telegram/team": [
+    "cookbook/99_docs/agent_os/telegram_team.py"
+  ],
+  "agent-os/usage/interfaces/telegram/workflow": [
+    "cookbook/99_docs/agent_os/telegram_draft.py"
   ],
   "agent-os/usage/interfaces/whatsapp/agent-with-media": [
     "cookbook/05_agent_os/19_whatsapp/media.py"
   ],
+  "agent-os/usage/interfaces/whatsapp/agent-with-user-memory": [
+    "cookbook/99_docs/agent_os/chat_memory.py"
+  ],
   "agent-os/usage/interfaces/whatsapp/basic": [
     "cookbook/05_agent_os/19_whatsapp/basic.py"
+  ],
+  "agent-os/usage/interfaces/whatsapp/image-generation-model": [
+    "cookbook/99_docs/agent_os/whatsapp_images.py"
+  ],
+  "agent-os/usage/interfaces/whatsapp/image-generation-tools": [
+    "cookbook/99_docs/agent_os/whatsapp_images.py"
   ],
   "agent-os/usage/interfaces/whatsapp/reasoning-agent": [
     "cookbook/05_agent_os/19_whatsapp/reasoning_agent.py"
@@ -180,6 +225,81 @@
   ],
   "history/team/history-of-members": [
     "cookbook/03_teams/01_quickstart/06_history_of_members.py"
+  ],
+  "hitl/approval": [
+    "cookbook/02_agents/11_approvals/approval_basic.py",
+    "cookbook/02_agents/11_approvals/audit_approval_overview.py"
+  ],
+  "hitl/dynamic-user-input": [
+    "cookbook/02_agents/10_human_in_the_loop/user_input.py"
+  ],
+  "hitl/external-execution": [
+    "cookbook/02_agents/10_human_in_the_loop/mixed_external_and_regular_tools.py",
+    "cookbook/02_agents/10_human_in_the_loop/external_tool_execution.py"
+  ],
+  "hitl/overview": [
+    "cookbook/02_agents/10_human_in_the_loop/side_effecting_tool_approval.py"
+  ],
+  "hitl/usage/agentic-user-input": [
+    "cookbook/02_agents/10_human_in_the_loop/user_input.py"
+  ],
+  "hitl/usage/confirmation-required": [
+    "cookbook/02_agents/10_human_in_the_loop/confirmation_required.py"
+  ],
+  "hitl/usage/confirmation-required-async": [
+    "cookbook/99_docs/hitl/confirmation_async.py"
+  ],
+  "hitl/usage/confirmation-required-mixed-tools": [
+    "cookbook/99_docs/hitl/confirmation_mixed.py"
+  ],
+  "hitl/usage/confirmation-required-multiple-tools": [
+    "cookbook/02_agents/10_human_in_the_loop/confirmation_advanced.py"
+  ],
+  "hitl/usage/confirmation-required-stream": [
+    "cookbook/99_docs/hitl/confirmation_stream.py"
+  ],
+  "hitl/usage/confirmation-required-stream-async": [
+    "cookbook/99_docs/hitl/confirmation_stream_async.py"
+  ],
+  "hitl/usage/confirmation-required-toolkit": [
+    "cookbook/02_agents/10_human_in_the_loop/confirmation_toolkit.py"
+  ],
+  "hitl/usage/confirmation-required-with-history": [
+    "cookbook/99_docs/hitl/confirmation_history.py"
+  ],
+  "hitl/usage/confirmation-required-with-run-id": [
+    "cookbook/02_agents/10_human_in_the_loop/confirmation_required.py"
+  ],
+  "hitl/usage/external-tool-execution": [
+    "cookbook/02_agents/10_human_in_the_loop/external_tool_execution.py"
+  ],
+  "hitl/usage/external-tool-execution-async": [
+    "cookbook/99_docs/hitl/external_async.py"
+  ],
+  "hitl/usage/external-tool-execution-stream-async": [
+    "cookbook/99_docs/hitl/external_stream_async.py"
+  ],
+  "hitl/usage/external-tool-execution-toolkit": [
+    "cookbook/99_docs/hitl/external_toolkit.py"
+  ],
+  "hitl/usage/user-input-required": [
+    "cookbook/02_agents/10_human_in_the_loop/user_input_required.py"
+  ],
+  "hitl/usage/user-input-required-all-fields": [
+    "cookbook/99_docs/hitl/input_all_fields.py"
+  ],
+  "hitl/usage/user-input-required-async": [
+    "cookbook/99_docs/hitl/input_async.py"
+  ],
+  "hitl/usage/user-input-required-stream-async": [
+    "cookbook/99_docs/hitl/input_stream_async.py"
+  ],
+  "hitl/user-confirmation": [
+    "cookbook/02_agents/10_human_in_the_loop/confirmation_toolkit.py",
+    "cookbook/02_agents/10_human_in_the_loop/confirmation_with_session_state.py"
+  ],
+  "hitl/user-input": [
+    "cookbook/02_agents/10_human_in_the_loop/user_input_required.py"
   ],
   "knowledge/published-pages": [
     "cookbook/11_knowledge/06_docs_knowledge/01_index.py",

@@ -1,5 +1,15 @@
 # Documentation guide runs
 
+### AgentOS and human review guides · 24 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Checked the index after linking 15 AgentOS guides and 24 human review pages, and moving six retired v0 entries to the historical section.
+
+**Result:** The 59 index tests passed. All 2,069 route associations agreed with the combined local proposals. The six historical links matched the original scripts at their pinned commit. Service coverage is recorded in the [AgentOS](agent_os/TEST_LOG.md) and [human review](hitl/TEST_LOG.md) logs.
+
+---
+
 ### 99_docs/related.json and INDEX.md
 
 **Status:** PASS (offline, 24 December 2026)
