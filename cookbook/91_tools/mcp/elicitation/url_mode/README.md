@@ -6,6 +6,7 @@ Pause the agent's run when an MCP tool asks the user to open a link instead of f
 
 - `link_server.py`: a local MCP server whose `connect_calendar` tool asks the user to sign in on a web page. It serves that page itself on `http://127.0.0.1:8765` (`LINK_SERVER_PORT` to change it) and reports the calendar connected only once the page was submitted.
 - `link_run.py`: an agent whose run pauses on the link and continues once the user chooses Continue or Decline.
+- `link_agentos.py`: the same agent served by AgentOS, to see how the AgentOS UI shows the pause.
 - `team_link_run.py`: the same tool on a member of a team: the link pauses the team's run, and the reply is routed back to the member.
 - `team_link_handler.py`: the same tool on a member of a team, answered in code by `elicitation_handler`: the handler shows the link and returns accept or decline, and nothing pauses.
 - `workflow_link_run.py`: the same tool on a workflow step's agent: the link pauses the workflow, and the reply is routed back to the step.
@@ -45,6 +46,12 @@ python cookbook/91_tools/mcp/elicitation/url_mode/workflow_link_run.py
 ```bash
 python cookbook/91_tools/mcp/elicitation/url_mode/workflow_link_handler.py
 ```
+
+```bash
+python cookbook/91_tools/mcp/elicitation/url_mode/link_agentos.py
+```
+
+Then connect `http://localhost:7777` at https://os.agno.com, open Calendar Agent, and ask "Connect my calendar."
 
 ```bash
 python cookbook/91_tools/mcp/elicitation/url_mode/team_link_run.py
