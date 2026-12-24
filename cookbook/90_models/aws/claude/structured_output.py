@@ -1,7 +1,6 @@
 """Turn a story idea into a typed movie script with Claude."""
 
 from agno.agent import Agent
-from agno.models.aws import Claude
 from pydantic import BaseModel, Field
 
 
@@ -15,10 +14,16 @@ class MovieScript(BaseModel):
 
 
 if __name__ == "__main__":
+    from agno.models.aws import Claude
+
     agent = Agent(
         model=Claude(id="global.anthropic.claude-sonnet-4-5-20250929-v1:0"),
         output_schema=MovieScript,
         instructions="Write a movie script based on the requested setting or story idea.",
     )
 
-    agent.print_response("New York. Be brief.")
+    response = agent.run("Set a mystery in New York.")
+    response.raise_for_status()
+    if not isinstance(response.content, MovieScript):
+        raise ValueError("Expected a movie script matching the schema.")
+    print(response.content.model_dump_json(indent=2))

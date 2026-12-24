@@ -86,3 +86,11 @@ matches.
 | --- | --- | --- |
 | `db.py` | PASS | SQLite held two turns. The follow-up included the first answer. |
 | `knowledge.py` | PASS | One recipe was indexed. The retrieved 11-minute simmer time reached the model prompt. |
+
+### 2026-12-24 · [structured_output.py](structured_output.py) validation
+
+**Status:** PASS (offline)
+
+**Description:** Imported the script and used scripted replies in isolated development and demo interpreters. The optional SDK was unavailable. A stand-in model exercised the Agno and script logic.
+
+**Result:** A valid movie script printed as JSON. Incomplete fields and simulated model failures raised errors. Live model access and provider behavior remain unverified.

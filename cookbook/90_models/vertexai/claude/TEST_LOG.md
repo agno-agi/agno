@@ -40,3 +40,11 @@ Each script imported without side effects and ran twice in isolated development 
 | [image_input_bytes.py](image_input_bytes.py) | PASS (offline) | Placeholder bytes matched the sample path. |
 | [pdf_input_bytes.py](pdf_input_bytes.py) | PASS (offline) | Placeholder bytes matched the sample path. |
 | [pdf_input_local.py](pdf_input_local.py) | PASS (offline) | The request referenced the correct bundled file. |
+
+### 2026-12-24 · [structured_output.py](structured_output.py) validation
+
+**Status:** PASS (offline)
+
+**Description:** Imported the script and used scripted replies in isolated development and demo interpreters. Both environments loaded the provider adapter.
+
+**Result:** Validated a synchronous answer and a stream of run events. Incomplete fields and simulated failures on either request raised errors. Agno waited for the whole answer before parsing it. Live model access and provider behavior remain unverified.

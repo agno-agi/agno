@@ -1,7 +1,6 @@
 """Turn a story idea into a typed movie script with Amazon Bedrock."""
 
 from agno.agent import Agent
-from agno.models.aws import AwsBedrock
 from pydantic import BaseModel, Field
 
 
@@ -15,10 +14,16 @@ class MovieScript(BaseModel):
 
 
 if __name__ == "__main__":
+    from agno.models.aws import AwsBedrock
+
     agent = Agent(
-        model=AwsBedrock(id="us.anthropic.claude-3-5-haiku-20241022-v1:0"),
+        model=AwsBedrock(id="us.anthropic.claude-sonnet-4-6"),
         output_schema=MovieScript,
         instructions="Write a movie script based on the requested setting or story idea.",
     )
 
-    agent.print_response("New York")
+    response = agent.run("Set a mystery in New York.")
+    response.raise_for_status()
+    if not isinstance(response.content, MovieScript):
+        raise ValueError("Expected a movie script matching the schema.")
+    print(response.content.model_dump_json(indent=2))

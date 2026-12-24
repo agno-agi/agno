@@ -1,7 +1,8 @@
-"""Compare movie script output modes with Azure AI Foundry in two requests."""
+"""Validate a movie pitch locally with the classic Azure AI Foundry adapter."""
+
+from os import environ
 
 from agno.agent import Agent
-from agno.models.azure import AzureAIFoundry
 from pydantic import BaseModel, Field
 
 
@@ -15,20 +16,17 @@ class MovieScript(BaseModel):
 
 
 if __name__ == "__main__":
-    structured_output_agent = Agent(
-        model=AzureAIFoundry(id="gpt-5.6-luna"),
+    from agno.models.azure import AzureAIFoundry
+
+    # This adapter uses the prompt to describe the schema and parses the response locally.
+    agent = Agent(
+        model=AzureAIFoundry(id=environ["AZURE_FOUNDRY_DEPLOYMENT"]),
         output_schema=MovieScript,
         instructions="Write a movie script based on the requested setting or story idea.",
     )
 
-    guided_output_agent = Agent(
-        model=AzureAIFoundry(id="gpt-5.6-luna", strict_output=False),
-        output_schema=MovieScript,
-        instructions="Write a movie script based on the requested setting or story idea.",
-    )
-
-    print("Strict output")
-    structured_output_agent.print_response("New York")
-
-    print("Guided output")
-    guided_output_agent.print_response("New York")
+    response = agent.run("Set a mystery in New York.")
+    response.raise_for_status()
+    if not isinstance(response.content, MovieScript):
+        raise ValueError("Expected a movie script matching the schema.")
+    print(response.content.model_dump_json(indent=2))

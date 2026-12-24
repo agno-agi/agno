@@ -3,8 +3,7 @@
 import asyncio
 
 from agno.agent import Agent
-from agno.models.mistral import MistralChat
-from agno.tools.websearch import WebSearchTools
+from agno.run.agent import RunOutput
 from pydantic import BaseModel, Field
 
 
@@ -17,21 +16,25 @@ class MovieScript(BaseModel):
     ending: str
 
 
+def print_script(response: RunOutput) -> None:
+    response.raise_for_status()
+    if not isinstance(response.content, MovieScript):
+        raise ValueError("Expected a movie script matching the schema.")
+    print(response.content.model_dump_json(indent=2))
+
+
 if __name__ == "__main__":
+    from agno.models.mistral import MistralChat
+    from agno.tools.websearch import WebSearchTools
+
     agent = Agent(
         model=MistralChat(id="mistral-large-latest"),
-        tools=[WebSearchTools()],
+        tools=[WebSearchTools(include_tools=["web_search"])],
         output_schema=MovieScript,
-        instructions="Write a movie script based on the requested setting or story idea.",
+        instructions="Find a real landmark in the requested city and use it as the setting for a movie pitch.",
     )
 
     print("Synchronous result")
-    response = agent.run("New York")
-    if not isinstance(response.content, MovieScript):
-        raise RuntimeError(f"Expected a movie script, got {response.content}")
-    print(response.content.model_dump_json(indent=2))
-
-    print("Async result")
-    asyncio.run(
-        agent.aprint_response("Find a cool movie idea about London and write it.")
-    )
+    print_script(agent.run("Set a mystery in New York."))
+    print("Asynchronous result")
+    print_script(asyncio.run(agent.arun("Set a mystery in London.")))

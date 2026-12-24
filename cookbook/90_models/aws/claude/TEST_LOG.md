@@ -32,3 +32,11 @@ Each script imported without side effects and ran twice in isolated development 
 | File | Status | Observation |
 | --- | --- | --- |
 | [image_agent.py](image_agent.py) | PASS (offline) | The request referenced the correct bundled file. |
+
+### 2026-12-24 · [structured_output.py](structured_output.py) validation
+
+**Status:** PASS (offline)
+
+**Description:** Imported the script and used scripted replies in isolated development and demo interpreters. The demo environment loaded the provider adapter. Development used a stand-in for the missing SDK.
+
+**Result:** A valid movie script printed as JSON. Incomplete fields and simulated model failures raised errors. Live model access and provider behavior remain unverified.

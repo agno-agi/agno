@@ -43,3 +43,11 @@ Each script imported without side effects and ran twice in isolated development 
 | --- | --- | --- |
 | [image_input_bytes.py](image_input_bytes.py) | PASS (offline) | Placeholder bytes matched the sample path. |
 | [image_input_file.py](image_input_file.py) | PASS (offline) | The request referenced the correct bundled file. |
+
+### 2026-12-24 · [structured_output.py](structured_output.py) validation
+
+**Status:** PASS (offline)
+
+**Description:** Imported the script and used scripted replies in isolated development and demo interpreters. The optional SDK was unavailable. A stand-in model exercised the Agno and script logic.
+
+**Result:** A valid movie script printed as JSON. Incomplete fields and simulated model failures raised errors. Live model access and provider behavior remain unverified.

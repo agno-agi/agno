@@ -1,7 +1,8 @@
 """Turn a story idea into a typed movie script with Nebius."""
 
+from os import environ
+
 from agno.agent import Agent
-from agno.models.nebius import Nebius
 from pydantic import BaseModel, Field
 
 
@@ -15,10 +16,16 @@ class MovieScript(BaseModel):
 
 
 if __name__ == "__main__":
+    from agno.models.nebius import Nebius
+
     agent = Agent(
-        model=Nebius(id="Qwen/Qwen3-30B-A3B"),
+        model=Nebius(id=environ["NEBIUS_MODEL_ID"]),
         output_schema=MovieScript,
         instructions="Write a movie script based on the requested setting or story idea.",
     )
 
-    agent.print_response("New York")
+    response = agent.run("Set a mystery in New York.")
+    response.raise_for_status()
+    if not isinstance(response.content, MovieScript):
+        raise ValueError("Expected a movie script matching the schema.")
+    print(response.content.model_dump_json(indent=2))

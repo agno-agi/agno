@@ -62,7 +62,21 @@ The [OpenAI Responses example](openai/responses/structured_output.py) sends thre
 python cookbook/90_models/openai/responses/structured_output.py
 ```
 
-Compare JSON mode with strict and guided schema output. Change the setting from New York to another city. The [Cerebras](cerebras/structured_output.py) and [Azure AI Foundry](azure/ai_foundry/structured_output.py) examples compare strict and guided output using their provider settings.
+Compare JSON mode with strict and guided schema output. Change the setting from New York to another city. The [Cerebras](cerebras/structured_output.py) example also compares strict and guided schema settings.
+
+### Choose a provider and output mode
+
+Each example prints a validated movie pitch. Install the provider client and set up credentials before running it. Check that your deployment supports the requested format. Hosted calls can incur charges.
+
+| Example | What to compare |
+| --- | --- |
+| [Cloudflare](cloudflare/structured_output.py), [LangDB](langdb/structured_output.py), [LiteLLM](litellm/structured_output.py), [OpenRouter](openrouter/chat/structured_output.py) | Two requests compare JSON object mode and schema output. |
+| [Cohere](cohere/structured_output.py) and [Mistral](mistral/structured_output.py) | Synchronous and asynchronous movie pitches. Mistral can send queries to an external search service through `ddgs`. |
+| [Vertex AI](vertexai/claude/structured_output.py) | The second request streams run events. Agno waits for the complete response before parsing the pitch. |
+| [Classic Azure AI Foundry](azure/ai_foundry/structured_output.py) | Set `AZURE_FOUNDRY_DEPLOYMENT` for your existing deployment. Agno describes the schema in the prompt and parses the response locally. |
+| [MiniMax](minimax/structured_output.py) | MiniMax returns text and Pydantic validates the JSON locally. |
+| [Nebius](nebius/structured_output.py) and [Together](together/structured_output.py) | Set `NEBIUS_MODEL_ID` for a model with schema support or `TOGETHER_STRUCTURED_MODEL_ID` for JSON object mode. |
+| [Portkey](portkey/structured_output.py) | Set `PORTKEY_API_KEY` and choose your account’s model route with `PORTKEY_MODEL_ID`. |
 
 ## Try chat history and retrieval
 

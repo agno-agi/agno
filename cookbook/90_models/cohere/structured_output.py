@@ -3,7 +3,7 @@
 import asyncio
 
 from agno.agent import Agent
-from agno.models.cohere import Cohere
+from agno.run.agent import RunOutput
 from pydantic import BaseModel, Field
 
 
@@ -16,7 +16,16 @@ class MovieScript(BaseModel):
     ending: str
 
 
+def print_script(response: RunOutput) -> None:
+    response.raise_for_status()
+    if not isinstance(response.content, MovieScript):
+        raise ValueError("Expected a movie script matching the schema.")
+    print(response.content.model_dump_json(indent=2))
+
+
 if __name__ == "__main__":
+    from agno.models.cohere import Cohere
+
     agent = Agent(
         model=Cohere(id="command-a-03-2025"),
         output_schema=MovieScript,
@@ -24,12 +33,6 @@ if __name__ == "__main__":
     )
 
     print("Synchronous result")
-    response = agent.run("New York")
-    if not isinstance(response.content, MovieScript):
-        raise RuntimeError(f"Expected a movie script, got {response.content}")
-    print(response.content.model_dump_json(indent=2))
-
-    print("Async result")
-    asyncio.run(
-        agent.aprint_response("Find a cool movie idea about London and write it.")
-    )
+    print_script(agent.run("Set a mystery in New York."))
+    print("Asynchronous result")
+    print_script(asyncio.run(agent.arun("Set a mystery in London.")))

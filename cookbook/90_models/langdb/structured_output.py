@@ -1,7 +1,6 @@
 """Compare movie script output modes with LangDB in two requests."""
 
 from agno.agent import Agent
-from agno.models.langdb import LangDB
 from pydantic import BaseModel, Field
 
 
@@ -15,6 +14,8 @@ class MovieScript(BaseModel):
 
 
 if __name__ == "__main__":
+    from agno.models.langdb import LangDB
+
     json_mode_agent = Agent(
         model=LangDB(id="llama3-1-70b-instruct-v1.0"),
         output_schema=MovieScript,
@@ -28,8 +29,13 @@ if __name__ == "__main__":
         instructions="Write a movie script and return a JSON object matching the schema.",
     )
 
-    print("JSON mode")
-    json_mode_agent.print_response("New York")
-
-    print("Structured output")
-    structured_output_agent.print_response("New York")
+    for label, agent in [
+        ("JSON mode", json_mode_agent),
+        ("Structured output", structured_output_agent),
+    ]:
+        print(label)
+        response = agent.run("Set a mystery in New York.")
+        response.raise_for_status()
+        if not isinstance(response.content, MovieScript):
+            raise ValueError("Expected a movie script matching the schema.")
+        print(response.content.model_dump_json(indent=2))

@@ -1,7 +1,6 @@
 """Parse a movie script from Neosantara JSON mode."""
 
 from agno.agent import Agent
-from agno.models.neosantara import Neosantara
 from pydantic import BaseModel, Field
 
 
@@ -15,6 +14,8 @@ class MovieScript(BaseModel):
 
 
 if __name__ == "__main__":
+    from agno.models.neosantara import Neosantara
+
     agent = Agent(
         model=Neosantara(id="grok-4.1-fast-non-reasoning"),
         output_schema=MovieScript,
@@ -22,4 +23,8 @@ if __name__ == "__main__":
         instructions="Write a movie script and return a JSON object matching the schema.",
     )
 
-    agent.print_response("New York")
+    response = agent.run("Set a mystery in New York.")
+    response.raise_for_status()
+    if not isinstance(response.content, MovieScript):
+        raise ValueError("Expected a movie script matching the schema.")
+    print(response.content.model_dump_json(indent=2))

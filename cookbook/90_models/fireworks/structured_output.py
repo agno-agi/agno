@@ -1,7 +1,6 @@
 """Turn a story idea into a typed movie script with Fireworks."""
 
 from agno.agent import Agent
-from agno.models.fireworks import Fireworks
 from pydantic import BaseModel, Field
 
 
@@ -15,13 +14,16 @@ class MovieScript(BaseModel):
 
 
 if __name__ == "__main__":
+    from agno.models.fireworks import Fireworks
+
     agent = Agent(
-        model=Fireworks(id="accounts/fireworks/models/llama-v3p1-405b-instruct"),
+        model=Fireworks(id="accounts/fireworks/models/gpt-oss-120b"),
         output_schema=MovieScript,
         instructions="Write a movie script based on the requested setting or story idea.",
     )
 
-    response = agent.run("New York")
+    response = agent.run("Set a mystery in New York.")
+    response.raise_for_status()
     if not isinstance(response.content, MovieScript):
-        raise RuntimeError(f"Expected a movie script, got {response.content}")
+        raise ValueError("Expected a movie script matching the schema.")
     print(response.content.model_dump_json(indent=2))

@@ -1,7 +1,6 @@
 """Parse a movie script from AIMLAPI JSON mode."""
 
 from agno.agent import Agent
-from agno.models.aimlapi import AIMLAPI
 from pydantic import BaseModel, Field
 
 
@@ -15,6 +14,8 @@ class MovieScript(BaseModel):
 
 
 if __name__ == "__main__":
+    from agno.models.aimlapi import AIMLAPI
+
     agent = Agent(
         model=AIMLAPI(id="gpt-5.2"),
         output_schema=MovieScript,
@@ -22,7 +23,8 @@ if __name__ == "__main__":
         instructions="Write a movie script and return a JSON object matching the schema.",
     )
 
-    response = agent.run("New York")
+    response = agent.run("Set a mystery in New York.")
+    response.raise_for_status()
     if not isinstance(response.content, MovieScript):
-        raise RuntimeError(f"Expected a movie script, got {response.content}")
+        raise ValueError("Expected a movie script matching the schema.")
     print(response.content.model_dump_json(indent=2))

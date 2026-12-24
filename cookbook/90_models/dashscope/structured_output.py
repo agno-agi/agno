@@ -1,7 +1,6 @@
 """Turn a story idea into a typed movie script with DashScope."""
 
 from agno.agent import Agent
-from agno.models.dashscope import DashScope
 from pydantic import BaseModel, Field
 
 
@@ -15,13 +14,16 @@ class MovieScript(BaseModel):
 
 
 if __name__ == "__main__":
+    from agno.models.dashscope import DashScope
+
     agent = Agent(
         model=DashScope(id="qwen-plus"),
         output_schema=MovieScript,
         instructions="Write a movie script and return a JSON object matching the schema.",
     )
 
-    agent.print_response(
-        "Create a movie script about llamas ruling the world. "
-        "Return the title, setting, genre, character names, plot and ending as JSON."
-    )
+    response = agent.run("Set a mystery in New York.")
+    response.raise_for_status()
+    if not isinstance(response.content, MovieScript):
+        raise ValueError("Expected a movie script matching the schema.")
+    print(response.content.model_dump_json(indent=2))

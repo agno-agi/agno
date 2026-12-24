@@ -1,7 +1,6 @@
 """Parse a movie script from CometAPI JSON mode."""
 
 from agno.agent import Agent
-from agno.models.cometapi import CometAPI
 from pydantic import BaseModel
 
 
@@ -15,6 +14,8 @@ class MovieScript(BaseModel):
 
 
 if __name__ == "__main__":
+    from agno.models.cometapi import CometAPI
+
     agent = Agent(
         model=CometAPI(id="gpt-5.2"),
         output_schema=MovieScript,
@@ -22,4 +23,8 @@ if __name__ == "__main__":
         instructions="Write a movie script and return a JSON object matching the schema.",
     )
 
-    agent.print_response("Generate a movie script about a time-traveling detective")
+    response = agent.run("Set a mystery in New York.")
+    response.raise_for_status()
+    if not isinstance(response.content, MovieScript):
+        raise ValueError("Expected a movie script matching the schema.")
+    print(response.content.model_dump_json(indent=2))

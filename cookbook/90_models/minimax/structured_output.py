@@ -1,7 +1,8 @@
-"""Parse a movie script from MiniMax JSON mode."""
+"""Request a JSON movie pitch from MiniMax and validate it with Pydantic."""
+
+import json
 
 from agno.agent import Agent
-from agno.models.minimax import MiniMax
 from pydantic import BaseModel, Field
 
 
@@ -15,11 +16,17 @@ class MovieScript(BaseModel):
 
 
 if __name__ == "__main__":
-    agent = Agent(
-        model=MiniMax(id="MiniMax-M3"),
-        output_schema=MovieScript,
-        use_json_mode=True,
-        instructions="Write a movie script and return a JSON object matching the schema.",
-    )
+    from agno.models.minimax import MiniMax
 
-    agent.print_response("New York")
+    # Ask for plain JSON without relying on provider-side schema enforcement.
+    agent = Agent(
+        model=MiniMax(id="MiniMax-M3", extra_body={"thinking": {"type": "disabled"}}),
+        instructions="Return only a JSON movie pitch matching this schema. "
+        + json.dumps(MovieScript.model_json_schema()),
+    )
+    response = agent.run("Set a mystery in New York.")
+    response.raise_for_status()
+    if not isinstance(response.content, str):
+        raise ValueError("Expected JSON text.")
+    script = MovieScript.model_validate_json(response.content)
+    print(script.model_dump_json(indent=2))

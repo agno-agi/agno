@@ -1,7 +1,6 @@
 """Turn a story idea into a typed movie script with Perplexity."""
 
 from agno.agent import Agent
-from agno.models.perplexity import Perplexity
 from pydantic import BaseModel, Field
 
 
@@ -15,10 +14,16 @@ class MovieScript(BaseModel):
 
 
 if __name__ == "__main__":
+    from agno.models.perplexity import Perplexity
+
     agent = Agent(
         model=Perplexity(id="sonar-pro"),
         output_schema=MovieScript,
         instructions="Write a movie script based on the requested setting or story idea.",
     )
 
-    agent.print_response("New York")
+    response = agent.run("Set a mystery in New York.")
+    response.raise_for_status()
+    if not isinstance(response.content, MovieScript):
+        raise ValueError("Expected a movie script matching the schema.")
+    print(response.content.model_dump_json(indent=2))

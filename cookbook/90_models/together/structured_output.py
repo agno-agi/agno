@@ -1,7 +1,8 @@
 """Parse a movie script from Together JSON mode."""
 
+from os import environ
+
 from agno.agent import Agent
-from agno.models.together import Together
 from pydantic import BaseModel, Field
 
 
@@ -15,11 +16,17 @@ class MovieScript(BaseModel):
 
 
 if __name__ == "__main__":
+    from agno.models.together import Together
+
     agent = Agent(
-        model=Together(id="meta-llama/Meta-Llama-3.1-8B-Instruct-Turbo"),
+        model=Together(id=environ["TOGETHER_STRUCTURED_MODEL_ID"]),
         output_schema=MovieScript,
         use_json_mode=True,
         instructions="Write a movie script and return a JSON object matching the schema.",
     )
 
-    agent.print_response("New York")
+    response = agent.run("Set a mystery in New York.")
+    response.raise_for_status()
+    if not isinstance(response.content, MovieScript):
+        raise ValueError("Expected a movie script matching the schema.")
+    print(response.content.model_dump_json(indent=2))

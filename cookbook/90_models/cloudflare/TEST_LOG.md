@@ -52,3 +52,11 @@ price-to-performance choice for each task.
 | Script | Status | Observed offline |
 | --- | --- | --- |
 | `structured_output.py` | PASS | Validated a sample movie script for both output modes. |
+
+### 2026-12-24 · [structured_output.py](structured_output.py) validation
+
+**Status:** PASS (offline)
+
+**Description:** Imported the script and used scripted replies in isolated development and demo interpreters. Both environments loaded the provider adapter. Intercepted SDK requests in the demo environment confirmed JSON object and JSON Schema formats. A simulated HTTP 404 propagated.
+
+**Result:** Validated JSON mode and structured output. Incomplete fields and simulated failures on either request raised errors. Live model access and provider behavior remain unverified.
