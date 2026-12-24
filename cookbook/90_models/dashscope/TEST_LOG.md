@@ -49,3 +49,11 @@ Each script imported without side effects and ran twice in isolated development 
 **Description:** Imported the script and used scripted replies in isolated development and demo interpreters. Both environments loaded the provider adapter. Intercepted SDK requests in the demo environment confirmed a JSON Schema format. A simulated HTTP 404 propagated.
 
 **Result:** A valid movie script printed as JSON. Incomplete fields and simulated model failures raised errors. Live model access and provider behavior remain unverified.
+
+## 2026-12-24 · Offline retrieval
+
+**Status:** PASS offline. Imported without credentials in both development and demo environments. Ran the scripts twice with network access blocked and deterministic model responses. Missing provider SDKs used substitutes. No live model, credentials, endpoint or billing checks.
+
+- `python cookbook/90_models/dashscope/knowledge_tools.py` — With fixed embeddings and a simulated tool call, hybrid LanceDB search returned both the capacity and projector notes.
+
+Retrieval ran in the development environment. The demo environment lacks LanceDB, so it only imported the retrieval examples.

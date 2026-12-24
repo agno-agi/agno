@@ -7,11 +7,11 @@ summaries until the script exits. These features can make extra model calls.
 from contextlib import closing
 from tempfile import TemporaryDirectory
 
-from agno.agent import Agent
-from agno.db.sqlite import SqliteDb
-from agno.models.meta import Llama
-
 if __name__ == "__main__":
+    from agno.agent import Agent
+    from agno.db.sqlite import SqliteDb
+    from agno.models.meta import Llama
+
     with (
         TemporaryDirectory() as directory,
         closing(SqliteDb(db_file=f"{directory}/chat.db")) as db,
@@ -33,11 +33,17 @@ if __name__ == "__main__":
         if summary:
             print(f"Lunch summary: {summary.summary}")
 
+        memories = agent.get_user_memories()
+        if not memories:
+            print(
+                "No preferences were saved. Check that the model can call memory tools."
+            )
+        for memory in memories or []:
+            print(f"Saved memory: {memory.memory}")
+
         # The dinner session can use personal memories without the lunch transcript.
         agent.print_response(
             "What do you remember about my food preferences? Suggest a dinner.",
             session_id="dinner",
             stream=True,
         )
-        for memory in agent.get_user_memories() or []:
-            print(f"Saved memory: {memory.memory}")

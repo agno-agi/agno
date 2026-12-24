@@ -39,30 +39,30 @@ python cookbook/90_models/lmstudio/tool_use.py
 python cookbook/90_models/lmstudio/structured_output.py
 ```
 
-### 7. Run Agent that uses storage
+### 7. Answer a follow-up from chat history
 
-The next three examples persist data in PostgreSQL. The storage example can also search the web.
-
-```shell
-uv pip install sqlalchemy 'psycopg[binary]' pgvector pypdf
-./cookbook/scripts/run_pgvector.sh
-```
+Change the workshop room and check the answer to the second prompt. The example keeps both turns in a temporary SQLite database.
 
 ```shell
+uv pip install sqlalchemy
 python cookbook/90_models/lmstudio/db.py
 ```
 
-### 8. Run Agent that uses knowledge
+### 8. Search a recipe
 
-This example downloads a PDF and stores vectors in the `lmstudio_recipes` table. The default OpenAI embedder needs `OPENAI_API_KEY` and can incur charges.
+Use a model that supports tool calls. The chat model runs locally. Set `OPENAI_API_KEY` for OpenAI embeddings. The embedder sends the recipe and the question to OpenAI and can incur charges. The script removes its LanceDB index on exit. Change the simmer time and check the answer.
 
 ```shell
+uv pip install lancedb
 python cookbook/90_models/lmstudio/knowledge.py
 ```
 
-### 9. Run Agent that uses memory
+### 9. Recall preferences in a new session
+
+Use a model that supports tool calls. Look for a saved lunch preference before the dinner suggestion. The temporary SQLite database lasts for this run.
 
 ```shell
+uv pip install sqlalchemy
 python cookbook/90_models/lmstudio/memory.py
 ```
 

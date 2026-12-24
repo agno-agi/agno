@@ -51,3 +51,13 @@ Each script imported without side effects and ran twice in isolated development 
 **Description:** Imported the script and used scripted replies in isolated development and demo interpreters. The optional SDK was unavailable. A stand-in model exercised the Agno and script logic.
 
 **Result:** A valid movie script printed as JSON. Incomplete fields and simulated model failures raised errors. Live model access and provider behavior remain unverified.
+
+## 2026-12-24 · Offline sessions and retrieval
+
+**Status:** PASS offline. Imported without credentials in both development and demo environments. Ran the scripts twice with network access blocked and deterministic model responses. Missing provider SDKs used substitutes. No live model, credentials, endpoint or billing checks.
+
+- `python cookbook/90_models/meta/llama_openai/knowledge.py` — Fixed embeddings and automatic context retrieval brought the 11-minute recipe and rice pairing from a temporary LanceDB index into the prompt.
+- `python cookbook/90_models/meta/llama_openai/memory.py` — Simulated memory extraction and summaries. The dinner session received the preference stored in SQLite without the lunch transcript.
+
+Retrieval ran in the development environment. The demo environment lacks LanceDB, so it only imported the retrieval examples.
+Session examples ran in both environments.

@@ -34,3 +34,14 @@ A Python 3.12 check used `runpy.run_path` to import each file and execute its ma
 **Description:** Imported the script and used scripted replies in isolated development and demo interpreters. Both environments loaded the provider adapter. Intercepted SDK requests in the demo environment confirmed a JSON Schema format. A simulated HTTP 404 propagated.
 
 **Result:** A valid movie script printed as JSON. Incomplete fields and simulated model failures raised errors. Live model access and provider behavior remain unverified.
+
+## 2026-12-24 · Offline sessions and retrieval
+
+**Status:** PASS offline. Imported without credentials in both development and demo environments. Ran the scripts twice with network access blocked and deterministic model responses. Missing provider SDKs used substitutes. No live model, credentials, endpoint or billing checks.
+
+- `python cookbook/90_models/lmstudio/db.py` — The follow-up included the Cedar room and time from the first turn. The temporary SQLite session contained two turns.
+- `python cookbook/90_models/lmstudio/knowledge.py` — Fixed embeddings and a simulated search tool call brought the 11-minute recipe and rice pairing from a temporary LanceDB index into the prompt.
+- `python cookbook/90_models/lmstudio/memory.py` — Simulated memory extraction and summaries. The dinner session received the preference stored in SQLite without the lunch transcript.
+
+Retrieval ran in the development environment. The demo environment lacks LanceDB, so it only imported the retrieval examples.
+Session examples ran in both environments.

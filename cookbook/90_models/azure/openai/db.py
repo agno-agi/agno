@@ -6,11 +6,11 @@ Install sqlalchemy. Both turns share a temporary database for this run.
 from contextlib import closing
 from tempfile import TemporaryDirectory
 
-from agno.agent import Agent
-from agno.db.sqlite import SqliteDb
-from agno.models.azure import AzureOpenAI
-
 if __name__ == "__main__":
+    from agno.agent import Agent
+    from agno.db.sqlite import SqliteDb
+    from agno.models.azure import AzureOpenAI
+
     with (
         TemporaryDirectory() as directory,
         closing(SqliteDb(db_file=f"{directory}/chat.db")) as db,

@@ -60,3 +60,11 @@ Each script imported without side effects and ran twice in isolated development 
 **Description:** Imported the script and used scripted replies in isolated development and demo interpreters. The optional SDK was unavailable. A stand-in model exercised the Agno and script logic.
 
 **Result:** Validated synchronous and asynchronous calls. Incomplete fields and simulated failures on either request raised errors. No search was performed. Live model access and provider behavior remain unverified.
+
+## 2026-12-24 · Offline sessions
+
+**Status:** PASS offline. Imported without credentials in both development and demo environments. Ran the scripts twice with network access blocked and deterministic model responses. Missing provider SDKs used substitutes. No live model, credentials, endpoint or billing checks.
+
+- `python cookbook/90_models/mistral/memory.py` — Simulated memory extraction and summaries. The dinner session received the preference stored in SQLite without the lunch transcript.
+
+Session examples ran in both environments.

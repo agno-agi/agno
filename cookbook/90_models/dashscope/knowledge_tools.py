@@ -1,19 +1,20 @@
 """Use DashScope knowledge tools to check a workshop booking.
 
+Install lancedb and tantivy for hybrid search.
 Set DASHSCOPE_API_KEY and OPENAI_API_KEY. Both model and embedding
 requests can incur charges. The local index is temporary.
 """
 
 from tempfile import TemporaryDirectory
 
-from agno.agent import Agent
-from agno.knowledge.embedder.openai import OpenAIEmbedder
-from agno.knowledge.knowledge import Knowledge
-from agno.models.dashscope import DashScope
-from agno.tools.knowledge import KnowledgeTools
-from agno.vectordb.lancedb import LanceDb, SearchType
-
 if __name__ == "__main__":
+    from agno.agent import Agent
+    from agno.knowledge.embedder.openai import OpenAIEmbedder
+    from agno.knowledge.knowledge import Knowledge
+    from agno.models.dashscope import DashScope
+    from agno.tools.knowledge import KnowledgeTools
+    from agno.vectordb.lancedb import LanceDb, SearchType
+
     with TemporaryDirectory() as directory:
         knowledge = Knowledge(
             vector_db=LanceDb(
@@ -31,6 +32,10 @@ if __name__ == "__main__":
             name="Projectors",
             text_content="Cedar Studio has a projector. Birch Studio needs a portable projector.",
         )
+        if knowledge.vector_db.get_count() < 2:
+            raise RuntimeError(
+                "Check the embedding configuration. The index is incomplete."
+            )
 
         agent = Agent(
             model=DashScope(id="qwen-plus"),

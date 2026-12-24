@@ -11,13 +11,12 @@ source ~/.venvs/aienv/bin/activate
 
 ### 2. Export environment variables
 
-Navigate to the AzureOpenAI on the [Azure Portal](https://portal.azure.com/) and create a service. Then, using the Azure AI Foundry portal, create a deployment and set your environment variables.
+Use your Azure resource endpoint and the name of your chat deployment for the history and knowledge examples. The chat adapter reads `AZURE_OPENAI_DEPLOYMENT`. The Responses API example below uses its own deployment setting. Calls to Azure can incur charges.
 
 ```shell
 export AZURE_OPENAI_API_KEY=***
-export AZURE_OPENAI_ENDPOINT="https://<your-resource-name>.openai.azure.com/openai/deployments/<your-deployment-name>"
-export AZURE_API_VERSION="2024-10-21"  # Optional
-export AZURE_DEPLOYMENT=***  # Optional
+export AZURE_OPENAI_ENDPOINT="https://<your-resource-name>.openai.azure.com"
+export AZURE_OPENAI_DEPLOYMENT="your-chat-deployment-name"
 ```
 
 ### 3. Install libraries

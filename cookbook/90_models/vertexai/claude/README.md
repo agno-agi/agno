@@ -14,7 +14,7 @@ source ~/.venvs/aienv/bin/activate
 ### 2. Export your environment variables
 
 ```shell
-export GOOGLE_CLOUD_PROJECT=your-project-id
+export ANTHROPIC_VERTEX_PROJECT_ID=your-project-id
 export CLOUD_ML_REGION=your-region
 ```
 
@@ -24,12 +24,10 @@ export CLOUD_ML_REGION=your-region
 gcloud auth application-default login
 ```
 
-or
-
 ### 4. Install libraries
 
 ```shell
-uv pip install -U anthropic ddgs duckdb agno
+uv pip install -U "anthropic[vertex]" ddgs duckdb agno
 ```
 
 ### 5. Run basic Agent
@@ -103,7 +101,7 @@ python cookbook/90_models/vertexai/claude/adaptive_thinking.py
 from agno.models.vertexai.claude import Claude
 
 model = Claude(
-    id="claude-sonnet-4-6@20250514",
+    id="claude-sonnet-4-6",
     max_tokens=4096,
     thinking={"type": "adaptive"},
     output_config={"effort": "high"},

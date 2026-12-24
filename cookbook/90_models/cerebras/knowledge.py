@@ -6,13 +6,13 @@ Both the model and embedding calls may incur charges.
 
 from tempfile import TemporaryDirectory
 
-from agno.agent import Agent
-from agno.knowledge.embedder.openai import OpenAIEmbedder
-from agno.knowledge.knowledge import Knowledge
-from agno.models.cerebras import Cerebras
-from agno.vectordb.lancedb import LanceDb
-
 if __name__ == "__main__":
+    from agno.agent import Agent
+    from agno.knowledge.embedder.openai import OpenAIEmbedder
+    from agno.knowledge.knowledge import Knowledge
+    from agno.models.cerebras import Cerebras
+    from agno.vectordb.lancedb import LanceDb
+
     with TemporaryDirectory() as directory:
         knowledge = Knowledge(
             vector_db=LanceDb(
@@ -29,13 +29,20 @@ if __name__ == "__main__":
                 "before adding lime zest. Serve with jasmine rice."
             ),
         )
+        if knowledge.vector_db.get_count() < 1:
+            raise RuntimeError(
+                "Check the embedding configuration. The index is incomplete."
+            )
 
         agent = Agent(
             model=Cerebras(id="gpt-oss-120b"),
             knowledge=knowledge,
             add_knowledge_to_context=True,
             search_knowledge=False,
-            instructions="Answer from the recipe notes and mention any missing details.",
+            instructions="""\
+Use only the supplied recipe notes.
+If a detail is missing, say so instead of guessing.
+""",
         )
 
         agent.print_response(

@@ -60,9 +60,9 @@ python cookbook/90_models/perplexity/decisions_agent.py
 
 ## Memory across sessions
 
-The agent uses saved preferences from one session in another. Memories and summaries can trigger extra model calls. The temporary SQLite database is removed when the script exits.
+Set `PERPLEXITY_API_KEY` for chat and summaries and `OPENAI_API_KEY` for memory extraction. Sonar answers the user. A separate OpenAI model receives the conversation and calls the tools that write memories. Both services can incur charges. Look for a saved lunch preference before the dinner suggestion. The temporary SQLite database is removed when the script exits.
 
 ```shell
-uv pip install sqlalchemy
+uv pip install sqlalchemy openai
 python cookbook/90_models/perplexity/memory.py
 ```

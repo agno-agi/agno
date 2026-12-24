@@ -7,14 +7,14 @@ Both the model and embedding calls may incur charges.
 import asyncio
 from tempfile import TemporaryDirectory
 
-from agno.agent import Agent
-from agno.knowledge.embedder.azure_openai import AzureOpenAIEmbedder
-from agno.knowledge.knowledge import Knowledge
-from agno.models.azure import AzureOpenAI
-from agno.vectordb.lancedb import LanceDb
-
 
 async def main() -> None:
+    from agno.agent import Agent
+    from agno.knowledge.embedder.azure_openai import AzureOpenAIEmbedder
+    from agno.knowledge.knowledge import Knowledge
+    from agno.models.azure import AzureOpenAI
+    from agno.vectordb.lancedb import LanceDb
+
     with TemporaryDirectory() as directory:
         knowledge = Knowledge(
             vector_db=LanceDb(
@@ -31,13 +31,20 @@ async def main() -> None:
                 "before adding lime zest. Serve with jasmine rice."
             ),
         )
+        if await knowledge.vector_db.async_get_count() < 1:
+            raise RuntimeError(
+                "Check the embedding configuration. The index is incomplete."
+            )
 
         agent = Agent(
             model=AzureOpenAI(id="gpt-5.2"),
             knowledge=knowledge,
             add_knowledge_to_context=True,
             search_knowledge=False,
-            instructions="Answer from the recipe notes and mention any missing details.",
+            instructions="""\
+Use only the supplied recipe notes.
+If a detail is missing, say so instead of guessing.
+""",
         )
 
         await agent.aprint_response(

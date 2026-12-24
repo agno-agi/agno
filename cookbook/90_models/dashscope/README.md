@@ -63,7 +63,7 @@ For more information about Qwen models and capabilities, visit:
 Set `OPENAI_API_KEY` for embeddings and `DASHSCOPE_API_KEY` for the model. Both services can incur charges. The agent searches two short notes in a temporary LanceDB index that is removed on exit.
 
 ```shell
-uv pip install lancedb
+uv pip install lancedb tantivy
 python cookbook/90_models/dashscope/knowledge_tools.py
 ```
 

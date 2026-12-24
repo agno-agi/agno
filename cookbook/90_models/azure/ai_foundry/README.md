@@ -17,10 +17,11 @@ source ~/.venvs/aienv/bin/activate
 
 ### 2. Export environment variables
 
-Navigate to the Azure AI Foundry on the [Azure Portal](https://portal.azure.com/) and create a service. Then, using the Azure AI Foundry portal, create a deployment and set your environment variables.
+Use an existing classic chat deployment that supports streaming. Set `AZURE_FOUNDRY_DEPLOYMENT` to the deployment name for history and knowledge examples. Requests can incur charges.
 
 ```shell
 export AZURE_API_KEY=***
+export AZURE_FOUNDRY_DEPLOYMENT="your-chat-deployment-name"
 export AZURE_ENDPOINT="https://<your-host-name>.services.ai.azure.com/models"
 export AZURE_API_VERSION="2024-05-01-preview"
 ```

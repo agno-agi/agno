@@ -90,3 +90,14 @@ Each script imported without side effects and ran twice in isolated development 
 **Description:** Imported the script and used scripted replies in isolated development and demo interpreters. The demo environment loaded the provider adapter. Development used a stand-in for the missing SDK.
 
 **Result:** Validated JSON mode and structured output. Incomplete fields and simulated failures on either request raised errors. Live model access and provider behavior remain unverified.
+
+## 2026-12-24 · Offline sessions and retrieval
+
+**Status:** PASS offline. Imported without credentials in both development and demo environments. Ran the scripts twice with network access blocked and deterministic model responses. Missing provider SDKs used substitutes. No live model, credentials, endpoint or billing checks.
+
+- `python cookbook/90_models/litellm/db.py` — The follow-up included the Cedar room and time from the first turn. The temporary SQLite session contained two turns.
+- `python cookbook/90_models/litellm/knowledge.py` — Fixed embeddings and automatic context retrieval brought the 11-minute recipe and rice pairing from a temporary LanceDB index into the prompt.
+- `python cookbook/90_models/litellm/memory.py` — The second prompt included the opening of the story. Both turns printed the stored conversation from InMemoryDb.
+
+Retrieval ran in the development environment. The demo environment lacks LanceDB, so it only imported the retrieval examples.
+Session examples ran in both environments.

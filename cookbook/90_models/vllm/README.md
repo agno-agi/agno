@@ -108,14 +108,17 @@ python cookbook/90_models/vllm/structured_output.py
 
 The second example prints a movie script as JSON. Change the story idea to try a different plot.
 
-[Code generation](code_generation.py) uses DeepSeek Coder. [Memory](memory.py) uses Phi-3 and stores memories and summaries in PostgreSQL. Serve the model named in each script first. [Chat history](db.py) writes to PostgreSQL and can search the web. [Retry](retry.py) sends an invalid model ID intentionally.
+[Code generation](code_generation.py) uses DeepSeek Coder. Serve the model named in the script first.
 
-For storage examples, install the extra dependencies and start PostgreSQL.
+[Chat history](db.py) recalls a workshop room in the same session. [Memory](memory.py) saves a lunch preference for a second session. Both use the Qwen model served above and remove their temporary SQLite databases on exit. Enable tool calling for memory.
 
 ```shell
-uv pip install sqlalchemy 'psycopg[binary]' ddgs
-./cookbook/scripts/run_pgvector.sh
+uv pip install sqlalchemy
+python cookbook/90_models/vllm/db.py
+python cookbook/90_models/vllm/memory.py
 ```
+
+[Retry](retry.py) takes the served model ID. Run `python cookbook/90_models/vllm/retry.py Qwen/Qwen2.5-7B-Instruct`. Add `--no-retries` to disable Agno’s retries.
 
 ### Embeddings
 

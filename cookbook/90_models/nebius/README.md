@@ -1,6 +1,6 @@
 # Nebius
 
-Set `NEBIUS_API_KEY` for the model. Requests may incur charges. Install the Python packages and run the examples from the repository root.
+Set `NEBIUS_API_KEY` for authentication and `NEBIUS_MODEL_ID` to an available chat model in your Nebius account. Requests may incur charges. Install the Python packages and run the examples from the repository root.
 
 ```shell
 uv pip install agno openai lancedb sqlalchemy

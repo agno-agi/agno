@@ -1,18 +1,21 @@
 """Ask Azure AI Foundry about a recipe stored in a temporary LanceDB index.
 
+Set AZURE_FOUNDRY_DEPLOYMENT to an existing classic deployment.
 Install lancedb. Configure the Azure OpenAI embedder for text-embedding-3-small.
 Both the model and embedding calls may incur charges.
 """
 
+from os import environ
 from tempfile import TemporaryDirectory
 
-from agno.agent import Agent
-from agno.knowledge.embedder.azure_openai import AzureOpenAIEmbedder
-from agno.knowledge.knowledge import Knowledge
-from agno.models.azure import AzureAIFoundry
-from agno.vectordb.lancedb import LanceDb
-
 if __name__ == "__main__":
+    from agno.agent import Agent
+    from agno.knowledge.embedder.azure_openai import AzureOpenAIEmbedder
+    from agno.knowledge.knowledge import Knowledge
+    from agno.models.azure import AzureAIFoundry
+    from agno.vectordb.lancedb import LanceDb
+
+    model = AzureAIFoundry(id=environ["AZURE_FOUNDRY_DEPLOYMENT"])
     with TemporaryDirectory() as directory:
         knowledge = Knowledge(
             vector_db=LanceDb(
@@ -29,13 +32,20 @@ if __name__ == "__main__":
                 "before adding lime zest. Serve with jasmine rice."
             ),
         )
+        if knowledge.vector_db.get_count() < 1:
+            raise RuntimeError(
+                "Check the embedding configuration. The index is incomplete."
+            )
 
         agent = Agent(
-            model=AzureAIFoundry(id="Cohere-command-r-08-2024"),
+            model=model,
             knowledge=knowledge,
             add_knowledge_to_context=True,
             search_knowledge=False,
-            instructions="Answer from the recipe notes and mention any missing details.",
+            instructions="""\
+Use only the supplied recipe notes.
+If a detail is missing, say so instead of guessing.
+""",
         )
 
         agent.print_response(

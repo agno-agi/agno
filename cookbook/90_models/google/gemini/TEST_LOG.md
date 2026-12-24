@@ -105,3 +105,13 @@ Each script imported without side effects and ran twice in isolated development 
 **Description:** Imported the script and checked the command line in isolated development and demo interpreters. Both environments loaded the provider adapter.
 
 **Result:** A first-attempt success and terminal 400 and 404 errors each made one invocation. A 429 and 503 recovered on the third attempt. Four 503s exhausted the retry budget with simulated waits of one, two and four seconds. With `--no-retries`, the first 503 propagated. No provider or server was contacted.
+
+## 2026-12-24 · Offline sessions and retrieval
+
+**Status:** PASS offline. Imported without credentials in both development and demo environments. Ran the scripts twice with network access blocked and deterministic model responses. Missing provider SDKs used substitutes. No live model, credentials, endpoint or billing checks.
+
+- `python cookbook/90_models/google/gemini/db.py` — The follow-up included the Cedar room and time from the first turn. The temporary SQLite session contained two turns.
+- `python cookbook/90_models/google/gemini/knowledge.py` — Fixed embeddings and automatic context retrieval brought the 11-minute recipe and rice pairing from a temporary LanceDB index into the prompt.
+
+Retrieval ran in the development environment. The demo environment lacks LanceDB, so it only imported the retrieval examples.
+Session examples ran in both environments.

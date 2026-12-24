@@ -51,7 +51,9 @@ Both requests use the same movie script schema. The first requests a JSON object
 python cookbook/90_models/litellm/structured_output.py
 ```
 
-### 7. Run Agent that uses memory
+### 7. Inspect messages in memory
+
+The story continues in a second turn. Compare the two printed conversation histories. Closing the script discards the session.
 
 ```shell
 python cookbook/90_models/litellm/memory.py
