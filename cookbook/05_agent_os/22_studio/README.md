@@ -14,7 +14,7 @@ Registry/Components HTTP contracts.
 | `studio_tools_agent.py` | Serve a Studio Agent beside code-defined Agents and create a published component over HTTP as an owning user. |
 | `studio_hitl_agent.py` | Resolve structured feedback, free-text input, and confirmation pauses in a console process. |
 | `studio_hitl_agent_os.py` | Resolve the same pauses through AgentOS run and continuation endpoints. |
-| `registry_and_components.py` | Read `GET /registry` and complete a component lifecycle over the Components API: draft, guarded append, publish, archive, restore. |
+| `registry_and_components.py` | Discover a registered model and publish a draft agent on a local server. |
 | `inline_output_schema.py` | Attach a plain JSON Schema to a Studio-built Agent, load it back as a Pydantic model, run it for a typed result, and read a refusal. |
 | `studio_runner_dispatcher.py` | Dispatch Studio-built components from a runner-only Agent with `StudioRunnerTools`. |
 | `studio_runner_direct.py` | Call the runner's list/run tools directly and observe the registry guard's refusal. |
@@ -311,30 +311,20 @@ create writes a draft that `publish_component` would make live.
 
 ## Registry and Components APIs
 
-Start the catalog server:
+[Publish a draft](registry_and_components.py) on a local server. Use a disposable working directory for the database if you already have data at `tmp/registry_components.db`. This demo needs no API key. The server persists a new component on every client run.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/22_studio/registry_and_components.py
+uv pip install -e 'libs/agno[os,sqlite]' openai httpx
+python cookbook/05_agent_os/22_studio/registry_and_components.py
 ```
 
-Run its live lifecycle client:
+In another terminal, leave `AGENT_OS_BASE_URL` unset and run the client.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/22_studio/registry_and_components.py --demo
+python cookbook/05_agent_os/22_studio/registry_and_components.py --demo
 ```
 
-The two surfaces have different ownership:
-
-- `GET /registry` describes live, code-defined tools, models, databases,
-  schemas, functions, learning machines, and reusable components. It is read-only and supports
-  `resource_type`, partial `name`, `page`, and `limit` filters.
-- `/components` owns persisted component metadata and versioned configuration.
-  The demo executes `POST /components` (a draft), a refused
-  `POST /agents/{id}/runs` (drafts are not dispatchable until published), a
-  guarded `POST /components/{id}/configs` append, a publish via
-  `PATCH /components/{id}/configs/{version}`, `PATCH /components/{id}`,
-  `DELETE /components/{id}` (an archive), and
-  `POST /components/{id}/restore`.
+The client reads `GET /registry` to find registered models. It creates a draft using `POST /components`, publishes version 1 and reads back the current configuration. Look for the component ID and `1 (published)`. Change the instructions to publish another sample and compare the IDs. Stop the server with Ctrl+C.
 
 Every mutating `/components` body accepts an optional
 `guard: {latest_version, current_version}`; when present the write is

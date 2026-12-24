@@ -231,3 +231,13 @@ Imported without creating files in both development and demo environments. Ran w
 **Status:** PASS (offline)
 
 **Result:** Ran the in-process HTTP demo and checked version 1 and its owner. A second user could read the published agent after restart.
+
+### registry_and_components.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/05_agent_os/22_studio/registry_and_components.py` using temporary SQLite, both through the local app and over loopback in each environment.
+
+**Result:** The client found the registered model and promoted a new draft to current version 1. Repeated invocations produced distinct component IDs. No provider calls. Separate regression checks covered draft dispatch, version conflicts and restore.
+
+---
