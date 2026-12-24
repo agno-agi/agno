@@ -27,6 +27,14 @@ Use an up-to-date Google SDK. Preview agent availability varies by account. Leav
 | `document_processing.py` | PDF document processing |
 | `structured_output.py` | Structured JSON output with Pydantic schemas |
 
+## Follow one conversation
+
+Run [multi_turn.py](multi_turn.py) and check whether the second answer recalls Alice's hobby and the third suggests a suitable destination. Agno keeps the session in memory for this process. Google stores the interaction history. The three requests can incur charges.
+
+```bash
+python cookbook/90_models/google/gemini_interactions/multi_turn.py
+```
+
 ## Usage
 
 ```python

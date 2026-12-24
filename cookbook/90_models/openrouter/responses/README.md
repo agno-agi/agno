@@ -9,6 +9,15 @@ python cookbook/90_models/openrouter/responses/stream.py
 
 [Stream an answer](stream.py) with reasoning enabled. Check the train arrival time against 11:40, then change the journey length.
 
+## Try one request
+
+[Basic reasoning](basic.py) asks for the meeting start time. Check the result against 13:35. Choose either command for a single request.
+
+```sh
+python cookbook/90_models/openrouter/responses/basic.py
+python cookbook/90_models/openrouter/responses/basic.py --async
+```
+
 ## Configure fallback models
 
 ```sh

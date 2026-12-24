@@ -145,3 +145,11 @@ All listed scripts imported without credentials in both the development and demo
 | [vertexai.py](vertexai.py) | PASS offline | Verified Vertex AI routing using test credentials. |
 | [vertexai_with_credentials.py](vertexai_with_credentials.py) | PASS offline | A fake credential loader received the requested scope and file path. Checked project and global location. No credential file was read. |
 | [video_input_youtube.py](video_input_youtube.py) | PASS offline | Verified that Gemini received a YouTube URI. No video was fetched. |
+
+### url_context.py · 2026-12-24
+
+**Status:** PASS (offline)
+
+**Description:** Inspected Gemini request parameters in development and demo using simulated SDK responses.
+
+**Result:** Both runs in each environment enabled URL context and supplied both recipe URLs. No network access. Recipe availability and live responses remain unverified.

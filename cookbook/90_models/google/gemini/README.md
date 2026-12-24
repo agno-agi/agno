@@ -145,7 +145,9 @@ This puzzle uses a token budget on Gemini 2.5 Pro. Try a larger budget and compa
 python cookbook/90_models/google/gemini/agent_with_thinking_budget.py
 ```
 
-### 13. Run agent with URL context
+### 13. Compare recipes with URL context
+
+Check the reported cooking times and ingredients against both pages. Google fetches public URLs, and access to a page can change.
 
 ```shell
 python cookbook/90_models/google/gemini/url_context.py

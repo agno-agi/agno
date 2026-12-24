@@ -230,3 +230,11 @@ All listed scripts imported without credentials in both the development and demo
 | [antigravity_multi_turn.py](antigravity_multi_turn.py) | PASS offline | Three requests chained the previous interaction IDs and reused one environment. SQLite closed and disappeared. Missing IDs and a failed second request stopped the run. |
 | [antigravity_streaming.py](antigravity_streaming.py) | PASS offline | Both the synchronous and asynchronous streams consumed simulated interaction events. |
 | [deep_research_file_search.py](deep_research_file_search.py) | PASS offline | Verified File Search, Google Search and URL Context together, background polling and cleanup of only the new store. Checked missing input, upload failure, indexing error, timeout and model error. |
+
+### multi_turn.py · 2026-12-24
+
+**Status:** PASS (offline)
+
+**Description:** Ran twice in development and demo with simulated Google SDK results.
+
+**Result:** The second and third requests included the preceding interaction ID and omitted the original prompt. Both runs started cleanly and left no files. No live calls.

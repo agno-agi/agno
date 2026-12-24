@@ -1,34 +1,21 @@
-"""Basic example using OpenRouter with the Responses API.
+"""Use OpenRouter Responses with reasoning enabled. Pass --async to try the async call."""
 
-OpenRouter's Responses API (beta) provides OpenAI-compatible access to multiple
-AI models through a unified interface.
-
-Requirements:
-- Set OPENROUTER_API_KEY environment variable
-"""
-
+import argparse
 import asyncio
 
 from agno.agent import Agent
 from agno.models.openrouter import OpenRouterResponses
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=OpenRouterResponses(id="openai/gpt-oss-20b", reasoning={"enabled": True}),
-    markdown=True,
-)
-
-# Print the response in the terminal
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Sync ---
-    agent.print_response("Share a 2 sentence horror story")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--async", dest="use_async", action="store_true")
+    args = parser.parse_args()
 
-    # --- Async ---
-    asyncio.run(agent.aprint_response("Share a 2 sentence horror story"))
+    agent = Agent(
+        model=OpenRouterResponses(id="openai/gpt-oss-20b", reasoning={"enabled": True}),
+    )
+    question = "A meeting lasts 45 minutes and ends at 14:20. When did it start?"
+    if args.use_async:
+        asyncio.run(agent.aprint_response(question))
+    else:
+        agent.print_response(question)
