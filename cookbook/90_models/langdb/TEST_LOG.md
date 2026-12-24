@@ -1,5 +1,15 @@
 # TEST_LOG
 
+## 2026-12-24 · Offline provider examples
+
+Imported each script without credentials and ran it twice with fixtures in both Python environments. No live requests. The OpenAI client serialized requests and received simulated HTTP responses.
+
+| Script | Status | Observed offline |
+| --- | --- | --- |
+| [data_analyst.py](data_analyst.py) | PASS | DuckDB returned 8 and Cloud Station at 9 with external access off and settings locked. |
+| [finance_agent.py](finance_agent.py) | PASS | Checked the fundamentals tool with synthetic TSLA data and no price tool. |
+| [web_search.py](web_search.py) | PASS | The LangDB request included only web search. The agent received the search result. |
+
 ### 2026-12-24 · `retry.py`
 
 **PASS** for [offline retry checks](../TEST_LOG.md). Import made no request. HTTP 400 and 404 stopped immediately, transient failures recovered, and repeated 503s exhausted three retries. The check used the provider model class with simulated responses. No live calls.

@@ -1,11 +1,10 @@
 # Moonshot
 
-Cookbook examples for `cookbook/90_models/moonshot`.
+Set `MOONSHOT_API_KEY` for Kimi K3. This example uses low reasoning effort for a short tool call. Model requests can incur charges. The search tool sends queries to a web search service. Run from the repository root and check the dates against the two linked sources.
 
-Run examples with:
-
-```bash
-.venvs/demo/bin/python cookbook/90_models/moonshot/<example>.py
+```shell
+uv pip install agno openai ddgs
+python cookbook/90_models/moonshot/tool_use.py
 ```
 
 ## Reasoning

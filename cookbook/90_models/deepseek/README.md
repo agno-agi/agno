@@ -21,7 +21,7 @@ While thinking mode is active, `temperature`, `top_p`, `presence_penalty` and
 
 ### Deprecated model ids
 
-The legacy ids still work and route server-side, but you should migrate:
+DeepSeek [announced retirement](https://api-docs.deepseek.com/news/news260424/) of the earlier names. Use the current IDs for new scripts.
 
 | Legacy id | Maps to |
 |---|---|
@@ -40,7 +40,7 @@ source ~/.venvs/aienv/bin/activate
 ### 2. Export your `DEEPSEEK_API_KEY`
 
 ```shell
-export DEEPSEEK_API_KEY=***
+export DEEPSEEK_API_KEY="your-api-key"
 ```
 
 ### 3. Install libraries
@@ -50,6 +50,8 @@ uv pip install -U openai ddgs duckdb yfinance agno
 ```
 
 ## Examples
+
+Model requests may incur charges. Check the safety rule at each river crossing in the puzzle. In the tool example, look for Birch, a room with 24 seats for a group of 36.
 
 ```shell
 # Basic agent (sync, async, streaming)

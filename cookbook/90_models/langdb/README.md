@@ -9,11 +9,15 @@ python3 -m venv ~/.venvs/aienv
 source ~/.venvs/aienv/bin/activate
 ```
 
-### 2. Export your `LANGDB_API_KEY` and `LANGDB_PROJECT_ID`
+### 2. Configure your project
+
+Use the exact ID of a model with tool calling enabled in your project for `web_search.py`, `data_analyst.py` and `finance_agent.py`. Agno adds the project ID and `/v1` to the host. Requests can incur charges.
 
 ```shell
-export LANGDB_API_KEY=***
-export LANGDB_PROJECT_ID=***
+export LANGDB_API_KEY="your-api-key"
+export LANGDB_PROJECT_ID="your-project-id"
+export LANGDB_API_BASE_URL="https://api.langdb.ai"
+export LANGDB_MODEL_ID="your-enabled-tool-capable-model"
 ```
 
 ### 3. Install libraries
@@ -36,7 +40,7 @@ python cookbook/90_models/langdb/basic.py
 python cookbook/90_models/langdb/agent.py
 ```
 
-- Web Search Agent
+Search for two recent headlines from France. Check the dates and links returned by the search tool.
 
 ```shell
 python cookbook/90_models/langdb/web_search.py
@@ -48,7 +52,7 @@ The data analyst uses a temporary DuckDB connection with external file access di
 python cookbook/90_models/langdb/data_analyst.py
 ```
 
-- Finance Agent
+Fetch TSLA fundamentals from Yahoo Finance. Check that missing fields appear as unavailable. Try another ticker.
 
 ```shell
 python cookbook/90_models/langdb/finance_agent.py

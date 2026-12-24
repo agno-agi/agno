@@ -1,5 +1,14 @@
 # TEST_LOG
 
+## 2026-12-24 · Offline provider examples
+
+Imported each script without credentials and ran it twice with fixtures in both Python environments. No live requests. The OpenAI client serialized requests and received simulated HTTP responses.
+
+| Script | Status | Observed offline |
+| --- | --- | --- |
+| [reasoning_agent.py](reasoning_agent.py) | PASS | The HTTP fixture received the river puzzle and streamed a reply. |
+| [thinking_tool_calls.py](thinking_tool_calls.py) | PASS | The second call received Birch and returned 24. The next request retained reasoning from the earlier steps. |
+
 Tested against the DeepSeek V4 API (`DEEPSEEK_API_KEY` set) on 2026-05-29.
 
 ### basic.py

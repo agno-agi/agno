@@ -21,3 +21,12 @@ Set `OPENAI_API_KEY` for the OpenAI embedder. Embedding and model requests can i
 ```shell
 python cookbook/90_models/cerebras_openai/knowledge.py
 ```
+
+## Search with GPT-OSS
+
+Use the OpenAI-compatible Cerebras endpoint to find two recent headlines from France. The search tool sends queries to a web search service. Compare the dates with the linked sources, then try another country.
+
+```shell
+uv pip install ddgs
+python cookbook/90_models/cerebras_openai/oss_gpt.py
+```

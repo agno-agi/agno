@@ -1,5 +1,13 @@
 # TEST_LOG
 
+## 2026-12-24 · Offline provider examples
+
+Imported each script without credentials and ran it twice with fixtures in both Python environments. No live requests. The OpenAI client serialized requests and received simulated HTTP responses. The sibling native provider SDK was unavailable, so its imports used stand-ins.
+
+| Script | Status | Observed offline |
+| --- | --- | --- |
+| [oss_gpt.py](oss_gpt.py) | PASS | Search results returned to the agent over a simulated OpenAI stream. |
+
 Tested 2026-08-31 against `gpt-oss-120b`, agno @ main (1b7800746), with a live
 `CEREBRAS_API_KEY` (and `OPENAI_API_KEY` for the embedder) and Postgres started
 via `cookbook/scripts/run_pgvector.sh`. `oss_gpt.py` was not run.

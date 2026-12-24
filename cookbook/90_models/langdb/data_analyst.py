@@ -1,11 +1,14 @@
 """Have LangDB calculate a movie rating from a small DuckDB table."""
 
-import duckdb
+from os import environ
+
 from agno.agent import Agent
 from agno.models.langdb import LangDB
-from agno.tools.duckdb import DuckDbTools
 
 if __name__ == "__main__":
+    import duckdb
+    from agno.tools.duckdb import DuckDbTools
+
     # Keep queries in memory and disable access to external files and URLs.
     with duckdb.connect(
         config={"enable_external_access": "false", "lock_configuration": "true"}
@@ -17,7 +20,7 @@ if __name__ == "__main__":
             ) AS sample(title, rating)
         """)
         agent = Agent(
-            model=LangDB(id="llama3-1-70b-instruct-v1.0"),
+            model=LangDB(id=environ["LANGDB_MODEL_ID"]),
             tools=[DuckDbTools(connection=connection, include_tools=["run_query"])],
         )
         agent.print_response(
