@@ -139,3 +139,17 @@ Each script imported without side effects and ran twice in isolated development 
 - `python cookbook/90_models/xai/live_search_agent.py` — The Responses request enabled hosted search. Tested a returned citation URL and the no-citation fallback.
 - `python cookbook/90_models/xai/live_search_agent_stream.py` — The Responses stream supplied a text delta and a citation annotation. Both appeared in the output.
 - `python cookbook/90_models/xai/reasoning_agent.py` — Ran the local planning and analysis tools and five simulated finance lookups. Checked the printed list of tool names.
+
+## 2026-12-24 · Provider guides
+
+Development and demo environments both passed the imports and commands below with local responses, a temporary working directory and network access blocked. The command format is `python cookbook/90_models/xai/FILE.py` with one option combination per run. Direct runs can incur charges. The tests used the OpenAI SDK with intercepted xAI requests and local search and quote fixtures. No remote image was fetched. Credentials, live data, provider access and response quality remain unverified.
+
+| Script | Modes checked | Status | Observed offline |
+| --- | --- | --- | --- |
+| [basic.py](basic.py) | default, `--stream`, `--async`, `--async --stream` | PASS | One request per invocation across all four modes. |
+| [tool_use.py](tool_use.py) | default, `--stream`, `--async`, `--async --stream` | PASS | All four modes called web search and supplied the result to the model. |
+| [image_search.py](image_search.py) | default, `--jpeg path/to/landmark.jpg` | PASS | Both the public URL and a local JPEG reached the request. Both paths exercised the web tool. The URL was never fetched. |
+| [structured_output.py](structured_output.py) | default | PASS | The response parsed into a MovieScript. |
+| [reasoning_agent.py](reasoning_agent.py) | default | PASS | Planning, quote and analysis tools ran. The quoted value reached the next request. |
+| [live_search_agent.py](live_search_agent.py) | default, `--x-search` | PASS | The Responses endpoint received web search alone and with X search enabled. The citation appeared in the output. |
+| [live_search_agent_stream.py](live_search_agent_stream.py) | default, `--x-search` | PASS | Both tool selections used the Responses stream. The fixture citation reached the terminal. |

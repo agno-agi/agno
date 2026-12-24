@@ -1,65 +1,61 @@
 # xAI Cookbook
 
-> Note: Fork and clone this repository if needed
+Run from the Agno repository root in an activated environment. Set `XAI_API_KEY` for an account with access to the model you choose. Model requests and hosted tools can incur charges.
 
-### 1. Create and activate a virtual environment
+## Ask for one story
 
-```shell
-python3 -m venv ~/.venvs/aienv
-source ~/.venvs/aienv/bin/activate
-```
-
-### 2. Export your `XAI_API_KEY`
-
-```shell
-export XAI_API_KEY=***
-```
-
-### 3. Install libraries
-
-```shell
-uv pip install -U openai ddgs duckdb yfinance agno
-```
-
-### 4. Run basic Agent
-
-```shell
+```bash
+uv pip install -e libs/agno openai
 python cookbook/90_models/xai/basic.py
 ```
 
-### 5. Run with Tools
+Add `--stream` to print the answer as it arrives or `--async` to use the async client. Combine the flags to stream asynchronously. Each invocation asks for one story.
 
-- DuckDuckGo Search
+## Compare client and hosted search
 
-```shell
-python cookbook/90_models/xai/tool_use.py
+[Web search](tool_use.py) runs a search tool in your application. It sends a query to a search service and returns results to Grok 4.5. Check the reporting date and link. Use the same mode flags as above. For hosted search, see [xAI Responses](#search-the-web-with-xai-responses).
+
+```bash
+uv pip install ddgs
+python cookbook/90_models/xai/tool_use.py --async --stream
 ```
 
-### 6. Read a local receipt image
+## Look up a landmark
+
+[Image search](image_search.py) sends a public image URL to Grok. To upload bytes instead, add `--jpeg path/to/landmark.jpg` with a JPEG you have permission to share. Web search receives the landmark name. Check the source and its date.
+
+```bash
+uv pip install ddgs
+python cookbook/90_models/xai/image_search.py
+```
+
+The next examples send a bundled receipt to xAI. Compare the returned totals with the printed amount.
+
+### Read a local receipt image
 
 ```shell
 python cookbook/90_models/xai/image_agent.py
 ```
 
-### 7. Read the same receipt from image bytes
+### Read the same receipt from image bytes
 
 ```shell
 python cookbook/90_models/xai/image_agent_bytes.py
 ```
 
-### 8. Split the receipt total in a follow-up question
+### Split the receipt total in a follow-up question
 
 ```shell
 python cookbook/90_models/xai/image_agent_with_memory.py
 ```
 
-### 9. Run Agent with SuperGrok sign-in (no API key)
+## Run Agent with SuperGrok sign-in (no API key)
 
 Sign in with a SuperGrok subscription through the OAuth device flow instead of
-setting `XAI_API_KEY`. The stored token is encrypted with a dedicated key:
+setting `XAI_API_KEY`. The device flow stores the encrypted token in SQLite under `tmp/`. Install `sqlalchemy` and `cryptography` and keep the same encryption key across runs.
 
 ```shell
-export XAI_TOKEN_ENCRYPTION_KEY=***
+export XAI_TOKEN_ENCRYPTION_KEY="your-encryption-key"
 ```
 
 Generate a key with `python -c "from agno.utils.encryption import generate_encryption_key; print(generate_encryption_key())"`
@@ -68,7 +64,7 @@ Generate a key with `python -c "from agno.utils.encryption import generate_encry
 python cookbook/90_models/xai/oauth_device_login.py
 ```
 
-### 10. Run Agent with SuperGrok sign-in from chat
+## Run Agent with SuperGrok sign-in from chat
 
 Sign in from inside the conversation instead of the terminal: a sign-in agent
 hands the user an approval link on one turn and finishes the sign-in on the
@@ -78,15 +74,15 @@ agent runs on a model that does not need the SuperGrok session. Use this for
 chatbots and web UIs.
 
 ```shell
-export OPENAI_API_KEY=***
-export XAI_TOKEN_ENCRYPTION_KEY=***
+export OPENAI_API_KEY="your-api-key"
+export XAI_TOKEN_ENCRYPTION_KEY="your-encryption-key"
 ```
 
 ```shell
 python cookbook/90_models/xai/oauth_chat_signin.py
 ```
 
-### 11. Run Agents with per-user SuperGrok sign-in
+## Run Agents with per-user SuperGrok sign-in
 
 Several people share one deployment and each spends their own subscription. The
 token is stored under the user_id the run carries, and the model resolves that
@@ -101,7 +97,7 @@ python cookbook/90_models/xai/oauth_multi_user.py
 
 ## Search the web with xAI Responses
 
-Use `XAI_API_KEY` for access to Grok 4.6 and the hosted web search tool. Model and search requests can incur charges. Run one example and compare the publication dates with the cited reports.
+Use `XAI_API_KEY` for access to Grok 4.6 and the hosted web search tool. Model and search requests can incur charges. Add `--x-search` to either command to enable X search alongside web search. Run one example and compare the publication dates with the cited reports.
 
 ```sh
 python cookbook/90_models/xai/live_search_agent.py

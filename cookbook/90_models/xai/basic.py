@@ -1,38 +1,23 @@
-"""
-Xai Basic
-=========
+"""Write one two-sentence story with xAI and choose how to receive it."""
 
-Cookbook example for `xai/basic.py`.
-"""
-
-from agno.agent import Agent, RunOutput  # noqa
-from agno.models.xai import xAI
 import asyncio
+from argparse import ArgumentParser
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
+from agno.agent import Agent
+from agno.models.xai import xAI
 
-agent = Agent(model=xAI(id="grok-2"), markdown=True)
+agent = Agent(model=xAI(id="grok-4.5"))
+prompt = "Write a two-sentence horror story about a clock that stops at noon."
 
-# Get the response in a variable
-# run: RunOutput = agent.run("Share a 2 sentence horror story")
-# print(run.content)
-
-# Print the response in the terminal
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Sync ---
-    agent.print_response("Share a 2 sentence horror story")
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("--async", dest="use_async", action="store_true")
+    parser.add_argument(
+        "--stream", action="store_true", help="Print the story as it arrives."
+    )
+    args = parser.parse_args()
 
-    # --- Sync + Streaming ---
-    agent.print_response("Share a 2 sentence horror story", stream=True)
-
-    # --- Async ---
-    asyncio.run(agent.aprint_response("Share a 2 sentence horror story"))
-
-    # --- Async + Streaming ---
-    asyncio.run(agent.aprint_response("Share a 2 sentence horror story", stream=True))
+    if args.use_async:
+        asyncio.run(agent.aprint_response(prompt, stream=args.stream))
+    else:
+        agent.print_response(prompt, stream=args.stream)
