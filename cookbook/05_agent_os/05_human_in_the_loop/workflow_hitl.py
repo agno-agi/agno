@@ -1,40 +1,22 @@
-"""
-Resolve three workflow HITL pauses through AgentOS
-==================================================
-
-One OS-served workflow pauses before a sensitive step, pauses again to collect
-step input, then pauses after producing a draft so a human can review its
-output. The HTTP client resolves every returned ``step_requirements`` payload
-through the workflow ``continue`` route.
-
-This file is the AgentOS transport view. See
-``cookbook/04_workflows/08_human_in_the_loop`` for the full workflow HITL
-primitive matrix.
-
-Prerequisites: none
-Run: .venvs/demo/bin/python cookbook/05_agent_os/05_human_in_the_loop/workflow_hitl.py
-Try: Run this file with --demo in another terminal
-"""
+"""Review a release, choose staging and decide whether to accept a change record."""
 
 import argparse
 import json
-from typing import Any
+import os
+from uuid import uuid4
 
 import httpx
+import uvicorn
 from agno.db.sqlite import SqliteDb
 from agno.os import AgentOS
 from agno.workflow import HumanReview, OnReject
 from agno.workflow.step import Step
 from agno.workflow.types import StepInput, StepOutput, UserInputField
 from agno.workflow.workflow import Workflow
+from fastapi import FastAPI
 
-# ---------------------------------------------------------------------------
-# Create HITL Workflow
-# ---------------------------------------------------------------------------
-
-BASE_URL = "http://localhost:7777"
+BASE_URL = os.getenv("AGENT_OS_BASE_URL", "http://127.0.0.1:7777")
 WORKFLOW_ID = "release-review-workflow"
-SESSION_ID = "workflow-hitl-demo"
 
 
 def inspect_release(step_input: StepInput) -> StepOutput:
@@ -60,151 +42,138 @@ def draft_change_record(step_input: StepInput) -> StepOutput:
     return StepOutput(content=f"Draft change record\n{previous}")
 
 
-db = SqliteDb(
-    id="workflow-hitl-db",
-    db_file="tmp/agent_os_workflow_hitl.db",
-)
+def app() -> FastAPI:
+    db = SqliteDb(
+        id="workflow-hitl-db",
+        db_file="tmp/agent_os_workflow_hitl.db",
+    )
 
-release_workflow = Workflow(
-    id=WORKFLOW_ID,
-    name="Release Review Workflow",
-    db=db,
-    steps=[
-        Step(
-            name="Inspect Release",
-            executor=inspect_release,
-            human_review=HumanReview(
-                requires_confirmation=True,
-                confirmation_message="Inspect this release now?",
-                on_reject=OnReject.cancel,
+    release_workflow = Workflow(
+        id=WORKFLOW_ID,
+        name="Release Review Workflow",
+        db=db,
+        steps=[
+            Step(
+                name="Inspect Release",
+                executor=inspect_release,
+                human_review=HumanReview(
+                    requires_confirmation=True,
+                    confirmation_message="Inspect this release now?",
+                    on_reject=OnReject.cancel,
+                ),
             ),
-        ),
-        Step(
-            name="Choose Environment",
-            executor=choose_environment,
-            human_review=HumanReview(
-                requires_user_input=True,
-                user_input_message="Choose the deployment environment.",
-                user_input_schema=[
-                    UserInputField(
-                        name="environment",
-                        field_type="str",
-                        description="Deployment environment",
-                        required=True,
-                        allowed_values=["staging", "production"],
-                    )
-                ],
+            Step(
+                name="Choose Environment",
+                executor=choose_environment,
+                human_review=HumanReview(
+                    requires_user_input=True,
+                    user_input_message="Choose the deployment environment.",
+                    user_input_schema=[
+                        UserInputField(
+                            name="environment",
+                            field_type="str",
+                            description="Deployment environment",
+                            required=True,
+                            allowed_values=["staging", "production"],
+                        )
+                    ],
+                ),
             ),
-        ),
-        Step(
-            name="Draft Change Record",
-            executor=draft_change_record,
-            human_review=HumanReview(
-                requires_output_review=True,
-                output_review_message="Approve the drafted change record.",
-                on_reject=OnReject.cancel,
+            Step(
+                name="Draft Change Record",
+                executor=draft_change_record,
+                human_review=HumanReview(
+                    requires_output_review=True,
+                    output_review_message="Approve the drafted change record.",
+                    on_reject=OnReject.cancel,
+                ),
             ),
-        ),
-    ],
-)
+        ],
+    )
 
-agent_os = AgentOS(
-    id="workflow-hitl-os",
-    db=db,
-    workflows=[release_workflow],
-)
-app = agent_os.get_app()
-
-
-def resolve_step_requirements(
-    requirements: list[dict[str, Any]],
-) -> list[str]:
-    """Confirm, fill, or approve each active workflow requirement."""
-    resolutions: list[str] = []
-    for requirement in requirements:
-        if (
-            requirement.get("requires_output_review")
-            and requirement.get("confirmed") is None
-        ):
-            requirement["confirmed"] = True
-            resolutions.append("output review")
-        elif (
-            requirement.get("requires_confirmation")
-            and requirement.get("confirmed") is None
-        ):
-            requirement["confirmed"] = True
-            resolutions.append("step confirmation")
-        elif requirement.get("requires_user_input") and not requirement.get(
-            "user_input"
-        ):
-            requirement["user_input"] = {"environment": "staging"}
-            for field in requirement.get("user_input_schema") or []:
-                if field["name"] == "environment":
-                    field["value"] = "staging"
-            resolutions.append("step user input")
-    return resolutions
+    agent_os = AgentOS(
+        id="workflow-hitl-os",
+        db=db,
+        workflows=[release_workflow],
+    )
+    return agent_os.get_app()
 
 
-def run_demo() -> None:
-    """Continue the workflow until all three HITL pauses are resolved."""
-    with httpx.Client(base_url=BASE_URL, timeout=30.0) as client:
+def review_step(step: dict, decline: bool) -> None:
+    name = step["step_name"]
+    if name == "Inspect Release" and step.get("requires_confirmation"):
+        print("Confirming the release inspection.")
+        step["confirmed"] = True
+    elif name == "Choose Environment" and step.get("requires_user_input"):
+        print("Selecting staging.")
+        step["user_input"] = {"environment": "staging"}
+        for field in step["user_input_schema"]:
+            if field["name"] == "environment":
+                field["value"] = "staging"
+    elif name == "Draft Change Record" and step.get("requires_output_review"):
+        print(step["step_output"]["content"])
+        step["confirmed"] = not decline
+    else:
+        raise RuntimeError(f"Unrecognized review step: {name}")
+
+
+def review_release(client: httpx.Client, decline: bool) -> None:
+    runs = f"/workflows/{WORKFLOW_ID}/runs"
+    response = client.post(
+        runs,
+        data={
+            "message": "billing version 4.0.0",
+            "session_id": str(uuid4()),
+            "stream": "false",
+        },
+    )
+    response.raise_for_status()
+    run = response.json()
+
+    for _ in range(3):
+        if run["status"] != "PAUSED":
+            break
+        requirements = run["step_requirements"]
+        # The response includes decisions from previous steps.
+        pending = [
+            step
+            for step in requirements
+            if step.get("confirmed") is None and not step.get("user_input")
+        ]
+        if len(pending) != 1:
+            raise RuntimeError("This workflow reviews one step at a time.")
+        review_step(pending[0], decline)
         response = client.post(
-            f"/workflows/{WORKFLOW_ID}/runs",
+            f"{runs}/{run['run_id']}/continue",
             data={
-                "message": "billing version 4.0.0",
-                "session_id": SESSION_ID,
+                "step_requirements": json.dumps(requirements),
+                "session_id": run["session_id"],
                 "stream": "false",
             },
         )
         response.raise_for_status()
         run = response.json()
-        rounds = 0
 
-        while run["status"] == "PAUSED":
-            requirements = run.get("step_requirements") or []
-            if not requirements:
-                raise RuntimeError("The paused workflow returned no step requirements")
-            resolved = resolve_step_requirements(requirements)
-            if not resolved:
-                raise RuntimeError("The client did not recognize the workflow pause")
-            rounds += 1
-            print(f"Round {rounds}: resolved {', '.join(resolved)}")
+    if run["status"] == "PAUSED":
+        raise RuntimeError("The release still needs review after three decisions.")
+    if run["status"] not in {"COMPLETED", "CANCELLED"}:
+        raise RuntimeError(f"Review failed: {run['status']}")
+    print(f"Final status: {run['status']}")
 
-            response = client.post(
-                f"/workflows/{WORKFLOW_ID}/runs/{run['run_id']}/continue",
-                data={
-                    "step_requirements": json.dumps(requirements),
-                    "session_id": run["session_id"],
-                    "stream": "false",
-                },
-            )
-            response.raise_for_status()
-            run = response.json()
-            if rounds > 3:
-                raise RuntimeError("The workflow did not finish after three pauses")
-
-        if run["status"] != "COMPLETED":
-            raise RuntimeError(f"Expected COMPLETED, got {run['status']}")
-        if rounds != 3:
-            raise RuntimeError(f"Expected three workflow pauses, observed {rounds}")
-        print(f"Final status: {run['status']}")
-        print(f"Result: {run.get('content')}")
-
-
-# ---------------------------------------------------------------------------
-# Run HITL Workflow
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--demo",
         action="store_true",
-        help="Run the HTTP client against a server already listening on port 7777.",
+        help="Review a sample release on the local server.",
+    )
+    parser.add_argument(
+        "--decline", action="store_true", help="Reject the change record."
     )
     args = parser.parse_args()
-
-    if args.demo:
-        run_demo()
+    if args.demo or args.decline:
+        with httpx.Client(base_url=BASE_URL, timeout=30) as client:
+            review_release(client, args.decline)
     else:
-        agent_os.serve(app=app, port=7777)
+        uvicorn.run(app, factory=True, host="127.0.0.1", port=7777)

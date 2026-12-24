@@ -1,5 +1,27 @@
 # Test Log: 05_human_in_the_loop
 
+### audit_record.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/05_human_in_the_loop/audit_record.py`. Use `--demo` from a second terminal to decline the simulated key rotation or `--approve` to allow it.
+
+**Result:** Both environments recorded rejected and approved decisions over loopback using temporary SQLite and scripted model responses. Only approval ran the simulated tool. Unexpected operations, arguments, missing confirmation, missing tools and multiple calls stopped before continuation. No external model or credential change.
+
+---
+
+### workflow_hitl.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/05_human_in_the_loop/workflow_hitl.py`. Run `--demo` against the local server to accept the staging change record. Try `--decline` to cancel it.
+
+**Result:** Development and demo showed the actual staged draft and returned COMPLETED or CANCELLED. An unknown step stopped before continuation. A repeated pause stopped after three decisions. No model required.
+
+---
+
+## Earlier versions
+
 Tested on 2026-07-24 against Agno source commit
 `37496c5ccd3be632cdbb97a9111a4a09999850fb`.
 

@@ -35,9 +35,29 @@ matching HTTP continuation client behind `--demo`.
 | `user_input.py` | Resolve two successive member-tool input pauses through a team's `requirements` payload. |
 | `external_execution.py` | Execute a side effect in the client, attach its result, and continue the team. |
 | `with_approval_record.py` | List, resolve, and continue one persistent required approval. |
-| `audit_record.py` | Confirm an ephemeral pause and read back the resulting audit approval. |
+| `audit_record.py` | Decline or accept a simulated tool call and read back its audit record. |
 | `team_approval.py` | Compare persistent approval tools owned by a team leader and a member agent. |
 | `workflow_hitl.py` | Resolve pre-step confirmation, step user input, and post-step output review over HTTP. |
+
+## Try both review outcomes
+
+Run one server at a time. Each command below uses its own local session. Stop a server with Ctrl+C before starting another. Both examples keep session data in SQLite under `tmp/`.
+
+### Review a release without a model
+
+```bash
+python cookbook/05_agent_os/05_human_in_the_loop/workflow_hitl.py
+```
+
+In a second terminal, run the same file with `--demo`. The client confirms the inspection and selects staging. It prints the draft and accepts it. Try `--decline` to cancel at the last step. These local functions do not deploy anything.
+
+### Record a simulated key rotation
+
+```bash
+python cookbook/05_agent_os/05_human_in_the_loop/audit_record.py
+```
+
+In a second terminal, run the same file with `--demo` to decline or `--approve` to accept. Each command uses paid model calls. Only a single request for the simulated search key can be approved. No key changes. Compare the two records in `tmp/agent_os_audit_approval.db` or look for `rejected` and `approved` in the terminal.
 
 ## Run an example
 
