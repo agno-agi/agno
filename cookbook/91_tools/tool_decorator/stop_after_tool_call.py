@@ -1,33 +1,19 @@
-"""
-Stop After Tool Call
-=============================
-
-Demonstrates stop after tool call.
-"""
+"""Return a decorated tool's answer directly to the user."""
 
 from agno.agent import Agent
 from agno.tools import tool
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
 
 @tool(stop_after_tool_call=True)
-def get_answer_to_life_universe_and_everything() -> str:
-    """
-    This returns the answer to the life, the universe and everything.
-    """
-    return "42"
+def lookup_gate() -> str:
+    """Look up the departure gate for the sample flight."""
+    return "Flight AC102 departs from gate B12."
 
 
-agent = Agent(
-    tools=[get_answer_to_life_universe_and_everything],
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    agent.print_response("What is the answer to life, the universe and everything?")
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        tools=[lookup_gate],
+        tool_choice="required",
+    )
+    agent.print_response("Which gate should I go to for flight AC102?")
