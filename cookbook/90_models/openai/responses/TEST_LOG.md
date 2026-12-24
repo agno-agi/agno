@@ -1,5 +1,44 @@
 # TEST_LOG
 
+## 2026-12-24 — Native OpenAI guides
+
+Offline checks used the development and demo environments. Each listed script imported without a key. Runs used temporary storage, real Agno and SDK request construction, and simulated provider transports. No live model, search, price or media service was called. File and media tests used inert placeholders. No media was generated or played.
+
+Replay the corresponding commands from the repository root with `python cookbook/90_models/openai/responses/<script>`. Use the flags in the [guide](README.md) to compare input and streaming modes. Live runs require credentials and may cost money.
+
+| Script | Status | Observation |
+| --- | --- | --- |
+| [agent_flex_tier.py](agent_flex_tier.py) | PASS | A streamed request included `service_tier="flex"` and the configured tier-specific model. |
+| [background.py](background.py) | PASS | A queued submission requested storage. The next SDK call retrieved the completed report by ID. A simulated failed submission raised before polling. |
+| [basic.py](basic.py) | PASS | All four flag combinations made one Responses request each. The transport matched sync or async and streaming options. Each request disabled response storage. |
+| [basic_stream_metrics.py](basic_stream_metrics.py) | PASS | The saved streamed run reported 10 input, four output and 14 total fixture tokens. |
+| [db.py](db.py) | PASS | The second prompt included the first workshop turn. Temporary SQLite stored two runs. |
+| [deep_research_agent.py](deep_research_agent.py) | PASS | The request allowed one built-in search call. Both a returned source and the no-citation branch were displayed. |
+| [file_input_direct.py](file_input_direct.py) | PASS | CSV bytes, a public PDF URL and a supplied local PDF path each produced one input file. Missing files and conflicting options stopped before transport. |
+| [image_agent.py](image_agent.py) | PASS | The receipt path resolved and its placeholder became a JPEG data URL. |
+| [image_agent_bytes.py](image_agent_bytes.py) | PASS | The supplied bytes and explicit MIME type produced the expected JPEG data URL. |
+| [image_agent_file.py](image_agent_file.py) | PASS | Inferred and explicit MIME types produced matching request inputs. |
+| [image_agent_with_memory.py](image_agent_with_memory.py) | PASS | Only the first request included the receipt. The follow-up used the prior response ID. |
+| [image_generation_agent.py](image_generation_agent.py) | PASS | The required tool call passed the model ID to a simulated endpoint. Inert bytes reached an in-memory file. Missing output raised an error. |
+| [knowledge.py](knowledge.py) | PASS with extra demo dependencies | Temporary LanceDB returned the cooking time and serving details using fixed embeddings. Dev passed. Demo imported the script but lacked LanceDB. A separate demo run with development dependencies added to the module search path passed. |
+| [memory.py](memory.py) | PASS | A simulated memory reached the second session. The first summary and saved preference printed from temporary SQLite. |
+| [metrics.py](metrics.py) | PASS | A real local seat-count tool returned 14. Two fixture requests reported 14 tokens each and 28 in total. |
+| [pdf_input_local.py](pdf_input_local.py) | PASS | The initial input included the PDF filename and placeholder bytes. The follow-up referenced its response ID. |
+| [pdf_input_url.py](pdf_input_url.py) | PASS | The request included the public PDF URL and built-in web search. Both the source and no-citation cases printed. |
+| [reasoning_effort.py](reasoning_effort.py) | PASS | The streamed request included `xhigh` effort and an automatic summary. |
+| [reasoning_gpt_5_6_sol.py](reasoning_gpt_5_6_sol.py) | PASS | The Sol request advertised the price tool. The simulated NVDA quote appeared in the follow-up. |
+| [stored_responses_without_chaining.py](stored_responses_without_chaining.py) | PASS | Both requests sent `store=True`. The second contained the initial project name and assistant text without `previous_response_id`. |
+| [structured_output.py](structured_output.py) | PASS | Three typed movie pitches validated. The requests used JSON mode, strict schema and relaxed schema in order. |
+| [structured_output_with_tools.py](structured_output_with_tools.py) | PASS | A simulated DDGS result reached the second request and the response validated as a movie script. |
+| [tool_use.py](tool_use.py) | PASS | The four flag combinations each executed `search_news` against simulated DDGS results and passed the headline to the follow-up request. |
+| [tool_use_gpt_5.py](tool_use_gpt_5.py) | PASS | The GPT-5 follow-up carried a simulated TSLA quote after the price tool ran. |
+| [tool_use_o3.py](tool_use_o3.py) | PASS | The o3 request included the price tool. Its result reached the next request. |
+| [verbosity_control.py](verbosity_control.py) | PASS | The same question was sent once at low verbosity and once at high verbosity. |
+| [websearch_builtin_tool.py](websearch_builtin_tool.py) | PASS | The built-in search and save tools were available. A real temporary report contained the fixture text. A missing report raised an error. |
+| [zdr_reasoning_agent.py](zdr_reasoning_agent.py) | PASS | All three turns requested encrypted reasoning and sent `store=False` without a previous response ID. The last input included both earlier turns. |
+
+## Earlier checks
+
 ### stored_responses_without_chaining.py
 
 **Status:** PASS

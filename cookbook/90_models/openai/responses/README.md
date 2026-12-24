@@ -2,11 +2,41 @@
 
 Install `openai`, set `OPENAI_API_KEY` and run commands from the repository root in the [demo environment](../../../README.md). Each script contacts a provider and can incur charges. Confirm model and tool access for your project.
 
+## Start with one request
+
+The [basic example](basic.py) asks for a two-sentence mystery. Each command makes one request. Try a different setting, then compare buffered output with streaming. The script uses `store=False`.
+
 ```bash
-.venvs/demo/bin/python cookbook/90_models/openai/responses/structured_output.py
+python cookbook/90_models/openai/responses/basic.py
+python cookbook/90_models/openai/responses/basic.py --stream
+python cookbook/90_models/openai/responses/basic.py --async
+python cookbook/90_models/openai/responses/basic.py --async --stream
 ```
 
-Compare the three typed movie pitches. JSON mode requests a JSON object. Strict and guided modes send the schema with different strictness settings. The script makes three requests. Change the setting in the prompt and rerun.
+## Search for a story
+
+[Tool use](tool_use.py) accepts the same flags. The agent can send a news query to external search services through DDGS. Look for a headline, date and link, then change the topic.
+
+```bash
+uv pip install ddgs
+python cookbook/90_models/openai/responses/tool_use.py --async --stream
+```
+
+## Run a background request
+
+[Background mode](background.py) uses GPT-5.4 and requires OpenAI response storage. The script waits while Agno checks for a result every two seconds. After ten minutes of polling, Agno attempts to cancel the job. Change the milestones in the prompt and compare the reports.
+
+```bash
+python cookbook/90_models/openai/responses/background.py
+```
+
+## Compare typed outputs
+
+[Structured output](structured_output.py) requests three movie pitches. JSON mode requests a JSON object. Strict and guided modes send the schema with different strictness settings. Change the setting in the prompt and rerun.
+
+```bash
+python cookbook/90_models/openai/responses/structured_output.py
+```
 
 ## Try another request
 
@@ -19,6 +49,16 @@ Compare the three typed movie pitches. JSON mode requests a JSON object. Strict 
 | [Structured output with tools](structured_output_with_tools.py) | Install `ddgs`. Check whether the setting uses a landmark found by the external search tool. |
 | [GPT-5](tool_use_gpt_5.py) and [o3](tool_use_o3.py) | Install `yfinance`. Both examples can send the ticker to Yahoo Finance. Quotes can be delayed. Set `cache_results=False` to bypass the tool cache. |
 
+## Send one file directly
+
+[Direct input](file_input_direct.py) sends a fictional CSV by default. Look for two groups of employees. The second command passes a public paper URL for OpenAI to fetch. For the last command, substitute a PDF you have permission to share. It sends the filename and contents to OpenAI.
+
+```bash
+python cookbook/90_models/openai/responses/file_input_direct.py
+python cookbook/90_models/openai/responses/file_input_direct.py --url
+python cookbook/90_models/openai/responses/file_input_direct.py --pdf report.pdf
+```
+
 ## Local files
 
 Only send samples you can share with OpenAI. The [file path](image_agent.py) and [byte input](image_agent_bytes.py) examples use the same JPEG in [the sample folder](../../../11_knowledge/testing_resources/). Compare the items and total. The [local PDF](pdf_input_local.py) example sends a sample résumé and asks a follow-up without attaching the file again.
@@ -30,12 +70,8 @@ OpenAI's response logs and `use_previous_response_id=False` to send the context
 assembled by Agno on every request. Agno's history limits and current instructions
 therefore control the request even when prior messages contain response IDs.
 
-```python
-model=OpenAIResponses(
-    id="gpt-5.6-luna",
-    store=True,
-    use_previous_response_id=False,
-)
+```bash
+python cookbook/90_models/openai/responses/stored_responses_without_chaining.py
 ```
 
 The option defaults to `True`, preserving automatic chaining for supported
@@ -45,10 +81,18 @@ enabled on the agent if it should include previous turns.
 
 When automatic chaining is disabled, Agno also preserves and replays encrypted
 reasoning alongside tool calls. Low-level `request_params` overrides retain their
-existing precedence; leave `previous_response_id` unset there when using this option.
+existing precedence. Leave `previous_response_id` unset there when using this option.
 
 See [OpenAI's conversation state guide](https://developers.openai.com/api/docs/guides/conversation-state)
 for response storage and manual history management.
+
+## Reasoning with a finance tool
+
+[GPT-5.6 Sol](reasoning_gpt_5_6_sol.py) can query Yahoo Finance for NVDA data. Install `yfinance`, run the script and check the reporting period and units. Prices may be delayed.
+
+```bash
+python cookbook/90_models/openai/responses/reasoning_gpt_5_6_sol.py
+```
 
 ## Chat history
 

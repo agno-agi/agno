@@ -1,5 +1,20 @@
 # TEST_LOG
 
+## 2026-12-24 — Native OpenAI guides
+
+Offline checks used the development and demo environments. Each listed script imported without a key. Runs used temporary storage, real Agno and SDK request construction, and simulated provider transports. No live model, search, price or media service was called. File and media tests used inert placeholders. No media was generated or played.
+
+Replay the corresponding commands from the repository root with `python cookbook/90_models/openai/chat/<script>`. Pass a WAV path to the audio input script. Live runs send data to OpenAI and may incur charges.
+
+| Script | Status | Observation |
+| --- | --- | --- |
+| [audio_input_agent.py](audio_input_agent.py) | PASS | A stand-in path and inert bytes exercised the WAV input and streamed text reply. A missing file stopped before transport. |
+| [audio_output_agent.py](audio_output_agent.py) | PASS | The second request referenced the earlier reply ID. Two in-memory buffers received inert bytes. Missing output raised an error. |
+| [image_agent.py](image_agent.py) | PASS | The OpenAI Responses request contained the original public image URL. |
+| [image_agent_with_memory.py](image_agent_with_memory.py) | PASS | Only the first Responses request carried the image URL. The follow-up referenced the first response ID. |
+
+## Earlier checks
+
 ### reasoning_with_constraints.py
 
 **Status:** PASS (offline, 24 December 2026)

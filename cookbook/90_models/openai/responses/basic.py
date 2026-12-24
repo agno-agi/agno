@@ -1,38 +1,25 @@
-"""
-Openai Basic
-============
+"""Ask one question using the OpenAI Responses API in sync or async mode."""
 
-Cookbook example for `openai/responses/basic.py`.
-"""
-
-from agno.agent import Agent, RunOutput  # noqa
-from agno.models.openai import OpenAIResponses
 import asyncio
+from argparse import ArgumentParser
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
+from agno.agent import Agent
+from agno.models.openai import OpenAIResponses
 
-agent = Agent(model=OpenAIResponses(id="gpt-5.6-luna"), markdown=True)
-
-# Get the response in a variable
-# run: RunOutput = agent.run("Share a 2 sentence horror story")
-# print(run.content)
-
-# Print the response in the terminal
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Sync ---
-    agent.print_response("Share a 2 sentence horror story")
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--stream", action="store_true", help="Print text as it arrives."
+    )
+    parser.add_argument(
+        "--async", dest="use_async", action="store_true", help="Use the async API."
+    )
+    options = parser.parse_args()
 
-    # --- Sync + Streaming ---
-    agent.print_response("Share a 2 sentence horror story", stream=True)
+    agent = Agent(model=OpenAIResponses(id="gpt-6.1-terra", store=False))
+    prompt = "Write a two-sentence mystery about a library book that returns itself."
 
-    # --- Async ---
-    asyncio.run(agent.aprint_response("Share a 2 sentence horror story"))
-
-    # --- Async + Streaming ---
-    asyncio.run(agent.aprint_response("Share a 2 sentence horror story", stream=True))
+    if options.use_async:
+        asyncio.run(agent.aprint_response(prompt, stream=options.stream))
+    else:
+        agent.print_response(prompt, stream=options.stream)
