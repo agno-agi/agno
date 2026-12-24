@@ -27,6 +27,7 @@ Each example runs independently from the repository root.
 | [Review proposals](08_attention/) | Compare company-wide and Goal-specific counts | Temporary SQLite |
 | [Explore company files](09_files/#find-and-attach-a-page) | Search across folders and attach the rules to one task | Temporary SQLite |
 | [Manage a playbook](09_files/) | Record a decision and resolve a wiki edit conflict | Temporary SQLite and aiosqlite |
+| [Manage tasks in chat](10_examples/task_chat/) | Start work now or later and respond to a question | PostgreSQL and OpenAI |
 | [Customer feedback](10_examples/) | Compare human acceptance with a Routine policy | PostgreSQL and OpenAI |
 
 Use the [demo setup](../../scripts/demo_setup.sh) for all the lessons.

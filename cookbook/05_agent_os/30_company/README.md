@@ -570,12 +570,9 @@ retaining a known old ID explicitly is necessary for those references.
 | [Start from the board](../../08_company_os/04_tasks/#start-directly-from-the-board) | Choose a workflow from Backlog and read the board by status. |
 | [Shared task session](../../08_company_os/04_tasks/#share-a-task-session) | See who started each revision and who owns the session. |
 | [Accept one proposal](../../08_company_os/06_routines/#accept-one-task-from-a-release-review) | Use a bounded policy with a local release note and two workflows. |
-| `13_start_tasks_from_chat.py` | Super Agent starts a human-accepted Task, answers unrelated questions while it runs, and says it finished on the next message without being asked. Add `--serve` to try it from the AgentOS UI on `localhost:7777` with a seeded, accepted Task. Live model; PostgreSQL. |
-| `14_work_to_done_in_chat.py` | A person takes work from a proposal to Done in a Super Agent chat: approve the Project, accept the Task on Mini Agent, start it, read the result and complete it. Each decision pauses for the person's confirmation. Mini Agent runs another agent to do the work, and the Task records it. Live model; PostgreSQL. |
-| `19_ask_and_start_in_one_message.py` | A person asks Super Agent for work in one message. The Task is created accepted with that person recorded, and started, with no confirmation. A second message adds a Task that stays Ready. Live model; PostgreSQL. |
+| [Work from chat](../../08_company_os/10_examples/task_chat/) | Start a task, review a proposal and send a decision to a worker. |
 | [Automatic feedback review](../../08_company_os/10_examples/automatic_feedback/) | Let a Routine propose and accept a documentation fix. Compare a declared policy with one a person authorizes. |
 | [Slack threads](../../08_company_os/05_sources/#read-a-slack-thread) | Keep a thread and its replies together as evidence for one proposed task. |
-| `17_continue_tasks_from_chat.py` | A worker stops at a decision; what it ran is read from its run. The person's answer from chat sends the Task back after they confirm, and Super Agent starts it again on the same worker session. `--serve` adds the UI demo. Live model; PostgreSQL. |
 
 Use the [durable queue example](../../08_company_os/04_tasks/#run-a-task-on-a-durable-queue)
 to try both an accepted Task and a direct start from Backlog. The example uses
@@ -752,7 +749,7 @@ Accept is the rule, and four cases still wait for the person:
 The count of five is per Super Agent run and held in the serving process. A paused
 run that continues keeps its count. A new message is a new run.
 
-`19_ask_and_start_in_one_message.py` shows both asks with a live model.
+Try both requests in [the release notes walkthrough](../../08_company_os/10_examples/task_chat/release_notes.md).
 
 ### Moving a Task to another Project
 
@@ -897,9 +894,7 @@ A run that executes a Task, on any executor, cannot move a Project or Task
 between stages through the Company manager. People decide in the Company pages,
 the API or chat.
 
-```bash
-.venvs/demo/bin/python cookbook/05_agent_os/30_company/14_work_to_done_in_chat.py
-```
+Follow the [review walkthrough](../../08_company_os/10_examples/task_chat/release_notes.md#review-a-proposal).
 
 ## Cascading archive
 
