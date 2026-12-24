@@ -1,38 +1,29 @@
-"""
-Nebius Basic
-============
-
-Cookbook example for `nebius/basic.py`.
-"""
+"""Write one short story with Nebius."""
 
 import asyncio
+from argparse import ArgumentParser
+from os import environ
 
 from agno.agent import Agent
-from agno.models.nebius import Nebius
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=Nebius(),
-    markdown=True,
-)
-
-# Print the response in the terminal
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Sync ---
-    agent.print_response("write a two sentence horror story")
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--async", dest="use_async", action="store_true", help="Use the async client."
+    )
+    parser.add_argument(
+        "--no-stream", action="store_true", help="Wait for the completed reply."
+    )
+    args = parser.parse_args()
 
-    # --- Sync + Streaming ---
-    agent.print_response("write a two sentence horror story", stream=True)
+    if not environ.get("NEBIUS_MODEL_ID"):
+        parser.error("Set NEBIUS_MODEL_ID to a model that supports chat.")
 
-    # --- Async ---
-    asyncio.run(agent.aprint_response("write a two sentence horror story"))
+    from agno.models.nebius import Nebius
 
-    # --- Async + Streaming ---
-    asyncio.run(agent.aprint_response("write a two sentence horror story", stream=True))
+    agent = Agent(model=Nebius(id=environ["NEBIUS_MODEL_ID"]))
+    prompt = "Write a two-sentence horror story about a clock that stops at noon."
+    if args.use_async:
+        asyncio.run(agent.aprint_response(prompt, stream=not args.no_stream))
+    else:
+        agent.print_response(prompt, stream=not args.no_stream)
