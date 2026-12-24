@@ -1088,3 +1088,12 @@ async def test_event_context_from_run_owner_by_email():
 async def test_event_context_from_run_plain_slack_id_and_legacy_session():
     event_context = await event_context_from_run(make_ctx(), _run("U123", session_id="agent-1:3.0"), channel="C1")
     assert (event_context.owner, event_context.channel, event_context.thread_ts) == ("U123", "C1", "3.0")
+
+
+@pytest.mark.asyncio
+async def test_event_context_from_run_names_the_message_that_started_it():
+    run = _run("U123")
+    assert (await event_context_from_run(make_ctx(), run)).message_ts == "3.0"
+    run.metadata = {"slack_message_ts": "3.5", "slack_choice": 2, "slack_untagged": True}
+    event_context = await event_context_from_run(make_ctx(), run)
+    assert (event_context.message_ts, event_context.choice, event_context.untagged) == ("3.5", 2, True)

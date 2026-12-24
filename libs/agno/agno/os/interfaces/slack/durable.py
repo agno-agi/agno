@@ -79,6 +79,8 @@ def turn_payload(
             payload[SLACK_KEY]["followup"] = True
         if event_context.choice is not None:
             payload[SLACK_KEY]["choice"] = event_context.choice
+        if event_context.untagged:
+            payload[SLACK_KEY]["untagged"] = True
         if payload_is_queueable(payload):
             payload["scope"] = resolve_queue_scope(
                 ctx.entity_id,

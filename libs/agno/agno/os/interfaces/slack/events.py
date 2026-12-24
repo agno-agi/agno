@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Awaitable, Callable, Dict, Union, cast
 
 from agno.agent import RunEvent
-from agno.os.interfaces.slack.helpers import member_name, task_id
+from agno.os.interfaces.slack.helpers import failed_last_step, member_name, task_id
 from agno.os.interfaces.slack.state import StreamState
 from agno.run.workflow import WorkflowRunEvent
 
@@ -366,6 +366,7 @@ async def _on_workflow_completed(chunk: BaseRunOutputEvent, state: StreamState, 
     key = f"wf_run_{run_id}"
     state.complete_task(key)
     await _emit_task(stream, key, f"Workflow: {wf_name}", "complete")
+    state.failed_step = failed_last_step(chunk)
     final = getattr(chunk, "content", None)
     if final is None:
         final = state.workflow_final_content

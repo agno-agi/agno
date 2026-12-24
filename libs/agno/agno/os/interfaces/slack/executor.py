@@ -41,9 +41,11 @@ from agno.os.interfaces.slack.helpers import (
     clear_status,
     delete_awaiting_indicator,
     download_event_files_async,
+    failed_last_step,
     post_ephemeral,
     run_error_reply,
     send_slack_message_async,
+    set_reaction,
     set_title,
     slack_delivery_kwargs,
     start_status,
@@ -124,6 +126,9 @@ _SERVER_STOPPED = frozenset({RunErrorCause.worker_lost.value, RunErrorCause.work
 # A stored run in one of these states answered its message, or is answering it elsewhere
 _HANDLED_STATUSES = frozenset({RunStatus.completed.value, RunStatus.cancelled.value, RunStatus.running.value})
 
+# The reaction that replaces the eyes on a run's message by how the run ended; any other ending leaves none
+_END_REACTIONS = {"completed": "white_check_mark", "error": "x"}
+
 
 class DecisionRefused(Exception):
     """A decision was not accepted, so nothing ran and the card stays live; its message, if any, asks to retry."""
@@ -171,6 +176,7 @@ def _run_kwargs(event_context: "EventContext", ctx: "SlackContext", media: tuple
                 "action_token": None if sandboxed else event_context.action_token,
                 "message_ts": event_context.message_ts,
                 "choice": event_context.choice,
+                "untagged": event_context.untagged,
                 # The workspace the message came from, for tools that act on "this channel"
                 "team_id": event_context.team_id,
             },
@@ -604,6 +610,7 @@ async def _finish(
         if after:
             await _reply(client, ctx, event_context, after, mark)
     ctx.runs.record_reply(mark)
+    event_context.outcome = state.terminal_status or ("error" if state.failed_step else "completed")
     if (stream.delivered or view) and not state.terminal_status:
         await _record_checked_results(event_context, ctx, state.checked_results)
     if not stream.ended or state.terminal_status == "workflow_paused":
@@ -621,6 +628,7 @@ async def _fail(
     state: StreamState,
     stream: Optional[SlackStream],
 ) -> None:
+    event_context.outcome = "error"
     log_error(
         f"Error streaming slack response [channel={event_context.channel}, thread={event_context.thread_ts}, "
         f"user={event_context.owner}]: {error}"
@@ -676,9 +684,13 @@ async def run_event(
 ) -> None:
     """Run the entity for one Slack message and render the reply."""
     parked = False
+    reacts = False
     try:
         if event_context.stopped or await _already_handled(ctx, event_context.run_id):
             return
+        reacts = _reacts(event_context)
+        if reacts:
+            await set_reaction(client, ctx, event_context.channel, event_context.message_ts, "eyes")
         scope = (
             authorization_scope(lambda: event_context.authority)
             if event_context.authority is not None
@@ -693,6 +705,27 @@ async def run_event(
     finally:
         if not parked:
             ctx.runs.unregister(event_context.run_id)
+            if reacts:
+                await end_reaction(client, ctx, event_context)
+
+
+def _reacts(event_context: "EventContext") -> bool:
+    # Only a message sent to the bot, a DM or a mention, gets reactions; a view's choice is the bot's own message
+    return not event_context.untagged and event_context.choice is None
+
+
+async def end_reaction(client: Any, ctx: "SlackContext", event_context: "EventContext") -> None:
+    """Replace the eyes on the run's message with the reaction for how the run ended; a run paused on a card keeps them."""
+    if not _reacts(event_context):
+        return
+    # A queued run this process stops following goes on, and the delivery of its reply replaces the eyes
+    if event_context.queued and event_context.outcome is None and not event_context.stopped:
+        return
+    name = None if event_context.stopped else _END_REACTIONS.get(event_context.outcome or "")
+    channel, ts = event_context.channel, event_context.message_ts
+    if name:
+        await set_reaction(client, ctx, channel, ts, name)
+    await set_reaction(client, ctx, channel, ts, "eyes", remove=True)
 
 
 async def _prepare(event_context: "EventContext", ctx: "SlackContext", client: Any) -> tuple:
@@ -813,6 +846,7 @@ async def _run_non_streaming(
         await _reply(client, ctx, event_context, await _busy_message(ctx, event_context, e))
         return False
     except Exception as e:
+        event_context.outcome = "error"
         log_error(f"Error processing slack event: {str(e)}")
         await _reply(client, ctx, event_context, run_error_reply(e, _ERROR_MESSAGE, _UNSUPPORTED_FILES_MESSAGE))
         return False
@@ -840,6 +874,7 @@ async def post_response(
         return False
     status = response.status
     if status == RunStatus.error:
+        event_context.outcome = "error"
         log_error(f"Error processing message: {response.content}")
         cause = getattr(response, "error_cause", None)
         # A run cut by a stopped server says so, as its stored run does; its content may be the draft it was cut in
@@ -851,6 +886,7 @@ async def post_response(
         ctx.runs.record_reply(metadata)
         return False
     if status == RunStatus.cancelled:
+        event_context.outcome = "cancelled"
         await _reply(client, ctx, event_context, STOPPED_TEXT)
         return False
 
@@ -887,6 +923,7 @@ async def post_response(
             ctx.runs.record_reply(metadata)
         return True
     if status == RunStatus.paused:
+        event_context.outcome = "workflow_paused"
         # A paused workflow has no Slack card
         await _reply(client, ctx, event_context, f"{content}\n\n{WORKFLOW_PAUSED_TEXT}".strip())
         return False
@@ -912,6 +949,7 @@ async def post_response(
     else:
         await _reply(client, ctx, event_context, content, metadata)
     ctx.runs.record_reply(metadata)
+    event_context.outcome = "error" if failed_last_step(response) else "completed"
     if content.strip() and status == RunStatus.completed:
         await _record_checked_results(event_context, ctx, _checked_slack_results(response, event_context.thread_ts))
     await upload_response_media_async(client, response, event_context.channel, event_context.thread_ts)
@@ -1108,6 +1146,7 @@ async def continue_run(
         stream.close()
         if not parked:
             ctx.runs.unregister(event_context.run_id)
+            await end_reaction(client, ctx, event_context)
 
 
 async def _continue_ticket(
@@ -1150,6 +1189,7 @@ async def _stopped_while_deciding(event_context: "EventContext", client: Any, ct
         return
     card_ts, awaiting_ts = ctx.runs.parked_cards(event_context.run_id)
     await _freeze_card(client, event_context, card_ts, awaiting_ts)
+    await end_reaction(client, ctx, event_context)
     ctx.runs.unregister(event_context.run_id)
 
 
@@ -1186,6 +1226,7 @@ async def aclose_runs(ctx: "SlackContext") -> None:
                 await _cancel_run(ctx, event_context.run_id)
                 card_ts, awaiting_ts = ctx.runs.parked_cards(event_context.run_id)
                 await _freeze_card(client, event_context, card_ts, awaiting_ts)
+                await end_reaction(client, ctx, event_context)
             # FastAPI can run a router's shutdown handler twice, so a frozen card is not frozen again
             ctx.runs.unregister(event_context.run_id)
 
@@ -1202,6 +1243,9 @@ async def cancel_paused(event_context: "EventContext", client: Any, ctx: "SlackC
             await _freeze_card(
                 client, event_context, card_ts, awaiting_ts, NO_LONGER_ACTIVE_MESSAGE, NO_LONGER_ACTIVE_MESSAGE
             )
+            if status in (RunStatus.completed, RunStatus.error, RunStatus.cancelled):
+                event_context.outcome = status.name
+                await end_reaction(client, ctx, event_context)
             return
         requirements = list(getattr(run_output, "active_requirements", None) or [])
         for requirement in requirements:
@@ -1229,6 +1273,8 @@ async def cancel_paused(event_context: "EventContext", client: Any, ctx: "SlackC
         await _cancel_run(ctx, event_context.run_id)
     await _freeze_card(client, event_context, card_ts, awaiting_ts)
     await clear_status(client, event_context.channel, event_context.thread_ts)
+    event_context.outcome = "cancelled"
+    await end_reaction(client, ctx, event_context)
     ctx.runs.unregister(event_context.run_id)
 
 
