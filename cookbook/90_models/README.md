@@ -12,7 +12,7 @@ Choose a provider, install its client and try a single example. Check the provid
 | **AWS Bedrock** | Claude, Llama on AWS | AWS credentials |
 | **Azure OpenAI** | OpenAI on Azure | `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_DEPLOYMENT` |
 | **Groq** | Fast Llama, Mixtral | `GROQ_API_KEY` |
-| **DeepSeek** | DeepSeek R1 reasoning | `DEEPSEEK_API_KEY` |
+| **DeepSeek** | DeepSeek V4 Flash and V4 Pro | `DEEPSEEK_API_KEY` |
 | **Mistral** | Mistral, Mixtral | `MISTRAL_API_KEY` |
 | **Cohere** | Command R+ | `CO_API_KEY` |
 | **Ollama** | Local models | Local |
