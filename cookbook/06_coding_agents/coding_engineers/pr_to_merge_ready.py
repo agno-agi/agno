@@ -21,11 +21,11 @@ PostgreSQL (./cookbook/scripts/run_pgvector.sh), ANTHROPIC_API_KEY and OPENAI_AP
 Run: .venvs/demo/bin/python cookbook/06_coding_agents/coding_engineers/pr_to_merge_ready.py https://github.com/agno-agi/agno/pull/11950
 """
 
+import argparse
 import asyncio
 import json
 import os
 import re
-import sys
 from pathlib import Path
 from typing import Any, Dict, List
 from urllib.request import Request, urlopen
@@ -54,69 +54,6 @@ MAX_ROUNDS = 3
 # The most of a pull request's diff that is pasted into a brief. The engineers read the rest in their checkout.
 DIFF_LIMIT = 60000
 
-db = PostgresDb(
-    id="merge-ready-db",
-    db_url=os.getenv(
-        "AGNO_SANDBOX_DB_URL", "postgresql+psycopg://ai:ai@localhost:5532/ai"
-    ),
-)
-repository = Repository(url=REPOSITORY_URL, branch=REPOSITORY_BRANCH)
-checkpoints = FileCheckpointStore(Path.home() / ".agno" / "sandbox" / "checkpoints")
-
-
-def sandbox(namespace: str) -> DockerSandbox:
-    """One Docker sandbox per engineer. No GitHub token is passed in, so an engineer can read a public repository and nothing more."""
-    return DockerSandbox(
-        os.getenv("AGNO_SANDBOX_IMAGE", "agno-sandbox:local"),
-        namespace=namespace,
-        network="isolated",
-        # A host whose networks overlap the default range sets AGNO_SANDBOX_SUBNET to a free one.
-        subnet=os.environ.get("AGNO_SANDBOX_SUBNET", "172.30.0.0/22"),
-        memory_mb=2048,
-        workspace_mb=2048,
-        execution_timeout=1800,
-        checkpoints=checkpoints,
-    )
-
-
-# ---------------------------------------------------------------------------
-# Create the Engineers and the Triage Agent
-# ---------------------------------------------------------------------------
-
-CLAUDE_MODEL = os.getenv("CLAUDE_MODEL", "claude-sonnet-5-5")
-CODEX_MODEL = os.getenv("CODEX_MODEL", "gpt-5.6-luna")
-
-# The Docker container is the boundary, so each engineer may run any command inside it without asking.
-claude_reviewer = ClaudeAgent(
-    id="merge-ready-claude-reviewer",
-    name="Claude Reviewer",
-    model=CLAUDE_MODEL,
-    db=db,
-    sandbox=sandbox("merge-ready-claude-reviewer"),
-    repositories=[repository],
-    permission_mode="bypassPermissions",
-)
-codex_reviewer = CodexAgent(
-    id="merge-ready-codex-reviewer",
-    name="Codex Reviewer",
-    model=CODEX_MODEL,
-    db=db,
-    sandbox=sandbox("merge-ready-codex-reviewer"),
-    repositories=[repository],
-    sandbox_mode="full-access",
-    approval_policy="never",
-)
-# The engineer that fixes. Swap in a CodexAgent to have Codex fix instead.
-fixer = ClaudeAgent(
-    id="merge-ready-fixer",
-    name="Fixing Engineer",
-    model=CLAUDE_MODEL,
-    db=db,
-    sandbox=sandbox("merge-ready-fixer"),
-    repositories=[repository],
-    permission_mode="bypassPermissions",
-)
-
 
 class KeptPoint(BaseModel):
     title: str = Field(..., description="The problem in one sentence")
@@ -143,22 +80,6 @@ class Triage(BaseModel):
     )
     dropped: List[DroppedPoint] = Field(default_factory=list)
 
-
-triage_agent = Agent(
-    id="merge-ready-triage",
-    name="Review Triage",
-    model=OpenAIResponses(id=os.getenv("TRIAGE_MODEL", "gpt-5.6-luna")),
-    output_schema=Triage,
-    instructions=[
-        "You are given a pull request and two independent reviews of it.",
-        "Decide which review points must be fixed before the pull request merges.",
-        "Keep a point only when all three hold: the diff shows it is true; this pull request causes it; and a person using the code would hit it, as a wrong result, an error, lost data, a security hole or a broken public interface.",
-        "Drop everything else and say why: style, naming, wording, missing comments, refactors, 'consider' suggestions, more tests for code that works, and problems that were there before this pull request.",
-        "Do not nitpick. When unsure whether a point is real, drop it and say what you could not confirm.",
-        "Two reviewers raising the same problem is one point.",
-        "An empty kept list means the pull request is merge-ready.",
-    ],
-)
 
 # ---------------------------------------------------------------------------
 # Steps that prepare each brief and record each round
@@ -423,56 +344,133 @@ def report(step_input: StepInput, run_context: RunContext) -> StepOutput:
     return StepOutput(content="\n".join(lines))
 
 
-# ---------------------------------------------------------------------------
-# Create the Workflow
-# ---------------------------------------------------------------------------
-
-workflow = Workflow(
-    id="pr-to-merge-ready",
-    name="PR to merge-ready",
-    description="Two engineers review a pull request, triage keeps the real problems, one engineer fixes them; at most three rounds.",
-    db=db,
-    steps=[
-        Step(name="Read pull request", executor=read_pull_request),
-        Loop(
-            name="Review rounds",
-            max_iterations=MAX_ROUNDS,
-            end_condition=nothing_left_to_fix,
-            steps=[
-                Step(name="Review brief", executor=review_brief),
-                Parallel(
-                    Step(name="Claude review", agent=claude_reviewer),
-                    Step(name="Codex review", agent=codex_reviewer),
-                    name="Independent reviews",
-                ),
-                Step(name="Triage brief", executor=triage_brief),
-                Step(name="Triage", agent=triage_agent),
-                Step(name="Record triage", executor=record_triage),
-                Condition(
-                    name="Fix what triage kept",
-                    evaluator=fix_needed,
-                    steps=[
-                        Step(name="Fix brief", executor=fix_brief),
-                        Step(name="Fix", agent=fixer),
-                        Step(name="Record fix", executor=record_fix),
-                    ],
-                ),
-            ],
+def build_workflow() -> Workflow:
+    """Create the reviewers, fixer and triage agent for one workflow."""
+    db = PostgresDb(
+        id="merge-ready-db",
+        db_url=os.getenv(
+            "AGNO_SANDBOX_DB_URL", "postgresql+psycopg://ai:ai@localhost:5532/ai"
         ),
-        Step(name="Report", executor=report),
-    ],
-)
+    )
+    repository = Repository(url=REPOSITORY_URL, branch=REPOSITORY_BRANCH)
+    checkpoints = FileCheckpointStore(Path.home() / ".agno" / "sandbox" / "checkpoints")
+
+    def sandbox(namespace: str) -> DockerSandbox:
+        """One Docker sandbox per engineer. No GitHub token is passed in, so an engineer can read a public repository and nothing more."""
+        return DockerSandbox(
+            os.getenv("AGNO_SANDBOX_IMAGE", "agno-sandbox:local"),
+            namespace=namespace,
+            network="isolated",
+            # A host whose networks overlap the default range sets AGNO_SANDBOX_SUBNET to a free one.
+            subnet=os.environ.get("AGNO_SANDBOX_SUBNET", "172.30.0.0/22"),
+            memory_mb=2048,
+            workspace_mb=2048,
+            execution_timeout=1800,
+            checkpoints=checkpoints,
+        )
+
+    # ---------------------------------------------------------------------------
+    # Create the Engineers and the Triage Agent
+    # ---------------------------------------------------------------------------
+
+    CLAUDE_MODEL = os.getenv("CLAUDE_MODEL", "claude-sonnet-5-5")
+    CODEX_MODEL = os.getenv("CODEX_MODEL", "gpt-5.6-luna")
+
+    # The Docker container is the boundary, so each engineer may run any command inside it without asking.
+    claude_reviewer = ClaudeAgent(
+        id="merge-ready-claude-reviewer",
+        name="Claude Reviewer",
+        model=CLAUDE_MODEL,
+        db=db,
+        sandbox=sandbox("merge-ready-claude-reviewer"),
+        repositories=[repository],
+        permission_mode="bypassPermissions",
+    )
+    codex_reviewer = CodexAgent(
+        id="merge-ready-codex-reviewer",
+        name="Codex Reviewer",
+        model=CODEX_MODEL,
+        db=db,
+        sandbox=sandbox("merge-ready-codex-reviewer"),
+        repositories=[repository],
+        sandbox_mode="full-access",
+        approval_policy="never",
+    )
+    # The engineer that fixes. Swap in a CodexAgent to have Codex fix instead.
+    fixer = ClaudeAgent(
+        id="merge-ready-fixer",
+        name="Fixing Engineer",
+        model=CLAUDE_MODEL,
+        db=db,
+        sandbox=sandbox("merge-ready-fixer"),
+        repositories=[repository],
+        permission_mode="bypassPermissions",
+    )
+
+    triage_agent = Agent(
+        id="merge-ready-triage",
+        name="Review Triage",
+        model=OpenAIResponses(id=os.getenv("TRIAGE_MODEL", "gpt-6.1-terra")),
+        output_schema=Triage,
+        instructions="""You are given a pull request and two independent reviews of it.
+Decide which review points must be fixed before the pull request merges.
+Keep a point only when all three hold: the diff shows it is true; this pull request causes it; and a person using the code would hit it, as a wrong result, an error, lost data, a security hole or a broken public interface.
+Drop everything else and say why: style, naming, wording, missing comments, refactors, 'consider' suggestions, more tests for code that works, and problems that were there before this pull request.
+Do not nitpick. When unsure whether a point is real, drop it and say what you could not confirm.
+Two reviewers raising the same problem is one point.
+An empty kept list means the pull request is merge-ready.""",
+    )
+
+    return Workflow(
+        id="pr-to-merge-ready",
+        name="PR to merge-ready",
+        description="Two engineers review a pull request, triage keeps the real problems, one engineer fixes them; at most three rounds.",
+        db=db,
+        steps=[
+            Step(name="Read pull request", executor=read_pull_request),
+            Loop(
+                name="Review rounds",
+                max_iterations=MAX_ROUNDS,
+                end_condition=nothing_left_to_fix,
+                steps=[
+                    Step(name="Review brief", executor=review_brief),
+                    Parallel(
+                        Step(name="Claude review", agent=claude_reviewer),
+                        Step(name="Codex review", agent=codex_reviewer),
+                        name="Independent reviews",
+                    ),
+                    Step(name="Triage brief", executor=triage_brief),
+                    Step(name="Triage", agent=triage_agent),
+                    Step(name="Record triage", executor=record_triage),
+                    Condition(
+                        name="Fix what triage kept",
+                        evaluator=fix_needed,
+                        steps=[
+                            Step(name="Fix brief", executor=fix_brief),
+                            Step(name="Fix", agent=fixer),
+                            Step(name="Record fix", executor=record_fix),
+                        ],
+                    ),
+                ],
+            ),
+            Step(name="Report", executor=report),
+        ],
+    )
+
 
 # ---------------------------------------------------------------------------
 # Run the Workflow
 # ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    pull_request_url = (
-        sys.argv[1]
-        if len(sys.argv) > 1
-        else "https://github.com/agno-agi/agno/pull/11950"
+    parser = argparse.ArgumentParser(
+        description="Review a GitHub pull request with two sandboxed engineers."
     )
+    parser.add_argument(
+        "pull_request_url", help="URL of a pull request in REVIEW_REPOSITORY_URL"
+    )
+    args = parser.parse_args()
+    workflow = build_workflow()
     # Sandboxed engineers run asynchronously.
-    result = asyncio.run(workflow.arun(input=pull_request_url))
+    result = asyncio.run(workflow.arun(input=args.pull_request_url))
     print(result.content)

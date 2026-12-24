@@ -24,58 +24,55 @@ from uuid import uuid4
 
 from agno.agents.claude import ClaudeAgent
 from agno.db.postgres import PostgresDb
-from agno.models.openai import OpenAIResponses
 from agno.sandbox.checkpoint import FileCheckpointStore
 from agno.sandbox.docker import DockerSandbox
 from agno.team import Team
 
-# ---------------------------------------------------------------------------
-# Configure the Example
-# ---------------------------------------------------------------------------
-db = PostgresDb(
-    db_url=os.getenv(
-        "AGNO_SANDBOX_DB_URL", "postgresql+psycopg://ai:ai@localhost:5532/ai"
-    )
-)
-
-# ---------------------------------------------------------------------------
-# Create the Team
-# ---------------------------------------------------------------------------
-engineer = ClaudeAgent(
-    id="sandboxed-engineer",
-    name="Sandboxed Engineer",
-    role="Writes and runs Python in its own sandboxed computer",
-    model="claude-sonnet-4-6",
-    permission_mode="bypassPermissions",
-    db=db,
-    sandbox=DockerSandbox(
-        os.getenv("AGNO_SANDBOX_IMAGE", "agno-sandbox:local"),
-        network="isolated",
-        # A host whose networks overlap the default range sets AGNO_SANDBOX_SUBNET to a free one.
-        subnet=os.environ.get("AGNO_SANDBOX_SUBNET", "172.30.0.0/22"),
-        memory_mb=1024,
-        checkpoints=FileCheckpointStore(
-            Path.home() / ".agno" / "sandbox" / "checkpoints"
-        ),
-    ),
-)
-team = Team(
-    id="sandboxed-team",
-    name="Sandboxed Team",
-    model=OpenAIResponses(id="gpt-5.6-luna"),
-    members=[engineer],
-    instructions=[
-        "Delegate all coding work to the Sandboxed Engineer and relay its result briefly."
-    ],
-    # The leader remembers earlier turns of the session, so a follow-up can refer to them.
-    add_history_to_context=True,
-    db=db,
-)
-
-# ---------------------------------------------------------------------------
-# Run the Team
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
+    # ---------------------------------------------------------------------------
+    # Configure the Example
+    # ---------------------------------------------------------------------------
+    db = PostgresDb(
+        db_url=os.getenv(
+            "AGNO_SANDBOX_DB_URL", "postgresql+psycopg://ai:ai@localhost:5532/ai"
+        )
+    )
+
+    # ---------------------------------------------------------------------------
+    # Create the Team
+    # ---------------------------------------------------------------------------
+    engineer = ClaudeAgent(
+        id="sandboxed-engineer",
+        name="Sandboxed Engineer",
+        role="Writes and runs Python in its own sandboxed computer",
+        model="claude-sonnet-4-6",
+        permission_mode="bypassPermissions",
+        db=db,
+        sandbox=DockerSandbox(
+            os.getenv("AGNO_SANDBOX_IMAGE", "agno-sandbox:local"),
+            network="isolated",
+            # A host whose networks overlap the default range sets AGNO_SANDBOX_SUBNET to a free one.
+            subnet=os.environ.get("AGNO_SANDBOX_SUBNET", "172.30.0.0/22"),
+            memory_mb=1024,
+            checkpoints=FileCheckpointStore(
+                Path.home() / ".agno" / "sandbox" / "checkpoints"
+            ),
+        ),
+    )
+    team = Team(
+        id="sandboxed-team",
+        name="Sandboxed Team",
+        model="openai:gpt-6.1-terra",
+        members=[engineer],
+        instructions="""Delegate all coding work to the Sandboxed Engineer and relay its result briefly.""",
+        # The leader remembers earlier turns of the session, so a follow-up can refer to them.
+        add_history_to_context=True,
+        db=db,
+    )
+
+    # ---------------------------------------------------------------------------
+    # Run the Team
+    # ---------------------------------------------------------------------------
     session_id = "sandboxed-team-" + uuid4().hex[:8]
 
     team.print_response(

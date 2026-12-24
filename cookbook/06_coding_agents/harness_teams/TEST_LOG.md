@@ -71,3 +71,27 @@ Re-run with the agents also served directly (`AgentOS(agents=[engineer, reviewer
 **Result:** All pass. The agents, team and sandbox unit suites: 1976 passed. AgentOS team and sandbox unit tests: 239 passed. Sandbox integration (`test_team_members.py`, `test_agentos.py`, `test_coordinator.py`): 148 passed, 11 skipped (opt-in cases).
 
 ---
+
+## Offline verification, 2026-12-24
+
+Used a disposable copy of the examples, local SQLite and intercepted responses. No SDK calls, HTTP listeners or containers.
+
+### claude_member.py, codex_member.py, mixed_team.py, sandboxed_member.py
+
+**Status:** PASS (offline)
+
+**Description:** Constructed the examples and captured the prompts before dispatch.
+
+**Result:** Checked string instructions, session IDs and copies of the shipping project.
+
+---
+
+### team_agentos.py
+
+**Status:** PASS (offline)
+
+**Description:** Checked imports, invoked the factory twice and intercepted the serve call.
+
+**Result:** Import created no workspace. Each app used its own copy of shipping.py. The server requested loopback.
+
+---

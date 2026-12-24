@@ -9,9 +9,10 @@ import os
 import sys
 from pathlib import Path
 
+from ledger import instrument_sdk
+
 from agno.db.postgres import PostgresDb
 from agno.os import AgentOS, QueueConfig
-from ledger import instrument_sdk
 
 # ---------------------------------------------------------------------------
 # Configure the Replica
@@ -86,6 +87,4 @@ app = agent_os.get_app()
 # Run the Replica
 # ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    agent_os.serve(
-        app=app, host="127.0.0.1", port=int(os.environ["PORT"]), reload=False
-    )
+    agent_os.serve(app=app, host="127.0.0.1", port=int(os.environ["PORT"]), reload=False)

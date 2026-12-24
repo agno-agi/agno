@@ -1,13 +1,13 @@
 # Frameworks Quickstart: Agno, Claude Code, Codex, LangGraph, DSPy
 
 For the current Claude/Codex starting point, follow
-[framework integration walkthrough](../README.md). This folder retains
+[the coding agents walkthrough](../../06_coding_agents/README.md). This folder retains
 the mixed-framework launch examples; they have separate validation from the
 Claude/Codex starting examples.
 
 AgentOS supports agents built with **Agno**, the **Claude Agent SDK** (Claude Code), **OpenAI Codex**, **LangGraph**, and **DSPy** — served through one runtime, one API, and one UI.
 
-This quickstart shows each framework on its own and all together.
+Run each framework on its own or serve Agno and Claude Code together. Use a disposable working directory for agents with edit or shell tools. These examples use paid models and expose a local API.
 
 ## What's Here
 
@@ -43,7 +43,7 @@ claude_agent = ClaudeAgent(
 # Agno agent
 agno_agent = Agent(
     name="Agno Agent",
-    model="openai:gpt-5.4",
+    model="openai:gpt-6.1-terra",
     tools=[
         Workspace(
             root=".",
@@ -68,6 +68,8 @@ Both agents share session storage, the API surface and the AgentOS UI.
 Install the dependencies for the framework(s) you want:
 
 ```bash
+pip install -e 'libs/agno[os,sqlite]'
+
 # Claude Agent SDK
 pip install claude-agent-sdk
 
@@ -110,8 +112,8 @@ curl -X POST http://localhost:7777/agents/agno-agent/runs \
 
 ## Where to Go Next
 
-- `../claude-agent-sdk/` — sessions, custom MCP tools, and more Claude SDK patterns
-- `../codex/` — sessions, MCP servers, structured output, sandboxes
+- [claude-agent-sdk](../../06_coding_agents/claude-agent-sdk/) — sessions, custom MCP tools, and more Claude SDK patterns
+- [codex](../../06_coding_agents/codex/) — sessions, MCP servers, structured output, sandboxes
 - `../langgraph/` — tool calls, sessions, time travel
 - `../dspy/` — sessions, ReAct with tools
 - [AgentOS docs](https://docs.agno.com/agent-os/introduction)

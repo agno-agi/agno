@@ -18,3 +18,17 @@
 
 **Result:** All nine acceptance cases passed in 60.23s; file hashes remained
 unchanged and the shipping answers were correct. See the parent TEST_LOG.
+
+## Offline verification, 2026-12-24
+
+No changes were made to the input project.
+
+### shipping.py
+
+**Status:** PASS (offline)
+
+**Description:** Applied the fee function to orders.json and to a negative subtotal.
+
+**Result:** The three fees were 8, 0 and 0. A negative subtotal raised ValueError.
+
+---

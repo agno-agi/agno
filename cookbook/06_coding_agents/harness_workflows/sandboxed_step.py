@@ -28,46 +28,46 @@ from agno.sandbox.checkpoint import FileCheckpointStore
 from agno.sandbox.docker import DockerSandbox
 from agno.workflow import Step, Workflow
 
-# ---------------------------------------------------------------------------
-# Configure the Example
-# ---------------------------------------------------------------------------
-db = PostgresDb(
-    db_url=os.getenv(
-        "AGNO_SANDBOX_DB_URL", "postgresql+psycopg://ai:ai@localhost:5532/ai"
-    )
-)
-
-# ---------------------------------------------------------------------------
-# Create the Workflow
-# ---------------------------------------------------------------------------
-engineer = ClaudeAgent(
-    id="sandboxed-engineer",
-    name="Sandboxed Engineer",
-    model="claude-sonnet-4-6",
-    permission_mode="bypassPermissions",
-    db=db,
-    sandbox=DockerSandbox(
-        os.getenv("AGNO_SANDBOX_IMAGE", "agno-sandbox:local"),
-        network="isolated",
-        # A host whose networks overlap the default range sets AGNO_SANDBOX_SUBNET to a free one.
-        subnet=os.environ.get("AGNO_SANDBOX_SUBNET", "172.30.0.0/22"),
-        memory_mb=1024,
-        checkpoints=FileCheckpointStore(
-            Path.home() / ".agno" / "sandbox" / "checkpoints"
-        ),
-    ),
-)
-workflow = Workflow(
-    id="sandboxed-step",
-    name="Sandboxed Step",
-    steps=[Step(name="engineer", agent=engineer)],
-    db=db,
-)
-
-# ---------------------------------------------------------------------------
-# Run the Workflow
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
+    # ---------------------------------------------------------------------------
+    # Configure the Example
+    # ---------------------------------------------------------------------------
+    db = PostgresDb(
+        db_url=os.getenv(
+            "AGNO_SANDBOX_DB_URL", "postgresql+psycopg://ai:ai@localhost:5532/ai"
+        )
+    )
+
+    # ---------------------------------------------------------------------------
+    # Create the Workflow
+    # ---------------------------------------------------------------------------
+    engineer = ClaudeAgent(
+        id="sandboxed-engineer",
+        name="Sandboxed Engineer",
+        model="claude-sonnet-4-6",
+        permission_mode="bypassPermissions",
+        db=db,
+        sandbox=DockerSandbox(
+            os.getenv("AGNO_SANDBOX_IMAGE", "agno-sandbox:local"),
+            network="isolated",
+            # A host whose networks overlap the default range sets AGNO_SANDBOX_SUBNET to a free one.
+            subnet=os.environ.get("AGNO_SANDBOX_SUBNET", "172.30.0.0/22"),
+            memory_mb=1024,
+            checkpoints=FileCheckpointStore(
+                Path.home() / ".agno" / "sandbox" / "checkpoints"
+            ),
+        ),
+    )
+    workflow = Workflow(
+        id="sandboxed-step",
+        name="Sandboxed Step",
+        steps=[Step(name="engineer", agent=engineer)],
+        db=db,
+    )
+
+    # ---------------------------------------------------------------------------
+    # Run the Workflow
+    # ---------------------------------------------------------------------------
     session_id = "sandboxed-step-" + uuid4().hex[:8]
 
     workflow.print_response(

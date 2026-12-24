@@ -27,7 +27,7 @@ export GEMINI_API_KEY=...
 - `antigravity_sources.py` — pre-load files into the sandbox (inline / GCS / repo)
 - `antigravity_custom_agent.py` — register a named custom agent (Agents API) and invoke it
 - `antigravity_from_agent_directory.py` — load an agent from a local `agent.yaml` + `AGENTS.md` + `workspace/` + `skills/` folder (see `example_agent/`)
-- `antigravity_snapshot.py` — download an environment's filesystem as a tar archive
+- `antigravity_snapshot.py` — download an environment's filesystem to a new temporary directory and print the archive path
 - `antigravity_session_agentos.py` — same with SQLite-backed sessions
 
 For the toolkit examples (Antigravity-as-a-tool), see:

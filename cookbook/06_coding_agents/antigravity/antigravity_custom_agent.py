@@ -21,19 +21,20 @@ Usage:
 
 from agno.agents.antigravity import AntigravityAgent
 
-agent = AntigravityAgent(
-    name="Haiku Bot",
-    custom_agent_name="agno-haiku-bot",
-    custom_agent_instructions=(
-        "You are a haiku-writing assistant. Always respond with exactly one haiku "
-        "(three lines, 5-7-5 syllable structure) and nothing else."
-    ),
-    custom_agent_description="Demo custom Antigravity agent that only writes haikus.",
-)
+if __name__ == "__main__":
+    agent = AntigravityAgent(
+        name="Haiku Bot",
+        custom_agent_name="agno-haiku-bot",
+        custom_agent_instructions=(
+            "You are a haiku-writing assistant. Always respond with exactly one haiku "
+            "(three lines, 5-7-5 syllable structure) and nothing else."
+        ),
+        custom_agent_description="Demo custom Antigravity agent that only writes haikus.",
+    )
 
-# Register the definition with the API. Idempotent — safe to re-run.
-agent.ensure_custom_agent()
+    # Register the definition with the API. Idempotent — safe to re-run.
+    agent.ensure_custom_agent()
 
-# Invoke the registered agent.
-agent.print_response("Write a haiku about Python.", stream=True)
-agent.print_response("Now one about the ocean.", stream=True)
+    # Invoke the registered agent.
+    agent.print_response("Write a haiku about Python.", stream=True)
+    agent.print_response("Now one about the ocean.", stream=True)

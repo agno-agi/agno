@@ -13,7 +13,8 @@ Re-uses the example folder from
 `cookbook/06_coding_agents/antigravity/example_agent/`.
 
 Requirements:
-    export GEMINI_API_KEY=...
+    export GEMINI_API_KEY=...  # Requires Managed Agents access.
+    export GOOGLE_API_KEY="$GEMINI_API_KEY"
     uv pip install agno google-genai pyyaml
 
 Usage:
@@ -27,21 +28,19 @@ from agno.models.google import Gemini
 from agno.tools.antigravity import AntigravityTools
 
 AGENT_DIR = (
-    Path(__file__).parent.parent.parent / "06_coding_agents" / "antigravity" / "example_agent"
-)
-
-agent = Agent(
-    name="Haiku Requester",
-    model=Gemini(id="gemini-2.5-pro"),
-    # Register the folder once at construction; subsequent run_antigravity_task
-    # calls invoke the named agent (`agno-haiku-bot-from-dir`).
-    tools=[AntigravityTools(agent_directory=str(AGENT_DIR))],
-    markdown=True,
-    instructions=[
-        "When the user asks for a haiku, delegate to the Antigravity sandbox via run_antigravity_task.",
-        "Pass the topic through as-is; the sandbox agent enforces house style.",
-    ],
+    Path(__file__).parent.parent.parent
+    / "06_coding_agents"
+    / "antigravity"
+    / "example_agent"
 )
 
 if __name__ == "__main__":
+    agent = Agent(
+        name="Haiku Requester",
+        model=Gemini(id="gemini-2.5-pro"),
+        # Creating the toolkit registers the agent with the Managed Agents API.
+        tools=[AntigravityTools(agent_directory=str(AGENT_DIR))],
+        instructions="""When the user asks for a haiku, delegate to the Antigravity sandbox via run_antigravity_task.
+Pass the topic through as-is. The sandbox agent enforces house style.""",
+    )
     agent.print_response("Write a haiku about autumn maples.")

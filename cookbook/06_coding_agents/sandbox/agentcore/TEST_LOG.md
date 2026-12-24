@@ -133,3 +133,17 @@ Paced at 20 creates per second with two-minute turns: 1,000 of 1,000 sessions co
 **Result:** Passed: turn 1 cold 8.2s, turn 2 warm 3.3s on the same microVM with nothing restored, turn 3 warm 3.4s, turn 4 cold 6.5s on a new microVM restored from turn 3's checkpoint after the shortened warm window ended. The checkpoint held all four turns and the retire call stopped the microVM. The same two turns on the committed branch head were cold both times, 5.8s for turn 2 with a restore and a new generation. Full results for both providers are in docker/TEST_LOG.md.
 
 ---
+
+## Offline verification, 2026-12-24
+
+No AWS requests were made.
+
+### sandbox_claude_agentcore.py
+
+**Status:** PASS (offline)
+
+**Description:** Imported without AWS configuration and tried direct execution without a runtime ARN.
+
+**Result:** Import succeeded. Direct execution stopped at the missing AGENTCORE_RUNTIME_ARN setting.
+
+---

@@ -26,6 +26,7 @@ Usage:
 
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 import claude_agent_sdk as sdk
 from agno.agents.claude import ClaudeAgent
@@ -46,9 +47,6 @@ async def receive_with_outage(self):
             outage["remaining"] -= 1
             raise RuntimeError("simulated transient failure")
         yield message
-
-
-sdk.ClaudeSDKClient.receive_response = receive_with_outage
 
 
 def simulate_outages(count: int) -> None:
@@ -147,4 +145,5 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    with patch.object(sdk.ClaudeSDKClient, "receive_response", receive_with_outage):
+        main()

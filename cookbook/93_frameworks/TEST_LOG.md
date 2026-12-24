@@ -30,7 +30,7 @@ See the final section for the latest Claude API/model update; earlier entries ar
 
 **Description:** Ran the opt-in integration suite with both live-provider gates enabled. It launches six actual script executions and two actual AgentOS server processes. The servers receive two model requests each, one non-streaming and one SSE.
 
-**Result:** 8 tests passed in 70.07 seconds, none skipped and no retries. Both providers returned correct shipping fees, real tool output and readable persisted run data. Fixture hashes were unchanged. See [Claude](claude-agent-sdk/TEST_LOG.md) and [Codex](codex/TEST_LOG.md) for versions and per-example evidence. Two earlier native-SDK smoke runs also passed.
+**Result:** 8 tests passed in 70.07 seconds, none skipped and no retries. Both providers returned correct shipping fees, real tool output and readable persisted run data. Fixture hashes were unchanged. See [Claude](../06_coding_agents/claude-agent-sdk/TEST_LOG.md) and [Codex](../06_coding_agents/codex/TEST_LOG.md) for versions and per-example evidence. Two earlier native-SDK smoke runs also passed.
 
 ---
 
@@ -308,7 +308,7 @@ live acceptance cases pass in 40.98s without retries or skips; Claude was desele
 The updated MCP example also completes against the real Agno docs server.
 Full format/validation, compile, whitespace and eight starting-example pattern
 checks pass. All ten live cases skip without opt-in flags. Detailed commands,
-versions, results and limits are in [Codex TEST_LOG](codex/TEST_LOG.md#codex-configuration-dx--2026-10-09).
+versions, results and limits are in [Codex TEST_LOG](../06_coding_agents/codex/TEST_LOG.md#codex-configuration-dx--2026-10-09).
 
 Tested from `42e8d4191d` plus the Codex update in the normal checkout, using
 Python 3.12.8, openai-codex / CLI 0.162.1 and `gpt-5.6-luna`. Evidence is retained
@@ -465,5 +465,39 @@ existing session/schema, MCP, adapter compatibility, and run-event regression
 tests also passed (200 distinct tests total). Targeted lint, formatting, and
 production type checks passed. The supplied localhost:7777 API was unavailable,
 so its specific stored session could not be checked.
+
+---
+
+## Offline verification, 2026-12-24
+
+The quickstart and server modules passed static checks only. Model responses were intercepted and temporary SQLite stood in for PostgreSQL.
+
+### dspy/dspy_basic.py, dspy/dspy_session.py, dspy/dspy_tools.py
+
+**Status:** PASS (offline)
+
+**Description:** Built the DSPy programs and intercepted response printing.
+
+**Result:** Observed two basic prompts, three turns sharing one session and one ReAct prompt.
+
+---
+
+### langgraph/langgraph_basic.py, langgraph/langgraph_session.py, langgraph/langgraph_tools.py, langgraph/langgraph_tools_session.py
+
+**Status:** PASS (offline)
+
+**Description:** Compiled the graphs with a substitute model. Exercised both local tools in each tools example.
+
+**Result:** Tokyo fixtures returned the expected values. Each session example submitted three prompts on the same session.
+
+---
+
+### langgraph/langgraph_time_travel.py
+
+**Status:** PASS (offline)
+
+**Description:** Supplied two history entries in reverse order.
+
+**Result:** Replay and fork both chose the first question.
 
 ---

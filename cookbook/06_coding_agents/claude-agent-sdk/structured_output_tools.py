@@ -32,41 +32,42 @@ class Names(RootModel[List[str]]):
     """A list at the top level: not an object, so it cannot be an output_schema."""
 
 
-workdir = tempfile.mkdtemp(prefix="agno-structured-tools-")
-agent = ClaudeAgent(
-    name="Claude Disk Checker",
-    model="claude-sonnet-5-5",
-    cwd=workdir,
-    db=SqliteDb(db_file=f"{workdir}/runs.db"),
-    system_prompt=f"You work in {workdir}. Use Bash for measurements.",
-    allowed_tools=["Bash"],
-    permission_mode="bypassPermissions",
-    output_schema=DiskUsage,
-)
-prompt = "Measure the size of the current directory with `du -sh .` and report it."
+if __name__ == "__main__":
+    workdir = tempfile.mkdtemp(prefix="agno-structured-tools-")
+    agent = ClaudeAgent(
+        name="Claude Disk Checker",
+        model="claude-sonnet-5-5",
+        cwd=workdir,
+        db=SqliteDb(db_file=f"{workdir}/runs.db"),
+        system_prompt=f"You work in {workdir}. Use Bash for measurements.",
+        allowed_tools=["Bash"],
+        permission_mode="bypassPermissions",
+        output_schema=DiskUsage,
+    )
+    prompt = "Measure the size of the current directory with `du -sh .` and report it."
 
-# ----- Non-streaming: only the Bash call is recorded -----
-run = agent.run(prompt, session_id="disk")
-print("content:", run.content, "| content_type:", run.content_type)
-print("tools:", [(tool.tool_name, tool.tool_args) for tool in run.tools or []])
-print(
-    "tool results in history:",
-    [message.content for message in run.messages or [] if message.role == "tool"],
-)
-assert [tool.tool_name for tool in run.tools or []] == ["Bash"]
+    # ----- Non-streaming: only the Bash call is recorded -----
+    run = agent.run(prompt, session_id="disk")
+    print("content:", run.content, "| content_type:", run.content_type)
+    print("tools:", [(tool.tool_name, tool.tool_args) for tool in run.tools or []])
+    print(
+        "tool results in history:",
+        [message.content for message in run.messages or [] if message.role == "tool"],
+    )
+    assert [tool.tool_name for tool in run.tools or []] == ["Bash"]
 
-# ----- Streaming: tool events for Bash only, the object on RunCompleted -----
-completed_tools = []
-for event in agent.run(prompt, session_id="disk", stream=True):
-    if isinstance(event, ToolCallCompletedEvent):
-        completed_tools.append(event.tool.tool_name)
-    elif isinstance(event, RunCompletedEvent):
-        print("RunCompleted:", event.content, "| content_type:", event.content_type)
-print("tool events:", completed_tools)
-assert completed_tools == ["Bash"]
+    # ----- Streaming: tool events for Bash only, the object on RunCompleted -----
+    completed_tools = []
+    for event in agent.run(prompt, session_id="disk", stream=True):
+        if isinstance(event, ToolCallCompletedEvent):
+            completed_tools.append(event.tool.tool_name)
+        elif isinstance(event, RunCompletedEvent):
+            print("RunCompleted:", event.content, "| content_type:", event.content_type)
+    print("tool events:", completed_tools)
+    assert completed_tools == ["Bash"]
 
-# ----- A schema that is not an object is refused before the run -----
-try:
-    agent.run("List three colours.", session_id="colours", output_schema=Names)
-except ValueError as error:
-    print("refused:", error)
+    # ----- A schema that is not an object is refused before the run -----
+    try:
+        agent.run("List three colours.", session_id="colours", output_schema=Names)
+    except ValueError as error:
+        print("refused:", error)

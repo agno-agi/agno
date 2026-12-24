@@ -38,37 +38,38 @@ class ProjectSummary(BaseModel):
     )
 
 
-agent = ClaudeAgent(
-    name="Claude Project Summarizer",
-    model="claude-sonnet-5-5",
-    allowed_tools=["Read", "Glob"],
-    output_schema=ProjectSummary,
-)
+if __name__ == "__main__":
+    agent = ClaudeAgent(
+        name="Claude Project Summarizer",
+        model="claude-sonnet-5-5",
+        allowed_tools=["Read", "Glob"],
+        output_schema=ProjectSummary,
+    )
 
-prompt = "Look at the Python files in cookbook/06_coding_agents/claude-agent-sdk and summarize them."
+    prompt = "Look at the Python files in cookbook/06_coding_agents/claude-agent-sdk and summarize them."
 
-# ----- Non-streaming: content is a ProjectSummary -----
-run_output = agent.run(prompt)
-assert isinstance(run_output, RunOutput)
-assert isinstance(run_output.content, ProjectSummary)
-print("content_type:", run_output.content_type)
-print(run_output.content.model_dump_json(indent=2))
+    # ----- Non-streaming: content is a ProjectSummary -----
+    run_output = agent.run(prompt)
+    assert isinstance(run_output, RunOutput)
+    assert isinstance(run_output.content, ProjectSummary)
+    print("content_type:", run_output.content_type)
+    print(run_output.content.model_dump_json(indent=2))
 
-# ----- Streaming: text deltas are the reply, RunCompleted carries the object -----
-for event in agent.run(prompt, stream=True):
-    if isinstance(event, RunCompletedEvent):
-        print("\nRunCompleted content_type:", event.content_type)
-        print(event.content)
+    # ----- Streaming: text deltas are the reply, RunCompleted carries the object -----
+    for event in agent.run(prompt, stream=True):
+        if isinstance(event, RunCompletedEvent):
+            print("\nRunCompleted content_type:", event.content_type)
+            print(event.content)
 
-# ----- Per-run JSON Schema: content is a dict -----
-count_schema = {
-    "type": "object",
-    "properties": {"python_files": {"type": "integer"}},
-    "required": ["python_files"],
-}
-counted = agent.run(
-    "How many .py files are directly inside cookbook/06_coding_agents/claude-agent-sdk?",
-    output_schema=count_schema,
-)
-assert isinstance(counted, RunOutput)
-print("\nPer-run schema:", counted.content_type, counted.content)
+    # ----- Per-run JSON Schema: content is a dict -----
+    count_schema = {
+        "type": "object",
+        "properties": {"python_files": {"type": "integer"}},
+        "required": ["python_files"],
+    }
+    counted = agent.run(
+        "How many .py files are directly inside cookbook/06_coding_agents/claude-agent-sdk?",
+        output_schema=count_schema,
+    )
+    assert isinstance(counted, RunOutput)
+    print("\nPer-run schema:", counted.content_type, counted.content)

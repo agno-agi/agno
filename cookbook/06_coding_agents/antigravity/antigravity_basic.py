@@ -11,9 +11,10 @@ Usage:
 
 from agno.agents.antigravity import AntigravityAgent
 
-agent = AntigravityAgent(name="Antigravity")
+if __name__ == "__main__":
+    agent = AntigravityAgent(name="Antigravity")
 
-agent.print_response(
-    "What is 2 + 2? Explain your reasoning briefly.",
-    stream=True,
-)
+    agent.print_response(
+        "What is 2 + 2? Explain your reasoning briefly.",
+        stream=True,
+    )

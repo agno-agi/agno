@@ -19,35 +19,36 @@ from agno.agents.claude import ClaudeAgent
 from agno.db.postgres import PostgresDb
 from agno.sandbox.docker import DockerSandbox
 
-agent = ClaudeAgent(
-    id="coder",
-    model="claude-sonnet-4-6",
-    permission_mode="bypassPermissions",
-    db=PostgresDb(
-        db_url=os.getenv(
-            "AGNO_SANDBOX_DB_URL", "postgresql+psycopg://ai:ai@localhost:5532/ai"
-        )
-    ),
-    sandbox=DockerSandbox(
-        os.getenv("AGNO_SANDBOX_IMAGE", "agno-sandbox:local"),
-        network="isolated",
-        # A host whose networks overlap the default range sets AGNO_SANDBOX_SUBNET to a free one.
-        subnet=os.environ.get("AGNO_SANDBOX_SUBNET", "172.30.0.0/22"),
-        memory_mb=1024,
-    ),
-)
+if __name__ == "__main__":
+    agent = ClaudeAgent(
+        id="coder",
+        model="claude-sonnet-4-6",
+        permission_mode="bypassPermissions",
+        db=PostgresDb(
+            db_url=os.getenv(
+                "AGNO_SANDBOX_DB_URL", "postgresql+psycopg://ai:ai@localhost:5532/ai"
+            )
+        ),
+        sandbox=DockerSandbox(
+            os.getenv("AGNO_SANDBOX_IMAGE", "agno-sandbox:local"),
+            network="isolated",
+            # A host whose networks overlap the default range sets AGNO_SANDBOX_SUBNET to a free one.
+            subnet=os.environ.get("AGNO_SANDBOX_SUBNET", "172.30.0.0/22"),
+            memory_mb=1024,
+        ),
+    )
 
-# A session that already has turns outside the sandbox cannot be moved into one, so start a new one.
-session_id = "sandbox-claude-" + uuid4().hex[:8]
+    # A session that already has turns outside the sandbox cannot be moved into one, so start a new one.
+    session_id = "sandbox-claude-" + uuid4().hex[:8]
 
-first = agent.run(
-    "Write hello.py that prints hello, run it, and reply with just its output.",
-    session_id=session_id,
-)
-print("Turn 1:", first.status.value, "-", first.content)
+    first = agent.run(
+        "Write hello.py that prints hello, run it, and reply with just its output.",
+        session_id=session_id,
+    )
+    print("Turn 1:", first.status.value, "-", first.content)
 
-second = agent.run(
-    "What file did you create in this session? Reply with the file name only.",
-    session_id=session_id,
-)
-print("Turn 2:", second.status.value, "-", second.content)
+    second = agent.run(
+        "What file did you create in this session? Reply with the file name only.",
+        session_id=session_id,
+    )
+    print("Turn 2:", second.status.value, "-", second.content)

@@ -1,4 +1,4 @@
-# 09_coding_engineers
+# Coding engineers
 
 Workflows whose steps are coding engineers: `ClaudeAgent` and `CodexAgent`, each working in its own Docker sandbox on a checkout of your repository.
 
@@ -46,7 +46,7 @@ The small function steps (`review_brief`, `triage_brief`, `fix_brief`, `record_t
 | `REVIEW_REPOSITORY_BRANCH` | `main` | The branch the sandboxes start from before fetching the pull request. |
 | `CLAUDE_MODEL` | `claude-sonnet-5-5` | Model of the Claude reviewer and the fixing engineer. |
 | `CODEX_MODEL` | `gpt-5.6-luna` | Model of the Codex reviewer. |
-| `TRIAGE_MODEL` | `gpt-5.6-luna` | Model of the triage agent. Triage decides whether the rounds end: use the strongest model you have. See `TEST_LOG.md`. |
+| `TRIAGE_MODEL` | `gpt-6.1-terra` | Model of the triage agent. Triage decides whether the rounds end: use the strongest model you have. See `TEST_LOG.md`. |
 | `AGNO_SANDBOX_IMAGE` | `agno-sandbox:local` | The sandbox image. |
 | `AGNO_SANDBOX_DB_URL` | local pgvector | The database for sessions and runs. |
 
@@ -56,4 +56,4 @@ The small function steps (`review_brief`, `triage_brief`, `fix_brief`, `record_t
 - The fix is reported as the diff the fixing engineer printed. It is not read from the sandbox's saved checkout.
 - The engineers can run tests only if the sandbox image has the project's test dependencies. The stock image does not have `pytest`.
 - Each engineer keeps one checkout and one conversation per workflow session, so later rounds continue where the earlier one stopped.
-- Serve the workflow from AgentOS as code (`AgentOS(workflows=[workflow])`). A workflow stored through Studio cannot use a Claude or Codex engineer as a step.
+- Serve the workflow from AgentOS as code (`AgentOS(workflows=[build_workflow()])`). A workflow stored through Studio cannot use a Claude or Codex engineer as a step.

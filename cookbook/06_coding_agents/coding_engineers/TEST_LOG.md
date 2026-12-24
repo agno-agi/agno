@@ -19,3 +19,17 @@ Tested 2026-11-27 on macOS with Docker, image `agno-sandbox:local`, PostgreSQL i
 - A run from this script leaves its sandbox containers paused when the process exits. Remove them with `docker ps -aq --filter label=io.agno.sandbox.agent=merge-ready-fixer | xargs docker rm -f`, and the same for `merge-ready-claude-reviewer` and `merge-ready-codex-reviewer`.
 
 ---
+
+## Offline verification, 2026-12-24
+
+Used temporary SQLite and local pull request fixtures.
+
+### pr_to_merge_ready.py
+
+**Status:** PASS (offline)
+
+**Description:** Checked the required argument and parsed simulated metadata and diff responses. Built the workflow without executing it.
+
+**Result:** Missing input failed before setup. Invalid and unrelated repository URLs stopped the workflow. Valid input populated session state. The workflow contained the read, review and report steps.
+
+---

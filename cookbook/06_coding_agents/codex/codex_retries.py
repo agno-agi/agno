@@ -27,6 +27,7 @@ Usage:
 """
 
 import tempfile
+from unittest.mock import patch
 
 from agno.agents.codex import CodexAgent
 from agno.db.sqlite import SqliteDb
@@ -49,9 +50,6 @@ async def stream_with_outage(self):
             outage["remaining"] -= 1
             raise RuntimeError("simulated transient failure")
         yield notification
-
-
-AsyncTurnHandle.stream = stream_with_outage
 
 
 def simulate_outages(count: int) -> None:
@@ -136,4 +134,5 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    with patch.object(AsyncTurnHandle, "stream", stream_with_outage):
+        main()

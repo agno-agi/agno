@@ -215,7 +215,7 @@ Codex script/HTTP cases. The full run also checks native Claude options.
 Model and SDK versions are unchanged from the preceding entry. Runs used the
 normal checkout at `924d4ceb90` plus the API update. Fixture integrity and stored
 tool output checks passed. Full evidence and limits are in the
-[root test log](../TEST_LOG.md#shared-adapter-dx-for-32--2026-10-09).
+[root test log](../../93_frameworks/TEST_LOG.md#shared-adapter-dx-for-32--2026-10-09).
 
 The shared regression suite passed 265 cases, including both sync/async printers
 for success, error and cancellation, keyword-only signatures, unsupported media
@@ -248,7 +248,7 @@ or retries. Correct shipping answers, actual tool data, HTTP/SSE, saved results
 and fixture integrity checks passed. Native Claude options reuse also passed.
 Source was `1d91efd765` plus the path consolidation in the normal checkout;
 SDK/model versions are unchanged from the preceding runs. See the
-[root log](../TEST_LOG.md#consolidated-framework-paths--2026-10-09) for complete
+[root log](../../93_frameworks/TEST_LOG.md#consolidated-framework-paths--2026-10-09) for complete
 evidence and limits. This does not rerun this directory's advanced examples.
 
 
@@ -325,7 +325,7 @@ multi-replica execution, retries or deployment readiness.
 
 **Description:** codex_basic.py and codex_native_sdk.py stream their text. codex_structured_output.py uses the streaming printer and parses its returned final JSON. codex_tools.py already used print_response(prompt, stream=True).
 
-**Result:** All ten live acceptance cases pass in 60.88s. Additional live structured-output and transcript runs pass. Full format/validation, compile, whitespace and starting-example pattern checks pass. See the [shared test log](../TEST_LOG.md#streaming-examples--2026-10-09) for commands, versions, evidence and the corrected transcript test-wrapper failure.
+**Result:** All ten live acceptance cases pass in 60.88s. Additional live structured-output and transcript runs pass. Full format/validation, compile, whitespace and starting-example pattern checks pass. See the [shared test log](../../93_frameworks/TEST_LOG.md#streaming-examples--2026-10-09) for commands, versions, evidence and the corrected transcript test-wrapper failure.
 
 
 ### codex_compaction.py
@@ -524,5 +524,39 @@ Framework source: `9e1f77f52a9bb16ee5dde3ccff9fa2491e86db5f`. Python 3.12, Claud
 **Description:** Ran `cookbook/06_coding_agents/codex/codex_tools.py` as a script using `openai-codex==0.167.2`, reading the bundled shipping fixtures through native tools under read-only/deny-all settings.
 
 **Result:** Exit 0, status COMPLETED, and the script's assertions for successful tool execution passed. Reported shipping fees of $8, $0 and $0, including the $100 boundary. Run ID `d23027d0-212d-489d-bfd3-e945e7a73a70`. Output: `/private/tmp/codex-167-cookbooks/tools.log`. The live approval, rejection and native-question checks are recorded in `../human_in_the_loop/TEST_LOG.md`.
+
+---
+
+## Offline verification, 2026-12-24
+
+These checks used simulated responses, local SQLite and no live tools.
+
+### codex_session.py, codex_mcp_tools.py
+
+**Status:** PASS (offline)
+
+**Description:** Built the adapter and intercepted the prompts.
+
+**Result:** Both session turns used the same ID. The tools agent included its MCP configuration.
+
+---
+
+### codex_retries.py
+
+**Status:** PASS (offline)
+
+**Description:** Forced an exception inside the temporary SDK patch.
+
+**Result:** Import left the original method untouched. The patch was active during execution and restored after failure.
+
+---
+
+### codex_structured_output.py
+
+**Status:** PASS (offline)
+
+**Description:** Supplied local typed and dictionary results.
+
+**Result:** The response assertions passed.
 
 ---

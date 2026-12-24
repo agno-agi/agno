@@ -21,55 +21,52 @@ from pathlib import Path
 from agno.agent import Agent
 from agno.agents.claude import ClaudeAgent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
 from agno.team import Team
 
-# ---------------------------------------------------------------------------
-# Configure the Example
-# ---------------------------------------------------------------------------
-# Claude edits files, so it works on a copy of the sample project.
-workspace = Path(tempfile.mkdtemp(prefix="harness-team-"))
-shutil.copytree(
-    Path(__file__).resolve().parents[1] / "sample_project",
-    workspace,
-    dirs_exist_ok=True,
-)
-db = SqliteDb(db_file=str(workspace / "team.db"))
-
-# ---------------------------------------------------------------------------
-# Create the Team
-# ---------------------------------------------------------------------------
-engineer = ClaudeAgent(
-    id="claude-engineer",
-    name="Claude Engineer",
-    role="Writes and runs Python code in the project",
-    model="claude-sonnet-4-6",
-    cwd=str(workspace),
-    permission_mode="bypassPermissions",
-    db=db,
-)
-writer = Agent(
-    id="writer",
-    name="Writer",
-    role="Turns technical results into a two-line summary for a product manager",
-    model=OpenAIResponses(id="gpt-5.6-luna"),
-)
-team = Team(
-    id="shipping-team",
-    name="Shipping Team",
-    model=OpenAIResponses(id="gpt-5.6-luna"),
-    members=[engineer, writer],
-    instructions=[
-        "Delegate coding work to the Claude Engineer and summaries to the Writer.",
-        "Keep your final answer short.",
-    ],
-    db=db,
-)
-
-# ---------------------------------------------------------------------------
-# Run the Team
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
+    # ---------------------------------------------------------------------------
+    # Configure the Example
+    # ---------------------------------------------------------------------------
+    # Claude edits files, so it works on a copy of the sample project.
+    workspace = Path(tempfile.mkdtemp(prefix="harness-team-"))
+    shutil.copytree(
+        Path(__file__).resolve().parents[1] / "sample_project",
+        workspace,
+        dirs_exist_ok=True,
+    )
+    db = SqliteDb(db_file=str(workspace / "team.db"))
+
+    # ---------------------------------------------------------------------------
+    # Create the Team
+    # ---------------------------------------------------------------------------
+    engineer = ClaudeAgent(
+        id="claude-engineer",
+        name="Claude Engineer",
+        role="Writes and runs Python code in the project",
+        model="claude-sonnet-4-6",
+        cwd=str(workspace),
+        permission_mode="bypassPermissions",
+        db=db,
+    )
+    writer = Agent(
+        id="writer",
+        name="Writer",
+        role="Turns technical results into a two-line summary for a product manager",
+        model="openai:gpt-6.1-terra",
+    )
+    team = Team(
+        id="shipping-team",
+        name="Shipping Team",
+        model="openai:gpt-6.1-terra",
+        members=[engineer, writer],
+        instructions="""Delegate coding work to the Claude Engineer and summaries to the Writer.
+Keep your final answer short.""",
+        db=db,
+    )
+
+    # ---------------------------------------------------------------------------
+    # Run the Team
+    # ---------------------------------------------------------------------------
     session_id = "shipping-review"
 
     team.print_response(

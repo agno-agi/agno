@@ -7,11 +7,10 @@ does for any member.
 
 ```python
 from agno.agents.claude import ClaudeAgent
-from agno.models.openai import OpenAIResponses
 from agno.team import Team
 
 engineer = ClaudeAgent(id="claude-engineer", name="Claude Engineer", role="Writes and runs code", cwd="/path/to/project", db=db)
-team = Team(model=OpenAIResponses(id="gpt-5.6-luna"), members=[engineer, writer], add_history_to_context=True, db=db)
+team = Team(model="openai:gpt-6.1-terra", members=[engineer, writer], add_history_to_context=True, db=db)
 team.run("Add a test for the 100 dollar boundary and run it", session_id="review")
 ```
 
@@ -46,3 +45,7 @@ The Claude cookbooks work on a temporary copy of the [sample project](../sample_
 
 - Saving a team with harness members as a Studio component: the harness members are not serialized.
 - If a member's native conversation cannot be resumed, for example on another machine without Claude's database-backed transcript store, it starts a new conversation without the team history; the leader still passes the context it chooses in the task.
+
+## Local server
+
+Running `team_agentos.py` creates a fresh copy of the shipping project with local SQLite storage. To build the same app programmatically, call `create_agent_os().get_app()`. Keep the server on loopback and use a disposable development environment. The coding agents can edit files and run commands with your permissions.

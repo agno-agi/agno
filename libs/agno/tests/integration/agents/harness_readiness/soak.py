@@ -58,9 +58,7 @@ def snapshot(suites):
     for suite in suites:
         for name, replica in suite.replicas.items():
             try:
-                status = suite.client.get(
-                    replica.base + "/health", timeout=5
-                ).status_code
+                status = suite.client.get(replica.base + "/health", timeout=5).status_code
             except Exception as exc:
                 status = type(exc).__name__
             sample["replicas"][suite.provider + "-" + name] = {
@@ -84,30 +82,21 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         state = json.loads((STATE / "state.json").read_text())
         if state.get("soak_started_at"):
-            raise RuntimeError(
-                "Soak already started; inspect evidence rather than starting it again"
-            )
-        deadline = datetime.fromisoformat(
-            state["deadline_utc"].replace("Z", "+00:00")
-        ).timestamp()
+            raise RuntimeError("Soak already started; inspect evidence rather than starting it again")
+        deadline = datetime.fromisoformat(state["deadline_utc"].replace("Z", "+00:00")).timestamp()
         suites = []
         failures = 0
         started = time.time()
         end = min(started + 8 * 3600, deadline - 180)
         if end <= started or budget() + 84 > 200:
-            raise RuntimeError(
-                "Insufficient remaining time or budget for this schedule"
-            )
+            raise RuntimeError("Insufficient remaining time or budget for this schedule")
         state.update(
             stage="soak_running",
             runner_pid=os.getpid(),
             soak_started_at=now(),
             soak_planned_end=datetime.fromtimestamp(end, timezone.utc).isoformat(),
         )
-        state["fixture_sha256"] = {
-            p.name: hashlib.sha256(p.read_bytes()).hexdigest()
-            for p in HERE.glob("*.py")
-        }
+        state["fixture_sha256"] = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in HERE.glob("*.py")}
         write_json(STATE / "state.json", state)
         try:
             for provider in ("claude", "codex"):

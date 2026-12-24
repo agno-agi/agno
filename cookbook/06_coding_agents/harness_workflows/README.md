@@ -58,3 +58,7 @@ Look for a corrected threshold of 100 in the final test. The loop stops when the
 
 - Workflows saved as Studio components cannot reference a harness agent as a step yet.
 - A harness step does not receive the workflow's run metadata; Agno agents read it from the run context, which harness agents ignore.
+
+## Local server
+
+Running `workflow_agentos.py` creates a fresh copy of the shipping project with local SQLite storage. To build the same app programmatically, call `create_agent_os().get_app()`. Keep the server on loopback and use a disposable development environment. The coding agents can edit files and run commands with your permissions.

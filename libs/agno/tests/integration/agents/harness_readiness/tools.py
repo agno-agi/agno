@@ -23,9 +23,7 @@ def checkpoint(case_id: str, step: str, wait: bool = False, fail: bool = False) 
         deadline = time.monotonic() + 90
         while time.monotonic() < deadline:
             with connect() as db:
-                row = db.execute(
-                    "SELECT released FROM gates WHERE case_id=?", (case_id,)
-                ).fetchone()
+                row = db.execute("SELECT released FROM gates WHERE case_id=?", (case_id,)).fetchone()
             if row and row[0]:
                 break
             time.sleep(0.2)

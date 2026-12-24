@@ -15,29 +15,30 @@ Usage:
 from agno.agents.codex import CodexAgent
 from agno.db.sqlite import SqliteDb
 
-db = SqliteDb(db_file="tmp/codex_sessions.db")
+if __name__ == "__main__":
+    db = SqliteDb(db_file="tmp/codex_sessions.db")
 
-agent = CodexAgent(
-    name="Codex Chat",
-    model="gpt-5.6-luna",
-    sandbox_mode="read-only",
-    db=db,
-)
+    agent = CodexAgent(
+        name="Codex Chat",
+        model="gpt-5.6-luna",
+        sandbox_mode="read-only",
+        db=db,
+    )
 
-SESSION_ID = "codex-demo-session-1"
+    SESSION_ID = "codex-demo-session-1"
 
-# Turn 1
-agent.print_response(
-    "My favourite programming language is Rust. Reply with one sentence acknowledging that.",
-    stream=True,
-    session_id=SESSION_ID,
-)
+    # Turn 1
+    agent.print_response(
+        "My favourite programming language is Rust. Reply with one sentence acknowledging that.",
+        stream=True,
+        session_id=SESSION_ID,
+    )
 
-# Turn 2 -- same session, same Codex thread
-agent.print_response(
-    "What is my favourite programming language? Answer in one word.",
-    stream=True,
-    session_id=SESSION_ID,
-)
+    # Turn 2 -- same session, same Codex thread
+    agent.print_response(
+        "What is my favourite programming language? Answer in one word.",
+        stream=True,
+        session_id=SESSION_ID,
+    )
 
-print(f"\n--- Session {SESSION_ID} persisted to SQLite ---")
+    print(f"\n--- Session {SESSION_ID} persisted to SQLite ---")

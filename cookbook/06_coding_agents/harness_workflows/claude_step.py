@@ -19,52 +19,51 @@ from uuid import uuid4
 from agno.agent import Agent
 from agno.agents.claude import ClaudeAgent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
 from agno.workflow import Step, Workflow
 
-# ---------------------------------------------------------------------------
-# Configure the Example
-# ---------------------------------------------------------------------------
-# Claude edits files, so the workflow works on a copy of the sample project.
-workspace = Path(tempfile.mkdtemp(prefix="claude-step-"))
-shutil.copytree(
-    Path(__file__).resolve().parents[1] / "sample_project",
-    workspace,
-    dirs_exist_ok=True,
-)
-db = SqliteDb(db_file=str(workspace / "workflow.db"))
-
-# ---------------------------------------------------------------------------
-# Create the Workflow
-# ---------------------------------------------------------------------------
-engineer = ClaudeAgent(
-    id="claude-engineer",
-    name="Claude Engineer",
-    model="claude-sonnet-4-6",
-    cwd=str(workspace),
-    permission_mode="bypassPermissions",
-    db=db,
-)
-writer = Agent(
-    id="writer",
-    name="Writer",
-    model=OpenAIResponses(id="gpt-5.6-luna"),
-    instructions="Summarise the engineer's report in three short lines for a product manager.",
-)
-workflow = Workflow(
-    id="claude-step",
-    name="Claude Step",
-    steps=[
-        Step(name="engineer", agent=engineer),
-        Step(name="summary", agent=writer),
-    ],
-    db=db,
-)
-
-# ---------------------------------------------------------------------------
-# Run the Workflow
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
+    # ---------------------------------------------------------------------------
+    # Configure the Example
+    # ---------------------------------------------------------------------------
+    # Claude edits files, so the workflow works on a copy of the sample project.
+    workspace = Path(tempfile.mkdtemp(prefix="claude-step-"))
+    shutil.copytree(
+        Path(__file__).resolve().parents[1] / "sample_project",
+        workspace,
+        dirs_exist_ok=True,
+    )
+    db = SqliteDb(db_file=str(workspace / "workflow.db"))
+
+    # ---------------------------------------------------------------------------
+    # Create the Workflow
+    # ---------------------------------------------------------------------------
+    engineer = ClaudeAgent(
+        id="claude-engineer",
+        name="Claude Engineer",
+        model="claude-sonnet-4-6",
+        cwd=str(workspace),
+        permission_mode="bypassPermissions",
+        db=db,
+    )
+    writer = Agent(
+        id="writer",
+        name="Writer",
+        model="openai:gpt-6.1-terra",
+        instructions="Summarise the engineer's report in three short lines for a product manager.",
+    )
+    workflow = Workflow(
+        id="claude-step",
+        name="Claude Step",
+        steps=[
+            Step(name="engineer", agent=engineer),
+            Step(name="summary", agent=writer),
+        ],
+        db=db,
+    )
+
+    # ---------------------------------------------------------------------------
+    # Run the Workflow
+    # ---------------------------------------------------------------------------
     session_id = "claude-step-" + uuid4().hex[:8]
 
     workflow.print_response(

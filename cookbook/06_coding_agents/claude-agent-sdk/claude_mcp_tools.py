@@ -12,36 +12,34 @@ Usage:
 """
 
 from agno.agents.claude import ClaudeAgent
+from claude_agent_sdk import create_sdk_mcp_server, tool
 
-# ----- Define custom tools via MCP server -----
-# The Claude Agent SDK uses MCP servers for custom tools.
-# You can define in-process servers using create_sdk_mcp_server.
 
-try:
-    from claude_agent_sdk import create_sdk_mcp_server, tool
+@tool("get_weather", "Get the current weather for a city", {"city": str})
+async def get_weather(args):
+    data = {
+        "Paris": "18C, Sunny",
+        "London": "12C, Cloudy",
+        "Tokyo": "22C, Clear",
+    }
+    city = args.get("city", "")
+    weather = data.get(city, "Unknown city")
+    return {"content": [{"type": "text", "text": f"Weather in {city}: {weather}"}]}
 
-    @tool("get_weather", "Get the current weather for a city", {"city": str})
-    async def get_weather(args):
-        data = {
-            "Paris": "18C, Sunny",
-            "London": "12C, Cloudy",
-            "Tokyo": "22C, Clear",
-        }
-        city = args.get("city", "")
-        weather = data.get(city, "Unknown city")
-        return {"content": [{"type": "text", "text": f"Weather in {city}: {weather}"}]}
 
-    @tool("get_population", "Get the population of a city", {"city": str})
-    async def get_population(args):
-        data = {
-            "Paris": "2.1 million",
-            "London": "8.9 million",
-            "Tokyo": "13.9 million",
-        }
-        city = args.get("city", "")
-        pop = data.get(city, "unknown")
-        return {"content": [{"type": "text", "text": f"Population of {city}: {pop}"}]}
+@tool("get_population", "Get the population of a city", {"city": str})
+async def get_population(args):
+    data = {
+        "Paris": "2.1 million",
+        "London": "8.9 million",
+        "Tokyo": "13.9 million",
+    }
+    city = args.get("city", "")
+    pop = data.get(city, "unknown")
+    return {"content": [{"type": "text", "text": f"Population of {city}: {pop}"}]}
 
+
+if __name__ == "__main__":
     server = create_sdk_mcp_server(
         name="city-tools",
         version="1.0.0",
@@ -60,6 +58,3 @@ try:
     )
 
     agent.print_response("What's the weather and population of Tokyo?", stream=True)
-
-except ImportError:
-    print("claude-agent-sdk is required: pip install claude-agent-sdk")

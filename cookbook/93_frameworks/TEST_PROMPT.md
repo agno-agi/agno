@@ -1,6 +1,6 @@
 # Reproduce the Claude/Codex cookbook checks
 
-Run from the repository root. Record the source commit (including whether the
+These checks cover the [coding agents](../06_coding_agents/README.md). Run from the repository root. Record the source commit (including whether the
 tree is dirty), imported Agno path, Python, SDK/CLI versions, model IDs and auth
 method in the test logs. Never record credential values or private transcripts.
 

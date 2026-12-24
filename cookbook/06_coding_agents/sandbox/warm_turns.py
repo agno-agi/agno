@@ -27,60 +27,60 @@ from agno.db.postgres import PostgresDb
 from agno.sandbox.checkpoint import CheckpointRef, FileCheckpointStore
 from agno.sandbox.coordinator import SandboxCoordinator
 
-parser = argparse.ArgumentParser()
-parser.add_argument("--provider", choices=["docker", "agentcore"], default="docker")
-args = parser.parse_args()
-
-db = PostgresDb(
-    db_url=os.getenv(
-        "AGNO_SANDBOX_DB_URL", "postgresql+psycopg://ai:ai@localhost:5532/ai"
-    )
-)
-if args.provider == "docker":
-    from agno.sandbox.docker import DockerSandbox
-
-    sandbox = DockerSandbox(
-        os.getenv("AGNO_SANDBOX_IMAGE", "agno-sandbox:local"),
-        namespace="warm-turns",
-        memory_mb=512,
-    )
-else:
-    from agno.sandbox.agentcore import AgentCoreSandbox
-
-    # The turn budget below must fit inside this lifetime for a computer to be resumed.
-    sandbox = AgentCoreSandbox(
-        os.environ["AGENTCORE_RUNTIME_ARN"], namespace="warm-turns", lifetime=1800
-    )
-
-session_id = "warm-turns-" + uuid4().hex[:8]
-turn = dict(
-    agent_id="coder",
-    sdk="fixture",
-    env={"AGNO_SANDBOX_TEST_RUNTIME": "1"},
-    execution_timeout=300,
-)
-counts = {"create": 0, "restore": 0}
-
-
-def counted(method, key):
-    async def wrapper(*arguments, **options):
-        counts[key] += 1
-        return await method(*arguments, **options)
-
-    return wrapper
-
-
-def workspace_turns(
-    checkpoints: FileCheckpointStore, run_id: str, scratch: Path
-) -> list:
-    """The turns recorded in the checkpoint the run committed, as the fixture writes them."""
-    reference = CheckpointRef(**db.get_run(run_id).metadata["sandbox"]["checkpoint"])
-    opened = scratch / uuid4().hex
-    checkpoints.restore(reference, opened)
-    return (opened / "workspace" / "fixture-effects.txt").read_text().split()
-
 
 async def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--provider", choices=["docker", "agentcore"], default="docker")
+    args = parser.parse_args()
+
+    db = PostgresDb(
+        db_url=os.getenv(
+            "AGNO_SANDBOX_DB_URL", "postgresql+psycopg://ai:ai@localhost:5532/ai"
+        )
+    )
+    if args.provider == "docker":
+        from agno.sandbox.docker import DockerSandbox
+
+        sandbox = DockerSandbox(
+            os.getenv("AGNO_SANDBOX_IMAGE", "agno-sandbox:local"),
+            namespace="warm-turns",
+            memory_mb=512,
+        )
+    else:
+        from agno.sandbox.agentcore import AgentCoreSandbox
+
+        # The turn budget below must fit inside this lifetime for a computer to be resumed.
+        sandbox = AgentCoreSandbox(
+            os.environ["AGENTCORE_RUNTIME_ARN"], namespace="warm-turns", lifetime=1800
+        )
+
+    session_id = "warm-turns-" + uuid4().hex[:8]
+    turn = dict(
+        agent_id="coder",
+        sdk="fixture",
+        env={"AGNO_SANDBOX_TEST_RUNTIME": "1"},
+        execution_timeout=300,
+    )
+    counts = {"create": 0, "restore": 0}
+
+    def counted(method, key):
+        async def wrapper(*arguments, **options):
+            counts[key] += 1
+            return await method(*arguments, **options)
+
+        return wrapper
+
+    def workspace_turns(
+        checkpoints: FileCheckpointStore, run_id: str, scratch: Path
+    ) -> list:
+        """The turns recorded in the checkpoint the run committed, as the fixture writes them."""
+        reference = CheckpointRef(
+            **db.get_run(run_id).metadata["sandbox"]["checkpoint"]
+        )
+        opened = scratch / uuid4().hex
+        checkpoints.restore(reference, opened)
+        return (opened / "workspace" / "fixture-effects.txt").read_text().split()
+
     with TemporaryDirectory() as directory:
         root = Path(directory)
         checkpoints = FileCheckpointStore(root / "checkpoints")

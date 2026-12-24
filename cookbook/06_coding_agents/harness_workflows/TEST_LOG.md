@@ -33,3 +33,27 @@
 **Result:** Claude identified that the test contradicted the 100 dollar threshold, fixed the test (not `shipping.py`), re-ran pytest and reported ALL TESTS PASS, so the loop ended after one of three iterations. Resuming the conversation across iterations is covered by the unit tests.
 
 ---
+
+## Offline verification, 2026-12-24
+
+Used a disposable copy of the examples, local SQLite and intercepted responses. No SDK calls, HTTP listeners or containers.
+
+### claude_step.py, loop_until_green.py, parallel_review.py, router_step.py, sandboxed_step.py
+
+**Status:** PASS (offline)
+
+**Description:** Constructed the examples and captured the prompts before dispatch.
+
+**Result:** Checked session IDs and confirmed that the router chose the write and read steps for the two request types.
+
+---
+
+### workflow_agentos.py
+
+**Status:** PASS (offline)
+
+**Description:** Checked imports, invoked the factory twice and intercepted the serve call.
+
+**Result:** Import created no workspace. Each app used its own copy of shipping.py. The server requested loopback.
+
+---

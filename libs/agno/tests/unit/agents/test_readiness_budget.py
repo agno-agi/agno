@@ -1,4 +1,4 @@
-"""The cookbook fixture must not exceed its persistent live-call budget."""
+"""The readiness fixture must not exceed its persistent live-call budget."""
 
 import importlib.util
 from concurrent.futures import ThreadPoolExecutor
@@ -9,7 +9,7 @@ import pytest
 
 @pytest.fixture
 def ledger(tmp_path, monkeypatch):
-    path = Path(__file__).resolve().parents[5] / "libs/agno/tests/integration/agents/harness_readiness/ledger.py"
+    path = Path(__file__).resolve().parents[2] / "integration/agents/harness_readiness/ledger.py"
     spec = importlib.util.spec_from_file_location("readiness_ledger", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

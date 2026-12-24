@@ -28,28 +28,28 @@ from agno.sandbox.checkpoint import CheckpointRef, FileCheckpointStore
 from agno.sandbox.coordinator import SandboxCoordinator
 from agno.sandbox.docker import DockerCheckpointTransfer, DockerSandbox
 
-db = PostgresDb(
-    db_url=os.getenv(
-        "AGNO_SANDBOX_DB_URL", "postgresql+psycopg://ai:ai@localhost:5532/ai"
-    )
-)
-sandbox = DockerSandbox(
-    os.getenv("AGNO_SANDBOX_IMAGE", "agno-sandbox:local"),
-    namespace="resume-after-disconnect",
-    memory_mb=512,
-)
-session_id = "resume-" + uuid4().hex[:8]
-turn = dict(
-    agent_id="coder",
-    sdk="fixture",
-    env={"AGNO_SANDBOX_TEST_RUNTIME": "1"},
-    run_id=session_id + "-1",
-    input="Refactor the module",
-    config={"delay": 10, "steps": 10},
-)
-
 
 async def main() -> None:
+    db = PostgresDb(
+        db_url=os.getenv(
+            "AGNO_SANDBOX_DB_URL", "postgresql+psycopg://ai:ai@localhost:5532/ai"
+        )
+    )
+    sandbox = DockerSandbox(
+        os.getenv("AGNO_SANDBOX_IMAGE", "agno-sandbox:local"),
+        namespace="resume-after-disconnect",
+        memory_mb=512,
+    )
+    session_id = "resume-" + uuid4().hex[:8]
+    turn = dict(
+        agent_id="coder",
+        sdk="fixture",
+        env={"AGNO_SANDBOX_TEST_RUNTIME": "1"},
+        run_id=session_id + "-1",
+        input="Refactor the module",
+        config={"delay": 10, "steps": 10},
+    )
+
     with TemporaryDirectory() as directory:
         root = Path(directory)
         checkpoints = FileCheckpointStore(root / "checkpoints")

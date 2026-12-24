@@ -133,3 +133,17 @@
 **Result:** Codex inspected the clone at `/workspace/Hello-World`: branch `master`, clean, latest commit `7fd1a60b01f9`. It ran `git diff --check` and `git status` and reported that no project checks exist. The printed `repositories` named the URL, the path, `master` and the commit.
 
 ---
+
+## Offline verification, 2026-12-24
+
+Stopped each execution at the simulated Docker constructor before any container work.
+
+### warm_turns.py, repository_workspace.py, clone_any_repository.py
+
+**Status:** PASS (offline)
+
+**Description:** Imported each script without arguments, then exercised setup in temporary state.
+
+**Result:** Only direct execution requested a container provider.
+
+---

@@ -34,10 +34,11 @@ from pathlib import Path
 
 from agno.agents.antigravity import AntigravityAgent
 
-AGENT_DIR = Path(__file__).parent / "example_agent"
+if __name__ == "__main__":
+    AGENT_DIR = Path(__file__).parent / "example_agent"
 
-# `from_agent_directory` POSTs to /agents before returning (register=True default).
-agent = AntigravityAgent.from_agent_directory(str(AGENT_DIR))
+    # `from_agent_directory` POSTs to /agents before returning (register=True default).
+    agent = AntigravityAgent.from_agent_directory(str(AGENT_DIR))
 
-agent.print_response("Topic: autumn maples.", stream=True)
-agent.print_response("Topic: a quiet beach at dawn.", stream=True)
+    agent.print_response("Topic: autumn maples.", stream=True)
+    agent.print_response("Topic: a quiet beach at dawn.", stream=True)

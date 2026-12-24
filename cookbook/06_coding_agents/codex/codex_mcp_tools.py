@@ -17,15 +17,16 @@ Usage:
 
 from agno.agents.codex import CodexAgent
 
-# ----- Agent with an MCP server -----
-agent = CodexAgent(
-    name="Codex Docs Agent",
-    model="gpt-5.6-luna",
-    sandbox_mode="read-only",
-    mcp_servers={"agno_docs": {"url": "https://docs.agno.com/mcp"}},
-)
+if __name__ == "__main__":
+    # ----- Agent with an MCP server -----
+    agent = CodexAgent(
+        name="Codex Docs Agent",
+        model="gpt-5.6-luna",
+        sandbox_mode="read-only",
+        mcp_servers={"agno_docs": {"url": "https://docs.agno.com/mcp"}},
+    )
 
-agent.print_response(
-    "Use the agno_docs MCP server to find out what AgentOS is. Answer in two sentences.",
-    stream=True,
-)
+    agent.print_response(
+        "Use the agno_docs MCP server to find out what AgentOS is. Answer in two sentences.",
+        stream=True,
+    )

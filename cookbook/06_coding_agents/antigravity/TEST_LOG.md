@@ -83,3 +83,37 @@
 Note: the `AntigravityTools` toolkit example lives at `cookbook/91_tools/antigravity/antigravity_tools.py` and is tracked in that folder's TEST_LOG.
 
 ---
+
+## Offline verification, 2026-12-24
+
+Registration, model responses and archive transfer were replaced with local fixtures. The live checks above remain pending.
+
+### antigravity_basic.py, antigravity_sources.py, antigravity_session.py
+
+**Status:** PASS (offline)
+
+**Description:** Built the real adapters and recorded the prompts.
+
+**Result:** The basic and source examples each produced one prompt. The two session prompts shared an ID.
+
+---
+
+### antigravity_custom_agent.py, antigravity_from_agent_directory.py
+
+**Status:** PASS (offline)
+
+**Description:** Checked registration order and loaded the local definition.
+
+**Result:** Each example requested one simulated registration and two responses.
+
+---
+
+### antigravity_snapshot.py
+
+**Status:** PASS (offline)
+
+**Description:** Read a local tar fixture twice in separate runs.
+
+**Result:** Both archives remained available at distinct paths.
+
+---

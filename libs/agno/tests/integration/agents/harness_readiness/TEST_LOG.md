@@ -320,3 +320,27 @@ Framework source: `9e1f77f52a9bb16ee5dde3ccff9fa2491e86db5f`. Native SDK version
 **Description:** Same-session submissions are not protected by distributed mutual exclusion; queued busy turns can exhaust retries. Attachment staging on the pinned revision can leave partial files and restore to a writable historical root outside current cwd.
 
 **Result:** Application-level session serialization is required. Attachment defects need the separately reviewed fix before signing off changed-workspace or failure-cleanup behavior. A later fix must be verified on its own revision; these results do not imply it is merged.
+
+## Offline verification, 2026-12-24
+
+No live SDKs, replica processes or controllers started.
+
+### ledger.py
+
+**Status:** PASS (offline)
+
+**Description:** Ran both cases in test_readiness_budget.py against a temporary SQLite ledger.
+
+**Result:** The concurrent reservation test stayed within budget. The deadline prevented late submissions.
+
+---
+
+### verify.py, serve.py, soak.py, tools.py
+
+**Status:** PASS (offline)
+
+**Description:** Checked module paths and parsed all entry points after the move.
+
+**Result:** The repository root resolves from the new location and the controller still uses the original state directory. Static verification only.
+
+---

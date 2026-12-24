@@ -23,6 +23,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import httpx
+
 from agno.db.postgres import PostgresDb
 
 ROOT = Path(__file__).resolve().parents[6]
@@ -55,29 +56,21 @@ class Replica:
         env = dict(os.environ)
         if env.get("HARNESS_AUTH_MODE", "inherit") == "oauth":
             env.pop("ANTHROPIC_API_KEY", None)
-        auth = (
-            Path(env.get("HARNESS_AUTH_ROOT", str(STATE / "auth")))
-            / self.suite.provider
-            / self.name
-        )
+        auth = Path(env.get("HARNESS_AUTH_ROOT", str(STATE / "auth"))) / self.suite.provider / self.name
         env.update(
             HARNESS_PROVIDER=self.suite.provider,
             HARNESS_REPLICA=self.name,
             HARNESS_WORKSPACE=str(self.suite.directory / self.name / "workspace"),
             HARNESS_DATABASE_URL=DATABASE_URL,
             HARNESS_SCHEMA=self.suite.schema,
-            HARNESS_REDIS_URL=REDIS_URL
-            + "/"
-            + ("1" if self.suite.provider == "claude" else "2"),
+            HARNESS_REDIS_URL=REDIS_URL + "/" + ("1" if self.suite.provider == "claude" else "2"),
             HARNESS_LEDGER=str(STATE / "ledger.sqlite"),
             HARNESS_MAX_ATTEMPTS=str(self.suite.attempts),
             HARNESS_CONCURRENCY=str(self.suite.concurrency),
             HARNESS_DEADLINE_UTC=self.suite.deadline,
             PORT=str(self.port),
         )
-        env[
-            "CLAUDE_CONFIG_DIR" if self.suite.provider == "claude" else "CODEX_HOME"
-        ] = str(auth)
+        env["CLAUDE_CONFIG_DIR" if self.suite.provider == "claude" else "CODEX_HOME"] = str(auth)
         self.log = (self.suite.directory / f"replica-{self.name}.log").open("a")
         self.process = subprocess.Popen(
             [sys.executable, "-u", str(HERE / "serve.py")],
@@ -90,13 +83,9 @@ class Replica:
         until = time.monotonic() + 40
         while time.monotonic() < until:
             if self.process.poll() is not None:
-                raise RuntimeError(
-                    f"Replica {self.name} exited; inspect {self.log.name}"
-                )
+                raise RuntimeError(f"Replica {self.name} exited; inspect {self.log.name}")
             try:
-                if httpx.get(
-                    self.base + "/health", timeout=1, trust_env=False
-                ).is_success:
+                if httpx.get(self.base + "/health", timeout=1, trust_env=False).is_success:
                     return
             except httpx.HTTPError:
                 pass
@@ -138,18 +127,14 @@ class Suite:
                 "schema": self.schema,
                 "attempts": attempts,
                 "concurrency": concurrency,
-                "source_sha": subprocess.check_output(
-                    ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
-                ).strip(),
+                "source_sha": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
                 "started_at": datetime.now(timezone.utc).isoformat(),
                 "ports": {k: v.port for k, v in self.replicas.items()},
             },
         )
 
     def request(self, replica, method, path, **kwargs):
-        response = self.client.request(
-            method, self.replicas[replica].base + path, **kwargs
-        )
+        response = self.client.request(method, self.replicas[replica].base + path, **kwargs)
         response.raise_for_status()
         return response
 
@@ -181,9 +166,7 @@ class Suite:
     def poll(self, run, session, replica="b", timeout=180):
         until = time.monotonic() + timeout
         while time.monotonic() < until:
-            result = self.request(
-                replica, "GET", self.runs + "/" + run, params={"session_id": session}
-            ).json()
+            result = self.request(replica, "GET", self.runs + "/" + run, params={"session_id": session}).json()
             if result.get("status") in TERMINAL:
                 return result
             time.sleep(0.3)
@@ -195,9 +178,7 @@ class Suite:
             return [dict(row) for row in db.execute(query, params).fetchall()]
 
     def receipts(self, case):
-        return self.ledger(
-            "SELECT * FROM receipts WHERE case_id=? ORDER BY id", (case,)
-        )
+        return self.ledger("SELECT * FROM receipts WHERE case_id=? ORDER BY id", (case,))
 
     def wait_receipt(self, case):
         until = time.monotonic() + 60
@@ -206,9 +187,7 @@ class Suite:
             if rows:
                 return rows[0]
             time.sleep(0.2)
-        raise TimeoutError(
-            "No real MCP receipt arrived; inspect native run and replica logs"
-        )
+        raise TimeoutError("No real MCP receipt arrived; inspect native run and replica logs")
 
     def release(self, case):
         with sqlite3.connect(STATE / "ledger.sqlite", timeout=30) as db:
@@ -224,20 +203,14 @@ class Suite:
     def assert_tool(self, result, case):
         write_json(self.directory / f"run-{result.get('run_id', case)}.json", result)
         assert result["status"] == "COMPLETED", result
-        results = [
-            str(t.get("result", ""))
-            for t in result.get("tools", [])
-            if not t.get("tool_call_error")
-        ]
+        results = [str(t.get("result", "")) for t in result.get("tools", []) if not t.get("tool_call_error")]
         assert any(f"RECEIPT:{case}:one" in x for x in results), results
         assert self.receipts(case), "Model claimed success without an actual receipt"
 
     def native_id(self, session):
         stored = self.db.get_session(session_id=session)
         assert stored, session
-        key = (
-            "claude_sdk_session_id" if self.provider == "claude" else "codex_thread_id"
-        )
+        key = "claude_sdk_session_id" if self.provider == "claude" else "codex_thread_id"
         return (stored.session_data or {}).get(key)
 
     def events(self, response):
@@ -369,9 +342,7 @@ class Suite:
                 if event.get("event") == "ToolCallStarted":
                     self.release(case)
         write_json(self.directory / "active-reconnect-events.json", received)
-        assert any("without streaming" in e.get("message", "") for e in received), (
-            received
-        )
+        assert any("without streaming" in e.get("message", "") for e in received), received
         assert not any(e.get("event") == "RunCompleted" for e in received), received
         self.release(case)
         final = self.poll(run["run_id"], session)
@@ -397,9 +368,7 @@ class Suite:
         final = run = evidence["run"]
         session = run["session_id"]
         # Expire only this completed run's transport keys; never flush the service.
-        redis = Redis.from_url(
-            REDIS_URL + ("/1" if self.provider == "claude" else "/2")
-        )
+        redis = Redis.from_url(REDIS_URL + ("/1" if self.provider == "claude" else "/2"))
         keys = list(redis.scan_iter(f"agno:os:events:{run['run_id']}:*"))
         assert keys, "Expected transport keys before controlled expiration"
         for key in keys:
@@ -490,9 +459,7 @@ class Suite:
         case, key = str(uuid4()), str(uuid4())
         self.active_case = case
         first, session, _ = self.submit(self.tool_prompt(case, True), key=key)
-        second, _, _ = self.submit(
-            self.tool_prompt(case, True), replica="b", session=session, key=key
-        )
+        second, _, _ = self.submit(self.tool_prompt(case, True), replica="b", session=session, key=key)
         assert first["run_id"] == second["run_id"], (first, second)
         self.wait_receipt(case)
         self.release(case)
@@ -512,9 +479,7 @@ class Suite:
         try:
             first, session, _ = self.submit(self.tool_prompt(first_case, True))
             self.wait_receipt(first_case)
-            second, _, _ = self.submit(
-                self.tool_prompt(second_case, True), replica="b", session=session
-            )
+            second, _, _ = self.submit(self.tool_prompt(second_case, True), replica="b", session=session)
             # A bounded observation, not a proof of global session serialization.
             until = time.monotonic() + 15
             while time.monotonic() < until and not self.receipts(second_case):
@@ -585,11 +550,7 @@ class Suite:
                 # All tools must reach their blocked checkpoint before any are released.
                 for case in cases:
                     self.release(case)
-                results = list(
-                    pool.map(
-                        lambda pair: self.poll(pair[0]["run_id"], pair[1]), submitted
-                    )
-                )
+                results = list(pool.map(lambda pair: self.poll(pair[0]["run_id"], pair[1]), submitted))
             for result, case in zip(results, cases):
                 self.assert_tool(result, case)
             assert len({r["run_id"] for r in results}) == count
@@ -610,9 +571,7 @@ class Suite:
             for replica in self.replicas.values():
                 replica.start()
             for case in cases:
-                if datetime.now(timezone.utc) >= datetime.fromisoformat(
-                    self.deadline.replace("Z", "+00:00")
-                ):
+                if datetime.now(timezone.utc) >= datetime.fromisoformat(self.deadline.replace("Z", "+00:00")):
                     break
                 self.active_case = None
                 started = time.time()
@@ -657,9 +616,7 @@ class Suite:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--provider", choices=["claude", "codex", "both"], default="both"
-    )
+    parser.add_argument("--provider", choices=["claude", "codex", "both"], default="both")
     parser.add_argument(
         "--cases",
         default="smoke,background,disconnect,cancel,session,idempotency,crash,concurrency",
@@ -671,22 +628,16 @@ def main():
     with (STATE / "runner.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         state = json.loads((STATE / "state.json").read_text())
-        state["notes"] = [
-            note
-            for note in state.get("notes", [])
-            if not note.startswith("No overnight model calls")
-        ]
+        state["notes"] = [note for note in state.get("notes", []) if not note.startswith("No overnight model calls")]
         state["next_steps_file"] = str(STATE / "NEXT_STEPS.json")
         state["stage"] = "live_verification"
         state["runner_pid"] = os.getpid()
         write_json(STATE / "state.json", state)
         failures = 0
-        for provider in (
-            ["claude", "codex"] if args.provider == "both" else [args.provider]
-        ):
-            failures += Suite(
-                provider, args.attempts, args.concurrency, state["deadline_utc"]
-            ).run(args.cases.split(","))
+        for provider in ["claude", "codex"] if args.provider == "both" else [args.provider]:
+            failures += Suite(provider, args.attempts, args.concurrency, state["deadline_utc"]).run(
+                args.cases.split(",")
+            )
         with sqlite3.connect(STATE / "ledger.sqlite") as db:
             count = db.execute("SELECT count(*) FROM attempts").fetchone()[0]
         state["live_turn_budget"]["reserved_attempts"] = count

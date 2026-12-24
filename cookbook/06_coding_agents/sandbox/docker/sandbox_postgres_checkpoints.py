@@ -27,67 +27,68 @@ from agno.sandbox.fixture import FixtureAgent
 from agno.sandbox.postgres_checkpoints import PostgresCheckpointStore
 from sqlalchemy import func, select
 
-db = PostgresDb(
-    db_url=os.getenv(
-        "AGNO_SANDBOX_DB_URL", "postgresql+psycopg://ai:ai@localhost:5532/ai"
-    )
-)
-# The agent's own database. Pass a separate PostgresDb to keep checkpoint bytes out of it.
-checkpoints = PostgresCheckpointStore(db)
-
-sandbox = DockerSandbox(
-    os.getenv("AGNO_SANDBOX_IMAGE", "agno-sandbox:local"),
-    namespace="postgres-checkpoints",
-    memory_mb=512,
-    env={"AGNO_SANDBOX_TEST_RUNTIME": "1"},
-    checkpoints=checkpoints,
-)
-agent = FixtureAgent(id="engineer", db=db, sandbox=sandbox)
-session_id = "postgres-checkpoints-" + uuid4().hex[:8]
-
-
-def remove_warm_computer(run):
-    generation = run.metadata["sandbox"]["generation"]
-    handle = sandbox.find(
-        session_id, agent_id=agent.get_id(), generation=generation, env=sandbox.env
-    )
-    if handle is not None:
-        sandbox.destroy(handle)
-        print(
-            f"  removed the computer kept warm for the next turn (generation {generation})"
+if __name__ == "__main__":
+    db = PostgresDb(
+        db_url=os.getenv(
+            "AGNO_SANDBOX_DB_URL", "postgresql+psycopg://ai:ai@localhost:5532/ai"
         )
+    )
+    # The agent's own database. Pass a separate PostgresDb to keep checkpoint bytes out of it.
+    checkpoints = PostgresCheckpointStore(db)
 
+    sandbox = DockerSandbox(
+        os.getenv("AGNO_SANDBOX_IMAGE", "agno-sandbox:local"),
+        namespace="postgres-checkpoints",
+        memory_mb=512,
+        env={"AGNO_SANDBOX_TEST_RUNTIME": "1"},
+        checkpoints=checkpoints,
+    )
+    agent = FixtureAgent(id="engineer", db=db, sandbox=sandbox)
+    session_id = "postgres-checkpoints-" + uuid4().hex[:8]
 
-print("Turn 1 runs in a new computer and checkpoints to Postgres.")
-first = agent.run("Write the first draft", session_id=session_id)
-reference = CheckpointRef(**first.metadata["sandbox"]["checkpoint"])
-with db.db_engine.connect() as connection:
-    chunks = connection.execute(
-        select(func.count()).where(checkpoints.chunks.c.sha256 == reference.sha256)
-    ).scalar()
-print(
-    f"  checkpoint {reference.sha256[:12]}: {reference.size} bytes in {chunks} rows of "
-    f"{checkpoints.chunks.fullname}"
-)
+    def remove_warm_computer(run):
+        generation = run.metadata["sandbox"]["generation"]
+        handle = sandbox.find(
+            session_id, agent_id=agent.get_id(), generation=generation, env=sandbox.env
+        )
+        if handle is not None:
+            sandbox.destroy(handle)
+            print(
+                f"  removed the computer kept warm for the next turn (generation {generation})"
+            )
 
-# Lose the host: on a real deployment this is a crashed machine or the next turn landing on
-# another replica. The only copy of the session's files is now the checkpoint in Postgres.
-remove_warm_computer(first)
+    print("Turn 1 runs in a new computer and checkpoints to Postgres.")
+    first = agent.run("Write the first draft", session_id=session_id)
+    reference = CheckpointRef(**first.metadata["sandbox"]["checkpoint"])
+    with db.db_engine.connect() as connection:
+        chunks = connection.execute(
+            select(func.count()).where(checkpoints.chunks.c.sha256 == reference.sha256)
+        ).scalar()
+    print(
+        f"  checkpoint {reference.sha256[:12]}: {reference.size} bytes in {chunks} rows of "
+        f"{checkpoints.chunks.fullname}"
+    )
 
-print("Turn 2 starts a new computer and restores the checkpoint from Postgres into it.")
-second = agent.run("Revise the draft", session_id=session_id)
-print(f"  resumed a warm computer: {second.metadata['sandbox']['resumed']}")
-assert second.metadata["sandbox"]["resumed"] is False
+    # Lose the host: on a real deployment this is a crashed machine or the next turn landing on
+    # another replica. The only copy of the session's files is now the checkpoint in Postgres.
+    remove_warm_computer(first)
 
-print("Turn 2's checkpoint holds the files both turns wrote:")
-with TemporaryDirectory() as directory:
-    with agent.open_run_checkpoint(second.run_id) as archive:
-        CheckpointArchive().restore(archive, Path(directory) / "restored")
-    effects = (
-        Path(directory) / "restored" / "workspace" / "fixture-effects.txt"
-    ).read_text()
-runs = effects.split()
-print(f"  fixture-effects.txt lists runs {runs}")
-assert runs == [first.run_id, second.run_id]
+    print(
+        "Turn 2 starts a new computer and restores the checkpoint from Postgres into it."
+    )
+    second = agent.run("Revise the draft", session_id=session_id)
+    print(f"  resumed a warm computer: {second.metadata['sandbox']['resumed']}")
+    assert second.metadata["sandbox"]["resumed"] is False
 
-remove_warm_computer(second)
+    print("Turn 2's checkpoint holds the files both turns wrote:")
+    with TemporaryDirectory() as directory:
+        with agent.open_run_checkpoint(second.run_id) as archive:
+            CheckpointArchive().restore(archive, Path(directory) / "restored")
+        effects = (
+            Path(directory) / "restored" / "workspace" / "fixture-effects.txt"
+        ).read_text()
+    runs = effects.split()
+    print(f"  fixture-effects.txt lists runs {runs}")
+    assert runs == [first.run_id, second.run_id]
+
+    remove_warm_computer(second)

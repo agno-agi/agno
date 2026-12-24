@@ -38,9 +38,7 @@ def connect():
 
 def reserve(provider: str) -> None:
     """Count every native SDK submission before it can execute, including retries."""
-    deadline = datetime.fromisoformat(
-        os.environ["HARNESS_DEADLINE_UTC"].replace("Z", "+00:00")
-    )
+    deadline = datetime.fromisoformat(os.environ["HARNESS_DEADLINE_UTC"].replace("Z", "+00:00"))
     if datetime.now(timezone.utc) >= deadline:
         raise RuntimeError("Overnight execution deadline reached")
     with connect() as db:

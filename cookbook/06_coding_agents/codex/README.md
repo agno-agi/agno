@@ -166,7 +166,7 @@ follow-up exercises, not guarantees demonstrated here.
 
 ## Validate and continue
 
-Use [TEST_PROMPT.md](../TEST_PROMPT.md) for reproducible live tests and
+Use [TEST_PROMPT.md](../../93_frameworks/TEST_PROMPT.md) for reproducible live tests and
 [TEST_LOG.md](TEST_LOG.md) for observations. Continue with the session, MCP and background examples below.
 
 

@@ -8,15 +8,16 @@ from uuid import uuid4
 from agno.sandbox.checkpoint import FileCheckpointStore
 from agno.sandbox.docker import DockerCheckpointTransfer, DockerSandbox
 
-sandbox = DockerSandbox(
-    os.environ.get("AGNO_SANDBOX_IMAGE", "agno-sandbox:local"),
-    namespace="recovery-cookbook-" + uuid4().hex,
-    memory_mb=512,
-)
-first = sandbox.create("example", agent_id="coder")
-second = None
-try:
-    setup = """
+if __name__ == "__main__":
+    sandbox = DockerSandbox(
+        os.environ.get("AGNO_SANDBOX_IMAGE", "agno-sandbox:local"),
+        namespace="recovery-cookbook-" + uuid4().hex,
+        memory_mb=512,
+    )
+    first = sandbox.create("example", agent_id="coder")
+    second = None
+    try:
+        setup = """
 import os, subprocess
 from pathlib import Path
 source = Path('/tmp/source')
@@ -38,57 +39,57 @@ native.mkdir(parents=True)
 (native / 'thread.jsonl').write_text('{"fact":"remember this"}\\n')
 (native / 'auth.json').write_text('excluded fixture credential')
 """
-    result = sandbox.exec(first, ["python", "-c", setup])
-    assert result.exit_code == 0, result.stderr
-    result = sandbox.exec(
-        first, ["python", "-m", "unittest", "discover", "-s", "project", "-v"]
-    )
-    assert result.exit_code == 0, result.stderr
-
-    with TemporaryDirectory(prefix="agno-recovery-demo-") as directory:
-        store = FileCheckpointStore(Path(directory) / "objects")
-        transfer = DockerCheckpointTransfer(sandbox, store)
-        reference = transfer.capture(
-            first, state={"run_id": "example", "conversation": ["remember this"]}
-        )
-        sandbox.destroy(first)
-        second = sandbox.create("example", agent_id="coder", generation=2)
-        state = transfer.restore(second, reference)
-        assert state["conversation"] == ["remember this"]
+        result = sandbox.exec(first, ["python", "-c", setup])
+        assert result.exit_code == 0, result.stderr
         result = sandbox.exec(
-            second, ["python", "-m", "unittest", "discover", "-s", "project", "-v"]
+            first, ["python", "-m", "unittest", "discover", "-s", "project", "-v"]
         )
         assert result.exit_code == 0, result.stderr
-        assert (
-            sandbox.exec(second, ["cat", "project/ignored.txt"]).stdout
-            == "keep ignored data"
-        )
-        assert (
-            sandbox.exec(second, ["cat", "project/notes.txt"]).stdout
-            == "keep untracked data"
-        )
-        assert (
-            sandbox.exec(
-                second, ["test", "-f", "/runtime/native/codex/auth.json"]
-            ).exit_code
-            != 0
-        )
-        assert (
-            "M app.py"
-            in sandbox.exec(
-                second, ["git", "-C", "project", "status", "--short"]
-            ).stdout
-        )
-        sandbox.destroy(second)
-        # Artifacts remain retrievable from the checkpoint after all compute is gone.
-        store.restore(reference, Path(directory) / "offline")
-        assert (
-            Path(directory) / "offline/workspace/project/artifact.txt"
-        ).read_text() == "test report"
-        print(
-            "Cloned, edited and tested a repository; destroyed compute; restored files and native state; reran tests."
-        )
-finally:
-    sandbox.destroy(first)
-    if second is not None:
-        sandbox.destroy(second)
+
+        with TemporaryDirectory(prefix="agno-recovery-demo-") as directory:
+            store = FileCheckpointStore(Path(directory) / "objects")
+            transfer = DockerCheckpointTransfer(sandbox, store)
+            reference = transfer.capture(
+                first, state={"run_id": "example", "conversation": ["remember this"]}
+            )
+            sandbox.destroy(first)
+            second = sandbox.create("example", agent_id="coder", generation=2)
+            state = transfer.restore(second, reference)
+            assert state["conversation"] == ["remember this"]
+            result = sandbox.exec(
+                second, ["python", "-m", "unittest", "discover", "-s", "project", "-v"]
+            )
+            assert result.exit_code == 0, result.stderr
+            assert (
+                sandbox.exec(second, ["cat", "project/ignored.txt"]).stdout
+                == "keep ignored data"
+            )
+            assert (
+                sandbox.exec(second, ["cat", "project/notes.txt"]).stdout
+                == "keep untracked data"
+            )
+            assert (
+                sandbox.exec(
+                    second, ["test", "-f", "/runtime/native/codex/auth.json"]
+                ).exit_code
+                != 0
+            )
+            assert (
+                "M app.py"
+                in sandbox.exec(
+                    second, ["git", "-C", "project", "status", "--short"]
+                ).stdout
+            )
+            sandbox.destroy(second)
+            # Artifacts remain retrievable from the checkpoint after all compute is gone.
+            store.restore(reference, Path(directory) / "offline")
+            assert (
+                Path(directory) / "offline/workspace/project/artifact.txt"
+            ).read_text() == "test report"
+            print(
+                "Cloned, edited and tested a repository; destroyed compute; restored files and native state; reran tests."
+            )
+    finally:
+        sandbox.destroy(first)
+        if second is not None:
+            sandbox.destroy(second)

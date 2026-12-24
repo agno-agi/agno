@@ -156,13 +156,13 @@ Native session/streaming conflicts are rejected for the legacy form too.
 
 ## Validate and continue
 
-Use [TEST_PROMPT.md](../TEST_PROMPT.md) for reproducible live tests and
+Use [TEST_PROMPT.md](../../93_frameworks/TEST_PROMPT.md) for reproducible live tests and
 [TEST_LOG.md](TEST_LOG.md) for observations. Continue with the session, MCP and background examples below.
 
 
 ## More Claude examples
 
-- [claude_session.py](claude_session.py): multi-turn conversations.
+- [claude_session.py](claude_session.py) saves two turns in PostgreSQL. See its docstring for database setup.
 - [claude_session_agentos.py](claude_session_agentos.py): sessions through AgentOS.
 - [claude_mcp_tools.py](claude_mcp_tools.py): connect native MCP tools.
 - [transcript_store.py](transcript_store.py): inspect transcript mirroring and restoration.

@@ -447,3 +447,47 @@ Re-run on 20 October 2026 with the store chosen by `AGNO_SANDBOX_CHECKPOINT_BUCK
 **Result:** Each worker retired only its own agents' expired computers; the other namespace's container and binding were left to its own coordinator. Team-member and workflow-step computers were retired. The native-approval turn ended ERROR, not retried, on two computers instead of completing on a third. The 200 streams cost 9.5 transactions per second, against 9.1 before the change. `/resume` answered with an error naming `session_id`, and with `session_id` replayed the run from the database.
 
 ---
+
+## Offline verification, 2026-12-24
+
+Tests used temporary state, a simulated provider and no Docker, S3, model or PostgreSQL service.
+
+### checkpoint_files.py
+
+**Status:** PASS (offline)
+
+**Description:** Ran the local archive demo through the batch runner.
+
+**Result:** Restored the conversation, transcript and ignored file. The credential placeholder was excluded.
+
+---
+
+### checkpoint_cache.py, sandbox_s3_checkpoints.py
+
+**Status:** PASS (offline)
+
+**Description:** Checked the missing bucket error and captured store construction twice for each example.
+
+**Result:** All four prefixes were distinct. Missing bucket configuration stopped both scripts. No objects were written or removed.
+
+---
+
+### docker_execution.py, replace_computer.py
+
+**Status:** PASS (offline)
+
+**Description:** Simulated container operations or stopped on the first command. Compiled the embedded Python setup without executing it.
+
+**Result:** The temporary provider received a cleanup request after success and after an injected failure.
+
+---
+
+### cancel_turn.py, resume_after_disconnect.py, runtime_journal.py, session_computer.py, sandbox_claude.py, open_checkpoint.py, sandbox_postgres_checkpoints.py, warm_reuse.py, native_recovery.py, claude_runtime.py
+
+**Status:** PASS (offline)
+
+**Description:** Imported without service configuration, then stopped setup at the Docker constructor.
+
+**Result:** Each direct run reached the simulated provider. Both native Claude examples also stopped early when credentials were absent.
+
+---

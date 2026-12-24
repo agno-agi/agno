@@ -1,5 +1,18 @@
 # Test Log
 
+### antigravity/antigravity_directory_tools.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Imported without constructing the toolkit and loaded the
+relocated agent's YAML, AGENTS.md, skills and files with the directory parser.
+
+**Result:** Simulated registration responses 201 and 409 each reached one
+delegated prompt. A 403 response and a missing key both stopped before model
+execution. No network requests, real registrations or model calls were made.
+
+---
+
 ### twelvelabs_tools.py
 
 **Status:** PASS (offline, 24 December 2026)

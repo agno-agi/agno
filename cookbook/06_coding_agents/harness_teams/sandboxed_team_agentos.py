@@ -28,7 +28,6 @@ from pathlib import Path
 from agno.agents.claude import ClaudeAgent
 from agno.db.postgres import PostgresDb
 from agno.job_queue.config import QueueConfig
-from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS
 from agno.sandbox.checkpoint import FileCheckpointStore
 from agno.sandbox.docker import DockerSandbox
@@ -68,11 +67,9 @@ engineer = ClaudeAgent(
 team = Team(
     id="sandboxed-team",
     name="Sandboxed Team",
-    model=OpenAIResponses(id="gpt-5.6-luna"),
+    model="openai:gpt-6.1-terra",
     members=[engineer],
-    instructions=[
-        "Delegate all coding work to the Sandboxed Engineer and relay its result briefly."
-    ],
+    instructions="""Delegate all coding work to the Sandboxed Engineer and relay its result briefly.""",
     add_history_to_context=True,
 )
 

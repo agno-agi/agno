@@ -367,7 +367,7 @@ Claude script/HTTP cases. The full run also checks native Claude options.
 Model and SDK versions are unchanged from the preceding entry. Runs used the
 normal checkout at `924d4ceb90` plus the API update. Fixture integrity and stored
 tool output checks passed. Full evidence and limits are in the
-[root test log](../TEST_LOG.md#shared-adapter-dx-for-32--2026-10-09).
+[root test log](../../93_frameworks/TEST_LOG.md#shared-adapter-dx-for-32--2026-10-09).
 
 The shared regression suite passed 265 cases, including both sync/async printers
 for success, error and cancellation, keyword-only signatures, unsupported media
@@ -474,7 +474,7 @@ or retries. Correct shipping answers, actual tool data, HTTP/SSE, saved results
 and fixture integrity checks passed. Native Claude options reuse also passed.
 Source was `1d91efd765` plus the path consolidation in the normal checkout;
 SDK/model versions are unchanged from the preceding runs. See the
-[root log](../TEST_LOG.md#consolidated-framework-paths--2026-10-09) for complete
+[root log](../../93_frameworks/TEST_LOG.md#consolidated-framework-paths--2026-10-09) for complete
 evidence and limits. This does not rerun this directory's advanced examples.
 
 
@@ -484,7 +484,7 @@ evidence and limits. This does not rerun this directory's advanced examples.
 
 **Description:** claude_basic.py and claude_native_sdk.py stream their text. transcript_store.py uses streaming printers for both turns, the requested claude-sonnet-5-5 model, and no explicit turn/budget limits.
 
-**Result:** All ten live acceptance cases pass in 60.88s. Additional live structured-output and transcript runs pass. Full format/validation, compile, whitespace and starting-example pattern checks pass. See the [shared test log](../TEST_LOG.md#streaming-examples--2026-10-09) for commands, versions, evidence and the corrected transcript test-wrapper failure.
+**Result:** All ten live acceptance cases pass in 60.88s. Additional live structured-output and transcript runs pass. Full format/validation, compile, whitespace and starting-example pattern checks pass. See the [shared test log](../../93_frameworks/TEST_LOG.md#streaming-examples--2026-10-09) for commands, versions, evidence and the corrected transcript test-wrapper failure.
 
 
 ---
@@ -684,5 +684,39 @@ Framework source: `9e1f77f52a9bb16ee5dde3ccff9fa2491e86db5f`. Python 3.12, Claud
 **Description:** AgentOS served in-process; a background turn running a 10s shell command; two more turns for the same session sent over one raw keep-alive connection while it ran; a third sent on the same connection after it finished.
 
 **Result:** Before the fix, the 409 for a busy session reached the catch-all exception handler, which re-raises after responding, so uvicorn logged a traceback and closed the connection: the second request on the same connection failed with `RemoteDisconnected`. After: both busy-time requests answered 409 with `error_id: session_busy` on the same connection with keep-alive intact, the first turn completed, and the next turn on that connection answered 200.
+
+---
+
+## Offline verification, 2026-12-24
+
+These checks used simulated responses, local SQLite and no live tools.
+
+### claude_session.py, claude_mcp_tools.py
+
+**Status:** PASS (offline)
+
+**Description:** Built the adapter and intercepted the prompts.
+
+**Result:** Both session turns used the same ID. The tools agent included its MCP configuration.
+
+---
+
+### claude_retries.py
+
+**Status:** PASS (offline)
+
+**Description:** Forced an exception inside the temporary SDK patch.
+
+**Result:** Import left the original method untouched. The patch was active during execution and restored after failure.
+
+---
+
+### structured_output.py, structured_output_tools.py
+
+**Status:** PASS (offline)
+
+**Description:** Supplied local typed and dictionary results.
+
+**Result:** The response assertions passed. The simulated Bash tool event was recorded and an array schema was rejected by the stand-in.
 
 ---

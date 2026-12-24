@@ -32,21 +32,22 @@ def search_web(query: str) -> str:
     return f"Search results for '{query}': This is a mock search result with relevant information."
 
 
-# ----- Configure DSPy (must be set on the main thread) -----
-lm = dspy.LM("openai/gpt-5.4")
-dspy.configure(lm=lm)
+if __name__ == "__main__":
+    # ----- Configure DSPy (must be set on the main thread) -----
+    lm = dspy.LM("openai/gpt-5.4")
+    dspy.configure(lm=lm)
 
-# ----- ReAct agent with tools -----
-react_program = dspy.ReAct(
-    signature="question -> answer",
-    tools=[get_weather, search_web],
-    max_iters=5,
-)
+    # ----- ReAct agent with tools -----
+    react_program = dspy.ReAct(
+        signature="question -> answer",
+        tools=[get_weather, search_web],
+        max_iters=5,
+    )
 
-agent = DSPyAgent(
-    name="DSPy ReAct Agent",
-    program=react_program,
-)
+    agent = DSPyAgent(
+        name="DSPy ReAct Agent",
+        program=react_program,
+    )
 
-# Run with tools
-agent.print_response("What's the weather in Tokyo and London?", stream=True)
+    # Run with tools
+    agent.print_response("What's the weather in Tokyo and London?", stream=True)

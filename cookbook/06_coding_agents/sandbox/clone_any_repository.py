@@ -41,77 +41,76 @@ HELLO_WORLD = "https://github.com/octocat/Hello-World"
 SPOON_KNIFE = "https://github.com/octocat/Spoon-Knife"
 MISSING = "https://github.com/octocat/this-repository-does-not-exist"
 
-db = PostgresDb(
-    db_url=os.getenv("DATABASE_URL", "postgresql+psycopg://ai:ai@localhost:5532/ai"),
-    db_schema="sandbox_clone_" + uuid4().hex[:8],
-)
-checkpoints = FileCheckpointStore(
-    os.getenv("SANDBOX_CHECKPOINTS", "tmp/clone-any-repository")
-)
-sandbox = DockerSandbox(
-    os.getenv("SANDBOX_IMAGE", "agno-sandbox:local"),
-    namespace="clone-any-repository",
-    network="isolated",
-    workspace_mb=1024,
-    execution_timeout=900,
-    checkpoints=checkpoints,
-)
-
-
-def coding_agent(agent_id: str, **settings) -> ClaudeAgent:
-    # The sandbox is the boundary, so by default the agent runs its own commands without asking.
-    settings = {"permission_mode": "bypassPermissions", "max_turns": 15, **settings}
-    return ClaudeAgent(id=agent_id, db=db, sandbox=sandbox, **settings)
-
-
-# No repository: it clones what the work names.
-explorer = coding_agent("explorer")
-# Two ready repositories. Hello-World names no branch, so its own default branch, master, is cloned.
-engineer = coding_agent(
-    "engineer",
-    repositories=[Repository(HELLO_WORLD), Repository(SPOON_KNIFE, branch="main")],
-)
-# A ready repository that does not exist.
-unlucky = coding_agent("unlucky", repositories=[Repository(MISSING)])
-# Listed only, never run: plan mode changes no file, and Codex with no sandbox mode uses whatever
-# policy is configured where it runs.
-reviewer = coding_agent(
-    "reviewer", repositories=[Repository(HELLO_WORLD)], permission_mode="plan"
-)
-codex = CodexAgent(id="codex-unset", db=db, sandbox=sandbox)
-
-agents = [explorer, engineer, unlucky, reviewer, codex]
-agent_os = AgentOS(id="clone-any-repository", agents=agents, db=db, telemetry=False)
-# The run and read tools Super Agent uses, over these agents.
-tools = BackgroundRunTools(agent_os, sandbox_changes=True, include_agents=agents)
-# One conversation: each agent it runs continues its own session in it.
-conversation = RunContext(
-    run_id="cookbook",
-    session_id="chat-" + uuid4().hex[:8],
-    user_id="cookbook-user",
-    session_state={},
-)
-
-
-async def run(agent: ClaudeAgent, message: str) -> dict:
-    """Run the agent in this conversation, and return what its sandbox recorded."""
-    reply = json.loads(
-        await tools.arun_agent(agent.id, message, _agno_run_context=conversation)
-    )
-    assert "error" not in reply, reply
-    print(reply["content"])
-    stored = agent.db.get_run(reply["run_id"])
-    assert stored is not None and str(stored.status).lower().endswith("completed"), (
-        stored and stored.status
-    )
-    return (stored.metadata or {}).get("sandbox") or {}
-
 
 def paths(sandbox_metadata: dict) -> dict:
     return {item["path"]: item for item in sandbox_metadata.get("repositories") or []}
 
 
 async def main() -> None:
+    db = PostgresDb(
+        db_url=os.getenv(
+            "DATABASE_URL", "postgresql+psycopg://ai:ai@localhost:5532/ai"
+        ),
+        db_schema="sandbox_clone_" + uuid4().hex[:8],
+    )
+    checkpoints = FileCheckpointStore(
+        os.getenv("SANDBOX_CHECKPOINTS", "tmp/clone-any-repository")
+    )
+    sandbox = DockerSandbox(
+        os.getenv("SANDBOX_IMAGE", "agno-sandbox:local"),
+        namespace="clone-any-repository",
+        network="isolated",
+        workspace_mb=1024,
+        execution_timeout=900,
+        checkpoints=checkpoints,
+    )
+
+    def coding_agent(agent_id: str, **settings) -> ClaudeAgent:
+        # The sandbox is the boundary, so by default the agent runs its own commands without asking.
+        settings = {"permission_mode": "bypassPermissions", "max_turns": 15, **settings}
+        return ClaudeAgent(id=agent_id, db=db, sandbox=sandbox, **settings)
+
+    # No repository: it clones what the work names.
+    explorer = coding_agent("explorer")
+    # Two ready repositories. Hello-World names no branch, so its own default branch, master, is cloned.
+    engineer = coding_agent(
+        "engineer",
+        repositories=[Repository(HELLO_WORLD), Repository(SPOON_KNIFE, branch="main")],
+    )
+    # A ready repository that does not exist.
+    unlucky = coding_agent("unlucky", repositories=[Repository(MISSING)])
+    # Listed only, never run: plan mode changes no file, and Codex with no sandbox mode uses whatever
+    # policy is configured where it runs.
+    reviewer = coding_agent(
+        "reviewer", repositories=[Repository(HELLO_WORLD)], permission_mode="plan"
+    )
+    codex = CodexAgent(id="codex-unset", db=db, sandbox=sandbox)
+
+    agents = [explorer, engineer, unlucky, reviewer, codex]
+    agent_os = AgentOS(id="clone-any-repository", agents=agents, db=db, telemetry=False)
+    # The run and read tools Super Agent uses, over these agents.
+    tools = BackgroundRunTools(agent_os, sandbox_changes=True, include_agents=agents)
+    # One conversation: each agent it runs continues its own session in it.
+    conversation = RunContext(
+        run_id="cookbook",
+        session_id="chat-" + uuid4().hex[:8],
+        user_id="cookbook-user",
+        session_state={},
+    )
+
+    async def run(agent: ClaudeAgent, message: str) -> dict:
+        """Run the agent in this conversation, and return what its sandbox recorded."""
+        reply = json.loads(
+            await tools.arun_agent(agent.id, message, _agno_run_context=conversation)
+        )
+        assert "error" not in reply, reply
+        print(reply["content"])
+        stored = agent.db.get_run(reply["run_id"])
+        assert stored is not None and str(stored.status).lower().endswith(
+            "completed"
+        ), stored and stored.status
+        return (stored.metadata or {}).get("sandbox") or {}
+
     print("\n1. What the agent list says of each coding agent")
     listed = {row["id"]: row for row in json.loads(tools.list_agents())["agents"]}
     for agent_id in ("explorer", "engineer", "unlucky", "reviewer", "codex-unset"):

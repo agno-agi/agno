@@ -19,7 +19,7 @@ from agno.tools.workspace import Workspace
 
 agent = Agent(
     name="Agno Agent",
-    model="openai:gpt-5.4",
+    model="openai:gpt-6.1-terra",
     tools=[
         Workspace(
             root=".",

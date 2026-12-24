@@ -31,33 +31,34 @@ class Movie(BaseModel):
     one_line_pitch: str = Field(..., description="A single sentence selling the movie")
 
 
-agent = CodexAgent(
-    name="Codex Movie Writer",
-    model="gpt-5.6-luna",
-    sandbox_mode="read-only",
-    output_schema=Movie,
-)
+if __name__ == "__main__":
+    agent = CodexAgent(
+        name="Codex Movie Writer",
+        model="gpt-5.6-luna",
+        sandbox_mode="read-only",
+        output_schema=Movie,
+    )
 
-# ----- Streaming: the printer returns the parsed final answer -----
-run_output = agent.print_response(
-    "Invent a science fiction movie set on Mars.", stream=True
-)
-assert isinstance(run_output, RunOutput)
-assert isinstance(run_output.content, Movie)
-print("content_type:", run_output.content_type)
-print(run_output.content.model_dump_json(indent=2))
+    # ----- Streaming: the printer returns the parsed final answer -----
+    run_output = agent.print_response(
+        "Invent a science fiction movie set on Mars.", stream=True
+    )
+    assert isinstance(run_output, RunOutput)
+    assert isinstance(run_output.content, Movie)
+    print("content_type:", run_output.content_type)
+    print(run_output.content.model_dump_json(indent=2))
 
-# ----- Per-run JSON Schema: content is a dict -----
-title_schema = {
-    "type": "object",
-    "properties": {"title": {"type": "string"}},
-    "required": ["title"],
-    "additionalProperties": False,
-}
-titled = agent.print_response(
-    "Suggest a title for a documentary about bees.",
-    output_schema=title_schema,
-    stream=True,
-)
-assert isinstance(titled, RunOutput)
-print("\nPer-run schema:", titled.content_type, titled.content)
+    # ----- Per-run JSON Schema: content is a dict -----
+    title_schema = {
+        "type": "object",
+        "properties": {"title": {"type": "string"}},
+        "required": ["title"],
+        "additionalProperties": False,
+    }
+    titled = agent.print_response(
+        "Suggest a title for a documentary about bees.",
+        output_schema=title_schema,
+        stream=True,
+    )
+    assert isinstance(titled, RunOutput)
+    print("\nPer-run schema:", titled.content_type, titled.content)
