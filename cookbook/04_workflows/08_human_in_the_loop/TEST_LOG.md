@@ -30,7 +30,7 @@ Development and demo Python both ran the scripts from isolated temporary directo
 
 ### [01_step_confirmation_and_tool_confirmation.py](dual_level_hitl/01_step_confirmation_and_tool_confirmation.py)
 
-**PASS** · Step rejection made no model request. Tool rejection prevented preview and both approvals printed it.
+**PASS** · The event stream showed step and tool pauses in order. Step rejection made no model request. Tool rejection prevented preview and both approvals printed it.
 
 ---
 

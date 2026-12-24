@@ -5,7 +5,9 @@ from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
+from agno.run.agent import RunErrorEvent
 from agno.run.requirement import RunRequirement
+from agno.run.workflow import StepErrorEvent, WorkflowErrorEvent
 from agno.tools import tool
 from agno.workflow import HumanReview, OnReject, Step, Workflow
 
@@ -30,6 +32,21 @@ def review_tools(step):
                 request.reject(note="Reviewer declined.")
         decisions.append(request)
     step.executor_requirements = decisions
+
+
+def read_stream(workflow: Workflow, events):
+    run_id = session_id = None
+    for event in events:
+        print(event.event)
+        if isinstance(event, RunErrorEvent):
+            raise RuntimeError(event.content)
+        if isinstance(event, (StepErrorEvent, WorkflowErrorEvent)):
+            raise RuntimeError(event.error)
+        run_id, session_id = event.run_id, event.session_id
+    result = workflow.get_run_output(run_id, session_id=session_id) if run_id else None
+    if not result:
+        raise RuntimeError("Could not load the streamed run.")
+    return result
 
 
 if __name__ == "__main__":
@@ -57,7 +74,10 @@ If the reviewer declines, stop without trying again.
             ),
         )
         workflow = Workflow(name="Review alert", db=db, steps=[preview])
-        result = workflow.run("Prepare a sample rain alert for Tokyo.")
+        events = workflow.run(
+            "Prepare a sample rain alert for Tokyo.", stream=True, stream_events=True
+        )
+        result = read_stream(workflow, events)
         while result.is_paused:
             # A second pause can still carry the earlier step decision.
             if not result.step_requirements:
@@ -73,7 +93,8 @@ If the reviewer declines, stop without trying again.
                     active.reject()
             else:
                 raise RuntimeError("Unexpected review requirement.")
-            result = workflow.continue_run(result)
+            events = workflow.continue_run(result, stream=True, stream_events=True)
+            result = read_stream(workflow, events)
 
         if result.is_cancelled:
             print("Preview cancelled.")

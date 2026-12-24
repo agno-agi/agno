@@ -87,7 +87,7 @@ Review the requested city before allowing `get_weather`. Enter `y` to see the sa
 python cookbook/04_workflows/08_human_in_the_loop/executor_hitl/01_agent_confirmation.py
 ```
 
-Press Enter at the first question to cancel before calling the model. Type `y` to let the agent prepare a request, then review the tool arguments separately. Only `y` or `yes` at that prompt prints a local preview. Nothing is sent to a recipient.
+Watch the stream for `StepPaused`, then `StepExecutorPaused` if the tool is requested. Press Enter at the first question to cancel before calling the model. Type `y` to let the agent prepare a request, then review the tool arguments separately. Only `y` or `yes` at that prompt prints a local preview. Nothing is sent to a recipient.
 
 ```bash
 python cookbook/04_workflows/08_human_in_the_loop/dual_level_hitl/01_step_confirmation_and_tool_confirmation.py
