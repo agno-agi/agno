@@ -17,16 +17,16 @@ The first groups three duplicates into two clusters. The second flags one traini
 
 ## Label your first review
 
-Set `GOOGLE_API_KEY` in your shell, then run the sentiment example. Look for a label next to each of three short reviews.
+Set `OPENAI_API_KEY` in your shell. This example sends three reviews to OpenAI and can incur charges. Look for a label next to each of three short reviews.
 
 ```bash
 uv venv .venvs/labeling --python 3.12
 source .venvs/labeling/bin/activate
-uv pip install -e "libs/agno[google]"
+uv pip install -e libs/agno openai
 python cookbook/23_data_labeling/_01_text_classification/basic.py
 ```
 
-The other examples use model APIs and can incur charges. Image, audio, video and document scripts use remote samples. Review the inputs before running a script. The jury, generation and scale examples can make many requests.
+Provider requirements vary. Several media examples need `google-genai` and `GOOGLE_API_KEY`. Image, audio, video and document scripts use remote samples. Review the inputs before running a script. The jury, generation and scale examples can make many requests.
 
 The numbered folders include their own setup instructions and test records. Dataset writers use `data/generated/` beside the script. Save any output you want to keep elsewhere before rerunning a generator. The [resumable example](_26_scale_out/resumable.py) keeps its checkpoint between runs.
 
