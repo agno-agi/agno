@@ -145,6 +145,7 @@ def test_reject_invalid_source(
     "old,new",
     [
         ("02_agents/16_skills", "17_skills"),
+        ("11_memory", "14_memory"),
         ("93_components", "05_agent_os/34_components"),
         ("integrations", "92_integrations"),
         ("observability", "24_observability"),
@@ -210,11 +211,26 @@ def test_prefix_moves_do_not_match_siblings_or_escape_cookbook(
     assert not index.INDEX.exists()
 
 
+@pytest.mark.parametrize(
+    "route,path",
+    [
+        (
+            "examples/integrations/observability/atla-op",
+            "cookbook/observability/atla_op.py",
+        ),
+        (
+            "examples/memory/integrations/dakera-integration",
+            "cookbook/11_memory/integrations/dakera_integration.py",
+        ),
+    ],
+)
 def test_retired_integration_is_not_reported_as_a_folder_move(
-    cookbook: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    route: str,
+    path: str,
+    cookbook: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    route = "examples/integrations/observability/atla-op"
-    path = "cookbook/observability/atla_op.py"
     stub_archive(monkeypatch, {route: f"---\nsource: {path}\n---\n"})
     assert index.main() == 0
     assert f"/blob/{index.ARCHIVE_REF}/{path}" in index.INDEX.read_text()

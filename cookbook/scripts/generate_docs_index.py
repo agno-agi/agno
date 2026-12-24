@@ -25,6 +25,7 @@ DOCS_REF = "d523a641af575dcff4f785085b50a51c4e4aa2ac"
 # Remove each one-way mapping when the pinned docs use the new folder.
 MOVED_PREFIXES = {
     "cookbook/02_agents/16_skills/": "cookbook/17_skills/",
+    "cookbook/11_memory/": "cookbook/14_memory/",
     "cookbook/93_components/": "cookbook/05_agent_os/34_components/",
     "cookbook/integrations/": "cookbook/92_integrations/",
     "cookbook/observability/": "cookbook/24_observability/",
@@ -47,6 +48,7 @@ RELATED = {
 ARCHIVE_REF = "8f36eaf2d18e91afa7b327eec66a3cd3685dcb87"
 RETIRED = {
     "examples/integrations/observability/atla-op": "cookbook/observability/atla_op.py",
+    "examples/memory/integrations/dakera-integration": "cookbook/11_memory/integrations/dakera_integration.py",
     "examples/models/aimlapi/image-agent-bytes": "cookbook/90_models/aimlapi/image_agent_bytes.py",
     "examples/models/openai/responses/reasoning-o3-mini": "cookbook/90_models/openai/responses/reasoning_o3_mini.py",
     "examples/reasoning/models/openai/o3-mini": "cookbook/10_reasoning/models/openai/o3_mini.py",

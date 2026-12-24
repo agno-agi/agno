@@ -55,7 +55,7 @@ Try the [metrics desk](./01_examples/metrics_desk), give an agent
 - **Reasoning harness** — Set `reasoning_model` for chain-of-thought with a separate thinking model
 
 ### Memory
-[11_memory](./11_memory) — Agents that remember. Store insights and facts about users across conversations for personalized responses.
+[14_memory](./14_memory) — Agents that remember. Store insights and facts about users across conversations for personalized responses.
 
 ### Context
 [12_context](./12_context) — Plug an external source into an agent as a natural-language tool. Local directories, project workspaces, the web via Exa, databases, Slack, Google Drive, and MCP servers, all behind one `ContextProvider` API.

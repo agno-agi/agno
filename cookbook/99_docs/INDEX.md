@@ -13,7 +13,7 @@ The docs declare a source for each example unless marked *related*.
 - [Integrations](#integrations) (45)
 - [Knowledge](#knowledge) (72)
 - [Learning](#learning) (39)
-- [Memory](#memory) (16)
+- [Memory](#memory) (15)
 - [Models](#models) (511)
 - [Reasoning](#reasoning) (55)
 - [Storage](#storage) (56)
@@ -21,7 +21,7 @@ The docs declare a source for each example unless marked *related*.
 - [Tools](#tools) (274)
 - [Workflows](#workflows) (139)
 - [Related guides](#related-guides) (123)
-- [Historical scripts](#historical-scripts) (7)
+- [Historical scripts](#historical-scripts) (8)
 
 ## AgentOS
 
@@ -459,9 +459,9 @@ The docs declare a source for each example unless marked *related*.
 ## Integrations
 
 - [Basic](https://docs.agno.com/examples/integrations/discord/basic) · [`basic.py`](../92_integrations/discord/basic.py)
-- [Mem0 Integration](https://docs.agno.com/examples/integrations/memory/mem0-integration) · [`mem0_integration.py`](../11_memory/integrations/mem0_integration.py)
-- [Memori Integration](https://docs.agno.com/examples/integrations/memory/memori-integration) · [`memori_integration.py`](../11_memory/integrations/memori_integration.py)
-- [Zep Integration](https://docs.agno.com/examples/integrations/memory/zep-integration) · [`zep_integration.py`](../11_memory/integrations/zep_integration.py)
+- [Mem0 Integration](https://docs.agno.com/examples/integrations/memory/mem0-integration) · [`mem0_integration.py`](../14_memory/integrations/mem0_integration.py)
+- [Memori Integration](https://docs.agno.com/examples/integrations/memory/memori-integration) · [`memori_integration.py`](../14_memory/integrations/memori_integration.py)
+- [Zep Integration](https://docs.agno.com/examples/integrations/memory/zep-integration) · [`zep_integration.py`](../14_memory/integrations/zep_integration.py)
 - [AgentOps Integration](https://docs.agno.com/examples/integrations/observability/agent-ops) · [`agent_ops.py`](../24_observability/agent_ops.py)
 - [Arize Phoenix Project Routing](https://docs.agno.com/examples/integrations/observability/arize-phoenix-moving-traces-to-different-projects) · [`arize_phoenix_moving_traces_to_different_projects.py`](../24_observability/arize_phoenix_moving_traces_to_different_projects.py)
 - [Arize Phoenix Via OpenInference](https://docs.agno.com/examples/integrations/observability/arize-phoenix-via-openinference) · [`arize_phoenix_via_openinference.py`](../24_observability/arize_phoenix_via_openinference.py)
@@ -623,22 +623,21 @@ The docs declare a source for each example unless marked *related*.
 
 ## Memory
 
-- [Agent With Persistent Memory](https://docs.agno.com/examples/memory/agent-with-memory) · [`01_agent_with_memory.py`](../11_memory/01_agent_with_memory.py)
-- [Agentic Memory Management](https://docs.agno.com/examples/memory/agentic-memory) · [`02_agentic_memory.py`](../11_memory/02_agentic_memory.py)
-- [Agents Sharing Memory](https://docs.agno.com/examples/memory/agents-share-memory) · [`03_agents_share_memory.py`](../11_memory/03_agents_share_memory.py)
-- [Custom Memory Manager Configuration](https://docs.agno.com/examples/memory/custom-memory-manager) · [`04_custom_memory_manager.py`](../11_memory/04_custom_memory_manager.py)
-- [Dakera Integration](https://docs.agno.com/examples/memory/integrations/dakera-integration) · [`dakera_integration.py`](../11_memory/integrations/dakera_integration.py)
-- [Custom Memory Capture Instructions](https://docs.agno.com/examples/memory/memory-manager/custom-memory-instructions) · [`03_custom_memory_instructions.py`](../11_memory/memory_manager/03_custom_memory_instructions.py)
-- [Control Memory Database Tools](https://docs.agno.com/examples/memory/memory-manager/db-tools-control) · [`05_db_tools_control.py`](../11_memory/memory_manager/05_db_tools_control.py)
-- [Create Memories From Text and Message History](https://docs.agno.com/examples/memory/memory-manager/memory-creation) · [`02_memory_creation.py`](../11_memory/memory_manager/02_memory_creation.py)
-- [Search User Memories](https://docs.agno.com/examples/memory/memory-manager/memory-search) · [`04_memory_search.py`](../11_memory/memory_manager/04_memory_search.py)
-- [Standalone Memory Manager CRUD](https://docs.agno.com/examples/memory/memory-manager/standalone-memory) · [`01_standalone_memory.py`](../11_memory/memory_manager/01_standalone_memory.py)
-- [Memory Tools With Web Search](https://docs.agno.com/examples/memory/memory-tools) · [`08_memory_tools.py`](../11_memory/08_memory_tools.py)
-- [Multi-User Multi-Session Chat](https://docs.agno.com/examples/memory/multi-user-multi-session-chat) · [`05_multi_user_multi_session_chat.py`](../11_memory/05_multi_user_multi_session_chat.py)
-- [Concurrent Multi-User Multi-Session Chat](https://docs.agno.com/examples/memory/multi-user-multi-session-chat-concurrent) · [`06_multi_user_multi_session_chat_concurrent.py`](../11_memory/06_multi_user_multi_session_chat_concurrent.py)
-- [Custom Memory Optimization Strategy](https://docs.agno.com/examples/memory/optimize-memories/custom-memory-strategy) · [`02_custom_memory_strategy.py`](../11_memory/optimize_memories/02_custom_memory_strategy.py)
-- [Optimize Memories With Summarize Strategy](https://docs.agno.com/examples/memory/optimize-memories/memory-summarize-strategy) · [`01_memory_summarize_strategy.py`](../11_memory/optimize_memories/01_memory_summarize_strategy.py)
-- [Share Memory and History Between Agents](https://docs.agno.com/examples/memory/share-memory-and-history-between-agents) · [`07_share_memory_and_history_between_agents.py`](../11_memory/07_share_memory_and_history_between_agents.py)
+- [Agent With Persistent Memory](https://docs.agno.com/examples/memory/agent-with-memory) · [`01_agent_with_memory.py`](../14_memory/01_agent_with_memory.py)
+- [Agentic Memory Management](https://docs.agno.com/examples/memory/agentic-memory) · [`02_agentic_memory.py`](../14_memory/02_agentic_memory.py)
+- [Agents Sharing Memory](https://docs.agno.com/examples/memory/agents-share-memory) · [`03_agents_share_memory.py`](../14_memory/03_agents_share_memory.py)
+- [Custom Memory Manager Configuration](https://docs.agno.com/examples/memory/custom-memory-manager) · [`04_custom_memory_manager.py`](../14_memory/04_custom_memory_manager.py)
+- [Custom Memory Capture Instructions](https://docs.agno.com/examples/memory/memory-manager/custom-memory-instructions) · [`03_custom_memory_instructions.py`](../14_memory/memory_manager/03_custom_memory_instructions.py)
+- [Control Memory Database Tools](https://docs.agno.com/examples/memory/memory-manager/db-tools-control) · [`05_db_tools_control.py`](../14_memory/memory_manager/05_db_tools_control.py)
+- [Create Memories From Text and Message History](https://docs.agno.com/examples/memory/memory-manager/memory-creation) · [`02_memory_creation.py`](../14_memory/memory_manager/02_memory_creation.py)
+- [Search User Memories](https://docs.agno.com/examples/memory/memory-manager/memory-search) · [`04_memory_search.py`](../14_memory/memory_manager/04_memory_search.py)
+- [Standalone Memory Manager CRUD](https://docs.agno.com/examples/memory/memory-manager/standalone-memory) · [`01_standalone_memory.py`](../14_memory/memory_manager/01_standalone_memory.py)
+- [Memory Tools With Web Search](https://docs.agno.com/examples/memory/memory-tools) · [`08_memory_tools.py`](../14_memory/08_memory_tools.py)
+- [Multi-User Multi-Session Chat](https://docs.agno.com/examples/memory/multi-user-multi-session-chat) · [`05_multi_user_multi_session_chat.py`](../14_memory/05_multi_user_multi_session_chat.py)
+- [Concurrent Multi-User Multi-Session Chat](https://docs.agno.com/examples/memory/multi-user-multi-session-chat-concurrent) · [`06_multi_user_multi_session_chat_concurrent.py`](../14_memory/06_multi_user_multi_session_chat_concurrent.py)
+- [Custom Memory Optimization Strategy](https://docs.agno.com/examples/memory/optimize-memories/custom-memory-strategy) · [`02_custom_memory_strategy.py`](../14_memory/optimize_memories/02_custom_memory_strategy.py)
+- [Optimize Memories With Summarize Strategy](https://docs.agno.com/examples/memory/optimize-memories/memory-summarize-strategy) · [`01_memory_summarize_strategy.py`](../14_memory/optimize_memories/01_memory_summarize_strategy.py)
+- [Share Memory and History Between Agents](https://docs.agno.com/examples/memory/share-memory-and-history-between-agents) · [`07_share_memory_and_history_between_agents.py`](../14_memory/07_share_memory_and_history_between_agents.py)
 
 ## Models
 
@@ -2152,6 +2151,7 @@ These guides refer to scripts or illustrate the same task. Their snippets can di
 These pages reference retired scripts. File links open an earlier version on GitHub.
 
 - [Atla Observability Integration](https://docs.agno.com/examples/integrations/observability/atla-op) · [`atla_op.py`](https://github.com/agno-agi/agno/blob/8f36eaf2d18e91afa7b327eec66a3cd3685dcb87/cookbook/observability/atla_op.py)
+- [Dakera Integration](https://docs.agno.com/examples/memory/integrations/dakera-integration) · [`dakera_integration.py`](https://github.com/agno-agi/agno/blob/8f36eaf2d18e91afa7b327eec66a3cd3685dcb87/cookbook/11_memory/integrations/dakera_integration.py)
 - [Aimlapi Image Agent Bytes](https://docs.agno.com/examples/models/aimlapi/image-agent-bytes) · [`image_agent_bytes.py`](https://github.com/agno-agi/agno/blob/8f36eaf2d18e91afa7b327eec66a3cd3685dcb87/cookbook/90_models/aimlapi/image_agent_bytes.py)
 - [Responses Reasoning O3 Mini](https://docs.agno.com/examples/models/openai/responses/reasoning-o3-mini) · [`reasoning_o3_mini.py`](https://github.com/agno-agi/agno/blob/8f36eaf2d18e91afa7b327eec66a3cd3685dcb87/cookbook/90_models/openai/responses/reasoning_o3_mini.py)
 - [O3 Mini](https://docs.agno.com/examples/reasoning/models/openai/o3-mini) · [`o3_mini.py`](https://github.com/agno-agi/agno/blob/8f36eaf2d18e91afa7b327eec66a3cd3685dcb87/cookbook/10_reasoning/models/openai/o3_mini.py)
