@@ -26,3 +26,33 @@ rows 4/4 (1.00). Environment fingerprints matched, policy fingerprints differed,
 and each task improved by +0.25.
 
 ---
+
+### _comparison.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/22_environments/_16_policy_settings/_comparison.py` twice through the calling scripts in development and demo with simulated model responses for rollouts.
+
+**Result:** Both scripts used four low and four high effort requests with the same environment.
+
+---
+
+### basic.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/22_environments/_16_policy_settings/basic.py` twice through the example entry point in development and demo with simulated model responses for rollouts.
+
+**Result:** The two per-task comparisons printed after eight scripted responses.
+
+---
+
+### reasoning_effort.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/22_environments/_16_policy_settings/reasoning_effort.py` twice through the example entry point in development and demo with simulated model responses for rollouts.
+
+**Result:** The environment matched across runs while policy fingerprints differed.
+
+---
