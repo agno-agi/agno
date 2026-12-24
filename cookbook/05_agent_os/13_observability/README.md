@@ -6,13 +6,107 @@ the OpenTelemetry packages if they are missing.
 
 ```bash
 uv pip install --python .venvs/demo/bin/python \
-  opentelemetry-api opentelemetry-sdk openinference-instrumentation-agno
+  opentelemetry-api "opentelemetry-sdk<1.46" openinference-instrumentation-agno
 ```
 
 Set `OPENAI_API_KEY` before making model calls. Running an agent can incur
 charges. The servers listen on `127.0.0.1:7777`. Run one at a time, use
 a second terminal for requests and stop the server with Ctrl+C. Use sample
 data because the databases can include prompts and replies.
+
+## Follow a price through a tool call
+
+[Trace a quote](trace_pricing.py) uses a fixed price of $25 per seat. The agent and exporter share `tmp/pricing.db`. A trace can contain model inputs, tool outputs and the final answer. Use only sample data. Tracing is process-wide, so start a fresh process for each configuration. An existing OpenTelemetry provider can keep its own exporters.
+
+```bash
+.venvs/demo/bin/python cookbook/05_agent_os/13_observability/trace_pricing.py
+```
+
+In another terminal, ask for a quote and list the traces.
+
+```bash
+base=http://127.0.0.1:7777
+curl -sS "$base/agents/pricing/runs" -F stream=false -F 'message=How much do four seats cost?'
+curl -sS "$base/traces"
+```
+
+Match the returned `run_id` with the trace list. Open `GET /traces/{trace_id}` or select that run in the AgentOS Traces view. Check whether the agent called `unit_price`, received `25` and quoted $100. Try a different number of seats.
+
+## Compare an agent, a team and a workflow
+
+These examples request Hacker News stories and send them to OpenAI. Each run can make several paid model calls. The scripts store sessions and traces under `tmp/` in `news_agent.db`, `news_team.db` and `news_workflow.db`. Run one command at a time.
+
+```bash
+.venvs/demo/bin/python cookbook/05_agent_os/13_observability/trace_agent.py --run
+.venvs/demo/bin/python cookbook/05_agent_os/13_observability/trace_team.py --run
+.venvs/demo/bin/python cookbook/05_agent_os/13_observability/trace_workflow.py --run
+.venvs/demo/bin/python cookbook/05_agent_os/13_observability/trace_workflow.py --run --skip-review
+```
+
+The direct runs print the answer, number of stored traces for that component, current trace ID and span durations in start order. Omit `--run` and `--skip-review` to serve one example on port 7777 instead. Send the request below as a form field named `message` with `stream=false`. Look up the run under `/traces` as in the pricing example.
+
+| Example | POST path | What to try |
+| --- | --- | --- |
+| [Agent](trace_agent.py) | `/agents/reporter/runs` | Ask for three top Hacker News stories. Compare the story titles with the tool output. |
+| [Team](trace_team.py) | `/teams/news-team/runs` | Ask the same question. Find the delegation and expand the reporter's span to see its tool call. |
+| [Workflow](trace_workflow.py) | `/workflows/news-brief/runs` | Send `Verify: Summarize the top three Hacker News stories.` then remove `Verify:`. The review step fetches the rankings again only when requested. |
+
+The tracing package controls how delegation appears. The reporter can be nested under the delegation tool or appear next to it under the team.
+
+After running the agent, [inspect the latest Reporter trace](inspect_trace.py) from the same directory. This reads the saved SQLite data and makes no model call. Look for the root span, immediate children and the slowest child.
+
+```bash
+.venvs/demo/bin/python cookbook/05_agent_os/13_observability/inspect_trace.py
+```
+
+## Inspect reasoning tools
+
+[Trace the capacity planner](trace_reasoning.py) records sessions and traces in `tmp/capacity.db`. It captures calls to tools the model chooses to use. The trace can include tool arguments and results. Private model reasoning is unavailable.
+
+```bash
+.venvs/demo/bin/python cookbook/05_agent_os/13_observability/trace_reasoning.py
+```
+
+Ask the planner how many workers can handle 120 jobs an hour when each job takes two minutes. Use `POST /agents/capacity-planner/runs`. Check the assumptions behind the minimum of four workers. If the model answers directly, the trace has no reasoning tool span.
+
+## Check a retrieved policy
+
+[Trace a knowledge search](trace_knowledge.py) needs a **dedicated writable PostgreSQL database** with pgvector. Set `TRACE_POSTGRES_URL` to its `postgresql+psycopg://` URL. The role needs access to the vector extension and permission to create the `ai` schema and tables. Install `pgvector` and `psycopg[binary]` in the demo environment if missing.
+
+Startup indexes a sample returns policy in `ai.traced_returns` and can make a paid OpenAI embedding request. Existing content is skipped. Search queries and model requests also use OpenAI. The policy, vectors and sessions persist in PostgreSQL. Traces persist in `tmp/returns_traces.db`.
+
+```bash
+.venvs/demo/bin/python cookbook/05_agent_os/13_observability/trace_knowledge.py
+```
+
+In another terminal, ask about the return window.
+
+```bash
+base=http://127.0.0.1:7777
+curl -sS "$base/agents/returns/runs" -F stream=false -F 'message=How long can customers return unopened items?'
+curl -sS "$base/traces?db_id=traces"
+```
+
+Open `GET /traces/{trace_id}?db_id=traces` and compare the search result with the answer. The policy allows returns within 30 days of delivery.
+
+## Separate sessions and centralize traces
+
+[Trace two agents](trace_databases.py) uses Hacker News, web search and OpenAI. Install `ddgs` in the demo environment. The `news` and `search` agents keep separate sessions in `tmp/news_sessions.db` and `tmp/search_sessions.db`. Both send traces to `tmp/combined_traces.db`.
+
+```bash
+.venvs/demo/bin/python cookbook/05_agent_os/13_observability/trace_databases.py
+```
+
+In another terminal, call both agents and select the trace database explicitly.
+
+```bash
+base=http://127.0.0.1:7777
+curl -sS "$base/agents/news/runs" -F stream=false -F 'message=List three top stories.'
+curl -sS "$base/agents/search/runs" -F stream=false -F 'message=Find a page about tracing.'
+curl -sS "$base/traces?db_id=traces"
+```
+
+Look for both run IDs. The default uses `tracing=True` on AgentOS. Stop the server, restart the same command with `--batch` and send two new requests. This time `setup_tracing()` queues up to 1,024 spans and exports up to 256 at a time. Allow several seconds for the three-second export schedule. Earlier traces remain in the file.
 
 ## Capture a trace for an agent run
 

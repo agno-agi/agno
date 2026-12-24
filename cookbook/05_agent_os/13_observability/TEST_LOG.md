@@ -1,6 +1,26 @@
 # Test Log: 13_observability
 
-## 24 December 2026
+## 24 December 2026 · Tracing guides
+
+**PASS offline** in the development and demo environments. Ran the [documented examples](README.md) from temporary directories, with a fresh process per tracing configuration. The server checks used the AgentOS ASGI apps in process. Each run used the real OpenTelemetry processors, trace exporter and databases. The OpenAI SDK and Hacker News tool received synthetic HTTP responses. Web search returned a local fixture.
+
+For every successful server run, the trace list matched the run ID and the detail tree matched every stored span ID and parent relationship. The checks inspected actual tool outputs and their presence in the following model requests. The numbers below describe these fixtures. A live model can choose different tools.
+
+| File | Result |
+| --- | --- |
+| `trace_pricing.py` | The quote trace had a root, two model spans and a local tool result of 25. |
+| `trace_knowledge.py` | A disposable local PostgreSQL 18 instance with pgvector retained one policy row across both starts. The second start skipped the document embedding. The search span returned the 30-day policy. Sessions stayed in PostgreSQL and traces in SQLite. |
+| `trace_reasoning.py` | A tool request produced four spans including `think`. A direct answer produced two and no tool span. |
+| `trace_agent.py` | Both the API and `--run` recorded four spans. The tool result included all three fixture headlines. A simulated HTTP 400 surfaced as a run failure. |
+| `trace_team.py` | API and direct runs each produced eight spans. The news tool belonged to the reporter. OpenInference 1.2.9 nested the reporter under the delegation tool. Version 1.0.6 placed both under the team. |
+| `trace_workflow.py` | The API and direct runs produced 17 spans with review and 12 without. Only the review branch made the second news lookup. The CLI rejected `--skip-review` without `--run`. |
+| `trace_databases.py` | Immediate and scheduled export both delivered traces for two agents. The session files stayed separate. Omitting the required database ID returned 400. |
+| `inspect_trace.py` | A missing file produced setup guidance. After the reporter ran, the script read the newest trace and slowest immediate child without a model request. |
+| `read_traces.py` | Both sync and async roots had one model child and distinct run IDs. |
+
+All nine scripts passed cold imports without creating files. The argument help checks, format, import sorting, lint, focused typing and cookbook pattern checks passed. No live model, embedding, search or Hacker News service, browser UI or listening socket was tested in this pass.
+
+## 24 December 2026 · Initial examples
 
 Ran the [documented examples](README.md) twice in fresh working directories
 using the demo environment and local Agno. Tests intercepted model invocations
