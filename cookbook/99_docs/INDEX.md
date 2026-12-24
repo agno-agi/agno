@@ -1133,7 +1133,7 @@ The docs declare a source for each example unless marked *related*.
 - [PDF Input File Upload](https://docs.agno.com/examples/models/openai/chat/pdf-input-file-upload) · [`pdf_input_file_upload.py`](../90_models/openai/chat/pdf_input_file_upload.py)
 - [Chat PDF Input Local](https://docs.agno.com/examples/models/openai/chat/pdf-input-local) · [`pdf_input_local.py`](../90_models/openai/chat/pdf_input_local.py)
 - [Chat PDF Input URL](https://docs.agno.com/examples/models/openai/chat/pdf-input-url) · [`pdf_input_url.py`](../90_models/openai/chat/pdf_input_url.py)
-- [Chat Reasoning O3 Mini](https://docs.agno.com/examples/models/openai/chat/reasoning-o3-mini) · [`reasoning_o3_mini.py`](../90_models/openai/chat/reasoning_o3_mini.py)
+- [Chat Reasoning O3 Mini](https://docs.agno.com/examples/models/openai/chat/reasoning-o3-mini) · [`reasoning_with_constraints.py`](../90_models/openai/chat/reasoning_with_constraints.py)
 - [Retry](https://docs.agno.com/examples/models/openai/chat/retry) · [`retry.py`](../90_models/openai/chat/retry.py)
 - [Chat Structured Output](https://docs.agno.com/examples/models/openai/chat/structured-output) · [`structured_output.py`](../90_models/openai/chat/structured_output.py)
 - [Text-to-Speech Agent](https://docs.agno.com/examples/models/openai/chat/text-to-speech-agent) · [`text_to_speech_agent.py`](../90_models/openai/chat/text_to_speech_agent.py)

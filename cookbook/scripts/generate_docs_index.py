@@ -24,6 +24,7 @@ DOCS_REF = "d523a641af575dcff4f785085b50a51c4e4aa2ac"
 
 # Remove each one-way mapping when the pinned docs use the new paths.
 MOVED_FILES = {
+    "cookbook/90_models/openai/chat/reasoning_o3_mini.py": "cookbook/90_models/openai/chat/reasoning_with_constraints.py",
     "cookbook/10_reasoning/models/azure_openai/o3_mini_with_tools.py": "cookbook/16_reasoning/models/azure_openai/reasoning_with_tools.py",
     "cookbook/10_reasoning/models/groq/deepseek_plus_claude.py": "cookbook/16_reasoning/models/groq/gpt_oss_plus_claude.py",
     "cookbook/10_reasoning/tools/cerebras_llama_reasoning_tools.py": "cookbook/16_reasoning/tools/cerebras_reasoning_tools.py",

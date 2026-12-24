@@ -1,5 +1,13 @@
 # TEST_LOG
 
+### reasoning_with_constraints.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `.venvs/demo/bin/python cookbook/90_models/openai/chat/reasoning_with_constraints.py` to find the one meeting slot that meets all three constraints. This replaces the earlier o3-mini example.
+
+**Result:** The Responses request used gpt-6.1-terra with high effort in both environments. A simulated provider failure stopped the script. The old documentation link resolved to this file. No live request was made.
+
 ### basic.py
 
 **Status:** PASS (offline, 24 December 2026)

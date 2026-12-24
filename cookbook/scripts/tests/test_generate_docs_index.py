@@ -340,6 +340,25 @@ def test_metrics_moves_only_match_explicit_files(
     assert index.main() == 1
 
 
+def test_legacy_reasoning_link_points_to_constraints_example(
+    cookbook: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = cookbook / "90_models/openai/chat/reasoning_with_constraints.py"
+    target.parent.mkdir(parents=True)
+    target.touch()
+    stub_archive(
+        monkeypatch,
+        {
+            "examples/demo": "---\nsource: cookbook/90_models/openai/chat/reasoning_o3_mini.py\n---\n"
+        },
+    )
+    assert index.main() == 0
+    assert (
+        "](../90_models/openai/chat/reasoning_with_constraints.py)"
+        in index.INDEX.read_text()
+    )
+
+
 def test_scope_matrix_points_to_runnable_workflow(
     cookbook: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

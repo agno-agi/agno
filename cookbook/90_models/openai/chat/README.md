@@ -69,7 +69,7 @@ python cookbook/90_models/openai/chat/db.py
 
 - [agent_flex_tier.py](agent_flex_tier.py) — Request Flex or add `--tier default` to try the default tier. Confirm your model and account support the selected tier.
 - [verbosity_control.py](verbosity_control.py) — Add `--verbosity low` or `--verbosity medium` to change the amount of detail requested for the release note. Each run makes one request.
-- [reasoning_o3_mini.py](reasoning_o3_mini.py) — Look for the single start time of `10:00`. This example needs access to `o3-mini`. Try changing Lee’s departure time and compare the answer.
+- [reasoning_with_constraints.py](reasoning_with_constraints.py) — Look for the single start time of `10:00`. Try changing Lee’s departure time and compare the answer.
 - [custom_role_map.py](custom_role_map.py) — Set `MISTRAL_API_KEY` for this example. The Mistral endpoint receives the developer instruction as a system message. Look for Friday and the Oak room in the reply.
 
 ```bash
