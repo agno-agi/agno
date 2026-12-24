@@ -11,7 +11,6 @@ Try: POST a run with user_id and session_id, then inspect the MCP server log.
 from typing import TYPE_CHECKING, Optional
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS
 from agno.run import RunContext
 from agno.tools.mcp import MCPTools
@@ -53,20 +52,23 @@ def header_provider(
         else "unknown",
         "X-Run-ID": run_context.run_id if run_context is not None else "unknown",
         "X-Tenant-ID": str(tenant_id),
-        "X-Agent-Name": entity_name,
+        "X-Agent-Name": entity_name or "unnamed-agno-entity",
     }
 
 
 mcp_tools = MCPTools(
-    url="http://localhost:8000/mcp",
+    url="http://127.0.0.1:8000/mcp",
     transport="streamable-http",
     header_provider=header_provider,
+    include_tools=["greet"],
 )
 
 dynamic_headers_agent = Agent(
     id="dynamic-header-agent",
     name="Dynamic Header Agent",
-    model=OpenAIResponses(id="gpt-5.5"),
+    model="openai:gpt-6.1-terra",
+    instructions="""Use greet for the requested name.
+Return the greeting exactly as the tool provides it.""",
     tools=[mcp_tools],
 )
 
@@ -82,4 +84,4 @@ app = agent_os.get_app()
 # ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    agent_os.serve(app=app)
+    agent_os.serve(app=app, host="127.0.0.1", port=7777)

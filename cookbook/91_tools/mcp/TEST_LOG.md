@@ -1,5 +1,89 @@
 # Test Log
 
+## 24 December 2026
+
+Both environments used an in-memory FastMCP service and scripted responses. The tests checked the connection settings, tool selection and shutdown. Each agent succeeded twice and handled a failed lookup. The Mem0 executable was simulated. No external service or live model ran.
+
+### github.py
+
+**Status:** PASS (offline)
+
+**Description:** List open issues with GitHub MCP. Run `.venvs/demo/bin/python cookbook/91_tools/mcp/github.py` from the repository root.
+
+**Result:** Only the selected lookup reached the model. The in-memory MCP service returned a sample record, which reached the final answer. Missing credentials and failed tool calls stopped the script.
+
+---
+
+### supabase.py
+
+**Status:** PASS (offline)
+
+**Description:** Inspect sample tables with Supabase MCP. Run `.venvs/demo/bin/python cookbook/91_tools/mcp/supabase.py` from the repository root.
+
+**Result:** Only the selected lookup reached the model. The in-memory MCP service returned a sample record, which reached the final answer. Missing credentials and failed tool calls stopped the script.
+
+---
+
+### graphiti.py
+
+**Status:** PASS (offline)
+
+**Description:** Search a diary with Graphiti MCP. Run `.venvs/demo/bin/python cookbook/91_tools/mcp/graphiti.py` from the repository root.
+
+**Result:** Only the selected lookup reached the model. The in-memory MCP service returned a sample record, which reached the final answer. Missing credentials and failed tool calls stopped the script.
+
+---
+
+### mem0.py
+
+**Status:** PASS (offline)
+
+**Description:** Review a function with Mem0 preferences. Run `.venvs/demo/bin/python cookbook/91_tools/mcp/mem0.py` from the repository root.
+
+**Result:** Only the selected lookup reached the model. The in-memory MCP service returned a sample record, which reached the final answer. Missing credentials and failed tool calls stopped the script.
+
+---
+
+### pipedream_auth.py
+
+**Status:** PASS (offline)
+
+**Description:** Discover Pipedream tools for one connected app. Run `.venvs/demo/bin/python cookbook/91_tools/mcp/pipedream_auth.py` from the repository root.
+
+**Result:** All three app selections printed the available names without a tool invocation or model request.
+
+---
+
+### pipedream_google_calendar.py
+
+**Status:** PASS (offline)
+
+**Description:** List calendar events with Pipedream. Run `.venvs/demo/bin/python cookbook/91_tools/mcp/pipedream_google_calendar.py` from the repository root.
+
+**Result:** Only the selected lookup reached the model. The in-memory MCP service returned a sample record, which reached the final answer. Missing credentials and failed tool calls stopped the script.
+
+---
+
+### pipedream_slack.py
+
+**Status:** PASS (offline)
+
+**Description:** List Slack channels with Pipedream. Run `.venvs/demo/bin/python cookbook/91_tools/mcp/pipedream_slack.py` from the repository root.
+
+**Result:** Only the selected lookup reached the model. The in-memory MCP service returned a sample record, which reached the final answer. Missing credentials and failed tool calls stopped the script.
+
+---
+
+### pipedream_linkedin.py
+
+**Status:** PASS (offline)
+
+**Description:** Read a LinkedIn profile with Pipedream. Run `.venvs/demo/bin/python cookbook/91_tools/mcp/pipedream_linkedin.py` from the repository root.
+
+**Result:** Only the selected lookup reached the model. The in-memory MCP service returned a sample record, which reached the final answer. Missing credentials and failed tool calls stopped the script.
+
+---
+
 ### getyoutubetranscript.py
 
 **Status:** NOT RUN

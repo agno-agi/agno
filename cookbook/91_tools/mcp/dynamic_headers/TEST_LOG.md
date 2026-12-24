@@ -1,5 +1,19 @@
 # Test Log: Dynamic MCP Headers
 
+## 24 December 2026
+
+The header checks ran in both environments. The loopback run used the development environment with scripted model responses.
+
+### client.py
+
+**Status:** PASS (offline)
+
+**Description:** Forward run context to an MCP server. Run `.venvs/demo/bin/python cookbook/91_tools/mcp/dynamic_headers/client.py` from the repository root.
+
+**Result:** The header provider returned anonymous defaults at discovery and independent user, session, tenant and run IDs for two requests. A loopback FastMCP server and the AgentOS application returned separate greetings for Ada and Grace. Both requests returned HTTP 200 and the application closed its run sessions.
+
+---
+
 ### server.py + client.py
 
 **Status:** PASS (2026-07-24)

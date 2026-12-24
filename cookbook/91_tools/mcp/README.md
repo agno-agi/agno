@@ -10,7 +10,7 @@ This example demonstrates how to create an agent that can explore, analyze, and 
 
 2. GitHub Agent (`github.py`)
 
-This example shows how to create an agent that can explore GitHub repositories, analyze issues, pull requests, and more.
+[List up to three open issues](github.py) with the hosted GitHub MCP server.
 
 3. BGPT Agent (`bgpt.py`)
 
@@ -92,9 +92,38 @@ Export your API keys:
 export OPENAI_API_KEY="your_openai_api_key"
 ```
 
-> For the GitHub example, create a Github PAT following [these steps](https://github.com/modelcontextprotocol/servers-archived/tree/main/src/github#setup).
+## Try one lookup
 
-### Run the Examples
+Use the repository root and install `"agno[mcp]" openai`. Set `OPENAI_API_KEY` for the agent examples. Choose a test account with sample data you can share. Retrieved records go to the model. Calls can incur charges.
+
+| Script | Setup | Result |
+| --- | --- | --- |
+| [github.py](github.py) | Set `GITHUB_TOKEN` to a read-only token that can list public issues. See the [GitHub MCP server](https://github.com/github/github-mcp-server) for setup. | The only available tool is `list_issues`. Check the issue numbers against the Agno repository. Try a different public repository. |
+| [supabase.py](supabase.py) | Set `SUPABASE_PROJECT_REF` and a project-scoped `SUPABASE_ACCESS_TOKEN` for a disposable development project. See [Supabase MCP](https://supabase.com/docs/guides/getting-started/mcp) for setup. | The server receives a project reference, a read-only flag and the database feature group. The agent can call only `list_tables`. Compare the response with the public schema. Table metadata goes to the model. |
+| [graphiti.py](graphiti.py) | Run a local [Graphiti MCP server](https://github.com/getzep/graphiti/tree/main/mcp_server) at `http://127.0.0.1:8000/mcp/` with a sample entry in the `cookbook` group. | The agent searches facts in the example group and reports what the diary says about a recent project. Try a topic absent from the diary. The search leaves the diary unchanged. |
+| [mem0.py](mem0.py) | Install the [Mem0 MCP server](https://github.com/mem0ai/mem0-mcp) on your command path. Set `MEM0_API_KEY` for a test account with sample code review preferences for user `cookbook`. | The agent searches existing preferences for user `cookbook` before reviewing a small Python function. Check whether the suggestion cites an actual preference. It cannot add new memories through this toolkit. |
+
+For example, run `.venvs/demo/bin/python cookbook/91_tools/mcp/github.py`. Substitute the selected filename to try another lookup.
+
+### Pipedream Connect
+
+Use a Pipedream Connect development project with a connected sample account. Set `MCP_ACCESS_TOKEN`, `PIPEDREAM_PROJECT_ID` and `PIPEDREAM_EXTERNAL_USER_ID` for that user. See [Pipedream Connect](https://pipedream.com/docs/connect/mcp/developers/) for credentials. The examples use the development environment. The [discovery script](pipedream_auth.py) makes no model call.
+
+1. Run `.venvs/demo/bin/python cookbook/91_tools/mcp/pipedream_auth.py slack`. Substitute the app slug below if needed.
+2. Review the tool names and descriptions. Set `MCP_READ_TOOL` to the exact name of the read-only tool for the selected task. This choice controls what the model can call. Use an account with read-only permissions and repeat discovery when changing apps.
+3. Run `.venvs/demo/bin/python cookbook/91_tools/mcp/pipedream_slack.py` or substitute the matching script.
+
+| App slug | Task |
+| --- | --- |
+| `slack` | [List public channel names](pipedream_slack.py) |
+| `google_calendar` | [List the next three events](pipedream_google_calendar.py) |
+| `linkedin` | [Read the connected profile](pipedream_linkedin.py) |
+
+See [dynamic headers](dynamic_headers/README.md) to try a local MCP server with two different users.
+
+## Other examples
+
+From this directory, run
 
 ```bash
 python filesystem.py
