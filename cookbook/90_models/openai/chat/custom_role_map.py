@@ -1,49 +1,31 @@
-"""This example shows how to use a custom role map with the OpenAIChat class.
-
-This is useful when using a custom model that doesn't support the default role map.
-
-To run this example:
-- Set the MISTRAL_API_KEY environment variable.
-- Run `uv pip install openai agno` to install dependencies.
-"""
+"""Map developer instructions to a system message on a compatible Mistral endpoint."""
 
 from os import getenv
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIChat
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-# Using these Mistral model and url as an example.
-model_id = "mistral-medium-2505"
-base_url = "https://api.mistral.ai/v1"
-api_key = getenv("MISTRAL_API_KEY")
-mistral_role_map = {
-    "system": "system",
-    "user": "user",
-    "assistant": "assistant",
-    "tool": "tool",
-    "model": "assistant",
-}
-
-# When initializing the model, we pass our custom role map.
-model = OpenAIChat(
-    id=model_id,
-    base_url=base_url,
-    api_key=api_key,
-    role_map=mistral_role_map,
-)
-
-agent = Agent(model=model, markdown=True)
-
-# Running the agent with a custom role map.
-res = agent.print_response("Hey, how are you doing?")
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
+from agno.models.openai.like import OpenAILike
 
 if __name__ == "__main__":
-    pass
+    key = getenv("MISTRAL_API_KEY")
+    if not key:
+        raise SystemExit("Set MISTRAL_API_KEY to use this example.")
+
+    model = OpenAILike(
+        id="mistral-medium-latest",
+        base_url="https://api.mistral.ai/v1",
+        api_key=key,
+        role_map={"developer": "system"},
+    )
+    agent = Agent(
+        model=model,
+        system_message_role="developer",
+        instructions="""\
+Answer in one sentence.
+Include the day and the meeting room.
+""",
+    )
+    reply = agent.run(
+        "Summarize this note. We moved the Friday review to the Oak room."
+    )
+    reply.raise_for_status()
+    print(reply.content)

@@ -1,5 +1,75 @@
 # TEST_LOG
 
+### agent_flex_tier.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Choose the service tier for one OpenAI Responses request. Run from the repository root with `.venvs/demo/bin/python cookbook/90_models/openai/chat/agent_flex_tier.py`.
+
+**Result:** The SDK sent flex and default in separate requests. Both environments used the SDK with simulated HTTP responses. The provider error case stopped the script.
+
+---
+
+### custom_role_map.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Map developer instructions to a system message on a compatible Mistral endpoint. Run from the repository root with `.venvs/demo/bin/python cookbook/90_models/openai/chat/custom_role_map.py`.
+
+**Result:** Only the Mistral credential reached the simulated endpoint. The request mapped developer to system. A missing key stopped locally. Both environments used the SDK with simulated HTTP responses. The provider error case stopped the script.
+
+---
+
+### db.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Reopen a local SQLite session and answer a follow-up from its saved history. Run from the repository root with `.venvs/demo/bin/python cookbook/90_models/openai/chat/db.py`.
+
+**Result:** Two separate runs each restored two messages and sent the previous exchange with the follow-up. The temporary database was removed. Both environments used the SDK with simulated HTTP responses. The provider error case stopped the script.
+
+---
+
+### memory.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Compare what the agent remembers about a rider with its summary of the trip. Run from the repository root with `.venvs/demo/bin/python cookbook/90_models/openai/chat/memory.py`.
+
+**Result:** With scripted memory and summary updates, both turns displayed the saved preference and the trip summary. Repeating the script started with a fresh store. Both environments used the SDK with simulated HTTP responses. The provider error case stopped the script.
+
+---
+
+### access_memories_in_memory_completed_event.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Read the memories and summary delivered by a streaming agent run. Run from the repository root with `.venvs/demo/bin/python cookbook/90_models/openai/chat/access_memories_in_memory_completed_event.py`.
+
+**Result:** Two runs each streamed text and printed the scripted preference and summary from the actual completion events. Both environments used the SDK with simulated HTTP responses. The provider error case stopped the script.
+
+---
+
+### reasoning_o3_mini.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Use high reasoning effort to find a meeting slot that satisfies three constraints. Run from the repository root with `.venvs/demo/bin/python cookbook/90_models/openai/chat/reasoning_o3_mini.py`.
+
+**Result:** The request used o3-mini with high reasoning effort. Live model availability and puzzle answers were not checked. Both environments used the SDK with simulated HTTP responses. The provider error case stopped the script.
+
+---
+
+### verbosity_control.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Choose how much detail an agent puts into a release note. Run from the repository root with `.venvs/demo/bin/python cookbook/90_models/openai/chat/verbosity_control.py`.
+
+**Result:** Three runs sent high, low and medium verbosity in the Responses text settings. Both environments used the SDK with simulated HTTP responses. The provider error case stopped the script.
+
+---
+
 ### image_agent.py
 
 **Status:** PASS (offline, 24 December 2026)

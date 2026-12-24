@@ -1,30 +1,31 @@
-"""Run `uv pip install ddgs sqlalchemy openai` to install dependencies."""
+"""Reopen a local SQLite session and answer a follow-up from its saved history."""
+
+from contextlib import closing
+from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
-from agno.db.postgres import PostgresDb
-from agno.models.openai import OpenAIChat
-from agno.tools.websearch import WebSearchTools
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-# Setup the database
-db_url = "postgresql+psycopg://ai:ai@localhost:5532/ai"
-db = PostgresDb(db_url=db_url)
-
-agent = Agent(
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    db=db,
-    tools=[WebSearchTools()],
-    add_history_to_context=True,
-)
-agent.print_response("How many people live in Canada?")
-agent.print_response("What is their national anthem called?")
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
+from agno.db.sqlite import SqliteDb
 
 if __name__ == "__main__":
-    pass
+    with TemporaryDirectory() as folder:
+        db_file = f"{folder}/history.db"
+        with closing(SqliteDb(db_file=db_file)) as db:
+            planner = Agent(model="openai:gpt-6.1-terra", db=db, session_id="day-trip")
+            first = planner.run(
+                "We are meeting at the Ottawa train station at noon. Suggest a nearby activity."
+            )
+            first.raise_for_status()
+            print(first.content)
+
+        # A new connection and agent can recover the session by its ID.
+        with closing(SqliteDb(db_file=db_file)) as reopened:
+            guide = Agent(
+                model="openai:gpt-6.1-terra",
+                db=reopened,
+                session_id="day-trip",
+                add_history_to_context=True,
+            )
+            print("Restored messages", len(guide.get_chat_history()))
+            follow_up = guide.run("Where and when are we meeting?")
+            follow_up.raise_for_status()
+            print(follow_up.content)

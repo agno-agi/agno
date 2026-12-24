@@ -1,30 +1,14 @@
-"""
-Openai Reasoning O3 Mini
-========================
-
-Cookbook example for `openai/chat/reasoning_o3_mini.py`.
-"""
+"""Use high reasoning effort to find a meeting slot that satisfies three constraints."""
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIChat
-from agno.tools.yfinance import YFinanceTools
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=OpenAIChat(id="o3-mini", reasoning_effort="high"),
-    tools=[YFinanceTools()],
-    markdown=True,
-)
-
-# Print the response in the terminal
-agent.print_response("Write a report on the NVDA, is it a good buy?", stream=True)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
+from agno.models.openai import OpenAIResponses
 
 if __name__ == "__main__":
-    pass
+    agent = Agent(model=OpenAIResponses(id="o3-mini", reasoning_effort="high"))
+    reply = agent.run(
+        "A 30-minute meeting must start on the hour or half hour. "
+        "Ada can meet between 9 and 11. Sam is free from 10 to noon. "
+        "Lee needs to leave at 10:45. Which times work? Explain your answer."
+    )
+    reply.raise_for_status()
+    print(reply.content)

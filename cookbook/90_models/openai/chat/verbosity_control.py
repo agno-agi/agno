@@ -1,29 +1,22 @@
-"""
-Openai Verbosity Control
-========================
+"""Choose how much detail an agent puts into a release note."""
 
-Cookbook example for `openai/chat/verbosity_control.py`.
-"""
+from argparse import ArgumentParser
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIChat
-from agno.tools.yfinance import YFinanceTools
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=OpenAIChat(id="gpt-5", verbosity="high"),
-    tools=[YFinanceTools()],
-    instructions="Use tables to display data.",
-    markdown=True,
-)
-agent.print_response("Write a report comparing NVDA to TSLA", stream=True)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
+from agno.models.openai import OpenAIResponses
 
 if __name__ == "__main__":
-    pass
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--verbosity", choices=["low", "medium", "high"], default="high"
+    )
+    level = parser.parse_args().verbosity
+
+    agent = Agent(model=OpenAIResponses(id="gpt-6.1-terra", verbosity=level))
+    reply = agent.run(
+        "Write a release note for a calendar app. People can now undo a deleted meeting "
+        "for 30 seconds. Restoring it also restores its guest list and reminders."
+    )
+    reply.raise_for_status()
+    print("Verbosity", level)
+    print(reply.content)

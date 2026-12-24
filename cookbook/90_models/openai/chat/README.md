@@ -45,16 +45,28 @@ python cookbook/90_models/openai/chat/tool_use.py
 python cookbook/90_models/openai/chat/structured_output.py
 ```
 
-### 7. Run Agent uses memory
+### 7. Inspect memory and stored history
 
-```shell
-python cookbook/90_models/openai/chat/memory.py
+Install `sqlalchemy` for SQLite. Set `OPENAI_API_KEY` and run these examples
+from the repository root. Provider requests can incur charges.
+
+- [memory.py](memory.py) — Compare the rider’s long-term preferences with today’s trip details. Both stay in memory until exit. Summaries and memories can involve additional model calls.
+- [access_memories_in_memory_completed_event.py](access_memories_in_memory_completed_event.py) — The agent streams its answer and prints the memories and summary as their events arrive. Both are held in memory until exit. These updates can incur extra model charges.
+- [db.py](db.py) — The script closes its first SQLite connection, reopens the same temporary database and restores the meeting details. Look for two messages before the follow-up. The database is removed on exit.
+
+```bash
+python cookbook/90_models/openai/chat/db.py
 ```
 
-### 8. Run Agent that uses storage
+### 8. Choose how to send a request
 
-```shell
-python cookbook/90_models/openai/chat/db.py
+- [agent_flex_tier.py](agent_flex_tier.py) — Request Flex or add `--tier default` to try the default tier. Confirm your model and account support the selected tier.
+- [verbosity_control.py](verbosity_control.py) — Add `--verbosity low` or `--verbosity medium` to change the amount of detail requested for the release note. Each run makes one request.
+- [reasoning_o3_mini.py](reasoning_o3_mini.py) — Look for the single start time of `10:00`. This example needs access to `o3-mini`. Try changing Lee’s departure time and compare the answer.
+- [custom_role_map.py](custom_role_map.py) — Set `MISTRAL_API_KEY` for this example. The Mistral endpoint receives the developer instruction as a system message. Look for Friday and the Oak room in the reply.
+
+```bash
+python cookbook/90_models/openai/chat/verbosity_control.py --verbosity low
 ```
 
 ### 9. Ask a question about a PDF
