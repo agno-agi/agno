@@ -13,33 +13,23 @@ See https://docs.thecontextcompany.com/frameworks/agno for the complete setup gu
 
 import asyncio
 
-from contextcompany.agno import instrument_agno
 
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-# Initialize instrumentation before importing Agno.
-instrument_agno()
-
-from agno.agent import Agent  # noqa: E402
-from agno.models.openai import OpenAIChat  # noqa: E402
-from agno.tools.yfinance import YFinanceTools  # noqa: E402
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-agent = Agent(
-    name="Stock Price Agent",
-    model=OpenAIChat(id="gpt-5.2"),
-    tools=[YFinanceTools()],
-    instructions="You are a stock price agent. Answer questions in the style of a stock analyst.",
-)
-
-
-# ---------------------------------------------------------------------------
-# Run Example
-# ---------------------------------------------------------------------------
 async def main() -> None:
+    from contextcompany.agno import instrument_agno
+
+    # Initialize instrumentation before importing Agno.
+    instrument_agno()
+
+    from agno.agent import Agent
+    from agno.tools.yfinance import YFinanceTools
+
+    agent = Agent(
+        name="Stock Price Agent",
+        model="openai:gpt-6.1-terra",
+        tools=[YFinanceTools()],
+        instructions="You are a stock price agent. Answer questions in the style of a stock analyst.",
+    )
+
     await agent.aprint_response(
         "What is the current price of Tesla? Then find the current price of NVIDIA.",
         stream=True,

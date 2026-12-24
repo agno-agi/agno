@@ -11,27 +11,19 @@ so a single tool call is usually enough to ground an answer.
 
 Prerequisites:
 - pip install parallel-web
-- export PARALLEL_API_KEY=<your-api-key>
+- Set PARALLEL_API_KEY and OPENAI_API_KEY.
 """
 
-from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
-from agno.tools.parallel import ParallelTools
-
-# ---------------------------------------------------------------------------
-# Create the Agent
-# ---------------------------------------------------------------------------
-# ParallelTools enables the Search and Extract APIs by default.
-agent = Agent(
-    model=OpenAIResponses(id="gpt-5.4"),
-    tools=[ParallelTools()],
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run the Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
+    from agno.agent import Agent
+    from agno.tools.parallel import ParallelTools
+
+    # ParallelTools enables the Search and Extract APIs by default.
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        tools=[ParallelTools()],
+    )
+
     agent.print_response(
         "What did Parallel (parallel.ai) launch most recently, and when?",
         stream=True,

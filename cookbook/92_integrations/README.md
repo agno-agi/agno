@@ -1,37 +1,29 @@
 # Integrations
 
-Partner integrations for Agno agents.
+Choose a script by the service you want to connect. Run commands from the
+repository root after [setting up the demo environment](../../scripts/demo_setup.sh).
 
-## Directories
+| Goal | Start here | What it does |
+| --- | --- | --- |
+| Research a question | [Parallel](parallel/) | Searches the web, extracts pages and builds a cited report |
+| Store memories | [SurrealDB](surrealdb/) | Writes and retrieves sample user memories in a local database |
+| Answer messages | [Discord](discord/) | Replies to direct messages or mentions in a test server |
 
-### [parallel](./parallel/)
-[Parallel](https://parallel.ai) web research for agents: Search, Extract, Task (deep research with citations), and Monitor APIs — from a single research agent up to a deployable AgentOS app.
-
-### [surrealdb](./surrealdb/)
-SurrealDB-backed memory manager integration examples.
-
-## Moved
-
-Some integrations now live closer to their topic:
-
-| Integration | New location |
-|-------------|--------------|
-| Observability (Langfuse, Arize Phoenix, AgentOps, LangSmith, …) | [`cookbook/observability`](../observability/) |
-| Memory providers (Mem0, Memori, Zep) | [`cookbook/11_memory/integrations`](../11_memory/integrations/) |
-| RAG stacks (Infinity, LightRAG, LangChain + Qdrant, LangChain + Pixeltable) | [`cookbook/07_knowledge/05_integrations/rag`](../07_knowledge/05_integrations/rag/) |
-| Discord bot | [`cookbook/integrations/discord`](./discord/) |
-| A2A basic server/client | [`cookbook/05_agent_os/15_a2a`](../05_agent_os/15_a2a/) |
-
-## Running Examples
-
-Use the demo environment:
+Start with [manual memory operations](surrealdb/standalone_memory_surreal.py)
+if you have a [disposable local SurrealDB instance](surrealdb/#setup).
+This example adds, deletes and replaces sample records without a model.
 
 ```bash
-.venvs/demo/bin/python cookbook/integrations/<folder>/<file>.py
+.venvs/demo/bin/python cookbook/92_integrations/surrealdb/standalone_memory_surreal.py
 ```
 
-## Validation
+Look for Jane's updated name. Change the sample hobby and check which memory
+the script removes. Other examples can incur model or service charges, post
+messages or create scheduled monitors. Read the service-specific setup first.
 
-```bash
-.venvs/demo/bin/python cookbook/scripts/check_cookbook_pattern.py --base-dir cookbook/integrations --recursive
-```
+## Related examples
+
+- [Observability](../24_observability/) traces agent, team and workflow runs.
+- [Memory providers](../11_memory/integrations/) covers Mem0, Memori and Zep.
+- [Knowledge integrations](../07_knowledge/05_integrations/rag/) covers retrieval and reranking.
+- [A2A](../05_agent_os/15_a2a/) shows how to serve and call remote agents.

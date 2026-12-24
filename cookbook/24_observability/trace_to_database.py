@@ -5,42 +5,27 @@ Trace To Database
 Demonstrates Agno's two-table trace design and how to inspect traces and spans.
 """
 
-import time  # noqa
 
-from agno.agent import Agent
-from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIChat
-from agno.tools.hackernews import HackerNewsTools
-from agno.tracing import setup_tracing
-from agno.utils.pprint import pprint_run_response
-
-
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-# Set up database
-db = SqliteDb(db_file="tmp/traces.db")
-
-# Set up tracing - this instruments ALL agents automatically
-setup_tracing(db=db)
-
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-agent = Agent(
-    name="HackerNews Agent",
-    model=OpenAIChat(id="gpt-5.2"),
-    tools=[HackerNewsTools()],
-    instructions="You are a hacker news agent. Answer questions concisely.",
-    markdown=True,
-)
-
-
-# ---------------------------------------------------------------------------
-# Run Example
-# ---------------------------------------------------------------------------
 def run_trace_demo() -> None:
+    from agno.agent import Agent
+    from agno.db.sqlite import SqliteDb
+    from agno.tools.hackernews import HackerNewsTools
+    from agno.tracing import setup_tracing
+    from agno.utils.pprint import pprint_run_response
+
+    # Set up database
+    db = SqliteDb(db_file="tmp/traces.db")
+
+    # Set up tracing - this instruments ALL agents automatically
+    setup_tracing(db=db)
+
+    agent = Agent(
+        name="HackerNews Agent",
+        model="openai:gpt-6.1-terra",
+        tools=[HackerNewsTools()],
+        instructions="You are a hacker news agent. Answer questions concisely.",
+    )
+
     # Run the agent - traces will be captured automatically
     print("=" * 60)
     print("Running agent with automatic tracing...")
@@ -52,9 +37,6 @@ def run_trace_demo() -> None:
     print("\n" + "=" * 60)
     print("Traces and Spans in Database:")
     print("=" * 60)
-
-    # If using BatchSpanProcessor, wait for traces to be flushed before querying.
-    # time.sleep(5)  # Uncomment this if using BatchSpanProcessor
 
     try:
         # Get the trace for this run

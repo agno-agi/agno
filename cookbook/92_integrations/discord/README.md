@@ -1,42 +1,29 @@
-# Discord Integration
+# Answer Discord messages
 
-`DiscordClient` connects one Agno agent to Discord and keeps each Discord
-thread as an agent session. Incoming text and attachments are forwarded to the
-agent, and the response is posted back to the originating thread.
+[Run a Discord bot](basic.py) that sends incoming text and attachments to
+an agent and posts replies in the originating thread. Use a test server
+and messages you can share with the model. Model calls can incur charges.
 
-## Files
+## Setup
 
-| File | Description |
-|---|---|
-| `basic.py` | Run a history-aware Agno agent as a Discord bot. |
+Use the [demo environment](../../../scripts/demo_setup.sh). Set
+`OPENAI_API_KEY` and `DISCORD_BOT_TOKEN` outside the script.
+Enable the privileged Message Content Intent for the bot. Presence and
+Server Members intents can stay off.
 
-## Prerequisites
-
-- `OPENAI_API_KEY`
-- `discord.py` (`uv pip install --python .venvs/demo/bin/python discord.py`)
-- A Discord application with a bot token and the privileged Message Content
-  Intent enabled. The example supplies a minimally scoped Discord client, so
-  Presence and Server Members intents are not required.
-
-`DiscordClient.serve()` reads the bot token from `DISCORD_BOT_TOKEN`. Keep the
-token out of source control:
-
-```bash
-export DISCORD_BOT_TOKEN=your_bot_token
-```
-
-Invite the bot through the Discord Developer Portal with View Channels, Send
-Messages, Read Message History, Create Public Threads, and Send Messages in
-Threads permissions in the server channels where it will run.
+In the Discord Developer Portal, give the bot View Channels, Send Messages,
+Read Message History, Create Public Threads and Send Messages in Threads
+permissions in the test channels.
 
 ## Run
 
-From the repository root:
+From the repository root, install the Discord client and start the bot.
 
 ```bash
-.venvs/demo/bin/python cookbook/integrations/discord/basic.py
+uv pip install --python .venvs/demo/bin/python discord.py
+.venvs/demo/bin/python cookbook/92_integrations/discord/basic.py
 ```
 
-Send the bot a direct message or mention it in a server channel. The client
-creates or reuses a Discord thread and uses that thread ID as the agent session
-ID.
+Send the bot a direct message or mention it in a test channel. Try a
+follow-up in the same thread, then start a new thread. The client uses
+the thread ID as its agent session ID. Stop the bot with Ctrl+C.

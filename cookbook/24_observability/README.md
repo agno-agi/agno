@@ -1,38 +1,41 @@
 # Observability
 
-Observability examples for tracing and monitoring Agno agents, teams, and workflows.
+Follow one agent run from the initial request to the model and tool calls.
+Start with a local trace, then choose a destination for your traces.
 
-## Root Integrations
+## Inspect a local trace
 
-- `agent_ops.py`
-- `arize_phoenix_moving_traces_to_different_projects.py`
-- `arize_phoenix_via_openinference.py`
-- `arize_phoenix_via_openinference_local.py`
-- `atla_op.py`
-- `confident_ai.py`
-- `langfuse_via_openinference.py`
-- `langfuse_via_openinference_response_model.py`
-- `langfuse_via_openlit.py`
-- `langsmith_via_openinference.py`
-- `langtrace_op.py`
-- `langwatch_op.py`
-- `latitude_via_openinference.py`
-- `logfire_via_openinference.py`
-- `mlflow_via_openinference.py`
-- `maxim_ops.py`
-- `opik_via_openinference.py`
-- `the_context_company.py`
-- `trace_to_database.py`
-- `traceloop_op.py`
-- `weave_op.py`
+Use the [demo environment](../../scripts/demo_setup.sh) and set
+`OPENAI_API_KEY`. [trace_to_database.py](trace_to_database.py) calls OpenAI
+and Hacker News and stores run details in `tmp/traces.db`. Model calls can
+incur charges. Use test prompts because spans may capture inputs and outputs.
 
-## Subdirectories
-
-- [`teams`](./teams/): Multi-agent team tracing examples.
-- [`workflows`](./workflows/): Workflow tracing examples.
-
-## Run
+From the repository root, run the following commands.
 
 ```bash
-.venvs/demo/bin/python cookbook/observability/<file>.py
+uv pip install --python .venvs/demo/bin/python openinference-instrumentation-agno 'opentelemetry-sdk<1.46'
+.venvs/demo/bin/python cookbook/24_observability/trace_to_database.py
 ```
+
+Look for the trace ID, duration and spans for this run. Change the question
+and compare the tool calls and elapsed time.
+
+## Choose an exporter
+
+Run examples in separate processes. Several configure tracing globally for
+the duration of the process. Install the provider SDK and supply the credentials
+for a test project. Check the collector URL and region before sending data.
+Exporters may transmit prompts, tool results and user identifiers.
+
+| Destination | Example and configuration |
+| --- | --- |
+| Arize Phoenix | [Local collector](arize_phoenix_via_openinference_local.py) on port 6006, [cloud collector](arize_phoenix_via_openinference.py) or [multiple projects](arize_phoenix_moving_traces_to_different_projects.py). For cloud, set `PHOENIX_API_KEY` and `PHOENIX_COLLECTOR_ENDPOINT`. |
+| Langfuse | [OpenInference](langfuse_via_openinference.py), [structured output](langfuse_via_openinference_response_model.py) or [OpenLIT](langfuse_via_openlit.py). Set `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY`. Check the region in each script. |
+| MLflow | [Autolog](mlflow_via_autolog.py) or [OpenInference](mlflow_via_openinference.py) with a local tracking server on port 5000. |
+| LangSmith | [OpenInference](langsmith_via_openinference.py) uses `LANGSMITH_API_KEY` and `LANGSMITH_PROJECT`. |
+| Latitude | [OpenInference](latitude_via_openinference.py) uses `LATITUDE_API_KEY` and `LATITUDE_PROJECT`. |
+| Logfire | [OpenInference](logfire_via_openinference.py) uses `LOGFIRE_WRITE_TOKEN`. |
+| Opik | [OpenInference](opik_via_openinference.py) reads your OTLP exporter configuration. |
+| Provider SDKs | [AgentOps](agent_ops.py), [Atla](atla_op.py), [Confident AI](confident_ai.py), [Langtrace](langtrace_op.py), [LangWatch](langwatch_op.py), [Maxim](maxim_ops.py), [The Context Company](the_context_company.py), [Traceloop](traceloop_op.py) and [Weave](weave_op.py). |
+
+For longer runs, compare [team traces](teams/) with [workflow traces](workflows/).

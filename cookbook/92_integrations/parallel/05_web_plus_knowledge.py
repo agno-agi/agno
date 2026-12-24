@@ -13,53 +13,41 @@ facts and reaches for Parallel when the question needs current data.
 
 Prerequisites:
 - pip install parallel-web chromadb
-- export PARALLEL_API_KEY=<your-api-key>
-- export OPENAI_API_KEY=<your-api-key>   (model + embeddings)
+- Set PARALLEL_API_KEY and OPENAI_API_KEY for search, the model and embeddings.
 """
 
-from agno.agent import Agent
-from agno.knowledge.embedder.openai import OpenAIEmbedder
-from agno.knowledge.knowledge import Knowledge
-from agno.models.openai import OpenAIResponses
-from agno.tools.parallel import ParallelTools
-from agno.vectordb.chroma import ChromaDb
-from agno.vectordb.search import SearchType
-
-# ---------------------------------------------------------------------------
-# Setup - local knowledge base (embedded, no server needed)
-# ---------------------------------------------------------------------------
-knowledge = Knowledge(
-    vector_db=ChromaDb(
-        collection="company_knowledge",
-        path="tmp/chromadb",
-        persistent_client=True,
-        search_type=SearchType.hybrid,
-        embedder=OpenAIEmbedder(id="text-embedding-3-small"),
-    ),
-)
-
-# ---------------------------------------------------------------------------
-# Create the Agent
-# ---------------------------------------------------------------------------
-# search_knowledge=True gives the agent a knowledge-search tool; ParallelTools
-# gives it live web search. It chooses per question.
-agent = Agent(
-    model=OpenAIResponses(id="gpt-5.4"),
-    knowledge=knowledge,
-    search_knowledge=True,
-    tools=[ParallelTools()],
-    markdown=True,
-    instructions=[
-        "Answer from your knowledge base when the facts are internal or static.",
-        "Use Parallel web search when the question needs current information.",
-        "Tell the user which source you used: knowledge base or live web.",
-    ],
-)
-
-# ---------------------------------------------------------------------------
-# Run the Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
+    from agno.agent import Agent
+    from agno.knowledge.embedder.openai import OpenAIEmbedder
+    from agno.knowledge.knowledge import Knowledge
+    from agno.tools.parallel import ParallelTools
+    from agno.vectordb.chroma import ChromaDb
+    from agno.vectordb.search import SearchType
+
+    knowledge = Knowledge(
+        vector_db=ChromaDb(
+            collection="company_knowledge",
+            path="tmp/chromadb",
+            persistent_client=True,
+            search_type=SearchType.hybrid,
+            embedder=OpenAIEmbedder(id="text-embedding-3-small"),
+        ),
+    )
+
+    # search_knowledge=True gives the agent a knowledge-search tool; ParallelTools
+    # gives it live web search. It chooses per question.
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        knowledge=knowledge,
+        search_knowledge=True,
+        tools=[ParallelTools()],
+        instructions="""\
+Answer from your knowledge base when the facts are internal or static.
+Use Parallel web search when the question needs current information.
+Tell the user which source you used: knowledge base or live web.
+""",
+    )
+
     # Load a document into the knowledge base (stands in for internal docs).
     knowledge.insert(url="https://agno-public.s3.amazonaws.com/recipes/ThaiRecipes.pdf")
 

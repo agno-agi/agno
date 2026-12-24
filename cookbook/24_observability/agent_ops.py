@@ -5,26 +5,14 @@ AgentOps Integration
 Demonstrates logging Agno model calls with AgentOps.
 """
 
-import agentops
-from agno.agent import Agent
-from agno.models.openai import OpenAIChat
-
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-# Initialize AgentOps
-agentops.init()
-
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-agent = Agent(model=OpenAIChat(id="gpt-5.6-luna"))
-
-
-# ---------------------------------------------------------------------------
-# Run Example
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
+    import agentops
+    from agno.agent import Agent
+
+    # Initialize AgentOps
+    agentops.init()
+
+    agent = Agent(model="openai:gpt-6.1-terra")
+
     response = agent.run("Share a 2 sentence horror story")
     print(response.content)

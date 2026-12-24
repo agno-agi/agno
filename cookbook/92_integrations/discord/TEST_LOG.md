@@ -1,5 +1,25 @@
 # Test Log: Discord Integration
 
+## 2026-12-24
+
+**Status:** PASS for offline checks.
+
+**Description:** Checked imports and entry points with networking disabled
+in a temporary directory. The static check ran from the repository root.
+
+```bash
+.venv/bin/python cookbook/scripts/check_cookbook_pattern.py --base-dir cookbook/92_integrations --recursive
+```
+
+**Result:** Imported `basic.py` in a temporary directory without creating files or changing
+the environment. Ran the entry point using a real Agent and substitute
+Discord clients. The script reached `serve()`. No real bot connected, and
+permissions, delivery and thread handling remain unverified.
+
+## Earlier checks
+
+Paths below reflect the new folder names.
+
 ### basic.py
 
 **Status:** PASS (2026-07-24)

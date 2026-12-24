@@ -1,12 +1,33 @@
 # Parallel — Test Log
 
+## 2026-12-24
+
+**Status:** PASS for offline checks.
+
+**Description:** Checked imports and entry points with networking disabled
+in a temporary directory. The static check ran from the repository root.
+
+```bash
+.venv/bin/python cookbook/scripts/check_cookbook_pattern.py --base-dir cookbook/92_integrations --recursive
+```
+
+**Result:** Imported all nine scripts. The eight CLIs had no filesystem or environment
+effects. The server initialized an empty local `tmp/` directory. An in-process
+GET to `/config` returned 200 and listed Parallel Research Agent. Ran the
+entry points with model, ingestion and server startup calls replaced.
+No actual search, document ingestion, task, monitor or listener ran.
+
+## Earlier checks
+
+Paths below reflect the new folder names.
+
 ## Static validation
 
 ### check_cookbook_pattern.py
 
 **Status:** PASS
 
-**Description:** Ran `.venvs/demo/bin/python cookbook/scripts/check_cookbook_pattern.py --base-dir cookbook/integrations/parallel --recursive`.
+**Description:** Ran `.venvs/demo/bin/python cookbook/scripts/check_cookbook_pattern.py --base-dir cookbook/92_integrations/parallel --recursive`.
 
 **Result:** Checked 9 files, 0 violations (docstrings, section banners, Create/Run order, main gates, emoji rules).
 
@@ -16,7 +37,7 @@
 
 **Status:** PASS
 
-**Description:** `ruff format` and `ruff check` over `cookbook/integrations/parallel`.
+**Description:** `ruff format` and `ruff check` over `cookbook/92_integrations/parallel`.
 
 **Result:** 9 files left unchanged by format; ruff check clean.
 

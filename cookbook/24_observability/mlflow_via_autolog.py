@@ -19,29 +19,21 @@ variables instead of calling the Python APIs:
     export MLFLOW_EXPERIMENT_NAME="Agno Agent"
 """
 
-import mlflow
-from agno.agent import Agent
-from agno.models.openai import OpenAIChat
-from agno.tools.yfinance import YFinanceTools
+if __name__ == "__main__":
+    import mlflow
+    from agno.agent import Agent
+    from agno.tools.yfinance import YFinanceTools
 
-# ---------------------------------------------------------------------------
-# Setup — must be called BEFORE mlflow.agno.autolog()
-# ---------------------------------------------------------------------------
+    # Point MLflow at a running tracking server
+    mlflow.set_tracking_uri("http://127.0.0.1:5000")
+    mlflow.set_experiment("Agno Agent")
 
-# Point MLflow at a running tracking server
-mlflow.set_tracking_uri("http://127.0.0.1:5000")
-mlflow.set_experiment("Agno Agent")
+    # Enable MLflow tracing for Agno
+    mlflow.agno.autolog()
 
-# Enable MLflow tracing for Agno
-mlflow.agno.autolog()
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-agent = Agent(
-    model=OpenAIChat(id="gpt-5-mini"),
-    tools=[YFinanceTools()],
-    instructions="Use tables to display data. Don't include any other text.",
-    markdown=True,
-)
-agent.print_response("What is the stock price of Apple?", stream=False)
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        tools=[YFinanceTools()],
+        instructions="Use tables to display data. Don't include any other text.",
+    )
+    agent.print_response("What is the stock price of Apple?", stream=False)

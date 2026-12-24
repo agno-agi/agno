@@ -11,52 +11,40 @@ working on and what it already found.
 
 Prerequisites:
 - pip install parallel-web
-- export PARALLEL_API_KEY=<your-api-key>
+- Set PARALLEL_API_KEY and OPENAI_API_KEY.
 """
 
-from agno.agent import Agent
-from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
-from agno.tools.parallel import ParallelTools
-
-# ---------------------------------------------------------------------------
-# Setup - persistence and tools
-# ---------------------------------------------------------------------------
-# SqliteDb gives the assistant a place to store sessions and memories.
-db = SqliteDb(db_file="tmp/parallel_assistant.db")
-
-# Search + Extract + Task in a single toolkit.
-research_tools = ParallelTools(
-    enable_search=True,
-    enable_extract=True,
-    enable_task=True,
-    default_processor="base",
-)
-
-# ---------------------------------------------------------------------------
-# Create the Agent
-# ---------------------------------------------------------------------------
-assistant = Agent(
-    name="Research Assistant",
-    model=OpenAIResponses(id="gpt-5.4"),
-    tools=[research_tools],
-    db=db,
-    add_history_to_context=True,
-    num_history_runs=5,
-    update_memory_on_run=True,
-    markdown=True,
-    instructions=[
-        "You are a research assistant.",
-        "Use Search for quick facts, Extract to read specific URLs, and the "
-        "Task API for deep research that needs citations.",
-        "Remember what the user is researching across the conversation.",
-    ],
-)
-
-# ---------------------------------------------------------------------------
-# Run the Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
+    from agno.agent import Agent
+    from agno.db.sqlite import SqliteDb
+    from agno.tools.parallel import ParallelTools
+
+    # SqliteDb gives the assistant a place to store sessions and memories.
+    db = SqliteDb(db_file="tmp/parallel_assistant.db")
+
+    # Search + Extract + Task in a single toolkit.
+    research_tools = ParallelTools(
+        enable_search=True,
+        enable_extract=True,
+        enable_task=True,
+        default_processor="base",
+    )
+
+    assistant = Agent(
+        name="Research Assistant",
+        model="openai:gpt-6.1-terra",
+        tools=[research_tools],
+        db=db,
+        add_history_to_context=True,
+        num_history_runs=5,
+        update_memory_on_run=True,
+        instructions="""\
+You are a research assistant.
+Use Search for quick facts, Extract to read specific URLs, and the Task API for deep research that needs citations.
+Remember what the user is researching across the conversation.
+""",
+    )
+
     user_id = "researcher@example.com"
     session_id = "parallel-research-session"
 

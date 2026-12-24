@@ -2,34 +2,23 @@
 SurrealDB Memory Search
 """
 
-from agno.db.surrealdb import SurrealDb
-from agno.memory import MemoryManager, UserMemory
-from agno.models.openai import OpenAIChat
-from rich.pretty import pprint
 
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-SURREALDB_URL = "ws://localhost:8000"
-SURREALDB_USER = "root"
-SURREALDB_PASSWORD = "root"
-SURREALDB_NAMESPACE = "agno"
-SURREALDB_DATABASE = "memories"
-
-creds = {"username": SURREALDB_USER, "password": SURREALDB_PASSWORD}
-db = SurrealDb(None, SURREALDB_URL, creds, SURREALDB_NAMESPACE, SURREALDB_DATABASE)
-
-
-# ---------------------------------------------------------------------------
-# Create Memory Manager
-# ---------------------------------------------------------------------------
-memory = MemoryManager(model=OpenAIChat(id="gpt-5.6-luna"), db=db)
-
-
-# ---------------------------------------------------------------------------
-# Run Example
-# ---------------------------------------------------------------------------
 def run_example() -> None:
+    from agno.db.surrealdb import SurrealDb
+    from agno.memory import MemoryManager, UserMemory
+    from rich.pretty import pprint
+
+    SURREALDB_URL = "ws://localhost:8000"
+    SURREALDB_USER = "root"
+    SURREALDB_PASSWORD = "root"
+    SURREALDB_NAMESPACE = "agno"
+    SURREALDB_DATABASE = "memories"
+
+    creds = {"username": SURREALDB_USER, "password": SURREALDB_PASSWORD}
+    db = SurrealDb(None, SURREALDB_URL, creds, SURREALDB_NAMESPACE, SURREALDB_DATABASE)
+
+    memory = MemoryManager(model="openai:gpt-6.1-terra", db=db)
+
     john_doe_id = "john_doe@example.com"
     memory.add_user_memory(
         memory=UserMemory(memory="The user enjoys hiking in the mountains on weekends"),

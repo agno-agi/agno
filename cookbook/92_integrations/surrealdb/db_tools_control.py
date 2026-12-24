@@ -2,51 +2,40 @@
 SurrealDB Memory DB Tools Control
 """
 
-from agno.agent.agent import Agent
-from agno.db.surrealdb import SurrealDb
-from agno.memory.manager import MemoryManager
-from agno.models.openai import OpenAIChat
-from rich.pretty import pprint
 
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-SURREALDB_URL = "ws://localhost:8000"
-SURREALDB_USER = "root"
-SURREALDB_PASSWORD = "root"
-SURREALDB_NAMESPACE = "agno"
-SURREALDB_DATABASE = "memories"
-
-creds = {"username": SURREALDB_USER, "password": SURREALDB_PASSWORD}
-memory_db = SurrealDb(
-    None, SURREALDB_URL, creds, SURREALDB_NAMESPACE, SURREALDB_DATABASE
-)
-
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-john_doe_id = "john_doe@example.com"
-
-memory_manager_full = MemoryManager(
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    db=memory_db,
-    add_memories=True,
-    update_memories=True,
-)
-
-agent_full = Agent(
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    memory_manager=memory_manager_full,
-    enable_agentic_memory=True,
-    db=memory_db,
-)
-
-
-# ---------------------------------------------------------------------------
-# Run Example
-# ---------------------------------------------------------------------------
 def run_example() -> None:
+    from agno.agent import Agent
+    from agno.db.surrealdb import SurrealDb
+    from agno.memory.manager import MemoryManager
+    from rich.pretty import pprint
+
+    SURREALDB_URL = "ws://localhost:8000"
+    SURREALDB_USER = "root"
+    SURREALDB_PASSWORD = "root"
+    SURREALDB_NAMESPACE = "agno"
+    SURREALDB_DATABASE = "memories"
+
+    creds = {"username": SURREALDB_USER, "password": SURREALDB_PASSWORD}
+    memory_db = SurrealDb(
+        None, SURREALDB_URL, creds, SURREALDB_NAMESPACE, SURREALDB_DATABASE
+    )
+
+    john_doe_id = "john_doe@example.com"
+
+    memory_manager_full = MemoryManager(
+        model="openai:gpt-6.1-terra",
+        db=memory_db,
+        add_memories=True,
+        update_memories=True,
+    )
+
+    agent_full = Agent(
+        model="openai:gpt-6.1-terra",
+        memory_manager=memory_manager_full,
+        enable_agentic_memory=True,
+        db=memory_db,
+    )
+
     # Add initial memory
     agent_full.print_response(
         "My name is John Doe and I like to hike in the mountains on weekends. I also enjoy photography.",

@@ -17,35 +17,22 @@ https://eu.otel.confident-ai.com/v1/traces.
 See https://www.confident-ai.com/docs/llm-tracing/introduction for details.
 """
 
-from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
-from agno.tools.hackernews import HackerNewsTools
-from confident_trace import init, shutdown, trace_context
-
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-# Initialize once at startup. This reads CONFIDENT_API_KEY from the
-# environment and instruments Agno and the OpenAI SDK.
-init()
-
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-agent = Agent(
-    name="Hacker News Agent",
-    model=OpenAIResponses(id="gpt-5.6-luna"),
-    tools=[HackerNewsTools()],
-    instructions="You summarize Hacker News stories. Be concise and cite story titles.",
-    markdown=True,
-)
-
-
-# ---------------------------------------------------------------------------
-# Run Example
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
+    from agno.agent import Agent
+    from agno.tools.hackernews import HackerNewsTools
+    from confident_trace import init, shutdown, trace_context
+
+    # Initialize once at startup. This reads CONFIDENT_API_KEY from the
+    # environment and instruments Agno and the OpenAI SDK.
+    init()
+
+    agent = Agent(
+        name="Hacker News Agent",
+        model="openai:gpt-6.1-terra",
+        tools=[HackerNewsTools()],
+        instructions="You summarize Hacker News stories. Be concise and cite story titles.",
+    )
+
     try:
         # A plain run is traced automatically.
         agent.print_response("What are the top 3 stories on Hacker News right now?")

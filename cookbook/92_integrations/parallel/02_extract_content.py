@@ -11,41 +11,30 @@ competitor's pricing page, a linked PDF.
 
 Prerequisites:
 - pip install parallel-web
-- export PARALLEL_API_KEY=<your-api-key>
+- Set PARALLEL_API_KEY and OPENAI_API_KEY.
 """
 
-from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
-from agno.tools.parallel import ParallelTools
-
-# ---------------------------------------------------------------------------
-# Tools - Extract only
-# ---------------------------------------------------------------------------
-# Disable Search so the agent reads the URLs we give it rather than hunting
-# for new ones. Excerpts return the most relevant passages; the agent can
-# request full_content on a call when it needs the entire page.
-extract_tools = ParallelTools(
-    enable_search=False,
-    enable_extract=True,
-)
-
-# ---------------------------------------------------------------------------
-# Create the Agent
-# ---------------------------------------------------------------------------
-agent = Agent(
-    model=OpenAIResponses(id="gpt-5.4"),
-    tools=[extract_tools],
-    markdown=True,
-    instructions=[
-        "Extract content from the URLs the user provides.",
-        "Summarize the key points and cite each URL you used.",
-    ],
-)
-
-# ---------------------------------------------------------------------------
-# Run the Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
+    from agno.agent import Agent
+    from agno.tools.parallel import ParallelTools
+
+    # Disable Search so the agent reads the URLs we give it rather than hunting
+    # for new ones. Excerpts return the most relevant passages; the agent can
+    # request full_content on a call when it needs the entire page.
+    extract_tools = ParallelTools(
+        enable_search=False,
+        enable_extract=True,
+    )
+
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        tools=[extract_tools],
+        instructions="""\
+Extract content from the URLs the user provides.
+Summarize the key points and cite each URL you used.
+""",
+    )
+
     agent.print_response(
         "Read https://parallel.ai and https://docs.parallel.ai and tell me "
         "what APIs Parallel offers and who they are for.",

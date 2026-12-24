@@ -2,53 +2,41 @@
 SurrealDB Custom Memory Instructions
 """
 
-from agno.db.surrealdb import SurrealDb
-from agno.memory import MemoryManager
-from agno.models.anthropic.claude import Claude
-from agno.models.message import Message
-from agno.models.openai import OpenAIChat
-from rich.pretty import pprint
 
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-SURREALDB_URL = "ws://localhost:8000"
-SURREALDB_USER = "root"
-SURREALDB_PASSWORD = "root"
-SURREALDB_NAMESPACE = "agno"
-SURREALDB_DATABASE = "memories"
-
-creds = {"username": SURREALDB_USER, "password": SURREALDB_PASSWORD}
-memory_db = SurrealDb(
-    None, SURREALDB_URL, creds, SURREALDB_NAMESPACE, SURREALDB_DATABASE
-)
-
-
-# ---------------------------------------------------------------------------
-# Create Memory Managers
-# ---------------------------------------------------------------------------
-john_doe_id = "john_doe@example.com"
-custom_memory_manager = MemoryManager(
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    memory_capture_instructions="""\
-                    Memories should only include details about the user's academic interests.
-                    Only include which subjects they are interested in.
-                    Ignore names, hobbies, and personal interests.
-                    """,
-    db=memory_db,
-)
-
-# Use default memory manager
-jane_memory_manager = MemoryManager(
-    model=Claude(id="claude-3-5-sonnet-latest"),
-    db=memory_db,
-)
-
-
-# ---------------------------------------------------------------------------
-# Run Example
-# ---------------------------------------------------------------------------
 def run_example() -> None:
+    from agno.db.surrealdb import SurrealDb
+    from agno.memory import MemoryManager
+    from agno.models.anthropic.claude import Claude
+    from agno.models.message import Message
+    from rich.pretty import pprint
+
+    SURREALDB_URL = "ws://localhost:8000"
+    SURREALDB_USER = "root"
+    SURREALDB_PASSWORD = "root"
+    SURREALDB_NAMESPACE = "agno"
+    SURREALDB_DATABASE = "memories"
+
+    creds = {"username": SURREALDB_USER, "password": SURREALDB_PASSWORD}
+    memory_db = SurrealDb(
+        None, SURREALDB_URL, creds, SURREALDB_NAMESPACE, SURREALDB_DATABASE
+    )
+
+    john_doe_id = "john_doe@example.com"
+    custom_memory_manager = MemoryManager(
+        model="openai:gpt-6.1-terra",
+        memory_capture_instructions="""\
+Only record the academic subjects the user is interested in.
+Ignore names, hobbies and other personal interests.
+""",
+        db=memory_db,
+    )
+
+    # Use default memory manager
+    jane_memory_manager = MemoryManager(
+        model=Claude(id="claude-3-5-sonnet-latest"),
+        db=memory_db,
+    )
+
     custom_memory_manager.create_user_memories(
         message="""\
 My name is John Doe.
