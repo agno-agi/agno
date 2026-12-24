@@ -1,13 +1,13 @@
 """Save a spoken summary of a short WAV recording."""
 
 import argparse
+from base64 import b64decode
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from agno.agent import Agent
 from agno.media import Audio
 from agno.models.openai import OpenAIChat
-from agno.utils.audio import write_audio_to_file
 
 
 def main() -> None:
@@ -39,19 +39,18 @@ def main() -> None:
         "Summarize this recording in one spoken sentence.",
         audio=[Audio(content=recording.read_bytes(), format="wav")],
     )
+    response.raise_for_status()
     if response.content:
         print(response.content)
     if not response.response_audio or not response.response_audio.content:
-        print("No audio returned.")
-        return
+        raise SystemExit("No audio returned.")
 
-    # Give each reply a fresh filename so reruns keep previous recordings.
+    wav = b64decode(response.response_audio.content, validate=True)
     with NamedTemporaryFile(
         prefix="reply-", suffix=".wav", dir=".", delete=False
     ) as output:
-        filename = output.name
-    write_audio_to_file(audio=response.response_audio.content, filename=filename)
-    print(f"Saved the spoken reply to {filename}")
+        output.write(wav)
+    print("Saved the spoken reply to", output.name)
 
 
 if __name__ == "__main__":

@@ -125,3 +125,19 @@ Each example ran twice in development and demo with scripted provider responses.
 | [image_to_audio.py](image_to_audio.py) | PASS offline | Narration received the exact story and wrote placeholder bytes to two different WAV paths. Provider failure, a blank story and missing audio each stopped the chain. |
 | [image_to_structured_output.py](image_to_structured_output.py) | PASS offline | The request included the MovieScript schema. The printed JSON matched the typed result. |
 | [media_input_for_tool.py](media_input_for_tool.py) | PASS offline | The model saw the tool's $275 total and received no CSV attachment or customer rows. |
+
+### audio_input_output.py · 2026-12-24
+
+**Status:** PASS (offline)
+
+**Description:** Ran twice in each environment using a simulated Chat Completions endpoint and placeholder bytes.
+
+**Result:** The model received the supplied WAV bytes. Each normal reply wrote a separate file. An empty response, malformed Base64 and HTTP 400 all stopped without leaving a new WAV file. No real speech or network calls.
+
+### audio_streaming.py · 2026-12-24
+
+**Status:** PASS (offline)
+
+**Description:** Ran twice in each environment using a simulated Chat Completions endpoint and placeholder bytes.
+
+**Result:** Two PCM chunks arrived with separate transcript events. Verified the order, mono channel, 16-bit samples and 24 kHz rate in the WAV file. An empty response, malformed Base64 and HTTP 400 all stopped without leaving a new WAV file. No real speech or network calls.

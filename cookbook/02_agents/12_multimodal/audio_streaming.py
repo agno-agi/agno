@@ -1,26 +1,15 @@
-"""
-Audio Streaming
-=============================
-
-Audio Streaming.
-"""
+"""Print a transcript as it arrives and write PCM chunks into a WAV stream."""
 
 import base64
 import wave
-from typing import Iterator
+from shutil import copyfileobj
+from tempfile import NamedTemporaryFile, TemporaryFile
 
-from agno.agent import Agent, RunOutputEvent
+from agno.agent import Agent
 from agno.models.openai import OpenAIChat
+from agno.run.agent import RunContentEvent, RunErrorEvent
 
-# Audio Configuration
-SAMPLE_RATE = 24000  # Hz (24kHz)
-CHANNELS = 1  # Mono (Change to 2 if Stereo)
-SAMPLE_WIDTH = 2  # Bytes (16 bits)
-
-# Provide the agent with the audio file and audio configuration and get result as text + audio
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
+# This model streams PCM audio through Chat Completions.
 agent = Agent(
     model=OpenAIChat(
         id="gpt-audio",
@@ -32,32 +21,32 @@ agent = Agent(
     ),
 )
 
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    output_stream: Iterator[RunOutputEvent] = agent.run(
-        "Tell me a 10 second story", stream=True
-    )
+    events = agent.run("Tell me a ten-second story.", stream=True, stream_events=True)
+    # Keep partial output private until the stream finishes.
+    with TemporaryFile() as buffer:
+        with wave.open(buffer, "wb") as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(24000)
 
-    filename = "tmp/response_stream.wav"
+            for event in events:
+                if isinstance(event, RunErrorEvent):
+                    raise SystemExit(event.content or "The audio request failed.")
+                if not isinstance(event, RunContentEvent) or not event.response_audio:
+                    continue
+                chunk = event.response_audio
+                if chunk.transcript:
+                    print(chunk.transcript, end="", flush=True)
+                if chunk.content:
+                    wav.writeframes(base64.b64decode(chunk.content, validate=True))
 
-    # Open the file once in append-binary mode
-    with wave.open(str(filename), "wb") as wav_file:
-        wav_file.setnchannels(CHANNELS)
-        wav_file.setsampwidth(SAMPLE_WIDTH)
-        wav_file.setframerate(SAMPLE_RATE)
+            if not wav.getnframes():
+                raise SystemExit("The stream returned no audio.")
 
-        # Iterate over generated audio
-        for response in output_stream:
-            response_audio = response.response_audio  # type: ignore
-            if response_audio:
-                if response_audio.transcript:
-                    print(response_audio.transcript, end="", flush=True)
-                if response_audio.content:
-                    try:
-                        pcm_bytes = base64.b64decode(response_audio.content)
-                        wav_file.writeframes(pcm_bytes)
-                    except Exception as e:
-                        print(f"Error decoding audio: {e}")
-    print()
+        buffer.seek(0)
+        with NamedTemporaryFile(
+            prefix="stream-", suffix=".wav", delete=False
+        ) as output:
+            copyfileobj(buffer, output)
+    print("\nSaved reply to", output.name)

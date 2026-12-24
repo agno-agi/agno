@@ -19,6 +19,8 @@ uv pip install --python .venvs/demo/bin/python openai
 .venvs/demo/bin/python cookbook/02_agents/12_multimodal/audio_input_output.py
 ```
 
+With the same OpenAI setup, run `python cookbook/02_agents/12_multimodal/audio_streaming.py` to follow a transcript as the agent receives audio. The script writes PCM chunks to a temporary buffer. When the stream finishes, it prints the path to a new WAV file in your temporary directory. Clean up the file after listening.
+
 ## Tell a story about a picture
 
 Run the scripts from the repository root. Install `agno openai` and set `OPENAI_API_KEY`. The image scripts send the [sample receipt](../../11_knowledge/testing_resources/restaurant_invoice.jpeg) to OpenAI. Pass the path to a JPEG or PNG as the first argument to try a picture you can share. Requests can incur charges.
