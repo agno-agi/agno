@@ -33,6 +33,28 @@ Only the top stories tool is enabled. Look for a product link or an explanation 
 
 For [tool exceptions](exceptions/), [hooks](tool_hooks/) and [adding a tool later](other/), start with the example commands in each folder. More [guide examples](../99_docs/tools/) cover injected arguments, confirmation and replacing a team’s tools.
 
+## Look up a profile on X
+
+Install `agno openai tweepy`. Set `OPENAI_API_KEY` and `X_BEARER_TOKEN` for a developer app that can read profiles. API calls can incur charges. The default [X example](x_tools.py) exposes only the public profile lookup. Change the username in the question to try another account.
+
+```bash
+.venvs/demo/bin/python cookbook/91_tools/x_tools.py
+```
+
+Append `--home` to switch to the home timeline. This sends posts to the model. Use a test account and set `X_CONSUMER_KEY`, `X_CONSUMER_SECRET`, `X_ACCESS_TOKEN` and `X_ACCESS_TOKEN_SECRET` with timeline access. The toolkit can omit author details or fail on an empty timeline. Neither mode exposes posting or messaging.
+
+## Search Notion by tag
+
+Install `agno openai notion-client`. Set `OPENAI_API_KEY`, `NOTION_API_KEY` and `NOTION_DATABASE_ID`. Use a dedicated database with a single data source, a title property called `Name` and a select property called `Tag` with a `travel` option. Share it with a read-only integration for the default [Notion example](notion_tools.py). Model calls can incur charges. Results sent to the model can include page IDs, titles, tags and URLs.
+
+```bash
+.venvs/demo/bin/python cookbook/91_tools/notion_tools.py
+```
+
+The agent sees only the search tool. It returns one page of matches from the legacy database API. Change `travel` in the prompt to another tag.
+
+For a write demonstration, use a disposable database with insert access. Each run with `--add-sample` creates a new travel page and appends one paragraph to that page before searching. The URL prints as soon as the page is created. A later failure can leave it in the database.
+
 ## Call a tool from Python
 
 Run [direct_invocation.py](direct_invocation.py) without an API key. Both a decorated

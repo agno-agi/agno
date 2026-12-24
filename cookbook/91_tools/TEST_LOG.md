@@ -1,5 +1,29 @@
 # Test Log
 
+## Read-only integration defaults, 24 December 2026
+
+Each example imported without credentials and ran twice per scenario in both environments with scripted model responses. No external service was contacted.
+
+### x_tools.py
+
+**Status:** PASS (offline with a Tweepy stand-in)
+
+**Description:** Run `.venvs/demo/bin/python cookbook/91_tools/x_tools.py` to look up a public X profile. The optional `--home` sends timeline posts to the model.
+
+**Result:** Missing credentials stopped the script before a model call. Only the requested lookup was exposed. The profile returned a sample count of 174. The timeline requested five posts and returned the fixture text. Tweepy was unavailable. Client compatibility, authorization and live responses are unverified.
+
+---
+
+### notion_tools.py
+
+**Status:** PASS (offline with notion-client 3.1.0)
+
+**Description:** Run `.venvs/demo/bin/python cookbook/91_tools/notion_tools.py` to search the travel tag. The optional `--add-sample` creates and extends a page.
+
+**Result:** The default sent only a query. HTTP fixtures covered a matching title, empty results and denied access. The optional path sent create, append to the returned page ID and search in order. Create and append errors each stopped later steps. Requests used the 2022-06-28 API. Workspace permissions and live API compatibility are unverified.
+
+---
+
 ## 24 December 2026
 
 Imported without API keys and ran the following examples twice in both environments with scripted model replies. Public story lookups used HTTP fixtures. Provider behavior and live data remain unverified.
