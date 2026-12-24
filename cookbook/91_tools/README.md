@@ -105,6 +105,13 @@ tools = MCPTools(servers=["npx", "-y", "@anthropic/mcp-server-filesystem"])
 agent = Agent(tools=[tools])
 ```
 
+## Run one media tool
+
+Set `OPENAI_API_KEY` for the agent. These examples also need an account with the media provider. Both services can incur charges. Run one example from the repository root.
+
+- [Fal video](fal_tools.py) uses `FAL_KEY`. Install `agno openai fal-client`, then run `python cookbook/91_tools/fal_tools.py`. Check the printed video URL. The client reads `FAL_KEY` directly and the script supplies the same key to the toolkit.
+- [ElevenLabs speech](elevenlabs_tools.py) uses `ELEVEN_LABS_API_KEY`. Install `agno openai elevenlabs`, then run `python cookbook/91_tools/elevenlabs_tools.py`. The script prints the path of a fresh MP3 in your temporary directory. Delete the file when finished.
+
 ## TwelveLabs
 
 Run [twelvelabs_tools.py](twelvelabs_tools.py) from the repository root.

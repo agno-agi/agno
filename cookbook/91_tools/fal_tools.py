@@ -1,39 +1,28 @@
-"""
-Fal Tools
-=============================
+"""Generate a video from one prompt and print the URL returned by Fal."""
 
-Demonstrates fal tools.
-"""
+from os import environ
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIChat
 from agno.tools.fal import FalTools
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-
-fal_agent = Agent(
-    name="Fal Video Generator Agent",
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    tools=[
-        FalTools(
-            model="fal-ai/hunyuan-video",
-            enable_generate_media=True,
-        )
-    ],
-    description="You are an AI agent that can generate videos using the Fal API.",
-    instructions=[
-        "When the user asks you to create a video, use the `generate_media` tool to create the video.",
-        "Return the URL as raw to the user.",
-        "Don't convert video URL to markdown or anything else.",
-    ],
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    fal_agent.print_response("Generate video of balloon in the ocean")
+    if not environ.get("FAL_KEY"):
+        raise SystemExit("Set FAL_KEY for the Fal client.")
+
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        tools=[
+            FalTools(
+                api_key=environ["FAL_KEY"],
+                model="fal-ai/hunyuan-video",
+                stop_after_tool_call_tools=["generate_media"],
+            )
+        ],
+        tool_choice="required",
+        tool_call_limit=1,
+    )
+    result = agent.run("Generate a video of a red balloon drifting over the ocean.")
+    result.raise_for_status()
+    if not result.videos or not result.videos[0].url:
+        raise SystemExit("Fal returned no video URL. Check the model and your account.")
+    print(result.videos[0].url)

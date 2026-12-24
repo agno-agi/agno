@@ -279,3 +279,19 @@ those require service and model credentials.
 | Script | Status | Observed offline |
 | --- | --- | --- |
 | `csv_tools.py` | PASS | The model received just the three reading tools. The script's SQL ranked Night Map above Paper Moonlight and excluded the 8.0 score. Both runs and an HTTP 400 left the temporary directory empty. |
+
+### fal_tools.py · 2026-12-24
+
+**Status:** PASS (offline)
+
+**Description:** Ran twice in development and demo using simulated OpenAI replies and a stand-in for the provider SDK.
+
+**Result:** Only generate_media was offered. One call used the configured video model and the script printed the URL. Missing keys and empty results stopped the script. No real media or external calls.
+
+### elevenlabs_tools.py · 2026-12-24
+
+**Status:** PASS (offline)
+
+**Description:** Ran twice in development and demo using simulated OpenAI replies and a stand-in for the provider SDK.
+
+**Result:** Only text_to_speech was offered. Each invocation wrote the exact placeholder bytes to a distinct temporary path. Missing keys and empty results stopped the script. No real media or external calls.
