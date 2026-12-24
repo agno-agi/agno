@@ -1,5 +1,17 @@
 # TEST_LOG
 
+### 2026-12-24 · [Asynchronous File Search](file_search_rag_pipeline.py)
+
+**Status:** PASS (offline, development and demo)
+
+**Description:** Used the Gemini adapter with simulated async Google SDK methods. Exercised both samples, upload metadata, indexing, the store used by the query and citation extraction.
+
+**Result:** Two successful runs and an uncited response each made one query. Repeated sources printed once with a 150-character preview. Missing or linked samples stopped before store creation. Upload, indexing, polling timeout, listing and model failures still requested cleanup of only the new store. Cleanup errors surfaced. Import was quiet. No real store, upload, indexing, answer or deletion was tested.
+
+### 2026-12-24 · [Retry limits](retry.py)
+
+**PASS** (offline, development and demo). The existing Gemini SDK configuration made four attempts on repeated simulated 503s, or one with `--no-retries`. A 400 stopped after one attempt and a 503 followed by success made two. No live requests.
+
 ### 2026-12-24 · `retry.py`
 
 **PASS** for [offline retry checks](../../TEST_LOG.md). Import made no request. HTTP 400 and 404 stopped immediately, transient failures recovered, and repeated 503s exhausted three retries. The check used the provider model class with simulated responses. No live calls.

@@ -139,6 +139,16 @@ python cookbook/90_models/google/gemini/file_search_image_upload.py
 
 Start with the [manual](documents/technical_manual.md) and check the instructions for an amber light. The second script searches two stores. Its first question uses a metadata filter to select technical material. The second asks about both pairing and color options. The receipt example requires access to the multimodal embedding model `models/gemini-embedding-2`.
 
+### Trace one answer to two documents
+
+The [async pipeline](file_search_rag_pipeline.py) uploads only the [manual](documents/technical_manual.md) and [brochure](documents/product_brochure.md). Check both files before running it. The script checks for indexing errors, asks one question and prints short source excerpts when Gemini returns them.
+
+```shell
+python cookbook/90_models/google/gemini/file_search_rag_pipeline.py
+```
+
+Check the finishes against the brochure. The manual explains why the light blinks amber and how long to hold the dial before pairing again. The script requests deletion of its new store even if the question fails. If interrupted, check the store name printed at startup.
+
 ### 12. Set a thinking budget
 
 This puzzle uses a token budget on Gemini 2.5 Pro. Try a larger budget and compare the crossings. For Gemini 3 Pro, see [thinking levels](gemini_3_pro_thinking_level.py).
