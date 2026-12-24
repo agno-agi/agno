@@ -145,6 +145,7 @@ def test_reject_invalid_source(
     "old,new",
     [
         ("02_agents/16_skills", "17_skills"),
+        ("93_components", "05_agent_os/34_components"),
         ("integrations", "92_integrations"),
         ("observability", "24_observability"),
     ],

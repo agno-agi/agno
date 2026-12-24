@@ -76,7 +76,7 @@ Try the [metrics desk](./01_examples/metrics_desk), give an agent
 [91_tools](./91_tools) — Extend what agents can do. Web search, SQL, email, APIs, MCP, Discord, Slack, Docker, and custom tools with the `@tool` decorator.
 
 ### Components as Config
-[93_components](./93_components) — Save agents, teams and workflows to a database and load them back, so a running system can be versioned, shared and restored.
+[34_components](./05_agent_os/34_components) — Save agents, teams and workflows to a database and load them back, so a running system can be versioned, shared and restored.
 
 ### Environments
 [22_environments](./22_environments) — Verification and dataset generation. Run an agent K times against hard tasks, score every attempt, read the pass-rate grid, and export the passing trajectories as a fine-tuning dataset.

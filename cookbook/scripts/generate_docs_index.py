@@ -25,6 +25,7 @@ DOCS_REF = "d523a641af575dcff4f785085b50a51c4e4aa2ac"
 # Remove each one-way mapping when the pinned docs use the new folder.
 MOVED_PREFIXES = {
     "cookbook/02_agents/16_skills/": "cookbook/17_skills/",
+    "cookbook/93_components/": "cookbook/05_agent_os/34_components/",
     "cookbook/integrations/": "cookbook/92_integrations/",
     "cookbook/observability/": "cookbook/24_observability/",
 }

@@ -1,55 +1,38 @@
-"""
-Save Router Workflow Steps
-==========================
+"""Reload a router with its selector and research tools, then optionally run it with --run."""
 
-Demonstrates creating a workflow with router steps, saving it to the
-database, and loading it back with a Registry.
-"""
-
+import re
+from argparse import ArgumentParser
 from typing import List
 
 from agno.agent import Agent
-from agno.db.postgres import PostgresDb
+from agno.db.sqlite import SqliteDb
 from agno.registry import Registry
 from agno.tools.hackernews import HackerNewsTools
 from agno.tools.websearch import WebSearchTools
-from agno.workflow.router import Router
-from agno.workflow.step import Step
-from agno.workflow.types import StepInput
-from agno.workflow.workflow import Workflow, get_workflow_by_id
+from agno.workflow import Router, Step, StepInput, Workflow, get_workflow_by_id
 
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-# Database
-db_url = "postgresql+psycopg://ai:ai@localhost:5532/ai"
-db = PostgresDb(db_url=db_url)
+db = SqliteDb(db_file="tmp/save_router_steps.db", id="save_router_steps-db")
 
-# ---------------------------------------------------------------------------
-# Create Agents
-# ---------------------------------------------------------------------------
-# Agents
 hackernews_agent = Agent(
+    model="openai:gpt-6.1-terra",
     name="HackerNews Agent",
     instructions="Research tech news and trends from Hacker News",
     tools=[HackerNewsTools()],
 )
 
 web_agent = Agent(
+    model="openai:gpt-6.1-terra",
     name="Web Agent",
     instructions="Research general information from the web",
     tools=[WebSearchTools()],
 )
 
 summary_agent = Agent(
+    model="openai:gpt-6.1-terra",
     name="Summary Agent",
     instructions="Summarize the research findings into a concise report",
 )
 
-# ---------------------------------------------------------------------------
-# Create Workflow Steps
-# ---------------------------------------------------------------------------
-# Steps
 hackernews_step = Step(
     name="HackerNewsStep",
     description="Research using HackerNews for tech topics",
@@ -69,9 +52,6 @@ summary_step = Step(
 )
 
 
-# ---------------------------------------------------------------------------
-# Create Registry Components
-# ---------------------------------------------------------------------------
 # Selector function (will be serialized by name and restored via registry)
 def select_research_step(step_input: StepInput) -> List[Step]:
     """Dynamically select which research step(s) to execute based on the input."""
@@ -89,7 +69,9 @@ def select_research_step(step_input: StepInput) -> List[Step]:
 
     selected_steps = []
 
-    if any(keyword in topic_lower for keyword in tech_keywords):
+    if any(
+        re.search(rf"\b{keyword}\b", topic, re.IGNORECASE) for keyword in tech_keywords
+    ):
         print("Router: Selected HackerNews step for tech topic")
         selected_steps.append(hackernews_step)
 
@@ -100,16 +82,12 @@ def select_research_step(step_input: StepInput) -> List[Step]:
     return selected_steps
 
 
-# Registry (required to restore the selector function when loading)
 registry = Registry(
+    tools=[HackerNewsTools(), WebSearchTools()],
     name="Router Workflow Registry",
     functions=[select_research_step],
 )
 
-# ---------------------------------------------------------------------------
-# Create Workflow
-# ---------------------------------------------------------------------------
-# Workflow
 workflow = Workflow(
     name="Router Research Workflow",
     description="Dynamically route to appropriate research steps based on topic",
@@ -125,29 +103,28 @@ workflow = Workflow(
     db=db,
 )
 
-# ---------------------------------------------------------------------------
-# Run Workflow Example
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # Save
-    print("Saving workflow...")
-    version = workflow.save(db=db)
-    print(f"Saved workflow as version {version}")
-
-    # Load
-    print("\nLoading workflow...")
-    loaded_workflow = get_workflow_by_id(
-        db=db,
-        id="router-research-workflow",
-        registry=registry,
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--run", action="store_true", help="Send the example input to OpenAI."
     )
-
-    if loaded_workflow:
-        print("Workflow loaded successfully!")
-        print(f"  Name: {loaded_workflow.name}")
-        print(f"  Steps: {len(loaded_workflow.steps) if loaded_workflow.steps else 0}")
-
-        # Uncomment to run the loaded workflow
-        # loaded_workflow.print_response(input="Latest developments in AI agents", stream=True)
-    else:
-        print("Workflow not found")
+    args = parser.parse_args()
+    version = workflow.save(db=db)
+    if version is None:
+        raise RuntimeError("Could not save the workflow.")
+    loaded_workflow = get_workflow_by_id(
+        db=db, id=workflow.id, version=version, registry=registry, strict=True
+    )
+    if loaded_workflow is None:
+        raise RuntimeError("Could not reload the workflow.")
+    print(f"Loaded {loaded_workflow.name} version {version}")
+    for step in loaded_workflow.steps:
+        print(f"  {step.name} ({type(step).__name__})")
+    router = loaded_workflow.steps[0]
+    for choice in router.choices:
+        print(choice.name, [tool.name for tool in choice.agent.tools])
+    router.selector(StepInput(input="AI news"))
+    if args.run:
+        loaded_workflow.print_response(
+            input="Latest developments in AI agents", stream=True
+        )
