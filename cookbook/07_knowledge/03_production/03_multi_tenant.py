@@ -1,10 +1,10 @@
 """Scope two knowledge bases to different tenants within one Qdrant collection."""
 
-from agno.agent import Agent
-from agno.knowledge.knowledge import Knowledge
-from agno.vectordb.qdrant import Qdrant
-
 if __name__ == "__main__":
+    from agno.agent import Agent
+    from agno.knowledge.knowledge import Knowledge
+    from agno.vectordb.qdrant import Qdrant
+
     vector_db = Qdrant(collection="tenants", location=":memory:")
     # Choose the tenant in your application after authenticating the caller.
     north = Knowledge(name="North", vector_db=vector_db, isolate_vector_search=True)

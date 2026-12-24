@@ -4,11 +4,11 @@ from os import environ
 from time import sleep
 from uuid import uuid4
 
-from agno.agent import Agent
-from agno.knowledge.knowledge import Knowledge
-from agno.vectordb.pineconedb import PineconeDb
-
 if __name__ == "__main__":
+    from agno.agent import Agent
+    from agno.knowledge.knowledge import Knowledge
+    from agno.vectordb.pineconedb import PineconeDb
+
     namespace = f"coffee-{uuid4().hex}"
     print(f"Using namespace {namespace} in the knowledge-demo index.")
     vector_db = PineconeDb(

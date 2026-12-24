@@ -7,9 +7,6 @@ from uuid import uuid4
 from agno.knowledge.chunking.recursive import RecursiveChunking
 from agno.knowledge.knowledge import Knowledge
 from agno.knowledge.reader.markdown_reader import MarkdownReader
-from agno.vectordb.chroma import ChromaDb
-from agno.vectordb.lancedb import LanceDb
-from agno.vectordb.search import SearchType
 
 
 def search(knowledge: Knowledge) -> None:
@@ -25,6 +22,10 @@ def search(knowledge: Knowledge) -> None:
 
 
 if __name__ == "__main__":
+    from agno.vectordb.chroma import ChromaDb
+    from agno.vectordb.lancedb import LanceDb
+    from agno.vectordb.search import SearchType
+
     print("Chroma in memory")
     search(Knowledge(vector_db=ChromaDb(collection=f"coffee_{uuid4().hex}")))
 

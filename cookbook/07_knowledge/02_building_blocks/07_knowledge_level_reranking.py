@@ -1,16 +1,19 @@
 """Widen the candidate pool before selecting the best two results with Cohere."""
 
+from os import environ
 from pathlib import Path
 
-from agno.agent import Agent
-from agno.knowledge.chunking.recursive import RecursiveChunking
-from agno.knowledge.knowledge import Knowledge
-from agno.knowledge.reader.markdown_reader import MarkdownReader
-from agno.knowledge.reranker.cohere import CohereReranker
-from agno.vectordb.qdrant import Qdrant
-
 if __name__ == "__main__":
-    reranker = CohereReranker(candidate_multiplier=3, max_candidates=10)
+    from agno.agent import Agent
+    from agno.knowledge.chunking.recursive import RecursiveChunking
+    from agno.knowledge.knowledge import Knowledge
+    from agno.knowledge.reader.markdown_reader import MarkdownReader
+    from agno.knowledge.reranker.cohere import CohereReranker
+    from agno.vectordb.qdrant import Qdrant
+
+    reranker = CohereReranker(
+        api_key=environ["COHERE_API_KEY"], candidate_multiplier=3, max_candidates=10
+    )
     knowledge = Knowledge(
         vector_db=Qdrant(collection="coffee", location=":memory:"),
         reranker=reranker,

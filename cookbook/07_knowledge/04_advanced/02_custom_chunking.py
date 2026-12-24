@@ -2,9 +2,6 @@
 
 from agno.knowledge.chunking.strategy import ChunkingStrategy
 from agno.knowledge.document import Document
-from agno.knowledge.knowledge import Knowledge
-from agno.knowledge.reader.text_reader import TextReader
-from agno.vectordb.qdrant import Qdrant
 
 
 class ParagraphChunking(ChunkingStrategy):
@@ -26,6 +23,10 @@ class ParagraphChunking(ChunkingStrategy):
 
 
 if __name__ == "__main__":
+    from agno.knowledge.knowledge import Knowledge
+    from agno.knowledge.reader.text_reader import TextReader
+    from agno.vectordb.qdrant import Qdrant
+
     knowledge = Knowledge(vector_db=Qdrant(collection="handbook", location=":memory:"))
     knowledge.insert(
         name="Staff handbook",

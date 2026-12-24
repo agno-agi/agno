@@ -1,10 +1,10 @@
 """Compare dense, keyword and hybrid search for the same menu item in Qdrant."""
 
-from agno.knowledge.knowledge import Knowledge
-from agno.vectordb.qdrant import Qdrant
-from agno.vectordb.search import SearchType
-
 if __name__ == "__main__":
+    from agno.knowledge.knowledge import Knowledge
+    from agno.vectordb.qdrant import Qdrant
+    from agno.vectordb.search import SearchType
+
     menu = [
         {
             "name": "CB-12",

@@ -12,7 +12,7 @@ python cookbook/07_knowledge/05_integrations/readers/docling/docling_pdf.py
 | Example | What to try |
 | --- | --- |
 | [PDF exports](docling_pdf.py) | Add `--remote` to read a recipe PDF and the Docling paper. |
-| [Input types](docling_input_types.py) | Compare a path, string and named memory buffer, then fetch a remote PDF. |
+| [Input types](docling_input_types.py) | Compare a path, string and named memory buffer. Add `--remote` to fetch a recipe PDF. |
 | [Office documents](docling_documents.py) | Compare presentation slides, a proposal and a Word template. |
 | [Images](docling_images.py) | Compare text and Markdown from the two invoice images. |
 | [Markup](docling_markup.py) | Inspect a patent, LaTeX paper and HTML page. |

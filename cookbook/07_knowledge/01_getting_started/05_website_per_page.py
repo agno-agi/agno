@@ -2,18 +2,18 @@
 
 import asyncio
 
-from agno.agent import Agent
-from agno.db.sqlite import SqliteDb
-from agno.knowledge.knowledge import Knowledge
-from agno.knowledge.reader.sitemap_reader import SitemapReader
-from agno.vectordb.qdrant import Qdrant
-
 
 async def main() -> None:
+    from agno.agent import Agent
+    from agno.db.sqlite import SqliteDb
+    from agno.knowledge.knowledge import Knowledge
+    from agno.knowledge.reader.sitemap_reader import SitemapReader
+    from agno.vectordb.qdrant import Qdrant
+
     # Keep both stores across runs so the reader can refresh changed pages.
     knowledge = Knowledge(
         name="Agno Docs",
-        contents_db=SqliteDb(db_file="tmp/agno_docs_contents.db"),
+        content_db=SqliteDb(db_file="tmp/agno_docs_contents.db"),
         vector_db=Qdrant(collection="website-pages", url="http://localhost:6333"),
     )
     await knowledge.ainsert(

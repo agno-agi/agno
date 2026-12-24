@@ -1,3 +1,29 @@
+## 2026-12-24 · Offline verification
+
+**Status:** PASS (offline imports)
+
+- `02_hybrid_search.py`
+- `03_reranking.py`
+- `05_agentic_filtering.py`
+- `06_embedders.py`
+- `07_knowledge_level_reranking.py`
+- `08_mmr_diverse_results.py`
+- `10_mmr_with_elasticsearch.py`
+
+**Description:** Imported each file from a temporary working directory in both development and demo environments with no credentials and network calls blocked.
+
+**Result:** All listed files imported silently without writing files or requiring optional provider packages missing from these environments. The Knowledge regression suite passed 148 tests with provider substitutes. Live services and model outputs remain unverified.
+
+Ran 03 and 07 twice each against in-memory Qdrant with fixed embeddings and a simulated Cohere client. The client received three desserts and six coffee passages respectively. Both printed scores. Agent output was intercepted.
+
+### 01_chunking_strategies.py
+
+**Status:** PASS (local run)
+
+**Result:** Both environments printed counts and coffee guide excerpts for fixed-size, recursive and document chunking. No optional flags were used.
+
+---
+
 ## 2026-12-24 · Offline example checks
 
 Run `.venv/bin/python -m pytest -q cookbook/scripts/tests/test_knowledge_imports.py`

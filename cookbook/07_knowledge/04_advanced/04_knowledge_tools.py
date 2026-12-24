@@ -2,12 +2,12 @@
 
 from pathlib import Path
 
-from agno.agent import Agent
-from agno.knowledge.knowledge import Knowledge
-from agno.tools.knowledge import KnowledgeTools
-from agno.vectordb.qdrant import Qdrant
-
 if __name__ == "__main__":
+    from agno.agent import Agent
+    from agno.knowledge.knowledge import Knowledge
+    from agno.tools.knowledge import KnowledgeTools
+    from agno.vectordb.qdrant import Qdrant
+
     guide = Path(__file__).resolve().parents[1] / "testing_resources/coffee.md"
     knowledge = Knowledge(vector_db=Qdrant(collection="coffee", location=":memory:"))
     knowledge.insert(path=str(guide))

@@ -2,12 +2,12 @@
 
 from tempfile import TemporaryDirectory
 
-from agno.agent import Agent
-from agno.knowledge.knowledge import Knowledge
-from agno.knowledge.reader.website_reader import WebsiteReader
-from agno.vectordb.lancedb import LanceDb
-
 if __name__ == "__main__":
+    from agno.agent import Agent
+    from agno.knowledge.knowledge import Knowledge
+    from agno.knowledge.reader.website_reader import WebsiteReader
+    from agno.vectordb.lancedb import LanceDb
+
     reader = WebsiteReader(allowed_hosts=["docs.agno.com"], public_only=True)
     print("Allowed hosts", reader.allowed_hosts)
 

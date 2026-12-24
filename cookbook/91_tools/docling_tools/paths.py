@@ -1,19 +1,25 @@
+"""List the bundled Docling samples relative to this checkout."""
+
 from pathlib import Path
 
-repo_root = Path(__file__).resolve().parents[3]
-testing_resources_path = repo_root / "cookbook/07_knowledge/testing_resources"
+SAMPLES = {
+    "markdown": "coffee.md",
+    "pdf": "cv_1.pdf",
+    "docx": "project_proposal.docx",
+    "html": "company_info.html",
+    "xml": "patent_sample.xml",
+    "xlsx": "sample_products.xlsx",
+    "pptx": "ai_presentation.pptx",
+    "image": "restaurant_invoice.png",
+    "video": "agno_description.mp4",
+}
 
 
-def get_test_resource_path(filename: str) -> str:
-    return str(testing_resources_path / filename)
+def sample_path(sample: str) -> Path:
+    resources = Path(__file__).resolve().parents[2] / "07_knowledge/testing_resources"
+    return resources / SAMPLES[sample]
 
 
-pdf_path = get_test_resource_path("cv_1.pdf")
-docx_path = get_test_resource_path("project_proposal.docx")
-md_path = get_test_resource_path("coffee.md")
-html_path = get_test_resource_path("company_info.html")
-xml_path = get_test_resource_path("patent_sample.xml")
-xlsx_path = get_test_resource_path("sample_products.xlsx")
-pptx_path = get_test_resource_path("ai_presentation.pptx")
-image_path = get_test_resource_path("restaurant_invoice.png")
-audio_video_path = get_test_resource_path("agno_description.mp4")
+if __name__ == "__main__":
+    for sample in SAMPLES:
+        print(f"{sample:10} {sample_path(sample)}")

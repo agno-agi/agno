@@ -1,10 +1,13 @@
 """Inspect the results of a search before and after a Cohere reranking pass."""
 
-from agno.knowledge.knowledge import Knowledge
-from agno.knowledge.reranker.cohere import CohereReranker
-from agno.vectordb.qdrant import Qdrant
+from os import environ
 
 if __name__ == "__main__":
+    from agno.knowledge.knowledge import Knowledge
+    from agno.knowledge.reranker.cohere import CohereReranker
+    from agno.vectordb.qdrant import Qdrant
+
+    reranker = CohereReranker(api_key=environ["COHERE_API_KEY"])
     knowledge = Knowledge(vector_db=Qdrant(collection="desserts", location=":memory:"))
     knowledge.insert_many(
         [
@@ -28,7 +31,7 @@ if __name__ == "__main__":
     for match in candidates:
         print(match.content)
 
-    ranked = CohereReranker().rerank(query=query, documents=candidates)
+    ranked = reranker.rerank(query=query, documents=candidates)
     if not ranked or any(match.reranking_score is None for match in ranked):
         raise RuntimeError(
             "No reranking scores returned. Check Cohere and the initial search."

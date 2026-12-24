@@ -2,13 +2,13 @@
 
 from uuid import uuid4
 
-from agno.agent import Agent
-from agno.knowledge.knowledge import Knowledge
-from agno.knowledge.reranker.mmr import MMRReranker
-from agno.vectordb.elasticsearch import Elasticsearch
-from agno.vectordb.search import SearchType
-
 if __name__ == "__main__":
+    from agno.agent import Agent
+    from agno.knowledge.knowledge import Knowledge
+    from agno.knowledge.reranker.mmr import MMRReranker
+    from agno.vectordb.elasticsearch import Elasticsearch
+    from agno.vectordb.search import SearchType
+
     vector_db = Elasticsearch(
         index_name=f"mmr-{uuid4().hex}",
         url="http://localhost:9200",

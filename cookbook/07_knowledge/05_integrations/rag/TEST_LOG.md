@@ -1,3 +1,19 @@
+## 2026-12-24 · Offline verification
+
+**Status:** PASS (offline imports)
+
+- `agentic_rag_infinity_reranker.py`
+- `local_rag_langchain_pixeltable.py`
+- `local_rag_langchain_qdrant.py`
+
+**Description:** Imported each file from a temporary working directory in both development and demo environments with no credentials and network calls blocked.
+
+**Result:** All listed files imported silently without writing files or requiring optional provider packages missing from these environments. The Knowledge regression suite passed 148 tests with provider substitutes. Live services and model outputs remain unverified.
+
+With simulated Pixeltable and Ollama, retrieval ran with or without the model server. Only the simulated available server led to an agent response request. Both runs cleaned up their own generated table.
+
+---
+
 ## 2026-12-24 · Offline setup checks
 
 Run `.venv/bin/python -m pytest -q cookbook/scripts/tests/test_knowledge_imports.py`

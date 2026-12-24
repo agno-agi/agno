@@ -1,10 +1,10 @@
 """Compare PgVector vector search with hybrid search and Cohere reranking."""
 
+from os import environ
+from typing import Optional
 from uuid import uuid4
 
-from agno.knowledge.knowledge import Knowledge
-from agno.knowledge.reranker.cohere import CohereReranker
-from agno.vectordb.pgvector import PgVector
+from agno.knowledge.reranker.base import Reranker
 from agno.vectordb.search import SearchType
 
 NOTES = [
@@ -20,16 +20,16 @@ NOTES = [
 ]
 
 
-def compare(search_type: SearchType) -> None:
+def compare(search_type: SearchType, reranker: Optional[Reranker] = None) -> None:
+    from agno.knowledge.knowledge import Knowledge
+    from agno.vectordb.pgvector import PgVector
+
     vector_db = PgVector(
         table_name=f"coffee_{uuid4().hex[:24]}",
         db_url="postgresql+psycopg://ai:ai@localhost:5532/ai",
         search_type=search_type,
     )
-    knowledge = Knowledge(
-        vector_db=vector_db,
-        reranker=CohereReranker() if search_type == SearchType.hybrid else None,
-    )
+    knowledge = Knowledge(vector_db=vector_db, reranker=reranker)
     try:
         knowledge.insert_many(NOTES)
         matches = knowledge.search(
@@ -50,7 +50,10 @@ def compare(search_type: SearchType) -> None:
 
 
 if __name__ == "__main__":
+    from agno.knowledge.reranker.cohere import CohereReranker
+
+    reranker = CohereReranker(api_key=environ["COHERE_API_KEY"])
     print("Vector search")
     compare(SearchType.vector)
     print("Hybrid search with Cohere reranking")
-    compare(SearchType.hybrid)
+    compare(SearchType.hybrid, reranker=reranker)

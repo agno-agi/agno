@@ -1,3 +1,15 @@
+## 2026-12-24 · Offline verification
+
+### docling_input_types.py
+
+**Status:** PASS (offline)
+
+**Description:** Ran with a simulated reader, in-memory PDF fixture and network access disabled in both development and demo environments.
+
+**Result:** A path, path string and named buffer reached the reader. Only `--remote` added the recipe URL. Live conversion and the download remain untested.
+
+---
+
 ## 2026-12-24 · Offline checks
 
 Run `.venv/bin/python -m pytest -q cookbook/scripts/tests/test_knowledge_imports.py` from the repository root to check safe imports. Paths below are relative to this folder.

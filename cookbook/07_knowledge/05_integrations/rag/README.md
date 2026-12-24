@@ -31,11 +31,14 @@ Examples for third-party RAG and retrieval-stack integrations.
 
 The Pixeltable example creates a fresh `agno_rag/docs_<id>` table for each run
 and attempts to remove it afterward. The `agno_rag` directory and downloaded
-embedding model stay on disk. Without Ollama, the script prints retrieved
-passages and skips generating the answer.
+embedding model stay on disk. With no Ollama server running, the script prints retrieved
+passages and skips generating the answer. To see an answer, start Ollama
+and pull `qwen2.5:latest` before running the script. The first run downloads
+`sentence-transformers/all-MiniLM-L6-v2` for local embeddings.
 
 ## Run
 
 ```bash
 .venv/bin/python cookbook/07_knowledge/05_integrations/rag/local_rag_langchain_qdrant.py
+.venv/bin/python cookbook/07_knowledge/05_integrations/rag/local_rag_langchain_pixeltable.py
 ```

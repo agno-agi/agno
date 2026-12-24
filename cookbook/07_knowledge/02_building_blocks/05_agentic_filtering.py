@@ -1,11 +1,11 @@
 """Let the agent choose a metadata filter from the fields in the content catalog."""
 
-from agno.agent import Agent
-from agno.db.in_memory import InMemoryDb
-from agno.knowledge.knowledge import Knowledge
-from agno.vectordb.qdrant import Qdrant
-
 if __name__ == "__main__":
+    from agno.agent import Agent
+    from agno.db.in_memory import InMemoryDb
+    from agno.knowledge.knowledge import Knowledge
+    from agno.vectordb.qdrant import Qdrant
+
     knowledge = Knowledge(
         vector_db=Qdrant(collection="menu", location=":memory:"),
         content_db=InMemoryDb(),

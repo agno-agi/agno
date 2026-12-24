@@ -2,12 +2,12 @@
 
 from tempfile import TemporaryDirectory
 
-from agno.agent import Agent
-from agno.knowledge.knowledge import Knowledge
-from agno.knowledge.reranker.infinity import InfinityReranker
-from agno.vectordb.lancedb import LanceDb
-
 if __name__ == "__main__":
+    from agno.agent import Agent
+    from agno.knowledge.knowledge import Knowledge
+    from agno.knowledge.reranker.infinity import InfinityReranker
+    from agno.vectordb.lancedb import LanceDb
+
     with TemporaryDirectory() as folder:
         knowledge = Knowledge(
             vector_db=LanceDb(uri=folder, table_name="coffee"),

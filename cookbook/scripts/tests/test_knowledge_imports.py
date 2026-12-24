@@ -109,6 +109,28 @@ def vector_store(providers):
 
 @pytest.mark.parametrize(
     "path",
+    [VECTOR_DBS / "01_qdrant.py", VECTOR_DBS / "04_pgvector.py"],
+    ids=lambda p: p.stem,
+)
+def test_comparison_reranks_only_hybrid_search(path, providers, monkeypatch):
+    knowledge = providers["agno.knowledge.knowledge"].Knowledge
+    monkeypatch.delenv("COHERE_API_KEY", raising=False)
+    with pytest.raises(KeyError, match="COHERE_API_KEY"):
+        runpy.run_path(str(path), run_name="__main__")
+    knowledge.assert_not_called()
+
+    monkeypatch.setenv("COHERE_API_KEY", "offline")
+    knowledge.return_value.search.return_value = [MagicMock(reranking_score=0.9)]
+    runpy.run_path(str(path), run_name="__main__")
+    reranker = providers["agno.knowledge.reranker.cohere"].CohereReranker
+    reranker.assert_called_once_with(api_key="offline")
+    vector, hybrid = knowledge.call_args_list
+    assert vector.kwargs["reranker"] is None
+    assert hybrid.kwargs["reranker"] is reranker.return_value
+
+
+@pytest.mark.parametrize(
+    "path",
     [
         *ASYNC_EXAMPLES,
         ELASTIC,
@@ -130,6 +152,7 @@ def test_isolated_storage_on_two_failed_runs(path, providers, monkeypatch):
             monkeypatch.setenv(f"SINGLESTORE_{key}", "offline")
         monkeypatch.setenv("SINGLESTORE_PORT", "3306")
     monkeypatch.setenv("PINECONE_API_KEY", "offline")
+    monkeypatch.setenv("COHERE_API_KEY", "offline")
     knowledge = providers["agno.knowledge.knowledge"].Knowledge.return_value
     knowledge.insert.side_effect = DemoFailure
     knowledge.insert_many.side_effect = DemoFailure

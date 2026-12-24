@@ -1,3 +1,16 @@
+## 2026-12-24 · Offline verification
+
+**Status:** PASS (offline imports)
+
+- `02_custom_chunking.py`
+- `04_knowledge_tools.py`
+
+**Description:** Imported each file from a temporary working directory in both development and demo environments with no credentials and network calls blocked.
+
+**Result:** All listed files imported silently without writing files or requiring optional provider packages missing from these environments. The Knowledge regression suite passed 148 tests with provider substitutes. Live services and model outputs remain unverified.
+
+---
+
 ## 2026-12-24 · Offline example checks
 
 Run `.venv/bin/python -m pytest -q cookbook/scripts/tests/test_knowledge_imports.py`

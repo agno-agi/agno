@@ -1,11 +1,11 @@
 """Process a batch with a missing entry and check what actually reached the index."""
 
-from agno.db.in_memory import InMemoryDb
-from agno.exceptions import EmbeddingError
-from agno.knowledge.knowledge import Knowledge
-from agno.vectordb.qdrant import Qdrant
-
 if __name__ == "__main__":
+    from agno.db.in_memory import InMemoryDb
+    from agno.exceptions import EmbeddingError
+    from agno.knowledge.knowledge import Knowledge
+    from agno.vectordb.qdrant import Qdrant
+
     knowledge = Knowledge(
         vector_db=Qdrant(collection="policies", location=":memory:"),
         content_db=InMemoryDb(),

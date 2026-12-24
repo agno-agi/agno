@@ -1,3 +1,21 @@
+## 2026-12-24 · Offline verification
+
+**Status:** PASS (offline imports)
+
+- `01_qdrant.py`
+- `02_local.py`
+- `03_managed.py`
+- `04_pgvector.py`
+- `05_scylladb.py`
+
+**Description:** Imported each file from a temporary working directory in both development and demo environments with no credentials and network calls blocked.
+
+**Result:** All listed files imported silently without writing files or requiring optional provider packages missing from these environments. The Knowledge regression suite passed 148 tests with provider substitutes. Live services and model outputs remain unverified.
+
+With simulated providers, 01 and 04 both required the Cohere key before indexing. The first lookup skipped reranking and only the hybrid lookup used Cohere.
+
+---
+
 ## 2026-12-24 · Offline setup checks
 
 Run `.venv/bin/python -m pytest -q cookbook/scripts/tests/test_knowledge_imports.py`

@@ -1,3 +1,20 @@
+## 2026-12-24 · Offline verification
+
+**Status:** PASS (offline imports)
+
+- `01_basic_rag.py`
+- `02_agentic_rag.py`
+- `03_loading_content.py`
+- `05_website_per_page.py`
+
+**Description:** Imported each file from a temporary working directory in both development and demo environments with no credentials and network calls blocked.
+
+**Result:** All listed files imported silently without writing files or requiring optional provider packages missing from these environments. The Knowledge regression suite passed 148 tests with provider substitutes. Live services and model outputs remain unverified.
+
+Ran 01 and 02 twice each against in-memory Qdrant with fixed embeddings. Both indexed the coffee guide. The intercepted agents used automatic context in 01 and a search tool in 02.
+
+---
+
 ## 2026-12-24 · Live retrieval and answers
 
 Used the demo environment, in-memory Qdrant, real OpenAI embeddings and the

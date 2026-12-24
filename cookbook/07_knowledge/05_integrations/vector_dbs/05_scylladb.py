@@ -2,14 +2,14 @@
 
 from uuid import uuid4
 
-import cassio
-from agno.agent import Agent
-from agno.knowledge.embedder.openai import OpenAIEmbedder
-from agno.knowledge.knowledge import Knowledge
-from agno.vectordb.cassandra import Cassandra
-from cassandra.cluster import Cluster
-
 if __name__ == "__main__":
+    import cassio
+    from agno.agent import Agent
+    from agno.knowledge.embedder.openai import OpenAIEmbedder
+    from agno.knowledge.knowledge import Knowledge
+    from agno.vectordb.cassandra import Cassandra
+    from cassandra.cluster import Cluster
+
     cluster = Cluster(["127.0.0.1"], port=9042)
     try:
         session = cluster.connect()

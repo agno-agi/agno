@@ -1,8 +1,6 @@
 """Track a menu entry through insertion, duplicate detection, revision and removal."""
 
-from agno.db.in_memory import InMemoryDb
 from agno.knowledge.knowledge import Knowledge
-from agno.vectordb.qdrant import Qdrant
 
 
 def show(knowledge: Knowledge) -> None:
@@ -15,6 +13,9 @@ def show(knowledge: Knowledge) -> None:
 
 
 if __name__ == "__main__":
+    from agno.db.in_memory import InMemoryDb
+    from agno.vectordb.qdrant import Qdrant
+
     # Keep the catalog and vectors in memory for this demo.
     knowledge = Knowledge(
         name="Menu",

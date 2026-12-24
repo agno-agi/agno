@@ -1,11 +1,11 @@
 """Run the same semantic search with OpenAI and a local Ollama embedding model."""
 
-from agno.knowledge.embedder.ollama import OllamaEmbedder
-from agno.knowledge.embedder.openai import OpenAIEmbedder
-from agno.knowledge.knowledge import Knowledge
-from agno.vectordb.qdrant import Qdrant
-
 if __name__ == "__main__":
+    from agno.knowledge.embedder.ollama import OllamaEmbedder
+    from agno.knowledge.embedder.openai import OpenAIEmbedder
+    from agno.knowledge.knowledge import Knowledge
+    from agno.vectordb.qdrant import Qdrant
+
     # Separate collections let the models use different embedding dimensions.
     embedders = [
         OpenAIEmbedder(id="text-embedding-3-small"),

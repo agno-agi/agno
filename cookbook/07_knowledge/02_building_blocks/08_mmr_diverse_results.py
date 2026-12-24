@@ -1,11 +1,11 @@
 """Use maximal marginal relevance to diversify the top Qdrant results."""
 
-from agno.agent import Agent
-from agno.knowledge.knowledge import Knowledge
-from agno.knowledge.reranker.mmr import MMRReranker
-from agno.vectordb.qdrant import Qdrant
-
 if __name__ == "__main__":
+    from agno.agent import Agent
+    from agno.knowledge.knowledge import Knowledge
+    from agno.knowledge.reranker.mmr import MMRReranker
+    from agno.vectordb.qdrant import Qdrant
+
     vector_db = Qdrant(collection="coffee", location=":memory:")
     plain = Knowledge(vector_db=vector_db)
     try:
