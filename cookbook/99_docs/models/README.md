@@ -1,8 +1,8 @@
 # Model guides
 
-These two guides have their own runnable examples. For the rest of the provider examples, see [Model Providers](../../90_models/README.md).
+These guides have their own runnable examples. For the rest of the provider examples, see [Model Providers](../../90_models/README.md).
 
-Run the commands from the Agno repository root in an activated environment. Both providers can charge for requests.
+Run the commands from the Agno repository root in an activated environment. The providers can charge for requests.
 
 ## Reuse a Claude response
 
@@ -29,3 +29,31 @@ If your endpoint supports native JSON Schema, send the same prompt with the sche
 ```bash
 python cookbook/99_docs/models/mercury_output_modes.py --schema
 ```
+
+## Try Gemini with a photo or an image stream
+
+Set `GOOGLE_API_KEY` and leave `GOOGLE_GENAI_USE_VERTEXAI` unset for these Gemini API examples. Use an account with access to the selected models. Requests, searches, embeddings and image generation can incur charges.
+
+```bash
+python -m pip install -e libs/agno google-genai ddgs
+python cookbook/99_docs/models/gemini_image_search.py
+python cookbook/99_docs/models/gemini_image_stream.py
+```
+
+The [photo example](gemini_image_search.py) downloads a public image and sends it to Gemini. The agent can send search queries to external services. Check the landmark against the photo and follow the link to verify visiting hours. Replace the URL if needed with a public photo you can share.
+
+The [streaming example](gemini_image_stream.py) prints text as it arrives. It writes the first image to a new temporary file once the stream ends. Open the printed path and compare the result with the prompt. Remove the image when finished.
+
+## Use Gemini with PostgreSQL
+
+Use the same Gemini API setup with a dedicated local PostgreSQL database. Set `COOKBOOK_DB_URL` to its SQLAlchemy connection URL using the `postgresql+psycopg` driver. Create a fresh database for these examples. The account needs permission to create the `gemini_demo` schema. The recipe example also needs the vector extension.
+
+```bash
+python -m pip install sqlalchemy "psycopg[binary]" pgvector pypdf
+python cookbook/99_docs/models/gemini_postgres.py
+python cookbook/99_docs/models/gemini_pgvector.py
+```
+
+The [history example](gemini_postgres.py) can search the web. Check that the second answer refers to Canada and that the script reports two turns. Each run starts a new session. Chat history stays in PostgreSQL.
+
+The [recipe example](gemini_pgvector.py) downloads a public PDF and sends its text to Gemini for embedding. The `thai_recipes` table keeps the index between runs. Compare the shopping list with the PDF and try a different dish. Dispose of the demo database when you no longer need the data.
