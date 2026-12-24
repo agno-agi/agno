@@ -82,3 +82,13 @@ Each script imported without side effects and ran twice in isolated development 
 **Result:** The adapter sent an identical question to two different model IDs. Duplicate IDs stopped before any request.
 
 ---
+
+### list_models.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/90_models/cometapi/list_models.py` in both environments with simulated catalog responses.
+
+**Result:** The adapter sorted two model IDs. An empty response ended with an explanation. The live endpoint and catalog format remain unverified.
+
+---

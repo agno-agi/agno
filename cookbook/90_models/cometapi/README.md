@@ -26,6 +26,14 @@ The [movie script](structured_output.py) example requests JSON and validates it 
 python cookbook/90_models/cometapi/structured_output.py
 ```
 
+## Look up model IDs
+
+[Print the catalog](list_models.py) returned by the adapter. If it reports an empty list, check the key, connection and response format before assuming there are no models.
+
+```bash
+python cookbook/90_models/cometapi/list_models.py
+```
+
 ## Compare two models
 
 Choose two different [model IDs](https://www.cometapi.com/pricing/) available to your account. [Compare their answers](multi_model.py) to the same question about the sky. Which explanation is easier for a child to understand?
