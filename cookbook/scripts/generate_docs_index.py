@@ -33,6 +33,7 @@ MOVED_PREFIXES = {
     "cookbook/02_agents/16_skills/": "cookbook/17_skills/",
     "cookbook/08_learning/06_quick_tests/": "cookbook/15_learning/06_variations/",
     "cookbook/08_learning/": "cookbook/15_learning/",
+    "cookbook/09_evals/": "cookbook/20_evals/",
     "cookbook/11_memory/": "cookbook/14_memory/",
     "cookbook/93_components/": "cookbook/05_agent_os/34_components/",
     "cookbook/integrations/": "cookbook/92_integrations/",

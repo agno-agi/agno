@@ -49,7 +49,7 @@ Try the [metrics desk](./01_examples/metrics_desk), give an agent
 [15_learning](./15_learning) — Unified learning system for agents. Decision logging, preference tracking, and continuous improvement.
 
 ### Evals
-[09_evals](./09_evals) — Measure what matters: accuracy (LLM-as-judge), performance (latency, memory), reliability (expected tool calls), and agent-as-judge patterns.
+[20_evals](./20_evals) — Measure accuracy, latency, memory use and tool calls. Compare agents on the same tasks and inspect individual scores.
 
 ### Reasoning
 [10_reasoning](./10_reasoning) — Make agents think before they act. Three approaches:
@@ -100,7 +100,7 @@ Try the [metrics desk](./01_examples/metrics_desk), give an agent
 [24_observability](./24_observability) — Trace and monitor agents, teams, and workflows: Langfuse, Arize Phoenix, AgentOps, LangSmith, MLflow, Weave, Logfire, and more (via OpenInference, OpenLIT, and autolog).
 
 ### Performance
-Use [PerformanceEval](./09_evals/performance/) to measure an agent. The [framework benchmarks](../benchmarks/agno/) track import time, construction, run overhead and memory with local models that return fixed responses.
+Use [PerformanceEval](./20_evals/performance/) to measure an agent. The [framework benchmarks](../benchmarks/agno/) track import time, construction, run overhead and memory with local models that return fixed responses.
 
 ## Quality Standard
 
