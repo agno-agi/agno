@@ -1,6 +1,6 @@
 # AgentOS guides
 
-Start with [the market analyst](#one-agent-two-protocols) to call the same agent over A2A and AG-UI. The other guides connect a bot to a test chat or serve a docs assistant alongside a research team.
+Start with [the market analyst](#one-agent-two-protocols) to call the same agent over A2A and AG-UI. You can also [draft a support reply with Codex](multi_framework/), connect a bot to a test chat or serve a docs assistant alongside a research team.
 
 Run the commands from the Agno repository root in an activated virtual environment. Each script starts one server on `127.0.0.1:7777`. Leave `AGENT_OS_HOST` and `AGENT_OS_PORT` unset. Run one at a time. Press Ctrl+C to stop it before switching examples. Keep the API local and check [its health](http://127.0.0.1:7777/health) from another terminal.
 
