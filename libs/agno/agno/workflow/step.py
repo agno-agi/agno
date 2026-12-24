@@ -391,6 +391,9 @@ class Step:
 
         self._validate_executor_config()
 
+        if max_retries < 0:
+            raise ValueError("max_retries must be >= 0")
+
         self.step_id = step_id
         self.description = description
         self.max_retries = max_retries
