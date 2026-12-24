@@ -18,7 +18,7 @@ Advanced examples covering caching, compression, concurrency, events, retries, d
 - `custom_logging.py` - Custom logging configuration.
 - `debug.py` - Enable debug mode for verbose output.
 - `metrics.py` - Access agent run metrics.
-- `reasoning_agent_events.py` - Events during reasoning steps.
+- [Stream reasoning events](reasoning_agent_events.py) and print the entire answer. With `openai` and `OPENAI_API_KEY` set up, run `.venvs/demo/bin/python cookbook/02_agents/14_advanced/reasoning_agent_events.py`. This uses two models and can incur charges. Look for a start time of 2:30 pm.
 - `retries.py` - Retry configuration with exponential backoff.
 - `tool_call_compression.py` - Compress tool call results in context.
 

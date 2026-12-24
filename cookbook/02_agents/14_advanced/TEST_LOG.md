@@ -1,5 +1,21 @@
 # Test Log -- 14_advanced
 
+## 24 December 2026
+
+Ran twice in each of the development and demo environments with network access blocked. Model replies were scripted. The local tools and event handlers ran directly.
+
+### reasoning_agent_events.py
+
+**Status:** PASS (offline)
+
+**Description:** Stream reasoning events and answer text. Run `.venvs/demo/bin/python cookbook/02_agents/14_advanced/reasoning_agent_events.py` from the repository root.
+
+**Result:** The asynchronous stream printed start and completion events followed by both answer chunks in order. A simulated provider error stopped the example.
+
+---
+
+## Previous results
+
 **Tested:** 2026-02-13
 **Environment:** .venvs/demo/bin/python, pgvector: running
 

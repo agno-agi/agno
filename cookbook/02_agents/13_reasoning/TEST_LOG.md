@@ -1,5 +1,31 @@
 # Test Log -- 13_reasoning
 
+## 24 December 2026
+
+Ran twice in each of the development and demo environments with network access blocked. Model replies were scripted. The local tools and event handlers ran directly.
+
+### basic_reasoning.py
+
+**Status:** PASS (offline)
+
+**Description:** Set native reasoning effort. Run `.venvs/demo/bin/python cookbook/02_agents/13_reasoning/basic_reasoning.py` from the repository root.
+
+**Result:** The single request used medium effort. The scripted answer printed both prices and a simulated provider error stopped the run.
+
+---
+
+### reasoning_with_model.py
+
+**Status:** PASS (offline)
+
+**Description:** Choose a separate reasoning model. Run `.venvs/demo/bin/python cookbook/02_agents/13_reasoning/reasoning_with_model.py` from the repository root.
+
+**Result:** The first request used high effort. The second received the scripted first response and printed the answer.
+
+---
+
+## Previous results
+
 **Tested:** 2026-02-13
 **Environment:** .venvs/demo/bin/python, pgvector: running
 
