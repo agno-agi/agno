@@ -207,3 +207,17 @@ def test_prefix_moves_do_not_match_siblings_or_escape_cookbook(
     )
     assert index.main() == 1
     assert not index.INDEX.exists()
+
+
+def test_retired_integration_is_not_reported_as_a_folder_move(
+    cookbook: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    route = "examples/integrations/observability/atla-op"
+    path = "cookbook/observability/atla_op.py"
+    stub_archive(monkeypatch, {route: f"---\nsource: {path}\n---\n"})
+    assert index.main() == 0
+    assert f"/blob/{index.ARCHIVE_REF}/{path}" in index.INDEX.read_text()
+    assert "Resolved" not in capsys.readouterr().err
+
+    stub_archive(monkeypatch, {"examples/other": f"---\nsource: {path}\n---\n"})
+    assert index.main() == 1

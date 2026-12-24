@@ -10,7 +10,7 @@ The docs declare a source for each example unless marked *related*.
 - [Components](#components) (21)
 - [Context](#context) (28)
 - [Evals](#evals) (46)
-- [Integrations](#integrations) (46)
+- [Integrations](#integrations) (45)
 - [Knowledge](#knowledge) (72)
 - [Learning](#learning) (39)
 - [Memory](#memory) (16)
@@ -21,7 +21,7 @@ The docs declare a source for each example unless marked *related*.
 - [Tools](#tools) (274)
 - [Workflows](#workflows) (139)
 - [Related guides](#related-guides) (123)
-- [Historical scripts](#historical-scripts) (6)
+- [Historical scripts](#historical-scripts) (7)
 
 ## AgentOS
 
@@ -466,7 +466,6 @@ The docs declare a source for each example unless marked *related*.
 - [Arize Phoenix Project Routing](https://docs.agno.com/examples/integrations/observability/arize-phoenix-moving-traces-to-different-projects) · [`arize_phoenix_moving_traces_to_different_projects.py`](../24_observability/arize_phoenix_moving_traces_to_different_projects.py)
 - [Arize Phoenix Via OpenInference](https://docs.agno.com/examples/integrations/observability/arize-phoenix-via-openinference) · [`arize_phoenix_via_openinference.py`](../24_observability/arize_phoenix_via_openinference.py)
 - [Arize Phoenix Local Via OpenInference](https://docs.agno.com/examples/integrations/observability/arize-phoenix-via-openinference-local) · [`arize_phoenix_via_openinference_local.py`](../24_observability/arize_phoenix_via_openinference_local.py)
-- [Atla Observability Integration](https://docs.agno.com/examples/integrations/observability/atla-op) · [`atla_op.py`](../24_observability/atla_op.py)
 - [Confident AI Observability Integration](https://docs.agno.com/examples/integrations/observability/confident-ai) · [`confident_ai.py`](../24_observability/confident_ai.py)
 - [Langfuse Via OpenInference](https://docs.agno.com/examples/integrations/observability/langfuse-via-openinference) · [`langfuse_via_openinference.py`](../24_observability/langfuse_via_openinference.py)
 - [Langfuse Via OpenInference With Response Model](https://docs.agno.com/examples/integrations/observability/langfuse-via-openinference-response-model) · [`langfuse_via_openinference_response_model.py`](../24_observability/langfuse_via_openinference_response_model.py)
@@ -2152,6 +2151,7 @@ These guides refer to scripts or illustrate the same task. Their snippets can di
 
 These pages reference retired scripts. File links open an earlier version on GitHub.
 
+- [Atla Observability Integration](https://docs.agno.com/examples/integrations/observability/atla-op) · [`atla_op.py`](https://github.com/agno-agi/agno/blob/8f36eaf2d18e91afa7b327eec66a3cd3685dcb87/cookbook/observability/atla_op.py)
 - [Aimlapi Image Agent Bytes](https://docs.agno.com/examples/models/aimlapi/image-agent-bytes) · [`image_agent_bytes.py`](https://github.com/agno-agi/agno/blob/8f36eaf2d18e91afa7b327eec66a3cd3685dcb87/cookbook/90_models/aimlapi/image_agent_bytes.py)
 - [Responses Reasoning O3 Mini](https://docs.agno.com/examples/models/openai/responses/reasoning-o3-mini) · [`reasoning_o3_mini.py`](https://github.com/agno-agi/agno/blob/8f36eaf2d18e91afa7b327eec66a3cd3685dcb87/cookbook/90_models/openai/responses/reasoning_o3_mini.py)
 - [O3 Mini](https://docs.agno.com/examples/reasoning/models/openai/o3-mini) · [`o3_mini.py`](https://github.com/agno-agi/agno/blob/8f36eaf2d18e91afa7b327eec66a3cd3685dcb87/cookbook/10_reasoning/models/openai/o3_mini.py)

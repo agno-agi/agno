@@ -45,6 +45,7 @@ RELATED = {
 # Only these exact pages can link to a retired script at its last verified revision.
 ARCHIVE_REF = "8f36eaf2d18e91afa7b327eec66a3cd3685dcb87"
 RETIRED = {
+    "examples/integrations/observability/atla-op": "cookbook/observability/atla_op.py",
     "examples/models/aimlapi/image-agent-bytes": "cookbook/90_models/aimlapi/image_agent_bytes.py",
     "examples/models/openai/responses/reasoning-o3-mini": "cookbook/90_models/openai/responses/reasoning_o3_mini.py",
     "examples/reasoning/models/openai/o3-mini": "cookbook/10_reasoning/models/openai/o3_mini.py",
@@ -109,7 +110,8 @@ def script_link(route: str, path: str, moves: Counter[str]) -> tuple[str, bool]:
         for old, new in MOVED_PREFIXES.items():
             if path.startswith(old):
                 source = COOKBOOK.parent / (new + path.removeprefix(old))
-                moves[old] += 1
+                if source.is_file():
+                    moves[old] += 1
                 break
     if source.is_file() and source.resolve().is_relative_to(COOKBOOK):
         target = os.path.relpath(source, INDEX.parent).replace(os.sep, "/")
