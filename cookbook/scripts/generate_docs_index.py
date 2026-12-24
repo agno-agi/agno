@@ -24,6 +24,10 @@ DOCS_REF = "d523a641af575dcff4f785085b50a51c4e4aa2ac"
 
 # Remove each one-way mapping when the pinned docs use the new paths.
 MOVED_FILES = {
+    "cookbook/10_reasoning/models/azure_openai/o3_mini_with_tools.py": "cookbook/16_reasoning/models/azure_openai/reasoning_with_tools.py",
+    "cookbook/10_reasoning/models/groq/deepseek_plus_claude.py": "cookbook/16_reasoning/models/groq/gpt_oss_plus_claude.py",
+    "cookbook/10_reasoning/tools/cerebras_llama_reasoning_tools.py": "cookbook/16_reasoning/tools/cerebras_reasoning_tools.py",
+    "cookbook/10_reasoning/tools/groq_llama_finance_agent.py": "cookbook/16_reasoning/tools/groq_finance_agent.py",
     "cookbook/05_agent_os/07_security/test_scopes.py": "cookbook/05_agent_os/07_security/workflow_scopes.py",
     "cookbook/90_models/openai/chat/metrics.py": "cookbook/90_models/openai/responses/metrics.py",
     "cookbook/90_models/openai/chat/basic_stream_metrics.py": "cookbook/90_models/openai/responses/basic_stream_metrics.py",
@@ -34,6 +38,7 @@ MOVED_PREFIXES = {
     "cookbook/08_learning/06_quick_tests/": "cookbook/15_learning/06_variations/",
     "cookbook/08_learning/": "cookbook/15_learning/",
     "cookbook/09_evals/": "cookbook/20_evals/",
+    "cookbook/10_reasoning/": "cookbook/16_reasoning/",
     "cookbook/11_memory/": "cookbook/14_memory/",
     "cookbook/93_components/": "cookbook/05_agent_os/34_components/",
     "cookbook/data_labeling/": "cookbook/23_data_labeling/",
@@ -68,6 +73,8 @@ RETIRED = {
     "examples/memory/integrations/dakera-integration": "cookbook/11_memory/integrations/dakera_integration.py",
     "examples/models/aimlapi/image-agent-bytes": "cookbook/90_models/aimlapi/image_agent_bytes.py",
     "examples/models/openai/responses/reasoning-o3-mini": "cookbook/90_models/openai/responses/reasoning_o3_mini.py",
+    "examples/reasoning/models/azure-ai-foundry/reasoning-model-deepseek": "cookbook/10_reasoning/models/azure_ai_foundry/reasoning_model_deepseek.py",
+    "examples/reasoning/models/azure-ai-foundry/reasoning-model-stream-deepseek": "cookbook/10_reasoning/models/azure_ai_foundry/reasoning_model_stream_deepseek.py",
     "examples/reasoning/models/openai/o3-mini": "cookbook/10_reasoning/models/openai/o3_mini.py",
     "examples/reasoning/models/openai/o3-mini-with-tools": "cookbook/10_reasoning/models/openai/o3_mini_with_tools.py",
     "examples/tools/dalle-tools": "cookbook/91_tools/dalle_tools.py",

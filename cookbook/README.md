@@ -52,10 +52,7 @@ Try the [metrics desk](./01_examples/metrics_desk), give an agent
 [20_evals](./20_evals) — Measure accuracy, latency, memory use and tool calls. Compare agents on the same tasks and inspect individual scores.
 
 ### Reasoning
-[10_reasoning](./10_reasoning) — Make agents think before they act. Three approaches:
-- **Reasoning models** — Use models pre-trained for reasoning (o1, o3, etc.)
-- **Reasoning tools** — Give the agent tools that enable reasoning (think, analyze)
-- **Reasoning harness** — Set `reasoning_model` for chain-of-thought with a separate thinking model
+[16_reasoning](./16_reasoning) — Start with a river crossing puzzle. Explore reasoning tools, adjust model settings or use a separate reasoning model.
 
 ### Memory
 [14_memory](./14_memory) — Agents that remember. Store insights and facts about users across conversations for personalized responses.

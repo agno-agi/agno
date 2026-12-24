@@ -124,15 +124,25 @@ def test_check_detects_stale_index_and_missing_files(
     assert index.INDEX.read_bytes() == original
 
 
+@pytest.mark.parametrize(
+    ("folder", "slug"),
+    [
+        ("openai", "o3-mini"),
+        ("openai", "o3-mini-with-tools"),
+        ("azure-ai-foundry", "reasoning-model-deepseek"),
+        ("azure-ai-foundry", "reasoning-model-stream-deepseek"),
+    ],
+)
 def test_history_is_limited_to_known_pages(
-    cookbook: Path, monkeypatch: pytest.MonkeyPatch
+    cookbook: Path, monkeypatch: pytest.MonkeyPatch, folder: str, slug: str
 ) -> None:
-    page = "---\nsource: cookbook/10_reasoning/models/openai/o3_mini.py\n---\n"
-    stub_archive(monkeypatch, {"examples/reasoning/models/openai/o3-mini": page})
+    source = f"cookbook/10_reasoning/models/{folder.replace('-', '_')}/{slug.replace('-', '_')}.py"
+    page = f"---\nsource: {source}\n---\n"
+    stub_archive(monkeypatch, {f"examples/reasoning/models/{folder}/{slug}": page})
     assert index.main() == 0
     original = index.INDEX.read_text()
     assert "## Historical scripts" in original
-    assert f"/blob/{index.ARCHIVE_REF}/cookbook/" in original
+    assert f"/blob/{index.ARCHIVE_REF}/{source}" in original
     stub_archive(monkeypatch, {"examples/reasoning/new": page})
     assert index.main() == 1
     assert index.INDEX.read_text() == original
@@ -156,6 +166,7 @@ def test_reject_invalid_source(
         ("08_learning/06_quick_tests", "15_learning/06_variations"),
         ("08_learning", "15_learning"),
         ("09_evals", "20_evals"),
+        ("10_reasoning", "16_reasoning"),
         ("11_memory", "14_memory"),
         ("93_components", "05_agent_os/34_components"),
         ("data_labeling", "23_data_labeling"),
@@ -295,3 +306,33 @@ def test_scope_matrix_points_to_runnable_workflow(
     )
     assert index.main() == 0
     assert "](../05_agent_os/07_security/workflow_scopes.py)" in index.INDEX.read_text()
+
+
+@pytest.mark.parametrize(
+    ("original", "target"),
+    [
+        (
+            "models/azure_openai/o3_mini_with_tools.py",
+            "models/azure_openai/reasoning_with_tools.py",
+        ),
+        ("models/groq/deepseek_plus_claude.py", "models/groq/gpt_oss_plus_claude.py"),
+        (
+            "tools/cerebras_llama_reasoning_tools.py",
+            "tools/cerebras_reasoning_tools.py",
+        ),
+        ("tools/groq_llama_finance_agent.py", "tools/groq_finance_agent.py"),
+    ],
+)
+def test_reasoning_file_moves_precede_directory_move(
+    cookbook: Path, monkeypatch: pytest.MonkeyPatch, original: str, target: str
+) -> None:
+    folder = cookbook / "16_reasoning"
+    path = folder / target
+    path.parent.mkdir(parents=True)
+    path.touch()
+    stub_archive(
+        monkeypatch,
+        {"examples/demo": f"---\nsource: cookbook/10_reasoning/{original}\n---\n"},
+    )
+    assert index.main() == 0
+    assert f"](../16_reasoning/{target})" in index.INDEX.read_text()
