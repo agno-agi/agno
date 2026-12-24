@@ -1,5 +1,15 @@
 # Test Log: background_tasks
 
+### durable_queue.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/background_tasks/durable_queue.py`. Submitted a background request over loopback to an isolated PostgreSQL 18.1 queue with a simulated model response. Started a fresh AgentOS instance against the same database.
+
+**Result:** HTTP 202 returned the run and session IDs. Both instances retrieved the completed answer. `/queue/stats` counted one completed job and the second app made no new model request. Passed in development and demo environments. This checks persistence after completion. Worker failure during execution remains untested.
+
+---
+
 ### durable_continue.py · 2026-12-24
 
 **Status:** PASS (offline)
