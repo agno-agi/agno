@@ -30,3 +30,23 @@ The one exported passing row satisfied every loader-shape assertion. No training
 was started.
 
 ---
+
+### basic.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/22_environments/_12_trainer_loader/basic.py` twice through the example entry point in development and demo.
+
+**Result:** Both the supplied file and a fresh export printed the question and assistant reply.
+
+---
+
+### validate_messages.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/22_environments/_12_trainer_loader/validate_messages.py` twice through the example entry point in development and demo.
+
+**Result:** Both inputs passed. Nine invalid inputs were rejected, including an empty file, invalid JSON, missing roles, blank text and extra keys.
+
+---

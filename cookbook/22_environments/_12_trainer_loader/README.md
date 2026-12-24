@@ -1,31 +1,14 @@
-# Trainer Loader
+# Load conversations for a trainer
 
-Read exported conversational SFT JSONL at the boundary where a trainer would
-consume it. These examples validate and load message rows only; they do not
-start a training job.
-
-## Files
-
-- `basic.py` — export passing attempts, then load their `messages` arrays.
-- `validate_messages.py` — enforce the portable row shape and allowed roles
-  before handing rows to any trainer-specific adapter.
-
-## When to use
-
-Use this after [`_11_export_provenance/`](../_11_export_provenance/) when you
-need to connect the generated file to a separate training system. The loader
-deliberately ignores the provenance sidecar; archive it for audits while the
-trainer consumes the text JSONL.
-
-For run-to-run verification before generating another dataset, continue to
-[`_13_saved_baselines/`](../_13_saved_baselines/).
-
-## Run
+Use Python 3.10 or later with Pydantic 2 installed. Run these examples from the repository root. Both read a [single synthetic conversation](example.jsonl) by default. They work offline and do not start training.
 
 ```bash
 python cookbook/22_environments/_12_trainer_loader/basic.py
 python cookbook/22_environments/_12_trainer_loader/validate_messages.py
 ```
 
-Requires `OPENAI_API_KEY`. Every example uses `gpt-5.5` through
-`OpenAIResponses`.
+[Read the messages](basic.py) streams the file line by line and prints each role and its content. Use a trusted input suitable for display.
+
+[Validate the file](validate_messages.py) expects one `messages` array per row. Each message needs a known role and nonblank text. A conversation must contain a user message and finish with an assistant response. Extra fields fail validation. Try removing the last answer from a copy to see a row number in the error.
+
+Pass a JSONL path as the first argument to either command to use an [exported file](../_10_export_sft/). Keep its [metadata](../_11_export_provenance/) for later review. This check covers the message shape only. A trainer may have other requirements.
