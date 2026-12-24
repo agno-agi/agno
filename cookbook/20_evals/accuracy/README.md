@@ -21,6 +21,19 @@ evaluation in `tmp/evals/accuracy.db` and reads it by ID. Run it twice to see
 two distinct IDs. A low score is still a valid result. A missing grade stops
 these examples.
 
+### Check the answer before using a score
+
+Check the agent or team's run status and actual answer alongside the grade.
+`AccuracyEval.run()` and `arun()` can pass a failed run's error message to the
+judge when the message contains text. A complete set of grades alone cannot
+establish that generation succeeded. If generation failed, discard that score
+and address the error before retrying.
+
+To control what reaches the judge, run the agent first. Call
+`response.raise_for_status()`, inspect `response.content` and then pass the
+reviewed answer to `run_with_output()` as in
+[the supplied answer example](accuracy_with_given_answer.py).
+
 ## Examples
 
 - [accuracy_9_11_bigger_or_9_99.py](accuracy_9_11_bigger_or_9_99.py) · Score a decimal comparison and allow the answer to include an explanation.

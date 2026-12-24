@@ -1,5 +1,22 @@
 # accuracy test log
 
+## 2026-12-24 · Failed answer generation
+
+**Status:** FAIL (offline, framework behavior)
+
+**Description:** Simulate a provider rejection for the answering agent or team
+in [accuracy_basic.py](accuracy_basic.py), [accuracy_team.py](accuracy_team.py)
+and [db_logging.py](db_logging.py). Keep the simulated evaluator available.
+
+**Result:** In both Python environments, the evaluator received the error
+message as the answer. The basic example received one sync and three async
+grades. The team example met its target and the logging example saved a grade
+for the error text. The test judge always returned eight for this scenario.
+Inspect the original status and answer before using any grade. A judge that
+returns no grade is a separate failure case covered below.
+
+---
+
 ## 2026-12-24 · Judge outcomes
 
 Each command below ran with high and low grades in both the development and demo environments. The checks blocked network access, simulated provider replies and used isolated temporary storage. Imports made no model calls or files. The 35 focused accuracy and judge tests passed in both environments. Live provider behavior and evaluation quality remain unverified.
