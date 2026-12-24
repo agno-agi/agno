@@ -1,5 +1,23 @@
 # TEST_LOG
 
+## 2026-12-24 · Local model examples
+
+**Status:** PASS for offline checks in development and demo.
+
+**Description:** Imported every listed script in an empty directory without credentials. No requests, output or working-directory files on import. Ran the main blocks with test credentials and intercepted HTTP requests. No local model server, hosted service or external tool was contacted.
+
+**Result:**
+
+- `basic.py` and `tool_use.py` ran with and without streaming. Both accepted a custom model ID. The search fixture reached the second request.
+- `image_agent.py` sent fixture JPEG bytes with both the default and selected vision model IDs. A failed download stopped before inference.
+- `structured_output.py` parsed a typed movie script and rejected malformed output and a simulated request failure.
+- `db.py` ran twice with fresh temporary SQLite databases. Each second request included the room and the first reply. Both turns were saved.
+- `memory.py` created a lunch summary and saved a food preference through a tool call. Dinner received the preference without the lunch transcript. Temporary SQLite state disappeared on exit.
+- `knowledge.py` intercepted OpenAI embedding calls and retrieved the recipe from temporary LanceDB. The cooking time and rice pairing reached the model. Demo used development’s LanceDB.
+- `retry.py` passed the chosen model ID and configured three retries or none. These checks covered a successful first call.
+
+OpenAI SDK 3.76.1 in development and 3.6.0 in demo. Chat requests used the local LM Studio URL.
+
 ## 2026-12-24 · Offline provider examples
 
 Imported each script without credentials and ran it twice with fixtures in both Python environments. No live requests. The OpenAI client serialized requests and received simulated HTTP responses.
