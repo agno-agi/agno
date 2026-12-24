@@ -1,5 +1,17 @@
 # Test Log: 04_run_lifecycle
 
+### sse_reconnect.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/04_run_lifecycle/sse_reconnect.py`. Start the server, then run the script in a second terminal with `--demo run` or `--demo continue`.
+
+**Result:** Each mode ran twice per environment against a real loopback server with temporary SQLite and six simulated model requests. Four separate runs disconnected after event 0 and resumed at 1 without gaps. Only the Kyoto simulation ran. Ten refusal cases covered invalid tool requests, cancellation, errors and missing events. All 31 selected event and resume tests passed. Live model output remains unverified.
+
+---
+
+## Earlier versions
+
 Tested on 2026-07-24 against Agno source commit
 `64129408633bb3f4837b2a09a0eb087eddbed86a`.
 

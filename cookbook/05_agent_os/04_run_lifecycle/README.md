@@ -109,27 +109,22 @@ with Ctrl+C.
 
 ### `sse_reconnect.py`
 
-Terminal 1:
+Start the server with `OPENAI_API_KEY` set. The model requests can incur charges. The server saves sessions in `tmp/agent_os_sse_reconnect.db`.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/04_run_lifecycle/sse_reconnect.py
+python cookbook/05_agent_os/04_run_lifecycle/sse_reconnect.py
 ```
 
-Terminal 2 can exercise either reconnection path:
+In a second terminal, choose one command. Each creates a fresh session.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/04_run_lifecycle/sse_reconnect.py --demo run
-.venvs/demo/bin/python cookbook/05_agent_os/04_run_lifecycle/sse_reconnect.py --demo continue
+python cookbook/05_agent_os/04_run_lifecycle/sse_reconnect.py --demo run
+python cookbook/05_agent_os/04_run_lifecycle/sse_reconnect.py --demo continue
 ```
 
-Both clients track the latest `event_index`, disconnect from a
-`background=true`, `stream=true` response, and reconnect with
-`POST /agents/{agent_id}/runs/{run_id}/resume`. The second client first creates
-a confirmation pause and calls the nested `/continue` route in background mode.
+The first command asks a question. The second waits for a confirmation pause and approves only a simulated trip to Kyoto. It makes no booking.
 
-`AgentOSClient` does not currently expose a resume method, so this example
-intentionally uses raw `httpx` for both the original SSE response and the
-resume request.
+The HTTP client disconnects after the first indexed event. It sends that index and the session ID to `POST /agents/{agent_id}/runs/{run_id}/resume`. Look for the next event number and the final answer. Keep the same server running during reconnection. Stop it with Ctrl+C when finished.
 
 ### `checkpoints.py`
 
