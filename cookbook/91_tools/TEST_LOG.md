@@ -26,6 +26,16 @@ Photon line, and check that the agent answers once in the same conversation.
 
 ---
 
+### direct_invocation.py
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/91_tools/direct_invocation.py` without a model or provider key.
+
+**Result:** Both calls to the decorated function printed the London forecast. Both toolkit implementations returned the same temperature dictionary.
+
+---
+
 ### nano_banana_tools.py (Nano Banana 3 default, reference images)
 
 **Status:** PASS

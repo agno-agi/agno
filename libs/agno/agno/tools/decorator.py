@@ -1,5 +1,5 @@
 from functools import update_wrapper, wraps
-from typing import Any, Callable, Dict, List, Optional, TypeVar, Union, overload
+from typing import Any, Callable, Dict, List, Optional, Type, TypeVar, Union, overload
 
 from agno.exceptions import RunCancelledException
 from agno.tools.function import Function, get_entrypoint_docstring
@@ -64,6 +64,7 @@ def tool(
     description: Optional[str] = None,
     title: Optional[str] = None,
     annotations: Optional[Dict[str, Any]] = None,
+    output_schema: Optional[Type[Any]] = None,
     strict: Optional[bool] = None,
     instructions: Optional[str] = None,
     add_instructions: bool = True,
@@ -96,6 +97,9 @@ def tool(*args, **kwargs) -> Union[Function, Callable[[F], Function]]:
         title: Optional[str] - Human-facing display name for clients that render tools to people
         annotations: Optional[Dict[str, Any]] - MCP behaviour hints (readOnlyHint,
             destructiveHint, idempotentHint, openWorldHint) published alongside the tool
+        output_schema: Pydantic model or TypedDict describing successful ToolResult.structured_content.
+            Agno validates the public JSON object and publishes its schema to MCP clients.
+            Explicit errors bypass this check. Annotate the function return as ToolResult.
         strict: Optional[bool] - Flag for strict parameter checking
         instructions: Optional[str] - Instructions for using the tool
         add_instructions: bool - If True, add instructions to the system message
@@ -136,6 +140,7 @@ def tool(*args, **kwargs) -> Union[Function, Callable[[F], Function]]:
             "description",
             "title",
             "annotations",
+            "output_schema",
             "strict",
             "instructions",
             "add_instructions",

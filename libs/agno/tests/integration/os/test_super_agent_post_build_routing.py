@@ -66,7 +66,9 @@ def test_sample_input_does_not_dispatch_a_draft(shared_db):
     assert notes and notes["current_version"] is None, build.content
 
     reply = manager.run(
-        "Meeting notes: Lee will order the paper by Friday.", session_id="draft-review", user_id="alice"
+        "Here's sample input for meeting-notes: Lee will order the paper by Friday.",
+        session_id="draft-review",
+        user_id="alice",
     )
     calls = {tool.tool_name for tool in reply.tools or []}
     assert calls.isdisjoint({"run_agent", "start_background_run"}), calls

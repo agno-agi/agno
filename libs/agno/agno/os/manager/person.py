@@ -189,7 +189,7 @@ class TurnContext:
             head = f"{head}\n{attention}"
         return "\n\n".join(part for part in (head, cut, work) if part)
 
-    def read(self, run_context: Any, session: Any = None) -> Optional[str]:
+    def __call__(self, run_context: Any, session: Any = None) -> Optional[str]:
         if self.delivers is not None and not self.delivers():
             return None
         cut = self.interrupted.read(run_context, session) if self.interrupted is not None else None
@@ -197,10 +197,14 @@ class TurnContext:
         attention = self.attention.read(run_context) if self.attention is not None else None
         return self._join(self.person.read(run_context), work, cut, attention)
 
-    async def aread(self, run_context: Any, session: Any = None) -> Optional[str]:
+    async def __acall__(self, run_context: Any, session: Any = None) -> Optional[str]:
         if self.delivers is not None and not self.delivers():
             return None
         cut = await self.interrupted.aread(run_context, session) if self.interrupted is not None else None
         work = await self.work.aread(run_context, session) if self.work is not None else None
         attention = await self.attention.aread(run_context) if self.attention is not None else None
         return self._join(await self.person.aread(run_context), work, cut, attention)
+
+    # Keep the original readers available to callers that hold the manager's context.
+    read = __call__
+    aread = __acall__

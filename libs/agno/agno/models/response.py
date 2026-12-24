@@ -1,7 +1,7 @@
 from dataclasses import asdict, dataclass, field
 from enum import Enum
 from time import time
-from typing import Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from agno.media import Audio, File, Image, Video
 from agno.metrics import MessageMetrics, ToolCallMetrics
@@ -78,9 +78,28 @@ class ToolExecution:
     # answer to an earlier round (even one asking the same question) cannot answer this one.
     pause_id: Optional[str] = None
 
+    # A mid-call pause that asks the user to open links, each {"url", "message"}, instead of a form
+    requires_url_action: Optional[bool] = None
+    # Answered like a confirmation: confirmed=True retries the tool (accept), confirmed=False declines
+    url_requests: Optional[List[Dict[str, str]]] = None
+
+    if TYPE_CHECKING:
+        # Only present on validated live executions. Keep it out of dataclass serialization.
+        _validated_output: Tuple[Optional[str], Optional[str]] = field(init=False)
+
+    @property
+    def is_paused_mid_call(self) -> bool:
+        """Paused partway through by the tool itself, such as an MCP question: continuing resumes the same call."""
+        return self.result is None and self.is_paused and bool(self.pause_source)
+
     @property
     def is_paused(self) -> bool:
-        return bool(self.requires_confirmation or self.requires_user_input or self.external_execution_required)
+        return bool(
+            self.requires_confirmation
+            or self.requires_user_input
+            or self.external_execution_required
+            or self.requires_url_action
+        )
 
     def to_dict(self) -> Dict[str, Any]:
         _dict = asdict(self)
@@ -125,6 +144,8 @@ class ToolExecution:
             resume_state=data.get("resume_state"),
             pause_source=data.get("pause_source"),
             pause_id=data.get("pause_id"),
+            requires_url_action=data.get("requires_url_action"),
+            url_requests=data.get("url_requests"),
             metrics=ToolCallMetrics.from_dict(data["metrics"]) if data.get("metrics") else None,
             **{"created_at": data["created_at"]} if "created_at" in data else {},
         )

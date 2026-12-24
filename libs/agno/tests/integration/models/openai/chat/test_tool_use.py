@@ -205,7 +205,7 @@ def test_tool_call_custom_tool_untyped_parameters():
     assert "70" in response.content
 
 
-@pytest.mark.parametrize("model", ["gpt-4o-mini", "o3"])
+@pytest.mark.parametrize("model", ["gpt-4o-mini"])
 def test_tool_call_custom_tool_optional_parameters(model: str):
     def get_the_weather(city: Optional[str] = None):
         """

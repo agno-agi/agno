@@ -72,7 +72,8 @@ async def scan(system, steps, outcome, *, list_first=True, final_message="Review
     agent_run = await system.os._mini_agent.aget_run_output(result["run_id"], result["session_id"])
     assert agent_run.status == (RunStatus.error if outcome == "failed" else RunStatus.completed)
     assert result["output"]["content"] == agent_run.content
-    assert result["error"] == (agent_run.content if outcome == "failed" else None)
+    # A failed scan's error is the first paragraph: the failure, or the coverage line; the report is the output.
+    assert result["error"] == (agent_run.content.split("\n\n", 1)[0] if outcome == "failed" else None)
     saved = system.db.get_schedule_run(result["id"])
     response = system.client.get(f"/company/routines/{schedule['id']}/runs", headers=system.caller("admin", "role"))
     assert response.status_code == 200, response.text
@@ -166,6 +167,47 @@ async def test_render_typo_followed_by_saved_task(intake, github, monkeypatch, i
         assert calls[typo + 2 :] == [("read", "repo", calls[typo][2])]
     else:
         assert [call[2][1] for call in calls[typo + 2 :] if call[0] == "read"] == ["issues/7"]
+
+
+@pytest.mark.parametrize("intake", [{"skills": ["scan-sources", "propose-task"]}], indirect=True)
+@pytest.mark.parametrize("retry_both", [False, True])
+async def test_grouped_slack_proposal_needs_a_saved_task_for_each_thread(intake, monkeypatch, retry_both):
+    from agno.knowledge.document import Document
+
+    def documents(source, access, paths):
+        return [
+            Document(
+                name=ts,
+                content=f"Report {ts}",
+                meta_data={"url": "https://acme.slack.com/archives/C0BUGS/p" + ts.replace(".", "")},
+            )
+            for ts in paths
+        ]
+
+    def bind(source, access):
+        if not (source.get("config") or {}).get("channel_id"):
+            return {"team_id": "T0ACME", "channel_id": "C0BUGS"}
+
+    monkeypatch.setattr("agno.company.slack_source.slack_binding", bind)
+    monkeypatch.setattr("agno.company.slack_source.slack_documents", documents)
+
+    def grouped(results):
+        docs = [json.loads(result.content) for result in results[-2:]]
+        return dict(
+            propose(results),
+            evidence_links=[doc["link"] for doc in docs],
+            evidence_hashes={doc["link"]: doc["content_hash"] for doc in docs},
+        )
+
+    first, second = read("bugs", "1700000000.000100"), read("bugs", "1700000001.000100")
+    steps = [first, second, ("intake_goal_source", grouped), first, ("intake_goal_source", propose)]
+    if retry_both:
+        steps.extend([second, ("intake_goal_source", propose)])
+    # Unread Sources still make a recovered scan partial.
+    run = await scan(intake, steps, "partial" if retry_both else "failed")
+    assert intake.db.get_tasks(goal_id="triage")[1] == (2 if retry_both else 1)
+    if not retry_both:
+        assert "Cite one Slack thread per Task proposal" in run.content
 
 
 async def test_github_proposals_and_disconnected_slack(intake, github):  # noqa: F811
@@ -499,7 +541,7 @@ def test_workflow_executor_run_preserves_reads_proposals_and_failures(refused):
         tool(
             "intake_goal_source",
             {"source_id": "repo"},
-            {"id": "saved", "project_id": "default", "evidence": [{"run_id": "child"}]},
+            {"id": "saved", "title": "Fix [parser]", "project_id": "default", "evidence": [{"run_id": "child"}]},
         ),
     ]
     if refused:
@@ -516,7 +558,10 @@ def test_workflow_executor_run_preserves_reads_proposals_and_failures(refused):
     assert report == stored["output"]
     assert report["outcome"] == ("failed" if refused else "complete")
     assert bool(error) == refused and ("rejected token" in report["content"]) == refused
-    assert report["content"].endswith("1 Task proposed from GitHub.\n\n[saved](/company/projects/default?task=saved)")
+    # The task's title is the link text, with its brackets escaped.
+    assert report["content"].endswith(
+        "1 Task proposed from GitHub.\n\n[Fix \\[parser\\]](/company/projects/default?task=saved)"
+    )
 
 
 async def test_proposal_typo_requires_evidence_from_the_corrected_read(intake, github):  # noqa: F811
@@ -655,7 +700,7 @@ async def test_workflow_intake_checks_coverage_after_both_steps(tmp_path, refuse
 
     (task,), total = system.db.get_tasks(goal_id="triage")
     assert total == 1 and task["evidence"][0]["run_id"] == result["run_id"]
-    link = f"[{task['id']}](/company/projects/{task['project_id']}?task={task['id']})"
+    link = f"[{task['title']}](/company/projects/{task['project_id']}?task={task['id']})"
     assert result["output"]["content"] == f"1 Task proposed from {path}.\n\n{link}"
 
     repeated = await run_and_check_history(system, schedule)

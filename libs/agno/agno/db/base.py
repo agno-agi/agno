@@ -401,6 +401,7 @@ class BaseDb(ABC):
         self.goal_declarations_table_name = bound_index_name(
             type(self).__name__, self.goals_table_name, "_declarations"
         )
+        self.findings_table_name = bound_index_name(type(self).__name__, self.goals_table_name, "_findings")
         self.sources_table_name = sources_table or "agno_company_sources"
         self.projects_table_name = projects_table or "agno_company_projects"
         self.tasks_table_name = tasks_table or "agno_company_tasks"
@@ -1098,6 +1099,8 @@ class BaseDb(ABC):
         eval_type: Optional[List[EvalType]] = None,
         deserialize: Optional[bool] = True,
         user_id: Optional[str] = None,
+        status: Optional[str] = None,
+        suite_id: Optional[str] = None,
     ) -> Union[List[EvalRunRecord], Tuple[List[Dict[str, Any]], int]]:
         raise NotImplementedError
 
@@ -1108,6 +1111,9 @@ class BaseDb(ABC):
         raise NotImplementedError
 
     def update_eval_run_user_id(self, eval_run_id: str, user_id: str) -> None:
+        raise NotImplementedError
+
+    def update_eval_run_data(self, eval_run_id: str, eval_data: Dict[str, Any]) -> None:
         raise NotImplementedError
 
     # --- Traces ---
@@ -2020,6 +2026,42 @@ class BaseDb(ABC):
         """Atomically append a Routine id without overwriting Goal metadata."""
         raise NotImplementedError("Company goals not supported by the configured database")
 
+    def create_finding(self, data: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], bool]:
+        """Return the saved Finding and whether it is new, or (None, False) at the run limit."""
+        raise NotImplementedError("Company Findings are not supported by the configured database")
+
+    def get_findings(
+        self,
+        *,
+        goal_id: Optional[str] = None,
+        company_only: bool = False,
+        routine_id: Optional[str] = None,
+        acknowledged: Optional[bool] = None,
+        pending_only: bool = False,
+        limit: Optional[int] = 20,
+        page: int = 1,
+    ) -> Tuple[List[Dict[str, Any]], int]:
+        """List visible Findings, newest first. Use company_only for Findings without a Goal."""
+        raise NotImplementedError("Company Findings are not supported by the configured database")
+
+    def get_finding(self, finding_id: str) -> Optional[Dict[str, Any]]:
+        """Read a company-wide Finding or one on an active Goal."""
+        raise NotImplementedError("Company Findings are not supported by the configured database")
+
+    def acknowledge_finding(self, finding_id: str, user_id: Optional[str]) -> Optional[Dict[str, Any]]:
+        """Record the first acknowledgement and return the current Finding."""
+        raise NotImplementedError("Company Findings are not supported by the configured database")
+
+    def acknowledge_goal_findings(
+        self, goal_id: Optional[str], user_id: Optional[str], *, finding_id: Optional[str] = None
+    ) -> int:
+        """Acknowledge one or all Findings in one scope. None selects only Findings without a Goal."""
+        raise NotImplementedError("Company Findings are not supported by the configured database")
+
+    def record_finding_delivery(self, finding_id: str, delivery: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Keep the first confirmed delivery independently of acknowledgement."""
+        raise NotImplementedError("Company Findings are not supported by the configured database")
+
     def create_source(self, source_data: Dict[str, Any], reuse: bool = False) -> Dict[str, Any]:
         """Create a Source; reuse atomically returns an identical reference or refuses conflicting settings."""
         raise NotImplementedError("Company sources not supported by the configured database")
@@ -2040,6 +2082,10 @@ class BaseDb(ABC):
     ) -> Tuple[List[Dict[str, Any]], int]:
         """List Sources and their total, filtering by owner before pagination."""
         raise NotImplementedError("Company sources not supported by the configured database")
+
+    def record_source_read(self, source: Dict[str, Any], read_at: int) -> None:
+        """Optionally record a successful Source read without changing its edit time."""
+        return None
 
     def edit_source(
         self, original: Dict[str, Any], reference: str, config: Optional[Dict[str, Any]], *, binding: bool = False
@@ -2065,8 +2111,10 @@ class BaseDb(ABC):
         """Read the singleton company in this database scope."""
         raise NotImplementedError("Company details not supported by the configured database")
 
-    def initialize_company(self, name: str = "Company", description: Optional[str] = None) -> Dict[str, Any]:
-        """Seed or refresh unedited company details, retaining human edits."""
+    def initialize_company(
+        self, name: str = "Company", description: Optional[str] = None, *, update_existing: bool = True
+    ) -> Dict[str, Any]:
+        """Seed company details. Only refresh unedited rows when update_existing is set."""
         raise NotImplementedError("Company details not supported by the configured database")
 
     def update_company(self, expected_updated_at: int, **fields: Any) -> Optional[Dict[str, Any]]:
@@ -2241,6 +2289,7 @@ class BaseDb(ABC):
         sort_order: Optional[str] = None,
         has_goal: Optional[bool] = None,
         needs_input: Optional[bool] = None,
+        routine_id: Optional[str] = None,
     ) -> Tuple[List[Dict[str, Any]], int]:
         """List Tasks and their total, filtering by owner before pagination."""
         raise NotImplementedError("Company tasks not supported by the configured database")
@@ -2436,8 +2485,16 @@ class BaseDb(ABC):
         """
         raise NotImplementedError
 
-    def claim_due_schedule(self, worker_id: str, lock_grace_seconds: int = 300) -> Optional[Dict[str, Any]]:
-        """Atomically claim a due schedule for execution."""
+    def claim_due_schedule(
+        self,
+        worker_id: str,
+        lock_grace_seconds: int = 300,
+        *,
+        exclude_managed_by: Optional[str] = None,
+        exclude_schedule_id: Optional[str] = None,
+        allowed_endpoints_by_owner: Optional[Dict[str, List[str]]] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Atomically claim due work, respecting excluded owners, IDs and endpoint allowlists for specified owners."""
         raise NotImplementedError
 
     def release_schedule(
@@ -3050,6 +3107,7 @@ class AsyncBaseDb(ABC):
         self.goal_declarations_table_name = bound_index_name(
             type(self).__name__, self.goals_table_name, "_declarations"
         )
+        self.findings_table_name = bound_index_name(type(self).__name__, self.goals_table_name, "_findings")
         self.sources_table_name = sources_table or "agno_company_sources"
         self.projects_table_name = projects_table or "agno_company_projects"
         self.tasks_table_name = tasks_table or "agno_company_tasks"
@@ -3613,6 +3671,8 @@ class AsyncBaseDb(ABC):
         eval_type: Optional[List[EvalType]] = None,
         deserialize: Optional[bool] = True,
         user_id: Optional[str] = None,
+        status: Optional[str] = None,
+        suite_id: Optional[str] = None,
     ) -> Union[List[EvalRunRecord], Tuple[List[Dict[str, Any]], int]]:
         raise NotImplementedError
 
@@ -3623,6 +3683,9 @@ class AsyncBaseDb(ABC):
         raise NotImplementedError
 
     async def update_eval_run_user_id(self, eval_run_id: str, user_id: str) -> None:
+        raise NotImplementedError
+
+    async def update_eval_run_data(self, eval_run_id: str, eval_data: Dict[str, Any]) -> None:
         raise NotImplementedError
 
     # --- Traces ---
@@ -4292,6 +4355,42 @@ class AsyncBaseDb(ABC):
         """Atomically append a Routine id without overwriting Goal metadata."""
         raise NotImplementedError("Company goals not supported by the configured database")
 
+    async def create_finding(self, data: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], bool]:
+        """Return the saved Finding and whether it is new, or (None, False) at the run limit."""
+        raise NotImplementedError("Company Findings are not supported by the configured database")
+
+    async def get_findings(
+        self,
+        *,
+        goal_id: Optional[str] = None,
+        company_only: bool = False,
+        routine_id: Optional[str] = None,
+        acknowledged: Optional[bool] = None,
+        pending_only: bool = False,
+        limit: Optional[int] = 20,
+        page: int = 1,
+    ) -> Tuple[List[Dict[str, Any]], int]:
+        """List visible Findings, newest first. Use company_only for Findings without a Goal."""
+        raise NotImplementedError("Company Findings are not supported by the configured database")
+
+    async def get_finding(self, finding_id: str) -> Optional[Dict[str, Any]]:
+        """Read a company-wide Finding or one on an active Goal."""
+        raise NotImplementedError("Company Findings are not supported by the configured database")
+
+    async def acknowledge_finding(self, finding_id: str, user_id: Optional[str]) -> Optional[Dict[str, Any]]:
+        """Record the first acknowledgement and return the current Finding."""
+        raise NotImplementedError("Company Findings are not supported by the configured database")
+
+    async def acknowledge_goal_findings(
+        self, goal_id: Optional[str], user_id: Optional[str], *, finding_id: Optional[str] = None
+    ) -> int:
+        """Acknowledge one or all Findings in one scope. None selects only Findings without a Goal."""
+        raise NotImplementedError("Company Findings are not supported by the configured database")
+
+    async def record_finding_delivery(self, finding_id: str, delivery: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Keep the first confirmed delivery independently of acknowledgement."""
+        raise NotImplementedError("Company Findings are not supported by the configured database")
+
     async def create_source(self, source_data: Dict[str, Any], reuse: bool = False) -> Dict[str, Any]:
         """Create a Source; reuse atomically returns an identical reference or refuses conflicting settings."""
         raise NotImplementedError("Company sources not supported by the configured database")
@@ -4312,6 +4411,10 @@ class AsyncBaseDb(ABC):
     ) -> Tuple[List[Dict[str, Any]], int]:
         """List Sources and their total, filtering by owner before pagination."""
         raise NotImplementedError("Company sources not supported by the configured database")
+
+    async def record_source_read(self, source: Dict[str, Any], read_at: int) -> None:
+        """Optionally record a successful Source read without changing its edit time."""
+        return None
 
     async def edit_source(
         self, original: Dict[str, Any], reference: str, config: Optional[Dict[str, Any]], *, binding: bool = False
@@ -4339,8 +4442,10 @@ class AsyncBaseDb(ABC):
         """Read the singleton company in this database scope."""
         raise NotImplementedError("Company details not supported by the configured database")
 
-    async def initialize_company(self, name: str = "Company", description: Optional[str] = None) -> Dict[str, Any]:
-        """Seed or refresh unedited company details, retaining human edits."""
+    async def initialize_company(
+        self, name: str = "Company", description: Optional[str] = None, *, update_existing: bool = True
+    ) -> Dict[str, Any]:
+        """Seed company details. Only refresh unedited rows when update_existing is set."""
         raise NotImplementedError("Company details not supported by the configured database")
 
     async def update_company(self, expected_updated_at: int, **fields: Any) -> Optional[Dict[str, Any]]:
@@ -4515,6 +4620,7 @@ class AsyncBaseDb(ABC):
         sort_order: Optional[str] = None,
         has_goal: Optional[bool] = None,
         needs_input: Optional[bool] = None,
+        routine_id: Optional[str] = None,
     ) -> Tuple[List[Dict[str, Any]], int]:
         """List Tasks and their total, filtering by owner before pagination."""
         raise NotImplementedError("Company tasks not supported by the configured database")
@@ -4697,8 +4803,16 @@ class AsyncBaseDb(ABC):
         """Async variant of BaseDb.stamp_schedule_provenance."""
         raise NotImplementedError
 
-    async def claim_due_schedule(self, worker_id: str, lock_grace_seconds: int = 300) -> Optional[Dict[str, Any]]:
-        """Atomically claim a due schedule for execution."""
+    async def claim_due_schedule(
+        self,
+        worker_id: str,
+        lock_grace_seconds: int = 300,
+        *,
+        exclude_managed_by: Optional[str] = None,
+        exclude_schedule_id: Optional[str] = None,
+        allowed_endpoints_by_owner: Optional[Dict[str, List[str]]] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Atomically claim due work, respecting excluded owners, IDs and endpoint allowlists for specified owners."""
         raise NotImplementedError
 
     async def release_schedule(

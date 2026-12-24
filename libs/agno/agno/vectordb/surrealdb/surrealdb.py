@@ -15,7 +15,7 @@ from agno.filters import FilterExpr
 from agno.knowledge.document import Document
 from agno.knowledge.embedder import Embedder
 from agno.utils.log import log_debug, log_error, log_warning
-from agno.vectordb.base import VectorDb, aembed_before_replace, embed_before_replace
+from agno.vectordb.base import VectorDb, aembed_before_replace, embed_before_replace, raise_search_errors
 from agno.vectordb.distance import Distance
 
 
@@ -491,6 +491,8 @@ class SurrealDb(VectorDb):
             filters = None
         query_embedding = self.embedder.get_embedding(query)
         if query_embedding is None:
+            if raise_search_errors.get():
+                raise RuntimeError("Missing query embedding")
             log_error(f"Error getting embedding for Query: {query}")
             return []
 
@@ -871,6 +873,8 @@ class SurrealDb(VectorDb):
 
         query_embedding = self.embedder.get_embedding(query)
         if query_embedding is None:
+            if raise_search_errors.get():
+                raise RuntimeError("Missing query embedding")
             log_error(f"Error getting embedding for Query: {query}")
             return []
 

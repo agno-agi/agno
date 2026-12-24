@@ -606,6 +606,7 @@ class TestRedactionKeepsDiagnostics:
             "Document a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4 failed",
             "maximum context length is 8191 tokens, however you requested 9000",
             "Model text-embedding-3-small returned 400",
+            "Unexpected token: }",
         ],
     )
     def test_diagnostic_identifiers_survive(self, text):
@@ -620,6 +621,10 @@ class TestRedactionKeepsDiagnostics:
             ("Authorization: Bearer eyJhbGciOiJIUzI1NiJ9abcdef", "eyJhbGciOiJIUzI1NiJ9abcdef"),
             ("invalid api_key=supersecretvalue123", "supersecretvalue123"),
             ("token 0123456789abcdef0123456789abcdef", "0123456789abcdef0123456789abcdef"),
+            ("PGPASSWORD=hunter2 psql", "hunter2"),
+            ("refresh_token=hunter2", "hunter2"),
+            ("redis://:hunter2@cache:6379/0", "hunter2"),
+            ("postgresql://bob:hun@ter2@db/prod", "ter2"),
         ],
     )
     def test_credentials_are_still_redacted(self, text, leak):

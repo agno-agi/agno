@@ -298,7 +298,7 @@ class PhotonTools(Toolkit):
         space_id: str = message["space"]["id"]
         self._confinement.require_space("mark_message_read", space_id)
         reader_id = yield from self._agent_user(space_id)
-        yield from api.mark_read(space_id, message["platform"], reader_id, message_id)
+        yield from api.mark_read(space_id, reader_id)
         return {"messageId": message_id, "read": True}
 
     def _set_space_typing(self, space_id: str, typing: bool) -> Plan[Any]:
@@ -535,9 +535,9 @@ class PhotonTools(Toolkit):
         return await self._async(self._download_attachment(attachment_id))
 
     def mark_message_read(self, message_id: str) -> str:
-        """Send a read receipt for an inbound message.
+        """Mark the conversation of an inbound message read.
 
-        On iMessage this marks the whole conversation read, which Photon confirms later.
+        This marks the whole conversation read, not only this message. Photon confirms it later.
 
         Args:
             message_id: The inbound message id.

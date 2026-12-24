@@ -1,6 +1,6 @@
 [project]
 name = "agno"
-version = "3.3.3"
+version = "3.3.6"
 description = "The programming language for agentic software."
 requires-python = ">=3.9,<4"
 readme = "README.md"
@@ -123,6 +123,7 @@ mistral = [
 ]
 ollama = ["ollama"]
 openai = ["openai>=1.106.0"]  # >=1.106.0: callable api_key (sync+async token provider), openai/openai-python#2588
+openai-decisions = ["openai>=3.26.0"]  # >=3.26.0: first release with client.decisions
 portkey = ["portkey-ai"]
 
 # Dependencies for Token Counting
@@ -282,7 +283,7 @@ msteams = [
 
 # Dependencies for the Photon toolkit and AgentOS interface; Photon's Python SDK requires Python >= 3.11
 photon = [
-  "photonhq-api>=0.13.0; python_version >= '3.11'",
+  "photonhq-api>=0.16.0,<0.19; python_version >= '3.11'",
   "python-socketio[asyncio_client]>=5.11,<6; python_version >= '3.11'",
   "aiohttp>=3.11,<4; python_version >= '3.11'",
   "pillow>=11.1; python_version >= '3.11'",

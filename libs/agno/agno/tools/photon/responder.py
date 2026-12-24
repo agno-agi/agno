@@ -121,10 +121,9 @@ class PhotonResponder:
             error_message: Sent when a run fails. ``None`` sends nothing.
             typing_indicator: Show a typing indicator during the run. Off by default: each indicator
                 is stored as a message in the space, and a shared iMessage line can reject it.
-            read_receipts: Before the run starts, send a read receipt for the latest message being
-                answered. On iMessage this marks the whole conversation read; elsewhere it reads that
-                message. Off by default, like ``typing_indicator``; a platform without read receipts
-                (Telegram) refuses it, and the reply still goes out.
+            read_receipts: Before the run starts, mark the conversation being answered read. Off by
+                default, like ``typing_indicator``; a platform without read receipts (Telegram)
+                refuses it, and the reply still goes out.
             reach: What ``PhotonTools`` may act on during a run. ``"conversation"`` (default) limits
                 them to the conversation being answered, so whoever writes to the line cannot make the
                 agent read other conversations, find users, or message anyone else. ``"project"`` lets
@@ -211,7 +210,7 @@ class PhotonResponder:
         message = messages[-1]
         assert message.agent_user_id is not None
         target = ReplyTarget(event.id, message.space_id, message.agent_user_id)
-        await self._mark_read(target, message)
+        await self._mark_read(target)
         await self._typing(target, True)
         try:
             attachment_ids = [attachment for message in messages for attachment in message.attachment_ids()]
@@ -284,14 +283,14 @@ class PhotonResponder:
         log_info(f"Photon: replied in {target.space_id}")
         return Disposition.HANDLED
 
-    async def _mark_read(self, target: ReplyTarget, message: PhotonMessage) -> None:
+    async def _mark_read(self, target: ReplyTarget) -> None:
         if not self.read_receipts:
             return
         api = self.client._api
         key = event_key(target.event_id, "read")
         # A read receipt is best effort, like typing.
         try:
-            await api.arun(api.mark_read(target.space_id, message.platform, target.agent_user_id, message.id, key))
+            await api.arun(api.mark_read(target.space_id, target.agent_user_id, key))
         except PhotonToolError as error:
             log_debug(f"Photon: no read receipt in {target.space_id}: {error.code}")
 

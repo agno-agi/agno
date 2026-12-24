@@ -70,7 +70,7 @@ Other `Photon` options:
 | `reach` | `"conversation"` | What `PhotonTools` may act on during a run: `"conversation"` or `"project"`. See below. |
 | `error_message` | A short apology | Sent when a run fails. `None` sends nothing. |
 | `typing_indicator` | `False` | Show typing during the run. Photon stores it as a message in the space, and a shared iMessage line can reject it. |
-| `read_receipts` | `False` | Send a read receipt before the run. iMessage marks the whole conversation read; other platforms mark the latest message read; Telegram has none. |
+| `read_receipts` | `False` | Mark the conversation read before the run. iMessage and WhatsApp use the same space read receipt. The reply still goes out if the platform does not support read receipts. |
 | `client` | Built from the environment | `PhotonClient` shared with `PhotonTools`. Closed on shutdown only if the interface created it. |
 | `prefix`, `tags` | `/photon`, `["Photon"]` | Route prefix and OpenAPI tags. |
 

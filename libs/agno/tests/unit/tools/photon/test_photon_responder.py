@@ -19,6 +19,7 @@ from agno.tools.photon import Disposition, PhotonEvent, PhotonResponder
 from agno.workflow import Step, StepInput, StepOutput, Workflow
 from tests.unit.tools.photon.http_mock import MockRouter, Route
 from tests.unit.tools.photon.support import (
+    API_VERSION,
     HUMAN,
     LINE,
     PNG,
@@ -293,9 +294,10 @@ async def test_typing_indicator_is_opt_in_and_best_effort(
     assert replies.call_count == 1
 
 
+@pytest.mark.parametrize("platform", ["imessage", "whatsapp"])
 @pytest.mark.parametrize("accepted", [True, False])
-async def test_read_receipts_mark_an_imessage_conversation_read_before_the_run(
-    make_responder: ResponderFactory, photon: MockRouter, replies: Route, accepted: bool
+async def test_read_receipts_mark_the_conversation_read_before_the_run(
+    make_responder: ResponderFactory, photon: MockRouter, replies: Route, accepted: bool, platform: str
 ) -> None:
     reads = photon.post(api_url(f"/spaces/{SPACE}/read")).mock(
         return_value=(
@@ -310,22 +312,24 @@ async def test_read_receipts_mark_an_imessage_conversation_read_before_the_run(
 
     entity = FakeEntity(during_run=count_reads)
 
-    assert await make_responder(entity, read_receipts=True).handle(inbound()) is Disposition.HANDLED
+    assert await make_responder(entity, read_receipts=True).handle(inbound(platform=platform)) is Disposition.HANDLED
 
     assert reads_before_the_run == [1]
+    assert reads.call_count == 1
+    assert entity.runs[0]["dependencies"]["photon"]["message_id"] == "pho_msg_evt_1"
 
     request = reads.calls.last.request
     assert dict(request.url.params) == {"actorId": LINE}
     assert request.headers["idempotency-key"] == "evt_1.read"
+    assert request.headers["photon-version"] == API_VERSION
+    assert request.content == b""
     assert replies.call_count == 1
 
 
-async def test_read_receipts_elsewhere_read_the_latest_message_and_are_off_by_default(
+async def test_whatsapp_read_receipts_are_opt_in_and_never_sent_as_messages(
     make_responder: ResponderFactory, photon: MockRouter
 ) -> None:
-    receipts = photon.post(api_url("/messages"), json_contains={"content": {"type": "message.read"}}).respond(
-        202, json=message_json("pho_msg_receipt", content={"type": "message.read"}, platform="whatsapp")
-    )
+    receipts = photon.post(api_url(f"/spaces/{SPACE}/read")).respond(202)
     replies = photon.post(api_url("/messages")).respond(202, json=message_json(platform="whatsapp"))
 
     await make_responder(FakeEntity()).handle(inbound(event_id="evt_0", platform="whatsapp"))
@@ -333,15 +337,13 @@ async def test_read_receipts_elsewhere_read_the_latest_message_and_are_off_by_de
 
     await make_responder(FakeEntity(), read_receipts=True).handle(inbound(event_id="evt_1", platform="whatsapp"))
 
+    assert receipts.call_count == 1
     request = receipts.calls.last.request
-    assert json.loads(request.content) == {
-        "spaceId": SPACE,
-        "senderId": LINE,
-        "parentMessageId": "pho_msg_evt_1",
-        "content": {"type": "message.read"},
-    }
+    assert dict(request.url.params) == {"actorId": LINE}
+    assert request.content == b""
     assert request.headers["idempotency-key"] == "evt_1.read"
     assert replies.call_count == 2
+    assert [json.loads(call.request.content)["content"]["type"] for call in replies.calls] == ["text", "text"]
 
 
 @pytest.mark.parametrize(

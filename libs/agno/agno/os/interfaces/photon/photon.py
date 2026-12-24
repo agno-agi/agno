@@ -94,7 +94,7 @@ class Photon(BaseInterface):
             transport: ``EventStreamTransport()`` (default) or ``WebhookTransport()``.
             error_message: Sent when a run fails. ``None`` sends nothing.
             typing_indicator: Show a typing indicator during the run.
-            read_receipts: Send a read receipt for the latest message being answered. See ``PhotonResponder``.
+            read_receipts: Mark the conversation being answered read before the run starts. See ``PhotonResponder``.
             reach: What ``PhotonTools`` may act on during a run: ``"conversation"`` (default), the
                 conversation being answered, or ``"project"``. See ``PhotonResponder``.
             prefix: Route prefix.

@@ -175,23 +175,20 @@ def test_a_read_receipt_on_imessage_marks_the_conversation_read(tools: PhotonToo
     assert request.headers.get("idempotency-key")
 
 
-def test_a_read_receipt_elsewhere_replies_to_the_message_it_marks_read(tools: PhotonTools, photon: MockRouter) -> None:
-    photon.get(api_url("/messages/pho_msg_1")).respond(
+def test_a_whatsapp_read_receipt_uses_the_space_of_the_selected_message(tools: PhotonTools, photon: MockRouter) -> None:
+    message = photon.get(api_url("/messages/pho_msg_1")).respond(
         json=message_json("pho_msg_1", sender_id=HUMAN, platform="whatsapp")
     )
-    sends = photon.post(api_url("/messages")).respond(
-        202, json=message_json("pho_msg_receipt", content={"type": "message.read"}, platform="whatsapp")
-    )
+    reads = photon.post(api_url(f"/spaces/{SPACE}/read")).respond(202)
+    sends = photon.post(api_url("/messages")).respond(202)
 
     assert json.loads(tools.mark_message_read("pho_msg_1")) == {"messageId": "pho_msg_1", "read": True}
-
-    request = sends.calls.last.request
-    assert json.loads(request.content) == {
-        "spaceId": SPACE,
-        "senderId": LINE,
-        "parentMessageId": "pho_msg_1",
-        "content": {"type": "message.read"},
-    }
+    assert message.call_count == reads.call_count == 1
+    assert sends.call_count == 0
+    request = reads.calls.last.request
+    assert dict(request.url.params) == {"actorId": LINE}
+    assert request.content == b""
+    assert request.headers["photon-version"] == API_VERSION
     assert request.headers.get("idempotency-key")
 
 

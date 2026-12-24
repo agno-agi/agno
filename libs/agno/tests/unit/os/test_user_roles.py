@@ -18,7 +18,7 @@ from agno.db.sqlite import SqliteDb
 from agno.models.base import Model
 from agno.models.message import MessageMetrics
 from agno.models.response import ModelResponse
-from agno.os import AgentOS, OSManager
+from agno.os import AgentOS, CompanyConfig, OSManager
 from agno.os.auth import aprovision_user_with_default_role, provision_user_with_default_role
 from agno.os.authz import PLATFORM, READ, RUN, Authorization, Role, ScopeAuthorizationProvider, UserDirectory
 from agno.os.authz._composite import CompositeAuthorizationProvider
@@ -26,7 +26,6 @@ from agno.os.authz._role_store import RoleChangeRefused
 from agno.os.authz._scope_policy import scope_to_resource_action
 from agno.os.authz.provider import AuthorizationContext, AuthorizationProvider
 from agno.os.config import AuthorizationConfig
-from agno.os.scopes import get_default_scope_mappings
 from agno.registry._reserved import MANAGER_RESOURCES, MANAGER_TEAM_ID
 from agno.tools.workspace import Workspace
 
@@ -129,21 +128,19 @@ def test_the_lists_hold_the_agreed_scopes():
         assert scope in PLATFORM
     assert "registry:read" in PLATFORM and "config:read" in PLATFORM
     assert "filesystem:read" in PLATFORM
+    assert sorted(scope for scope in PLATFORM if scope.startswith("evals:")) == ["evals:read", "evals:write"]
     everything = READ + RUN + PLATFORM
     assert "agent_os:admin" not in everything and "sessions:delete" not in everything
     assert len(set(everything)) == len(everything)
 
 
-def test_every_listed_scope_is_one_the_os_enforces_and_a_role_can_hold():
-    enforced = {scope for required in get_default_scope_mappings(company=True).values() for scope in required}
-    built_ins = {component_id for component_id in MANAGER_RESOURCES}
+def test_every_listed_scope_is_in_the_catalog_and_a_role_can_hold_it(tmp_path):
+    # The catalog also includes permissions enforced by tools without a dedicated HTTP route.
+    client = TestClient(_os(_db(tmp_path), _verified(roles=list(_roles())), company=CompanyConfig()).get_app())
+    catalog = {item["raw"] for item in client.get("/authz/scopes", headers=_admin()).json()}
     for scope in READ + RUN + PLATFORM:
         scope_to_resource_action(scope)  # raises on a scope the role store would refuse
-        parts = scope.split(":")
-        if len(parts) == 3:
-            assert parts[1] in built_ins, scope
-            scope = f"{parts[0]}:{parts[2]}"
-        assert scope in enforced, scope
+        assert scope in catalog, scope
 
 
 # ----------------------------------------------------------------- Authorization(roles=[...])
@@ -161,6 +158,15 @@ def test_roles_argument_defines_the_roles(tmp_path, own_db):
     assert set(authz.get_role_scopes("platform")) == set(READ + RUN + PLATFORM)
     record = authz.get_role("member")
     assert (record["name"], record["description"], record["is_default"]) == ("Member", "Runs the agents", False)
+
+
+@pytest.mark.parametrize("role_id", ["platform", "operator"])
+def test_eval_access_comes_from_the_platform_bundle(tmp_path, role_id):
+    member = Role("member", scopes=READ + RUN)
+    operator = Role(role_id, scopes=READ + RUN + PLATFORM)
+    authz = _verified(db=_db(tmp_path), roles=[member, operator])
+    assert {"evals:read", "evals:write"} <= set(authz.get_role_scopes(role_id))
+    assert not any(scope.startswith("evals:") for scope in authz.get_role_scopes("member"))
 
 
 def test_roles_argument_refuses_a_duplicate_and_a_non_role():
@@ -848,7 +854,7 @@ def test_an_admin_moves_a_user_to_platform_and_it_applies_on_the_next_request(tm
     assert client.get("/agents/research", headers=scoped).json()["detail"] == "User is disabled"
 
 
-# ----------------------------------------------------------------- reading files, by role
+# ----------------------------------------------------------------- running tools, by role
 
 
 class _OneToolModel(Model):
@@ -883,6 +889,74 @@ class _OneToolModel(Model):
 
     def _parse_provider_response_delta(self, response):
         return response
+
+
+@pytest.mark.parametrize("target", ["agent", "team"])
+def test_single_eval_runs_as_the_platform_caller_in_a_fresh_session(tmp_path, target):
+    from agno.run import RunContext
+    from agno.run.authorization import current_authorization
+    from agno.team import Team
+
+    seen = []
+
+    def observe(run_context: RunContext) -> str:
+        seen.append((current_authorization().context.principal_id, run_context.user_id, run_context.session_id))
+        return "ok"
+
+    db = _db(tmp_path)
+    authz = _verified(db=db, roles=list(_roles()))
+    authz.assign("alice", "platform")
+    settings = dict(
+        id="target", model=_OneToolModel("observe", {}), tools=[observe], db=db, user_id="bob", session_id="bob-chat"
+    )
+    component = Agent(**settings) if target == "agent" else Team(members=[], **settings)
+    os = AgentOS(
+        id=OS_ID, db=db, authorization=authz, user_isolation=True, telemetry=False, **{f"{target}s": [component]}
+    )
+    client = TestClient(os.get_app())
+    body = {"eval_type": "reliability", f"{target}_id": "target", "input": "test", "expected_tool_calls": ["observe"]}
+    response = client.post("/eval-runs", headers=_auth("alice"), json=body)
+    assert response.status_code == 200, response.text
+    assert response.json()["user_id"] == "alice"
+    [(principal, user_id, session_id)] = seen
+    assert principal == user_id == "alice"
+    assert session_id and session_id != "bob-chat"
+    assert (component.user_id, component.session_id) == ("bob", "bob-chat")
+
+
+@pytest.mark.parametrize("user_isolation", [True, False])
+@pytest.mark.parametrize("owner, runs_as", [("alice", "alice"), (None, "bob")])
+def test_scheduled_single_eval_runs_as_the_owner_or_the_configured_user(tmp_path, user_isolation, owner, runs_as):
+    from agno.db.schemas.scheduler import SCHEDULE_OWNER_HEADER
+    from agno.run import RunContext
+
+    seen = []
+
+    def observe(run_context: RunContext) -> str:
+        seen.append(run_context.user_id)
+        return "ok"
+
+    db = _db(tmp_path)
+    authz = _verified(db=db, roles=list(_roles()))
+    authz.assign("alice", "platform")
+    agent = Agent(id="target", model=_OneToolModel("observe", {}), tools=[observe], db=db, user_id="bob")
+    os = AgentOS(
+        id=OS_ID,
+        db=db,
+        agents=[agent],
+        authorization=authz,
+        user_isolation=user_isolation,
+        internal_service_token="internal-token",
+        telemetry=False,
+    )
+    headers = {"Authorization": "Bearer internal-token"}
+    if owner:
+        headers[SCHEDULE_OWNER_HEADER] = owner
+    body = {"eval_type": "reliability", "agent_id": "target", "input": "test", "expected_tool_calls": ["observe"]}
+    response = TestClient(os.get_app()).post("/eval-runs", headers=headers, json=body)
+    assert response.status_code == 200, response.text
+    assert seen == [runs_as]
+    assert response.json()["user_id"] == owner
 
 
 READ_THE_FILE = ("read_file", {"path": "example.py"})
@@ -1049,3 +1123,23 @@ async def test_a_plane_that_shows_everything_ends_the_listing_early(use_async):
     assert second.asked == 1
     nothing = AuthorizationContext(scopes=[], resource_type="agents", action="read")
     assert await _filter(use_async, provider, nothing, resources) == [resources[1]]
+
+
+def test_upgrading_platform_preserves_stored_denies(tmp_path):
+    previous = [scope for scope in PLATFORM if not scope.startswith("evals:")]
+    db = _db(tmp_path)
+    role = Role("platform", scopes=READ + RUN + previous)
+    path = "/authz/roles/platform"
+    with TestClient(_os(db, _verified(roles=[role])).get_app()) as client:
+        deny = {"upsert": [{"scope": "evals:write", "effect": "deny"}]}
+        assert client.patch(path + "/scopes", headers=_admin(), json=deny).status_code == 200
+
+    with TestClient(_os(_db(tmp_path), _verified(roles=list(_roles()))).get_app()) as client:
+        stored = client.get(path, headers=_admin()).json()
+        before = {scope["raw"]: scope["value"] for scope in stored["scopes"]}
+        assert "evals:read" not in before
+        assert before["evals:write"] == "deny"
+
+        updated = client.patch(path + "/scopes", headers=_admin(), json={"upsert": ["evals:read"]})
+        assert updated.status_code == 200
+        assert {scope["raw"]: scope["value"] for scope in updated.json()["scopes"]} == {**before, "evals:read": "allow"}

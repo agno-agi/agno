@@ -5,6 +5,7 @@ import time
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple, cast
 from uuid import uuid4
 
+from agno.company.config import GoalsConfig
 from agno.company.summary import _serialized_summary
 from agno.db.base import _UNSET_UPDATED_AT, AsyncBaseDb, BaseDb
 from agno.db.schemas.goals import _UNSET_OBJECTIVE, same_text, validate_goal_fields
@@ -15,7 +16,7 @@ from agno.db.schemas.projects import (
     refuse_default_project,
 )
 from agno.db.utils import is_unique_violation
-from agno.utils.log import log_error
+from agno.utils.log import log_error, log_warning
 
 
 def _validate_agent_source(type: str, executor_type: str, executor_id: Optional[str], run_id: Optional[str]) -> None:
@@ -274,7 +275,12 @@ class CompanyManager:
         schedule_db: Any = None,
         automation_history_retention_days: int = 30,
         slack: Any = None,
+        *,
+        config: Optional[GoalsConfig] = None,
+        _agent_os: Any = None,
     ):
+        self._config = config if config is not None else getattr(_agent_os, "company", None)
+        self._agent_os = _agent_os
         self.automation_history_retention_days = automation_history_retention_days
         self.db = db
         self.registry = registry
@@ -777,9 +783,11 @@ class CompanyManager:
         sort_order: Optional[str] = None,
         has_goal: Optional[bool] = None,
         needs_input: Optional[bool] = None,
+        routine_id: Optional[str] = None,
     ) -> Tuple[List[Dict[str, Any]], int]:
         """List across Goals, filtering status and owner before pagination.
 
+        routine_id selects Tasks proposed by the Routine across all its runs.
         has_goal=False lists only records with no Goal, and True only records with one.
         needs_input=True lists only Tasks in review whose run ended with a question for a person.
         """
@@ -799,6 +807,7 @@ class CompanyManager:
             sort_order=sort_order,
             has_goal=has_goal,
             needs_input=needs_input,
+            routine_id=routine_id,
         )
 
     def update_task(
@@ -903,7 +912,7 @@ class CompanyManager:
         """Check that the executor can accept this Task before it enters Ready."""
         from agno.company.execution import _check_run_database, _executor
 
-        component = _executor(self.registry, executor_type, executor_id, accepting=True)
+        component = _executor(self.registry, executor_type, executor_id, accepting=True, agent_os=self._agent_os)
         _check_run_database(task, executor_type, executor_id, component)
 
     def transition_task(
@@ -1049,7 +1058,7 @@ class CompanyManager:
         goal = self.get(goal_id) if goal_id is not None else None
         if goal_id is not None and goal is None:
             raise LookupError("Goal not found")
-        return _wiki(self.db, goal)
+        return _wiki(self.db, goal, config=self._config)
 
     def list_wiki(self, goal_id: Optional[str] = None, limit: int = 20, page: int = 1):
         """List wiki pages with the standard Company pagination."""
@@ -1317,6 +1326,13 @@ class CompanyManager:
         _require_goal_scope(goal)
         return self.db.restore_source(source_id)
 
+    def _record_source_read(self, source: Dict[str, Any]) -> None:
+        """A failed activity write must not discard documents the reader already fetched."""
+        try:
+            self.db.record_source_read(source, int(time.time()))
+        except Exception as exc:
+            log_warning(f"Could not update last_read_at for Source {source['id']} ({type(exc).__name__})")
+
     def read_source(self, source_id: str, run_id: str, links: Optional[List[str]] = None, fresh: bool = False):
         """Read the configured reader and attach this run's immutable evidence."""
         from agno.company.sources import read_source
@@ -1328,7 +1344,10 @@ class CompanyManager:
             _require_routine_goal(source["goal_id"])
         if source is None or self.get(source["goal_id"]) is None:
             raise LookupError("Source not found")
-        return read_source(self._slack_bound(source), run_id, links=links, fresh=fresh, slack=self.slack)
+        source = self._slack_bound(source)
+        documents = read_source(source, run_id, links=links, fresh=fresh, slack=self.slack)
+        self._record_source_read(source)
+        return documents
 
     def browse_source(
         self,
@@ -1352,7 +1371,10 @@ class CompanyManager:
         if source is None or self.get(source["goal_id"]) is None:
             raise SourceNotFound("Source not found")
         source = self._slack_bound(source)
-        return browse_source(source, run_id, path, pattern, offset, limit, content_offset, max_chars, self.slack)
+        page = browse_source(source, run_id, path, pattern, offset, limit, content_offset, max_chars, self.slack)
+        if page.get("source_type") != "website":
+            self._record_source_read(source)
+        return page
 
     def intake(
         self,
@@ -1505,7 +1527,12 @@ class AsyncCompanyManager:
         schedule_db: Any = None,
         automation_history_retention_days: int = 30,
         slack: Any = None,
+        *,
+        config: Optional[GoalsConfig] = None,
+        _agent_os: Any = None,
     ):
+        self._config = config if config is not None else getattr(_agent_os, "company", None)
+        self._agent_os = _agent_os
         self.automation_history_retention_days = automation_history_retention_days
         self.db = db
         self.registry = registry
@@ -2010,9 +2037,11 @@ class AsyncCompanyManager:
         sort_order: Optional[str] = None,
         has_goal: Optional[bool] = None,
         needs_input: Optional[bool] = None,
+        routine_id: Optional[str] = None,
     ) -> Tuple[List[Dict[str, Any]], int]:
         """List across Goals, filtering status and owner before pagination.
 
+        routine_id selects Tasks proposed by the Routine across all its runs.
         has_goal=False lists only records with no Goal, and True only records with one.
         needs_input=True lists only Tasks in review whose run ended with a question for a person.
         """
@@ -2032,6 +2061,7 @@ class AsyncCompanyManager:
             sort_order=sort_order,
             has_goal=has_goal,
             needs_input=needs_input,
+            routine_id=routine_id,
         )
 
     async def update_task(
@@ -2140,7 +2170,7 @@ class AsyncCompanyManager:
         """Check that the executor can accept this Task before it enters Ready."""
         from agno.company.execution import _check_run_database, _executor
 
-        component = _executor(self.registry, executor_type, executor_id, accepting=True)
+        component = _executor(self.registry, executor_type, executor_id, accepting=True, agent_os=self._agent_os)
         _check_run_database(task, executor_type, executor_id, component)
 
     async def transition_task(
@@ -2290,7 +2320,7 @@ class AsyncCompanyManager:
         goal = await self.get(goal_id) if goal_id is not None else None
         if goal_id is not None and goal is None:
             raise LookupError("Goal not found")
-        return _wiki(self.db, goal)
+        return _wiki(self.db, goal, config=self._config)
 
     async def list_wiki(self, goal_id: Optional[str] = None, limit: int = 20, page: int = 1):
         """List wiki pages with the standard Company pagination."""
@@ -2564,6 +2594,13 @@ class AsyncCompanyManager:
         _require_goal_scope(goal)
         return await self.db.restore_source(source_id)
 
+    async def _record_source_read(self, source: Dict[str, Any]) -> None:
+        """A failed activity write must not discard documents the reader already fetched."""
+        try:
+            await self.db.record_source_read(source, int(time.time()))
+        except Exception as exc:
+            log_warning(f"Could not update last_read_at for Source {source['id']} ({type(exc).__name__})")
+
     async def read_source(self, source_id: str, run_id: str, links: Optional[List[str]] = None, fresh: bool = False):
         """Read the configured reader and attach this run's immutable evidence."""
         from agno.company.sources import aread_source
@@ -2576,7 +2613,9 @@ class AsyncCompanyManager:
         if source is None or await self.get(source["goal_id"]) is None:
             raise LookupError("Source not found")
         source = await self._slack_bound(source)
-        return await aread_source(source, run_id, links=links, fresh=fresh, slack=self.slack)
+        documents = await aread_source(source, run_id, links=links, fresh=fresh, slack=self.slack)
+        await self._record_source_read(source)
+        return documents
 
     async def browse_source(
         self,
@@ -2600,7 +2639,10 @@ class AsyncCompanyManager:
         if source is None or await self.get(source["goal_id"]) is None:
             raise SourceNotFound("Source not found")
         source = await self._slack_bound(source)
-        return await abrowse_source(source, run_id, path, pattern, offset, limit, content_offset, max_chars, self.slack)
+        page = await abrowse_source(source, run_id, path, pattern, offset, limit, content_offset, max_chars, self.slack)
+        if page.get("source_type") != "website":
+            await self._record_source_read(source)
+        return page
 
     async def intake(
         self,

@@ -202,6 +202,9 @@ class Team:
     resolve_in_context: bool = True
 
     # --- Extra Messages ---
+    # Application data sent before the current user message, excluded from conversation history.
+    # A callable may request run_input, run_context, session, session_state and the agent or team.
+    context: Optional[Union[str, Callable]] = None
     # A list of extra messages added after the system message and before the user message.
     # Use these for few-shot learning or to provide additional context to the Model.
     # Note: these are not retained in memory, they are added directly to the messages sent to the model.
@@ -479,10 +482,6 @@ class Team:
     # Keep this team out of the registry while allowing it to run.
     _registry_excluded: bool = field(default=False, init=False, repr=False, compare=False)
 
-    # Internal: an object with read(run_context, session) and aread(...) that returns text for a
-    # fresh run, or None. The Team sends it as an unstored user message right before the run's input.
-    _message_context: Optional[Any] = field(default=None, init=False, repr=False, compare=False)
-
     def __init__(
         self,
         members: Union[List[Union[Agent, "Team"]], Callable[..., List]],
@@ -526,6 +525,7 @@ class Team:
         system_message: Optional[Union[str, Callable, Message]] = None,
         system_message_role: str = "system",
         introduction: Optional[str] = None,
+        context: Optional[Union[str, Callable]] = None,
         additional_input: Optional[List[Union[str, Dict, BaseModel, Message]]] = None,
         dependencies: Optional[Dict[str, Any]] = None,
         add_dependencies_to_context: bool = False,
@@ -647,6 +647,7 @@ class Team:
             system_message=system_message,
             system_message_role=system_message_role,
             introduction=introduction,
+            context=context,
             additional_input=additional_input,
             dependencies=dependencies,
             add_dependencies_to_context=add_dependencies_to_context,
@@ -2105,6 +2106,7 @@ def get_teams_from_components(
         registry: Optional registry for rehydrating tools
         user_id: Owner scope the teams were listed under.
     """
+    from agno.exceptions import ComponentRehydrationError
     from agno.utils.component_scope import component_owner_scope
 
     teams: List[Team] = []
@@ -2123,7 +2125,15 @@ def get_teams_from_components(
                     # per-version pin links are a detail-read concern.
                     # Resolve DB-backed members under the same owner scope as the team.
                     with component_owner_scope(user_id):
-                        team = Team.from_dict(team_config, db=db, registry=registry, strict=False)
+                        try:
+                            team = Team.from_dict(team_config, db=db, registry=registry, strict=False)
+                        except ComponentRehydrationError as e:
+                            if "db" not in team_config:
+                                raise
+                            # Listing does not bind a fallback: show the team without its unavailable database.
+                            log_warning(f"Team {component_id} is listed without its database: {e}")
+                            listed_config = {k: v for k, v in team_config.items() if k != "db"}
+                            team = Team.from_dict(listed_config, db=db, registry=registry, strict=False)
                     team.id = component_id
                     team._version = component.get("current_version")
                     team._stage = config.get("stage")

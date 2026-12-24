@@ -21,6 +21,7 @@ from agno.vectordb.base import (
     embed_before_replace,
     is_rate_limit_error,
     raise_embedding_failures,
+    raise_search_errors,
 )
 
 DEFAULT_NAMESPACE = ""
@@ -447,6 +448,8 @@ class UpstashVectorDb(VectorDb):
             dense_embedding = self.embedder.get_embedding(query)
 
             if dense_embedding is None:
+                if raise_search_errors.get():
+                    raise RuntimeError("Missing query embedding")
                 log_error(f"Error getting embedding for Query: {query}")
                 return []
 

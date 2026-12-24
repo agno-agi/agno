@@ -3,6 +3,7 @@
 import asyncio
 import json
 from contextvars import ContextVar
+from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Tuple
 from uuid import uuid4
 
@@ -70,18 +71,102 @@ def _registered_component(registry: Any, executor_type: str, executor_id: Option
         raise ValueError(str(exc)) from exc
 
 
-def _executor(registry: Any, executor_type: Optional[str], executor_id: Optional[str], accepting: bool = False) -> Any:
+def _served_routine_endpoints(agent_os: Any) -> Dict[str, List[str]]:
+    """Refresh the worker's routes each poll, including published Studio components."""
+    from agno.db.schemas.scheduler import build_run_endpoint
+
+    endpoints = ["/company/attention"]
+    registry = agent_os.registry
+    kinds = ("agent", "team", "workflow")
+
+    def add(kind: str, executor_id: str) -> None:
+        endpoint = build_run_endpoint(kind, executor_id)
+        endpoints.extend((endpoint, endpoint + "/"))
+
+    for kind in kinds:
+        for component in getattr(agent_os, kind + "s") or []:
+            executor_id = getattr(component, "id", None)
+            if not executor_id:
+                continue
+            registered = getattr(registry, "get_" + kind)(executor_id)
+            if registered is None or component is registered:
+                add(kind, executor_id)
+
+    catalog = registry.component_db
+    if catalog is not None:
+        offset = 0
+        while True:
+            try:
+                rows, total = catalog.list_components(limit=500, offset=offset)
+            except Exception as exc:
+                # Leave unknown Studio work for another poll without stopping ordinary schedules.
+                from agno.utils.log import log_warning
+
+                log_warning(f"Could not list published Routine executors: {exc}")
+                break
+            for row in rows:
+                kind, executor_id = row["component_type"], row["component_id"]
+                if (
+                    kind in kinds
+                    and row.get("current_version") is not None
+                    and getattr(registry, "get_" + kind)(executor_id) is None
+                ):
+                    add(kind, executor_id)
+            offset += len(rows)
+            if not rows or offset >= total:
+                break
+    return {"company": endpoints}
+
+
+def _unserved_executor_reason(agent_os: Any, kind: Optional[str], executor_id: Optional[str]) -> Optional[str]:
+    """Only implicit Goals leave code-defined registry entries off the run routes.
+
+    Check the owning OS, since several deployments can share a registry. Published
+    Studio components are loaded by the run routes separately from code entries.
+    """
+    if not getattr(agent_os, "_implicit_goals", False) or not executor_id or kind not in ("agent", "team", "workflow"):
+        return None
+    component = getattr(agent_os.registry, "get_" + kind)(executor_id)
+    if component is None:
+        if any(getattr(served, "id", None) == executor_id for served in getattr(agent_os, kind + "s") or []):
+            return None
+        from agno.db.base import ComponentType
+
+        catalog = agent_os.registry.component_db
+        row = catalog.get_component(executor_id, component_type=ComponentType(kind)) if catalog is not None else None
+        if row and row.get("current_version") is not None:
+            return None
+        return f"The {kind} '{executor_id}' is not served by this AgentOS."
+    if any(component is served for served in getattr(agent_os, kind + "s") or []):
+        return None
+    return (
+        f"The {kind} '{executor_id}' is registered but not served by this AgentOS. "
+        f"Include it in AgentOS({kind}s=[...]) or select a served executor."
+    )
+
+
+def _executor(
+    registry: Any,
+    executor_type: Optional[str],
+    executor_id: Optional[str],
+    accepting: bool = False,
+    *,
+    agent_os: Any = None,
+) -> Any:
     if (executor_type, executor_id) == ("agent", MINI_AGENT_ID):
         # Among framework IDs only Mini Agent executes Tasks. It is served for Company runs, outside the registry lists.
         component = getattr(registry, "_mini_agent", None)
         if component is None:
-            raise ValueError("Mini Agent is unavailable: configure CompanyConfig(model=...) or name another executor")
+            raise ValueError("Mini Agent is unavailable: configure GoalsConfig(model=...) or name another executor")
         return component
     if executor_type not in {"agent", "team", "workflow"} or executor_id in RESERVED_MANAGER_IDS:
         raise ValueError("Select a registered agent, team or workflow executor")
     component = _registered_component(registry, executor_type, executor_id)
     if component is None:
         raise ValueError("Task executor is missing from the registry")
+    reason = _unserved_executor_reason(agent_os, executor_type, executor_id)
+    if reason:
+        raise ValueError(reason)
     if not accepting:
         from agno.agent import RemoteAgent
         from agno.team import RemoteTeam
@@ -550,6 +635,116 @@ async def _check_task(worker: Any, job: Dict[str, Any]) -> None:
         _validate_executor_tools(component)
     except ValueError as exc:
         raise _TaskRunRefused(str(exc)) from exc
+
+
+async def _apply_decided_approvals(db: Any, paused: Any) -> Optional[int]:
+    """Apply each decided approval to the requirement of a paused run that waits on it, and count them.
+
+    None when a requirement still waits: on an approval not yet decided, or on a person's own answer.
+    """
+    from agno.run.approval import apply_approval_record
+
+    applied = 0
+    # The stored run is read, not the approval record: the record leaves out the audit tools of its pause.
+    for requirement in getattr(paused, "requirements", None) or []:
+        if requirement.is_resolved():
+            continue
+        tool = requirement.tool_execution
+        approval_id = getattr(tool, "approval_id", None)
+        if getattr(tool, "approval_type", None) != "required" or approval_id is None:
+            return None
+        record = await _call(db, "get_approval", approval_id)
+        if record is None or record.get("status") == "pending":
+            return None
+        # An approval can be given without the input or the result its tool waits on.
+        apply_approval_record(paused, tool, record)
+        if not requirement.is_resolved():
+            return None
+        applied += 1
+    return applied
+
+
+async def _decided_step_requirements(db: Any, run: Any) -> Optional[List[Dict[str, Any]]]:
+    """A paused workflow run's step requirements with each decided approval applied, as its continue takes them.
+
+    None when the run is left as it is: a step waits on a person, or no approval was decided.
+    """
+    from agno.run.requirement import RunRequirement
+
+    if getattr(run, "active_error_requirements", None):
+        return None
+    decided: List[Dict[str, Any]] = []
+    applied = 0
+    for step in getattr(run, "step_requirements", None) or []:
+        if step.needs_confirmation or step.needs_output_review or step.needs_user_input or step.needs_route_selection:
+            return None
+        sent = step.to_dict()
+        if step.requires_executor_input:
+            # A step holds what its agent or team waits on as plain data: the stored run is left as it is.
+            waits = sent.get("executor_requirements") or []
+            if not all(isinstance(entry, dict) for entry in waits):
+                return None
+            paused = SimpleNamespace(requirements=[RunRequirement.from_dict(entry) for entry in waits])
+            count = await _apply_decided_approvals(db, paused)
+            if count is None:
+                return None
+            sent["executor_requirements"] = [requirement.to_dict() for requirement in paused.requirements]
+            applied += count
+        decided.append(sent)
+    return decided if applied else None
+
+
+async def continue_decided_task_run(worker: Any, run_id: Optional[str], task_id: Optional[str] = None) -> bool:
+    """Put a Task's paused run back on its ticket once every approval it waits on is decided.
+
+    A Task run is unattended: nobody is in a chat to continue it after the decision. This is called when
+    an approval is resolved and again when the ticket parks, so a decision that came first is not lost.
+    The run continues as it was started and applies each decision itself, approved or rejected. A
+    workflow applies none, so its ticket carries its step requirements with each decision applied. False
+    when the run is left as it is: not a Task's run, an approval still pending, or a tool or a step that
+    waits on a person's own answer.
+
+    task_id is the Task an approval names. Its current run is the one continued: an approval a team's
+    member or a workflow's step raised carries that run, and the ticket is the team's or the workflow's.
+    """
+    if worker is None or not (run_id or task_id):
+        return False
+    from agno.os.job_queue import acontinue_via_queue, payload_is_queueable
+    from agno.run.base import RunStatus
+    from agno.utils.log import log_warning
+
+    try:
+        if task_id and getattr(worker, "_company_db", None) is not None:
+            task = await _call(worker._company_db, "get_task", task_id)
+            run_id = (task or {}).get("job_id") or run_id
+        job = await worker.store.get_job(run_id) if run_id else None
+        if job is None or not (job.get("payload") or {}).get("company_task_id"):
+            return False
+        run_id = job["id"]
+        component, run = await worker._aread_job_run(job)
+        status = getattr(run, "status", None)
+        if run is None or str(getattr(status, "value", status)).upper() != RunStatus.paused.value:
+            return False
+        payload: Dict[str, Any] = {"continue_from": "end", "kwargs": {}}
+        if job["component_type"] == "workflow":
+            steps = await _decided_step_requirements(component.db, run)
+            if steps is None or not payload_is_queueable(steps):
+                return False
+            payload = {"step_requirements": steps}
+        elif not await _apply_decided_approvals(component.db, run):
+            return False
+        accepted = await acontinue_via_queue(
+            worker,
+            run_id,
+            payload,
+            component_type=job["component_type"],
+            component_id=job["component_id"],
+            as_submitted=True,
+        )
+    except Exception as exc:
+        log_warning(f"Could not continue Task run {run_id} after its approvals were decided: {exc}")
+        return False
+    return (accepted or {}).get("outcome") in ("queued", "attach")
 
 
 async def _project_run(worker: Any, job: Dict[str, Any], status: str, error: Optional[str] = None) -> None:
