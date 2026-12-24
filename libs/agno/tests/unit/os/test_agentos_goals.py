@@ -45,6 +45,48 @@ def test_goals_variable_accepts_a_list_or_config(db):
     assert advanced.goals.goals == simple.goals.goals
 
 
+@pytest.mark.parametrize("with_manager", [False, True])
+def test_paused_mini_agent_review_keeps_its_activation_across_startups(db, with_manager):
+    review = Routine(
+        name="weekly-review",
+        cron="0 9 * * 1",
+        timezone="Europe/London",
+        instructions="Review the documentation.",
+        enabled=False,
+        auto_accept=False,
+    )
+    goal = Goal(id="docs", name="Documentation", routines=[review])
+    model = ScriptedModel()
+
+    def start():
+        return AgentOS(
+            db=db,
+            manager=OSManager(model=model, access_docs=False) if with_manager else None,
+            goals=[goal] if with_manager else GoalsConfig(model=model, goals=[goal]),
+            telemetry=False,
+        )
+
+    os = start()
+    with TestClient(os.get_app()) as client:
+        (routine,) = client.get("/company/routines").json()["data"]
+        assert routine["enabled"] is False
+        assert routine["endpoint"] == "/agents/miniagent/runs"
+        assert routine["target_type"] == "agent" and routine["target_id"] == "miniagent"
+        assert routine["payload"]["metadata"]["auto_accept"] is False
+        assert os.registry.get_agent("miniagent") is None
+        path = "/company/routines/" + routine["id"]
+        resumed = client.post(path + "/resume")
+        assert resumed.status_code == 200
+        assert resumed.json()["enabled"] is True
+
+    with TestClient(start().get_app()) as client:
+        (saved,) = client.get("/company/routines").json()["data"]
+        assert saved["id"] == routine["id"]
+        assert saved["enabled"] is True
+        assert client.get(path).json()["enabled"] is True
+    assert model.turns == 0
+
+
 def test_explicit_goals_without_a_manager(db, tmp_path):
     assert AgentOS(db=db, telemetry=False).goals is None
     assert AgentOS(db=db, goals=[], telemetry=False).goals.goals == []
