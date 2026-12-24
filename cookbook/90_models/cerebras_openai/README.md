@@ -1,32 +1,49 @@
 # Cerebras with the OpenAI client
 
-Set `CEREBRAS_API_KEY` for the model. Requests may incur charges. Install the Python packages and run the examples from the repository root.
+The OpenAI client sends requests to `https://api.cerebras.ai/v1` using your Cerebras key. Install both SDKs because Agno imports the [native Cerebras client](../cerebras/README.md) when loading the package.
 
-```shell
-uv pip install agno cerebras-cloud-sdk openai lancedb sqlalchemy
+Set `CEREBRAS_API_KEY` for an account with access to `gpt-oss-120b`. Check the [Cerebras catalog](https://inference-docs.cerebras.ai/models/overview) for availability. Requests can incur charges. Run from the Agno repository root with your Python environment active.
+
+## Read a short response
+
+```sh
+uv pip install -U agno cerebras-cloud-sdk openai
+python cookbook/90_models/cerebras_openai/basic.py --stream
 ```
 
-## Chat history
+[Basic](basic.py) asks for a two-sentence mystery. Change the setting and try again. Omit `--stream` to wait for the complete answer. Add `--async` to either mode for the asynchronous client.
 
-Use a temporary SQLite database to keep a workshop conversation together. Change the room in the first prompt and check the answer to the second.
+## Search the web
 
-```shell
+The public search service receives the query. Sending the results back to the model can incur additional charges.
+
+```sh
+uv pip install ddgs
+python cookbook/90_models/cerebras_openai/tool_use.py --async --stream
+```
+
+[Tool use](tool_use.py) looks for an event in France. Check the date against the organizer's website. It accepts the same flags as the basic example. For a second task, run [oss_gpt.py](oss_gpt.py) to find two recent headlines. Compare their dates and links.
+
+## Add context
+
+[History](db.py) stores two turns in a temporary SQLite database. The second answer should recall the Cedar room at 10 am. Change the meeting details and rerun. Each run starts fresh.
+
+```sh
+uv pip install sqlalchemy
 python cookbook/90_models/cerebras_openai/db.py
 ```
 
-## Recipe search
+[Recipe search](knowledge.py) builds a temporary LanceDB index. Set `OPENAI_API_KEY` for the embedder. OpenAI receives the recipe and question and can charge for embeddings. Cerebras receives the question and retrieved text. Check for 11 minutes and lime zest after the heat is off.
 
-Set `OPENAI_API_KEY` for the OpenAI embedder. Embedding and model requests can incur charges. The script indexes a short curry recipe in a temporary LanceDB folder. Change the cooking time and check the answer.
-
-```shell
+```sh
+uv pip install openai lancedb
 python cookbook/90_models/cerebras_openai/knowledge.py
 ```
 
-## Search with GPT-OSS
+## Validate a result
 
-Use the OpenAI-compatible Cerebras endpoint to find two recent headlines from France. The search tool sends queries to a web search service. Compare the dates with the linked sources, then try another country.
+[Structured output](structured_output.py) asks for a movie pitch with JSON Schema and checks the result with Pydantic. Inspect the characters and storyline.
 
-```shell
-uv pip install ddgs
-python cookbook/90_models/cerebras_openai/oss_gpt.py
+```sh
+python cookbook/90_models/cerebras_openai/structured_output.py
 ```

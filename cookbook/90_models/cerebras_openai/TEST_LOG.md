@@ -1,5 +1,20 @@
 # TEST_LOG
 
+## 2026-12-24 · Offline request checks
+
+**Status:** PASS in development and demo environments.
+
+**Description:** Imported each script without credentials. Imports wrote no files and printed nothing. Intercepted SDK requests before transmission and returned simulated responses. Loaded cached Cerebras SDKs (2.0.0 and 1.91.0). Demo checks used the development LanceDB package.
+
+**Result:** Checked the OpenAI-compatible Cerebras endpoint, model IDs and response handling. Live access, pricing, model availability and answer quality remain unverified.
+
+- [basic.py](basic.py) sent one request per invocation with all four combinations of sync, async and streaming.
+- [tool_use.py](tool_use.py) handled a tool call in all four modes and returned simulated search results to the model.
+- [oss_gpt.py](oss_gpt.py) completed a second search task with a simulated tool result.
+- [db.py](db.py) reused the meeting details in a second request. Each run started with fresh SQLite storage.
+- [knowledge.py](knowledge.py) indexed and retrieved the recipe twice using temporary LanceDB stores and simulated OpenAI embeddings.
+- [structured_output.py](structured_output.py) parsed valid movie data and surfaced invalid responses.
+
 ## 2026-12-24 · Offline provider examples
 
 Imported each script without credentials and ran it twice with fixtures in both Python environments. No live requests. The OpenAI client serialized requests and received simulated HTTP responses. Repeated with the locally cached native SDK (Cerebras 2.0.0 and 1.91.0) in place of import stand-ins.
