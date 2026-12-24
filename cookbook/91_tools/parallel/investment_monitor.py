@@ -1,77 +1,49 @@
-"""
-Monitor API — Investment Tracking
-=================================
+"""Choose an existing investment monitor and read its latest events."""
 
-Track funding announcements, M&A activity, and market movements.
+import json
+from argparse import ArgumentParser
+from os import environ
 
-USE CASES:
-- Startup funding rounds (Series A, B, C, etc.)
-- M&A announcements and acquisitions
-- IPO filings and market debuts
-- Earnings releases and guidance changes
-
-Monitors run on a schedule and detect NEW information.
-Each event includes confidence scores and source citations.
-
-Prerequisites:
-- pip install parallel-web
-- export PARALLEL_API_KEY=<your-api-key>
-"""
-
-from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
-from agno.tools.parallel import ParallelTools
-
-# =============================================================================
-# INVESTMENT MONITOR CONFIGURATION
-# =============================================================================
-
-# Daily funding tracker — catches most announcements
-funding_monitor = ParallelTools(
-    enable_search=False,
-    enable_extract=False,
-    enable_monitor=True,
-    default_monitor_frequency="1d",
-    default_monitor_processor="base",
-)
-
-# Hourly M&A tracker — for time-sensitive deals
-ma_monitor = ParallelTools(
-    enable_search=False,
-    enable_extract=False,
-    enable_monitor=True,
-    default_monitor_frequency="1h",
-    default_monitor_processor="lite",
-)
-
-# =============================================================================
-# INVESTMENT TRACKING AGENT
-# =============================================================================
-
-investment_agent = Agent(
-    model=OpenAIResponses(id="gpt-5.4"),
-    tools=[funding_monitor],
-    markdown=True,
-    instructions="""You track investment activity. Available actions:
-    - create_monitor(query): Start tracking a topic
-    - list_monitors(): See all active monitors
-    - get_monitor_events(monitor_id): Get detected changes
-    - get_monitor(monitor_id): Get monitor details
-    - cancel_monitor(monitor_id): Stop tracking
-
-    Use natural language queries like:
-    "AI startup Series A and B funding announcements"
-    NOT keyword searches like "AI AND funding AND Series"
-    """,
-)
-
-# =============================================================================
-# RUN
-# =============================================================================
 if __name__ == "__main__":
-    # Create a funding monitor
-    investment_agent.print_response(
-        "Create a monitor to track AI startup funding announcements. "
-        "Focus on Series A, B, and C rounds.",
-        stream=True,
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--events",
+        metavar="MONITOR_ID",
+        help="Read the latest five events from one monitor.",
     )
+    args = parser.parse_args()
+
+    if not environ.get("PARALLEL_API_KEY"):
+        raise SystemExit("Set PARALLEL_API_KEY before running this example.")
+
+    from agno.tools.parallel import ParallelTools
+
+    tools = ParallelTools(
+        enable_search=False, enable_extract=False, enable_monitor=True
+    )
+    if args.events:
+        response = json.loads(tools.get_monitor_events(args.events, limit=5))
+    else:
+        response = json.loads(tools.list_monitors())
+
+    if "error" in response:
+        raise SystemExit(response["error"])
+    if args.events:
+        print(
+            json.dumps(response["events"], indent=2)
+            if response["events"]
+            else "No changes reported yet."
+        )
+    else:
+        for monitor in response["monitors"]:
+            print(
+                monitor["monitor_id"],
+                monitor.get("query", monitor["type"]),
+                monitor["status"],
+            )
+        if response["monitors"]:
+            print("Choose a monitor and run again with --events MONITOR_ID.")
+        else:
+            print("No monitors found in this account.")
+    if response["has_more"]:
+        print("Showing only the first page of results.")
