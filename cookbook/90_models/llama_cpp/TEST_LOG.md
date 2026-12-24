@@ -30,3 +30,12 @@ A Python 3.12 check used `runpy.run_path` to import each file and execute its ma
 **Description:** Imported the script and used scripted replies in isolated development and demo interpreters. Both environments loaded the provider adapter. Intercepted SDK requests in the demo environment confirmed a JSON Schema format. A simulated HTTP 404 propagated.
 
 **Result:** A valid movie script printed as JSON. Incomplete fields and simulated model failures raised errors. Live model access and provider behavior remain unverified.
+
+## 2026-12-24 · Provider guide checks
+
+**PASS offline** in development and demo environments. Each file imported in a fresh process without credentials or optional model packages. Available `--help` commands also ran. Real Agno adapters and OpenAI clients used simulated HTTP responses with network access blocked. No model was downloaded and no server was started.
+
+| Script | Status | Observation |
+| --- | --- | --- |
+| `basic.py` | PASS | Checked streaming and non-streaming responses, a custom model and port on loopback, and both out-of-range port errors. |
+| `structured_output.py` | PASS | Checked JSON schema mode and the typed movie pitch. Missing fields raised an error. |
