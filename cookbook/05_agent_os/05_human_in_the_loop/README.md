@@ -41,7 +41,7 @@ matching HTTP continuation client behind `--demo`.
 
 ## Try both review outcomes
 
-Run one server at a time. Each command below uses its own local session. Stop a server with Ctrl+C before starting another. Both examples keep session data in SQLite under `tmp/`.
+Run one server at a time. Each command below uses its own local session. Stop a server with Ctrl+C before starting another. These examples keep session data in SQLite under `tmp/`.
 
 ### Review a release without a model
 
@@ -58,6 +58,14 @@ python cookbook/05_agent_os/05_human_in_the_loop/audit_record.py
 ```
 
 In a second terminal, run the same file with `--demo` to decline or `--approve` to accept. Each command uses paid model calls. Only a single request for the simulated search key can be approved. No key changes. Compare the two records in `tmp/agent_os_audit_approval.db` or look for `rejected` and `approved` in the terminal.
+
+### Resolve a required deployment approval
+
+```bash
+python cookbook/05_agent_os/05_human_in_the_loop/with_approval_record.py
+```
+
+In a second terminal, run the same file with `--demo` to reject the simulated deployment or `--approve` to allow it. The client checks that the proposed service is billing and the version is 2.4.1. It resolves that specific approval and then continues the run. Model calls can incur charges. No deployment happens. The approval remains in `tmp/agent_os_required_approval.db`.
 
 ## Run an example
 

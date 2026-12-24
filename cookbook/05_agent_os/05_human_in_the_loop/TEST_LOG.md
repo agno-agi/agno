@@ -1,5 +1,15 @@
 # Test Log: 05_human_in_the_loop
 
+### with_approval_record.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/05_agent_os/05_human_in_the_loop/with_approval_record.py`. Start the local server. Use `--demo` in another terminal to reject the simulated deployment or `--approve` to approve.
+
+**Result:** In both environments the loopback server persisted each decision and continued the matching run. Only approval ran the simulated billing 2.4.1 tool. A different service and a different version stayed pending. Six model responses were intercepted per environment. No live model or deployment calls.
+
+---
+
 ### audit_record.py
 
 **Status:** PASS (offline, 24 December 2026)
