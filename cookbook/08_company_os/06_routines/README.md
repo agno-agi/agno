@@ -2,7 +2,10 @@
 
 - [On demand](#review-release-notes-on-demand) uses an agent you configure.
 - [Weekly review](#review-a-goal-on-a-schedule) uses Mini Agent on a schedule.
-  Start one server at a time. Each uses its own SQLite file.
+- [Bounded intake](#accept-one-task-from-a-release-review) uses two workflows.
+
+Start one server at a time. The first two use SQLite and OpenAI.
+Bounded intake needs PostgreSQL and runs locally without a model.
 
 ## Review release notes on demand
 

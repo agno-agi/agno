@@ -1,5 +1,17 @@
 # Customer feedback cookbook test log
 
+## 24 December 2026
+
+### company_os.py
+
+**Status:** PASS for offline startup and restart
+
+**Description:** Tested the local entry point in a temporary copy of the example with the server launcher intercepted and model calls blocked. Used isolated PostgreSQL 18 and entered the real application lifespan twice.
+
+**Result:** A single Customer Feedback Goal, the feedback Source and the review Routine persisted after restart. Feedback Analyst was listed. The Routine retained manual acceptance and the initial backlog was empty. Live feedback review, the UI and model-generated briefs remain untested.
+
+---
+
 ## 2026-11-24
 
 ### company_os.py — startup after Product was renamed to Goal

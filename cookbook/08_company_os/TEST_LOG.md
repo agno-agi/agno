@@ -14,5 +14,6 @@
 | [Queue and ownership](04_tasks/TEST_LOG.md) | PASS | Isolated PostgreSQL with SQLite and PostgreSQL records |
 | [Bounded intake](06_routines/TEST_LOG.md) | PASS | Loopback HTTP, scheduled pickup and PostgreSQL |
 | [Review a release](06_routines/TEST_LOG.md) | PASS | Local HTTP, SQLite and one live OpenAI review |
+| [Feedback applications](10_examples/TEST_LOG.md) | PASS for offline setup and restart | PostgreSQL, no live model |
 | [Weekly review](06_routines/TEST_LOG.md) | PASS | Local pause, resume and restart without model calls |
 | [Manage a playbook](09_files/TEST_LOG.md) | PASS | Offline SQLite and aiosqlite |
