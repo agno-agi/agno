@@ -92,13 +92,13 @@ Every container gets its own bearer token, generated at create, delivered throug
 
 With `runtime_port` set, the container's main process is a supervisor (`python -m agno.sandbox.runtime supervise`) under Docker's init. It runs the HTTP server as a child and restarts it with backoff if it exits; workers run detached, so a server crash does not touch a turn, and the host sees at most a short gap that the cursor-based reconnect absorbs. `SIGTERM`, which Docker sends on `stop`, ends the server and the supervisor.
 
-Use a disposable Docker environment with the local sandbox image. The script creates two temporary sandboxes in sequence and deliberately interrupts the first runtime. Polling gives up after a minute and cleanup runs on failure.
+Use Docker and the local sandbox image to watch a handoff between two readers. No model key is needed. If the default subnet overlaps an existing network, set `AGNO_SANDBOX_SUBNET` to an unused range.
 
 ```bash
 .venv/bin/python cookbook/06_coding_agents/sandbox/docker/runtime_resilience.py
 ```
 
-The example prints every event as it arrives with its cursor and elapsed time. It runs a fixture turn and shows the variables the turn could see, with the token absent; starts a turn that streams eight events over four seconds, kills the server with `SIGKILL` after the second one, and shows the host's polls failing for a few hundred milliseconds, the supervisor bringing the server back, and the remaining events arriving from the same cursor with nothing missing or repeated; then forces a control request on the exec transport to time out and shows the container still running and the turn still finishing.
+The first reader saves its cursor after receiving events. A second reader uses that cursor to pick up the same execution. Look for the remaining steps and a completion status. A fast turn may finish on the first read. The example uses a fresh namespace and requests cleanup of its container and isolated network on exit.
 
 Without `runtime_port`, `rpc` falls back to exec with the rule of a control request: a failed or lost reply raises and leaves compute alone, never stopping the container, since start and poll exit on their own and are idempotent. Arbitrary `exec` keeps its stop-on-uncertainty rule. `runtime_port` and `runtime_host` are part of the generation's config digest, so changing them, including flipping a default, makes `create` refuse every live generation; treat such a change as a migration that drains sessions rather than a rolling deploy.
 
@@ -116,7 +116,7 @@ Without `runtime_port`, `rpc` falls back to exec with the rule of a control requ
 
 ## Reconnectable runtime journal
 
-Build the runtime from public package sources only, then run a deterministic fixture:
+Build the runtime from public package sources and run the fixture. The example discards the first reply to a start request, then sends the same request again. Look for the recovered greeting and one run ID in the execution log. The optional integration tests also exercise server restarts, token handling and lost replies.
 
 ```bash
 .venv/bin/python cookbook/06_coding_agents/sandbox/build_image.py --tag agno-sandbox:local

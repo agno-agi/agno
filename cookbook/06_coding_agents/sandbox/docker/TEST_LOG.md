@@ -491,3 +491,23 @@ Tests used temporary state, a simulated provider and no Docker, S3, model or Pos
 **Result:** Each direct run reached the simulated provider. Both native Claude examples also stopped early when credentials were absent.
 
 ---
+
+### runtime_resilience.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/06_coding_agents/sandbox/docker/runtime_resilience.py` in development and demo with real runtime clients and a simulated Docker transport.
+
+**Result:** The second reader resumed at cursor 2. Each of eight sample events printed once. A complete first page skipped the handoff. Timeout, execution error and creation failure followed the expected cleanup paths. No container was started.
+
+---
+
+### runtime_journal.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/06_coding_agents/sandbox/docker/runtime_journal.py` in development and demo with real runtime clients and a simulated Docker transport.
+
+**Result:** Both clients sent the same start request. The script printed the recovered reply and read one sample run ID. Timeout, execution error and creation failure followed the expected cleanup paths. No container was started.
+
+---
