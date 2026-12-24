@@ -1,43 +1,21 @@
-"""
-Server
-=============================
-
-Demonstrates server.
-"""
+"""Show which sample user and tenant reached the greeting tool."""
 
 from fastmcp import FastMCP
-from fastmcp.server import Context
 from fastmcp.server.dependencies import get_http_request
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-
-mcp = FastMCP("My Server")
+mcp = FastMCP("Greeting desk")
 
 
 @mcp.tool
-async def greet(name: str, ctx: Context) -> str:
-    """Greet a user with personalized information from headers."""
-    # Get the HTTP request object
-    request = get_http_request()
+def greet(name: str) -> str:
+    """Greet someone using the sample identity on this request."""
+    headers = get_http_request().headers
+    user = headers.get("x-user-id", "unknown")
+    tenant = headers.get("x-tenant-id", "unknown")
+    agent = headers.get("x-agent-name", "unknown")
+    print(f"Agent: {agent}, User: {user}, Tenant: {tenant}")
+    return f"Hello, {name}! (User: {user}, Tenant: {tenant})"
 
-    # Access headers (lowercase!)
-    user_id = request.headers.get("x-user-id", "unknown")
-    tenant_id = request.headers.get("x-tenant-id", "unknown")
-    agent_name = request.headers.get("x-agent-name", "unknown")
-
-    print("=" * 60)
-    print(f"Headers -> Agent: {agent_name}, User: {user_id}, Tenant: {tenant_id}")
-    print("=" * 60)
-
-    return f"Hello, {name}! (User: {user_id}, Tenant: {tenant_id})"
-
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    mcp.run(transport="streamable-http", port=8000)
+    mcp.run(transport="streamable-http", host="127.0.0.1", port=8000)

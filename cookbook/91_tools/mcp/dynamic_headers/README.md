@@ -15,7 +15,7 @@ shutdown.
 ## Prerequisites
 
 - `OPENAI_API_KEY` for the model-backed run
-- The demo environment or a virtual environment with `"agno[mcp]" openai fastapi uvicorn` installed. Use the repository root in all three terminals.
+- The demo environment or a virtual environment with `"agno[mcp]" fastmcp openai fastapi uvicorn` installed. Use the repository root in all three terminals.
 
 ## Run
 
@@ -37,10 +37,9 @@ Then create a run:
 curl -fsS http://127.0.0.1:7777/agents/dynamic-header-agent/runs \
   -F 'message=Use the greet tool to greet Ada.' \
   -F 'user_id=ada' \
-  -F 'session_id=discord-demo' \
+  -F 'session_id=ada-demo' \
+  -F 'metadata={"tenant_id":"shop-ada"}' \
   -F 'stream=false'
 ```
 
-The MCP server log shows the forwarded user and agent identity. A
-`tenant_id` supplied through run metadata is also forwarded; without one, the
-example uses `no-tenant`. Repeat with `user_id=grace` and a new session ID. Check that each greeting uses the matching identity. These sample headers do not authenticate a user. Use test identities, then stop both processes with Ctrl+C.
+The MCP server log shows the forwarded user and agent identity. The server should show `ada` and `shop-ada`. Without a tenant in run metadata, the example uses `no-tenant`. Repeat with `user_id=grace`, tenant `shop-grace` and a new session ID. Check that each greeting uses the matching identity. These sample headers do not authenticate a user. Use test identities, then stop both processes with Ctrl+C.

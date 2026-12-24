@@ -1,5 +1,25 @@
 # Test Log: Dynamic MCP Headers
 
+### client.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/91_tools/mcp/dynamic_headers/client.py`. Send two non-streaming requests through the AgentOS app with distinct sample users, sessions and tenants.
+
+**Result:** Both environments returned HTTP 200 twice with scripted model responses. The greeting for each user included only the matching tenant. Discovery used anonymous defaults and shutdown cleared the per-run sessions.
+
+---
+
+### server.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/91_tools/mcp/dynamic_headers/server.py`. Read the forwarded headers in a FastMCP greeting tool.
+
+**Result:** A real loopback service received Ada and Grace with their own sample shop names in both environments. No external requests ran.
+
+---
+
 ## 24 December 2026
 
 The header checks ran in both environments. The loopback run used the development environment with scripted model responses.
