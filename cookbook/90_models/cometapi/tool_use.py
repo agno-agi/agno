@@ -1,48 +1,30 @@
-"""
-Cometapi Tool Use
-=================
-
-Cookbook example for `cometapi/tool_use.py`.
-"""
+"""Find the Python tutorial with web search through CometAPI."""
 
 import asyncio
+from argparse import ArgumentParser
 
-from agno.agent import Agent
-from agno.models.cometapi import CometAPI
-from agno.tools.websearch import WebSearchTools
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=CometAPI(id="gpt-5-mini"),
-    tools=[WebSearchTools()],
-    markdown=True,
-)
-
-# Print the response in the terminal
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Sync ---
-    agent.print_response("What is the latest price about BTCUSDT on Binance?")
-
-    # --- Sync + Streaming ---
-    agent.print_response(
-        "What's the current weather in Tokyo and what are some popular tourist attractions there?",
-        stream=True,
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--stream", action="store_true", help="Print the answer as it arrives."
     )
-
-    # --- Async ---
-    asyncio.run(agent.aprint_response("What's the latest news about AI?"))
-
-    # --- Async + Streaming ---
-    asyncio.run(
-        agent.aprint_response(
-            "Search for the latest developments in quantum computing and summarize them",
-            stream=True,
-        )
+    parser.add_argument(
+        "--async", dest="use_async", action="store_true", help="Use the async client."
     )
+    args = parser.parse_args()
+
+    from agno.agent import Agent
+    from agno.models.cometapi import CometAPI
+    from agno.tools.websearch import WebSearchTools
+
+    agent = Agent(
+        model=CometAPI(id="gpt-5-mini"),
+        tools=[WebSearchTools(enable_news=False)],
+    )
+    prompt = (
+        "Find the official Python tutorial with web_search. Give me its title and URL."
+    )
+    if args.use_async:
+        asyncio.run(agent.aprint_response(prompt, stream=args.stream))
+    else:
+        agent.print_response(prompt, stream=args.stream)
