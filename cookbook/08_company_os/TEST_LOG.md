@@ -8,3 +8,4 @@
 | [Manage Goals](02_goals/TEST_LOG.md) | PASS | Offline SQLite |
 | [Manage Projects](03_projects/TEST_LOG.md) | PASS | Offline SQLite |
 | [Review a release](06_routines/TEST_LOG.md) | PASS | Local HTTP, SQLite and one live OpenAI review |
+| [Weekly review](06_routines/TEST_LOG.md) | PASS | Local pause, resume and restart without model calls |

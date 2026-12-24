@@ -425,7 +425,7 @@ so an attempt that ran on 3.2.0 can bring its pages back.
 
 ## Weekly Mini Agent review
 
-`10_weekly_goal_review.py` declares a Company Routine with no executor, so
+[The weekly review](../../08_company_os/06_routines/weekly_review.py) declares a Company Routine with no executor, so
 it runs on Mini Agent. Naming `executor_type="agent"`, `executor_id="miniagent"` does
 the same. It reads Sources and existing work, proposes only evidence-backed
 Backlog Tasks, and updates status without accepting work. Mini Agent is a
@@ -442,19 +442,11 @@ person cannot chat with it: it refuses every run that is not a Company Routine
 or a Company Task. Super Agent refuses a run with Routine authority,
 and a Routine that names Super Agent or any other framework ID is refused.
 
-Check both configurations without model calls or an active scheduler:
-
-```bash
-.venv/bin/python cookbook/05_agent_os/30_company/10_weekly_goal_review.py --check
-.venv/bin/python cookbook/05_agent_os/30_company/10_weekly_goal_review.py --check --with-os-manager
-```
-
-Start the local server with `--enable-weekly-review` to opt in to Monday reviews
-at 09:00 `Europe/London`. Use `--source /absolute/path/to/docs.md` to select a
-local Source, and `--with-os-manager` to serve Super Agent alongside it. Scheduled runs require
-provider credentials and incur model usage. Automatic acceptance remains off.
-Omitting the opt-in flag creates no new Routine; it does not remove a previously
-saved schedule. Pause an existing Routine through its Company API/UI control.
+Use the [weekly review instructions](../../08_company_os/06_routines/#review-a-goal-on-a-schedule)
+to start the local server, inspect the paused Routine and enable Monday
+reviews at 09:00 Europe/London. The saved schedule survives restarts.
+The lesson also shows how to use a different source or serve Super Agent.
+Scheduled model calls require credentials and may incur charges.
 
 The example uses SQLite and no authentication for local development. For an
 authorized deployment, use PostgreSQL. Declare a service account as shown above, or
@@ -1342,7 +1334,7 @@ and table names if you configured a custom database schema or Goals table.
 | File | Demonstrates |
 | --- | --- |
 | `07_heartbeat.py` | Code-declared Goals, a reader Source, an Intake Skill, scheduler rows and duplicate-free scans without a model call. |
-| `11_disabled_routine.py` | A visible, initially disabled Routine that a human enables through the API used by the UI; activation survives restart. |
+| [Paused weekly review](../../08_company_os/06_routines/#review-a-goal-on-a-schedule) | A visible, initially disabled Routine that a human enables through the API used by the UI; activation survives restart. |
 
 Import `Goal`, `Source` and `Routine` from `agno.goals` and pass `goals=[...]` to
 `AgentOS`. You can also declare them in YAML. Choose one place for declarations.

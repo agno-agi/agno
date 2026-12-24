@@ -10,8 +10,9 @@ Each example runs independently from the repository root.
 | [Manage Goals](02_goals/) | List by owner, archive and restore | Temporary SQLite |
 | [Manage Projects](03_projects/) | Publish an updated guide | Temporary SQLite |
 | [Review a release](06_routines/) | Turn sample release notes into a proposed task | Local SQLite and OpenAI for a review |
+| [Schedule a weekly review](06_routines/#review-a-goal-on-a-schedule) | Enable a paused Routine and keep the schedule across restarts | Local SQLite and OpenAI for a review |
 
-Use the [demo setup](../../scripts/demo_setup.sh) for all four lessons.
+Use the [demo setup](../../scripts/demo_setup.sh) for all five lessons.
 For the two console scripts, Agno and SQLAlchemy suffice.
 To run both console scripts together, use the [cookbook runner](../scripts/README.md).
 
