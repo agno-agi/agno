@@ -1,111 +1,46 @@
-"""
-Parser Model
-============
+"""Use a parser model to turn a park itinerary into a typed trip plan."""
 
-Demonstrates parser-model assisted team output parsing into rich schemas.
-"""
-
-import random
-from typing import List
-
-from agno.agent import Agent, RunOutput
-from agno.models.openai import OpenAIResponses
+from agno.agent import Agent
 from agno.team import Team
 from pydantic import BaseModel, Field
-from rich.pretty import pprint
 
 
-class NationalParkAdventure(BaseModel):
-    park_name: str = Field(..., description="Name of the national park")
-    best_season: str = Field(
-        ...,
-        description="Optimal time of year to visit this park (e.g., 'Late spring to early fall')",
-    )
-    signature_attractions: List[str] = Field(
-        ...,
-        description="Must-see landmarks, viewpoints, or natural features in the park",
-    )
-    recommended_trails: List[str] = Field(
-        ...,
-        description="Top hiking trails with difficulty levels (e.g., 'Angel's Landing - Strenuous')",
-    )
-    wildlife_encounters: List[str] = Field(
-        ..., description="Animals visitors are likely to spot, with viewing tips"
-    )
-    photography_spots: List[str] = Field(
-        ...,
-        description="Best locations for capturing stunning photos, including sunrise/sunset spots",
-    )
-    camping_options: List[str] = Field(
-        ..., description="Available camping areas, from primitive to RV-friendly sites"
-    )
-    safety_warnings: List[str] = Field(
-        ..., description="Important safety considerations specific to this park"
-    )
-    hidden_gems: List[str] = Field(
-        ..., description="Lesser-known spots or experiences that most visitors miss"
-    )
-    difficulty_rating: int = Field(
-        ...,
-        ge=1,
-        le=5,
-        description="Overall park difficulty for average visitor (1=easy, 5=very challenging)",
-    )
-    estimated_days: int = Field(
-        ...,
-        ge=1,
-        le=14,
-        description="Recommended number of days to properly explore the park",
-    )
-    special_permits_needed: List[str] = Field(
-        default=[],
-        description="Any special permits or reservations required for certain activities",
-    )
+class Trail(BaseModel):
+    name: str
+    difficulty: str
 
 
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
-itinerary_planner = Agent(
-    name="Itinerary Planner",
-    model=OpenAIResponses(id="gpt-5.2"),
-    description="You help people plan amazing national park adventures and provide detailed park guides.",
+class TripPlan(BaseModel):
+    park_name: str
+    best_season: str
+    recommended_trails: list[Trail]
+    estimated_days: int = Field(ge=1, le=14)
+
+
+planner = Agent(
+    name="Planner",
+    model="openai:gpt-6.1-terra",
+    role="Suggest two short trails with difficulty levels and a realistic trip length.",
+)
+weather = Agent(
+    name="Weather",
+    model="openai:gpt-6.1-terra",
+    role="Recommend a season based on typical weather at the park.",
+)
+team = Team(
+    model="openai:gpt-6.1-terra",
+    members=[planner, weather],
+    instructions="Ask both members for suggestions and draft an itinerary.",
+    parser_model="openai:gpt-5-mini",
+    output_schema=TripPlan,
 )
 
-weather_expert = Agent(
-    name="Weather Expert",
-    model=OpenAIResponses(id="gpt-5.2"),
-    description="You are a weather expert and can provide detailed weather information for a given location.",
-)
-
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
-national_park_expert = Team(
-    model=OpenAIResponses(id="gpt-5-mini"),
-    members=[itinerary_planner, weather_expert],
-    output_schema=NationalParkAdventure,
-    parser_model=OpenAIResponses(id="gpt-5-mini"),
-)
-
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    national_parks = [
-        "Yellowstone National Park",
-        "Yosemite National Park",
-        "Grand Canyon National Park",
-        "Zion National Park",
-        "Grand Teton National Park",
-        "Rocky Mountain National Park",
-        "Acadia National Park",
-        "Mount Rainier National Park",
-        "Great Smoky Mountains National Park",
-        "Rocky National Park",
-    ]
-
-    run: RunOutput = national_park_expert.run(
-        f"What is the best season to visit {national_parks[random.randint(0, len(national_parks) - 1)]}? Please provide a detailed one week itinerary for a visit to the park."
-    )
-    pprint(run.content)
+    result = team.run("Plan a first visit to Acadia National Park.")
+    result.raise_for_status()
+    plan = result.content
+    if not isinstance(plan, TripPlan):
+        raise ValueError("The parser could not turn the itinerary into a trip plan.")
+    print(f"{plan.park_name} in {plan.best_season}, {plan.estimated_days} days")
+    for trail in plan.recommended_trails:
+        print(f"- {trail.name} ({trail.difficulty})")

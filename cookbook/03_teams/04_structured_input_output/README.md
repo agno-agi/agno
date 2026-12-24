@@ -1,23 +1,34 @@
-# structured input output
+# Structured input and output for teams
 
-Examples for team workflows in structured_input_output.
+Start with one catalog note. The team normally returns an author. Ask for a book on the first run and watch the second call return the author without changing the team.
 
-## Prerequisites
+## Try it
 
-- Load environment variables (for example, OPENAI_API_KEY) via direnv allow.
-- Use .venvs/demo/bin/python to run cookbook examples.
-- Some examples require additional services (for example PostgreSQL, LanceDB, or Infinity server) as noted in file docstrings.
+Run from the repository root in an activated environment with `OPENAI_API_KEY` set. Each example can send multiple paid requests to OpenAI. Use sample data. The table lists other services the tools can contact.
 
-## Files
+```bash
+uv pip install -e libs/agno openai
+python cookbook/03_teams/04_structured_input_output/output_schema_override.py
+```
 
-- input_formats.py - Demonstrates input formats.
-- input_schema.py - Demonstrates input schema.
-- json_schema_output.py - Demonstrates json schema output.
-- expected_output.py - Demonstrates expected_output for Team outputs.
-- output_model.py - Demonstrates output model.
-- output_schema_override.py - Demonstrates output schema override.
-- parser_model.py - Demonstrates parser model.
-- pydantic_input.py - Demonstrates pydantic input.
-- pydantic_output.py - Demonstrates pydantic output.
-- response_as_variable.py - Demonstrates response as variable.
-- structured_output_streaming.py - Demonstrates structured output streaming.
+Change the publication year in the note. Look for the new year in the book line and the same age in the author line.
+
+## Choose an example
+
+Install `ddgs` for web search or `yfinance` for Yahoo Finance. The parser and output model examples use `gpt-5-mini` for the second model. All examples use `gpt-6.1-terra` for the team leader.
+
+| Example | What to try | Other services |
+| --- | --- | --- |
+| [Input formats](input_formats.py) | Add `strings` to send two strings or `conversation` to ask a follow-up. | None |
+| [Pydantic input](pydantic_input.py) | Pass a typed request directly to the researcher. | Hacker News |
+| [Input schema](input_schema.py) | Validate a dictionary before broadcasting. Use `--model-input` to construct the model first. | Hacker News and web search |
+| [Expected output](expected_output.py) | Ask for three sections in plain text. | None |
+| [Schema override](output_schema_override.py) | Change the schema for just one team run. | None |
+| [Pydantic output](pydantic_output.py) | Read named fields from a typed report. | Web search |
+| [JSON schema](json_schema_output.py) | Read the same fields as dictionary keys. | Web search |
+| [Routed responses](response_as_variable.py) | Format each member's result by type. Pass `AAPL MSFT` to run two requests per symbol. | Yahoo Finance |
+| [Structured streaming](structured_output_streaming.py) | Read the nested report on completion. Use `--async` for the async stream. | Yahoo Finance |
+| [Parser model](parser_model.py) | Extract trail details from an itinerary. | None |
+| [Output model](output_model.py) | Give the final writing model its own instructions. | Web search |
+
+For a validation failure you can try without sending a request, set `max_sources` to 2 in [input_schema.py](input_schema.py). The allowed range is 3 to 20.

@@ -1,83 +1,39 @@
-"""
-Pydantic Input
-==============
-
-Demonstrates passing validated Pydantic models as team inputs.
-"""
-
-from typing import List
+"""Pass a Pydantic research request directly to a Hacker News researcher."""
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
 from agno.team import Team
 from agno.tools.hackernews import HackerNewsTools
 from pydantic import BaseModel, Field
 
 
 class ResearchTopic(BaseModel):
-    """Structured research topic with specific requirements."""
-
-    topic: str = Field(description="The main research topic")
-    focus_areas: List[str] = Field(description="Specific areas to focus on")
-    target_audience: str = Field(description="Who this research is for")
-    sources_required: int = Field(description="Number of sources needed", default=5)
+    topic: str
+    focus_areas: list[str]
+    target_audience: str
+    sources_required: int = Field(default=3, ge=1)
 
 
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
-hackernews_agent = Agent(
-    name="Hackernews Agent",
-    model=OpenAIResponses(id="gpt-5-mini"),
+researcher = Agent(
+    name="Researcher",
+    model="openai:gpt-6.1-terra",
     tools=[HackerNewsTools()],
-    role="Extract key insights and content from Hackernews posts",
-    instructions=[
-        "Search Hacker News for relevant articles and discussions",
-        "Extract key insights and summarize findings",
-        "Focus on high-quality, well-discussed posts",
-    ],
+    role="Look for relevant links among the top Hacker News stories.",
 )
-
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
 team = Team(
-    name="Hackernews Research Team",
-    model=OpenAIResponses(id="gpt-5-mini"),
-    members=[hackernews_agent],
+    model="openai:gpt-6.1-terra",
+    members=[researcher],
     determine_input_for_members=False,
-    instructions=[
-        "Conduct thorough research based on the structured input",
-        "Address all focus areas mentioned in the research topic",
-        "Tailor the research to the specified target audience",
-        "Provide the requested number of sources",
-    ],
     show_members_responses=True,
+    instructions="""\
+Give the request to the researcher, then write a digest for the target audience.
+Include links. If there are too few matches, say how many you found.
+""",
 )
 
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    research_request = ResearchTopic(
-        topic="AI Agent Frameworks",
-        focus_areas=[
-            "AI Agents",
-            "Framework Design",
-            "Developer Tools",
-            "Open Source",
-        ],
-        target_audience="Software Developers and AI Engineers",
-        sources_required=7,
+    request = ResearchTopic(
+        topic="Developer tools",
+        focus_areas=["Open source", "Testing"],
+        target_audience="Python developers",
     )
-
-    team.print_response(input=research_request)
-
-    alternative_research = ResearchTopic(
-        topic="Distributed Systems",
-        focus_areas=["Microservices", "Event-Driven Architecture", "Scalability"],
-        target_audience="Backend Engineers",
-        sources_required=5,
-    )
-
-    team.print_response(input=alternative_research)
+    team.print_response(request, stream=True)

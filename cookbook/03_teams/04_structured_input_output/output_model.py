@@ -1,36 +1,25 @@
-"""
-Output Model
-============
-
-Demonstrates setting a dedicated model for final team response generation.
-"""
+"""Use a separate model to write an itinerary from the team's research."""
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
 from agno.team import Team
 from agno.tools.websearch import WebSearchTools
 
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
-itinerary_planner = Agent(
-    name="Itinerary Planner",
-    model=OpenAIResponses(id="gpt-5.2"),
-    description="You help people plan amazing vacations. Use the tools at your disposal to find latest information about the destination.",
+planner = Agent(
+    name="Planner",
+    model="openai:gpt-6.1-terra",
     tools=[WebSearchTools()],
+    role="Search for two nearby Paris sights and find their official visitor pages.",
+)
+team = Team(
+    model="openai:gpt-6.1-terra",
+    members=[planner],
+    instructions="Ask the planner to find two stops and their visitor links.",
+    output_model="openai:gpt-5-mini",
+    output_model_prompt="""\
+Turn the planner's findings into a short walking itinerary.
+List each stop with its visitor link and give one tip for the walk.
+""",
 )
 
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
-travel_expert = Team(
-    model=OpenAIResponses(id="gpt-5-mini"),
-    members=[itinerary_planner],
-    output_model=OpenAIResponses(id="gpt-5-mini"),
-)
-
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    travel_expert.print_response("Plan a summer vacation in Paris", stream=True)
+    team.print_response("Plan a summer morning near the Louvre.", stream=True)

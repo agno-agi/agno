@@ -1,3 +1,168 @@
+# Test log
+
+## 2026-12-24 · Structured team inputs and outputs
+
+Offline checks in the development and demo environments used temporary directories and blocked network access. Model and external data responses were local fixtures. Live provider responses, data freshness and service access remain unverified. Imports made no requests. Ruff, scoped mypy and the folder pattern check passed. The focused team tests passed in both environments (55 tests each). The commands below identify the entry points replayed offline. Running them directly can incur charges.
+
+### output_schema_override.py
+
+**Status:** PASS (offline)
+
+**Description:** Catalog a book and its author from one note.
+
+```bash
+python cookbook/03_teams/04_structured_input_output/output_schema_override.py
+```
+
+**Result:** The book call printed the title, year and author. The following call returned an Author without resetting the team.
+
+---
+
+### expected_output.py
+
+**Status:** PASS (offline)
+
+**Description:** Turn incident notes into a three-part handoff.
+
+```bash
+python cookbook/03_teams/04_structured_input_output/expected_output.py
+```
+
+**Result:** The request included all three section titles and the team streamed an answer after delegation.
+
+---
+
+### input_formats.py
+
+**Status:** PASS (offline)
+
+**Description:** Compare a message dictionary, two strings and a short conversation.
+
+```bash
+python cookbook/03_teams/04_structured_input_output/input_formats.py
+python cookbook/03_teams/04_structured_input_output/input_formats.py strings
+python cookbook/03_teams/04_structured_input_output/input_formats.py conversation
+```
+
+**Result:** The message became one user turn. The strings joined with a newline. Conversation mode kept the user, assistant and follow-up turns in order.
+
+---
+
+### input_schema.py
+
+**Status:** PASS (offline)
+
+**Description:** Check a dictionary or Pydantic model before a team broadcasts a research task.
+
+```bash
+python cookbook/03_teams/04_structured_input_output/input_schema.py
+python cookbook/03_teams/04_structured_input_output/input_schema.py --model-input
+```
+
+**Result:** Both dictionary and model inputs reached a broadcast with the same defaults. Both members used their tools. Invalid limits, depth and an empty topic list failed before any additional model request.
+
+---
+
+### pydantic_input.py
+
+**Status:** PASS (offline)
+
+**Description:** Give a Hacker News researcher the same validated brief as the team leader.
+
+```bash
+python cookbook/03_teams/04_structured_input_output/pydantic_input.py
+```
+
+**Result:** The delegated research request kept the original model fields. A local Hacker News fixture reached the researcher.
+
+---
+
+### parser_model.py
+
+**Status:** PASS (offline)
+
+**Description:** Read nested trail recommendations from a separate parser model.
+
+```bash
+python cookbook/03_teams/04_structured_input_output/parser_model.py
+```
+
+**Result:** After both members ran, the parser received the draft and the TripPlan schema. The script printed the season, trip length and nested trail details.
+
+---
+
+### output_model.py
+
+**Status:** PASS (offline)
+
+**Description:** Use a dedicated writing model for a walking itinerary.
+
+```bash
+python cookbook/03_teams/04_structured_input_output/output_model.py
+```
+
+**Result:** The planner used web search. The output model received the member result and writing prompt and its response appeared in the terminal.
+
+---
+
+### pydantic_output.py
+
+**Status:** PASS (offline)
+
+**Description:** Read a routed research response through named fields.
+
+```bash
+python cookbook/03_teams/04_structured_input_output/pydantic_output.py
+```
+
+**Result:** The leader routed to Prices, which used web search. The final StockReport supplied the company name, symbol and analysis.
+
+---
+
+### json_schema_output.py
+
+**Status:** PASS (offline)
+
+**Description:** Pass a JSON schema to a team and read the returned dictionary.
+
+```bash
+python cookbook/03_teams/04_structured_input_output/json_schema_output.py
+```
+
+**Result:** The leader and selected researcher both sent a strict JSON schema. The final content was a dictionary and the content type was dict.
+
+---
+
+### response_as_variable.py
+
+**Status:** PASS (offline)
+
+**Description:** Format a quote and a news update according to the responding member's type.
+
+```bash
+python cookbook/03_teams/04_structured_input_output/response_as_variable.py
+python cookbook/03_teams/04_structured_input_output/response_as_variable.py AAPL MSFT
+```
+
+**Result:** Both the single ticker and the two-ticker batch exercised the quote and news tools. The two member schemas produced distinct digest lines.
+
+---
+
+### structured_output_streaming.py
+
+**Status:** PASS (offline)
+
+**Description:** Use the team completion event to read nested price and news fields.
+
+```bash
+python cookbook/03_teams/04_structured_input_output/structured_output_streaming.py
+python cookbook/03_teams/04_structured_input_output/structured_output_streaming.py --async
+```
+
+**Result:** Sync and async team streams each printed progress once and showed both member results from the nested report on completion.
+
+---
+
 # Validation run 2026-02-15T00:46:30
 
 ### Pattern Check

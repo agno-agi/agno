@@ -1,17 +1,12 @@
-"""
-Structured Output Streaming
-===========================
-
-Demonstrates sync and async streaming with structured team outputs.
-"""
+"""Watch a research team work and read its typed report when the run completes."""
 
 import asyncio
+from argparse import ArgumentParser
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
+from agno.run.team import RunCompletedEvent, RunErrorEvent, RunStartedEvent
 from agno.team import Team
 from agno.tools.yfinance import YFinanceTools
-from agno.utils.pprint import apprint_run_response
 from pydantic import BaseModel
 
 
@@ -27,100 +22,61 @@ class CompanyAnalysis(BaseModel):
 
 
 class StockReport(BaseModel):
-    symbol: str
-    company_name: str
-    analysis: str
+    quote: StockAnalysis
+    news: CompanyAnalysis
 
 
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
-stock_searcher = Agent(
-    name="Stock Searcher",
-    model=OpenAIResponses(id="gpt-5-mini"),
+prices = Agent(
+    name="Prices",
+    model="openai:gpt-6.1-terra",
+    role="Look up a ticker's latest price and any analyst recommendations.",
+    tools=[YFinanceTools(enable_stock_price=True, enable_analyst_recommendations=True)],
     output_schema=StockAnalysis,
-    role="Searches the web for information on a stock.",
+)
+news = Agent(
+    name="News",
+    model="openai:gpt-6.1-terra",
+    role="Summarize recent company headlines and business updates.",
     tools=[
         YFinanceTools(
-            enable_stock_price=True,
-            enable_analyst_recommendations=True,
+            enable_stock_price=False, enable_company_info=True, enable_company_news=True
         )
     ],
-)
-
-company_info_agent = Agent(
-    name="Company Info Searcher",
-    model=OpenAIResponses(id="gpt-5-mini"),
-    role="Searches the web for information on a stock.",
     output_schema=CompanyAnalysis,
-    tools=[
-        YFinanceTools(
-            enable_stock_price=False,
-            enable_company_info=True,
-            enable_company_news=True,
-        )
-    ],
 )
-
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
 team = Team(
-    name="Stock Research Team",
-    model=OpenAIResponses(id="gpt-5-mini"),
-    members=[stock_searcher, company_info_agent],
+    model="openai:gpt-6.1-terra",
+    members=[prices, news],
     output_schema=StockReport,
-    markdown=True,
-    show_members_responses=True,
+    instructions="Ask both researchers for updates and combine their findings in one report.",
 )
+question = "Give me a brief report on NVDA."
 
 
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
-async def test_structured_streaming() -> None:
-    async_stream = team.arun(
-        "Give me a stock report for NVDA",
-        stream=True,
-        stream_events=True,
-    )
-
-    run_response = None
-    async for event_or_response in async_stream:
-        run_response = event_or_response
-
-    assert isinstance(run_response.content, StockReport)
-    print(f"Stock Symbol: {run_response.content.symbol}")
-    print(f"Company Name: {run_response.content.company_name}")
+def show_event(event):
+    if isinstance(event, RunStartedEvent):
+        print("Gathering price and news updates...")
+    elif isinstance(event, RunCompletedEvent):
+        report = event.content
+        if not isinstance(report, StockReport):
+            raise ValueError("The team could not produce a complete report.")
+        print(f"{report.quote.company_name} ({report.quote.symbol})")
+        print(report.quote.analysis)
+        print(report.news.analysis)
+    elif isinstance(event, RunErrorEvent):
+        raise RuntimeError(event.content)
 
 
-async def test_structured_streaming_with_arun() -> None:
-    await apprint_run_response(
-        team.arun(
-            input="Give me a stock report for AAPL",
-            stream=True,
-            stream_events=True,
-        )
-    )
+async def stream_report():
+    async for event in team.arun(question, stream=True, stream_events=True):
+        show_event(event)
 
 
 if __name__ == "__main__":
-    stream_generator = team.run(
-        "Give me a stock report for NVDA",
-        stream=True,
-        stream_events=True,
-    )
-
-    run_response = None
-    for event_or_response in stream_generator:
-        run_response = event_or_response
-
-    assert isinstance(run_response.content, StockReport)
-    print(
-        f"Response content is correctly typed as StockReport: {type(run_response.content)}"
-    )
-    print(f"Stock Symbol: {run_response.content.symbol}")
-    print(f"Company Name: {run_response.content.company_name}")
-
-    asyncio.run(test_structured_streaming())
-    asyncio.run(test_structured_streaming_with_arun())
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("--async", dest="use_async", action="store_true")
+    if parser.parse_args().use_async:
+        asyncio.run(stream_report())
+    else:
+        for event in team.run(question, stream=True, stream_events=True):
+            show_event(event)
