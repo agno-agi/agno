@@ -1,84 +1,75 @@
-"""
-Conditional Output Review Example
+"""Review long planning emails and let drafts of 200 characters or fewer pass."""
 
-This example demonstrates conditional HITL using the HITL config: the output
-review only triggers when a condition is met. Instead of reviewing every output,
-you can pass a callable predicate that decides at runtime whether review is needed.
-
-In this example, only outputs longer than 200 characters trigger review.
-"""
+from contextlib import closing
+from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
-from agno.workflow import OnReject
-from agno.workflow.step import Step
-from agno.workflow.types import HumanReview, StepOutput
-from agno.workflow.workflow import Workflow
+from agno.workflow import HumanReview, OnReject, Step, StepInput, StepOutput, Workflow
 
 
 def needs_review(step_output: StepOutput) -> bool:
-    """Only review outputs longer than 200 characters."""
-    content = str(step_output.content) if step_output.content else ""
-    if len(content) > 200:
-        print(f"[Review triggered: output is {len(content)} chars, threshold is 200]")
-        return True
-    print(f"[Auto-approved: output is only {len(content)} chars]")
-    return False
+    return len(str(step_output.content or "")) > 200
 
 
-draft_agent = Agent(
-    name="Drafter",
-    model=OpenAIResponses(id="gpt-5.4"),
-    instructions="You draft professional emails.",
+writer = Agent(
+    model="openai:gpt-6.1-terra",
+    instructions="""\
+Write a planning email using the supplied dates and names.
+Apply any reviewer feedback and return just the email.
+""",
 )
 
-send_agent = Agent(
-    name="Sender",
-    model=OpenAIResponses(id="gpt-5.4"),
-    instructions="You confirm sending the email. Summarize what was sent.",
-)
 
-workflow = Workflow(
-    name="conditional_review_workflow",
-    db=SqliteDb(db_file="tmp/output_review_conditional.db"),
-    steps=[
-        Step(
-            name="draft_email",
-            agent=draft_agent,
-            human_review=HumanReview(
-                # Pass a callable instead of a bool — only pauses when the predicate returns True
-                requires_output_review=needs_review,
-                output_review_message="Long email detected - please review before sending",
-                on_reject=OnReject.retry,
-                max_retries=2,
-            ),
-        ),
-        Step(
-            name="send_email",
-            agent=send_agent,
-        ),
-    ],
-)
+def preview(step_input: StepInput) -> StepOutput:
+    return StepOutput(content=f"Email preview\n{step_input.previous_step_content}")
 
-run_output = workflow.run(
-    "Draft a detailed email about Q4 planning, budget allocations, and team assignments"
-)
 
-while run_output.is_paused:
-    for requirement in run_output.steps_requiring_output_review:
-        print(
-            f"\nOutput for review:\n{requirement.step_output.content if requirement.step_output else 'N/A'}"
+if __name__ == "__main__":
+    with (
+        TemporaryDirectory() as folder,
+        closing(SqliteDb(db_file=f"{folder}/review.db")) as db,
+    ):
+        workflow = Workflow(
+            name="Review long emails",
+            db=db,
+            steps=[
+                Step(
+                    name="Draft",
+                    agent=writer,
+                    human_review=HumanReview(
+                        requires_output_review=needs_review,
+                        on_reject=OnReject.retry,
+                        max_retries=2,
+                    ),
+                ),
+                Step(name="Preview", executor=preview),
+            ],
         )
 
-        choice = input("\nApprove? (yes/no): ").strip().lower()
-        if choice in ("yes", "y"):
-            requirement.confirm()
-        else:
-            feedback = input("Feedback: ")
-            requirement.reject(feedback=feedback)
+        result = workflow.run(
+            "In about 100 words, invite the team to Q4 planning on Friday. "
+            "Ask Ada to bring the budget and Sam to bring project assignments."
+        )
+        while result.is_paused:
+            for review in result.steps_requiring_output_review:
+                print("Draft", review.retry_count + 1)
+                print(
+                    review.step_output.content
+                    if review.step_output
+                    else "No draft available."
+                )
+                if input("Approve this draft? [y/N] ").strip().lower() in {"y", "yes"}:
+                    review.confirm()
+                elif (
+                    review.max_retries is not None
+                    and review.retry_count >= review.max_retries
+                ):
+                    review.reject()
+                else:
+                    review.reject(feedback=input("What should change? ").strip())
+            result = workflow.continue_run(result)
 
-    run_output = workflow.continue_run(run_output)
-
-print(f"\nFinal status: {run_output.status}")
-print(f"Final output: {run_output.content}")
+        if not result.is_cancelled:
+            result.raise_for_status()
+        print(result.content)

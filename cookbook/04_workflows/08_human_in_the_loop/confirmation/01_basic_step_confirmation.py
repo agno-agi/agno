@@ -1,87 +1,66 @@
-"""
-Basic Step Confirmation Example
+"""Ask before calculating a percentage change and finish the report either way."""
 
-This example demonstrates how to pause a workflow for user confirmation
-before executing a step. The user can either:
-- Confirm: Step executes and workflow continues
-- Reject with on_reject=OnReject.cancel (default): Workflow is cancelled
-- Reject with on_reject=OnReject.skip: Step is skipped and workflow continues with next step
-"""
+from contextlib import closing
+from tempfile import TemporaryDirectory
 
-from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
-from agno.workflow import HumanReview, OnReject
-from agno.workflow.step import Step
-from agno.workflow.workflow import Workflow
+from agno.workflow import HumanReview, OnReject, Step, StepInput, StepOutput, Workflow
 
-# Create agents for each step
-fetch_agent = Agent(
-    name="Fetcher",
-    model=OpenAIResponses(id="gpt-5.4"),
-    instructions="You fetch and summarize data. Return a brief summary of what data you would fetch.",
-)
 
-process_agent = Agent(
-    name="Processor",
-    model=OpenAIResponses(id="gpt-5.4"),
-    instructions="You process data. Describe what processing you would do on the input.",
-)
+def read_counts(step_input: StepInput) -> StepOutput:
+    return StepOutput(content={"last_week": 40, "this_week": 30})
 
-save_agent = Agent(
-    name="Saver",
-    model=OpenAIResponses(id="gpt-5.4"),
-    instructions="You save results. Confirm that you would save the processed data.",
-)
 
-# Create a workflow with a step that requires confirmation
-# on_reject="skip" means if user rejects, skip this step and continue with next
-workflow = Workflow(
-    name="data_processing",
-    db=SqliteDb(
-        db_file="tmp/workflow_hitl.db"
-    ),  # Required for HITL to persist session state
-    steps=[
-        Step(
-            name="fetch_data",
-            agent=fetch_agent,
-        ),
-        Step(
-            name="process_data",
-            agent=process_agent,
-            human_review=HumanReview(
-                requires_confirmation=True,
-                confirmation_message="About to process sensitive data. Confirm?",
-                on_reject=OnReject.skip,  # If rejected, skip this step and continue with save_results
-            ),
-        ),
-        Step(
-            name="save_results",
-            agent=save_agent,
-        ),
-    ],
-)
+def compare(step_input: StepInput) -> StepOutput:
+    counts = step_input.previous_step_content
+    if not isinstance(counts, dict):
+        raise ValueError("Read the ticket counts before comparing them.")
+    change = (counts["this_week"] - counts["last_week"]) / counts["last_week"]
+    return StepOutput(content=f"Change in open tickets {change:+.0%}")
 
-# Run the workflow
-run_output = workflow.run("Process user data")
 
-# Check if workflow is paused
-if run_output.is_paused:
-    for requirement in run_output.steps_requiring_confirmation:
-        print(f"\nStep '{requirement.step_name}' requires confirmation")
-        print(f"Message: {requirement.confirmation_message}")
+def report(step_input: StepInput) -> StepOutput:
+    comparison = step_input.get_step_output("Compare")
+    detail = (
+        comparison.content
+        if comparison and comparison.content
+        else "Comparison skipped"
+    )
+    return StepOutput(content=f"Weekly support report\n{detail}")
 
-        # Wait for actual user input
-        user_input = input("\nDo you want to continue? (yes/no): ").strip().lower()
 
-        if user_input in ("yes", "y"):
-            requirement.confirm()
-            print("Step confirmed.")
-        else:
-            requirement.reject()
-            print("Step rejected.")
+if __name__ == "__main__":
+    with (
+        TemporaryDirectory() as folder,
+        closing(SqliteDb(db_file=f"{folder}/review.db")) as db,
+    ):
+        workflow = Workflow(
+            name="Ticket report",
+            db=db,
+            steps=[
+                Step(name="Read counts", executor=read_counts),
+                Step(
+                    name="Compare",
+                    executor=compare,
+                    human_review=HumanReview(
+                        requires_confirmation=True,
+                        confirmation_message="Calculate the weekly change?",
+                        on_reject=OnReject.skip,
+                    ),
+                ),
+                Step(name="Report", executor=report),
+            ],
+        )
 
-    # Continue the workflow
-    run_output = workflow.continue_run(run_output)
+        result = workflow.run("Prepare a weekly support report.")
+        if result.is_paused:
+            for review in result.steps_requiring_confirmation:
+                print(review.confirmation_message)
+                if input("Proceed? [y/N] ").strip().lower() in {"y", "yes"}:
+                    review.confirm()
+                else:
+                    review.reject()
+            result = workflow.continue_run(result)
 
-print(f"\nFinal output: {run_output.content}")
+        result.raise_for_status()
+        print(result.content)

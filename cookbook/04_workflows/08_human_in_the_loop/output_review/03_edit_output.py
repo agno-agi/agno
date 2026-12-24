@@ -1,79 +1,64 @@
-"""
-Edit Output Example
+"""Edit a draft in place and inspect the text received by the next step."""
 
-This example demonstrates human editing of step output using the HITL config.
-Instead of rejecting and retrying (which costs another LLM call), the human
-directly modifies the output before it flows to the next step.
+from contextlib import closing
+from tempfile import TemporaryDirectory
 
-The human can:
-- confirm(): Accept the output as-is
-- reject(): Reject (skip/cancel/retry depending on on_reject)
-- edit(new_output): Accept with modifications
-"""
-
-from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
-from agno.workflow import OnReject
-from agno.workflow.step import Step
-from agno.workflow.types import HumanReview
-from agno.workflow.workflow import Workflow
+from agno.workflow import HumanReview, OnReject, Step, StepInput, StepOutput, Workflow
 
-draft_agent = Agent(
-    name="Drafter",
-    model=OpenAIResponses(id="gpt-5.4"),
-    instructions="You draft short professional emails. Keep it under 3 sentences.",
-)
 
-send_agent = Agent(
-    name="Sender",
-    model=OpenAIResponses(id="gpt-5.4"),
-    instructions="You confirm sending the email. Summarize what was sent.",
-)
+def draft(step_input: StepInput) -> StepOutput:
+    return StepOutput(
+        content=f"Hi team, our Friday standup has moved to {step_input.input}."
+    )
 
-workflow = Workflow(
-    name="email_edit_workflow",
-    db=SqliteDb(db_file="tmp/output_review_edit.db"),
-    steps=[
-        Step(
-            name="draft_email",
-            agent=draft_agent,
-            human_review=HumanReview(
-                requires_output_review=True,
-                output_review_message="Review and optionally edit the email draft",
-                on_reject=OnReject.cancel,
-            ),
-        ),
-        Step(
-            name="send_email",
-            agent=send_agent,
-        ),
-    ],
-)
 
-run_output = workflow.run(
-    "Draft an email to the team about the Friday standup being moved to Monday"
-)
+def preview(step_input: StepInput) -> StepOutput:
+    return StepOutput(content=f"Email preview\n{step_input.previous_step_content}")
 
-if run_output.is_paused:
-    for requirement in run_output.steps_requiring_output_review:
-        print(
-            f"\nDraft output:\n{requirement.step_output.content if requirement.step_output else 'N/A'}"
+
+if __name__ == "__main__":
+    with (
+        TemporaryDirectory() as folder,
+        closing(SqliteDb(db_file=f"{folder}/review.db")) as db,
+    ):
+        workflow = Workflow(
+            name="Review a schedule change",
+            db=db,
+            steps=[
+                Step(
+                    name="Draft",
+                    executor=draft,
+                    human_review=HumanReview(
+                        requires_output_review=True,
+                        on_reject=OnReject.cancel,
+                    ),
+                ),
+                Step(name="Preview", executor=preview),
+            ],
         )
 
-        choice = input("\n[a]pprove / [e]dit / [r]eject: ").strip().lower()
+        result = workflow.run("Monday at 10 am")
+        if result.is_paused:
+            for review in result.steps_requiring_output_review:
+                print(
+                    review.step_output.content
+                    if review.step_output
+                    else "No draft available."
+                )
+                choice = input("[a]pprove, [e]dit or [r]eject? ").strip().lower()
+                if choice == "a":
+                    review.confirm()
+                elif choice == "e":
+                    text = input("Replacement email (blank cancels) ").strip()
+                    if text:
+                        review.edit(text)
+                    else:
+                        review.reject()
+                else:
+                    review.reject()
+            result = workflow.continue_run(result)
 
-        if choice == "a":
-            requirement.confirm()
-        elif choice == "e":
-            edited = input("Enter your edited version:\n")
-            requirement.edit(edited)
-            print("Output replaced with your edit.")
-        else:
-            requirement.reject()
-            print("Draft rejected - cancelling workflow.")
-
-    run_output = workflow.continue_run(run_output)
-
-print(f"\nFinal status: {run_output.status}")
-print(f"Final output: {run_output.content}")
+        if not result.is_cancelled:
+            result.raise_for_status()
+        print(result.content)

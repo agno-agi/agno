@@ -1,0 +1,89 @@
+# Test Log
+
+## 24 December 2026
+
+Ran 21 scenarios in each of the development and demo environments. Both
+used real workflow execution and temporary SQLite databases. The three
+model lessons used scripted OpenAI responses with network access blocked.
+All eight imports were quiet. The four related workflow test files passed
+159 tests.
+
+### confirmation/01_basic_step_confirmation.py
+
+**Status:** PASS
+
+**Description:** Decide whether to calculate the change in open support tickets before writing a weekly report.
+
+**Result:** Confirmation produced -25%. Skipping the comparison still reached the report.
+
+---
+
+### loop/03_loop_iteration_review.py
+
+**Status:** PASS
+
+**Description:** Revise a workshop announcement in a loop and send feedback to the editor.
+
+**Result:** An immediate approval finished in one call. The next request included the requested travel feedback after a rejection. Four rejections ended with the fifth revision.
+
+---
+
+### output_review/01_basic_output_review.py
+
+**Status:** PASS
+
+**Description:** Approve or reject a draft before it reaches an email preview.
+
+**Result:** Approval showed the Monday preview. An empty answer cancelled the run before preview.
+
+---
+
+### output_review/02_output_review_with_retry.py
+
+**Status:** PASS
+
+**Description:** Send feedback to a Python step and inspect its next draft.
+
+**Result:** The second draft included the laptop reminder and reached preview. Rejecting all four drafts cancelled without a fifth request.
+
+---
+
+### output_review/03_edit_output.py
+
+**Status:** PASS
+
+**Description:** Change a step’s output before the next step reads it.
+
+**Result:** Approval preserved the draft. Editing replaced the preview text. Both rejection and an empty edit cancelled the run.
+
+---
+
+### output_review/04_conditional_output_review.py
+
+**Status:** PASS
+
+**Description:** Ask a reviewer to check only Q4 planning drafts longer than 200 characters.
+
+**Result:** A 200-character draft passed directly. A 201-character draft paused for approval. Feedback led to a shorter draft that passed automatically. Three rejections cancelled the run.
+
+---
+
+### output_review/05_full_review_cycle.py
+
+**Status:** PASS
+
+**Description:** Choose which bicycle workshop plan the writer turns into an invitation.
+
+**Result:** Approval reached the writer in two model calls. A retry sent the tire repair suggestion and used three calls. Cancellation stopped after the planner’s first call.
+
+---
+
+### timeout/01_hitl_timeout.py
+
+**Status:** PASS
+
+**Description:** See how a workflow handles a review that nobody answers.
+
+**Result:** After six seconds, continuation applied the approval policy and produced the Thursday lunch preview without input.
+
+---

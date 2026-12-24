@@ -1,85 +1,62 @@
-"""
-Loop Iteration Review Example
+"""Refine an announcement one revision at a time with reviewer feedback."""
 
-This example demonstrates per-iteration review in a Loop component using
-the HITL config class. After each iteration completes, the workflow pauses
-for human review.
-
-The reviewer can:
-- Accept (confirm): Stop the loop, keep the current output
-- Reject (try again): Run another iteration, optionally with feedback
-  The previous iteration's output is forwarded as input so the agent
-  can continue refining it.
-
-  Loop topology:
-    iteration 1 -> [review] -+- accept -> done (keep output)
-                              +- reject (with feedback) -> iteration 2 -> [review] -> ...
-"""
+from contextlib import closing
+from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
-from agno.workflow import OnReject
-from agno.workflow.loop import Loop
-from agno.workflow.step import Step
-from agno.workflow.types import HumanReview
-from agno.workflow.workflow import Workflow
+from agno.workflow import HumanReview, Loop, OnReject, Step, Workflow
 
-refine_agent = Agent(
-    name="Refiner",
-    model=OpenAIResponses(id="gpt-5.4"),
-    instructions=(
-        "You refine and improve text. Each time you receive text, "
-        "make it more concise and polished. If the reviewer provides feedback, "
-        "incorporate it. Return only the improved text."
-    ),
+editor = Agent(
+    model="openai:gpt-6.1-terra",
+    instructions="""\
+Rewrite the announcement in fewer words. Preserve the time and place.
+Apply the reviewer's feedback. Return only the revised announcement.
+""",
 )
 
-workflow = Workflow(
-    name="iterative_refinement",
-    db=SqliteDb(db_file="tmp/loop_iteration_review.db"),
-    steps=[
-        Loop(
-            name="refinement_loop",
+
+if __name__ == "__main__":
+    with (
+        TemporaryDirectory() as folder,
+        closing(SqliteDb(db_file=f"{folder}/review.db")) as db,
+    ):
+        workflow = Workflow(
+            name="Edit a workshop announcement",
+            db=db,
             steps=[
-                Step(name="refine", agent=refine_agent),
+                Loop(
+                    name="Revisions",
+                    steps=[Step(name="Edit", agent=editor)],
+                    max_iterations=5,
+                    forward_iteration_output=True,
+                    human_review=HumanReview(
+                        requires_iteration_review=True,
+                        iteration_review_message="Review the revision.",
+                        on_reject=OnReject.retry,
+                    ),
+                )
             ],
-            max_iterations=5,
-            forward_iteration_output=True,
-            human_review=HumanReview(
-                requires_iteration_review=True,
-                iteration_review_message="Review this iteration.",
-                on_reject=OnReject.retry,  # Reject = try another iteration
-            ),
-        ),
-    ],
-)
-
-run_output = workflow.run(
-    "The quick brown fox jumped over the lazy dog and then it went to the store "
-    "to buy some groceries because it was hungry and needed food to eat."
-)
-
-while run_output.is_paused:
-    for requirement in run_output.steps_requiring_output_review:
-        print(f"\n{requirement.confirmation_message}")
-        print(
-            f"\nCurrent output:\n{requirement.step_output.content if requirement.step_output else 'N/A'}"
         )
 
-        choice = input("\nAccept this result? (yes/no): ").strip().lower()
-        if choice in ("yes", "y"):
-            requirement.confirm()
-            print("Result accepted.")
-        else:
-            feedback = input("Feedback (press Enter to skip): ").strip()
-            if feedback:
-                requirement.reject(feedback=feedback)
-            else:
-                requirement.reject()
-            print("Trying another iteration...")
+        result = workflow.run(
+            "We would like to remind everyone that this Friday's workshop will take place "
+            "in the library at 10 am. Please bring your laptop with you."
+        )
+        while result.is_paused:
+            for review in result.steps_requiring_output_review:
+                print("Latest revision")
+                print(
+                    review.step_output.content
+                    if review.step_output
+                    else "No draft available."
+                )
+                if input("Approve this draft? [y/N] ").strip().lower() in {"y", "yes"}:
+                    review.confirm()
+                else:
+                    review.reject(feedback=input("What should change? ").strip())
+            result = workflow.continue_run(result)
 
-    run_output = workflow.continue_run(run_output)
-
-print(f"\nFinal status: {run_output.status}")
-print(f"Final output: {run_output.content}")
+        if not result.is_cancelled:
+            result.raise_for_status()
+        print("Final revision", result.content)
