@@ -1,5 +1,17 @@
 # Test log
 
+## 25 December 2026 · Team guide checks
+
+Development and demo interpreters imported each listed script in a fresh process without credentials, stdout or working-directory changes. Offline runs used isolated data and scripted replies with network access blocked. Live service behavior, model decisions and token usage remain unverified.
+
+| Script | Status | Offline result |
+| --- | --- | --- |
+| [change_state_on_run.py](change_state_on_run.py) | PASS (offline) | All four requests had the expected user name and age in the actual instructions, including both reloads. |
+| [overwrite_stored_session_state.py](overwrite_stored_session_state.py) | PASS (offline) | The second SQLite state had the pickup time and no shopping list. The previous value was absent from the new state context. |
+| [nested_shared_state.py](nested_shared_state.py) | PASS (offline) | Two nested teams shared ingredients across three requests. The chef received the grocery tool result. The list ended with eggs and the log contained three chores. Duplicate and clear operations were checked locally. |
+| [state_sharing.py](state_sharing.py) | PASS (offline) | The routed advisor saw the stored profile in both turns. With `--report` the writer received the preceding research through shared interactions, independently of the delegation message. |
+| [agentic_session_state.py](agentic_session_state.py) | PASS (offline) | Delegated updates to the shopping list persisted through the second question. The saved list contained only milk and bread. |
+
 ## 2026-12-24 · Keep a shared shopping list
 
 Each command below identifies an entry point replayed twice in both the development and demo environments. The offline checks used temporary state and local model responses. Imports made no requests or `tmp/` directory. Ruff, scoped mypy and the pattern check passed. Live responses, timing and provider access remain unverified.
@@ -116,4 +128,3 @@ WARNING  Could not parse args for update_session_state:
 **Result:** Timeout after 30s
 
 ---
-
