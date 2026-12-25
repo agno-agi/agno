@@ -400,6 +400,92 @@ For either script, install `pypdf` and add `--pdf recipes.pdf` to use a small
 text PDF containing a Massaman curry recipe. Choose a file you can share
 with OpenAI and your database provider.
 
+## Compare recipe search on three development services
+
+Choose one service below. Set `OPENAI_API_KEY`. Each run sends text and
+queries to OpenAI and stores chunks in the selected service. Charges can
+apply. Start with the built-in recipe. Use `--question` for another
+question or install `pypdf` and add `--pdf recipes.pdf` for a small local
+text PDF. The agent prints its search query and answer. If the tool returns
+no recipe, the example stops. Check the printed resource name after an
+interruption or failed cleanup.
+
+### Weaviate
+
+Use a development instance with permission to create and delete collections. For local search, start [Docker](https://docs.docker.com/get-docker/) and run the server in a second terminal. Wait for the HTTP and gRPC ports to be ready. See the [local quickstart](https://docs.weaviate.io/weaviate/quickstart/local) for alternatives.
+
+```bash
+docker run --rm -p 127.0.0.1:8080:8080 -p 127.0.0.1:50051:50051 cr.weaviate.io/semitechnologies/weaviate:1.28.4
+```
+
+Press Ctrl+C in the server terminal when finished. For [Weaviate Cloud](https://console.weaviate.cloud/), set `WCD_URL` and `WCD_API_KEY` and add `--cloud` to the Python command. Without that flag the example uses localhost. The script creates a new collection with an HNSW index and cosine distance and tries to drop only that collection on exit.
+
+```bash
+uv pip install weaviate-client==4.22.0 openai
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/20_weaviate.py
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/20_weaviate.py --hybrid-alpha 0.6
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/20_weaviate.py --async --hybrid-alpha 0.6
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/20_weaviate.py --remove-by name
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/20_weaviate.py --remove-by metadata
+```
+
+The default search uses only vectors. Hybrid alpha sets the vector weight
+from 0 (keywords) to 1 (vectors). A filtered deletion request can match
+zero objects. In particular, Weaviate searches serialized metadata as text.
+
+### SingleStore
+
+Set `SINGLESTORE_PASSWORD` to a fresh local password. Check the development image's [platform requirements](https://github.com/singlestore-labs/singlestoredb-dev-image#how-to-run-the-docker-image-on-apple-silicon) before starting Docker.
+
+```bash
+export ROOT_PASSWORD="$SINGLESTORE_PASSWORD"
+docker run -d --rm --name recipes-singlestore --platform linux/amd64 -p 127.0.0.1:3306:3306 -e ROOT_PASSWORD ghcr.io/singlestore-labs/singlestoredb-dev:latest
+unset ROOT_PASSWORD
+```
+
+Wait until `docker ps` reports a healthy container. Create the database and enter the same password at the prompt.
+
+```bash
+docker exec -it recipes-singlestore singlestore -u root -p -e "CREATE DATABASE IF NOT EXISTS AGNO CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
+```
+
+Stop the disposable container with `docker stop recipes-singlestore` when finished. For a [cloud deployment](https://docs.singlestore.com/cloud/connect-to-singlestore/connect-with-mysql/connect-with-mysql-client/connect-to-singlestore-helios-using-tls-ssl/), use a development endpoint on port 3306 that requires TLS. Set `SINGLESTORE_HOST`, `SINGLESTORE_USERNAME`, `SINGLESTORE_PASSWORD` and `SINGLESTORE_SSL_CERT` (the CA certificate file path). Add `--cloud` to the Python command. Grant access to create, alter, query, write and drop tables in `AGNO`. The script tries to drop only the table it generated.
+
+```bash
+uv pip install PyMySQL sqlalchemy openai
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/21_singlestore.py
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/21_singlestore.py --async
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/21_singlestore.py --remove
+```
+
+SingleStore orders matches by dot product. The async example awaits
+ingestion and the agent, but SQL calls still block. The removal example
+deletes by name and checks for remaining rows.
+
+### Pinecone
+
+Use the [Pinecone quickstart](https://docs.pinecone.io/guides/get-started/quickstart) to create a dedicated **dense** index for your own 1,536-dimensional vectors. Choose cosine for the default command or dot product for `--hybrid`. Set `PINECONE_API_KEY` and set `PINECONE_DEMO_INDEX` to the matching ready index name. The key must allow listing and inspecting indexes and writing, querying and deleting vectors.
+
+The adapter targets Pinecone SDK 5.4.2. Version 6 is unsupported here. Each run writes a fresh namespace and checks index statistics up to 20 times at one-second intervals. Seeing the namespace does not guarantee that all chunks are searchable yet. The script requests deletion of vectors only in that namespace. The index remains provisioned.
+
+```bash
+uv pip install pinecone==5.4.2 openai
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/22_pinecone.py
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/22_pinecone.py --async
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/22_pinecone.py --remove-by name
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/22_pinecone.py --remove-by metadata
+```
+
+The filtered deletion commands resolve matching IDs before requesting
+deletion. A successful request can still match zero records.
+
+Hybrid search adds BM25 sparse vectors to dense embeddings with equal weights. The encoder can download parameters and NLTK data at startup. For this mode, install `pinecone-text==0.11.0` and select a dot product index.
+
+```bash
+uv pip install pinecone-text==0.11.0
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/22_pinecone.py --hybrid
+```
+
 ## Try another server
 
 | Script | Setup and behavior |

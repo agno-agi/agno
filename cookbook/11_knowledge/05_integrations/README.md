@@ -62,6 +62,9 @@ See [setup and storage details](vector_dbs/README.md) before starting a server.
 | [vector_dbs/17_lightrag.py](./vector_dbs/17_lightrag.py) | LightRAG references and optional document uploads |
 | [vector_dbs/18_clickhouse.py](./vector_dbs/18_clickhouse.py) | ClickHouse L2 search with optional SQLite history |
 | [vector_dbs/19_mongodb.py](./vector_dbs/19_mongodb.py) | Atlas vector search, async retrieval and hybrid ranking |
+| [vector_dbs/20_weaviate.py](./vector_dbs/20_weaviate.py) | Weaviate vector search and adjustable hybrid scoring |
+| [vector_dbs/21_singlestore.py](./vector_dbs/21_singlestore.py) | SingleStore dot product search and deletion by name |
+| [vector_dbs/22_pinecone.py](./vector_dbs/22_pinecone.py) | Pinecone dense and hybrid queries in a new namespace |
 | [Elasticsearch](vector_dbs/elasticsearch/README.md) | Vector, async and hybrid recipe search |
 
 ## Running

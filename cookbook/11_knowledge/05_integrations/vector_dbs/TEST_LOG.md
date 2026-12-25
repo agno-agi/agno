@@ -1,3 +1,65 @@
+## 2026-12-25 · Weaviate, SingleStore and Pinecone
+
+Both Python 3.12 environments passed three import checks, three pattern
+checks, 161 script scenarios and 147 adapter unit tests each. The Pinecone
+unit suite emitted a warning about an unawaited batch coroutine in its
+mocked async upsert. The script scenarios exercised real async upsert.
+Provider SDKs came from the local wheel cache. All OpenAI and database
+responses were simulated. No network, Docker, live database or model was used.
+
+### 20_weaviate.py
+
+**Status:** PASS (63 offline scenarios per environment)
+
+**Command:** `.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/20_weaviate.py --async --hybrid-alpha 0.6`
+
+**Description:** Exercised sync and async vector and hybrid retrieval on a
+built-in note and generated PDF, local and cloud settings, questions and
+name and metadata deletion requests.
+
+**Result:** Checked typed schema and filters, hybrid query text and weight,
+vector dimensions, returned context and collection cleanup. Invalid options,
+collisions, refused deletion, model errors, skipped tools and empty results
+were handled. Server-side metadata matching and deletion remain unverified.
+
+---
+
+### 21_singlestore.py
+
+**Status:** PASS (25 offline scenarios per environment)
+
+**Command:** `.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/21_singlestore.py --remove`
+
+**Description:** Checked the SQLAlchemy MySQL dialect against a simulated
+PyMySQL connection, with local and cloud settings, CA configuration,
+special characters in the password, sample and PDF input, sync and async
+ingestion, search and deletion by name.
+
+**Result:** Observed vector DDL, hash index, bound insert and dot product
+query, row checks and scoped cleanup. Checked missing input, collisions,
+model errors, empty and skipped searches and refused deletion. No SQL
+server, certificate handshake or live deletion was tested.
+
+---
+
+### 22_pinecone.py
+
+**Status:** PASS (73 offline scenarios per environment)
+
+**Command:** `.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/22_pinecone.py --hybrid`
+
+**Description:** Tested sync and async upserts, dense and hybrid search,
+PDF and sample input, index checks, polling and both deletion filters.
+The real BM25 encoder used a local corpus and a simple test tokenizer.
+
+**Result:** Checked SDK request models, sparse weights, query context,
+namespace isolation and cleanup. Covered incompatible, missing and unready
+indexes, a name collision, visibility timeout, skipped and empty searches,
+model errors and refused deletion. Live consistency, deletion and the
+default encoder downloads were not tested.
+
+---
+
 ## 2026-12-25 · ClickHouse and MongoDB Atlas search
 
 Both Python 3.12 environments passed the two scoped import and pattern
