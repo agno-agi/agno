@@ -50,6 +50,31 @@ def test_inline_guides_link_existing_scripts(route: str, source: str) -> None:
     ("route", "script", "companion"),
     [
         (
+            "evals/suite/overview",
+            "cookbook/20_evals/suite/suite_metrics.py",
+            "cookbook/20_evals/suite/suite_basic.py",
+        ),
+        (
+            "tutorials/data-agents/querying-your-data",
+            "cookbook/99_docs/tutorials/data_agents/query_warehouse.py",
+            "cookbook/91_tools/sql_tools.py",
+        ),
+        (
+            "tutorials/document-processing/batch-and-durability",
+            "cookbook/99_docs/tutorials/document_processing/invoice_intake.py",
+            "cookbook/99_docs/tutorials/document_processing/invoice_batch.py",
+        ),
+        (
+            "observability/traceloop",
+            "cookbook/24_observability/traceloop_async.py",
+            "cookbook/24_observability/traceloop_op.py",
+        ),
+        (
+            "agent-os/multi-framework/structured-output",
+            "cookbook/99_docs/agent_os/multi_framework/claude_shipping.py",
+            "cookbook/06_coding_agents/claude-agent-sdk/structured_output_tools.py",
+        ),
+        (
             "background-execution/overview",
             "cookbook/03_teams/14_run_control/background_execution.py",
             "cookbook/02_agents/14_advanced/background_execution.py",

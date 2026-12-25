@@ -4,6 +4,20 @@ These guides have their own runnable examples. For the rest of the provider exam
 
 Run the commands from the Agno repository root in an activated environment. The providers can charge for requests.
 
+## Ask about the same file twice
+
+The file input pages each link to one primary script in the [documentation index](../INDEX.md). For a second question about the same document, try one of these optional examples. Uploads, model requests, search and storage can incur charges. Use a dedicated test project and files you can share.
+
+- [Reuse a Gemini file](../../90_models/google/gemini/reuse_uploaded_file.py) with `--reuse files/ID`. Use `--path` for a temporary upload. The script leaves existing uploads alone. See the [Gemini setup](../../90_models/google/gemini/README.md).
+- [Search an indexed PDF](../../90_models/openai/responses/pdf_file_search.py) with `--index-pdf` and a local recipe PDF. The example creates an OpenAI upload and vector store, then attempts to remove both. Check the project if cleanup is unconfirmed. See the [Responses setup](../../90_models/openai/responses/README.md).
+
+Inspect the options without sending a request.
+
+```bash
+python cookbook/90_models/google/gemini/reuse_uploaded_file.py --help
+python cookbook/90_models/openai/responses/pdf_file_search.py --help
+```
+
 ## Use OpenAI Chat Completions
 
 The [Chat Completions guides](openai_completion/) use the `openai-chat:` provider. Start with a single answer or a stream, then try local caching, search, image input, reasoning effort, structured output or PostgreSQL. For the OpenAI Responses API, use [the provider examples](../../90_models/openai/responses/README.md).

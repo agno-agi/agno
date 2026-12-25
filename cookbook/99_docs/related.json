@@ -223,6 +223,9 @@
     "cookbook/06_coding_agents/claude-agent-sdk/continue_from/06_recover_failed_tool_run.py",
     "cookbook/06_coding_agents/claude-agent-sdk/continue_from/07_subagent_checkpoints.py"
   ],
+  "agent-os/multi-framework/structured-output": [
+    "cookbook/99_docs/agent_os/multi_framework/claude_shipping.py"
+  ],
   "agent-os/multi-framework/tools": [
     "cookbook/99_docs/agent_os/multi_framework/support_tools.py"
   ],
@@ -1099,6 +1102,7 @@
   "evals/suite/overview": [
     "cookbook/20_evals/knowledge/history.py",
     "cookbook/20_evals/suite/suite_basic.py",
+    "cookbook/20_evals/suite/suite_metrics.py",
     "cookbook/20_evals/suite/suite_session.py",
     "cookbook/20_evals/suite/suite_team_scoring.py"
   ],
@@ -1448,6 +1452,7 @@
     "cookbook/99_docs/agents/stock_quote.py"
   ],
   "input-output/structured-output/team": [
+    "cookbook/03_teams/02_modes/coordinate/03_structured_output.py",
     "cookbook/03_teams/04_structured_input_output/json_schema_output.py",
     "cookbook/03_teams/04_structured_input_output/output_schema_override.py",
     "cookbook/03_teams/04_structured_input_output/pydantic_output.py",
@@ -3546,6 +3551,7 @@
     "cookbook/24_observability/logfire_via_openinference.py"
   ],
   "observability/maxim": [
+    "cookbook/24_observability/maxim_agent.py",
     "cookbook/24_observability/maxim_ops.py"
   ],
   "observability/mlflow": [
@@ -3560,7 +3566,10 @@
     "cookbook/24_observability/the_context_company.py"
   ],
   "observability/traceloop": [
-    "cookbook/24_observability/traceloop_op.py"
+    "cookbook/24_observability/traceloop_agent.py",
+    "cookbook/24_observability/traceloop_async.py",
+    "cookbook/24_observability/traceloop_op.py",
+    "cookbook/24_observability/traceloop_team.py"
   ],
   "observability/weave": [
     "cookbook/24_observability/weave_op.py"
@@ -4380,6 +4389,9 @@
   "tutorials/data-agents/materialization": [
     "cookbook/99_docs/tutorials/data_agents/approve_view.py"
   ],
+  "tutorials/data-agents/querying-your-data": [
+    "cookbook/99_docs/tutorials/data_agents/query_warehouse.py"
+  ],
   "tutorials/data-agents/safe-data-access": [
     "cookbook/99_docs/tutorials/data_agents/data_agent.py"
   ],
@@ -4449,6 +4461,11 @@
   "tutorials/deep-research/structured-deliverable": [
     "cookbook/99_docs/tutorials/deep_research/decision.py",
     "cookbook/99_docs/tutorials/deep_research/review.py"
+  ],
+  "tutorials/document-processing/batch-and-durability": [
+    "cookbook/99_docs/tutorials/document_processing/invoice_batch.py",
+    "cookbook/99_docs/tutorials/document_processing/invoice_intake.py",
+    "cookbook/99_docs/tutorials/document_processing/poll_invoice.py"
   ],
   "tutorials/document-processing/contracts": [
     "cookbook/99_docs/tutorials/document_processing/contracts.py"
