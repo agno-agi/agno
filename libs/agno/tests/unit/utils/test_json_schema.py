@@ -1,4 +1,5 @@
 from dataclasses import dataclass, field
+from enum import Enum, IntEnum
 from typing import Annotated, Any, Dict, List, Literal, Optional, Union
 
 from pydantic import BaseModel, Field
@@ -210,6 +211,48 @@ def test_get_json_schema_for_arg_literal():
     assert single_literal_schema == {"type": "string", "enum": ["only_option"]}
 
 
+def test_get_json_schema_for_arg_enum():
+    class Priority(IntEnum):
+        LOW = 1
+        HIGH = 2
+
+    class Status(Enum):
+        OPEN = "open"
+        CLOSED = "closed"
+
+    class Flag(Enum):
+        YES = True
+        NO = False
+
+    class Weight(Enum):
+        HALF = 0.5
+        FULL = 1
+
+    class FloatOnly(Enum):
+        FIRST = 1.5
+        SECOND = 2.5
+
+    class Mixed(Enum):
+        TEXT = "text"
+        COUNT = 2
+
+    class IntAndBool(Enum):
+        ONE = 1
+        FALSE = False
+
+    class Empty(Enum):
+        pass
+
+    assert get_json_schema_for_arg(Priority) == {"type": "integer", "enum": [1, 2]}
+    assert get_json_schema_for_arg(Status) == {"type": "string", "enum": ["open", "closed"]}
+    assert get_json_schema_for_arg(Flag) == {"type": "boolean", "enum": [True, False]}
+    assert get_json_schema_for_arg(FloatOnly) == {"type": "number", "enum": [1.5, 2.5]}
+    assert get_json_schema_for_arg(Weight) == {"type": "number", "enum": [0.5, 1]}
+    assert get_json_schema_for_arg(Mixed) == {"enum": ["text", 2]}
+    assert get_json_schema_for_arg(IntAndBool) == {"enum": [1, False]}
+    assert get_json_schema_for_arg(Empty) == {"type": "string", "enum": []}
+
+
 # Test cases for get_json_schema
 def test_get_json_schema_basic():
     type_hints = {
@@ -333,6 +376,35 @@ def test_get_json_schema_optional_literal():
     schema = get_json_schema({"op": Optional[Literal["a", "b"]]})
     # get_json_schema unwraps Optional before calling get_json_schema_for_arg
     assert schema["properties"]["op"] == {"type": "string", "enum": ["a", "b"]}
+
+
+def test_get_json_schema_with_enum_types():
+    """Test that Enum tool parameters emit JSON Schema types matching their values."""
+
+    class Priority(IntEnum):
+        LOW = 1
+        HIGH = 2
+
+    class Status(Enum):
+        OPEN = "open"
+        CLOSED = "closed"
+
+    schema = get_json_schema(
+        {"priority": Priority, "status": Status, "optional_priority": Optional[Priority]},
+        param_descriptions={"priority": "Priority level", "status": "Current status"},
+    )
+
+    assert schema["properties"]["priority"] == {
+        "type": "integer",
+        "enum": [1, 2],
+        "description": "Priority level",
+    }
+    assert schema["properties"]["status"] == {
+        "type": "string",
+        "enum": ["open", "closed"],
+        "description": "Current status",
+    }
+    assert schema["properties"]["optional_priority"] == {"type": "integer", "enum": [1, 2]}
 
 
 # Test cases for nested structures
