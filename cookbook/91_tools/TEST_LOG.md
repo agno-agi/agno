@@ -1,5 +1,69 @@
 # Test Log
 
+## 25 December 2026 · Knowledge, discovery and database metadata
+
+Offline checks in development and demo with temporary working directories, dummy credentials and network access blocked. Each script imported without side effects in both environments. Runtime checks used intercepted OpenAI requests, including skipped tools and failed responses. Development also used demo packages for optional Qdrant and Redshift dependencies. No live service, account permissions or model answers were verified.
+
+### cookbook/91_tools/knowledge_management_tools.py
+
+**Status:** PASS (offline)
+
+**Description:** Loaded the returns policy in a fresh in-memory Qdrant collection. Checked the async operator saw only the content listing and received the policy metadata.
+
+**Result:** Passed in both environments.
+
+---
+
+### cookbook/91_tools/knowledge_tool.py
+
+**Status:** PASS (offline)
+
+**Description:** Exercised both Python writers against one in-memory Qdrant collection. Checked both records were returned through the agent's only search tool. Both knowledge scripts closed their collections on repeated runs.
+
+**Result:** Passed in both environments.
+
+---
+
+### cookbook/91_tools/multiple_tools.py
+
+**Status:** PASS (offline)
+
+**Description:** Streamed a price and headlines using ticker and news fixtures. Verified the stream withheld the answer when either lookup failed or was skipped.
+
+**Result:** Passed in both environments.
+
+---
+
+### cookbook/91_tools/postgres_tools.py
+
+**Status:** PASS (offline)
+
+**Description:** Checked table listing, bound table names, an invalid schema, an empty result and connection cleanup with a recording psycopg connection. The model had no SQL argument.
+
+**Result:** Passed in both environments.
+
+---
+
+### cookbook/91_tools/redshift_tools.py
+
+**Status:** PASS (offline)
+
+**Description:** Checked password, IAM, profile and temporary credentials with a connector fixture. Verified bound catalog arguments and connection cleanup after failure. Neither database script executed SQL against a server.
+
+**Result:** Passed in both environments.
+
+---
+
+### cookbook/91_tools/keenable_tools.py
+
+**Status:** PASS (offline)
+
+**Description:** Intercepted async public and authenticated requests for Markdown, JSON and the fixed page. Checked empty results, invalid arguments and provider errors.
+
+**Result:** Passed in both environments.
+
+---
+
 ## 25 December 2026 · Read-only discovery examples
 
 From the repository root, use `python cookbook/91_tools/<script>` with the arguments shown below. Development and demo each passed seven clean imports and 70 offline scenarios with temporary state, dummy credentials, synthetic responses and outbound connections blocked. Each agent exposed one read tool. The probes covered missing model credentials, skipped tools, malformed input, empty results, provider failures and model errors. Development loaded the Maps packages from demo for runtime checks. Live access, permissions, data, billing and answer quality remain unverified.

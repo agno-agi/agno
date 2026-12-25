@@ -133,6 +133,14 @@ python cookbook/91_tools/financial_datasets_tools.py
 python cookbook/91_tools/adanos_tools.py
 ```
 
+### [Combine a quote with news](multiple_tools.py)
+
+Install `agno openai yfinance ddgs` and set `OPENAI_API_KEY`. The agent can fetch a price and search news. It waits for both tools before streaming the answer. Compare the NVDA quote with the dates and links in the headlines. Quotes may be delayed. OpenAI receives both results and may charge for the request.
+
+```bash
+python cookbook/91_tools/multiple_tools.py
+```
+
 ## Preview Google messages and meetings
 
 To list unread subjects or upcoming meetings, follow the [Google setup](google/README.md#setup) and run `python cookbook/91_tools/google/gmail/basic.py` or `python cookbook/91_tools/googlecalendar_tools.py`. Both print results locally. Adding `--summarize` sends subjects or event titles and start times to OpenAI and can incur charges.
@@ -232,6 +240,16 @@ python cookbook/91_tools/serper_tools.py --source scholar
 python cookbook/91_tools/youcom_tools.py --filtered
 ```
 
+### [Compare Keenable search and page reading](keenable_tools.py)
+
+Install `agno openai httpx` and set `OPENAI_API_KEY`. Search for Python 3.13 release notes in Markdown or JSON, then compare with the first 6,000 characters of the fixed public documentation page. Leave `KEENABLE_API_KEY` unset for public access or supply it for authenticated requests. Use the default endpoint unless you trust the configured `KEENABLE_API_URL`. Keenable receives the query or URL and OpenAI receives the results. Charges may apply.
+
+```bash
+python cookbook/91_tools/keenable_tools.py
+python cookbook/91_tools/keenable_tools.py --view json
+python cookbook/91_tools/keenable_tools.py --view page
+```
+
 ## Search, read and index public sources
 
 Run one example from the repository root. Install `agno openai` and the
@@ -264,13 +282,45 @@ The indexed examples use a fresh in-memory collection. Nothing needs to be
 started or deleted in a separate database. Inspect the source URLs before
 relying on a summary.
 
+## Compare a knowledge catalog with a search
+
+Install `agno openai qdrant-client` and set `OPENAI_API_KEY`. Both scripts create a fresh in-memory Qdrant collection and close it on exit. OpenAI processes sample text for embeddings and model responses. Charges may apply.
+
+- [Inspect a catalog](knowledge_management_tools.py). Python loads a returns policy. The operator can only list content records. Check the policy name and status.
+- [Search shared knowledge](knowledge_tool.py). An agent and a team each add one approved fact in Python. The receptionist can only search. Look for both the 2 PM check-in and 6 PM pickup times.
+
+```bash
+python cookbook/91_tools/knowledge_management_tools.py
+python cookbook/91_tools/knowledge_tool.py
+```
+
 ## Inspect a database or plot local data
 
-Run from the repository root with Agno installed. The two database examples send schema metadata to a model and can incur charges. Use small test databases and read-only accounts.
+Run from the repository root with Agno installed. The database examples send schema metadata to a model and can incur charges. Use small test databases and read-only accounts.
 
 - For BigQuery, install `google-cloud-bigquery google-genai`, configure Application Default Credentials and enable BigQuery and Vertex AI. Set `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION` for Vertex AI and `BIGQUERY_DATASET` to the dataset ID.
 - For Neo4j, install `neo4j openai`. Set `NEO4J_URI`, `NEO4J_USERNAME`, `NEO4J_PASSWORD` and `OPENAI_API_KEY`. Set `NEO4J_DATABASE` if the database name differs from `neo4j`.
 - For the local chart, install `matplotlib`. It writes a PNG without calling a model.
+
+### [List PostgreSQL tables or describe one](postgres_tools.py)
+
+Install `openai "psycopg[binary]"`. Set `OPENAI_API_KEY`, `PGHOST`, `PGDATABASE` and `PGUSER`. Configure libpq authentication and set `PGPORT` if needed. List names in `public` or choose a table to inspect columns, types and nullability. Replace the sample names below. Use a simple lowercase schema name.
+
+```bash
+python cookbook/91_tools/postgres_tools.py
+python cookbook/91_tools/postgres_tools.py --schema reports --table orders
+```
+
+### [Describe an Amazon Redshift table](redshift_tools.py)
+
+Install `openai redshift-connector`. Set `OPENAI_API_KEY`, `REDSHIFT_HOST` and `REDSHIFT_DATABASE`. Use `REDSHIFT_USER` and `REDSHIFT_PASSWORD` for password authentication. For `--iam`, configure AWS credentials and `AWS_REGION`. For a provisioned cluster also set `REDSHIFT_CLUSTER_IDENTIFIER` and `REDSHIFT_DB_USER`. Omit the cluster identifier for Serverless. Replace `orders` with a visible table and `reports` with your schema. The default schema is `public`.
+
+```bash
+python cookbook/91_tools/redshift_tools.py orders
+python cookbook/91_tools/redshift_tools.py orders --schema reports --iam
+```
+
+Both scripts give the model one fixed metadata lookup with no input arguments. They send the results to OpenAI. Only use metadata you can share and grant the database user read-only access.
 
 ### [Explore BigQuery table metadata](google_bigquery_tools.py)
 

@@ -1,70 +1,59 @@
-"""
-Knowledge Management Tools
-==========================
-
-An operator agent that manages a knowledge base by chat: ingest a
-website page by page, list what is loaded grouped by site, check a
-site's status, and remove content.
-
-This is the write side of knowledge. Hand it to a builder or operator
-agent; end-user-facing agents get search only (search_knowledge=True).
-remove_content requires confirmation by default.
-
-Requirements:
-- Qdrant running locally: ./cookbook/scripts/run_qdrant.sh
-- OPENAI_API_KEY
-- (optional) PARALLEL_API_KEY for higher-quality page extraction
-"""
+"""Load a sample policy and let an operator inspect the catalog without changing it."""
 
 import asyncio
+import json
+from contextlib import closing
+from os import getenv
 
 from agno.agent import Agent
-from agno.db.sqlite import SqliteDb
-from agno.knowledge.embedder.openai import OpenAIEmbedder
+from agno.db.in_memory import InMemoryDb
 from agno.knowledge.knowledge import Knowledge
-from agno.models.openai import OpenAIResponses
 from agno.tools.knowledge import KnowledgeManagementTools
-from agno.vectordb.qdrant import Qdrant
-
-# ---------------------------------------------------------------------------
-# Create Knowledge
-# ---------------------------------------------------------------------------
-knowledge = Knowledge(
-    name="Product Docs",
-    contents_db=SqliteDb(db_file="tmp/knowledge_contents.db"),
-    vector_db=Qdrant(
-        collection="product-docs",
-        url="http://localhost:6333",
-        embedder=OpenAIEmbedder(id="text-embedding-3-small"),
-    ),
-)
-
-# ---------------------------------------------------------------------------
-# Create the operator agent
-# ---------------------------------------------------------------------------
-operator = Agent(
-    name="Knowledge Operator",
-    model=OpenAIResponses(id="gpt-5.6-luna"),
-    # ingest_path reads any path the server process can read, so it is off by default.
-    # Turn it on only where the operator is trusted with the machine's filesystem.
-    tools=[
-        KnowledgeManagementTools(knowledge=knowledge, max_pages=25, ingest_path=True)
-    ],
-    markdown=True,
-)
-
-
-# ---------------------------------------------------------------------------
-# Run Demo
-# ---------------------------------------------------------------------------
-async def main() -> None:
-    await operator.aprint_response(
-        "Load https://docs.agno.com into the knowledge base."
-    )
-    # Folders work the same way: one row per file, refreshed by content digest
-    # await operator.aprint_response("Load the folder ./product-docs into the knowledge base.")
-    await operator.aprint_response("What do we have loaded now?")
-
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    if not getenv("OPENAI_API_KEY"):
+        raise SystemExit("Set OPENAI_API_KEY for embeddings and the operator.")
+
+    from agno.vectordb.qdrant import Qdrant
+
+    with closing(Qdrant(collection="handbook", location=":memory:")) as vectors:
+        knowledge = Knowledge(
+            name="Handbook", content_db=InMemoryDb(), vector_db=vectors
+        )
+        knowledge.insert(
+            name="Returns",
+            text_content="Unopened items may be returned within 30 days.",
+        )
+        if not vectors.get_count():
+            raise RuntimeError("Could not index the sample policy.")
+
+        operator = Agent(
+            model="openai:gpt-6.1-terra",
+            tools=[
+                KnowledgeManagementTools(
+                    knowledge=knowledge,
+                    include_tools=["list_content"],
+                    ingest_url=False,
+                    ingest_text=False,
+                    remove_content=False,
+                    add_instructions=False,
+                )
+            ],
+            tool_call_limit=1,
+            instructions="""\
+List the catalog once without a host filter. Report each document's name and status.
+Use the catalog metadata only. Do not guess what a document says.
+""",
+        )
+        result = asyncio.run(operator.arun("What has been loaded into the handbook?"))
+        result.raise_for_status()
+        if not result.tools:
+            raise RuntimeError("The operator skipped the catalog.")
+        for call in result.tools:
+            if (
+                call.tool_call_error
+                or not call.result
+                or not json.loads(call.result).get("other")
+            ):
+                raise RuntimeError("Could not list the sample document.")
+        print(result.content)
