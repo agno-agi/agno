@@ -5,7 +5,7 @@ services:
     hostname: toolbox
     platform: linux/amd64
     ports:
-      - "5001:5000"
+      - "127.0.0.1:5001:5000"
     volumes:
       - ./config:/config
     command: ["toolbox", "--tools-file", "/config/tools.yaml", "--address", "0.0.0.0"]
@@ -23,8 +23,6 @@ services:
       POSTGRES_USER: toolbox_user
       POSTGRES_PASSWORD: my-password
       POSTGRES_DB: toolbox_db
-    ports:
-      - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
       # This file will bootstrap the schema and data
