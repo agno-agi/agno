@@ -32,3 +32,15 @@ Install `ddgs` for web search or `yfinance` for Yahoo Finance. The parser and ou
 | [Output model](output_model.py) | Give the final writing model its own instructions. | Web search |
 
 For a validation failure you can try without sending a request, set `max_sources` to 2 in [input_schema.py](input_schema.py). The allowed range is 3 to 20.
+
+## Read the final result
+
+To use the team's answer in your own program, replace the final `team.print_response(...)` in [input_schema.py](input_schema.py) with these lines inside the main block.
+
+```python
+result = team.run(input=brief)
+result.raise_for_status()
+print(result.content)
+```
+
+This validates the input and returns an answer as text. To read a typed answer instead, see [structured_output_streaming.py](structured_output_streaming.py). Wait for the team's `RunCompletedEvent` before accessing `event.content.quote` and `event.content.news`. The team can stream progress events even if the model returns its structured report in one response.

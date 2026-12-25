@@ -1,5 +1,49 @@
 # Test log
 
+## 2026-12-25 · Structured team guide checks
+
+Both development and demo environments used temporary directories, intercepted model requests and local Hacker News, web search and Yahoo Finance results. Imports were quiet. No live service responses or credentials were tested.
+
+### pydantic_input.py
+
+**Status:** PASS (offline)
+
+**Description:** Compare streaming with a direct run using the same ResearchTopic.
+
+**Result:** The researcher received the original fields in both runs. A zero source count failed validation. The direct example surfaced a simulated provider failure.
+
+---
+
+### input_schema.py
+
+**Status:** PASS (offline)
+
+**Description:** Try a dictionary, a validated model with `--model-input`, and a JSON string.
+
+**Result:** Both researchers received a task. Empty topics, invalid depth, source counts of 2 or 21 and plain text failed before a model request. The direct run surfaced a simulated provider failure.
+
+---
+
+### output_schema_override.py
+
+**Status:** PASS (offline)
+
+**Description:** Change the output schema on one call.
+
+**Result:** The first response contained a Book. The next returned the default Author.
+
+---
+
+### structured_output_streaming.py
+
+**Status:** PASS (offline)
+
+**Description:** Compare team events with the completed report from a direct run.
+
+**Result:** Sync and async streams each displayed one start and one typed report. A direct run returned the same nested quote and news. Malformed output and a simulated provider failure raised errors in the direct example.
+
+---
+
 ## 2026-12-24 · Structured team inputs and outputs
 
 Offline checks in the development and demo environments used temporary directories and blocked network access. Model and external data responses were local fixtures. Live provider responses, data freshness and service access remain unverified. Imports made no requests. Ruff, scoped mypy and the folder pattern check passed. The focused team tests passed in both environments (55 tests each). The commands below identify the entry points replayed offline. Running them directly can incur charges.
