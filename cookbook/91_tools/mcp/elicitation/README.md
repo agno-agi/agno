@@ -118,20 +118,20 @@ python cookbook/91_tools/mcp/elicitation/workflow_pause_run.py
 python cookbook/91_tools/mcp/elicitation/workflow_team_pause_run.py
 ```
 
+### Answer forms in AgentOS
+
+Install the server dependencies and set `OPENAI_API_KEY`. Model calls can incur charges. Use sample data. Each app keeps sessions in a separate SQLite file under `tmp/` in your working directory. A run can include form answers.
+
 ```bash
+uv pip install "agno[os,mcp]" openai
 python cookbook/91_tools/mcp/elicitation/pause_agentos.py
 ```
 
-```bash
-python cookbook/91_tools/mcp/elicitation/workflow_pause_agentos.py
-```
+Run one app at a time. The app listens on `http://127.0.0.1:7777` and starts [pause_server.py](pause_server.py) over stdio. Keep both scripts together. Connect the local app in [AgentOS](https://os.agno.com) and choose **Trip Agent**. Ask “Plan me a trip to Lisbon.” Enter Madrid in the departure form, then 3 in the nights form. Look for a three-night stay in Lisbon. Try declining the second question on a new run.
 
-Then connect `http://localhost:7777` at https://os.agno.com, open Trip Agent, and ask "Plan me a trip to Lisbon."
+| Run from the repository root | Where to answer |
+| --- | --- |
+| `python cookbook/91_tools/mcp/elicitation/team_pause_agentos.py` | Open **Travel Team** and answer the Trip Planner’s questions in the team chat. |
+| `python cookbook/91_tools/mcp/elicitation/workflow_pause_agentos.py` | Run **Trip Workflow** with the same request. Resolve the pending question on the **Plan** step each time. |
 
-```bash
-.venvs/demo/bin/python cookbook/91_tools/mcp/elicitation/team_pause_agentos.py
-```
-
-Then open Travel Team in the AgentOS UI and ask the same.
-
-Requires `OPENAI_API_KEY`.
+For a separate ASGI runner, use the `create_app` factory. For example, run `uvicorn pause_agentos:create_app --factory --app-dir cookbook/91_tools/mcp/elicitation --host 127.0.0.1 --port 7777`.

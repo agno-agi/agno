@@ -99,3 +99,37 @@
 **Description:** A workflow whose `Plan` step runs the Travel Team (`gpt-5.6-luna`); the team's Trip Planner member calls `plan_trip` on `pause_server.py` with `pause_on_elicitation=True`. Each question pauses the workflow with a step requirement stamped with the member; answers `Porto` and `4` piped on stdin. Run on 2026-12-16, five times.
 
 **Result:** "Step 'Plan', Trip Planner asks: Planning a trip to Lisbon. Which city do you fly from?"; continued with `Porto`, the workflow paused again on "How many nights do you stay?"; continued with `4`, the member's tool returned "Planned 4 nights in Lisbon, flying from Porto." and the workflow completed with the itinerary. In one of five runs the team's model called `plan_trip` a second time, which asked the first question again as a new call.
+
+## AgentOS forms, 25 December 2026
+
+Checked in the development and demo interpreters with isolated temporary state, scripted model responses and the real local server over an in-memory FastMCP transport. All imports and missing-key paths passed. No network access, subprocess startup or live model calls. HTTP requests ran through the ASGI test client and SQLite, with the Uvicorn launch intercepted. The browser UI was not tested.
+
+### pause_agentos.py
+
+**Status:** PASS (offline)
+
+**Description:** Ran `python cookbook/91_tools/mcp/elicitation/pause_agentos.py` through an agent and submitted answers to the continuation endpoint.
+
+**Result:** Two forms carried Madrid and three nights into the itinerary. A fractional answer paused again, a corrected answer succeeded and declining stopped planning. The run and session IDs were preserved.
+
+---
+
+### team_pause_agentos.py
+
+**Status:** PASS (offline)
+
+**Description:** Ran `python cookbook/91_tools/mcp/elicitation/team_pause_agentos.py` through a delegated team member and submitted answers to the continuation endpoint.
+
+**Result:** Two forms carried Madrid and three nights into the itinerary. A fractional answer paused again, a corrected answer succeeded and declining stopped planning. The run and session IDs were preserved.
+
+---
+
+### workflow_pause_agentos.py
+
+**Status:** PASS (offline)
+
+**Description:** Ran `python cookbook/91_tools/mcp/elicitation/workflow_pause_agentos.py` through a workflow step and submitted answers to the continuation endpoint.
+
+**Result:** Two forms carried Madrid and three nights into the itinerary. A fractional answer paused again, a corrected answer succeeded and declining stopped planning. The run and session IDs were preserved.
+
+---
