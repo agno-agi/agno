@@ -1,5 +1,15 @@
 # Test Log: 04_workflows/01_basic_workflows/01_sequence_of_steps
 
+## 25 December 2026 · Session and history checks
+
+The development and demo environments both used isolated temporary directories and local imports without credentials. OpenAI responses were simulated with network access blocked. Token counts are fixture values.
+
+### [workflow_with_session_metrics.py](workflow_with_session_metrics.py)
+
+**PASS** · The team step recorded 34 tokens, the writer 17 and the session 51. The delegated reviewer used another 17 not included in these step totals. A failed review stopped before writing. A simulated provider rejection surfaced as an error.
+
+---
+
 ## 24 December 2026 · Workflow guide checks
 
 Development and demo Python both ran the scripts from isolated temporary directories. Imports ran without keys. Model calls, where needed, used local responses with network access blocked.

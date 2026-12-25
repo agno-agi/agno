@@ -1,95 +1,45 @@
-"""
-Team Metrics
-=============================
-
-Demonstrates retrieving team, session, and member-level execution metrics.
-"""
+"""Compare the leader, member and session metrics for one delegated task."""
 
 from agno.agent import Agent
-from agno.db.postgres import PostgresDb
-from agno.models.openai import OpenAIResponses
+from agno.db.in_memory import InMemoryDb
 from agno.team import Team
-from agno.tools.yfinance import YFinanceTools
-from agno.utils.pprint import pprint_run_response
-from rich.pretty import pprint
 
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-db_url = "postgresql+psycopg://ai:ai@localhost:5532/ai"
-db = PostgresDb(db_url=db_url, session_table="team_metrics_sessions")
-
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
-stock_searcher = Agent(
-    name="Stock Searcher",
-    model=OpenAIResponses(id="gpt-5-mini"),
-    role="Searches the web for information on a stock.",
-    tools=[YFinanceTools()],
-)
-
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
-team = Team(
-    name="Stock Research Team",
-    model=OpenAIResponses(id="gpt-5-mini"),
-    members=[stock_searcher],
-    db=db,
-    session_id="team_metrics_demo",
-    markdown=True,
-    show_members_responses=True,
-    store_member_responses=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    run_output = team.run("What is the stock price of NVDA")
-    pprint_run_response(run_output, markdown=True)
+    analyst = Agent(
+        name="Analyst",
+        id="analyst",
+        role="Calculate the percentage change and show the calculation.",
+        model="openai:gpt-6.1-terra",
+    )
+    team = Team(
+        name="Weekly sales",
+        model="openai:gpt-6.1-terra",
+        members=[analyst],
+        instructions="Delegate the calculation to Analyst, then report the change in one sentence.",
+        db=InMemoryDb(),
+        store_member_responses=True,
+    )
+    result = team.run(
+        "We sold 80 copies last week and 100 this week. What changed?",
+        session_id="sales",
+    )
+    result.raise_for_status()
+    print(result.content)
+    for message in result.messages or []:
+        if message.role == "assistant" and message.metrics:
+            print("Leader message tokens:", message.metrics.total_tokens)
+    if result.metrics:
+        print("Leader run tokens:", result.metrics.total_tokens)
+        for role, models in (result.metrics.details or {}).items():
+            for model in models:
+                print(role, model.id, model.total_tokens)
 
-    print("=" * 50)
-    print("TEAM LEADER MESSAGE METRICS")
-    print("=" * 50)
-
-    if run_output.messages:
-        for message in run_output.messages:
-            if message.role == "assistant":
-                if message.content:
-                    print(f" Message: {message.content[:100]}...")
-                elif message.tool_calls:
-                    print(f"Tool calls: {message.tool_calls}")
-
-                print("-" * 30, "Metrics", "-" * 30)
-                pprint(message.metrics)
-                print("-" * 70)
-
-    print("=" * 50)
-    print("TEAM LEADER RUN METRICS")
-    print("=" * 50)
-    pprint(run_output.metrics)
-
-    print("=" * 50)
-    print("SESSION METRICS")
-    print("=" * 50)
-    pprint(team.get_session_metrics(session_id="team_metrics_demo"))
-
-    print("=" * 50)
-    print("TEAM MEMBER MESSAGE METRICS")
-    print("=" * 50)
-
-    if run_output.member_responses:
-        for member_response in run_output.member_responses:
-            if member_response.messages:
-                for message in member_response.messages:
-                    if message.role == "assistant":
-                        if message.content:
-                            print(f" Member Message: {message.content[:100]}...")
-                        elif message.tool_calls:
-                            print(f"Member Tool calls: {message.tool_calls}")
-
-                        print("-" * 20, "Member Metrics", "-" * 20)
-                        pprint(message.metrics)
-                        print("-" * 60)
+    if not result.member_responses:
+        print("No member run recorded. The leader may have answered directly.")
+    for member in result.member_responses or []:
+        member.raise_for_status()
+        if member.metrics:
+            print("Member run tokens:", member.metrics.total_tokens)
+    session = team.get_session_metrics(session_id="sales")
+    if session:
+        print("Session tokens:", session.total_tokens)

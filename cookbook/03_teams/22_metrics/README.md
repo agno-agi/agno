@@ -31,3 +31,13 @@ uv pip install -e libs/agno openai
 ```bash
 python cookbook/03_teams/22_metrics/04_team_tool_metrics.py
 ```
+
+## Compare a leader and a member
+
+Run from the repository root in the demo environment with `OPENAI_API_KEY` set. Use fictional details. These scripts call OpenAI and may incur charges.
+
+[01_team_metrics.py](01_team_metrics.py) · The leader asks Analyst to calculate a sales increase. Compare the leader’s message and run counts with the member run and session total. If the leader answers directly, the example reports that no member run was recorded.
+
+```bash
+python cookbook/03_teams/22_metrics/01_team_metrics.py
+```

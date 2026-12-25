@@ -1,5 +1,23 @@
 # Team quickstart test log
 
+## 25 December 2026 · Session and history checks
+
+The development and demo environments both used isolated temporary directories and local imports without credentials. OpenAI responses were simulated with network access blocked. Token counts are fixture values.
+
+### [04_respond_directly_with_history.py](04_respond_directly_with_history.py)
+
+**PASS** · The leader's second model request for routing included Tokyo. The two specialists used local sample weather and activity tools.
+
+### [07_share_member_interactions.py](07_share_member_interactions.py)
+
+**PASS** · The second member received the first member’s fictional support code inside the interaction context.
+
+### [05_team_history.py](05_team_history.py)
+
+**PASS** · The Spanish member received the German introduction including Mira in the team history.
+
+---
+
 ### 02_respond_directly_router_team.py · 24 December 2026
 
 **Status:** PASS (offline)

@@ -1,5 +1,19 @@
 # Validation run 2026-02-15T01:01:12
 
+## 25 December 2026 · Session and history checks
+
+The development and demo environments both used isolated temporary directories and local imports without credentials. OpenAI responses were simulated with network access blocked. Token counts are fixture values.
+
+### [session_summary.py](session_summary.py)
+
+**PASS** · The team reused the first summary for the next turn in both sync and async modes.
+
+### [session_options.py](session_options.py)
+
+**PASS** · The second leader request continued the prior reply. The manual label and model-generated label were both saved and read back.
+
+---
+
 ### search_past_sessions.py · 24 December 2026
 
 **Status:** PASS (offline)

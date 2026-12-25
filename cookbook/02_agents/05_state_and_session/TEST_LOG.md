@@ -1,5 +1,27 @@
 # Test Log -- 05_state_and_session
 
+## 25 December 2026 · Session and history checks
+
+The development and demo environments both used isolated temporary directories and local imports without credentials. OpenAI responses were simulated with network access blocked. Token counts are fixture values.
+
+### [chat_history.py](chat_history.py)
+
+**PASS** · Both transcripts contained the mint question. A fresh run started empty. Lookups with an unrelated user ID or a missing session ID returned no session. A simulated provider rejection surfaced as an error.
+
+### [persistent_session.py](persistent_session.py)
+
+**PASS** · Opened two independent SQLite connections, verified the previous question and answer in the second request, confirmed two then four stored messages and verified cleanup on rerun and error. A simulated provider rejection surfaced as an error.
+
+### [session_options.py](session_options.py)
+
+**PASS** · The transcript had four messages with either option. The last saved run had zero copied messages by default and two with --keep-copies. Rerunning started fresh. A simulated provider rejection surfaced as an error.
+
+### [session_summary.py](session_summary.py)
+
+**PASS** · Two summary updates completed. The second request included the first summary. A simulated provider rejection surfaced as an error.
+
+---
+
 ### session_state_basic.py · 24 December 2026
 
 **Status:** PASS (offline)

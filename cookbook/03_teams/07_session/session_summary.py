@@ -1,94 +1,57 @@
-"""
-Session Summary
-=============================
-
-Demonstrates session summary creation, context reuse, and async summary retrieval.
-"""
+"""Read a team's saved summary after each turn, synchronously or asynchronously."""
 
 import asyncio
+from argparse import ArgumentParser
 
 from agno.agent import Agent
-from agno.db.postgres import AsyncPostgresDb, PostgresDb
+from agno.db.in_memory import InMemoryDb
 from agno.models.openai import OpenAIResponses
+from agno.session.summary import SessionSummaryManager
 from agno.team import Team
 
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-sync_db_url = "postgresql+psycopg://ai:ai@localhost:5532/ai"
-sync_db = PostgresDb(db_url=sync_db_url, session_table="sessions")
 
-async_db_url = "postgresql+psycopg_async://ai:ai@localhost:5532/ai"
-async_db = AsyncPostgresDb(db_url=async_db_url, session_table="sessions")
-
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
-sync_agent = Agent(model=OpenAIResponses(id="gpt-5-mini"))
-async_agent = Agent(model=OpenAIResponses(id="gpt-5.2"))
-
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
-summary_team = Team(
-    model=OpenAIResponses(id="gpt-5-mini"),
-    members=[sync_agent],
-    db=sync_db,
-    enable_session_summaries=True,
-)
-
-context_summary_team = Team(
-    model=OpenAIResponses(id="gpt-5-mini"),
-    db=sync_db,
-    session_id="session_summary",
-    add_session_summary_to_context=True,
-    members=[sync_agent],
-)
-
-async_summary_team = Team(
-    model=OpenAIResponses(id="gpt-5.2"),
-    members=[async_agent],
-    db=async_db,
-    session_id="async_team_session_summary",
-    enable_session_summaries=True,
-)
+def show_summary(summary):
+    if not summary:
+        raise RuntimeError("The team did not save a summary.")
+    print("Trip summary:", summary.summary)
 
 
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
-async def run_async_summary_demo() -> None:
-    print("Running first interaction...")
-    await async_summary_team.aprint_response(
-        "Hi my name is Jane and I work as a software engineer"
-    )
-
-    print("\nRunning second interaction...")
-    await async_summary_team.aprint_response(
-        "I enjoy coding in Python and building AI applications"
-    )
-
-    print("\nRetrieving session summary asynchronously...")
-    summary = await async_summary_team.aget_session_summary(
-        session_id="async_team_session_summary"
-    )
-
-    if summary:
-        print(f"\nSession Summary: {summary.summary}")
-        if summary.topics:
-            print(f"Topics: {', '.join(summary.topics)}")
-    else:
-        print("No session summary found")
+async def plan_trip(team: Team, questions: tuple[str, ...]):
+    for question in questions:
+        response = await team.arun(question)
+        response.raise_for_status()
+        print(response.content)
+        show_summary(await team.aget_session_summary())
 
 
 if __name__ == "__main__":
-    summary_team.print_response("Hi my name is John and I live in New York")
-    summary_team.print_response("I like to play basketball and hike in the mountains")
-
-    summary_team.print_response(
-        "My name is John Doe and I like to hike in the mountains on weekends.",
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("--async", dest="use_async", action="store_true")
+    options = parser.parse_args()
+    guide = Agent(
+        name="Guide",
+        id="guide",
+        model="openai:gpt-6.1-terra",
+        role="Suggest one activity that fits the traveler's preferences.",
     )
-
-    context_summary_team.print_response("I also like to play basketball.")
-
-    asyncio.run(run_async_summary_demo())
+    team = Team(
+        model="openai:gpt-6.1-terra",
+        db=InMemoryDb(),
+        session_id="trip",
+        members=[guide],
+        enable_session_summaries=True,
+        add_session_summary_to_context=True,
+        session_summary_manager=SessionSummaryManager(
+            model=OpenAIResponses(id="gpt-6.1-terra")
+        ),
+        instructions="Ask Guide for an activity and share any relevant preferences from the summary.",
+    )
+    questions = ("I like quiet parks in Tokyo.", "What else would I enjoy nearby?")
+    if options.use_async:
+        asyncio.run(plan_trip(team, questions))
+    else:
+        for question in questions:
+            response = team.run(question)
+            response.raise_for_status()
+            print(response.content)
+            show_summary(team.get_session_summary())

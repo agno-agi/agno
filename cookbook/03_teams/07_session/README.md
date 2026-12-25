@@ -22,7 +22,20 @@ The team leader handles the lookup directly. Look for a search and a read for Ma
 - nested_team_history_to_members.py - Nested sub-team receives its own history via add_team_history_to_members.
 - persistent_session.py - Demonstrates persistent session.
 - search_past_sessions.py - Search and read previous team sessions (two-step pattern).
-- custom_session_summary.py - Demonstrates session_summary_manager and summary context.
-- session_options.py - Demonstrates session options.
-- session_summary.py - Demonstrates session summary.
 - share_session_with_agent.py - Demonstrates share session with agent.
+
+## Name a team session or reuse a summary
+
+Run from the repository root in the demo environment with `OPENAI_API_KEY` set. Use fictional details. These scripts call OpenAI and may incur charges. Summaries require additional requests.
+
+[session_summary.py](session_summary.py) · The team can use the first turn’s summary when planning another activity. Read the summary after each reply and try `--async` for asynchronous runs and retrieval.
+
+```bash
+python cookbook/03_teams/07_session/session_summary.py
+```
+
+[session_options.py](session_options.py) · The team uses a session cache while it drafts two book club announcements. Compare stored messages with the text in the chat history. Pass `--generate` to request a name from the model instead of setting one manually.
+
+```bash
+python cookbook/03_teams/07_session/session_options.py
+```

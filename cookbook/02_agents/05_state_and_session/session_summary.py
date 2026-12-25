@@ -1,50 +1,31 @@
-"""
-Session Summary
-=============================
+"""Generate a summary and use it for the next turn in a study session."""
 
-This example shows how to use the session summary to store the conversation summary.
-"""
-
-from agno.agent.agent import Agent
-from agno.db.postgres import PostgresDb
+from agno.agent import Agent
+from agno.db.in_memory import InMemoryDb
 from agno.models.openai import OpenAIResponses
-from agno.session.summary import SessionSummaryManager  # noqa: F401
+from agno.session.summary import SessionSummaryManager
 
-db_url = "postgresql+psycopg://ai:ai@localhost:5532/ai"
-
-db = PostgresDb(db_url=db_url, session_table="sessions")
-
-# Method 1: Set enable_session_summaries to True
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-agent = Agent(
-    model=OpenAIResponses(id="gpt-5-mini"),
-    db=db,
-    enable_session_summaries=True,
-    session_id="session_123",
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    agent.print_response("Hi my name is John and I live in New York")
-    agent.print_response("I like to play basketball and hike in the mountains")
-
-    print(agent.get_session_summary(session_id="session_123"))
-
-    # Method 2: Set session_summary_manager
-
-    # session_summary_manager = SessionSummaryManager(model=OpenAIResponses(id="gpt-5-mini"))
-
-    # agent = Agent(
-    #     model=OpenAIResponses(id="gpt-5-mini"),
-    #     db=db,
-    #     session_id="session_summary",
-    #     session_summary_manager=session_summary_manager,
-    # )
-
-    # agent.print_response("Hi my name is John and I live in New York")
-    # agent.print_response("I like to play basketball and hike in the mountains")
+    tutor = Agent(
+        model="openai:gpt-6.1-terra",
+        db=InMemoryDb(),
+        session_id="study-plan",
+        enable_session_summaries=True,
+        add_session_summary_to_context=True,
+        session_summary_manager=SessionSummaryManager(
+            model=OpenAIResponses(id="gpt-6.1-terra"),
+            last_n_runs=3,
+        ),
+        instructions="Suggest one exercise that fits the student's available time.",
+    )
+    for question in (
+        "I have 15 minutes each morning to practice Python.",
+        "What could I do tomorrow?",
+    ):
+        response = tutor.run(question)
+        response.raise_for_status()
+        print(response.content)
+        summary = tutor.get_session_summary()
+        if not summary:
+            raise RuntimeError("The tutor did not save a summary.")
+        print("Study summary:", summary.summary)

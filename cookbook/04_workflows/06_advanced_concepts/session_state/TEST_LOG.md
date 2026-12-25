@@ -1,5 +1,15 @@
 # TEST_LOG for cookbook/04_workflows/06_advanced_concepts/session_state
 
+## 25 December 2026 · Session and history checks
+
+The development and demo environments both used isolated temporary directories and local imports without credentials. OpenAI responses were simulated with network access blocked. Token counts are fixture values.
+
+### [rename_session.py](rename_session.py)
+
+**PASS** · Generated and custom names printed in order without a model call.
+
+---
+
 ## 2026-12-24 — Offline verification
 
 **Status:** PASS in both development and demo environments.

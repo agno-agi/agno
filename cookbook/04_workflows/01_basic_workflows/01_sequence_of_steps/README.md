@@ -46,3 +46,13 @@ A review team identifies customer-facing changes, a Python function formats its 
 ```bash
 python cookbook/04_workflows/01_basic_workflows/01_sequence_of_steps/mixed_execution.py
 ```
+
+## Inspect workflow session metrics
+
+Run from the repository root in the demo environment with `OPENAI_API_KEY` set. Use fictional details. These scripts call OpenAI and may incur charges.
+
+[workflow_with_session_metrics.py](workflow_with_session_metrics.py) · Review and Write use a team and an agent. Compare their token counts and timings with the workflow duration and the session tokens. The session aggregates step metrics. Check delegated member runs separately when estimating total usage.
+
+```bash
+python cookbook/04_workflows/01_basic_workflows/01_sequence_of_steps/workflow_with_session_metrics.py
+```

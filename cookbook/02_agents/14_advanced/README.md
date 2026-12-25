@@ -151,3 +151,19 @@ uv pip install -e libs/agno openai
 ```bash
 python cookbook/02_agents/14_advanced/tool_call_metrics.py
 ```
+
+## Compare token usage
+
+Run from the repository root in the demo environment with `OPENAI_API_KEY` set. Use fictional details. These scripts call OpenAI and may incur charges.
+
+[session_metrics.py](session_metrics.py) · Compare the tokens for France and Germany. The second run has its own count, while the session total includes both turns.
+
+```bash
+python cookbook/02_agents/14_advanced/session_metrics.py
+```
+
+[metrics.py](metrics.py) · The agent can call a sample bookstore inventory tool before answering. Compare assistant message counts, run usage and the session total. Text-only calls use no audio tokens. Cache and reasoning counts can also be zero.
+
+```bash
+python cookbook/02_agents/14_advanced/metrics.py
+```

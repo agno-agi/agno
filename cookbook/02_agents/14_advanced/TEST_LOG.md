@@ -1,5 +1,19 @@
 # Test Log -- 14_advanced
 
+## 25 December 2026 · Session and history checks
+
+The development and demo environments both used isolated temporary directories and local imports without credentials. OpenAI responses were simulated with network access blocked. Token counts are fixture values.
+
+### [session_metrics.py](session_metrics.py)
+
+**PASS** · The two scripted 17-token calls produced session totals of 17 then 34. A simulated provider rejection surfaced as an error.
+
+### [metrics.py](metrics.py)
+
+**PASS** · Two assistant calls yielded 34 tokens, four cache reads, six reasoning tokens and zero audio tokens. The second request included the tool result. A simulated provider rejection surfaced as an error.
+
+---
+
 ## 2026-12-24 · Background runs and cancellation
 
 Each entry point below ran twice in both the development and demo environments with simulated OpenAI responses and network access blocked. Imports created no local state. All five scripts surfaced a simulated provider rejection. The 111 focused background, cancellation and event stream tests passed in each environment. Live provider calls, a real Redis service and cross-process deployments remain unverified.

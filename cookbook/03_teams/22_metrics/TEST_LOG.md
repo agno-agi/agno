@@ -1,5 +1,15 @@
 # Test log
 
+## 25 December 2026 · Session and history checks
+
+The development and demo environments both used isolated temporary directories and local imports without credentials. OpenAI responses were simulated with network access blocked. Token counts are fixture values.
+
+### [01_team_metrics.py](01_team_metrics.py)
+
+**PASS** · The two leader calls totaled 34 tokens, the delegated member used 17 and the session included all 51.
+
+---
+
 ## 2026-12-24 · Time one member tool
 
 Each command below identifies an entry point replayed twice in both the development and demo environments. The offline checks used temporary state and local model responses. Imports made no requests or `tmp/` directory. Ruff, scoped mypy and the pattern check passed. Live responses, timing and provider access remain unverified.

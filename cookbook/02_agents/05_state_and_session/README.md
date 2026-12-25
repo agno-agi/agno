@@ -30,15 +30,10 @@ Set `OPENAI_API_KEY` and use the [demo environment](../../../scripts/demo_setup.
 [Limit search](last_n_session_messages.py) sets the number of previous sessions to search. Look for two session previews from three travel notes. Change `num_past_sessions_to_search` to 1. Sessions saved in the same second can tie, so compare the number of previews rather than the city order.
 
 ## More examples
-- `chat_history.py` - Access and manage chat history.
-- `persistent_session.py` - Persist sessions across restarts with a database.
-- `session_options.py` - Configure session options.
 - [Session metadata](metadata_resolution.py) shows which metadata wins when settings overlap.
 - `session_state_events.py` - Session state change events.
 - `session_state_manual_update.py` - Manually update session state.
-- `search_chat_history.py` - Find something said in an earlier turn that is out of the history window.
 - `search_chat_history_corrections.py` - A value corrected mid-session: the search shows both turns and the agent uses the later one.
-- `session_summary.py` - Enable session summaries for context compression.
 
 ## Prerequisites
 - Load environment variables with `direnv allow` (including `OPENAI_API_KEY`).
@@ -47,3 +42,31 @@ Set `OPENAI_API_KEY` and use the [demo environment](../../../scripts/demo_setup.
 
 ## Run
 - `.venvs/demo/bin/python cookbook/02_agents/05_state_and_session/<file>.py`
+
+## Read and reopen a conversation
+
+Run from the repository root in the demo environment with `OPENAI_API_KEY` set. Use fictional details. These scripts call OpenAI and may incur charges. The SQLite examples use memory or temporary storage. A new invocation starts fresh. Summaries require additional requests.
+
+[chat_history.py](chat_history.py) · Look for the first question about mint in both transcripts. The second transcript adds the follow-up and the reply. The SQLite database lives in memory.
+
+```bash
+python cookbook/02_agents/05_state_and_session/chat_history.py
+```
+
+[persistent_session.py](persistent_session.py) · The first agent saves a question about three pots of mint. A fresh agent opens the same SQLite file to answer the follow-up. Look for two saved messages, then four. Both connections close before the temporary directory is removed. `store=False` makes the second request replay messages from SQLite without a provider response ID.
+
+```bash
+python cookbook/02_agents/05_state_and_session/persistent_session.py
+```
+
+[session_options.py](session_options.py) · Both runs can use the meeting day. Run again with `--keep-copies` to compare how many earlier messages are saved with the final run. The named conversation still contains the original exchange in both cases.
+
+```bash
+python cookbook/02_agents/05_state_and_session/session_options.py
+```
+
+[session_summary.py](session_summary.py) · Read the saved study summary after each answer. The tutor gets the summary on the next turn. The summary manager considers up to three recent runs. Summaries can omit details, so compare them with the original requests.
+
+```bash
+python cookbook/02_agents/05_state_and_session/session_summary.py
+```

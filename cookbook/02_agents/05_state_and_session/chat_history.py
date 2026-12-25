@@ -1,35 +1,22 @@
-"""
-Chat History
-=============================
+"""Read the user and assistant messages saved after each turn."""
 
-Chat History.
-"""
+from agno.agent import Agent
+from agno.db.sqlite import SqliteDb
 
-from agno.agent.agent import Agent
-from agno.db.postgres import PostgresDb
-from agno.models.openai import OpenAIResponses
-
-db_url = "postgresql+psycopg://ai:ai@localhost:5532/ai"
-
-db = PostgresDb(db_url=db_url, session_table="sessions")
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-agent = Agent(
-    model=OpenAIResponses(id="gpt-5-mini"),
-    db=db,
-    session_id="chat_history",
-    instructions="You are a helpful assistant that can answer questions about space and oceans.",
-    add_history_to_context=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    agent.print_response("Tell me a new interesting fact about space")
-    print(agent.get_chat_history())
-
-    agent.print_response("Tell me a new interesting fact about oceans")
-    print(agent.get_chat_history())
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        db=SqliteDb(db_url="sqlite:///:memory:"),
+        add_history_to_context=True,
+        user_id="maya",
+        instructions="Give one practical suggestion in a single sentence.",
+    )
+    for request in (
+        "I want to plant mint on a sunny balcony.",
+        "How often should I water it?",
+    ):
+        result = agent.run(request, session_id="maya-garden")
+        result.raise_for_status()
+        print("Conversation so far")
+        for message in agent.get_chat_history(session_id="maya-garden"):
+            print(message.role, message.content)
