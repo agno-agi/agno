@@ -1,5 +1,15 @@
 # Documentation guide runs
 
+### Tutorials, context, files, compression and run control · 25 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Compared the index at documentation revision `d523a641af` with a temporary copy containing the proposed updates. Checked links and headings across the 46 revised pages.
+
+**Result:** Added 14 guides and 20 links. Both indexes resolved 3,089 pages to 2,103 distinct paths. The proposed pages declared every link directly. All 1,788 primary examples matched their sources. No new unresolved internal references appeared. The full site build remains unverified.
+
+---
+
 ### Models, reasoning, Knowledge, teams and workflows · 25 December 2026
 
 **Status:** PASS (offline)

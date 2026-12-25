@@ -456,7 +456,26 @@
     "cookbook/02_agents/14_advanced/background_execution.py",
     "cookbook/02_agents/14_advanced/background_execution_structured.py",
     "cookbook/02_agents/14_advanced/background_streaming_resume.py",
-    "cookbook/02_agents/14_advanced/redis_event_stream_resume.py"
+    "cookbook/02_agents/14_advanced/redis_event_stream_resume.py",
+    "cookbook/04_workflows/06_advanced_concepts/background_execution/background_poll.py"
+  ],
+  "compression/overview": [
+    "cookbook/02_agents/14_advanced/advanced_compression.py",
+    "cookbook/02_agents/14_advanced/tool_call_compression.py",
+    "cookbook/03_teams/10_context_compression/tool_call_compression.py",
+    "cookbook/03_teams/10_context_compression/tool_call_compression_with_manager.py"
+  ],
+  "context-providers/custom-providers": [
+    "cookbook/12_context/10_custom_provider.py"
+  ],
+  "context-providers/overview": [
+    "cookbook/99_docs/context/refund_policy.py"
+  ],
+  "context-providers/providers/mcp": [
+    "cookbook/99_docs/context/github_mcp.py"
+  ],
+  "context-providers/using-providers": [
+    "cookbook/99_docs/context/refund_policy.py"
   ],
   "context/agent/datetime-instructions": [
     "cookbook/02_agents/03_context_management/instructions.py"
@@ -873,6 +892,9 @@
   ],
   "features/sdk/workflows": [
     "cookbook/99_docs/sdk/summarize_logs.py"
+  ],
+  "filesystem/overview": [
+    "cookbook/13_filesystem/01_getting_started/basic.py"
   ],
   "guardrails/included/openai-moderation": [
     "cookbook/02_agents/08_guardrails/openai_moderation.py",
@@ -3091,11 +3113,17 @@
     "cookbook/90_models/openrouter/responses/basic.py",
     "cookbook/90_models/openrouter/responses/fallback.py"
   ],
+  "run-cancellation/agent-cancel-run": [
+    "cookbook/02_agents/14_advanced/cancel_run.py"
+  ],
   "run-cancellation/overview": [
     "cookbook/05_agent_os/04_run_lifecycle/cancel_run.py"
   ],
   "run-cancellation/team-cancel-run": [
     "cookbook/03_teams/14_run_control/cancel_run.py"
+  ],
+  "run-cancellation/workflow-cancel-run": [
+    "cookbook/04_workflows/06_advanced_concepts/run_control/cancel_run.py"
   ],
   "sdk/introduction": [
     "cookbook/00_quickstart/agent_with_tools.py",
@@ -3515,8 +3543,24 @@
   "tracing/usage/basic-workflow-tracing": [
     "cookbook/05_agent_os/13_observability/trace_workflow.py"
   ],
+  "tutorials/agents-as-api": [
+    "cookbook/99_docs/tutorials/knowledge/product_agent.py"
+  ],
+  "tutorials/agents-as-mcp": [
+    "cookbook/99_docs/tutorials/knowledge/product_agent.py"
+  ],
+  "tutorials/coding-agents": [
+    "cookbook/99_docs/tutorials/coding/coding_agent.py"
+  ],
   "tutorials/customer-support": [
     "cookbook/99_docs/tutorials/operations/support.py"
+  ],
+  "tutorials/data-agents/grounding-in-context": [
+    "cookbook/99_docs/tutorials/data_agents/data_agent.py"
+  ],
+  "tutorials/data-agents/serve-and-embed": [
+    "cookbook/99_docs/tutorials/data_agents/data_agent.py",
+    "cookbook/99_docs/tutorials/data_agents/serve_data_agent.py"
   ],
   "tutorials/data-labeling/classification": [
     "cookbook/23_data_labeling/_01_text_classification/basic.py",
@@ -3590,6 +3634,9 @@
   "tutorials/document-processing/overview": [
     "cookbook/99_docs/tutorials/document_processing/invoices.py"
   ],
+  "tutorials/knowledge-agents": [
+    "cookbook/99_docs/tutorials/knowledge/knowledge_agent.py"
+  ],
   "tutorials/product-agents/connecting-your-data": [
     "cookbook/12_context/10_custom_provider.py"
   ],
@@ -3615,6 +3662,9 @@
   ],
   "workflows/additional-data": [
     "cookbook/04_workflows/01_basic_workflows/02_step_with_function/step_metadata.py"
+  ],
+  "workflows/background-execution": [
+    "cookbook/04_workflows/06_advanced_concepts/background_execution/websocket_client.py"
   ],
   "workflows/building-workflows": [
     "cookbook/04_workflows/01_basic_workflows/01_sequence_of_steps/mixed_execution.py"
