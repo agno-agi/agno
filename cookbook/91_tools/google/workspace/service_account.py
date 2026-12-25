@@ -1,67 +1,48 @@
-"""
-Google Service Account Authentication
-======================================
+"""Read Gmail and Calendar with an explicitly delegated service account."""
 
-Server-to-server auth without user interaction. No OAuth consent flow needed.
-Ideal for backend services, cron jobs, or multi-tenant apps.
-
-When to use Service Account vs OAuth:
-  - Service Account: Your server accesses Google APIs on behalf of users
-  - OAuth: Users grant access to their own Google data interactively
-
-Authentication (env vars):
-  GOOGLE_SERVICE_ACCOUNT_FILE - Path to service account JSON key file
-  GOOGLE_DELEGATED_USER       - Email of user to impersonate (required for Gmail)
-
-Setup:
-  1. Google Cloud Console -> IAM & Admin -> Service Accounts -> Create
-  2. Download JSON key file
-  3. For Gmail: Enable domain-wide delegation in Google Workspace Admin
-     (Admin Console -> Security -> API Controls -> Domain-wide Delegation)
-  4. Set GOOGLE_SERVICE_ACCOUNT_FILE and GOOGLE_DELEGATED_USER env vars
-
-Run:
-  .venvs/demo/bin/python cookbook/91_tools/google/workspace/service_account.py
-"""
-
-from os import getenv
-
-from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
-from agno.tools.google.auth import AuthConfig
-from agno.tools.google.calendar import GoogleCalendarTools
-from agno.tools.google.drive import GoogleDriveTools
-from agno.tools.google.gmail import GmailTools
-from agno.tools.google.sheets import GoogleSheetsTools
-
-# ---------------------------------------------------------------------------
-# Service Account Auth Config
-# ---------------------------------------------------------------------------
-# No OAuth consent needed — credentials come from the JSON key file.
-# service_account_path and delegated_user are on AuthConfig
-
-auth = AuthConfig(
-    service_account_path=getenv("GOOGLE_SERVICE_ACCOUNT_FILE"),
-    delegated_user=getenv("GOOGLE_DELEGATED_USER"),
-)
-
-agent = Agent(
-    name="Workspace Agent",
-    model=OpenAIResponses(id="gpt-5.5"),
-    tools=[
-        GmailTools(auth=auth),
-        GoogleCalendarTools(auth=auth),
-        GoogleDriveTools(auth=auth),
-        GoogleSheetsTools(auth=auth),
-    ],
-    add_datetime_to_context=True,
-    markdown=True,
-)
+import json
+import os
+from tempfile import TemporaryDirectory
 
 if __name__ == "__main__":
-    if not getenv("GOOGLE_SERVICE_ACCOUNT_FILE"):
-        print("Set GOOGLE_SERVICE_ACCOUNT_FILE and GOOGLE_DELEGATED_USER env vars")
-    else:
-        agent.print_response(
-            "List my recent emails and today's calendar events", stream=True
+    from agno.tools.google.auth import AuthConfig
+    from agno.tools.google.calendar import GoogleCalendarTools
+    from agno.tools.google.gmail import GmailTools
+
+    key = os.getenv("GOOGLE_SERVICE_ACCOUNT_FILE")
+    user = os.getenv("GOOGLE_DELEGATED_USER")
+    if not key or not user:
+        raise SystemExit(
+            "Set GOOGLE_SERVICE_ACCOUNT_FILE and GOOGLE_DELEGATED_USER first."
         )
+    with TemporaryDirectory() as folder:
+        auth = AuthConfig(
+            service_account_path=key, delegated_user=user, interactive=False
+        )
+        calendar = GoogleCalendarTools(
+            include_tools=["list_events"],
+            scopes=["https://www.googleapis.com/auth/calendar.readonly"],
+            token_path=f"{folder}/c.json",
+            oauth_port=0,
+            auth=auth,
+        )
+        mail = GmailTools(
+            include_tools=["get_latest_emails"],
+            scopes=["https://www.googleapis.com/auth/gmail.readonly"],
+            token_path=f"{folder}/g.json",
+            oauth_port=0,
+            auth=auth,
+        )
+
+        events = json.loads(calendar.list_events(limit=5))
+        if "error" in events:
+            raise SystemExit(events["error"])
+        messages = json.loads(mail.get_latest_emails(count=5))
+        if "error" in messages:
+            raise SystemExit(messages["error"])
+
+    records = {
+        "agenda": [e.get("summary", "Busy") for e in events["events"]],
+        "subjects": [m.get("subject") for m in messages["emails"]],
+    }
+    print(json.dumps(records, indent=2))

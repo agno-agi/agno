@@ -51,10 +51,14 @@ export GOOGLE_PROJECT_ID=your_project_id
 ### 5. Install Dependencies
 
 ```bash
-uv pip install agno google-api-python-client google-auth-httplib2 google-auth-oauthlib
+uv pip install agno google-api-python-client google-auth-httplib2 google-auth-oauthlib tzdata
 ```
 
-The two quick starts use a fresh temporary token directory for each run. Expect a browser consent prompt each time with desktop OAuth. Other examples can save credentials or change your workspace. Check the requested scopes and use a test account.
+Use a test account. These examples store desktop OAuth tokens in temporary directories. Expect a new consent prompt on each run. A `credentials.json` file in your working directory takes precedence over the desktop environment variables. Unset service account variables when using desktop credentials.
+
+Install `openai` and set `OPENAI_API_KEY` for the examples marked as using OpenAI. Use only data you have permission to share. Model calls can incur charges. Check the folder guides below for data sent and required variables.
+
+With no write flags, each example reads from Google or prints a local preview. For a new file or event, use `--create` and type CREATE at the prompt. The Gmail draft examples use `--save` and SAVE. They never send mail. Use the same account if asked for consent twice. Created items persist even if a later step fails.
 
 ### Service Account Authentication
 
@@ -72,13 +76,13 @@ export GOOGLE_DELEGATED_USER=user@yourdomain.com  # required for Gmail, optional
 
 ## Cookbooks
 
-### Calendar
+### [Calendar](calendar/README.md)
 
 - [daily_briefing.py](calendar/daily_briefing.py)
 - [event_creator.py](calendar/event_creator.py)
 - [meeting_scheduler.py](calendar/meeting_scheduler.py)
 
-### Drive
+### [Drive](drive/README.md)
 
 - [basic.py](drive/basic.py)
 - [document_reader.py](drive/document_reader.py)
@@ -86,7 +90,7 @@ export GOOGLE_DELEGATED_USER=user@yourdomain.com  # required for Gmail, optional
 - [folder_organizer.py](drive/folder_organizer.py)
 - [shared_drive_search.py](drive/shared_drive_search.py)
 
-### Gmail
+### [Gmail](gmail/README.md)
 
 - [action_items.py](gmail/action_items.py)
 - [basic.py](gmail/basic.py)
@@ -95,19 +99,19 @@ export GOOGLE_DELEGATED_USER=user@yourdomain.com  # required for Gmail, optional
 - [followup_tracker.py](gmail/followup_tracker.py)
 - [inbox_triage.py](gmail/inbox_triage.py)
 
-### Sheets
+### [Sheets](sheets/README.md)
 
 - [action_tracker.py](sheets/action_tracker.py)
 - [sales_pipeline.py](sheets/sales_pipeline.py)
 
-### Slides
+### [Slides](slides/README.md)
 
 - [basic.py](slides/basic.py)
 - [content_reader.py](slides/content_reader.py)
 - [media_slides.py](slides/media_slides.py)
 - [presentation_builder.py](slides/presentation_builder.py)
 
-### Workspace
+### [Workspace](workspace/README.md)
 
 - [document_workflow.py](workspace/document_workflow.py)
 - [meeting_prep.py](workspace/meeting_prep.py)
