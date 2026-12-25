@@ -101,7 +101,7 @@ shared. Start the same script without the flag to reuse the index.
 Set `JWT_VERIFICATION_KEY` to your test issuer's RSA public PEM. Keep its
 private key with the issuer. Use two short-lived RS256 tokens with different
 `sub` values and `aud` set to `isolated-files-os`. Give both users
-`agents:read` and `agents:run` scopes. See the
+`agents:read`, `agents:run` and `filesystem:read` scopes. See the
 [local issuer example](../07_security/asymmetric_keys.py) for token creation.
 
 ```bash
