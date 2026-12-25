@@ -21,6 +21,16 @@ python cookbook/02_agents/03_context_management/support_context.py
 
 For a fixed prompt, start with [the meeting notes example](../01_quickstart/agent_with_instructions.py).
 
+## Provide a fixed policy
+
+[Support hours](additional_context.py) adds the schedule to the system message with
+`additional_context`. The customer only asks about Saturday. Look for an answer
+that explains when support reopens and how to leave a message.
+
+```bash
+python cookbook/02_agents/03_context_management/additional_context.py
+```
+
 ## Set the opening message
 
 [Introduction Message](introduction_message.py) · The greeting comes before the learner’s question and the model’s answer. Change the opening line and read back the conversation. The SQLite database lives in memory.

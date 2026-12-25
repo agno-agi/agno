@@ -374,3 +374,19 @@ Not measured: Azure OpenAI, and caching on Bedrock, Cohere, Groq, xAI, Mistral, 
 **Result:** The local estimate rose from 13 to 83 with the cached tokenizer. After passing the tool definition directly at each call, both counting paths passed the focused type check and repeated run. Only --provider sent the tool to the simulated endpoint. The final count included the schema estimate. Verified with the development and demo interpreters with external connections blocked.
 
 ---
+
+### additional_context.py
+
+**Status:** PASS (offline)
+
+**Description:** Ran the support-hours example with a simulated OpenAI Responses
+transport in both development and demo environments. Also checked the existing
+`system_message.py` streaming example with the same transport.
+
+**Result:** Importing either script made no request. The support request contained
+the weekday policy and the Saturday question, and the script printed the supplied
+answer. A synthetic HTTP 400 propagated as an error. The second script sent its
+custom audience and the cookie question and printed the streamed reply. No live
+model was called and answer quality was not assessed.
+
+---
