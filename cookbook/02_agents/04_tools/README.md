@@ -2,12 +2,24 @@
 
 Examples for callable tool factories, tool choice, and tool call limits.
 
+## Run a tool example
+
+From the repository root, install `agno` and `openai` and set `OPENAI_API_KEY`. Model calls can incur charges. These examples use fictional records.
+
+### [Limit an agent to one lookup](tool_call_limit.py)
+
+Offer two tools and let the agent call only one. Check which lookup prints a line. If status runs first, the delivery date remains unknown. Change tool_call_limit to 2 to allow both lookups.
+
+```bash
+python cookbook/02_agents/04_tools/tool_call_limit.py
+```
+
 ## Files
 - `01_callable_tools.py` - Vary the toolset per user role using callable factories.
 - `02_session_state_tools.py` - Use session_state directly as a parameter with caching disabled.
 - `03_team_callable_members.py` - Assemble team members dynamically.
 - `04_tools_with_literal_type_param.py` - Use typing.Literal for tool parameters with predefined values.
-- `tool_call_limit.py` - Limit the number of tool calls per run.
+- `tool_call_limit.py` - Limit the number of tool calls in a response loop.
 - `tool_choice.py` - Control which tool the agent selects.
 
 ## Prerequisites

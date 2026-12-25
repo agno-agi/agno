@@ -1,5 +1,29 @@
 # Test log
 
+## 25 December 2026 · Guide checks
+
+Both development and demo ran in isolated directories. External requests were blocked and model responses were simulated where needed. Live services remain unverified.
+
+### async_tools.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/03_teams/03_tools/async_tools.py`. Delegate two support ticket lookups to an analyst and stream the team’s answer.
+
+**Result:** The leader delegated to the analyst. Both async lookups reached the analyst before its answer returned to the leader.
+
+---
+
+### tool_hooks.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/03_teams/03_tools/tool_hooks.py`. Track both the stock check and the delegation that calls it.
+
+**Result:** Both hooks printed elapsed time. Additional checks verified normal generator return, early close, a raised exception and a failed stream. Timing ran once in each case.
+
+---
+
 ## 2026-12-24 · Async member tools
 
 Offline checks in the development and demo environments used temporary directories and blocked network access. The script ran locally without credentials. Imports made no requests. Ruff, scoped mypy and the folder pattern check passed. The focused team tests passed in both environments (55 tests each). The commands below identify the entry points replayed offline.

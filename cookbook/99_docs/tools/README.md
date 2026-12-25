@@ -1,6 +1,28 @@
 # Tools in the guides
 
-Install `agno`, `openai` and `sqlalchemy` and set `OPENAI_API_KEY`. Run from the repository root. Model calls can incur charges.
+## Run a tool example
+
+From the repository root, install `agno` and `openai` and set `OPENAI_API_KEY`. Model calls can incur charges. These examples use fictional records.
+
+### [Track a sample order](order_status.py)
+
+Look up a delivery date with one Python function. The order should arrive on Friday. Change the ID to ORD-000 to try the missing-order path.
+
+```bash
+python cookbook/99_docs/tools/order_status.py
+```
+
+### [Build a library toolkit](library_toolkit.py)
+
+Share one catalog across two methods and register a synchronous and an asynchronous lookup under one name. Look for the two lookup labels, two copies of The Secret Garden and no available copies of Treasure Island. Change the counts and run again.
+
+```bash
+python cookbook/99_docs/tools/library_toolkit.py
+```
+
+## More tool examples
+
+Install `sqlalchemy` for examples that use a database.
 
 ### [Read the calling agent's model](agent_parameter.py)
 

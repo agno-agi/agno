@@ -1,5 +1,29 @@
 # Test log
 
+## 25 December 2026 · Guide checks
+
+Both development and demo ran in isolated directories. External requests were blocked and model responses were simulated where needed. Live services remain unverified.
+
+### order_status.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/99_docs/tools/order_status.py`. Look up a delivery date with one Python function.
+
+**Result:** Returned the Friday delivery for ORD-123 and an unknown order response for ORD-000.
+
+---
+
+### library_toolkit.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/99_docs/tools/library_toolkit.py`. Share one catalog across two methods and register a synchronous and an asynchronous lookup under one name.
+
+**Result:** Verified the same two registered names in both modes. The sync lookup returned two and the async lookup returned zero. Both returned zero for an unknown title.
+
+---
+
 ## 24 December 2026
 
 Imported without API keys and ran the following examples twice in both environments with scripted model replies. Public story lookups used HTTP fixtures. Provider behavior and live data remain unverified.

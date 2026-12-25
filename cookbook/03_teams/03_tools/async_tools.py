@@ -1,81 +1,34 @@
-"""
-Async Tools
-===========
-
-Demonstrates async team execution with mixed research and scraping tools.
-"""
+"""Ask a team to compare this week's ticket count with the previous week."""
 
 import asyncio
-from uuid import uuid4
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
 from agno.team import Team
-from agno.tools.agentql import AgentQLTools
-from agno.tools.websearch import WebSearchTools
-from agno.tools.wikipedia import WikipediaTools
 
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-custom_query = """
-{
-    title
-    text_content[]
-}
-"""
 
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
-wikipedia_agent = Agent(
-    name="Wikipedia Agent",
-    role="Search wikipedia for information",
-    model=OpenAIResponses(id="gpt-5-mini"),
-    tools=[WikipediaTools()],
-    instructions=[
-        "Find information about the company in the wikipedia",
-    ],
-)
+async def ticket_count(week: str) -> int:
+    """Read the ticket count for 'this' or 'last' week."""
+    return {"this": 36, "last": 48}[week]
 
-website_agent = Agent(
-    name="Website Agent",
-    role="Search the website for information",
-    model=OpenAIResponses(id="gpt-5-mini"),
-    tools=[WebSearchTools()],
-    instructions=[
-        "Search the website for information",
-    ],
-)
 
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
-user_id = str(uuid4())
-team_id = str(uuid4())
-
-company_info_team = Team(
-    name="Company Info Team",
-    id=team_id,
-    model=OpenAIResponses(id="gpt-5.2"),
-    tools=[AgentQLTools(agentql_query=custom_query)],
-    members=[wikipedia_agent, website_agent],
-    markdown=True,
-    instructions=[
-        "You are a team that finds information about a company.",
-        "First search the web and wikipedia for information about the company.",
-        "If you can find the company's website URL, then scrape the homepage and the about page.",
-    ],
-    show_members_responses=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
+    analyst = Agent(
+        id="analyst",
+        name="Support analyst",
+        role="Look up ticket counts.",
+        model="openai:gpt-6.1-terra",
+        tools=[ticket_count],
+    )
+    team = Team(
+        model="openai:gpt-6.1-terra",
+        members=[analyst],
+        instructions="""\
+Ask the analyst for both weekly counts.
+Show the difference in tickets and the percentage change from last week.
+""",
+    )
     asyncio.run(
-        company_info_team.aprint_response(
-            "Write me a full report on everything you can find about Agno, the company building AI agent infrastructure.",
-            stream=True,
+        team.aprint_response(
+            "How did our support volume change this week?", stream=True
         )
     )

@@ -1,5 +1,19 @@
 # Test Log -- 04_tools
 
+## 25 December 2026 · Guide checks
+
+Both development and demo ran in isolated directories. External requests were blocked and model responses were simulated where needed. Live services remain unverified.
+
+### tool_call_limit.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/02_agents/04_tools/tool_call_limit.py`. Offer two tools and let the agent call only one.
+
+**Result:** The model fixture requested status, then the delivery date. Only status executed. Agno returned a limit message for the next request, even though the tool schema stayed visible.
+
+---
+
 ## 2026-12-24 · Choose members from session state
 
 Each command below identifies an entry point replayed twice in both the development and demo environments. The offline checks used temporary state and local model responses. Imports made no requests or `tmp/` directory. Ruff, scoped mypy and the pattern check passed. Live responses, timing and provider access remain unverified.
