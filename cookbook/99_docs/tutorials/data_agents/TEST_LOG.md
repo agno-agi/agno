@@ -33,3 +33,13 @@ Both development and demo interpreters ran these checks from temporary working d
 **Result:** Missing credentials stopped setup. Anonymous requests returned 401. Both authenticated modes returned two active Pro subscriptions and persisted the runs. Shared mode searched and saved one rule in the global namespace. The default omitted the shared tools. PostgreSQL permissions, live learning and external dashboards remain unverified.
 
 ---
+
+## 25 December 2026 · Tutorial checks
+
+### query_warehouse.py
+
+**Status:** PASS (offline)
+
+**Description:** Both development and demo Python ran the query twice with a temporary read-only SQLite fixture, a separate in-memory session store and scripted model tool calls.
+
+**Result:** The real SQL toolkit listed and described the table and returned two active Pro subscriptions. Verified the PostgreSQL read-only connection option, session URL and engine cleanup. A shared role, shared database and non-PostgreSQL URL each stopped before querying. No PostgreSQL connection, grants or live model was tested.

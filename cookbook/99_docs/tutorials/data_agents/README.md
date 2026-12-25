@@ -60,3 +60,14 @@ python cookbook/99_docs/tutorials/data_agents/serve_data_agent.py --shared
 ```
 
 This publishes tools for searching and saving reusable corrections in the persistent `tutorial_warehouse_learnings` table. The default namespace is global. Only use this option with one trusted group and fictional data. Ask the agent to remember that active subscriptions have no end date. A shared key does not establish user identity or enforce tenant isolation.
+
+## Inspect the schema first
+
+[Query the warehouse](query_warehouse.py) after setting up the two test databases and the sample table above. This example uses the writable database for sessions and needs no vector index. The model can see the sample schema and query results. Use a dedicated non-owner warehouse role with read access only to the sample table. The transaction default is an extra precaution. The database grants determine which SQL is permitted.
+
+```bash
+uv pip install -e 'libs/agno[openai,postgres,sql]'
+python cookbook/99_docs/tutorials/data_agents/query_warehouse.py
+```
+
+Look for table inspection, a SELECT and a count of two. The printed tool names show which steps the model actually took. Change the question to the Starter plan and expect one active subscription.
