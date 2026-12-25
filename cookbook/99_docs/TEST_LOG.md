@@ -1,5 +1,15 @@
 # Documentation guide runs
 
+### Integrations, agents, models, tools and clients · 25 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Compared the index at documentation revision `d523a641af` with the index from a temporary copy containing the proposed changes. Checked 32 revised pages for new unresolved links.
+
+**Result:** Added 24 guides and 25 links. Both indexes resolved 3,128 pages to 2,127 distinct paths. All 1,788 primary examples matched their sources. The updated pages supplied all new associations directly. All seven new internal references resolved. The full site build remains unverified.
+
+---
+
 ### Agent examples, Discord, evaluations and AgentOS reference · 25 December 2026
 
 **Status:** PASS (offline)

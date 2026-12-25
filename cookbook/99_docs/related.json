@@ -1124,6 +1124,12 @@
   "integrations/discord/usage/basic": [
     "cookbook/92_integrations/discord/basic.py"
   ],
+  "integrations/governance/agentsystems-notary": [
+    "cookbook/92_integrations/agentsystems_notary/record_run.py"
+  ],
+  "integrations/memory/memori": [
+    "cookbook/14_memory/integrations/memori_integration.py"
+  ],
   "integrations/testing/overview": [
     "cookbook/92_integrations/testing/vegetarian_recipe.py"
   ],
@@ -2691,11 +2697,41 @@
   "models/providers/native/mistral/usage/tool-use": [
     "cookbook/90_models/mistral/tool_use.py"
   ],
+  "models/providers/native/openai/completion/overview": [
+    "cookbook/99_docs/models/openai_completion/basic.py"
+  ],
   "models/providers/native/openai/completion/usage/audio-input-agent": [
     "cookbook/90_models/openai/chat/audio_input_agent.py"
   ],
   "models/providers/native/openai/completion/usage/audio-output-agent": [
     "cookbook/90_models/openai/chat/audio_output_agent.py"
+  ],
+  "models/providers/native/openai/completion/usage/basic": [
+    "cookbook/99_docs/models/openai_completion/basic.py"
+  ],
+  "models/providers/native/openai/completion/usage/basic-stream": [
+    "cookbook/99_docs/models/openai_completion/basic_stream.py"
+  ],
+  "models/providers/native/openai/completion/usage/cache-response": [
+    "cookbook/99_docs/models/openai_completion/cache_response.py"
+  ],
+  "models/providers/native/openai/completion/usage/image-agent": [
+    "cookbook/99_docs/models/openai_completion/image_agent.py"
+  ],
+  "models/providers/native/openai/completion/usage/knowledge": [
+    "cookbook/99_docs/models/openai_completion/knowledge.py"
+  ],
+  "models/providers/native/openai/completion/usage/reasoning-effort": [
+    "cookbook/99_docs/models/openai_completion/reasoning_effort.py"
+  ],
+  "models/providers/native/openai/completion/usage/storage": [
+    "cookbook/99_docs/models/openai_completion/storage.py"
+  ],
+  "models/providers/native/openai/completion/usage/structured-output": [
+    "cookbook/99_docs/models/openai_completion/structured_output.py"
+  ],
+  "models/providers/native/openai/completion/usage/tool-use": [
+    "cookbook/99_docs/models/openai_completion/tool_use.py"
   ],
   "models/providers/native/openai/responses/overview": [
     "cookbook/90_models/openai/responses/file_input_direct.py",
@@ -3014,6 +3050,9 @@
   "observability/weave": [
     "cookbook/24_observability/weave_op.py"
   ],
+  "other/agent-ui": [
+    "cookbook/99_docs/agent_ui/agentos.py"
+  ],
   "reasoning/overview": [
     "cookbook/16_reasoning/tools/reasoning_tools.py",
     "cookbook/99_docs/reasoning/native_reasoning.py",
@@ -3152,6 +3191,15 @@
   "reference-api/schema/workflows/execute-workflow": [
     "cookbook/99_docs/agent_os/reference_api/workflow_api.py"
   ],
+  "reference/agents/remote-agent": [
+    "cookbook/05_agent_os/20_remote/06_remote_auth.py"
+  ],
+  "reference/clients/a2a-client": [
+    "cookbook/99_docs/agent_os/reference_api/a2a_client.py"
+  ],
+  "reference/clients/agentos-client": [
+    "cookbook/99_docs/agent_os/reference_api/agentos_client.py"
+  ],
   "reference/models/n1n": [
     "cookbook/90_models/n1n/basic.py",
     "cookbook/90_models/n1n/tool_use.py"
@@ -3165,6 +3213,15 @@
   "reference/models/openrouter-responses": [
     "cookbook/90_models/openrouter/responses/basic.py",
     "cookbook/90_models/openrouter/responses/fallback.py"
+  ],
+  "reference/storage/migrations": [
+    "cookbook/99_docs/reference/migrations.py"
+  ],
+  "reference/teams/remote-team": [
+    "cookbook/05_agent_os/20_remote/08_remote_team.py"
+  ],
+  "reference/workflows/remote-workflow": [
+    "cookbook/05_agent_os/20_remote/09_remote_workflow.py"
   ],
   "run-cancellation/agent-cancel-run": [
     "cookbook/02_agents/14_advanced/cancel_run.py"
@@ -3457,6 +3514,19 @@
   "tools/toolkits/local/local-file-system": [
     "cookbook/91_tools/local_file_system_tools.py"
   ],
+  "tools/toolkits/models/gemini": [
+    "cookbook/91_tools/models/gemini_video_generation.py"
+  ],
+  "tools/toolkits/models/morph": [
+    "cookbook/91_tools/models/morph.py"
+  ],
+  "tools/toolkits/others/apify": [
+    "cookbook/91_tools/apify_tools.py",
+    "cookbook/91_tools/apify_tools_job_search.py"
+  ],
+  "tools/toolkits/others/aws-ses": [
+    "cookbook/91_tools/aws_ses_tools.py"
+  ],
   "tools/toolkits/others/bitbucket": [
     "cookbook/91_tools/bitbucket_tools.py"
   ],
@@ -3483,6 +3553,9 @@
   ],
   "tools/toolkits/others/knowledge": [
     "cookbook/16_reasoning/tools/knowledge_tools.py"
+  ],
+  "tools/toolkits/others/mem0": [
+    "cookbook/91_tools/mem0_tools.py"
   ],
   "tools/toolkits/others/moviepy": [
     "cookbook/91_tools/moviepy_video_tools.py"
