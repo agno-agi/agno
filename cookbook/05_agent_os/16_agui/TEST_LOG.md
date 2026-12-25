@@ -232,3 +232,61 @@ Example command `.venvs/demo/bin/python cookbook/05_agent_os/16_agui/reasoning_a
 **Result:** The stream included reasoning start, message content, reasoning end, answer text and run completion. Live provider event behavior remains untested.
 
 ---
+
+## 2026-12-25 · Offline app factory checks
+
+Dev and demo Python 3.12 imported each example without credentials or
+optional provider SDKs, output or filesystem writes. Direct entry points
+were exercised with Uvicorn intercepted to verify the loopback address,
+port 7777 and factory mode. Requests used the actual app in process with
+outbound networking blocked.
+
+The AG-UI probes sent synthetic requests through the in-process app with
+a scripted model. Each server returned its status and rejected an incomplete
+request. Checked the event stream and final SQLite run status. No live
+inference, search, mail delivery or browser was used. The five AG-UI test
+modules passed in dev. Demo skipped four tests for list-valued tool replies
+with ag-ui-protocol 0.1.21. A separate run with the cached 1.0.0 package
+passed all 28 HITL cases in both environments.
+
+### agent_with_tools.py
+
+**Status:** PASS (offline)
+
+**Example command:** `.venvs/demo/bin/python cookbook/05_agent_os/16_agui/agent_with_tools.py`
+
+**Result:** The weather tool returned the Tokyo sample. A separate browser tool paused, persisted and resumed with a matching tool call ID.
+
+### human_in_the_loop.py
+
+**Status:** PASS (offline)
+
+**Example command:** `.venvs/demo/bin/python cookbook/05_agent_os/16_agui/human_in_the_loop.py`
+
+**Result:** The simulation ran after explicit acceptance and was rejected for false or an unstructured yes.
+
+### openui/server.py
+
+**Status:** PASS (offline)
+
+**Example command:** `.venvs/demo/bin/python cookbook/05_agent_os/16_agui/openui/server.py`
+
+**Result:** Missing and empty prompts failed at startup. A temporary prompt and model override were honored. The sample revenue call returned Q4 revenue of 240 thousand USD. No React build or rendering check.
+
+### research_team.py
+
+**Status:** PASS (offline)
+
+**Example command:** `.venvs/demo/bin/python cookbook/05_agent_os/16_agui/research_team.py`
+
+**Result:** The coordinator delegated to both members and received findings and draft text before completing the stream.
+
+### shared_state.py
+
+**Status:** PASS (offline)
+
+**Example command:** `.venvs/demo/bin/python cookbook/05_agent_os/16_agui/shared_state.py`
+
+**Result:** The real state tool updated the recipe and emitted a delta between snapshots. The final snapshot contained the updated recipe.
+
+---

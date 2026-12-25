@@ -12,60 +12,56 @@ Try: POST state and ask for a tomato soup at http://localhost:7777/shared-state/
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS
-from agno.os.interfaces.agui import AGUI
+from fastapi import FastAPI
 
-# ---------------------------------------------------------------------------
-# Create Stateful Agent
-# ---------------------------------------------------------------------------
 
-db = SqliteDb(
-    id="agui-shared-state-db",
-    db_file="tmp/agui_shared_state.db",
-)
+def app() -> FastAPI:
+    from agno.os.interfaces.agui import AGUI
 
-INITIAL_RECIPE = {
-    "recipe": {
-        "title": "Untitled recipe",
-        "skill_level": "Beginner",
-        "cooking_time": "30 min",
-        "special_preferences": [],
-        "ingredients": [],
-        "instructions": [],
+    db = SqliteDb(
+        id="agui-shared-state-db",
+        db_file="tmp/agui_shared_state.db",
+    )
+
+    initial_recipe = {
+        "recipe": {
+            "title": "Untitled recipe",
+            "skill_level": "Beginner",
+            "cooking_time": "30 min",
+            "special_preferences": [],
+            "ingredients": [],
+            "instructions": [],
+        }
     }
-}
 
-recipe_agent = Agent(
-    id="agui-recipe-agent",
-    name="AG-UI Recipe Agent",
-    model=OpenAIResponses(id="gpt-5.5"),
-    db=db,
-    session_state=INITIAL_RECIPE,
-    add_session_state_to_context=True,
-    enable_agentic_state=True,
-    instructions=[
-        "Help the user build one recipe in the shared session state.",
-        (
-            "When the user requests a recipe change, call update_session_state "
-            "with the complete updated recipe object under the recipe key."
-        ),
-        "Use plain ingredient names; do not use icons or emoji.",
-        "After updating state, summarize the change in one sentence.",
-    ],
-)
+    recipe_agent = Agent(
+        id="agui-recipe-agent",
+        name="AG-UI Recipe Agent",
+        model="openai:gpt-6.1-terra",
+        db=db,
+        session_state=initial_recipe,
+        add_session_state_to_context=True,
+        enable_agentic_state=True,
+        instructions="""\
+Help the user build one recipe in shared session state.
+For each change, call update_session_state with the complete recipe
+under the recipe key. Use plain ingredient names without icons or emoji.
+Summarize the change in one sentence.
+""",
+    )
 
-agent_os = AgentOS(
-    id="agui-shared-state-os",
-    description="AgentOS emitting AG-UI state snapshots and deltas.",
-    agents=[recipe_agent],
-    interfaces=[AGUI(agent=recipe_agent, prefix="/shared-state")],
-)
-app = agent_os.get_app()
+    agent_os = AgentOS(
+        id="agui-shared-state-os",
+        description="AgentOS emitting AG-UI state snapshots and deltas.",
+        agents=[recipe_agent],
+        interfaces=[AGUI(agent=recipe_agent, prefix="/shared-state")],
+    )
 
-# ---------------------------------------------------------------------------
-# Run Shared-State Server
-# ---------------------------------------------------------------------------
+    return agent_os.get_app()
+
 
 if __name__ == "__main__":
-    agent_os.serve(app=app)
+    import uvicorn
+
+    uvicorn.run(app, factory=True, host="127.0.0.1", port=7777)

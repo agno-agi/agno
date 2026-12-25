@@ -20,7 +20,7 @@ default empty prefix those routes are `POST /agui` and `GET /status`.
 | `reasoning_agent.py` | Translate Agno reasoning lifecycle events into AG-UI reasoning events. |
 | `agent_with_media.py` | Pass AG-UI image, audio, video, and document parts to Gemini. |
 | `shared_state.py` | Send state snapshots and JSON Patch deltas as session state changes. |
-| `human_in_the_loop.py` | Pause and resume a real backend tool that uses `requires_confirmation`. |
+| `human_in_the_loop.py` | Approve or decline a simulated email using `requires_confirmation`. |
 | `research_team.py` | Stream a coordinated Team and its member activity over AG-UI. |
 | `multiple_instances.py` | Mount two independent AG-UI interfaces on one AgentOS. |
 | `openui/` | Render an Agent as streaming charts, follow-ups, and validated forms with OpenUI. |
@@ -33,6 +33,13 @@ Install the demo environment, then export the provider key used by the file:
 ./scripts/demo_setup.sh
 export OPENAI_API_KEY=...
 export GOOGLE_API_KEY=...  # agent_with_media.py only
+```
+
+For just the tools, confirmation, shared state, research and OpenUI servers,
+you can install the local SDK in an active virtual environment instead.
+
+```bash
+uv pip install -e "libs/agno[agui,os,sqlite]" openai ddgs
 ```
 
 `research_team.py` also needs internet access for `WebSearchTools`.
@@ -75,9 +82,12 @@ endpoint:
 | `multiple_instances.py` | `http://localhost:7777/chat/agui` and `http://localhost:7777/analyst/agui` | `/chat/status` and `/analyst/status` |
 | `openui/server.py` | `http://localhost:7777/agui` | `http://localhost:7777/status` |
 
-The old all-in-one showcase is intentionally gone: starting the file you are
-learning makes its endpoint available directly, without import-only support
-modules.
+The tools, confirmation, OpenUI, research and shared state examples expose an
+`app()` factory. Running the file starts it at `127.0.0.1:7777`. If you use
+Uvicorn directly, select the module's `app` with `--factory`. The demos are
+unauthenticated. Keep the server private and send sample data only. Agent
+runs can call external services and store history in SQLite under `tmp/`.
+Use a fresh thread ID for an independent conversation. Stop with Ctrl+C.
 
 ## The event stream
 
@@ -145,6 +155,23 @@ returns its tool-call ID; after the browser performs the change, it sends a
 trailing tool message with that ID to resume the persisted run. By contrast,
 the email function in `human_in_the_loop.py` is present and executable on the
 server, but cannot run until its confirmation requirement is resolved.
+
+### Complete a confirmation
+
+Start `human_in_the_loop.py` and point the client at `/human-in-the-loop/agui`.
+Ask it to email ops@example.com with subject “Weekly update” and body “Draft
+ready”. Show the proposed tool arguments before asking the user to choose.
+Preserve the thread ID, original messages and assistant tool call. On the
+next request use a new run ID and append a tool message with the exact
+`toolCallId` from `TOOL_CALL_START`.
+
+```json
+{"id":"choice-1","role":"tool","toolCallId":"replace-with-call-id","content":"{\"accepted\":false}"}
+```
+
+Use the JSON boolean `true` only after the user explicitly approves the call.
+A rejection skips the tool. An approval returns a simulated result. No mail
+service is configured.
 
 ## State and media
 
