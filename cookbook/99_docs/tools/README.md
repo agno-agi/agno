@@ -55,3 +55,14 @@ Hacker News is queried only after approval. Answer y twice to compare the two re
 ```bash
 .venvs/demo/bin/python cookbook/99_docs/tools/confirm_headlines.py
 ```
+
+## [Review a Supabase migration plan](supabase_schema.py)
+
+Choose a disposable project with sample data. Set `SUPABASE_PROJECT_REF`, `SUPABASE_ACCESS_TOKEN` and `OPENAI_API_KEY` privately. The script connects to the hosted MCP endpoint and makes a paid model request before the prompt. Approval shares table metadata with the model.
+
+The server receives the project reference and a read-only database scope. Only `list_tables` is available to the agent. Check the project and arguments. Press Enter to decline, or type `y` to get a plan for workshop signups. Compare the draft with your schema. This example cannot apply migrations or deploy functions.
+
+```bash
+uv pip install "agno[mcp]" openai
+python cookbook/99_docs/tools/supabase_schema.py
+```

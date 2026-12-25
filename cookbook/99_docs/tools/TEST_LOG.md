@@ -1,5 +1,17 @@
 # Test log
 
+## 25 December 2026 · Review a Supabase migration plan
+
+### supabase_schema.py
+
+**Status:** PASS (offline)
+
+**Description:** `python cookbook/99_docs/tools/supabase_schema.py` — Ask for confirmation before listing tables and drafting a schema migration.
+
+**Result:** Both interpreters connected to a local in-memory MCP server with a simulated model. Blank and negative replies prevented the lookup. Both forms of yes retrieved the public schema once. The model saw only list_tables. Missing settings, no tool request and a failed lookup produced no plan. No hosted project, external writes or real credentials were used.
+
+---
+
 ## 25 December 2026 · Guide checks
 
 Both development and demo ran in isolated directories. External requests were blocked and model responses were simulated where needed. Live services remain unverified.
