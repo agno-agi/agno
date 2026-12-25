@@ -41,6 +41,34 @@ Choose trusted servers, test data and read-only permissions. Verify the availabl
 | [protocol_mode.py](protocol_mode.py) | `openai` · `OPENAI_API_KEY` | Compare the default `legacy` mode with `--mode auto`. Both list tools without calling a model. Liveness can be true without a ping on sessionless connections. Add `--tool NAME` for a reviewed documentation search operation. |
 | [structured_content.py](structured_content.py) | `anthropic` · `ANTHROPIC_API_KEY` | Look for the structured payload before Claude’s answer. The hook also handles a text-only response and returns the original tool result. |
 
+## Explore a database through MCP
+
+Use only sample data that can be shared with the tool provider and model. Model calls and hosted services may incur charges.
+
+### [Filter MCP Toolbox tools](mcp_toolbox_for_db.py)
+
+Follow the [hotel demo setup](mcp_toolbox_demo/README.md) before running `python cookbook/91_tools/mcp/mcp_toolbox_for_db.py` from the repository root. By default the agent can search by hotel name or location. Compare the printed tools with `--single-tool` for a named location lookup or `--manual` to load that function after connecting. All three modes search for Basel hotels.
+
+### [Inspect a Gibson schema](gibsonai.py)
+
+Install `"agno[mcp]" openai` in your environment. Install the [Gibson CLI](https://docs.gibsonai.com/reference/cli-quickstart) separately. Make `gibson` available on your path. Sign in to a disposable project with read-only access and sample data. Run without arguments to list tool names and descriptions. No tool or model is invoked during discovery.
+
+```bash
+python cookbook/91_tools/mcp/gibsonai.py
+```
+
+Select a verified schema reader using `--schema-tool NAME` and set `OPENAI_API_KEY`. Use a supported name such as `get_schema` only if the server advertises it as a read operation. Confirm its permissions independently. If no suitable tool is available, stop after discovery. The agent suggests a relationship between posts and authors. It cannot create projects or deploy changes through the sample reader.
+
+### [Search Qdrant with Gemini](qdrant.py)
+
+Install `"agno[mcp]" google-genai` in your environment. Install the [Qdrant MCP server](https://github.com/qdrant/mcp-server-qdrant) separately and make `mcp-server-qdrant` available on your path. Set `QDRANT_URL`, a read-only `QDRANT_API_KEY` and `GEMINI_API_KEY`. Use an existing disposable collection with sample notes about dinosaurs and compatible vectors from `sentence-transformers/all-MiniLM-L6-v2`. The server may download embedding weights on first use.
+
+```bash
+python cookbook/91_tools/mcp/qdrant.py --collection YOUR_SAMPLE_COLLECTION
+```
+
+Replace the placeholder with your collection name. Check the cited notes or the explanation of missing evidence. Only `qdrant-find` is available to the agent. Keep ingestion separate from this search.
+
 ## Other servers
 
 For the four scripts with commands below, install `uv pip install "agno[mcp]" openai` and add `yfinance` for the profile comparison. Set `OPENAI_API_KEY` before making model calls. Use only data you can share with the provider and model. External calls may incur charges. The Node.js examples use offline package resolution through `npx`.

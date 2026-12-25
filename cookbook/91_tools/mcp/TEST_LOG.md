@@ -460,3 +460,37 @@ Both interpreters ran the clients with temporary state, scripted model calls and
 **Result:** Discovery made no model or tool call. The sample metadata request returned a pending job and a separate status request returned its title and duration. Invalid arguments stopped before discovery. No media or real job was accessed.
 
 ---
+
+## Database clients, 25 December 2026
+
+Both development and demo interpreters passed import and missing-key checks. These offline runs used in-memory FastMCP, scripted model responses, synthetic toolbox-core manifests and a temporary SQLite translation of the sample SQL. Network and subprocess access were blocked. Neither environment included the real toolbox-core SDK. No live provider, database, container or package command was run.
+
+### mcp_toolbox_for_db.py
+
+**Status:** PASS (offline)
+
+**Description:** Exercised `python cookbook/91_tools/mcp/mcp_toolbox_for_db.py` with fixtures. Choose a search toolset, a named tool or a function from the connected catalog.
+
+**Result:** All three modes searched Basel. An extra booking operation in the fixture manifest stayed hidden. Missing manifests, skipped calls and tool failures stopped the run. Verified cleanup after failed discovery and filtering on reconnect.
+
+---
+
+### gibsonai.py
+
+**Status:** PASS (offline)
+
+**Description:** Exercised `python cookbook/91_tools/mcp/gibsonai.py` with fixtures. Discover Gibson MCP tools and select a schema reader for a sample project.
+
+**Result:** Discovery ran without model calls. Only a selected synthetic schema reader reached the model. Creation commands and missing tools were rejected. The fixture checked the local executable arguments, skipped calls and tool errors.
+
+---
+
+### qdrant.py
+
+**Status:** PASS (offline)
+
+**Description:** Exercised `python cookbook/91_tools/mcp/qdrant.py --collection samples` with fixtures. Use Gemini to answer a question from an existing Qdrant collection.
+
+**Result:** The synthetic `qdrant-find` tool returned a sample record to Gemini. Checked the collection, model and key handoff, absence of the store tool, missing search support, skipped calls and tool errors.
+
+---
