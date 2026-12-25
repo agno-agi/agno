@@ -4,6 +4,31 @@ Examples for using and creating tools in Agno.
 
 To list unread subjects or upcoming meetings, follow the [Google setup](google/README.md#setup) and run `python cookbook/91_tools/google/gmail/basic.py` or `python cookbook/91_tools/googlecalendar_tools.py`. Both print results locally. Adding `--summarize` sends subjects or event titles and start times to OpenAI and can incur charges.
 
+## Compare search providers
+
+Choose one script. Use public search terms, set `OPENAI_API_KEY` and the
+provider key below, and install the listed packages in your environment.
+Both model calls and searches can incur charges. Open the cited pages to
+check dates and claims. Each example limits the agent to one search tool call.
+
+| Script | Install with `uv pip install` | Key | What to try |
+| --- | --- | --- | --- |
+| [Search with Brave](bravesearch_tools.py) | `agno openai brave-search` | `BRAVE_API_KEY` | The toolkit requests up to four English web results. Results contain titles, links and descriptions. Check publication dates at the source because the web endpoint has no news-only filter here. |
+| [Search with Perplexity](perplexity_tools.py) | `agno openai httpx` | `PERPLEXITY_API_KEY` | Run again with `--filtered` to request the past week from Reuters, CNBC and Bloomberg. Verify the dates on the linked pages. |
+| [Choose a SerpApi search engine](serpapi_tools.py) | `agno openai google-search-results` | `SERP_API_KEY` | The default exposes Google search. Add `--youtube` to return video links without downloading or playing them. |
+| [Choose a Serper search source](serper_tools.py) | `agno openai requests` | `SERPER_API_KEY` | The default uses news. Try `--source web` or `--source scholar` and compare the source URLs. Page scraping is disabled in the example. |
+| [Filter You.com results](youcom_tools.py) | `agno openai httpx` | `YDC_API_KEY` | Add `--filtered` to limit sources to CNBC, Reuters and Bloomberg. The toolkit logs search results with `show_results=True`. Live crawling is off. Use `freshness="week"` for a time filter. |
+
+Run from the repository root. Compare the returned sources and URLs when you change a filter.
+
+```bash
+python cookbook/91_tools/bravesearch_tools.py
+python cookbook/91_tools/perplexity_tools.py --filtered
+python cookbook/91_tools/serpapi_tools.py --youtube
+python cookbook/91_tools/serper_tools.py --source scholar
+python cookbook/91_tools/youcom_tools.py --filtered
+```
+
 ## Inspect a database or plot local data
 
 Run from the repository root with Agno installed. The two database examples send schema metadata to a model and can incur charges. Use small test databases and read-only accounts.

@@ -1,5 +1,61 @@
 # Test Log
 
+## 25 December 2026 · Search providers
+
+Each environment ran all ten search modes twice with simulated responses and
+outbound connections blocked. Every script stopped for a missing provider
+key or a skipped search. Live accounts and result quality remain unverified.
+
+### bravesearch_tools.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/91_tools/bravesearch_tools.py`. Use Brave’s web endpoint with a fixed language and result limit.
+
+**Result:** Checked the actual Brave client request for English and four results and parsed a fixture response.
+
+---
+
+### perplexity_tools.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/91_tools/perplexity_tools.py`. Compare an unrestricted query with recent reporting from selected news domains.
+
+**Result:** Checked the default and filtered POST bodies. A second requested search hit the tool limit without another provider call.
+
+---
+
+### serpapi_tools.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/91_tools/serpapi_tools.py`. Find tutorials through Google or YouTube with one tool available per run.
+
+**Result:** Verified mutually exclusive Google and YouTube tools and their query arguments with SDK substitutes. The real SerpApi package was unavailable.
+
+---
+
+### serper_tools.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/91_tools/serper_tools.py`. Select one of web, news and scholarly search with SerperTools.
+
+**Result:** Verified each source exposed only the selected tool and sent a US query to its matching endpoint. No scraping tool was exposed.
+
+---
+
+### youcom_tools.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/91_tools/youcom_tools.py`. Compare a web search with results from three news domains.
+
+**Result:** The default omitted the domain restriction. The filtered request sent the three domains. The returned link reached the next model request.
+
+---
+
 ## 25 December 2026 · Guide checks
 
 Both development and demo ran in isolated directories. External requests were blocked and model responses were simulated where needed. Live services remain unverified.
