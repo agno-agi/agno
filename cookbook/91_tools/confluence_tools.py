@@ -1,39 +1,22 @@
-"""
-Confluence Tools
-=============================
+"""Count the Confluence spaces visible to your account."""
 
-Demonstrates confluence tools.
-"""
+from os import environ
 
 from agno.agent import Agent
-from agno.tools.confluence import ConfluenceTools
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-
-agent = Agent(
-    name="Confluence agent",
-    tools=[ConfluenceTools()],
-    markdown=True,
-)
-
-## getting space details
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    agent.print_response("How many spaces are there and what are their names?")
+    for key in ["CONFLUENCE_URL", "CONFLUENCE_USERNAME", "CONFLUENCE_API_KEY"]:
+        if not environ.get(key):
+            raise SystemExit(f"Set {key} before running this example.")
 
-    ## getting page_content
-    agent.print_response(
-        "What is the content present in page 'Large language model in LLM space'"
+    from agno.tools.confluence import ConfluenceTools
+
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        tools=[ConfluenceTools(include_tools=["get_all_space_detail"])],
+        instructions="""\
+Retrieve the visible spaces once. Report the total, then show their names and keys.
+If access fails, explain the error instead of reporting zero spaces.
+""",
     )
-
-    ## getting page details in a particular space
-    agent.print_response("Can you extract all the page names from 'LLM' space")
-
-    ## creating a new page in a space
-    agent.print_response("Can you create a new page named 'TESTING' in 'LLM' space")
+    agent.print_response("Which Confluence spaces can I read?", stream=True)

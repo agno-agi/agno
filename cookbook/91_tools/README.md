@@ -11,6 +11,31 @@ Examples for using and creating tools in Agno.
 | **MCP Tools** | Model Context Protocol servers |
 | **Async Tools** | Async tool execution |
 
+## Look up information without changing an account
+
+Start with the [redirect example](web_tools.py). It sends a HEAD request to the Python website and prints the final URL.
+
+```bash
+uv pip install agno httpx
+python cookbook/91_tools/web_tools.py
+```
+
+Use test accounts with read permissions. Provider calls can incur charges. For the agent examples, install `openai` and set `OPENAI_API_KEY` as well. Those examples send the tool results to the model, which can include workspace or repository data. The four direct lookups run without a model.
+
+| Example | Mode | Additional package | Settings | What to try |
+| --- | --- | --- | --- | --- |
+| [Review open pull requests](bitbucket_tools.py) | Agent | `requests` | `BITBUCKET_USERNAME`, `BITBUCKET_TOKEN`, `BITBUCKET_WORKSPACE`, `BITBUCKET_REPO_SLUG` | Use an Atlassian account email, a scoped API token, a workspace name and a repository slug. Try a second repository you can read. |
+| [Look up a brand](brandfetch_tools.py) | Agent | `httpx` | `BRANDFETCH_API_KEY` | Use `--search` with `BRANDFETCH_CLIENT_ID` to search by name. The default domain lookup uses `BRANDFETCH_API_KEY`. |
+| [List ClickUp spaces](clickup_tools.py) | Agent | `requests` | `CLICKUP_API_KEY`, `MASTER_SPACE_ID` | Use the workspace ID for `MASTER_SPACE_ID`. Compare the IDs with the spaces in your workspace. |
+| [Find Confluence spaces](confluence_tools.py) | Agent | `atlassian-python-api` | `CONFLUENCE_URL`, `CONFLUENCE_USERNAME`, `CONFLUENCE_API_KEY` | Use a test site with a small number of spaces. Compare the returned keys with your space directory. |
+| [Find a GIF link](giphy_tools.py) | Agent | `httpx` | `GIPHY_API_KEY` | Try a different occasion. The script searches for an existing GIF and does not send a message. |
+| [Read a subreddit](reddit_tools.py) | Agent | `praw` | `REDDIT_CLIENT_ID`, `REDDIT_CLIENT_SECRET`, `REDDIT_USER_AGENT` | Use a descriptive user agent. Try a different public subreddit. Only the top-posts tool is available. |
+| [List public Slack channels](slack_tools.py) | Agent | `"agno[slack]"` | `SLACK_TOKEN` | Use a test workspace and a bot with `channels:read`. The example does not read message history or post a message. |
+| [Follow a public redirect](web_tools.py) | Direct | `httpx` | None | Use a trusted public URL. If the destination matches the input, there may be no redirect or the request may have failed. |
+| [Check carrier details](plivo_tools.py) | Direct | `plivo` | `PLIVO_AUTH_ID`, `PLIVO_AUTH_TOKEN`, `PLIVO_LOOKUP_NUMBER` | Set `PLIVO_LOOKUP_NUMBER` to your own number in E.164 format. A lookup can incur charges and Plivo can log the number. |
+| [Count message statuses](twilio_tools.py) | Direct | `twilio` | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` | The lookup reads message records locally. Only status counts are printed. No phone number or message text is sent to a model. |
+| [List scheduled meetings](zoom_tools.py) | Direct | `requests` | `ZOOM_ACCOUNT_ID`, `ZOOM_CLIENT_ID`, `ZOOM_CLIENT_SECRET`, `ZOOM_USER_ID` | Use a Server-to-Server OAuth app with meeting read access. Set `ZOOM_USER_ID` to the target user ID or email. Compare meeting topics and start times. |
+
 ## Write and read files
 
 Install `agno`, `openai` and `reportlab` and set `OPENAI_API_KEY`. Model calls can incur charges. The notes example uses a new temporary directory. The PDF stays in memory unless you add `--save`, which keeps a copy in a new `workshop-*` directory under the working directory.

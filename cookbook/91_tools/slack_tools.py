@@ -1,77 +1,22 @@
-"""
-Slack Tools
-===========
+"""Find a public channel for a documentation question."""
 
-Environment variables:
-    SLACK_TOKEN         Bot token (xoxb-) for standard Slack APIs
-    SLACK_USER_TOKEN    User token (xoxp-) required for search_messages
-
-Run: pip install openai slack-sdk
-"""
+from os import environ
 
 from agno.agent import Agent
-from agno.tools.slack import SlackTools
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-
-# Example 1: Enable all Slack tools
-agent_all = Agent(
-    tools=[
-        SlackTools(
-            all=True,  # Enable all Slack tools
-        )
-    ],
-    markdown=True,
-)
-
-# Example 2: Enable specific tools only
-agent_specific = Agent(
-    tools=[
-        SlackTools(
-            enable_send_message=True,
-            enable_list_channels=True,
-            enable_get_channel_history=False,
-            enable_upload_file=False,
-            enable_download_file=False,
-        )
-    ],
-    markdown=True,
-)
-
-# Example 3: Read-only agent (no send_message)
-agent_readonly = Agent(
-    tools=[
-        SlackTools(
-            enable_send_message=False,
-            enable_list_channels=True,
-            enable_get_channel_history=True,
-            enable_upload_file=False,
-            enable_download_file=True,
-        )
-    ],
-    markdown=True,
-)
-
-# Run examples
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    agent_all.print_response(
-        "Send 'Hello from Agno!' to #general",
-        stream=True,
-    )
+    for key in ["SLACK_TOKEN"]:
+        if not environ.get(key):
+            raise SystemExit(f"Set {key} before running this example.")
 
-    agent_specific.print_response(
-        "List all channels in the workspace",
-        stream=True,
-    )
+    from agno.tools.slack import SlackTools
 
-    agent_readonly.print_response(
-        "Get the last 5 messages from #general",
-        stream=True,
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        tools=[SlackTools(include_tools=["list_channels"])],
+        instructions="""\
+List public channels with include_private set to false.
+Suggest up to three channels for documentation questions based on their names and IDs.
+""",
     )
+    agent.print_response("Where could I ask about our documentation?", stream=True)

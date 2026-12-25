@@ -1,43 +1,33 @@
-"""
-Setup:
-1. Generate an App Password:
-   - Go to "Personal Bitbucket settings" -> "App passwords"
-   - Create a new App password with the appropriate permissions
+"""Find open pull requests in one Bitbucket repository."""
 
-2. Set environment variables:
-   - BITBUCKET_USERNAME: Your Bitbucket username
-   - BITBUCKET_PASSWORD: Your generated App password
-"""
+from os import environ
 
 from agno.agent import Agent
-from agno.tools.bitbucket import BitbucketTools
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-
-repo_slug = "ai"
-workspace = "MaximMFP"
-
-agent = Agent(
-    tools=[BitbucketTools(workspace=workspace, repo_slug=repo_slug)],
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    agent.print_response("List open pull requests", markdown=True)
+    for key in [
+        "BITBUCKET_USERNAME",
+        "BITBUCKET_TOKEN",
+        "BITBUCKET_WORKSPACE",
+        "BITBUCKET_REPO_SLUG",
+    ]:
+        if not environ.get(key):
+            raise SystemExit(f"Set {key} before running this example.")
 
-    # Example 1: Get specific pull request details
-    # agent.print_response("Get details of pull request #23", markdown=True)
+    from agno.tools.bitbucket import BitbucketTools
 
-    # Example 2: Get the repo details
-    # agent.print_response("Get details of the repository", markdown=True)
-
-    # Example 3: List repositories
-    # agent.print_response("List 5 repositories for this workspace", markdown=True)
-
-    # Example 4: List commits
-    # agent.print_response("List the last 20 commits", markdown=True)
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        tools=[
+            BitbucketTools(
+                workspace=environ["BITBUCKET_WORKSPACE"],
+                repo_slug=environ["BITBUCKET_REPO_SLUG"],
+                include_tools=["list_all_pull_requests"],
+            )
+        ],
+        instructions="""\
+List open pull requests. Show the number, title and link for each one.
+If the response contains another page, mention that more results are available.
+""",
+    )
+    agent.print_response("Which pull requests are waiting for review?", stream=True)

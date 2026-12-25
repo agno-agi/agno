@@ -1,55 +1,35 @@
-"""
-You can use the Brandfetch API to retrieve the company's brand information.
-
-Register an account at: https://developers.brandfetch.com/register
-
-For the Brand API, you can use the `brand` parameter to True. (default is True)
-For the Brand Search API, you can use the `search` parameter to True. (default is False)
-
--- Brand API
-
-Export your API key as an environment variable:
-export BRANDFETCH_API_KEY=your_api_key
-
--- Brand Search API
-
-Export your Client ID as an environment variable:
-export BRANDFETCH_CLIENT_KEY=your_client_id
-
-You can find it on https://developers.brandfetch.com/dashboard/brand-search-api in the provided URL after `c=...`
-
-"""
+"""Compare a domain lookup with a company name search."""
 
 import asyncio
+from argparse import ArgumentParser
+from os import environ
 
 from agno.agent import Agent
-from agno.tools.brandfetch import BrandfetchTools
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-
-# Brand API
-
-# agent = Agent(
-#     tools=[BrandfetchTools()],
-#     description="You are a Brand research agent. Given a company name or company domain, you will use the Brandfetch API to retrieve the company's brand information.",
-# )
-# agent.print_response("What is the brand information of Google?", markdown=True)
-
-
-# Brand Search API
-
-agent = Agent(
-    tools=[BrandfetchTools()],
-    description="You are a Brand research agent. Given a company name or company domain, you will use the Brandfetch API to retrieve the company's brand information.",
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    asyncio.run(
-        agent.aprint_response("What is the brand information of Agno?", markdown=True)
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--search", action="store_true", help="Find matching domains by company name."
     )
+    args = parser.parse_args()
+    key = "BRANDFETCH_CLIENT_ID" if args.search else "BRANDFETCH_API_KEY"
+    if not environ.get(key):
+        raise SystemExit(f"Set {key} before running this example.")
+
+    from agno.tools.brandfetch import BrandfetchTools
+
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        tools=[
+            BrandfetchTools(
+                enable_search_by_identifier=not args.search,
+                enable_search_by_brand=args.search,
+            )
+        ],
+        instructions="""\
+Use the available lookup tool. Show the company name, domain and a link if available.
+Report missing data rather than filling it in.
+""",
+    )
+    question = "Search for Agno by name." if args.search else "Look up agno.com."
+    asyncio.run(agent.aprint_response(question, stream=True))

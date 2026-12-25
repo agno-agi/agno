@@ -1,5 +1,119 @@
 # Test Log
 
+## Read-only lookups, 25 December 2026
+
+Both development and demo environments ran 51 offline scenarios across these eleven scripts. The agent examples used streamed model fixtures. Network calls and provider services were simulated. Twilio used a stand-in SDK. No real accounts, messages, media or provider credentials were accessed.
+
+### bitbucket_tools.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/91_tools/bitbucket_tools.py`. Find open pull requests in one Bitbucket repository.
+
+**Result:** Only the pull request list was exposed. The request used the configured workspace and repository with the OPEN state.
+
+---
+
+### brandfetch_tools.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/91_tools/brandfetch_tools.py`. Compare a domain lookup with a company name search.
+
+**Result:** Both async modes passed. The domain used a bearer key, name search used the client ID, and both forwarded missing-brand results.
+
+---
+
+### clickup_tools.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/91_tools/clickup_tools.py`. Find a place to review documentation without creating a task.
+
+**Result:** Only the workspace space list was requested. No task creation endpoint was exposed.
+
+---
+
+### confluence_tools.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/91_tools/confluence_tools.py`. Count the Confluence spaces visible to your account.
+
+**Result:** Read two pages of spaces and an empty result with a simulated Confluence service.
+
+---
+
+### giphy_tools.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/91_tools/giphy_tools.py`. Search for one birthday GIF and print its link.
+
+**Result:** The request asked for one result. Verified a synthetic GIF URL and an empty search. No images were retrieved.
+
+---
+
+### reddit_tools.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/91_tools/reddit_tools.py`. Summarize the top posts from a public subreddit.
+
+**Result:** Verified the weekly filter and five-post request with a fixture and an empty subreddit.
+
+---
+
+### slack_tools.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/91_tools/slack_tools.py`. Find a public channel for a documentation question.
+
+**Result:** Only the channel list was exposed. Checked two cursors, public channels and the empty result.
+
+---
+
+### web_tools.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/91_tools/web_tools.py`. Check the destination of a known Python documentation link.
+
+**Result:** Followed a simulated redirect and reported an unchanged destination separately.
+
+---
+
+### plivo_tools.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/91_tools/plivo_tools.py`. Look up a number you control without sending a message or starting a call.
+
+**Result:** Only the lookup received the sample number. Rejected a malformed input before contacting the fixture.
+
+---
+
+### twilio_tools.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/91_tools/twilio_tools.py`. Count delivery statuses in up to ten recent Twilio messages.
+
+**Result:** The simulated SDK returned three records. Output contained only status counts, with a separate empty state.
+
+---
+
+### zoom_tools.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/91_tools/zoom_tools.py`. Read one page of scheduled Zoom meetings for a specific user.
+
+**Result:** Authentication preceded the scheduled meeting request. Verified the user ID, first-page count, missing token and rejection of the me alias.
+
+---
+
 ### local_file_system_tools.py
 
 **Status:** PASS (offline, 24 December 2026)
