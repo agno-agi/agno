@@ -1,136 +1,86 @@
-"""
-Workflow Agent With Condition
-=============================
-
-Demonstrates using `WorkflowAgent` together with a conditional step in the workflow graph.
-"""
+"""Stream two short stories and let a condition decide which draft needs editing."""
 
 import asyncio
+import re
 
 from agno.agent import Agent
-from agno.db.postgres import PostgresDb
-from agno.models.openai import OpenAIChat
-from agno.workflow import WorkflowAgent
-from agno.workflow.condition import Condition
-from agno.workflow.step import Step
-from agno.workflow.types import StepInput
-from agno.workflow.workflow import Workflow
-
-# ---------------------------------------------------------------------------
-# Create Agents
-# ---------------------------------------------------------------------------
-db_url = "postgresql+psycopg://ai:ai@localhost:5532/ai"
-
-story_writer = Agent(
-    name="Story Writer",
-    model=OpenAIChat(id="gpt-5.2"),
-    instructions="You are tasked with writing a 100 word story based on a given topic",
-)
-
-story_editor = Agent(
-    name="Story Editor",
-    model=OpenAIChat(id="gpt-5.2"),
-    instructions="Review and improve the story's grammar, flow, and clarity",
-)
-
-story_formatter = Agent(
-    name="Story Formatter",
-    model=OpenAIChat(id="gpt-5.2"),
-    instructions="Break down the story into prologue, body, and epilogue sections",
+from agno.db.in_memory import InMemoryDb
+from agno.models.openai import OpenAIResponses
+from agno.run.agent import RunErrorEvent
+from agno.run.workflow import StepErrorEvent, WorkflowCompletedEvent, WorkflowErrorEvent
+from agno.workflow import (
+    Condition,
+    Step,
+    StepInput,
+    StepOutput,
+    Workflow,
+    WorkflowAgent,
 )
 
 
-# ---------------------------------------------------------------------------
-# Define Functions
-# ---------------------------------------------------------------------------
-def needs_editing(step_input: StepInput) -> bool:
-    story = step_input.previous_step_content or ""
-    word_count = len(story.split())
-    return word_count > 50 or any(punct in story for punct in ["!", "?", ";", ":"])
+def needs_edit(step_input: StepInput) -> bool:
+    return "!!" in str(step_input.previous_step_content)
 
 
-def add_references(step_input: StepInput):
-    previous_output = step_input.previous_step_content
-    if isinstance(previous_output, str):
-        return previous_output + "\n\nReferences: https://www.agno.com"
+def edit(step_input: StepInput) -> StepOutput:
+    print("Trimming extra exclamation marks.")
+    return StepOutput(
+        content=re.sub(r"!{2,}", "!", str(step_input.previous_step_content))
+    )
 
 
-# ---------------------------------------------------------------------------
-# Define Steps
-# ---------------------------------------------------------------------------
-write_step = Step(
-    name="write_story",
-    description="Write initial story",
-    agent=story_writer,
-)
+def keep(step_input: StepInput) -> StepOutput:
+    print("Keeping the original punctuation.")
+    return StepOutput(content=step_input.previous_step_content)
 
-edit_step = Step(
-    name="edit_story",
-    description="Edit and improve the story",
-    agent=story_editor,
-)
 
-format_step = Step(
-    name="format_story",
-    description="Format the story into sections",
-    agent=story_formatter,
-)
+def format_story(step_input: StepInput) -> StepOutput:
+    return StepOutput(content=f"Story time\n{step_input.previous_step_content}")
 
-# ---------------------------------------------------------------------------
-# Create Workflow
-# ---------------------------------------------------------------------------
-workflow_agent = WorkflowAgent(model=OpenAIChat(id="gpt-5.2"), num_history_runs=4)
 
-workflow = Workflow(
-    name="Story Generation with Conditional Editing",
-    description="A workflow that generates stories, conditionally edits them, formats them, and adds references",
-    agent=workflow_agent,
-    steps=[
-        write_step,
-        Condition(
-            name="editing_condition",
-            description="Check if story needs editing",
-            evaluator=needs_editing,
-            steps=[edit_step],
+async def main():
+    writer = Agent(
+        model="openai:gpt-6.1-terra",
+        instructions="""\
+Write a two-sentence story about the requested character.
+Keep the exact punctuation requested by the reader.
+""",
+    )
+    workflow = Workflow(
+        name="Story editor",
+        description="Write a short story, check punctuation and format it.",
+        agent=WorkflowAgent(
+            model=OpenAIResponses(id="gpt-6.1-terra"), num_history_runs=4
         ),
-        format_step,
-        add_references,
-    ],
-    db=PostgresDb(db_url),
-)
-
-
-# ---------------------------------------------------------------------------
-# Run Workflow
-# ---------------------------------------------------------------------------
-async def main() -> None:
-    print("\n" + "=" * 80)
-    print("WORKFLOW WITH CONDITION - ASYNC STREAMING")
-    print("=" * 80)
-
-    print("\n" + "=" * 80)
-    print("FIRST CALL: Tell me a story about a brave knight")
-    print("=" * 80)
-    await workflow.aprint_response(
-        "Tell me a story about a brave knight",
-        stream=True,
+        db=InMemoryDb(),
+        steps=[
+            Step(name="Write", agent=writer, max_retries=0),
+            Condition(
+                name="Check punctuation",
+                evaluator=needs_edit,
+                steps=[Step(name="Edit", executor=edit)],
+                else_steps=[Step(name="Keep", executor=keep)],
+            ),
+            Step(name="Format", executor=format_story),
+        ],
     )
-
-    print("\n" + "=" * 80)
-    print("SECOND CALL: What was the knight's name?")
-    print("=" * 80)
-    await workflow.aprint_response(
+    for question in (
+        "Write a story about a knight. End with two exclamation marks.",
         "What was the knight's name?",
-        stream=True,
-    )
-
-    print("\n" + "=" * 80)
-    print("THIRD CALL: Now tell me about a cat")
-    print("=" * 80)
-    await workflow.aprint_response(
-        "Now tell me about a cat",
-        stream=True,
-    )
+        "Write a new story about a cat. Use only periods.",
+    ):
+        print(question)
+        async for event in workflow.arun(
+            question, session_id="stories", stream=True, stream_events=True
+        ):
+            if isinstance(event, RunErrorEvent):
+                raise RuntimeError(event.content)
+            if isinstance(event, (StepErrorEvent, WorkflowErrorEvent)):
+                raise RuntimeError(event.error)
+            if isinstance(event, WorkflowCompletedEvent):
+                if not event.content:
+                    raise RuntimeError("The workflow returned no story or answer.")
+                print(event.content)
 
 
 if __name__ == "__main__":

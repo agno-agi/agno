@@ -1,5 +1,41 @@
 # TEST_LOG for cookbook/04_workflows/06_advanced_concepts/run_params
 
+## 25 December 2026 · Run parameters
+
+Offline verification in development and demo used isolated temporary directories, keyless imports and blocked network access. Model examples used scripted OpenAI Responses transports. Each surfaced a simulated provider failure. No live model behavior was tested.
+
+### metadata_resolution.py
+
+**Status:** PASS
+
+**Description:** Compare workflow, session and run metadata with a local report step.
+
+**Result:** The tier changed from free to premium, enterprise and trial. The returning session supplied the region throughout.
+
+---
+
+### workflow_all_params.py
+
+**Status:** PASS
+
+**Description:** Combine workflow metadata, dependencies and session state in one writing task.
+
+**Result:** Both sync and async paths passed with and without overrides. Checked request settings and session context as well as printed metadata.
+
+---
+
+### workflow_dependencies.py
+
+**Status:** PASS
+
+**Description:** Override one dependency and keep the workflow’s default audience.
+
+**Result:** Verified the default release and the overridden release, added feature and unchanged audience in the model requests.
+
+---
+
+## Earlier checks
+
 Generated: 2026-03-10
 
 ### workflow_dependencies.py

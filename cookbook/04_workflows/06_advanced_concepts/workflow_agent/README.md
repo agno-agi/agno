@@ -9,3 +9,11 @@ python cookbook/04_workflows/06_advanced_concepts/workflow_agent/basic_workflow_
 ```
 
 For a workflow with a conditional step, see [workflow_agent_with_condition.py](workflow_agent_with_condition.py).
+
+## [Use a workflow agent with a conditional editor](./workflow_agent_with_condition.py)
+
+Watch for the punctuation check on a new story. A doubled exclamation mark triggers editing. The follow-up can use the same session’s history. The model decides whether to run the steps again and may choose different punctuation.
+
+```bash
+python cookbook/04_workflows/06_advanced_concepts/workflow_agent/workflow_agent_with_condition.py
+```
