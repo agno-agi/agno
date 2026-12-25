@@ -11,6 +11,26 @@ Compare tool calls and term coverage. The scores and costs in this example come 
 
 The live answer suites need `OPENAI_API_KEY` and can incur charges. Use a dedicated copy of your PostgreSQL indexes for the two examples that query existing data. The vector backend can initialize tables. Check the URL and embedding settings before running either script.
 
+## Measure ranking offline
+
+```bash
+python check_search.py --list
+python check_search.py --tag howto
+python check_search.py --json-output search.json
+python questions.py
+```
+
+[check_search.py](check_search.py) ranks one correct path first and the other
+second. The top-two requirement passes on the full run. The `howto` sample
+shows the second-place result without checking the release thresholds.
+Use a fresh output path to keep earlier reports.
+
+[questions.py](questions.py) uses a registered tool to search two short pages
+and gets the expected path from a `Case`. Change the source label to a missing
+path to see how corpus validation distinguishes a stale label from a bad rank.
+
+## Evaluate the answer
+
 Start with [history.py](history.py). It runs offline and shows how a correct
 answer can still require an extra tool call when a search excerpt is incomplete.
 

@@ -1,5 +1,19 @@
 # suite test log
 
+## 2026-12-25 · [suite_basic.py](suite_basic.py)
+
+**Status:** PASS offline in both development and demo environments.
+
+**Description:** Listed both cases and ran the smoke selection and full suite
+with scripted OpenAI replies and real calculator tools in temporary storage.
+
+**Result:** JSON showed one sampled case or two full cases. Omitting the
+calculator, receiving a negative verdict, failing the answer request and
+losing the judge response each produced a failed case and exit code 1.
+No live model requests were made.
+
+---
+
 ## 2026-12-24 · Guide examples
 
 **Status:** PASS offline in both development and demo environments.

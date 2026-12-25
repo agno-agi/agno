@@ -34,6 +34,30 @@ To control what reaches the judge, run the agent first. Call
 reviewed answer to `run_with_output()` as in
 [the supplied answer example](accuracy_with_given_answer.py).
 
+## Inspect a saved grade in AgentOS
+
+[serve_accuracy.py](serve_accuracy.py) checks the calculator response before
+grading it. Run it once to save a result, then start the API in the same
+directory. Use an activated demo environment with `agno[os]`, `sqlalchemy` and
+`openai`. Keep `OPENAI_API_KEY` in the environment.
+
+```bash
+python cookbook/20_evals/accuracy/serve_accuracy.py
+export OS_SECURITY_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+python cookbook/20_evals/accuracy/serve_accuracy.py --serve
+```
+
+The first command prints the path of the saved evaluation. The server listens
+on `127.0.0.1:7777` without running another evaluation. Use an API client with
+the same private key as a bearer token to read `GET /eval-runs?agent_id=calculator`
+or the printed path. Protect the key because it also permits paid agent runs.
+A failed judge can leave an evaluation with no grades. Check its results before
+using the score.
+
+The default database is `tmp/evals/calculator.db`. For PostgreSQL, install
+`psycopg` and set `EVALS_POSTGRES_URL` to a dedicated demo database for both
+commands. Agno can create tables and store inputs, answers and grades.
+
 ## Examples
 
 - [accuracy_9_11_bigger_or_9_99.py](accuracy_9_11_bigger_or_9_99.py) · Score a decimal comparison and allow the answer to include an explanation.

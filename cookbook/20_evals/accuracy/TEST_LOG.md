@@ -1,5 +1,32 @@
 # accuracy test log
 
+## 2026-12-25 · Checked answers and saved grades
+
+### [serve_accuracy.py](serve_accuracy.py)
+
+**Status:** PASS offline in both development and demo environments.
+
+**Description:** Ran the calculator with scripted OpenAI responses, wrote two
+grades to temporary SQLite and read them via the in-process AgentOS API.
+
+**Result:** Listing without a token returned 401. Authenticated filtering and
+both detail requests found the right IDs. The server requested no new grades.
+A failed or blank answer stopped before grading. A judge error left an empty
+evaluation and the script reported no grade. Missing readback also stopped the
+script. PostgreSQL selection used a SQLite stand-in. No live service was used.
+
+### [evaluator_agent.py](evaluator_agent.py)
+
+**Status:** PASS offline in both environments.
+
+**Description:** Checked that the custom rubric reached the judge.
+
+**Result:** High and low scores showed different verdicts. A rejected judge
+request printed no grade. The failed-answer issue below remains reproducible
+in the basic and team examples.
+
+---
+
 ## 2026-12-24 · Failed answer generation
 
 **Status:** FAIL (offline, framework behavior)

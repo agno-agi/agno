@@ -1,5 +1,31 @@
 # knowledge test log
 
+## 2026-12-25 · Offline retrieval
+
+### [check_search.py](check_search.py)
+
+**Status:** PASS in both development and demo environments.
+
+**Description:** Checked case discovery, tag filtering, JSON export, one miss
+at rank one, an absent result and a simulated outage.
+
+**Result:** Hit rates were 0.5 at rank one and 1 at rank two. MRR was 0.75.
+The sample skipped thresholds. The missing result failed the full run and the
+outage returned an error.
+
+### [questions.py](questions.py)
+
+**Status:** PASS in both environments.
+
+**Description:** Ran the registered search tool with source labels derived
+from an answer case, then checked stale and empty sources separately.
+
+**Result:** The tool-call guide ranked first. Missing and empty pages produced
+distinct errors. The offline [history.py](history.py) comparison still passed
+both answer cases with and without full-page expansion. No network was used.
+
+---
+
 ## 2026-12-24 · Guide examples
 
 **Status:** PASS offline in both development and demo environments.
