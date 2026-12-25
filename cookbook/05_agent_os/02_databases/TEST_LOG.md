@@ -108,3 +108,70 @@ and the exact 21 bytes; `redirect=true` returned 307. `DELETE /sessions/{session
 removed it. The bucket was restored to its prior contents afterwards.
 
 ---
+
+## 2026-12-25 · Offline app factory checks
+
+Dev and demo Python 3.12 imported each example without credentials or
+optional provider SDKs, output or filesystem writes. Direct entry points
+were exercised with Uvicorn intercepted to verify the loopback address,
+port 7777 and factory mode. Requests used the actual app in process with
+outbound networking blocked.
+
+The probes inspected app configuration and database inheritance. SQLite
+servers ran in process. Remote databases were only constructed. The
+Postgres pool and SurrealDB connection were blocked for metadata requests.
+In dev, SurrealDB 2.0.0 came from the local package cache. The cloud examples
+used their real storage objects with transfer methods replaced by a temporary
+local adapter. Synthetic CSV inputs, scripted model responses and generated
+CSV outputs stayed in temporary directories. No live connections, provider
+calls, migrations, cloud credentials or bucket operations were tested.
+
+### basic.py
+
+**Status:** PASS (offline)
+
+**Example command:** `.venvs/demo/bin/python cookbook/05_agent_os/02_databases/basic.py`
+
+**Result:** Startup created the session table. The agent inherited agent-os-default-db, and a second app recovered the stored run.
+
+### postgres.py
+
+**Status:** PASS (offline)
+
+**Example command:** `.venvs/demo/bin/python cookbook/05_agent_os/02_databases/postgres.py`
+
+**Result:** Both sync and async selections reported their distinct matching OS and agent database IDs via /config. No database lifespan or queries.
+
+### surreal.py
+
+**Status:** PASS (offline)
+
+**Example command:** `.venvs/demo/bin/python cookbook/05_agent_os/02_databases/surreal.py`
+
+**Result:** Default and overridden connection settings reached the adapter. The metadata route reported agent-os-surreal without connecting. No database lifespan or queries.
+
+### s3_media_storage.py
+
+**Status:** PASS (offline)
+
+**Example command:** `.venvs/demo/bin/python cookbook/05_agent_os/02_databases/s3_media_storage.py`
+
+**Result:** Missing bucket rejected. Verified region, key prefix, CSV upload, generated CSV retrieval, cross-session refusal and local cleanup.
+
+### gcs_media_storage.py
+
+**Status:** PASS (offline)
+
+**Example command:** `.venvs/demo/bin/python cookbook/05_agent_os/02_databases/gcs_media_storage.py`
+
+**Result:** Missing bucket rejected. Verified project, key prefix, CSV upload, generated CSV retrieval, cross-session refusal and local cleanup.
+
+### media_storage_delete.py
+
+**Status:** PASS (offline)
+
+**Example command:** `.venvs/demo/bin/python cookbook/05_agent_os/02_databases/media_storage_delete.py`
+
+**Result:** Verified exact CSV download, a 404 for another session's key, default object retention and opt-in removal limited to the selected test session.
+
+---

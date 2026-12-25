@@ -2,9 +2,8 @@
 Postgres Database Backend
 =========================
 
-Use Postgres for production AgentOS persistence. The synchronous adapter is
-the simplest default; select the asynchronous adapter when database work must
-remain non-blocking in an async application.
+Try sync or async persistence with a local Postgres database. Pick the async
+adapter to avoid blocking an event loop during database operations.
 
 Set AGENTOS_USE_ASYNC_POSTGRES=true to run the asynchronous variant.
 
@@ -16,50 +15,43 @@ Try: Open http://localhost:7777/config and inspect os_database
 from os import getenv
 
 from agno.agent import Agent
-from agno.db.postgres import AsyncPostgresDb, PostgresDb
-from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS
+from fastapi import FastAPI
 
-# ---------------------------------------------------------------------------
-# Create Databases
-# ---------------------------------------------------------------------------
 
-sync_db = PostgresDb(
-    id="agent-os-postgres-sync",
-    db_url="postgresql+psycopg://ai:ai@localhost:5532/ai",
-)
+def app() -> FastAPI:
+    from agno.db.postgres import AsyncPostgresDb, PostgresDb
 
-async_db = AsyncPostgresDb(
-    id="agent-os-postgres-async",
-    db_url="postgresql+psycopg_async://ai:ai@localhost:5532/ai",
-)
+    db: AsyncPostgresDb | PostgresDb
+    if getenv("AGENTOS_USE_ASYNC_POSTGRES", "false").lower() == "true":
+        db = AsyncPostgresDb(
+            id="agent-os-postgres-async",
+            db_url="postgresql+psycopg_async://ai:ai@localhost:5532/ai",
+        )
+    else:
+        db = PostgresDb(
+            id="agent-os-postgres-sync",
+            db_url="postgresql+psycopg://ai:ai@localhost:5532/ai",
+        )
 
-use_async = getenv("AGENTOS_USE_ASYNC_POSTGRES", "false").lower() == "true"
-db = async_db if use_async else sync_db
+    postgres_agent = Agent(
+        id="postgres-agent",
+        name="Postgres Agent",
+        model="openai:gpt-6.1-terra",
+        instructions="Answer questions concisely.",
+    )
 
-# ---------------------------------------------------------------------------
-# Create Agent and AgentOS
-# ---------------------------------------------------------------------------
+    agent_os = AgentOS(
+        id="postgres-agent-os",
+        description="AgentOS backed by sync or async Postgres.",
+        db=db,
+        agents=[postgres_agent],
+    )
 
-postgres_agent = Agent(
-    id="postgres-agent",
-    name="Postgres Agent",
-    model=OpenAIResponses(id="gpt-5.5"),
-    instructions="Answer questions concisely.",
-    markdown=True,
-)
+    return agent_os.get_app()
 
-agent_os = AgentOS(
-    id="postgres-agent-os",
-    description="AgentOS backed by sync or async Postgres.",
-    db=db,
-    agents=[postgres_agent],
-)
-app = agent_os.get_app()
-
-# ---------------------------------------------------------------------------
-# Run AgentOS
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    agent_os.serve(app="postgres:app", reload=True)
+    import uvicorn
+
+    uvicorn.run(app, factory=True, host="127.0.0.1", port=7777)

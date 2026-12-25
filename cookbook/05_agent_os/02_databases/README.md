@@ -14,7 +14,7 @@ other supported storage adapters without repeating the same AgentOS example.
 | `surreal.py` | Shows SurrealDB's client, credentials, namespace, and database constructor shape. |
 | `s3_media_storage.py` | Offloads media bytes to S3 so the database keeps only a MediaReference. |
 | `gcs_media_storage.py` | Offloads media bytes to GCS so the database keeps only a MediaReference. |
-| `media_storage_delete.py` | Reads session media back through the media route, and deletes the objects with the session. |
+| `media_storage_delete.py` | Read media through the session route and request cleanup when deleting a disposable test session. |
 
 ## Default database and provisioning
 
@@ -73,13 +73,30 @@ without it media saves cleanly and then fails to load.
 
 ## Prerequisites
 
+From the repository root, install the local SDK in your active demo environment.
+For the SQLite example you only need the first line. Choose an extra for the
+backend you want to try.
+
+```bash
+uv pip install -e "libs/agno[os,sqlite]" openai
+uv pip install -e "libs/agno[postgres]"
+uv pip install -e "libs/agno[surrealdb]"
+uv pip install -e "libs/agno[s3]" python-docx reportlab
+uv pip install -e "libs/agno[gcs]" python-docx reportlab
+```
+
+Each script exposes an `app()` factory and serves a local, unauthenticated
+API at `127.0.0.1:7777`. Start one server at a time. Run these demos with
+disposable data and keep the port private. Export settings in the server
+terminal. These scripts do not load an environment file on import. Model
+requests, storage and network transfers may incur charges.
+
 - All examples need `OPENAI_API_KEY` only when an agent run calls the model.
-- Start Postgres with `./cookbook/scripts/run_pgvector.sh`.
-- Install `agno[surrealdb]` and start SurrealDB with
-  `./cookbook/scripts/run_surrealdb.sh`.
-- Install `agno[s3]` and set `AGNO_FILE_OUTPUT_S3_BUCKET` plus AWS credentials
+- Use an isolated development Postgres database on port 5532. The local defaults match `./cookbook/scripts/run_pgvector.sh`.
+- Use a disposable SurrealDB instance. The local defaults match `./cookbook/scripts/run_surrealdb.sh`. Set `SURREALDB_URL`, `SURREALDB_USER`, `SURREALDB_PASSWORD`, `SURREALDB_NAMESPACE` and `SURREALDB_DATABASE` to override them. Keep development databases private.
+- Set `AGNO_FILE_OUTPUT_S3_BUCKET`, `AWS_REGION` and AWS credentials
   for `s3_media_storage.py` and `media_storage_delete.py`.
-- Install `agno[gcs]`, set `AGNO_FILE_OUTPUT_GCS_BUCKET`, and authenticate with
+- Set `AGNO_FILE_OUTPUT_GCS_BUCKET` and authenticate with
   Google Cloud Application Default Credentials for `gcs_media_storage.py`.
 
 ## Run
@@ -130,12 +147,31 @@ AGNO_FILE_OUTPUT_S3_BUCKET=my-bucket \
   .venvs/demo/bin/python cookbook/05_agent_os/02_databases/media_storage_delete.py
 ```
 
-Each server listens on port 7777. Read its database ID from `GET /config`, then
-run a schema migration with:
+## Check the result
+
+In another terminal, inspect `os_database` and the entry under `agents`.
 
 ```bash
-curl -X POST http://localhost:7777/databases/<db-id>/migrate
+curl -fsS http://127.0.0.1:7777/config
 ```
 
-To migrate to a specific schema version, add
-`?target_version=<version>` to the URL.
+In `basic.py`, both values should identify `agent-os-default-db`. The file
+`tmp/databases.db` persists when you stop with Ctrl+C. In the Postgres lesson,
+restart with the async setting and look for `agent-os-postgres-async`.
+
+For media routes, use an empty private bucket and a synthetic CSV. Limit
+the credential to the required operations under `agno/agentos/files/`.
+Send a file to `POST /agents/{agent_id}/runs` with `message`, `files`,
+`stream=false` and a unique `session_id`. Inspect `GET /sessions/{session_id}`
+for a `storage_key`. Use the media route above to compare the bytes. For
+`media_storage_delete.py`, grant delete access only to the test prefix.
+Deleting a session keeps objects by default. Request `delete_media=true`
+only when deleting your own disposable session. Cleanup is best effort.
+Check the bucket independently, even after HTTP 204.
+
+## Optional migration
+
+Provisioning handles a new database automatically. To migrate an existing
+test database, back it up first and use its ID from `/config` with
+`POST /databases/{db_id}/migrate`. The default target is the latest version.
+Review any explicit `target_version` before running a downgrade.
