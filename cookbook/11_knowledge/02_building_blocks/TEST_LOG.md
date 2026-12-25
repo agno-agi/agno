@@ -199,3 +199,57 @@ Paths below are relative to this folder.
 **Result:** Two simulated failures used different storage names and invoked cleanup on the run’s own database object. A separate network-blocked import with installed packages also passed.
 
 ---
+
+## 25 December 2026 · Chunking, filters and query transformation
+
+Development and demo interpreters ran the commands in [README.md](README.md) with isolated inputs. All imports were quiet. For the PgVector examples, SQLAlchemy compiled inserts and searches against a session fixture. Table operations and OpenAI responses were simulated. Each example refused a simulated table collision and ran cleanup on a skipped search. No PostgreSQL connection, live model, hosted data or ranking quality check.
+
+### 04_filtering.py
+
+**Status:** PASS (offline)
+
+**Description:** `python cookbook/11_knowledge/02_building_blocks/04_filtering.py` and the variations above.
+
+**Result:** Six searches compiled with real PgVector. Dictionary matches were evaluated locally. The four expression predicates ran against SQLite JSON. The agent received mango rice only.
+
+---
+
+### 12_hyde_query_transformer.py
+
+**Status:** PASS (offline)
+
+**Description:** `python cookbook/11_knowledge/02_building_blocks/12_hyde_query_transformer.py` and the variations above.
+
+**Result:** The first search used the original question. The comparison and agent tool used the generated passage. Empty model output fell back to the original question.
+
+---
+
+### 13_hyde_with_hybrid_search.py
+
+**Status:** PASS (offline)
+
+**Description:** `python cookbook/11_knowledge/02_building_blocks/13_hyde_with_hybrid_search.py` and the variations above.
+
+**Result:** The printed search text matched the question and passage used for the hybrid retrieval. Both full-text and vector operations were present in the compiled SQL. Empty output fell back to the original query.
+
+---
+
+### 15_code_chunking.py
+
+**Status:** PASS (offline)
+
+**Description:** `python cookbook/11_knowledge/02_building_blocks/15_code_chunking.py` and the variations above.
+
+**Result:** Chonkie 1.7.0 parsed the actual Workflow.run source with locally cached Tree-sitter 1.14.3 grammars. Character and line modes produced 20 and 13 chunks. The custom tokenizer preserved blank lines and line endings. No downloads.
+
+---
+
+### 16_pdf_chunking.py
+
+**Status:** PASS (offline)
+
+**Description:** `python cookbook/11_knowledge/02_building_blocks/16_pdf_chunking.py recipes.pdf` and the variations above.
+
+**Result:** A two-page pypdf fixture produced 3 fixed, 3 document, 4 recursive and 3 agentic chunks. All four strategies retrieved a Thai curry passage with a simulated agent. Split positions for agentic mode used a model fixture.
+
+---

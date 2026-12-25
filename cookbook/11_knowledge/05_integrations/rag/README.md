@@ -66,3 +66,14 @@ and pull `qwen2.5:latest` before running the script. The first run downloads
 .venv/bin/python cookbook/11_knowledge/05_integrations/rag/local_rag_langchain_qdrant.py
 .venv/bin/python cookbook/11_knowledge/05_integrations/rag/local_rag_langchain_pixeltable.py
 ```
+
+## Rerank hybrid results for Claude
+
+[agentic_rag_cohere.py](agentic_rag_cohere.py) uses three short definitions. Set `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and `COHERE_API_KEY`. The script sends the text to paid services for reasoning, embeddings and reranking. It keeps LanceDB in a temporary directory.
+
+```bash
+uv pip install anthropic cohere lancedb openai pyarrow
+python cookbook/11_knowledge/05_integrations/rag/agentic_rag_cohere.py
+```
+
+Look for the source name and answer. Change the question to ask how teams differ from workflows. With one result the answer may lack part of the comparison. Try `max_results=2`.

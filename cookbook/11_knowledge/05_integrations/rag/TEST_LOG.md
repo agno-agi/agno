@@ -139,3 +139,15 @@ Paths below are relative to this folder.
 **Result:** The adapter created table `agno_rag/docs` and cosine embedding index `idx0` on column `embedding`. Inserted 3 rows. The query "How does an Agno agent search documents stored in Pixeltable?" returned the Agno / LangChainVectorDb chunk first. A second run dropped and recreated the table (still 3 rows). The script then reported that Ollama was not running and skipped the agent call. Exit code 0.
 
 ---
+
+## 25 December 2026 · Hybrid search and reranking
+
+### agentic_rag_cohere.py
+
+**Status:** PASS (offline)
+
+**Description:** `python cookbook/11_knowledge/05_integrations/rag/agentic_rag_cohere.py` with temporary LanceDB in development and demo. Anthropic and OpenAI requests used local HTTP fixtures. A stand-in Cohere client returned scores.
+
+**Result:** Hybrid search sent three candidates to the reranker. Claude received only the Agents definition. The source and answer printed, the temporary directory closed and a separate skipped search exited clearly. Demo used local LanceDB and PyArrow from the development environment. No live service calls or model-quality checks.
+
+---

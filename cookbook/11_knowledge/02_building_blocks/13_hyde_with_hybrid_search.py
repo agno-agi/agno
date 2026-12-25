@@ -1,39 +1,14 @@
-"""
-HyDE With Hybrid Search
-=======================
-Hybrid search runs two retrievals and merges them: a vector half that matches on
-meaning, and a keyword half that matches literal words. Both halves are given the same
-query string.
-
-include_query=True searches with the question and the invented passage together.
-
-This example also sets model explicitly. Generating the passage does not need the model
-answering the question, and a smaller one is usually enough for a few sentences of
-plausible prose.
-
-Setup:
-    ./cookbook/scripts/run_pgvector.sh
-
-See also: 12_hyde_query_transformer.py for HyDE against plain vector search.
-"""
+"""Keep the original words alongside a hypothetical answer in hybrid search."""
 
 import asyncio
 from uuid import uuid4
 
 from agno.agent import Agent
-from agno.knowledge.embedder.openai import OpenAIEmbedder
 from agno.knowledge.knowledge import Knowledge
 from agno.knowledge.query_transformer.hyde import HyDE
 from agno.models.openai import OpenAIResponses
 from agno.vectordb.pgvector import PgVector
 from agno.vectordb.search import SearchType
-
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-
-db_url = "postgresql+psycopg://ai:ai@localhost:5532/ai"
-
 
 NOTES = [
     (
@@ -56,60 +31,54 @@ NOTES = [
 QUERY = "Why are refunds slow?"
 
 
-def show(label: str, results) -> None:
-    print(label)
-    for document in results:
-        snippet = " ".join(document.content.split())[:70]
-        print(f"  {document.name}: {snippet}...")
-    print()
-
-
 if __name__ == "__main__":
-    demo_name = f"hyde_hybrid_{uuid4().hex[:24]}"
-    print(f"Using {demo_name} for this run.")
     vector_db = PgVector(
-        table_name=demo_name,
-        db_url=db_url,
+        table_name=f"hyde_hybrid_{uuid4().hex[:24]}",
+        db_url="postgresql+psycopg://ai:ai@localhost:5532/ai",
         search_type=SearchType.hybrid,
-        embedder=OpenAIEmbedder(id="text-embedding-3-small"),
     )
+    if vector_db.exists():
+        raise SystemExit(
+            "The generated table already exists. Run again to choose a new name."
+        )
+    print("Development table:", vector_db.table_name)
+    transformer = HyDE(model=OpenAIResponses(id="gpt-6.1-terra"), include_query=True)
+    knowledge = Knowledge(vector_db=vector_db, query_transformer=transformer)
 
-    vector_db.create()
-
-    knowledge = Knowledge(
-        vector_db=vector_db,
-        query_transformer=HyDE(
-            model=OpenAIResponses(id="gpt-6.1-terra"),
-            # Keep the question in the search string, so the keyword half of hybrid search
-            # still matches on the words the user actually typed.
-            include_query=True,
-        ),
-    )
-
-    agent = Agent(
-        model="openai:gpt-6.1-terra",
-        knowledge=knowledge,
-    )
-
-    async def main():
+    async def main() -> None:
         for name, text in NOTES:
             await knowledge.ainsert(text_content=text, name=name)
-
-        print("\n" + "=" * 64)
-        print("PgVector hybrid search + HyDE")
-        print("=" * 64 + "\n")
+        if vector_db.get_count() != len(NOTES):
+            raise SystemExit(
+                "Expected three notes. Check the database and OPENAI_API_KEY."
+            )
 
         plain = Knowledge(vector_db=vector_db)
-        show("Searching with the question", await plain.asearch(QUERY, max_results=3))
-        show("With HyDE, question kept", await knowledge.asearch(QUERY, max_results=3))
+        original = await plain.asearch(QUERY, max_results=3)
+        # Generate once so the printed text is the exact input to both search methods.
+        combined = await transformer.atransform(QUERY)
+        print("Hybrid search text:", combined)
+        rewritten = await plain.asearch(combined, max_results=3)
+        for label, results in (
+            ("Question", original),
+            ("Question and passage", rewritten),
+        ):
+            print(label)
+            for doc in results:
+                print(f"  {doc.name}: {doc.content[:70]}...")
 
-        # The search string itself is what the flag changes, so print it: the ranking
-        # above may well be identical on a corpus this small.
-        transformed = await knowledge.query_transformer.atransform(QUERY)
-        print("Searched with:")
-        print(f"  {' '.join(transformed.split())[:150]}...\n")
-
-        await agent.aprint_response(QUERY, stream=True)
+        agent = Agent(
+            model="openai:gpt-6.1-terra",
+            knowledge=knowledge,
+            instructions="""\
+Search the notes before answering.
+Base your answer on the retrieved notes and name the source.""",
+        )
+        answer = await agent.arun(QUERY)
+        answer.raise_for_status()
+        if not answer.references:
+            raise SystemExit("No notes retrieved.")
+        print(answer.content)
 
     try:
         asyncio.run(main())

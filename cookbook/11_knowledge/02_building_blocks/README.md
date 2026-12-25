@@ -24,6 +24,18 @@ Install `aiofiles` and read the sample menu. The latte description contains a co
 .venv/bin/python cookbook/11_knowledge/02_building_blocks/14_csv_rows.py
 ```
 
+## Inspect the source of Workflow.run
+
+[15_code_chunking.py](15_code_chunking.py) reads the installed Python method and uses Chonkie to split it at syntax boundaries. The first run can download a set of Tree-sitter grammars, even when you specify Python. Use a prepared cache for offline work. These commands use the versions tested with Agno's code chunker.
+
+```bash
+uv pip install 'chonkie[code]==1.7.0' 'tree-sitter-language-pack==1.14.3'
+python cookbook/11_knowledge/02_building_blocks/15_code_chunking.py
+python cookbook/11_knowledge/02_building_blocks/15_code_chunking.py --lines
+```
+
+Compare the previews from a 500-character target and a custom tokenizer with a 20-line target. Large expressions can span chunks. This example needs no API key or database.
+
 ## Setup for the other examples
 
 Set `OPENAI_API_KEY` and install `openai` for embeddings or generation.
@@ -34,9 +46,32 @@ Provider calls may incur charges. Use development databases.
 | 02, 03, 05–08 | Install `qdrant-client`. Each script uses Qdrant in memory. A local payload-index warning is expected. |
 | 02 | Install `fastembed`. The first keyword or hybrid run downloads the sparse embedding model. |
 | 03, 07 | Install `cohere` and set `COHERE_API_KEY`. |
-| 04, 09, 11–13 | Start `./cookbook/scripts/run_pgvector.sh` and install `pgvector`, `sqlalchemy` and `psycopg[binary]`. |
+| 04, 09, 11–13, 16 | Start `./cookbook/scripts/run_pgvector.sh` and install `pgvector`, `sqlalchemy` and `psycopg[binary]`. |
 | 06 | Install `ollama`, start Ollama and run `ollama pull nomic-embed-text`. |
 | 10 | Start `./cookbook/scripts/run_elasticsearch.sh` and install `elasticsearch`. |
+
+## Search a development table
+
+Use the local PgVector setup above on port 5532. These four scripts print a fresh table name and remove that table on exit. Set `OPENAI_API_KEY` first. Embeddings, model calls and HyDE rewrites can incur charges.
+
+```bash
+python cookbook/11_knowledge/02_building_blocks/04_filtering.py
+python cookbook/11_knowledge/02_building_blocks/12_hyde_query_transformer.py
+python cookbook/11_knowledge/02_building_blocks/13_hyde_with_hybrid_search.py
+```
+
+In 04, compare Thai recipes with dishes rated above 2. Only green curry passes the difficulty test. The agent receives dessert matches only. In 12, compare the ranking with and without HyDE. In 13, look for the question and generated passage in the hybrid search text. Both vector and keyword search receive that text. A ranking can stay the same on three notes.
+
+For [16_pdf_chunking.py](16_pdf_chunking.py), install `pypdf` and supply a local recipe PDF with selectable text. Only use material you can send to OpenAI. Each run indexes the PDF from scratch. The agentic option also asks the model for split positions.
+
+```bash
+python cookbook/11_knowledge/02_building_blocks/16_pdf_chunking.py recipes.pdf --strategy fixed
+python cookbook/11_knowledge/02_building_blocks/16_pdf_chunking.py recipes.pdf --strategy document
+python cookbook/11_knowledge/02_building_blocks/16_pdf_chunking.py recipes.pdf --strategy recursive
+python cookbook/11_knowledge/02_building_blocks/16_pdf_chunking.py recipes.pdf --strategy agentic
+```
+
+Compare the printed chunk counts and answers for the same file. The reader joins pages before splitting.
 
 ## Examples
 
@@ -56,6 +91,8 @@ Provider calls may incur charges. Use development databases.
 | [12_hyde_query_transformer.py](./12_hyde_query_transformer.py) | Comparing a question with a hypothetical answer as a query |
 | [13_hyde_with_hybrid_search.py](./13_hyde_with_hybrid_search.py) | Keeping the original question in hybrid search |
 | [14_csv_rows.py](./14_csv_rows.py) | Keep quoted fields together and skip the header |
+| [15_code_chunking.py](15_code_chunking.py) | Split Python source by syntax using two tokenizers |
+| [16_pdf_chunking.py](16_pdf_chunking.py) | Search one recipe PDF with four chunking strategies |
 
 Compare 03 and 07 to see where reranking runs. In 07, two requested
 results and a multiplier of three let the reranker consider up to six candidates.

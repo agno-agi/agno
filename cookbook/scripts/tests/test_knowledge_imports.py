@@ -129,6 +129,24 @@ def test_comparison_reranks_only_hybrid_search(path, providers, monkeypatch):
     assert hybrid.kwargs["reranker"] is reranker.return_value
 
 
+PGVECTOR_LESSONS = [
+    BUILDING_BLOCKS / "04_filtering.py",
+    BUILDING_BLOCKS / "12_hyde_query_transformer.py",
+    BUILDING_BLOCKS / "13_hyde_with_hybrid_search.py",
+]
+
+
+@pytest.mark.parametrize("path", PGVECTOR_LESSONS, ids=lambda p: p.stem)
+def test_existing_knowledge_table_is_left_untouched(path, providers):
+    db = providers["agno.vectordb.pgvector"].PgVector.return_value
+    db.exists.return_value = True
+    with pytest.raises(SystemExit, match="already exists"):
+        runpy.run_path(str(path), run_name="__main__")
+    providers["agno.knowledge.knowledge"].Knowledge.assert_not_called()
+    db.create.assert_not_called()
+    db.drop.assert_not_called()
+
+
 @pytest.mark.parametrize(
     "path",
     [
@@ -147,6 +165,10 @@ def test_comparison_reranks_only_hybrid_search(path, providers, monkeypatch):
     ids=lambda p: p.stem,
 )
 def test_isolated_storage_on_two_failed_runs(path, providers, monkeypatch):
+    if path in PGVECTOR_LESSONS:
+        providers[
+            "agno.vectordb.pgvector"
+        ].PgVector.return_value.exists.return_value = False
     if path.name == "singlestore_db.py":
         for key in ("DATABASE", "USERNAME", "PASSWORD", "HOST"):
             monkeypatch.setenv(f"SINGLESTORE_{key}", "offline")

@@ -3,7 +3,7 @@
 from uuid import uuid4
 
 from agno.agent import Agent
-from agno.filters import AND, EQ, GT, IN, NOT, OR
+from agno.filters import AND, EQ, GT, IN, NOT, OR, FilterExpr
 from agno.knowledge.knowledge import Knowledge
 from agno.vectordb.pgvector import PgVector
 
@@ -13,6 +13,11 @@ if __name__ == "__main__":
         table_name=f"recipes_{uuid4().hex[:24]}",
         db_url="postgresql+psycopg://ai:ai@localhost:5532/ai",
     )
+    if vector_db.exists():
+        raise SystemExit(
+            "The generated table already exists. Run again to choose a new name."
+        )
+    print("Development table:", vector_db.table_name)
     knowledge = Knowledge(vector_db=vector_db)
     try:
         knowledge.insert_many(
@@ -20,7 +25,11 @@ if __name__ == "__main__":
                 {
                     "name": "Green curry",
                     "text_content": "Green curry uses Thai basil.",
-                    "metadata": {"cuisine": "thai", "course": "main", "difficulty": 3},
+                    "metadata": {
+                        "cuisine": "thai",
+                        "course": "main",
+                        "difficulty": "3",
+                    },
                 },
                 {
                     "name": "Dal",
@@ -28,7 +37,7 @@ if __name__ == "__main__":
                     "metadata": {
                         "cuisine": "indian",
                         "course": "main",
-                        "difficulty": 2,
+                        "difficulty": "2",
                     },
                 },
                 {
@@ -37,12 +46,16 @@ if __name__ == "__main__":
                     "metadata": {
                         "cuisine": "thai",
                         "course": "dessert",
-                        "difficulty": 2,
+                        "difficulty": "2",
                     },
                 },
             ]
         )
-        searches = [
+        if vector_db.get_count() != 3:
+            raise SystemExit(
+                "Expected three recipes. Check the database and OPENAI_API_KEY."
+            )
+        searches: list[tuple[str, dict[str, str] | list[FilterExpr]]] = [
             ("Thai recipes", {"cuisine": "thai"}),
             (
                 "Main courses",
@@ -62,10 +75,15 @@ if __name__ == "__main__":
         agent = Agent(
             model="openai:gpt-6.1-terra",
             knowledge=knowledge,
+            instructions="""\
+Search the recipes before answering.
+List only ingredients that appear in the retrieved recipe.""",
             knowledge_filters={"course": "dessert"},
         )
-        agent.print_response(
-            "Search the recipes and list the ingredients for dessert.", stream=True
-        )
+        answer = agent.run("Which ingredients do I need for dessert?")
+        answer.raise_for_status()
+        if not answer.references:
+            raise SystemExit("No dessert retrieved.")
+        print(answer.content)
     finally:
         vector_db.drop()
