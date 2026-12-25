@@ -3377,6 +3377,15 @@
   "multimodal/agent/usage/file_input": [
     "cookbook/90_models/anthropic/pdf_input_url.py"
   ],
+  "multimodal/agent/usage/generate-video-using-models-lab": [
+    "cookbook/91_tools/models_lab_tools.py"
+  ],
+  "multimodal/agent/usage/generate-video-using-replicate": [
+    "cookbook/91_tools/replicate_tools.py"
+  ],
+  "multimodal/agent/usage/image-generation": [
+    "cookbook/91_tools/openai_image_tools.py"
+  ],
   "multimodal/agent/usage/image-input": [
     "cookbook/02_agents/12_multimodal/image_and_news.py"
   ],

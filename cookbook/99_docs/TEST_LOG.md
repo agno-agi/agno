@@ -1,5 +1,15 @@
 # Documentation guide runs
 
+### Multimodal generation guides · 25 December 2026
+
+**Status:** PASS offline
+
+**Description:** Regenerated `cookbook/99_docs/INDEX.md` and ran `python cookbook/scripts/generate_docs_index.py --docs-repo ../agno-docs --check`, 62 index tests and a local link check.
+
+**Result:** The ModelsLab and Replicate video guides and the OpenAI image guide now link to their existing toolkit scripts. All 6,772 local links resolved. The media examples used simulated responses. No media was generated.
+
+---
+
 ### Toolkit configuration and voice selection · 25 December 2026
 
 **Status:** PASS offline

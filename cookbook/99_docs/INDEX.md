@@ -20,7 +20,7 @@ The docs declare a source for each example unless marked *related*.
 - [Teams](#teams) (166)
 - [Tools](#tools) (274)
 - [Workflows](#workflows) (139)
-- [Related guides](#related-guides) (1526)
+- [Related guides](#related-guides) (1529)
 - [Historical scripts](#historical-scripts) (16)
 
 ## AgentOS
@@ -3083,6 +3083,9 @@ These guides refer to scripts or illustrate the same task. Their snippets can di
 - [File Input for Tools](https://docs.agno.com/multimodal/agent/usage/file-input-for-tool) · [`media_input_for_tool.py`](../02_agents/12_multimodal/media_input_for_tool.py)
 - [File Generation Tools](https://docs.agno.com/multimodal/agent/usage/file_generation) · [`file_generation_tools.py`](../91_tools/file_generation_tools.py)
 - [File Input](https://docs.agno.com/multimodal/agent/usage/file_input) · [`pdf_input_url.py`](../90_models/anthropic/pdf_input_url.py)
+- [Generate Video (ModelsLabTools)](https://docs.agno.com/multimodal/agent/usage/generate-video-using-models-lab) · [`models_lab_tools.py`](../91_tools/models_lab_tools.py)
+- [Generate Video (ReplicateTools)](https://docs.agno.com/multimodal/agent/usage/generate-video-using-replicate) · [`replicate_tools.py`](../91_tools/replicate_tools.py)
+- [Image Generation Tools](https://docs.agno.com/multimodal/agent/usage/image-generation) · [`openai_image_tools.py`](../91_tools/openai_image_tools.py)
 - [Image As Input](https://docs.agno.com/multimodal/agent/usage/image-input) · [`image_and_news.py`](../02_agents/12_multimodal/image_and_news.py)
 - [Image Input for Tools](https://docs.agno.com/multimodal/agent/usage/image-input-for-tool) · [`images_for_tool.py`](../02_agents/12_multimodal/images_for_tool.py)
 - [High Fidelity Image Input](https://docs.agno.com/multimodal/agent/usage/image-input-high-fidelity) · [`image_detail.py`](../02_agents/12_multimodal/image_detail.py)
