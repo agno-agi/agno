@@ -1,5 +1,19 @@
 # Teams test log
 
+## 25 December 2026 · Combine tools
+
+Both development and demo ran in isolated directories. External requests were blocked and model responses were simulated where needed. Live services remain unverified.
+
+### knowledge_tool_team.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/16_reasoning/teams/knowledge_tool_team.py`. Have a team leader check the workshop notes and delegate planning and review.
+
+**Result:** A real in-memory search returned room capacities. The team called both planner and reviewer and received the member responses before presenting the plan.
+
+---
+
 ## 2026-12-24 · Offline checks
 
 **PASS** Imported every script in a fresh working directory with credentials unset. No files appeared. The entry point checks used the demo interpreter with simulated model responses and embeddings. No live providers or external tools were called.

@@ -10,6 +10,17 @@ From the repository root, use the [demo environment](../README.md).
 
 The farmer must take the chicken across first. Ask what happens if the grain goes first. In the two capture examples, look for the length of the returned reasoning text in both delivery modes. A tool call can complete with no reasoning content.
 
+## Combine planning, knowledge and memory
+
+[Recommend a workshop](combine_toolkits.py) with one saved preference, one schedule and four tools. Only ReasoningTools provides think and analyze. The other two toolkits expose read operations. SQLite and Qdrant run in memory. OpenAI receives sample data and handles both embeddings and model calls, which can incur charges.
+
+```bash
+uv pip install agno openai sqlalchemy qdrant-client
+python cookbook/16_reasoning/tools/combine_toolkits.py
+```
+
+Look for the afternoon weaving class. Change the saved preference to morning demonstrations and run again.
+
 ## Compare tools with a separate model
 
 [Check the historical argument](check_history.py) for claims that need evidence. The agent has no source retrieval. In [the Fibonacci example](check_fibonacci.py), GPT-4.1 can call explicit planning tools. Verify that the sequence for seven terms ends in 8.

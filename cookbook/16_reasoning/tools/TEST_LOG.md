@@ -1,5 +1,29 @@
 # Tools test log
 
+## 25 December 2026 · Combine tools
+
+Both development and demo ran in isolated directories. External requests were blocked and model responses were simulated where needed. Live services remain unverified.
+
+### combine_toolkits.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/16_reasoning/tools/combine_toolkits.py`. Recommend a workshop from a sample preference and a two-session schedule.
+
+**Result:** Two isolated runs each exposed four unique tool names. The agent retrieved the saved preference and both sessions. A different user had no saved preferences.
+
+---
+
+### capture_reasoning_content_knowledge_tools.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/16_reasoning/tools/capture_reasoning_content_knowledge_tools.py`. Compare a completed response with a streamed completion event.
+
+**Result:** The two runs with a think tool call showed nonzero lengths. Both search-only controls returned zero. Qdrant used an in-memory collection.
+
+---
+
 ## 25 December 2026 · Guide checks
 
 Both development and demo ran in isolated directories. External requests were blocked and model responses were simulated where needed. Live services remain unverified.
