@@ -24,23 +24,23 @@ if __name__ == "__main__":
         Message(role="system", content="Keep the answer short."),
         Message(role="user", content="When does the library open on Saturdays?"),
     ]
-    tools = [
-        {
-            "type": "function",
-            "function": {
-                "name": "library_hours",
-                "description": "Look up opening hours for a day of the week.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {"day": {"type": "string"}},
-                    "required": ["day"],
-                },
+    library_hours = {
+        "type": "function",
+        "function": {
+            "name": "library_hours",
+            "description": "Look up opening hours for a day of the week.",
+            "parameters": {
+                "type": "object",
+                "properties": {"day": {"type": "string"}},
+                "required": ["day"],
             },
-        }
-    ]
+        },
+    }
 
     print("Messages", count_tokens(messages, model_id=model_id))
-    total = count_tokens(messages, tools=tools, output_schema=Answer, model_id=model_id)
+    total = count_tokens(
+        messages, tools=[library_hours], output_schema=Answer, model_id=model_id
+    )
     print("With tool and schema", total)
 
     if args.provider:
@@ -49,5 +49,5 @@ if __name__ == "__main__":
         model = OpenAIResponses(id=model_id)
         print(
             "Model count",
-            model.count_tokens(messages, tools=tools, output_schema=Answer),
+            model.count_tokens(messages, tools=[library_hours], output_schema=Answer),
         )

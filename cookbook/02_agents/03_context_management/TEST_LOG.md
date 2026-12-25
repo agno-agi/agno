@@ -371,6 +371,6 @@ Not measured: Azure OpenAI, and caching on Bedrock, Cohere, Groq, xAI, Mistral, 
 
 **Description:** Count a prompt with and without the tool and schema, then opt into provider counting.
 
-**Result:** The local estimate rose from 13 to 83 with the cached tokenizer. Only --provider sent the tool to the simulated endpoint. The final count included the schema estimate. Verified with the development and demo interpreters with external connections blocked.
+**Result:** The local estimate rose from 13 to 83 with the cached tokenizer. After passing the tool definition directly at each call, both counting paths passed the focused type check and repeated run. Only --provider sent the tool to the simulated endpoint. The final count included the schema estimate. Verified with the development and demo interpreters with external connections blocked.
 
 ---
