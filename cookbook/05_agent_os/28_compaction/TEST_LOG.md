@@ -1,5 +1,19 @@
 # Test Log -- 28_compaction
 
+## 2026-12-25 · REST compaction
+
+Both development and demo environments imported the script without credentials and ran it with temporary state and network access blocked.
+
+### rest_api_compaction.py
+
+**Status:** PASS (offline)
+
+**Description:** Drive the REST example against intercepted HTTP responses.
+
+**Result:** All six turns shared a session. The missing session returned 404. The script displayed the simulated token savings and counted 12 messages before and after. A repeat request reported an existing fold. A separate decline ended without a repeat request.
+
+---
+
 ## Offline checks, 2026-12-25
 
 Development and demo Python both passed. Imports were silent with optional SDKs hidden. Direct launches reached loopback app factories with Uvicorn intercepted. All checks ran in temporary directories with networking blocked. No live services or model calls.

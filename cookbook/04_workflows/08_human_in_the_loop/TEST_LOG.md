@@ -1,5 +1,79 @@
 # Test Log
 
+## 2026-12-25 · Review decisions
+
+Both development and demo environments imported the examples without credentials and ran them with temporary SQLite databases, scripted choices and network access blocked. The workflows used sample data and simulated business operations.
+
+### [02_condition_on_error.py](condition/02_condition_on_error.py)
+
+**Status:** PASS (offline)
+
+**Description:** Compare skip, fail and pause on a validation error.
+
+**Result:** Skip continued with a failed step result. Fail raised the expected missing-fields error. Choosing skip after a pause let the save step finish with no data.
+
+---
+
+### [01_decision_tree.py](decision_tree/01_decision_tree.py)
+
+**Status:** PASS (offline)
+
+**Description:** Choose analysis depth and report format.
+
+**Result:** Two approvals produced the detailed formal report. Two refusals produced quick internal notes.
+
+---
+
+### [02_multi_component_decision_tree.py](decision_tree/02_multi_component_decision_tree.py)
+
+**Status:** PASS (offline)
+
+**Description:** Choose analysis depth, refinement and report format.
+
+**Result:** Three approvals produced a formal report with a refinement pass. Three refusals skipped refinement and printed quick internal notes.
+
+---
+
+### [02_error_retry_skip_streaming.py](error/02_error_retry_skip_streaming.py)
+
+**Status:** PASS (offline)
+
+**Description:** Force a fetch failure and respond to the pause in a streamed workflow.
+
+**Result:** Retry saved the processed fixture after recovery. Skip saved a report with no data. Both paths sent completion events.
+
+---
+
+### [02_loop_confirmation_streaming.py](loop/02_loop_confirmation_streaming.py)
+
+**Status:** PASS (offline)
+
+**Description:** Accept or reject refinement in the streamed run.
+
+**Result:** Approval included a refinement result. Refusal passed the prepared data straight to the final step. Both paths completed.
+
+---
+
+### [03_router_nested_choices.py](router/03_router_nested_choices.py)
+
+**Status:** PASS (offline)
+
+**Description:** Select each of the three processing packages by name.
+
+**Result:** Quick returned a scan, standard added analysis and a quality check, and only premium reported formatting and archiving. All operations were simulated.
+
+---
+
+### [02_confirmation_timeout.py](timeout/02_confirmation_timeout.py)
+
+**Status:** PASS (offline)
+
+**Description:** Leave a confirmation unanswered past its ten-second deadline.
+
+**Result:** After eleven seconds the run skipped the simulated deletion. The report contained the prepared data.
+
+---
+
 ## 24 December 2026 · Workflow guide checks
 
 Development and demo Python both ran the scripts from isolated temporary directories. Imports ran without keys. Model calls, where needed, used local responses with network access blocked.

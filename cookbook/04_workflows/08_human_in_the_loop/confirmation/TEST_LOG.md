@@ -1,5 +1,15 @@
 # Workflow confirmation tests
 
+### 01_basic_step_confirmation.py · 2026-12-25
+
+**Status:** PASS (offline)
+
+**Description:** Review the weekly ticket comparison. Both environments passed credential-free imports. Tested both choices with temporary state and network access blocked in development and demo.
+
+**Result:** Approval printed a 25% drop. Declining skipped the comparison and still printed the weekly report.
+
+---
+
 ## 25 December 2026 · Offline checks
 
 Development and demo used temporary state with external connections blocked. Provider responses, where needed, were simulated.

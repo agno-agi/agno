@@ -2,6 +2,16 @@
 
 Offline verification in development and demo used isolated temporary directories, keyless imports and blocked network access. Model examples used scripted OpenAI Responses transports. Each surfaced a simulated provider failure. No live model behavior was tested.
 
+### 01_step_confirmation_and_tool_confirmation.py · 2026-12-25
+
+**Status:** PASS (offline)
+
+**Description:** Review a workflow step before approving its preview tool.
+
+**Result:** Rejecting the step made no model request. After step approval the stream paused separately for the tool. Only approval printed the Tokyo preview. A simulated provider error surfaced.
+
+---
+
 ### 02_step_user_input_and_tool_confirmation.py
 
 **Status:** PASS

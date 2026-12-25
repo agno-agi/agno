@@ -1,5 +1,19 @@
 # Test Log
 
+## 2026-12-25 · Filesystem stores
+
+Both development and demo environments imported the script without credentials and ran it with temporary state and network access blocked.
+
+### multiple_type_filesystem.py
+
+**Status:** PASS (offline)
+
+**Description:** Load the filesystem app in a temporary directory with server startup intercepted.
+
+**Result:** Verified all 14 seeds, distinct copies of the same path across stores, the read-only view and the file quota. Restarting preserved an edited draft. Empty mode registered three agents. An invalid mode failed before startup. No PostgreSQL or HTTP service ran.
+
+---
+
 ## Offline checks, 2026-12-25
 
 Development and demo Python both passed. Imports were silent with optional SDKs hidden. Direct launches reached loopback app factories with Uvicorn intercepted. All checks ran in temporary directories with networking blocked. No live services or model calls.

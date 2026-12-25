@@ -1,5 +1,19 @@
 # Claude cookbook test log
 
+## 2026-12-25 · Claude session setup
+
+Both development and demo environments imported the script without credentials and ran it with temporary state and network access blocked.
+
+### claude_session_agentos.py
+
+**Status:** PASS (offline)
+
+**Description:** Build the session app and intercept the call to serve it.
+
+**Result:** The registered Claude agent held the configured PostgreSQL adapter. The API exposed session routes and startup requested the module app with reload. No CLI, server, database connection or persistence was tested.
+
+---
+
 ### transcript_store.py · 2026-12-24
 
 **Status:** PASS (offline)

@@ -2,6 +2,16 @@
 
 Offline verification in both development and demo with network access blocked. The OpenAI Responses transport returned scripted responses. Each example used temporary SQLite and surfaced an injected model failure. No live model behavior was tested.
 
+### 01_agent_confirmation.py · 2026-12-25
+
+**Status:** PASS (offline)
+
+**Description:** Review a sample weather call from an agent step.
+
+**Result:** Approval ran the Tokyo lookup. Refusal skipped the tool and returned the simulated decline. A provider error surfaced.
+
+---
+
 ### 02_agent_confirmation_stream.py
 
 **Status:** PASS
