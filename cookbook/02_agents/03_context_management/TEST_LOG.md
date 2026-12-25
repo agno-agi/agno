@@ -364,3 +364,13 @@ OpenAI SDK directly, `gpt-5.6-luna`, cached tokens on the fifth turn: 10,442 of 
 Also checked without a network: Agno sends OpenAI the history, then the context message, then the current user message, and with `previous_response_id` only the last two.
 
 Not measured: Azure OpenAI, and caching on Bedrock, Cohere, Groq, xAI, Mistral, DeepSeek, Nvidia, Together and Cerebras.
+
+### count_tokens.py
+
+**Status:** PASS (local, 2026-12-25)
+
+**Description:** Count a prompt with and without the tool and schema, then opt into provider counting.
+
+**Result:** The local estimate rose from 13 to 83 with the cached tokenizer. Only --provider sent the tool to the simulated endpoint. The final count included the schema estimate. Verified with the development and demo interpreters with external connections blocked.
+
+---

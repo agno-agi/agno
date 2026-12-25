@@ -231,3 +231,13 @@ The checks used temporary SQLite adapters, real schedule managers, mocked HTTP a
 **Result:** Two independent greetings each produced a single successful history row. A failed execution surfaced its status and all three schedules were removed. A separate two-page history regression and 47 other scheduler router tests passed in development.
 
 ---
+
+### 06_preview_schedule.py
+
+**Status:** PASS (local, 2026-12-25)
+
+**Description:** Create, update and read back a disabled weekday schedule twice.
+
+**Result:** Both fresh SQLite runs showed the new 08:30 London cron, disabled state and zero executions. No worker or agent ran. Verified with the development and demo interpreters with external connections blocked.
+
+---

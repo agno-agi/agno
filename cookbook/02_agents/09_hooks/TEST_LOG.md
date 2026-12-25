@@ -141,3 +141,13 @@ Each command below identifies an entry point replayed twice in both the developm
 **Result:** Each question triggered one analysis and one answer. The second topic list contained both turns and no repeated topic. A fresh run started empty. No database file or live calls.
 
 ---
+
+### background_hook.py
+
+**Status:** PASS (local, 2026-12-25)
+
+**Description:** Exercise the server factory, reply check and background hook.
+
+**Result:** Checked the loopback launch options without binding a port. An in-process AgentOS form request returned the simulated reply and logged the same run ID. The check rejected null, empty and whitespace replies. Verified with the development and demo interpreters with external connections blocked.
+
+---

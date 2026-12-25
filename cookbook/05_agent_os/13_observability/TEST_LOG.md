@@ -180,3 +180,13 @@ app.
   scans returned no target hits.
 - `git diff --check` passed for the lesson and the consumed legacy tree.
 - The isolated ClickHouse container was removed and no lesson server remains.
+
+### read_traces.py
+
+**Status:** PASS (local, 2026-12-25)
+
+**Description:** Read two trace trees from temporary SQLite in a fresh process.
+
+**Result:** The synchronous and asynchronous runs each produced two spans with local instrumentation and simulated model responses. Verified with the development and demo interpreters with external connections blocked.
+
+---

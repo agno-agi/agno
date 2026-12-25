@@ -41,3 +41,13 @@ Both environments ran these examples with simulated HTTP responses. Neither prov
 **Result:** Only the successful backup stream printed the replacement model. A primary success triggered no callback.
 
 ---
+
+### 01_basic_fallback.py
+
+**Status:** PASS (local, 2026-12-25)
+
+**Description:** Summarize the meeting change on primary success and a rate limit.
+
+**Result:** The primary success made no fallback call. A simulated 429 sent the original meeting details to the Anthropic adapter and printed its simulated reply. Verified with the development and demo interpreters with external connections blocked.
+
+---

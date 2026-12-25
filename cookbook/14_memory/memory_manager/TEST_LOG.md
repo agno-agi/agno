@@ -24,3 +24,43 @@ No live model output was evaluated.
 **Result** Both completed using in-memory SQLite. The runner omitted
 agentic search. Token-counting previews remain outside the offline list
 because a first run may download tokenizer data.
+
+### 01_standalone_memory.py
+
+**Status:** PASS (local, 2026-12-25)
+
+**Description:** Run the standalone SQLite example twice.
+
+**Result:** In each fresh database the updated name was the only remaining entry. No provider was needed. Verified with the development and demo interpreters with external connections blocked.
+
+---
+
+### 02_memory_creation.py
+
+**Status:** PASS (local, 2026-12-25)
+
+**Description:** Store a direct entry and extract facts for a different user.
+
+**Result:** The extraction request contained the chess conversation and excluded the first user's entry. Simulated the model's memory tool call and checked real SQLite readback. Verified with the development and demo interpreters with external connections blocked.
+
+---
+
+### 03_custom_memory_instructions.py
+
+**Status:** PASS (local, 2026-12-25)
+
+**Description:** Compare custom and default capture on the same sample text.
+
+**Result:** Only the first model request included the academic restriction. Both scripted tool calls wrote to their own SQLite profiles. Live model selection was untested. Verified with the development and demo interpreters with external connections blocked.
+
+---
+
+### 04_memory_search.py
+
+**Status:** PASS (local, 2026-12-25)
+
+**Description:** Compare time-based lookups and optional model selection.
+
+**Result:** Two fresh runs selected hiking first and reading last. With --agentic a simulated valid ID selected hiking and an unknown ID returned an empty list. Verified with the development and demo interpreters with external connections blocked.
+
+---

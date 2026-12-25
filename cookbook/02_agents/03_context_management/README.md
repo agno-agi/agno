@@ -193,3 +193,13 @@ python cookbook/02_agents/03_context_management/filter_tool_calls_from_history.p
 ```bash
 python cookbook/02_agents/03_context_management/few_shot_learning.py
 ```
+
+## Estimate the cost in tokens of a tool and a schema
+
+Install `tiktoken` for local tokenization. Its first use may download a tokenizer. Compare the message count with the total after adding a tool definition and an output schema.
+
+```bash
+.venv/bin/python cookbook/02_agents/03_context_management/count_tokens.py
+```
+
+Add `--provider` with `openai` installed and `OPENAI_API_KEY` set to send the messages and tool definition to OpenAI's counting endpoint. Agno estimates the schema separately and falls back to a local estimate on failure. Use these figures for planning. Check provider usage for billing.

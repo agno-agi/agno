@@ -69,3 +69,20 @@ python cookbook/02_agents/09_hooks/stream_hook.py
 ```bash
 python cookbook/02_agents/09_hooks/tool_hooks.py
 ```
+
+## Run a hook in the background
+
+Install the AgentOS dependencies and start the local editor.
+
+```bash
+uv pip install -e 'libs/agno[os]' openai
+python cookbook/02_agents/09_hooks/background_hook.py
+```
+
+In another terminal, send sample notes. This makes a model request.
+
+```bash
+curl -sS http://127.0.0.1:7777/agents/editor/runs -F stream=false -F 'message=Monday meeting moved to Tuesday'
+```
+
+The regular hook checks the reply. Match the response's `run_id` with the background hook's `Recorded run` line in the server terminal. Stop the server with Ctrl+C.

@@ -199,3 +199,13 @@ endpoint that is not a run endpoint.
   payload. The executor forces scheduled Agent, Team, and Workflow calls to
   `stream=false` and `background=true`, then polls the persisted run until it
   reaches a terminal state.
+
+## Preview a schedule locally
+
+Install `sqlalchemy` and the `scheduler` extra. [06_preview_schedule.py](06_preview_schedule.py) creates a disabled schedule in an in-memory SQLite database and changes its weekday start from 9 to 8:30 in London.
+
+```bash
+.venv/bin/python cookbook/05_agent_os/12_scheduler/06_preview_schedule.py
+```
+
+Look for `Enabled False` and `Runs 0`. The script never starts a worker or calls the agent endpoint.
