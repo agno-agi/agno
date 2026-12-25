@@ -1,5 +1,19 @@
 # Human review and input tests
 
+## 25 December 2026 · Guide checks
+
+Both development and demo ran in isolated directories. External requests were blocked and model responses were simulated where needed. Live services remain unverified.
+
+### user_input.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/02_agents/10_human_in_the_loop/user_input.py`. Pause a draft, collect missing fields and continue the run.
+
+**Result:** Provided two sample values to a paused run and resumed it. The draft tool returned the expected recipient and subject. No mail service ran.
+
+---
+
 ### confirmation_required.py · 24 December 2026
 
 **Status:** PASS (offline)

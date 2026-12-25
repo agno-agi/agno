@@ -1,5 +1,19 @@
 # Test log
 
+## 25 December 2026 · Guide checks
+
+Both development and demo ran in isolated directories. External requests were blocked and model responses were simulated where needed. Live services remain unverified.
+
+### include_exclude_tools.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/91_tools/other/include_exclude_tools.py`. Use a web lookup and a restricted calculator for a distance conversion.
+
+**Result:** Verified the five permitted names, a simulated web lookup and division of 42.195 by two.
+
+---
+
 ## 24 December 2026
 
 Imported without API keys and ran the following examples twice in both environments with scripted model replies. Provider behavior and live data remain unverified.

@@ -1,5 +1,49 @@
 # Tools test log
 
+## 25 December 2026 · Guide checks
+
+Both development and demo ran in isolated directories. External requests were blocked and model responses were simulated where needed. Live services remain unverified.
+
+### knowledge_tools.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/16_reasoning/tools/knowledge_tools.py`. Search in-memory workshop notes and compare capacity and equipment.
+
+**Result:** The in-memory Qdrant search returned the workshop note with both room capacities. The embedding and model responses were simulated.
+
+---
+
+### memory_tools.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/16_reasoning/tools/memory_tools.py`. Save a preference in one session and look it up from a second session for the same sample traveler.
+
+**Result:** One memory was saved and retrieved in the second session. The delete tool was unavailable. The test did not request public web search.
+
+---
+
+### reasoning_tools.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/16_reasoning/tools/reasoning_tools.py`. Use the reasoning toolkit to plan and check a sequence of crossings.
+
+**Result:** The agent exposed think and analyze. Simulated requests exercised both tools. No puzzle-solving quality was assessed.
+
+---
+
+### workflow_tools.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/16_reasoning/tools/workflow_tools.py`. Ask an agent to run a research and writing workflow, then check the draft.
+
+**Result:** Ran the workflow through the tool, exercised both researchers, checked style and research notes in the writer input and observed the returned draft. Model and search traffic used fixtures.
+
+---
+
 ## 2026-12-24 · SDK request checks
 
 **PASS** in both development and demo environments with temporary state. Each import ran with credentials unset. HTTP fixtures intercepted SDK requests. No live model, search, pricing or account access was tested.
