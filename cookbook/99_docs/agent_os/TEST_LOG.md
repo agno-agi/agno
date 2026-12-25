@@ -1,5 +1,125 @@
 # AgentOS guide checks
 
+## AgentOS apps and Studio, 25 December 2026
+
+Both development and demo used isolated temporary state, in-process ASGI
+requests, synthetic identities and fixture model responses. The tests blocked
+external connections. Both used cached optional dependencies for CEL and
+Discord. Demo also used a cached Slack Bolt package. No live provider, hosted
+workspace, Control Plane, web search or external database was exercised.
+
+### support_team_factory.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Compare team membership for omitted, true and invalid troubleshooting input.
+
+**Result:** Provider requests showed one or two available members. Both teams delegated work. The invalid input returned 400 without another provider request.
+
+---
+
+### ticket_interface.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Translate a ticket with a BaseInterface route and check its permission mapping.
+
+**Result:** Valid, incomplete and failed requests returned 200, 422 and 502. With authorization enabled in the fixture, read-only and run grants returned 403 and 200.
+
+---
+
+### discord_announcements.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Handle a message and a follow-up in a simulated Discord thread.
+
+**Result:** The real Discord event handler created one fake thread and delivered both fixture replies there. SQLite recorded its ID and the second model request referenced the prior response.
+
+---
+
+### slack_approval.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Check Slack webhook signatures and resume two simulated email requests.
+
+**Result:** Unsigned events and interactions returned 403. A signed URL challenge succeeded. The agent paused twice. Approval returned a simulation and denial returned the review note. No email or Slack message was sent.
+
+---
+
+### slack_assist.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Assemble the Slack documentation assistant and verify webhook access.
+
+**Result:** The signed URL challenge succeeded. Both unsigned webhook requests returned 403. The toolkit selected search_docs only. No MCP connection or Slack delivery was attempted.
+
+---
+
+### public_editor.py
+
+**Status:** PASS (offline, assembly and discovery only, 25 December 2026)
+
+**Description:** Assemble the public editor in both modes without PostgreSQL startup.
+
+**Result:** Anonymous discovery returned the selected assistant. Config returned 404 in public-only mode and 401 in operator mode. Scoped test tokens yielded 403 and 200. The limits were 10 and 50. The fixture blocked SQL connections. Live quota enforcement, migrations and public runs remain unverified.
+
+---
+
+### secure_runtime.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Check runtime authorization with a temporary local RS256 issuer.
+
+**Result:** Health stayed public. Config returned 401 without credentials, 403 with an unrelated permission and 200 with config:read. No model key was used.
+
+---
+
+### cel_routing.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Route two requests by the urgent prefix using the actual CEL evaluator.
+
+**Result:** The respective provider requests used the urgent and normal agent instructions. The script printed the corresponding fixture results.
+
+---
+
+### studio_search.py
+
+**Status:** PASS (offline, assembly and discovery only, 25 December 2026)
+
+**Description:** Check Studio registry discovery without a live database.
+
+**Result:** Registry data included studio-db, websearch and gpt-6.1-terra. Config selected studio-db. Database startup, hosted Studio, web search and publishing remain unverified.
+
+---
+
+### evaluation_app.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Measure editor construction twice and inspect the stored results.
+
+**Result:** The two evaluations each measured 20 iterations. The eval-runs route returned both unique IDs and the performance type. No model key or provider request was needed.
+
+---
+
+### cel_priority.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run a model-free priority check through the CEL evaluator.
+
+**Result:** Priority 5 selected the standard queue and 6 selected the priority queue. Both printed the same input. No provider request was made.
+
+---
+
+## Earlier checks
+
 ### inspect_agentos.py
 
 **Status:** PASS (offline, 24 December 2026)

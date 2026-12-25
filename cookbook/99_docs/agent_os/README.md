@@ -2,9 +2,155 @@
 
 Start with [the market analyst](#one-agent-two-protocols) to call the same agent over A2A and AG-UI. You can also [draft a support reply with Codex](multi_framework/), connect a bot to a test chat or serve a docs assistant alongside a research team.
 
-Run the commands from the Agno repository root in an activated virtual environment. Each server script starts one server on `127.0.0.1:7777`. Leave `AGENT_OS_HOST` and `AGENT_OS_PORT` unset. Run one at a time. Press Ctrl+C to stop it before switching examples. Keep the API local and check [its health](http://127.0.0.1:7777/health) from another terminal.
+Run the commands from the Agno repository root in an activated virtual environment. Server examples listen on `127.0.0.1:7777`. Leave `AGENT_OS_HOST` and `AGENT_OS_PORT` unset. Run one at a time. Press Ctrl+C to stop it before switching examples. Keep the API local and check [its health](http://127.0.0.1:7777/health) from another terminal.
 
 Use sample data. Model, embedding, search and image requests can reach external providers and incur charges. Chat bots send real messages, may download attachments and store sessions in SQLite files under `tmp/`. Use dedicated test accounts and a fresh working directory for demo data.
+
+## Try a local app
+
+Activate an environment at the repository root. Use a fresh terminal without
+AgentOS security settings unless the example asks for a specific key. Start
+one app at a time on a trusted machine. The local HTTP examples bind to
+`127.0.0.1:7777`. Keep this port private. Use Ctrl+C to stop a server.
+
+### Compare construction times without a model call
+
+[Measure the time to construct an editor](evaluation_app.py). Run it twice
+from the same directory. Then serve the results from `tmp/evaluation.db`.
+
+```bash
+uv pip install -e "libs/agno[os]" openai
+python cookbook/99_docs/agent_os/evaluation_app.py
+python cookbook/99_docs/agent_os/evaluation_app.py
+python cookbook/99_docs/agent_os/evaluation_app.py --serve
+```
+
+In another terminal, inspect [the results](http://127.0.0.1:7777/eval-runs).
+Look for two different **Build editor** IDs. Each average excludes two warmup
+iterations and covers 20 measured iterations.
+
+### Send a support request
+
+Use the same dependencies and set `OPENAI_API_KEY` privately in the server
+terminal. Only sample data belongs here. Each agent run can incur charges.
+
+[Choose the team members](support_team_factory.py) when the request arrives.
+
+```bash
+python cookbook/99_docs/agent_os/support_team_factory.py
+```
+
+Send this from another terminal. Repeat without the `factory_input` field.
+Only the first request offers a technical specialist to the coordinator.
+Inspect the member runs to see whether the coordinator used that specialist.
+The team stores sessions in `tmp/support_team_factory.db`.
+
+```bash
+curl -fsS http://127.0.0.1:7777/teams/support-team/runs \
+  -F 'message=What does prorated mean? Why did my invoice export time out?' \
+  -F 'factory_input={"troubleshooting":true}' -F 'stream=false'
+```
+
+Stop that server. [Translate a ticket into a draft reply](ticket_interface.py)
+with a custom interface. It returns a draft for a person to review.
+
+```bash
+python cookbook/99_docs/agent_os/ticket_interface.py
+```
+
+In another terminal, send both fields, then omit the subject to see the
+validation error. For an application with its own routes, try the
+[custom FastAPI example](../../05_agent_os/06_customize/basic.py).
+
+```bash
+curl -fsS http://127.0.0.1:7777/support/draft \
+  -H 'Content-Type: application/json' \
+  -d '{"subject":"CSV export","body":"My exported file is empty."}'
+```
+
+### Check authorization and public access
+
+[Secure the runtime](secure_runtime.py) with your issuer’s verification key
+in `JWT_VERIFICATION_KEY`. Keep the private signing key with the issuer.
+No model key is needed to check discovery.
+
+```bash
+uv pip install -e "libs/agno[os]" "PyJWT[crypto]" openai
+python cookbook/99_docs/agent_os/secure_runtime.py
+```
+
+In another terminal, compare anonymous `GET /config` (401) with requests from
+your issuer. A valid non-admin token without `config:read` should return 403.
+A token granting `config:read` should return 200.
+
+[The public editor](public_editor.py) needs its own PostgreSQL development
+database. Set `AGENTOS_DEMO_DB_URL` to a dedicated `postgresql+psycopg` URL
+and `OPENAI_API_KEY` for the writing assistant. The server prepares shared
+quota tables. Keep the product origin set to a test origin. Start in a new
+terminal without JWT or service-key settings.
+
+```bash
+uv pip install -e "libs/agno[os]" "PyJWT[crypto]" openai "psycopg[binary]"
+python cookbook/99_docs/agent_os/public_editor.py
+```
+
+Check that `GET /agents` lists only the assistant and `GET /config` returns
+404. Stop the server. To compare operator access, set `JWT_VERIFICATION_KEY`
+and restart with `--operators`. Anonymous config access should now return 401.
+Public runs can still consume model credits. Review the
+[public API guide](https://docs.agno.com/agent-os/public-surface) before use.
+
+### Studio and CEL
+
+[Register a search toolkit](studio_search.py) on a separate development
+PostgreSQL database. Set `AGENTOS_DEMO_DB_URL` as above. Keep the API local.
+Inspect `GET /registry` for `studio-db`, `websearch` and the Responses model.
+Set `OPENAI_API_KEY` for model runs. Search queries go to external services.
+
+```bash
+uv pip install -e "libs/agno[os]" openai ddgs "psycopg[binary]"
+python cookbook/99_docs/agent_os/studio_search.py
+```
+
+[Compare priorities](cel_priority.py) without a key. Only 6 exceeds the
+threshold of 5. Then [route tickets by their prefix](cel_routing.py) with
+`OPENAI_API_KEY`. The latter example makes two model requests.
+
+```bash
+uv pip install -e "libs/agno[cel]" openai
+python cookbook/99_docs/agent_os/cel_priority.py
+python cookbook/99_docs/agent_os/cel_routing.py
+```
+
+### Connect a test workspace
+
+Use dedicated test accounts, sample messages and `OPENAI_API_KEY`. The bots
+send real replies. Discord and Slack can expose messages and attachments to
+the model. Keep sensitive content out of these channels.
+
+- [Discord announcements](discord_announcements.py) uses `DISCORD_BOT_TOKEN`
+  and saves sessions in `tmp/discord_announcements.db`. Follow the
+  [Discord setup](https://docs.agno.com/agent-os/interfaces/discord/introduction).
+  Limit the bot to a test channel, enable Message Content Intent and grant
+  permission to create threads and post in them. The bot can respond without
+  a mention. It runs as a standalone process.
+- [Slack Assist](slack_assist.py) uses `SLACK_TOKEN` and `SLACK_SIGNING_SECRET`.
+  Follow [Slack setup](https://docs.agno.com/agent-os/interfaces/slack/setup).
+  Limit inbound access to the two Slack webhook paths. Questions can trigger
+  a search on the Agno Docs MCP server. Sessions use `tmp/slack_assist.db`.
+- [Slack approvals](slack_approval.py) uses those same Slack credentials and
+  requires interactivity. Start it instead of Slack Assist. Ask it to send a
+  sample email and compare **Deny** with **Approve**. Slack replies are real.
+  Email delivery is simulated. Paused runs use `tmp/slack_approval.db`.
+
+Run one command at a time after installing the dependencies.
+
+```bash
+uv pip install -e "libs/agno[os,slack,mcp]" openai discord.py
+python cookbook/99_docs/agent_os/discord_announcements.py
+python cookbook/99_docs/agent_os/slack_assist.py
+python cookbook/99_docs/agent_os/slack_approval.py
+```
 
 ## Discover agents over MCP
 
