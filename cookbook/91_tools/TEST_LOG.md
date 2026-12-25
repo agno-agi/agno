@@ -1,5 +1,18 @@
 # Test Log
 
+## 25 December 2026 · Offline market data checks
+
+Run each example from the repository root with `python cookbook/91_tools/<filename>`. Both development and demo passed cold imports without credentials or files in the working directory. Tests used synthetic market data, dummy keys and blocked network access. All agent runs surfaced a simulated OpenAI error and a skipped lookup in separate checks. OpenBB used a substitute client. Yahoo Finance used synthetic ticker objects. Financial Datasets and Adanos used intercepted HTTP requests. Live provider access, billing, real responses and model answers remain unverified.
+
+| Example | Status | Observation |
+| --- | --- | --- |
+| [openbb_tools.py](openbb_tools.py) | PASS (offline) | Checked the quote, symbol search, profile and full views through the real Agno toolkit with a synthetic OpenBB client. Neither environment had OpenBB or Polars installed. The live integration remains unverified. |
+| [yfinance_tools.py](yfinance_tools.py) | PASS (offline) | Checked all four views with fixture tickers. They exposed two, three, two and nine tools respectively. Each used the default session with no TLS override. |
+| [financial_datasets_tools.py](financial_datasets_tools.py) | PASS (offline) | Both modes sent one intercepted request with the API key header. Checked one AAPL income period and three MSFT balance sheets. Missing credentials and a simulated HTTP 402 stopped the example. |
+| [adanos_tools.py](adanos_tools.py) | PASS (offline) | Checked four requests with the same inclusive seven-day UTC window. One failed source left the other results available. Missing credentials and failure of all four sources stopped the run. |
+
+---
+
 ## 25 December 2026 · Offline local tools and injected settings
 
 Run from the repository root with `python cookbook/91_tools/<filename>`. Both development and demo imported each file in a fresh process without credentials or local files. The runs used isolated temporary state, synthetic credentials and intercepted SDK requests. All scripts surfaced a simulated model error and a skipped tool. Hacker News used fixture responses. No web data was fetched. Live provider access, charges and answer quality remain unverified.

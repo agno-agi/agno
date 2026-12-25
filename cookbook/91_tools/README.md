@@ -47,6 +47,36 @@ python cookbook/91_tools/tool_calls_accesing_agent.py --count 2
 
 See [tool hooks](tool_hooks/README.md) to observe individual calls or [advisor tools](advisor_tools/README.md) to ask another model for a review.
 
+## Explore market data
+
+Start with [two fictional closing prices](finance/06_custom_provider.py). The default command runs locally with `agno` and needs no credentials.
+
+```bash
+python cookbook/91_tools/finance/06_custom_provider.py
+```
+
+The [FinanceTools guide](finance/README.md) shows how to switch providers, request statements and compare three tickers concurrently.
+
+### Try one provider's toolkit
+
+From the repository root, install `agno openai` and the extra packages below in your activated environment. Set `OPENAI_API_KEY` and check access to your selected data source. The data provider receives lookup requests and OpenAI receives prompts and tool results. Both can incur charges. Use public tickers and verify dates, units and source records independently.
+
+| Script | Extra setup | What to try |
+| --- | --- | --- |
+| [OpenBB](openbb_tools.py) | Install `openbb openbb-yfinance polars`. Leave `OPENBB_PAT` unset unless you intend to sign in. | Get an AAPL quote. Try `--view search`, `--view profile` or `--view full`. Search uses OpenBB's default equity search provider. Check support and credentials for each endpoint. |
+| [Yahoo Finance](yfinance_tools.py) | Install `yfinance`. | Compare the latest NVDA price with its recent closes. Try `--view analysts`, `--view overview` or `--view full` for other tool selections. |
+| [Financial Datasets](financial_datasets_tools.py) | Install `requests`. Set `FINANCIAL_DATASETS_API_KEY`. Requests can use credits. | Get the latest annual AAPL income statement. Add `--balance` to compare three MSFT balance sheets. Each run exposes one statement method. Other methods in this older adapter can use outdated API contracts. |
+| [Adanos](adanos_tools.py) | Install `httpx`. Set `ADANOS_API_KEY`. | One tool call requests four sources over seven complete UTC days. Check the coverage of each source. |
+
+Run one command at a time.
+
+```bash
+python cookbook/91_tools/openbb_tools.py
+python cookbook/91_tools/yfinance_tools.py
+python cookbook/91_tools/financial_datasets_tools.py
+python cookbook/91_tools/adanos_tools.py
+```
+
 ## Preview Google messages and meetings
 
 To list unread subjects or upcoming meetings, follow the [Google setup](google/README.md#setup) and run `python cookbook/91_tools/google/gmail/basic.py` or `python cookbook/91_tools/googlecalendar_tools.py`. Both print results locally. Adding `--summarize` sends subjects or event titles and start times to OpenAI and can incur charges.
