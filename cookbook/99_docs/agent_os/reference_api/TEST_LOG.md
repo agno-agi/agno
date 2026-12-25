@@ -29,3 +29,23 @@ The demo environment's installed A2A SDK 0.3.26 failed with the expected depende
 **Description:** Save a draft, inspect its first configuration and reopen its catalog.
 
 **Result:** The API returned a component ID. The draft had no published version. Reusing the name was rejected and the original row remained available across startup. No model was called.
+
+## Python clients on 25 December 2026
+
+The development and demo interpreters used the actual local [reference server](run_api.py) on temporary loopback ports. Tests supplied a private test key and used disposable SQLite databases. External network calls were blocked.
+
+### [agentos_client.py](agentos_client.py)
+
+**Status:** PASS
+
+**Description:** Discover the server's components, run the echo workflow and retrieve the stored result.
+
+**Result:** Two calls returned different IDs and the saved text `Ready for review`. Missing keys stopped before sending a request. An incorrect key produced HTTP 401. No model key or request was needed.
+
+### [a2a_client.py](a2a_client.py)
+
+**Status:** PASS with A2A SDK 1.4.1
+
+**Description:** Start the server with `--a2a`. Discover the card, send a message and fetch the task.
+
+**Result:** Two authenticated runs returned the saved text and distinct IDs. Missing keys stopped locally and a wrong key prevented card discovery. The demo interpreter's installed SDK 0.3.26 reported the expected dependency error. The successful demo check used a process-only overlay of cached SDK 1.4.1 and its dependencies, without modifying the environment. Neither run contacted a model.

@@ -345,3 +345,25 @@ The checks used in-process HTTP transports and local fixtures. No remote server 
 **Result:** The gateway registered four agents, one team and one workflow.
 
 ---
+
+## Authenticated reference clients on 25 December 2026
+
+Both interpreters ran these scripts against [agentos_server.py](servers/agentos_server.py) on temporary loopback ports. The checks used disposable SQLite data, blocked outside connections and intercepted Responses requests before dispatch. Each missing key stopped locally. A wrong key returned HTTP 401 before any model call.
+
+### [06_remote_auth.py](06_remote_auth.py)
+
+**Status:** PASS with simulated model responses
+
+**Result:** Metadata and the arithmetic run each sent the authorization header. The response included a run ID and session ID.
+
+### [08_remote_team.py](08_remote_team.py)
+
+**Status:** PASS with simulated model responses
+
+**Result:** With `--auth`, the client discovered the research team and received the coordinator's initial and streamed answers. The team delegated to its researcher.
+
+### [09_remote_workflow.py](09_remote_workflow.py)
+
+**Status:** PASS with simulated model responses
+
+**Result:** With `--auth`, the client passed a structured report, reused the session and received a streamed follow-up. The request fixtures invoked the calculator. These checks demonstrate transport and event handling, not live model quality.

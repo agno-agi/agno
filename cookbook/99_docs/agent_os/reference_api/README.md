@@ -112,3 +112,21 @@ curl --noproxy '*' --fail-with-body -H @- http://127.0.0.1:7777/a2a/workflows/re
   -d '{"jsonrpc":"2.0","id":"request-1","method":"message/send","params":{"message":{"role":"user","messageId":"message-1","contextId":"workflow-session","parts":[{"kind":"text","text":"Hello"}]}}}' \
   <<< "Authorization: Bearer $OS_SECURITY_KEY"
 ```
+
+## Compare the Python clients
+
+Keep the same temporary `OS_SECURITY_KEY` in both terminals. Start [run_api.py](run_api.py) with `--a2a` as above. Both clients send `Ready for review` to the same workflow. Neither needs a model key.
+
+Run the [AgentOS client](agentos_client.py) in the second terminal. It lists the available components, then uses the run and session IDs to fetch the saved reply.
+
+```bash
+python cookbook/99_docs/agent_os/reference_api/agentos_client.py
+```
+
+Now try the [A2A client](a2a_client.py). It discovers the workflow's Agent Card, sends the same message and reads the task back by ID.
+
+```bash
+python cookbook/99_docs/agent_os/reference_api/a2a_client.py
+```
+
+Look for `Saved reply Ready for review` in both. Change the message and rerun one client to see a new ID. Stop the server with Ctrl+C and unset the shared key in both shells.
