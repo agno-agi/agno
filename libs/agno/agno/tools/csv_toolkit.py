@@ -18,6 +18,23 @@ def _format_csv_row(row: List[str]) -> str:
     return output.getvalue()[: -len("\r\n")]
 
 
+def _distinct_columns(header: List[str]) -> List[str]:
+    """Name a repeated column apart so the rows keep both values, as `phone` and `phone_2`."""
+    seen: Dict[str, int] = {}
+    columns: List[str] = []
+    for name in header:
+        seen[name] = seen.get(name, 0) + 1
+        columns.append(name if seen[name] == 1 else f"{name}_{seen[name]}")
+    return columns
+
+
+def _row_to_dict(columns: List[str], row: List[str]) -> Dict[str, Optional[str]]:
+    """Map one row onto the columns, leaving a column the row stops before empty as csv.DictReader did."""
+    record: Dict[str, Optional[str]] = dict.fromkeys(columns)
+    record.update(zip(columns, row))
+    return record
+
+
 class CsvTools(Toolkit):
     def __init__(
         self,
@@ -91,13 +108,18 @@ class CsvTools(Toolkit):
             csv_data = []
             _row_limit = self.row_limit if row_limit is None else row_limit
             with open(str(file_path), encoding="utf-8-sig", newline="") as csvfile:
-                reader = csv.DictReader(csvfile)
+                reader = csv.reader(csvfile)
+                header = next(reader, None)
+                if header is None:
+                    return json.dumps(csv_data)
+                columns = _distinct_columns(header)
+                records = (_row_to_dict(columns, row) for row in reader)
                 if _row_limit is not None and _row_limit >= 0:
-                    csv_data = list(islice(reader, min(_row_limit, sys.maxsize)))
+                    csv_data = list(islice(records, min(_row_limit, sys.maxsize)))
                 elif _row_limit is not None:
-                    csv_data = [row for row in reader][:_row_limit]
+                    csv_data = [row for row in records][:_row_limit]
                 else:
-                    csv_data = [row for row in reader]
+                    csv_data = list(records)
             return json.dumps(csv_data)
         except Exception as e:
             logger.exception("Error reading csv")

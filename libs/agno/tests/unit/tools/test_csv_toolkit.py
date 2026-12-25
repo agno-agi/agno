@@ -162,6 +162,16 @@ def test_read_csv_file_handles_utf8_bom_header(tmp_path):
     assert columns == ["name", "city"]
 
 
+def test_read_csv_file_keeps_a_repeated_column(tmp_path):
+    csv_path = tmp_path / "contacts.csv"
+    csv_path.write_text("name,phone,phone\nAna,555-0101,555-0199\n", encoding="utf-8")
+    tools = CsvTools(csvs=[csv_path])
+
+    rows = json.loads(tools.read_csv_file("contacts"))
+
+    assert rows == [{"name": "Ana", "phone": "555-0101", "phone_2": "555-0199"}]
+
+
 def test_query_csv_file_quotes_hyphenated_table_name(tmp_path):
     pytest.importorskip("duckdb")
     csv_path = tmp_path / "sales-data.csv"
