@@ -1,9 +1,20 @@
 # Store memories in SurrealDB
 
-## Setup
+## Try a manual update
+
+[Edit two sample memories](standalone_memory_surreal.py) with an embedded SurrealDB database. Run from the repository root. This example needs no server, model or credentials.
+
+```bash
+uv pip install agno surrealdb==2.0.0
+python cookbook/92_integrations/surrealdb/standalone_memory_surreal.py
+```
+
+The first line shows a name and hobby. After deleting the hobby and replacing the name, only Jane Mary Doe remains. Try a different replacement name. Each run starts with an empty in-memory database and discards it on exit.
+
+## Setup for the other examples
 
 Use the [demo environment](../../../scripts/demo_setup.sh), Docker and a
-disposable database. These scripts connect to `ws://localhost:8000` with local
+disposable database. The remaining scripts connect to `ws://localhost:8000` with local
 test credentials and write sample users in the `agno` namespace and `memories`
 database. Repeated runs can add records. Never point them at shared user data.
 
@@ -14,19 +25,6 @@ separate terminal. Bind it to loopback so the sample credentials stay local.
 uv pip install --python .venvs/demo/bin/python 'surrealdb>=1.0.4,<3'
 docker run --rm -p 127.0.0.1:8000:8000 surrealdb/surrealdb:latest start --user root --pass root memory
 ```
-
-## Try a manual update
-
-[standalone_memory_surreal.py](standalone_memory_surreal.py) uses no model.
-It adds two memories for Jane, deletes the hobby and replaces the name.
-
-```bash
-.venvs/demo/bin/python cookbook/92_integrations/surrealdb/standalone_memory_surreal.py
-```
-
-Look for Jane Mary Doe in the last result. Change the replacement name and
-try again with a fresh database. Stop the in-memory server with Ctrl+C to
-discard its data.
 
 ## Try model-assisted memory
 

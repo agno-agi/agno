@@ -1,68 +1,39 @@
-"""
-Standalone SurrealDB Memory Operations
-"""
-
-
-def run_example() -> None:
-    from agno.db.surrealdb import SurrealDb
-    from agno.memory import MemoryManager, UserMemory
-    from rich.pretty import pprint
-
-    SURREALDB_URL = "ws://localhost:8000"
-    SURREALDB_USER = "root"
-    SURREALDB_PASSWORD = "root"
-    SURREALDB_NAMESPACE = "agno"
-    SURREALDB_DATABASE = "memories"
-
-    creds = {"username": SURREALDB_USER, "password": SURREALDB_PASSWORD}
-    db = SurrealDb(None, SURREALDB_URL, creds, SURREALDB_NAMESPACE, SURREALDB_DATABASE)
-
-    memory = MemoryManager(db=db)
-
-    # Add a memory for the default user
-    memory.add_user_memory(
-        memory=UserMemory(memory="The user's name is John Doe", topics=["name"]),
-    )
-    print("Memories:")
-    pprint(memory.get_user_memories())
-
-    # Add memories for Jane Doe
-    jane_doe_id = "jane_doe@example.com"
-    print(f"\nUser: {jane_doe_id}")
-    memory_id_1 = memory.add_user_memory(
-        memory=UserMemory(memory="The user's name is Jane Doe", topics=["name"]),
-        user_id=jane_doe_id,
-    )
-    memory_id_2 = memory.add_user_memory(
-        memory=UserMemory(memory="She likes to play tennis", topics=["hobbies"]),
-        user_id=jane_doe_id,
-    )
-    memories = memory.get_user_memories(user_id=jane_doe_id)
-    print("Memories:")
-    pprint(memories)
-
-    # Delete a memory
-    print("\nDeleting memory")
-    assert memory_id_2 is not None
-    memory.delete_user_memory(user_id=jane_doe_id, memory_id=memory_id_2)
-    print("Memory deleted\n")
-    memories = memory.get_user_memories(user_id=jane_doe_id)
-    print("Memories:")
-    pprint(memories)
-
-    # Replace a memory
-    print("\nReplacing memory")
-    assert memory_id_1 is not None
-    memory.replace_user_memory(
-        memory_id=memory_id_1,
-        memory=UserMemory(memory="The user's name is Jane Mary Doe", topics=["name"]),
-        user_id=jane_doe_id,
-    )
-    print("Memory replaced")
-    memories = memory.get_user_memories(user_id=jane_doe_id)
-    print("Memories:")
-    pprint(memories)
-
+"""Add, delete and replace sample memories in an embedded SurrealDB database."""
 
 if __name__ == "__main__":
-    run_example()
+    from agno.db.surrealdb import SurrealDb
+    from agno.memory import MemoryManager, UserMemory
+    from surrealdb import Surreal
+
+    user = "jane"
+    with Surreal("mem://") as client:
+        client.use("agno", "memories")
+        db = SurrealDb(
+            client=client,
+            db_url="mem://",
+            db_creds={},
+            db_ns="agno",
+            db_db="memories",
+        )
+        manager = MemoryManager(db=db)
+        name_id = manager.add_user_memory(
+            memory=UserMemory(memory="Jane Doe", topics=["name"]), user_id=user
+        )
+        hobby_id = manager.add_user_memory(
+            memory=UserMemory(memory="Enjoys tennis", topics=["hobbies"]), user_id=user
+        )
+        if not name_id or not hobby_id:
+            raise SystemExit("Could not save the sample memories.")
+
+        print(
+            "Before:", [m.memory for m in manager.get_user_memories(user_id=user) or []]
+        )
+        manager.delete_user_memory(memory_id=hobby_id, user_id=user)
+        manager.replace_user_memory(
+            memory_id=name_id,
+            memory=UserMemory(memory="Jane Mary Doe", topics=["name"]),
+            user_id=user,
+        )
+        print(
+            "After:", [m.memory for m in manager.get_user_memories(user_id=user) or []]
+        )

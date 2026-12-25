@@ -1,5 +1,15 @@
 # Verification
 
+### standalone_memory_surreal.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/92_integrations/surrealdb/standalone_memory_surreal.py`. Use the embedded SurrealDB 2.0.0 client to add two memories, delete one and replace the other.
+
+**Result:** Each environment passed four fresh runs with and without Python optimization. Every final read returned only Jane Mary Doe. Two missing-ID fixtures per interpreter stopped before deletion. No external database or model ran.
+
+---
+
 ## 2026-12-24 provider configuration
 
 **Status:** PASS for offline checks.
