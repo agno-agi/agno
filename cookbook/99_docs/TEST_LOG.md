@@ -1,5 +1,15 @@
 # Documentation guide runs
 
+### History, sessions, remote execution, toolkits and vector stores · 25 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Generated and checked the index against documentation revision `d523a641af`. Rebuilt it after applying proposed guide changes in an isolated export.
+
+**Result:** Added 43 pages and 62 script references, including three additions on previously indexed pages. Both indexes resolved 2,909 pages to 2,005 distinct paths. All 1,788 primary Python blocks matched their sources. The revised pages supplied all new references directly. No new unresolved internal links or headings were found across the 73 changed pages. The full site build remains unverified.
+
+---
+
 ### Toolkits, workflows, tracing and vector stores · 24 December 2026
 
 **Status:** PASS (offline)
