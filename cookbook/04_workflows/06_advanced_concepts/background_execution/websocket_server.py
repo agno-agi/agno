@@ -1,263 +1,106 @@
-"""
-Background Execution WebSocket Server
-=====================================
+"""Stream a background workflow to one authenticated local WebSocket client."""
 
-Demonstrates running background workflows and streaming workflow events over WebSocket.
-"""
-
-import json
+import asyncio
 import os
-from typing import Dict
+from inspect import isawaitable
+from secrets import compare_digest
 
 import uvicorn
-from agno.agent import Agent
-from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIChat
-from agno.tools.hackernews import HackerNewsTools
-from agno.tools.websearch import WebSearchTools
-from agno.workflow.step import Step
-from agno.workflow.workflow import Workflow
+from agno.db.in_memory import InMemoryDb
+from agno.workflow import Step, StepInput, StepOutput, Workflow
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 
-# ---------------------------------------------------------------------------
-# Create Configuration
-# ---------------------------------------------------------------------------
-SECURITY_KEY = os.getenv("SECURITY_KEY", "your-secret-key")  # Set your key here
-
-# ---------------------------------------------------------------------------
-# Create Agents
-# ---------------------------------------------------------------------------
-hackernews_agent = Agent(
-    name="HackerNews Researcher",
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    tools=[HackerNewsTools()],
-    instructions="Research tech news and trends from HackerNews",
-)
-
-search_agent = Agent(
-    name="Search Agent",
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    tools=[WebSearchTools()],
-    instructions="Search for additional information on the web",
-)
-
-# ---------------------------------------------------------------------------
-# Create WebSocket App
-# ---------------------------------------------------------------------------
-app = FastAPI(title="Background Workflow WebSocket Server")
-
-# Store active WebSocket connections and their auth status
-active_connections: Dict[str, WebSocket] = {}
-authenticated_connections: Dict[str, bool] = {}  # {connection_id: is_authenticated}
+app = FastAPI()
+TIMEOUT = 15
 
 
-# ---------------------------------------------------------------------------
-# Define Helpers
-# ---------------------------------------------------------------------------
-def validate_token(token: str) -> bool:
-    """Validate authentication token"""
-    # If no security key set, allow all connections
-    if not SECURITY_KEY or SECURITY_KEY == "your-secret-key":
-        return True
-    return token == SECURITY_KEY
+def server_key() -> str:
+    key = os.getenv("WORKFLOW_DEMO_KEY", "")
+    if len(key.strip()) < 24:
+        raise ValueError(
+            "Set WORKFLOW_DEMO_KEY to a random value of at least 24 characters."
+        )
+    return key
 
 
-@app.get("/")
-async def get():
-    """API status endpoint"""
-    return {
-        "status": "running",
-        "message": "Background Workflow WebSocket Server",
-        "endpoints": {
-            "websocket": "/ws",
-            "start-workflow": "/workflow/start",
-        },
-        "connections": len(active_connections),
-        "authenticated": len([c for c in authenticated_connections.values() if c]),
-    }
+async def prepare(step_input: StepInput) -> StepOutput:
+    await asyncio.sleep(0.2)
+    title = " ".join(str(step_input.input).split())
+    return StepOutput(content=title)
+
+
+def announce(step_input: StepInput) -> StepOutput:
+    return StepOutput(content=f"Book club pick: {step_input.previous_step_content}")
+
+
+async def receive(socket: WebSocket) -> dict:
+    frame = await asyncio.wait_for(socket.receive_json(), timeout=TIMEOUT)
+    if not isinstance(frame, dict):
+        raise ValueError("Expected a JSON object.")
+    return frame
 
 
 @app.websocket("/ws")
-async def websocket_endpoint(websocket: WebSocket):
-    """WebSocket endpoint for background workflow events"""
+async def stream_report(websocket: WebSocket) -> None:
     await websocket.accept()
-    connection_id = f"conn_{len(active_connections)}"
-    active_connections[connection_id] = websocket
-    authenticated_connections[connection_id] = False  # Start unauthenticated
-
-    print(f"[CONN] Client connected: {connection_id}")
-
     try:
-        # Send connection confirmation
-        await websocket.send_text(
-            json.dumps(
-                {
-                    "event": "connected",
-                    "connection_id": connection_id,
-                    "message": "Connected to workflow events. Please authenticate to continue.",
-                    "requires_auth": True,
-                }
-            )
+        key = server_key()
+        auth = await receive(websocket)
+        token = auth.get("token")
+        if (
+            auth.get("action") != "authenticate"
+            or not isinstance(token, str)
+            or not compare_digest(key.encode(), token.encode())
+        ):
+            await websocket.close(code=1008)
+            return
+        await websocket.send_json({"event": "authenticated"})
+
+        request = await receive(websocket)
+        title = request.get("message")
+        if (
+            request.get("action") != "start-workflow"
+            or not isinstance(title, str)
+            or not 1 <= len(title.strip()) <= 120
+        ):
+            await websocket.close(code=1008)
+            return
+
+        # Each connection owns one run and one private session.
+        workflow = Workflow(
+            name="Book club",
+            db=InMemoryDb(),
+            steps=[
+                Step(name="Prepare", executor=prepare),
+                Step(name="Announce", executor=announce),
+            ],
         )
-
-        # Keep connection alive
-        while True:
-            try:
-                data = await websocket.receive_text()
-                message_data = json.loads(data)
-                action = message_data.get("action") or message_data.get("type")
-
-                # Handle authentication
-                if action == "authenticate":
-                    token = message_data.get("token")
-                    if not token:
-                        await websocket.send_text(
-                            json.dumps(
-                                {"event": "auth_error", "error": "Token is required"}
-                            )
-                        )
-                        continue
-
-                    if validate_token(token):
-                        authenticated_connections[connection_id] = True
-                        await websocket.send_text(
-                            json.dumps(
-                                {
-                                    "event": "authenticated",
-                                    "message": "Authentication successful. You can now send commands.",
-                                }
-                            )
-                        )
-                        print(f"[AUTH] Client authenticated: {connection_id}")
-                    else:
-                        await websocket.send_text(
-                            json.dumps(
-                                {"event": "auth_error", "error": "Invalid token"}
-                            )
-                        )
-                    continue
-
-                # Check authentication for other actions
-                if not authenticated_connections.get(connection_id, False):
-                    await websocket.send_text(
-                        json.dumps(
-                            {
-                                "event": "auth_required",
-                                "error": "Authentication required. Send authenticate action with valid token.",
-                            }
-                        )
-                    )
-                    continue
-
-                # Handle authenticated actions
-                if action == "start-workflow":
-                    await handle_start_workflow(websocket, message_data)
-                elif action == "ping":
-                    await websocket.send_text(json.dumps({"event": "pong"}))
-                else:
-                    # Echo back for testing
-                    await websocket.send_text(
-                        json.dumps({"event": "echo", "original_message": message_data})
-                    )
-
-            except WebSocketDisconnect:
-                break
-            except Exception as e:
-                await websocket.send_text(
-                    json.dumps(
-                        {
-                            "event": "error",
-                            "message": f"Error processing message: {str(e)}",
-                        }
-                    )
-                )
-
-    except WebSocketDisconnect:
-        pass
-    finally:
-        if connection_id in active_connections:
-            del active_connections[connection_id]
-        if connection_id in authenticated_connections:
-            del authenticated_connections[connection_id]
-        print(f"[CONN] Client disconnected: {connection_id}")
-
-
-async def handle_start_workflow(websocket: WebSocket, message_data: dict):
-    """Handle workflow start request via WebSocket"""
-    message = message_data.get("message", "AI trends 2024")
-    session_id = message_data.get("session_id", f"ws-session-{len(active_connections)}")
-
-    workflow = Workflow(
-        name="Tech Research Pipeline",
-        steps=[
-            Step(name="hackernews_research", agent=hackernews_agent),
-            Step(name="web_search", agent=search_agent),
-        ],
-        db=SqliteDb(
-            db_file="tmp/workflow_bg.db",
-            session_table="workflow_bg",
-        ),
-    )
-
-    try:
-        # Send acknowledgment
-        await websocket.send_text(
-            json.dumps(
-                {
-                    "event": "workflow_starting",
-                    "message": f"Starting workflow with message: {message}",
-                    "session_id": session_id,
-                }
-            )
-        )
-
-        # Execute workflow in background with streaming and WebSocket
-        result = await workflow.arun(
-            input=message,
-            session_id=session_id,
+        pending = workflow.arun(
+            title.strip(),
+            background=True,
             stream=True,
             stream_events=True,
-            background=True,
             websocket=websocket,
+            enable_websocket=True,
         )
+        # In WebSocket mode, await the run handle. Agno streams directly to the client.
+        if not isawaitable(pending):
+            raise RuntimeError("Expected WebSocket delivery.")
+        run = await pending
+        await websocket.send_json({"event": "workflow_initiated", "run_id": run.run_id})
 
-        # Send completion notification
-        await websocket.send_text(
-            json.dumps(
-                {
-                    "event": "workflow_initiated",
-                    "run_id": result.run_id,
-                    "session_id": result.session_id,
-                    "message": "Background streaming workflow initiated successfully",
-                }
-            )
-        )
-
-    except Exception as e:
-        await websocket.send_text(
-            json.dumps(
-                {
-                    "event": "workflow_error",
-                    "error": str(e),
-                    "message": "Failed to start workflow",
-                }
-            )
-        )
+        # Keep the socket open until the client disconnects or the deadline expires.
+        await asyncio.wait_for(websocket.receive_text(), timeout=TIMEOUT)
+        await websocket.close(code=1008)
+    except WebSocketDisconnect:
+        return
+    except (asyncio.TimeoutError, KeyError, ValueError):
+        await websocket.close(code=1008)
 
 
-# ---------------------------------------------------------------------------
-# Run Server
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    print("[START] Starting Background Workflow WebSocket Server...")
-    print("[CONN] WebSocket: ws://localhost:8000/ws")
-    print("[API] HTTP API: http://localhost:8000")
-    print("[DOCS] API Docs: http://localhost:8000/docs")
-    print(f"[AUTH] Security Key: {SECURITY_KEY}")
-
-    uvicorn.run(
-        app,
-        host="0.0.0.0",
-        port=8000,
-        log_level="info",
-    )
+    try:
+        server_key()
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    uvicorn.run(app, host="127.0.0.1", port=8000, ws_max_size=4096, access_log=False)

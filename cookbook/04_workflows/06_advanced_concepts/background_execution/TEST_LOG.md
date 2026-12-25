@@ -1,33 +1,33 @@
-# TEST_LOG for cookbook/04_workflows/06_advanced_concepts/background_execution
+# Background workflow tests
 
-Generated: 2026-02-08 16:39:09
+## 25 December 2026
 
-### background_poll.py
+Development and demo Python ran the examples with temporary state, synthetic inputs and external connections blocked. The WebSocket checks used disposable loopback ports. No provider credentials or live services were needed.
 
-**Status:** FAIL
-
-**Description:** Executed with `.venvs/demo/bin/python` (mode: normal, timeout: 35s).
-
-**Result:** Timed out after 35s. DEBUG *** Agent Run End: 279bd889-9bd2-42b5-9b88-1d665ea235cd ****
-
----
-
-### websocket_client.py
+### [background_poll.py](./background_poll.py)
 
 **Status:** PASS
 
-**Description:** Executed with `.venvs/demo/bin/python` (mode: startup, timeout: 8s).
+**Description:** Start a background workflow, read its SQLite run by both IDs and check the terminal status.
 
-**Result:** Startup validation completed. [ERROR] Failed to connect: Multiple exceptions: [Errno 61] Connect call failed
+**Result:** Two runs reported 80 checkouts over five days with independent run and session IDs. Another fixture reported 30 over three. A malformed count failed. Stand-ins covered a missing record, timeout, missing identifiers, failed step, cancellation, pause and error. The temporary databases were removed after each run.
 
----
-
-### websocket_server.py
+### [websocket_server.py](./websocket_server.py)
 
 **Status:** PASS
 
-**Description:** Executed with `.venvs/demo/bin/python` (mode: startup, timeout: 8s).
+**Description:** Require a fresh authentication decision before starting one local workflow per connection.
 
-**Result:** Startup validation only; process terminated after 8.14s. INFO: Finished server process [29101]
+**Result:** Missing configuration, invalid credentials, malformed frames, invalid requests and idle connections started no workflow. Four concurrent requests had distinct IDs and isolated output. A disconnect followed by a new connection required authentication again. The startup check confirmed loopback binding and no printed key.
 
----
+### [websocket_client.py](./websocket_client.py)
+
+**Status:** PASS
+
+**Description:** Wait for authentication and a run ID, then follow the matching workflow events.
+
+**Result:** Single-title and interactive runs printed the expected announcements. A second local server simulated denial, delayed acknowledgement, wrong IDs, malformed events, premature close, empty completion and terminal errors. The client rejected these responses or timed out. Deadline checks used shorter waits in temporary copies.
+
+## Earlier checks
+
+On 8 February 2026 the old poller timed out. The client could not connect and the server check covered startup only. Those checks did not verify a successful exchange.
