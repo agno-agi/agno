@@ -1,5 +1,19 @@
 # Checkpointing & Crash Recovery — Test Log
 
+## 25 December 2026 · Offline replay in development and demo environments
+
+Provider responses were simulated. External connections were blocked.
+
+### cookbook/02_agents/18_checkpointing/01_crash_recovery.py
+
+**Status:** PASS
+
+**Description:** Stop a child process after a tool checkpoint and complete the same run from SQLite.
+
+**Result:** A real child exited with code 70 after the tool checkpoint. A fresh agent completed delivery using the saved parcel result. A missing lookup failed clearly and both temporary directories were removed.
+
+---
+
 ### 02_tool_error_persistence.py
 
 **Status:** PASS (offline, 24 December 2026)

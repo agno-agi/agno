@@ -23,7 +23,7 @@ The next question goes to a simulated unavailable model. That call stays local a
 
 | Example | What it shows |
 |---|---|
-| [`01_crash_recovery.py`](./01_crash_recovery.py) | Cancel an in-flight run to simulate a crash, then prove the DB has the last checkpoint (status `RUNNING`) and `/continue` resumes it in place. |
+| [`01_crash_recovery.py`](./01_crash_recovery.py) | Stop a worker after a shipment lookup and resume the saved run in a fresh agent. |
 | [`02_tool_error_persistence.py`](./02_tool_error_persistence.py) | Read a failed departure lookup from SQLite and resume a separate run after a simulated model outage. |
 | [`03_checkpoint_endpoints.py`](./03_checkpoint_endpoints.py) | The two GET endpoints — `/checkpoints` (timeline) and `/checkpoints/{message_index}` (snapshot) — and feeding a returned `message_index` back into `/continue`. |
 
@@ -48,8 +48,7 @@ Run one example at a time from the repository root. Model calls require
 .venvs/demo/bin/python cookbook/02_agents/18_checkpointing/03_checkpoint_endpoints.py
 ```
 
-Each example uses a local SQLite DB so the persisted state can be inspected
-with any SQLite client.
+For crash recovery, install `"agno[sqlite]"` and `openai`. Start the script without arguments. A child process exits abruptly after it saves the order lookup. The parent resumes the same `delivery` run. Look for `RUNNING`, the parcel status and then `COMPLETED`. The temporary SQLite file is removed on exit. The other two examples keep their databases in `tmp/`.
 
 ## Inspect and continue a run
 
