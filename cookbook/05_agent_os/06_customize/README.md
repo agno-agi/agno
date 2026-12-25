@@ -68,6 +68,43 @@ same authentication as other routes, so your own handlers at those paths
 need a token. Explicit authentication exclusions still apply. Without
 `docs_enabled=False`, those four paths stay public.
 
+## Preserve health checks and limit requests
+
+Start one server at a time in a fresh terminal. These requests use no model
+credentials. The servers listen on `127.0.0.1:7777` and store local SQLite
+data under `tmp/`. Stop each with Ctrl+C. When launching with Uvicorn, use
+`--factory` because both files expose an `app()` function.
+
+```bash
+.venvs/demo/bin/python cookbook/05_agent_os/06_customize/route_conflicts.py
+```
+
+In another terminal, check the original health contract and the new agent.
+
+```bash
+curl -fsS http://127.0.0.1:7777/health
+curl -fsS http://127.0.0.1:7777/agents
+```
+
+Look for `custom_ok` and `route-conflict-agent`. Try changing the policy to
+`"error"` to catch the overlap at startup. Stop the server, then run the
+middleware example.
+
+```bash
+.venvs/demo/bin/python cookbook/05_agent_os/06_customize/custom_middleware.py
+```
+
+From another terminal, send eleven requests in less than a minute.
+
+```bash
+for n in {1..11}; do curl -si http://127.0.0.1:7777/health; done
+```
+
+The last response should be HTTP 429. Match its `X-Request-ID` to the log.
+Try changing the limit and restarting. This single-worker demo keeps a
+rolling minute of timestamps per client address. Each worker has its own
+quota and inactive clients leave entries behind.
+
 ## Run the servers
 
 ```bash

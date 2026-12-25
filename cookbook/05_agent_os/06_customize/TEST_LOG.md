@@ -1,5 +1,29 @@
 # Test Log: 06_customize
 
+## 25 December 2026 · Local HTTP checks
+
+Ran in the demo and development environments with fresh temporary state. Invoked each script with Uvicorn startup intercepted, then exercised the FastAPI app in process. Outbound connections were blocked. Provider replies and external clients used fixtures.
+
+### route_conflicts.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/05_agent_os/06_customize/route_conflicts.py` with the setup in the README. Check the custom endpoints and agent discovery.
+
+**Result:** The base app kept `/` and `/health`. Both `/config` and `/agents` listed the agent. The default policy returned the standard health response and the error policy stopped startup.
+
+---
+
+### custom_middleware.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/05_agent_os/06_customize/custom_middleware.py` with the setup in the README. Exercise a rolling minute and two overlapping requests.
+
+**Result:** Ten successful requests and one 429 had distinct IDs and consecutive counts. The quota reset at 60 seconds. When the second request finished first, both retained their own request numbers and remaining quotas.
+
+---
+
 ### basic.py
 
 **Status:** PASS (offline, 25 December 2026)
