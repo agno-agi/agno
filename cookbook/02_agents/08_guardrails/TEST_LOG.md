@@ -107,3 +107,13 @@ The development and demo interpreters ran each example with simulated OpenAI res
 **Result:** Completed successfully in 4s.
 
 ---
+
+### custom_guardrail.py
+
+**Status:** PASS (local, 2026-12-25)
+
+**Description:** Check the default request, the optional hint and both async input types.
+
+**Result:** With no key, the default run returned ERROR with the guardrail message before any provider request. The hint made one simulated request. Async agent and team inputs passed the same case-insensitive check. Verified with the development and demo interpreters with external connections blocked.
+
+---

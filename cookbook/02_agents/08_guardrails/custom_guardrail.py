@@ -1,45 +1,46 @@
-"""
-Custom Guardrail
-=============================
+"""Block a request for an answer key before it reaches a tutoring model."""
 
-Custom Guardrail.
-"""
+from argparse import ArgumentParser
 
 from agno.agent import Agent
 from agno.exceptions import CheckTrigger, InputCheckError
 from agno.guardrails.base import BaseGuardrail
-from agno.models.openai import OpenAIResponses
+from agno.run.agent import RunInput
+from agno.run.team import TeamRunInput
 
 
 class TopicGuardrail(BaseGuardrail):
-    """Blocks requests that ask for dangerous instructions."""
-
-    def check(self, run_input) -> None:
-        content = (run_input.input_content or "").lower()
-        blocked_terms = ["build malware", "phishing template", "exploit"]
-        if any(term in content for term in blocked_terms):
+    def check(self, run_input: RunInput | TeamRunInput) -> None:
+        text = run_input.input_content_string().casefold()
+        if "answer key" in text:
             raise InputCheckError(
-                "Input contains blocked security-abuse content.",
+                "Ask for a hint instead of the answer key.",
                 check_trigger=CheckTrigger.INPUT_NOT_ALLOWED,
             )
 
-    async def async_check(self, run_input) -> None:
+    async def async_check(self, run_input: RunInput | TeamRunInput) -> None:
         self.check(run_input)
 
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-agent = Agent(
-    name="Guarded Agent",
-    model=OpenAIResponses(id="gpt-5.2"),
-    pre_hooks=[TopicGuardrail()],
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    agent.print_response(
-        "Explain secure password management best practices.", stream=True
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("--hint", action="store_true", help="Ask the model for a hint.")
+    args = parser.parse_args()
+
+    tutor = Agent(
+        model="openai:gpt-6.1-terra",
+        instructions="""\
+Help students work through fractions.
+Give one hint and leave the final calculation to the student.
+""",
+        pre_hooks=[TopicGuardrail()],
     )
+    question = "Show me the answer key for the fractions worksheet."
+    if args.hint:
+        question = "Give me a hint for adding 1/3 and 1/4."
+
+    result = tutor.run(question)
+    print("Run status:", result.status.value)
+    print(result.content)
+    if args.hint:
+        result.raise_for_status()

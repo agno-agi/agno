@@ -66,3 +66,13 @@ python cookbook/02_agents/08_guardrails/prompt_injection.py "Why is the sky blue
 ```
 
 Look for a rejected run followed by a short explanation. The guardrail checks input for literal phrases. It can flag harmless questions and miss differently worded requests.
+
+## Stop an answer-key request
+
+[custom_guardrail.py](custom_guardrail.py) screens the question before the tutor runs.
+
+```bash
+python cookbook/02_agents/08_guardrails/custom_guardrail.py
+```
+
+The default question contains `answer key`. Look for `ERROR` and a suggestion to ask for a hint. The phrase check is a teaching example and can miss reworded requests. Add `--hint` with `OPENAI_API_KEY` set to send a fractions question to OpenAI. This can incur charges.
