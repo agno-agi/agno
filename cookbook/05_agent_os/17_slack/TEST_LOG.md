@@ -507,7 +507,7 @@ Both Python environments used this branch, synthetic credentials and temporary S
 
 **Status:** PASS (offline)
 
-**Description:** Reloaded the external diagnostic pause and submitted sample output. The final tool ended the required-tool run. The full five-step drill was not simulated.
+**Description:** Reloaded the diagnostic pause and submitted sample output. Two more drills reloaded all four pauses from SQLite. Approving a restart produced the simulated result. Denying it skipped that tool. Each path recorded one retrospective with the chosen owner and reached the terminal tool.
 
 ### hitl_user_input.py
 
