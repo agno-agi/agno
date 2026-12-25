@@ -1,5 +1,15 @@
 # Documentation guide runs
 
+### Team sessions, tool approvals and runtime guides · 25 December 2026
+
+**Status:** PASS offline
+
+**Description:** Regenerated the index, ran `python cookbook/scripts/generate_docs_index.py --docs-repo ../agno-docs --check` against the pinned tree and ran the 62 index tests. Checked links in the cookbook.
+
+**Result:** All tests passed and all 6,664 local links resolved. The index adds 46 guides and 65 associations, including 15 scripts for MCP forms and calendar links. Related guides can show a smaller example of one step in a larger application. This check covers local paths and associations. Live integrations and published pages were outside the run.
+
+---
+
 ### AgentOS, CompanyOS, history and learning · 25 December 2026
 
 **Status:** PASS offline
