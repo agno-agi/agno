@@ -37,11 +37,23 @@
     "cookbook/05_agent_os/15_a2a/basic.py",
     "cookbook/05_agent_os/15_a2a/client.py"
   ],
+  "agent-os/components": [
+    "cookbook/05_agent_os/07_security/workflow_scopes.py"
+  ],
+  "agent-os/config": [
+    "cookbook/05_agent_os/06_customize/basic.py"
+  ],
   "agent-os/custom-fastapi/overview": [
     "cookbook/05_agent_os/06_customize/basic.py"
   ],
+  "agent-os/factories/agent-factory": [
+    "cookbook/05_agent_os/21_factories/01_basic.py"
+  ],
   "agent-os/factories/team-factory": [
     "cookbook/99_docs/agent_os/support_team_factory.py"
+  ],
+  "agent-os/factories/workflow-factory": [
+    "cookbook/05_agent_os/21_factories/06_workflow_factory.py"
   ],
   "agent-os/interfaces/a2a/introduction": [
     "cookbook/05_agent_os/15_a2a/agent_card.py",
@@ -76,6 +88,9 @@
   "agent-os/mcp/mcp": [
     "cookbook/05_agent_os/14_mcp/inspect_tools.py",
     "cookbook/99_docs/agent_os/mcp_server.py"
+  ],
+  "agent-os/middleware/jwt": [
+    "cookbook/05_agent_os/07_security/jwt_claims.py"
   ],
   "agent-os/multi-framework/background": [
     "cookbook/06_coding_agents/claude-agent-sdk/background_cancel.py",
@@ -158,6 +173,9 @@
   ],
   "agent-os/security/authorization/quickstart": [
     "cookbook/99_docs/agent_os/secure_runtime.py"
+  ],
+  "agent-os/security/authorization/self-hosted": [
+    "cookbook/05_agent_os/07_security/workflow_scopes.py"
   ],
   "agent-os/studio/cel-expressions": [
     "cookbook/99_docs/agent_os/cel_priority.py",
@@ -525,6 +543,9 @@
   "database/overview": [
     "cookbook/10_storage/sqlite/sqlite_for_agent.py"
   ],
+  "database/providers/async-mongo/overview": [
+    "cookbook/10_storage/mongo/async_mongo/async_mongodb_for_agent.py"
+  ],
   "database/providers/async-mongo/usage/async-mongodb-for-agent": [
     "cookbook/10_storage/mongo/async_mongo/async_mongodb_for_agent.py"
   ],
@@ -533,6 +554,9 @@
   ],
   "database/providers/async-mongo/usage/async-mongodb-for-workflow": [
     "cookbook/10_storage/mongo/async_mongo/async_mongodb_for_workflow.py"
+  ],
+  "database/providers/async-mysql/overview": [
+    "cookbook/10_storage/mysql/async_mysql/async_mysql_for_agent.py"
   ],
   "database/providers/async-mysql/usage/async-mysql-for-agent": [
     "cookbook/10_storage/mysql/async_mysql/async_mysql_for_agent.py"
@@ -543,6 +567,9 @@
   "database/providers/async-mysql/usage/async-mysql-for-workflow": [
     "cookbook/10_storage/mysql/async_mysql/async_mysql_for_workflow.py"
   ],
+  "database/providers/async-postgres/overview": [
+    "cookbook/10_storage/postgres/async_postgres/async_postgres_for_agent.py"
+  ],
   "database/providers/async-postgres/usage/async-postgres-for-agent": [
     "cookbook/10_storage/postgres/async_postgres/async_postgres_for_agent.py"
   ],
@@ -551,6 +578,9 @@
   ],
   "database/providers/async-postgres/usage/async-postgres-for-workflow": [
     "cookbook/10_storage/postgres/async_postgres/async_postgres_for_workflow.py"
+  ],
+  "database/providers/async-sqlite/overview": [
+    "cookbook/10_storage/sqlite/async_sqlite/async_sqlite_for_agent.py"
   ],
   "database/providers/async-sqlite/usage/async-sqlite-for-agent": [
     "cookbook/10_storage/sqlite/async_sqlite/async_sqlite_for_agent.py"
@@ -561,6 +591,9 @@
   "database/providers/async-sqlite/usage/async-sqlite-for-workflow": [
     "cookbook/10_storage/sqlite/async_sqlite/async_sqlite_for_workflow.py"
   ],
+  "database/providers/dynamodb/overview": [
+    "cookbook/10_storage/dynamodb/dynamo_for_agent.py"
+  ],
   "database/providers/dynamodb/usage/dynamodb-for-agent": [
     "cookbook/10_storage/dynamodb/dynamo_for_agent.py"
   ],
@@ -569,6 +602,9 @@
   ],
   "database/providers/dynamodb/usage/dynamodb-for-workflow": [
     "cookbook/10_storage/dynamodb/dynamo_for_workflow.py"
+  ],
+  "database/providers/firestore/overview": [
+    "cookbook/10_storage/firestore/firestore_for_agent.py"
   ],
   "database/providers/firestore/usage/firestore-for-agent": [
     "cookbook/10_storage/firestore/firestore_for_agent.py"
@@ -579,6 +615,9 @@
   "database/providers/firestore/usage/firestore-for-workflow": [
     "cookbook/10_storage/firestore/firestore_for_workflow.py"
   ],
+  "database/providers/gcs/overview": [
+    "cookbook/10_storage/gcs/gcs_json_for_agent.py"
+  ],
   "database/providers/gcs/usage/gcs-for-agent": [
     "cookbook/10_storage/gcs/gcs_json_for_agent.py"
   ],
@@ -587,6 +626,9 @@
   ],
   "database/providers/gcs/usage/gcs-for-workflow": [
     "cookbook/10_storage/gcs/gcs_json_for_workflow.py"
+  ],
+  "database/providers/in-memory/overview": [
+    "cookbook/10_storage/in_memory/in_memory_storage_for_agent.py"
   ],
   "database/providers/in-memory/usage/in-memory-for-agent": [
     "cookbook/10_storage/in_memory/in_memory_storage_for_agent.py"
@@ -597,6 +639,9 @@
   "database/providers/in-memory/usage/in-memory-for-workflow": [
     "cookbook/10_storage/in_memory/in_memory_storage_for_workflow.py"
   ],
+  "database/providers/json/overview": [
+    "cookbook/10_storage/json_db/json_for_agent.py"
+  ],
   "database/providers/json/usage/json-for-agent": [
     "cookbook/10_storage/json_db/json_for_agent.py"
   ],
@@ -605,6 +650,9 @@
   ],
   "database/providers/json/usage/json-for-workflow": [
     "cookbook/10_storage/json_db/json_for_workflows.py"
+  ],
+  "database/providers/mongo/overview": [
+    "cookbook/10_storage/mongo/mongodb_for_agent.py"
   ],
   "database/providers/mongo/usage/mongodb-for-agent": [
     "cookbook/10_storage/mongo/mongodb_for_agent.py"
@@ -615,6 +663,9 @@
   "database/providers/mongo/usage/mongodb-for-workflow": [
     "cookbook/10_storage/mongo/mongodb_for_workflow.py"
   ],
+  "database/providers/mysql/overview": [
+    "cookbook/10_storage/mysql/mysql_for_agent.py"
+  ],
   "database/providers/mysql/usage/mysql-for-agent": [
     "cookbook/10_storage/mysql/mysql_for_agent.py"
   ],
@@ -624,6 +675,12 @@
   "database/providers/mysql/usage/mysql-for-workflow": [
     "cookbook/10_storage/mysql/mysql_for_workflow.py"
   ],
+  "database/providers/neon/overview": [
+    "cookbook/10_storage/postgres/postgres_for_agent.py"
+  ],
+  "database/providers/postgres/overview": [
+    "cookbook/10_storage/postgres/postgres_for_agent.py"
+  ],
   "database/providers/postgres/usage/postgres-for-agent": [
     "cookbook/10_storage/postgres/postgres_for_agent.py"
   ],
@@ -632,6 +689,9 @@
   ],
   "database/providers/postgres/usage/postgres-for-workflow": [
     "cookbook/10_storage/postgres/postgres_for_workflow.py"
+  ],
+  "database/providers/redis/overview": [
+    "cookbook/10_storage/redis/redis_for_agent.py"
   ],
   "database/providers/redis/usage/redis-for-agent": [
     "cookbook/10_storage/redis/redis_for_agent.py"
@@ -645,6 +705,9 @@
   "database/providers/selecting-tables": [
     "cookbook/10_storage/examples/selecting_tables.py"
   ],
+  "database/providers/singlestore/overview": [
+    "cookbook/10_storage/singlestore/singlestore_for_agent.py"
+  ],
   "database/providers/singlestore/usage/singlestore-for-agent": [
     "cookbook/10_storage/singlestore/singlestore_for_agent.py"
   ],
@@ -653,6 +716,9 @@
   ],
   "database/providers/singlestore/usage/singlestore-for-workflow": [
     "cookbook/10_storage/singlestore/singlestore_for_workflow.py"
+  ],
+  "database/providers/sqlite/overview": [
+    "cookbook/10_storage/sqlite/sqlite_for_agent.py"
   ],
   "database/providers/sqlite/usage/sqlite-for-agent": [
     "cookbook/10_storage/sqlite/sqlite_for_agent.py"
@@ -663,6 +729,12 @@
   "database/providers/sqlite/usage/sqlite-for-workflow": [
     "cookbook/10_storage/sqlite/sqlite_for_workflow.py"
   ],
+  "database/providers/supabase/overview": [
+    "cookbook/10_storage/postgres/postgres_for_agent.py"
+  ],
+  "database/providers/surrealdb/overview": [
+    "cookbook/10_storage/surrealdb/surrealdb_for_agent.py"
+  ],
   "database/providers/surrealdb/usage/surrealdb-for-agent": [
     "cookbook/10_storage/surrealdb/surrealdb_for_agent.py"
   ],
@@ -671,6 +743,9 @@
   ],
   "database/providers/surrealdb/usage/surrealdb-for-workflow": [
     "cookbook/10_storage/surrealdb/surrealdb_for_workflow.py"
+  ],
+  "database/providers/valkey/overview": [
+    "cookbook/10_storage/valkey/valkey_for_agent.py"
   ],
   "database/providers/valkey/usage/valkey-for-agent": [
     "cookbook/10_storage/valkey/valkey_for_agent.py"
@@ -3314,6 +3389,18 @@
   "reference-api/schema/workflows/execute-workflow": [
     "cookbook/99_docs/agent_os/reference_api/workflow_api.py"
   ],
+  "reference/agent-os/agent-os": [
+    "cookbook/05_agent_os/06_customize/basic.py"
+  ],
+  "reference/agent-os/authorization-config": [
+    "cookbook/05_agent_os/07_security/workflow_scopes.py"
+  ],
+  "reference/agent-os/factories": [
+    "cookbook/05_agent_os/21_factories/01_basic.py"
+  ],
+  "reference/agent-os/jwt-middleware": [
+    "cookbook/05_agent_os/07_security/jwt_claims.py"
+  ],
   "reference/agents/remote-agent": [
     "cookbook/05_agent_os/20_remote/06_remote_auth.py"
   ],
@@ -3323,8 +3410,41 @@
   "reference/clients/agentos-client": [
     "cookbook/99_docs/agent_os/reference_api/agentos_client.py"
   ],
+  "reference/evals/accuracy": [
+    "cookbook/20_evals/accuracy/accuracy_basic.py"
+  ],
+  "reference/evals/agent-as-judge": [
+    "cookbook/20_evals/agent_as_judge/agent_as_judge_basic.py"
+  ],
+  "reference/evals/performance": [
+    "cookbook/20_evals/performance/instantiate_agent.py"
+  ],
+  "reference/evals/reliability": [
+    "cookbook/20_evals/reliability/single_tool_calls/calculator.py"
+  ],
+  "reference/evals/suite": [
+    "cookbook/20_evals/suite/suite_basic.py"
+  ],
+  "reference/hooks/base-guardrail": [
+    "cookbook/02_agents/08_guardrails/custom_guardrail.py"
+  ],
   "reference/hooks/hook-decorator": [
     "cookbook/02_agents/09_hooks/background_hook.py"
+  ],
+  "reference/knowledge/query-transformer": [
+    "cookbook/99_docs/reference/hyde.py"
+  ],
+  "reference/knowledge/reranker/mmr": [
+    "cookbook/11_knowledge/02_building_blocks/08_mmr_diverse_results.py"
+  ],
+  "reference/knowledge/reranker/recency": [
+    "cookbook/99_docs/reference/recency.py"
+  ],
+  "reference/media-storage/media-reference": [
+    "cookbook/99_docs/reference/media_reference.py"
+  ],
+  "reference/models/aimlapi": [
+    "cookbook/90_models/aimlapi/basic.py"
   ],
   "reference/models/n1n": [
     "cookbook/90_models/n1n/basic.py",
@@ -3340,11 +3460,20 @@
     "cookbook/90_models/openrouter/responses/basic.py",
     "cookbook/90_models/openrouter/responses/fallback.py"
   ],
+  "reference/run/metrics": [
+    "cookbook/90_models/openai/responses/metrics.py"
+  ],
   "reference/storage/migrations": [
     "cookbook/99_docs/reference/migrations.py"
   ],
   "reference/teams/remote-team": [
     "cookbook/05_agent_os/20_remote/08_remote_team.py"
+  ],
+  "reference/tools/decorator": [
+    "cookbook/91_tools/tool_decorator/tool_decorator.py"
+  ],
+  "reference/tools/toolkit": [
+    "cookbook/99_docs/tools/library_toolkit.py"
   ],
   "reference/tracing/span": [
     "cookbook/05_agent_os/13_observability/read_traces.py"
@@ -3352,8 +3481,23 @@
   "reference/tracing/trace": [
     "cookbook/05_agent_os/13_observability/read_traces.py"
   ],
+  "reference/workflows/conditional-steps": [
+    "cookbook/04_workflows/02_conditional_execution/conditional_delivery.py"
+  ],
+  "reference/workflows/loop-steps": [
+    "cookbook/04_workflows/03_loop_execution/loop_iterative_accumulation.py"
+  ],
   "reference/workflows/remote-workflow": [
     "cookbook/05_agent_os/20_remote/09_remote_workflow.py"
+  ],
+  "reference/workflows/router-steps": [
+    "cookbook/04_workflows/05_conditional_branching/selector_types.py"
+  ],
+  "reference/workflows/step": [
+    "cookbook/04_workflows/01_basic_workflows/02_step_with_function/step_with_function.py"
+  ],
+  "reference/workflows/steps-step": [
+    "cookbook/04_workflows/01_basic_workflows/01_sequence_of_steps/workflow_using_steps.py"
   ],
   "run-cancellation/agent-cancel-run": [
     "cookbook/02_agents/14_advanced/cancel_run.py"
