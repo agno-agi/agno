@@ -99,6 +99,38 @@ python cookbook/91_tools/serper_tools.py --source scholar
 python cookbook/91_tools/youcom_tools.py --filtered
 ```
 
+## Search, read and index public sources
+
+Run one example from the repository root. Install `agno openai` and the
+packages in its row. Set `OPENAI_API_KEY` and any variables listed below.
+Each example makes live requests. Model calls, embeddings and provider
+operations can incur charges. Only use content you can share with the providers.
+
+```bash
+uv pip install -U agno openai ddgs
+python cookbook/91_tools/websearch_tools_advanced.py --region uk-en --period m
+```
+
+| Example | Additional packages | Additional variables | What to compare |
+| --- | --- | --- | --- |
+| [Compare DDGS search settings](websearch_tools_advanced.py) | `ddgs` | None | Try `--region uk-en --period m --backend duckduckgo` for a month of results. Run `--news --period d` for daily news. News requires the automatic backend and a daily, weekly or monthly window. |
+| [Filter Tavily results](tavily_tools_advanced.py) | `tavily-python` | `TAVILY_API_KEY` | Search arXiv and GitHub over the past month with a US preference. Switch to `--news` for three days of news without domain restrictions. |
+| [Choose a Serply source](serply_tools.py) | `requests` | `SERPLY_API_KEY` | Search the web for urban heat islands. Compare `--source news` and `--source scholar` to see which sources and metadata appear. |
+| [Compare Baidu queries](baidusearch_tools.py) | `baidusearch pycountry` | None | Look for two printed queries on papermaking. The model chooses the Chinese and English wording. The provider receives only the query and a limit of five results. |
+| [Find PubMed abstracts](pubmed_tools.py) | `httpx` | `NCBI_EMAIL` | Use a contact email that NCBI can receive. Search for three papers on open access publishing. Compare the default citation links with `--compact`, which omits URLs. |
+| [Choose an Oxylabs lookup](oxylabs_tools.py) | `oxylabs` | `OXYLABS_USERNAME`, `OXYLABS_PASSWORD` | Start with Google reviews. Use `--lookup product` for one ASIN, `--lookup compare` for US and UK listings or `--lookup page` to read the Agno overview as Markdown. |
+| [Search and read with Spider](spider_tools.py) | `spider-client` | `SPIDER_API_KEY` | Find Python documentation. Add `--read` to request a Markdown scrape of the first result. Crawling stays off. |
+| [Choose an Anakin operation](anakin_tools.py) | `httpx` | `ANAKIN_API_KEY` | Use `--mode search` for results, `--mode scrape` to read a guide or `--mode map` to list site links. The latter two submit jobs and poll for completion. |
+| [Summarize an Agno guide](website_tools.py) | `beautifulsoup4 httpx` | None | Use a fixed starting URL so the agent can call the tool without passing a web address. The reader can follow links and return several documents. |
+| [Search a website and a local PDF](website_tools_knowledge.py) | `beautifulsoup4 httpx qdrant-client pypdf` | None | Index the guide in memory with Qdrant. Add `--pdf path/to/file.pdf` to include a local text PDF. Use only content you can share with OpenAI for embeddings and answers. |
+| [Follow an llms.txt index](llms_txt_tools.py) | `beautifulsoup4 httpx` | None | Read an index and one page on `docs.agno.com`. Compare the printed URLs with the source cited in the answer. |
+| [Index pages from llms.txt](llms_txt_tools_knowledge.py) | `beautifulsoup4 httpx qdrant-client` | None | Load up to three pages from the index, skipping optional entries. Check the chunk count and the agent’s search query. The in-memory Qdrant collection lasts one run and uses OpenAI embeddings. |
+| [Read or index Wikipedia](wikipedia_tools.py) | `wikipedia qdrant-client` | None | Get the summary of the article on machine learning. Use `--index` to embed the summary with OpenAI, search it in memory with Qdrant and print the chunk count. |
+
+The indexed examples use a fresh in-memory collection. Nothing needs to be
+started or deleted in a separate database. Inspect the source URLs before
+relying on a summary.
+
 ## Inspect a database or plot local data
 
 Run from the repository root with Agno installed. The two database examples send schema metadata to a model and can incur charges. Use small test databases and read-only accounts.

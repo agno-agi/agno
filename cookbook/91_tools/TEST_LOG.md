@@ -796,3 +796,143 @@ those require service and model credentials.
 **Result:** Both generators emitted a progress event. The ordinary coroutine skipped it. All three returned only the two matching titles.
 
 ---
+
+## Search, reading and retrieval checks
+
+Ran in both development and demo with external connections blocked. Scripted
+OpenAI responses drove real agent and toolkit calls. HTTP fixtures and SDK
+doubles supplied public content. The retrieval paths used local Qdrant with
+fixed embedding vectors. Optional packages came from the local cache where
+needed. All 13 scripts imported without calls or output and stopped for
+missing configuration or a skipped lookup. Live accounts, result quality
+and provider availability remain unverified.
+
+### baidusearch_tools.py
+
+**Status:** PASS (offline, 2026-12-25)
+
+**Description:** Ran `cookbook/91_tools/baidusearch_tools.py` with controlled inputs.
+
+**Result:** Two calls forwarded distinct Chinese and English keywords, each with a five-result limit.
+
+---
+
+### llms_txt_tools.py
+
+**Status:** PASS (offline, 2026-12-25)
+
+**Description:** Ran `cookbook/91_tools/llms_txt_tools.py` with controlled inputs.
+
+**Result:** The agent requested the index, then a single linked guide on the allowed host.
+
+---
+
+### llms_txt_tools_knowledge.py
+
+**Status:** PASS (offline, 2026-12-25)
+
+**Description:** Ran `cookbook/91_tools/llms_txt_tools_knowledge.py` with controlled inputs.
+
+**Result:** Only the index and three eligible pages were requested. Retrieval returned indexed text. An empty index stopped the run.
+
+---
+
+### oxylabs_tools.py
+
+**Status:** PASS (offline, 2026-12-25)
+
+**Description:** Ran `cookbook/91_tools/oxylabs_tools.py` with controlled inputs.
+
+**Result:** The selected operation ran in each of four modes. Page mode requested Markdown. Missing products, empty pages and a missing second market stopped the run.
+
+---
+
+### pubmed_tools.py
+
+**Status:** PASS (offline, 2026-12-25)
+
+**Description:** Ran `cookbook/91_tools/pubmed_tools.py` with controlled inputs.
+
+**Result:** Parsed NCBI search and article XML. Only the expanded response included the PMID link.
+
+---
+
+### spider_tools.py
+
+**Status:** PASS (offline, 2026-12-25)
+
+**Description:** Ran `cookbook/91_tools/spider_tools.py` with controlled inputs.
+
+**Result:** Only the second mode scraped a page. Neither mode crawled, and a skipped read stopped the run.
+
+---
+
+### website_tools.py
+
+**Status:** PASS (offline, 2026-12-25)
+
+**Description:** Ran `cookbook/91_tools/website_tools.py` with controlled inputs.
+
+**Result:** The no-argument tool fetched the fixed guide and forwarded extracted text to the agent.
+
+---
+
+### website_tools_knowledge.py
+
+**Status:** PASS (offline, 2026-12-25)
+
+**Description:** Ran `cookbook/91_tools/website_tools_knowledge.py` with controlled inputs.
+
+**Result:** Retrieved passages with and without an extra local PDF. A missing file and empty web content stopped the run.
+
+---
+
+### wikipedia_tools.py
+
+**Status:** PASS (offline, 2026-12-25)
+
+**Description:** Ran `cookbook/91_tools/wikipedia_tools.py` with controlled inputs.
+
+**Result:** Direct lookup and indexed retrieval both returned the fixture summary. Indexed mode stored chunks in memory.
+
+---
+
+### serply_tools.py
+
+**Status:** PASS (offline, 2026-12-25)
+
+**Description:** Ran `cookbook/91_tools/serply_tools.py` with controlled inputs.
+
+**Result:** The selected endpoint received a three-result limit in all three modes. Provider error data stopped the run.
+
+---
+
+### tavily_tools_advanced.py
+
+**Status:** PASS (offline, 2026-12-25)
+
+**Description:** Ran `cookbook/91_tools/tavily_tools_advanced.py` with controlled inputs.
+
+**Result:** The research request forwarded domain, country and monthly filters. News mode used a separate three-day window.
+
+---
+
+### websearch_tools_advanced.py
+
+**Status:** PASS (offline, 2026-12-25)
+
+**Description:** Ran `cookbook/91_tools/websearch_tools_advanced.py` with controlled inputs.
+
+**Result:** Verified request arguments for seven text backends and news. Empty results and incompatible news flags stopped the run.
+
+---
+
+### anakin_tools.py
+
+**Status:** PASS (offline, 2026-12-25)
+
+**Description:** Ran `cookbook/91_tools/anakin_tools.py` with controlled inputs.
+
+**Result:** Search completed directly. Map and scrape submitted jobs and polled their IDs.
+
+---
