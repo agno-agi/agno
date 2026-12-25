@@ -465,6 +465,9 @@
     "cookbook/03_teams/10_context_compression/tool_call_compression.py",
     "cookbook/03_teams/10_context_compression/tool_call_compression_with_manager.py"
   ],
+  "compression/token-counting": [
+    "cookbook/02_agents/03_context_management/count_tokens.py"
+  ],
   "context-providers/custom-providers": [
     "cookbook/12_context/10_custom_provider.py"
   ],
@@ -872,6 +875,9 @@
   "examples/tools/mcp/parallel": [
     "cookbook/91_tools/mcp/parallel.py"
   ],
+  "faq/connecting-to-tableplus": [
+    "cookbook/10_storage/postgres/postgres_for_agent.py"
+  ],
   "faq/default-model": [
     "cookbook/90_models/anthropic/basic.py"
   ],
@@ -883,6 +889,9 @@
   ],
   "faq/tpm-issues": [
     "cookbook/90_models/openai/chat/with_retries.py"
+  ],
+  "features/scheduling": [
+    "cookbook/05_agent_os/12_scheduler/06_preview_schedule.py"
   ],
   "features/sdk/agents": [
     "cookbook/99_docs/sdk/conversation.py",
@@ -1188,6 +1197,9 @@
   "knowledge/concepts/content-types": [
     "cookbook/11_knowledge/05_integrations/readers/04_pdf.py"
   ],
+  "knowledge/concepts/contents-db": [
+    "cookbook/11_knowledge/03_production/02_knowledge_lifecycle.py"
+  ],
   "knowledge/concepts/embedder/aws-bedrock/aws-bedrock-embedder": [
     "cookbook/11_knowledge/05_integrations/embedders/aws_bedrock_embedder.py"
   ],
@@ -1245,8 +1257,20 @@
   "knowledge/concepts/filters/advanced-filtering": [
     "cookbook/11_knowledge/02_building_blocks/04_filtering.py"
   ],
+  "knowledge/concepts/filters/overview": [
+    "cookbook/11_knowledge/02_building_blocks/17_metadata_filters.py"
+  ],
+  "knowledge/concepts/isolate-vector-search": [
+    "cookbook/11_knowledge/03_production/03_multi_tenant.py"
+  ],
+  "knowledge/concepts/readers/csv-reader": [
+    "cookbook/11_knowledge/05_integrations/readers/02_data.py"
+  ],
   "knowledge/concepts/readers/docling-reader": [
     "cookbook/11_knowledge/05_integrations/readers/04_pdf.py"
+  ],
+  "knowledge/concepts/readers/json-reader": [
+    "cookbook/11_knowledge/05_integrations/readers/02_data.py"
   ],
   "knowledge/concepts/readers/llms-txt-reader": [
     "cookbook/11_knowledge/05_integrations/readers/06_llms_txt.py"
@@ -1254,8 +1278,14 @@
   "knowledge/concepts/readers/markdown-reader": [
     "cookbook/11_knowledge/05_integrations/readers/05_markdown.py"
   ],
+  "knowledge/concepts/readers/overview": [
+    "cookbook/11_knowledge/05_integrations/readers/02_data.py"
+  ],
   "knowledge/concepts/readers/pdf-reader": [
     "cookbook/11_knowledge/05_integrations/readers/04_pdf.py"
+  ],
+  "knowledge/concepts/readers/website-reader": [
+    "cookbook/11_knowledge/05_integrations/readers/08_website.py"
   ],
   "knowledge/concepts/readers/youtube-reader": [
     "cookbook/11_knowledge/05_integrations/readers/07_youtube.py"
@@ -1267,6 +1297,12 @@
   "knowledge/concepts/search-and-retrieval/custom-retriever": [
     "cookbook/11_knowledge/04_advanced/08_qdrant_retriever.py"
   ],
+  "knowledge/concepts/search-and-retrieval/hybrid-search": [
+    "cookbook/11_knowledge/02_building_blocks/02_hybrid_search.py"
+  ],
+  "knowledge/concepts/search-and-retrieval/keyword-search": [
+    "cookbook/11_knowledge/02_building_blocks/02_hybrid_search.py"
+  ],
   "knowledge/concepts/search-and-retrieval/overview": [
     "cookbook/11_knowledge/05_integrations/rag/recipe_search.py"
   ],
@@ -1276,6 +1312,9 @@
   ],
   "knowledge/concepts/search-and-retrieval/reranking": [
     "cookbook/11_knowledge/02_building_blocks/07_knowledge_level_reranking.py"
+  ],
+  "knowledge/concepts/search-and-retrieval/vector-search": [
+    "cookbook/11_knowledge/02_building_blocks/02_hybrid_search.py"
   ],
   "knowledge/overview": [
     "cookbook/11_knowledge/02_building_blocks/01_chunking_strategies.py"
@@ -1570,6 +1609,9 @@
   "memory/agent/share-memory-and-history-between-agents": [
     "cookbook/14_memory/07_share_memory_and_history_between_agents.py"
   ],
+  "memory/best-practices": [
+    "cookbook/14_memory/memory_manager/03_custom_memory_instructions.py"
+  ],
   "memory/overview": [
     "cookbook/14_memory/01_agent_with_memory.py",
     "cookbook/14_memory/memory_manager/01_standalone_memory.py"
@@ -1584,9 +1626,18 @@
   "memory/team/team-with-memory-manager": [
     "cookbook/03_teams/06_memory/01_team_with_memory_manager.py"
   ],
+  "memory/working-with-memories/custom-memory-instructions": [
+    "cookbook/14_memory/memory_manager/03_custom_memory_instructions.py"
+  ],
+  "memory/working-with-memories/memory-creation": [
+    "cookbook/14_memory/memory_manager/02_memory_creation.py"
+  ],
   "memory/working-with-memories/memory-optimization": [
     "cookbook/14_memory/optimize_memories/01_memory_summarize_strategy.py",
     "cookbook/14_memory/optimize_memories/02_custom_memory_strategy.py"
+  ],
+  "memory/working-with-memories/memory-search": [
+    "cookbook/14_memory/memory_manager/04_memory_search.py"
   ],
   "memory/working-with-memories/mongodb-memory": [
     "cookbook/14_memory/09_persistent_memory.py"
@@ -1609,8 +1660,14 @@
   "memory/working-with-memories/sqlite-memory": [
     "cookbook/14_memory/09_persistent_memory.py"
   ],
+  "memory/working-with-memories/standalone-memory": [
+    "cookbook/14_memory/memory_manager/01_standalone_memory.py"
+  ],
   "models/cache-response": [
     "cookbook/99_docs/models/response_cache.py"
+  ],
+  "models/fallback-models": [
+    "cookbook/02_agents/17_fallback_models/01_basic_fallback.py"
   ],
   "models/model-as-string": [
     "cookbook/99_docs/models/model_string.py",
@@ -3266,6 +3323,9 @@
   "reference/clients/agentos-client": [
     "cookbook/99_docs/agent_os/reference_api/agentos_client.py"
   ],
+  "reference/hooks/hook-decorator": [
+    "cookbook/02_agents/09_hooks/background_hook.py"
+  ],
   "reference/models/n1n": [
     "cookbook/90_models/n1n/basic.py",
     "cookbook/90_models/n1n/tool_use.py"
@@ -3286,6 +3346,12 @@
   "reference/teams/remote-team": [
     "cookbook/05_agent_os/20_remote/08_remote_team.py"
   ],
+  "reference/tracing/span": [
+    "cookbook/05_agent_os/13_observability/read_traces.py"
+  ],
+  "reference/tracing/trace": [
+    "cookbook/05_agent_os/13_observability/read_traces.py"
+  ],
   "reference/workflows/remote-workflow": [
     "cookbook/05_agent_os/20_remote/09_remote_workflow.py"
   ],
@@ -3300,6 +3366,9 @@
   ],
   "run-cancellation/workflow-cancel-run": [
     "cookbook/04_workflows/06_advanced_concepts/run_control/cancel_run.py"
+  ],
+  "scheduler/overview": [
+    "cookbook/05_agent_os/12_scheduler/06_preview_schedule.py"
   ],
   "sdk/introduction": [
     "cookbook/00_quickstart/agent_with_tools.py",
