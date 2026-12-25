@@ -1,5 +1,6 @@
 """See which preference the agent saved before starting a second session."""
 
+from contextlib import closing
 from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
@@ -7,8 +8,10 @@ from agno.db.sqlite import SqliteDb
 from agno.memory import MemoryManager
 
 if __name__ == "__main__":
-    with TemporaryDirectory() as folder:
-        db = SqliteDb(db_file=f"{folder}/memory.db")
+    with (
+        TemporaryDirectory() as folder,
+        closing(SqliteDb(db_file=f"{folder}/memory.db")) as db,
+    ):
         agent = Agent(
             model="openai:gpt-6.1-terra",
             db=db,
