@@ -49,7 +49,22 @@ A request body looks like this (`limit` is at most 100):
 
 ## Run
 
+Start the server from the repository root. The SQLite database lives in memory,
+so a restart recreates the same six sessions. This local example uses one
+process and needs no model credentials.
+
 ```bash
 .venvs/demo/bin/python cookbook/05_agent_os/31_session_filters/server.py
+```
+
+In a second terminal, run the client.
+
+```bash
 .venvs/demo/bin/python cookbook/05_agent_os/31_session_filters/search_sessions.py
 ```
+
+Look for two support sessions for Alice, three billing sessions across both
+users and one result from the support team. To try the JSON filter above,
+open [the API explorer](http://127.0.0.1:7779/docs) and send it to
+`POST /sessions/search`. Expect Billing escalation followed by Billing question.
+Set `limit` to 1 and compare pages 1 and 2. Stop the server with Ctrl+C.

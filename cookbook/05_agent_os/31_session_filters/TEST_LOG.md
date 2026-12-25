@@ -28,3 +28,17 @@ sessions on page 2 with limit 2 (2 of 4, total_pages 2), and team sessions throu
 **Result:** Every search returned the expected sessions and totals.
 
 ---
+
+## Local verification, 2026-12-25
+
+Passed in both development and demo Python with network and process launches blocked. Requests used the actual in-memory SQLite server and an in-process HTTP transport. No model or external database was used.
+
+### server.py
+
+**Status:** PASS (offline)
+
+**Description:** Search six sample sessions through the served schema and search routes.
+
+**Result:** All six stable IDs appeared in date order. Nested Alice and billing filters matched two. The existing search_sessions.py used sync and async client methods and returned 2, 3, 3, 1, 4 and 1 matches through the in-process transport.
+
+---
