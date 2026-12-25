@@ -130,3 +130,17 @@ index 105 and ended with `WorkflowCompleted`.
 - Stale-model, emoji, fake-WebSocket, and non-PASS status scans returned no
   target hits.
 - `git diff --check` passed for the lesson.
+
+## AgentOS offline checks, 2026-12-25
+
+Both development and demo Python ran the real in-process ASGI apps with temporary SQLite files. Network and process launches were blocked. Model responses were simulated. No live model or listening server was tested.
+
+### with_input_schema.py
+
+**Status:** PASS (offline)
+
+**Description:** Inspect the workflow schema before submitting a request.
+
+**Result:** Discovery used no model calls. It displayed three required fields and a default of 3. The workflow accepted the sample using that default and rejected a partial brief with HTTP 400.
+
+---

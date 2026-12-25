@@ -77,3 +77,13 @@ Then inspect its served schema:
 AgentOS serializes the Workflow's Pydantic model as `input_schema` in
 `GET /workflows/{id}`. The control-plane chat client uses that schema to render
 structured fields instead of one free-form message box.
+
+The client displays `topic`, `focus_areas` and `target_audience` as required. The default for `sources_required` is 3. The server uses an `app()` factory on loopback and stores workflow data in `tmp/workflow_input_schema.db`.
+
+To run the workflow, restart this server with `OPENAI_API_KEY`. The following optional request can incur charges. It asks for a research plan and suggests sources to consult.
+
+```bash
+curl -fsS http://127.0.0.1:7777/workflows/research-brief-workflow/runs \
+  -F 'message={"topic":"Ocean","target_audience":"Students","focus_areas":["maps"]}' \
+  -F 'stream=false'
+```

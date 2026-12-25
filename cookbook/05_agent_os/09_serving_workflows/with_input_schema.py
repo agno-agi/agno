@@ -1,31 +1,17 @@
-"""
-Expose a Workflow input schema
-==============================
-
-Define a Pydantic input_schema on a served workflow, then use --demo to fetch
-GET /workflows/{id} and inspect the JSON schema AgentOS exposes to clients.
-
-Prerequisites: OPENAI_API_KEY is needed only for workflow runs
-Run: .venvs/demo/bin/python cookbook/05_agent_os/09_serving_workflows/with_input_schema.py
-Try: Run this file with --demo in another terminal
-"""
+"""Read a served workflow's input schema with --demo, without running a model."""
 
 import argparse
 import os
 
 import httpx
+import uvicorn
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS
 from agno.workflow import Step, Workflow
+from fastapi import FastAPI
 from pydantic import BaseModel, Field
 
-# ---------------------------------------------------------------------------
-# Create Schema-Driven Workflow
-# ---------------------------------------------------------------------------
-
-BASE_URL = os.getenv("AGENT_OS_BASE_URL", "http://localhost:7777")
 WORKFLOW_ID = "research-brief-workflow"
 
 
@@ -42,76 +28,53 @@ class ResearchBrief(BaseModel):
     )
 
 
-db = SqliteDb(
-    id="workflow-input-schema-db",
-    db_file="tmp/workflow_input_schema.db",
-)
-
-research_agent = Agent(
-    id="schema-research-agent",
-    name="Schema Research Agent",
-    model=OpenAIResponses(id="gpt-5.5"),
-    instructions="Follow the structured research brief and return a concise plan.",
-)
-
-research_workflow = Workflow(
-    id=WORKFLOW_ID,
-    name="Research Brief Workflow",
-    description="Create a plan from a structured research brief.",
-    db=db,
-    input_schema=ResearchBrief,
-    steps=[Step(name="Create Research Plan", agent=research_agent)],
-)
-
-agent_os = AgentOS(
-    id="workflow-input-schema-os",
-    db=db,
-    workflows=[research_workflow],
-)
-app = agent_os.get_app()
+def app() -> FastAPI:
+    db = SqliteDb(id="workflow-input-schema-db", db_file="tmp/workflow_input_schema.db")
+    researcher = Agent(
+        id="schema-research-agent",
+        name="Schema Research Agent",
+        model="openai:gpt-6.1-terra",
+        instructions="""\
+Propose a research plan for the audience and focus areas in the brief.
+Suggest where to find the requested number of sources. Do not invent citations.""",
+    )
+    workflow = Workflow(
+        id=WORKFLOW_ID,
+        name="Research Brief Workflow",
+        description="Create a plan from a structured research brief.",
+        db=db,
+        input_schema=ResearchBrief,
+        steps=[Step(name="Create Research Plan", agent=researcher)],
+    )
+    return AgentOS(
+        id="workflow-input-schema-os", db=db, workflows=[workflow], telemetry=False
+    ).get_app()
 
 
 def show_input_schema() -> None:
-    """Fetch the served workflow detail and verify its JSON schema."""
-    with httpx.Client(base_url=BASE_URL, timeout=30.0) as client:
-        health_response = client.get("/health")
-        health_response.raise_for_status()
+    base_url = os.getenv("AGENT_OS_BASE_URL", "http://127.0.0.1:7777")
+    with httpx.Client(base_url=base_url, timeout=30) as client:
+        health = client.get("/health")
+        health.raise_for_status()
+        response = client.get(f"/workflows/{WORKFLOW_ID}")
+        response.raise_for_status()
+        schema = response.json()["input_schema"]
+    print("Workflow input:", schema["title"])
+    for name, field in schema["properties"].items():
+        requirement = (
+            "required"
+            if name in schema.get("required", [])
+            else f"default {field.get('default')}"
+        )
+        print(f"{name} ({requirement}): {field['description']}")
 
-        detail_response = client.get(f"/workflows/{WORKFLOW_ID}")
-        detail_response.raise_for_status()
-        detail = detail_response.json()
-
-    input_schema = detail["input_schema"]
-    properties = input_schema["properties"]
-    required = set(input_schema["required"])
-    expected = {"topic", "focus_areas", "target_audience", "sources_required"}
-
-    if set(properties) != expected:
-        raise RuntimeError("Workflow detail returned an unexpected input schema")
-    if required != {"topic", "focus_areas", "target_audience"}:
-        raise RuntimeError("Workflow detail returned unexpected required fields")
-
-    print(f"Health: {health_response.json()['status']}")
-    print(f"Workflow: {detail['id']}")
-    print(f"Input schema title: {input_schema['title']}")
-    print(f"Form fields: {list(properties)}")
-    print(f"Required fields: {sorted(required)}")
-
-
-# ---------------------------------------------------------------------------
-# Run Input Schema Demo
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--demo",
-        action="store_true",
-        help="Fetch workflow detail from a server already running on port 7777.",
+        "--demo", action="store_true", help="Call a running server on port 7777."
     )
-    args = parser.parse_args()
-
-    if args.demo:
+    if parser.parse_args().demo:
         show_input_schema()
     else:
-        agent_os.serve(app=app)
+        uvicorn.run(app(), host="127.0.0.1", port=7777)
