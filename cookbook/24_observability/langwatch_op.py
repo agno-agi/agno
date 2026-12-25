@@ -1,24 +1,22 @@
-"""
-LangWatch Integration
-=====================
+"""Trace a sample shipping lookup with LangWatch and OpenInference."""
 
-Demonstrates instrumenting an Agno agent and sending traces to LangWatch.
-"""
+
+def order_status(order_id: str) -> str:
+    """Look up the shipping status of a sample order."""
+    return {"A42": "Shipped on Tuesday"}.get(order_id, "Unknown order")
+
 
 if __name__ == "__main__":
     import langwatch
     from agno.agent import Agent
-    from agno.tools.yfinance import YFinanceTools
     from openinference.instrumentation.agno import AgnoInstrumentor
 
-    # Initialize LangWatch and instrument Agno
     langwatch.setup(instrumentors=[AgnoInstrumentor()])
-
     agent = Agent(
-        name="Stock Price Agent",
+        name="Order support",
         model="openai:gpt-6.1-terra",
-        tools=[YFinanceTools()],
-        instructions="You are a stock price agent. Answer questions in the style of a stock analyst.",
+        tools=[order_status],
     )
-
-    agent.print_response("What is the current price of Tesla?")
+    response = agent.run("Use order_status to check order A42. When did it ship?")
+    response.raise_for_status()
+    print(response.content)

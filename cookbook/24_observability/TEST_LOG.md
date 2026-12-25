@@ -1,5 +1,134 @@
 # Verification
 
+## 2026-12-25 · Tracing destinations
+
+Both development and demo environments ran these scripts with outbound
+connections blocked. Model responses and optional vendor setup calls used
+fixtures. The OpenInference instrumentor, OTLP HTTP serialization, Agno
+agents, teams and tool functions ran locally. The HTTP transport captured
+spans before delivery. Vendor SDK compatibility and live ingestion remain
+unverified.
+
+### agent_ops.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/24_observability/agent_ops.py`. Trace one story prompt.
+
+**Result:** Recorded initialization and printed the fixture story.
+
+---
+
+### weave_op.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/24_observability/weave_op.py`. Log a decorated call.
+
+**Result:** Selected project `agno`, applied the decorator and printed the returned story.
+
+---
+
+### confident_ai.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/24_observability/confident_ai.py`. Group the draft and revision.
+
+**Result:** Verified thread `chat-42`, the first answer in the next request and shutdown on success and model error.
+
+---
+
+### langdb.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/24_observability/langdb.py`. Compare a gateway lookup with `--team`.
+
+**Result:** Verified project URL, credentials, both model IDs, delegation and the Tuesday tool result.
+
+---
+
+### openlit_agent.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/24_observability/openlit_agent.py`. Compare collector, `--console`, `--team` and `--custom`.
+
+**Result:** Checked setup arguments and delegation. Captured a real test span from the custom provider at the local OTLP URL.
+
+---
+
+### langwatch_op.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/24_observability/langwatch_op.py`. Instrument the order lookup.
+
+**Result:** Recorded an Agno instrumentor and confirmed the second request contained the tool result.
+
+---
+
+### the_context_company.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/24_observability/the_context_company.py`. Run the async order lookup in an OpenInference context.
+
+**Result:** Called the setup fixture once and passed the local shipping date to the second request.
+
+---
+
+### langsmith_via_openinference.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/24_observability/langsmith_via_openinference.py`. Export the order lookup over HTTP.
+
+**Result:** Decoded agent, model and tool spans for US and EU endpoints, verified headers and rejected an unknown origin before any model call.
+
+---
+
+### latitude_via_openinference.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/24_observability/latitude_via_openinference.py`. Export the async order lookup.
+
+**Result:** Decoded the agent, model and tool spans and verified the ingestion URL, bearer token and project header.
+
+---
+
+### mlflow_via_openinference.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/24_observability/mlflow_via_openinference.py`. Export async spans to experiment 0.
+
+**Result:** Decoded agent, tool and model spans with the experiment header for both default and custom tracking URIs.
+
+---
+
+### mlflow_via_autolog.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/24_observability/mlflow_via_autolog.py`. Enable autologging before the order lookup.
+
+**Result:** Recorded the custom tracking URI, default experiment and autolog setup. The agent used the shipping date.
+
+---
+
+### mlflow_agent_os.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/24_observability/mlflow_agent_os.py`. Construct the local documentation assistant.
+
+**Result:** Verified the loopback factory settings, custom experiment, autolog setup and generated agent routes. OpenAPI warned about the existing duplicate `get_config` operation ID. No listener or live MCP session started.
+
+---
+
 ## 2026-12-24 · Guide examples
 
 **Status:** PASS offline in both development and demo environments.

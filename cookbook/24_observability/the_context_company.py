@@ -1,39 +1,43 @@
-"""
-The Context Company
-===================
-
-Demonstrates instrumenting an Agno agent with The Context Company.
-
-Setup:
-    pip install "contextcompany[agno]>=1.9.1" agno openai yfinance
-
-Set TCC_API_KEY and OPENAI_API_KEY before running this example.
-See https://docs.thecontextcompany.com/frameworks/agno for the complete setup guide.
-"""
+"""Attach a sample user and session to an async run in The Context Company."""
 
 import asyncio
+
+
+def order_status(order_id: str) -> str:
+    """Look up the shipping status of a sample order."""
+    return {"A42": "Shipped on Tuesday"}.get(order_id, "Unknown order")
 
 
 async def main() -> None:
     from contextcompany.agno import instrument_agno
 
-    # Initialize instrumentation before importing Agno.
     instrument_agno()
 
     from agno.agent import Agent
-    from agno.tools.yfinance import YFinanceTools
+    from openinference.instrumentation import using_attributes
 
-    agent = Agent(
-        name="Stock Price Agent",
-        model="openai:gpt-6.1-terra",
-        tools=[YFinanceTools()],
-        instructions="You are a stock price agent. Answer questions in the style of a stock analyst.",
-    )
-
-    await agent.aprint_response(
-        "What is the current price of Tesla? Then find the current price of NVIDIA.",
-        stream=True,
-    )
+    with using_attributes(
+        session_id="session-123",
+        user_id="user-123",
+        metadata={
+            "tcc.sessionId": "session-123",
+            "tcc.conversational": "true",
+            "tcc.agent": "Order support",
+            "tcc.userId": "user-123",
+            "tcc.orgId": "org-456",
+            "environment": "demo",
+        },
+    ):
+        agent = Agent(
+            name="Order support",
+            model="openai:gpt-6.1-terra",
+            tools=[order_status],
+        )
+        response = await agent.arun(
+            "Use order_status to check order A42. When did it ship?"
+        )
+        response.raise_for_status()
+        print(response.content)
 
 
 if __name__ == "__main__":

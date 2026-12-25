@@ -1,39 +1,26 @@
-"""
-MLflow Via Autolog
-==================
+"""Trace a sample order lookup with MLflow autologging."""
 
-Demonstrates tracing an Agno agent with MLflow's built-in autolog integration.
+import os
 
-Requirements:
-    pip install mlflow agno
 
-Start MLflow:
-    mlflow server --host 127.0.0.1 --port 5000
+def order_status(order_id: str) -> str:
+    """Look up the shipping status of a sample order."""
+    return {"A42": "Shipped on Tuesday"}.get(order_id, "Unknown order")
 
-Then open http://127.0.0.1:5000 to view traces.
-
-NOTE: You can also configure the tracking URI and experiment via environment
-variables instead of calling the Python APIs:
-
-    export MLFLOW_TRACKING_URI="http://127.0.0.1:5000"
-    export MLFLOW_EXPERIMENT_NAME="Agno Agent"
-"""
 
 if __name__ == "__main__":
     import mlflow
     from agno.agent import Agent
-    from agno.tools.yfinance import YFinanceTools
 
-    # Point MLflow at a running tracking server
-    mlflow.set_tracking_uri("http://127.0.0.1:5000")
-    mlflow.set_experiment("Agno Agent")
-
-    # Enable MLflow tracing for Agno
+    mlflow.set_tracking_uri(os.getenv("MLFLOW_TRACKING_URI", "http://127.0.0.1:5000"))
+    mlflow.set_experiment(os.getenv("MLFLOW_EXPERIMENT_NAME", "Agno Agent"))
     mlflow.agno.autolog()
 
     agent = Agent(
+        name="Order support",
         model="openai:gpt-6.1-terra",
-        tools=[YFinanceTools()],
-        instructions="Use tables to display data. Don't include any other text.",
+        tools=[order_status],
     )
-    agent.print_response("What is the stock price of Apple?", stream=False)
+    response = agent.run("Use order_status to check order A42. When did it ship?")
+    response.raise_for_status()
+    print(response.content)

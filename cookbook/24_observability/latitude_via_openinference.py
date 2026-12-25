@@ -1,48 +1,44 @@
-"""
-Latitude Via OpenInference
-==========================
-
-Demonstrates instrumenting an Agno agent with OpenInference and sending traces to Latitude.
-"""
+"""Trace a sample order lookup in Latitude using OpenInference and OTLP HTTP."""
 
 import asyncio
+import os
+
+
+def order_status(order_id: str) -> str:
+    """Look up the shipping status of a sample order."""
+    return {"A42": "Shipped on Tuesday"}.get(order_id, "Unknown order")
 
 
 async def main() -> None:
-    import os
-
     from agno.agent import Agent
-    from agno.tools.yfinance import YFinanceTools
     from openinference.instrumentation.agno import AgnoInstrumentor
     from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
     from opentelemetry.sdk.trace import TracerProvider
     from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 
-    # Latitude's ingestion endpoint speaks standard OTLP over HTTP. The exporter
-    # appends "/v1/traces" to the base OTEL_EXPORTER_OTLP_ENDPOINT.
-    os.environ["OTEL_EXPORTER_OTLP_ENDPOINT"] = "https://ingest.latitude.so"
-    os.environ["OTEL_EXPORTER_OTLP_HEADERS"] = (
-        f"Authorization=Bearer {os.environ['LATITUDE_API_KEY']},"
-        f"X-Latitude-Project={os.environ['LATITUDE_PROJECT']}"
+    exporter = OTLPSpanExporter(
+        endpoint="https://ingest.latitude.so/v1/traces",
+        headers={
+            "Authorization": f"Bearer {os.environ['LATITUDE_API_KEY']}",
+            "X-Latitude-Project": os.environ["LATITUDE_PROJECT"],
+        },
     )
-
-    tracer_provider = TracerProvider()
-    tracer_provider.add_span_processor(SimpleSpanProcessor(OTLPSpanExporter()))
-
-    # Start instrumenting agno
-    AgnoInstrumentor().instrument(tracer_provider=tracer_provider)
-
-    agent = Agent(
-        name="Stock Price Agent",
-        model="openai:gpt-6.1-terra",
-        tools=[YFinanceTools()],
-        instructions="You are a stock price agent. Answer questions in the style of a stock analyst.",
-    )
-
-    await agent.aprint_response(
-        "What is the current price of Tesla? Then find the current price of NVIDIA",
-        stream=True,
-    )
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    try:
+        AgnoInstrumentor().instrument(tracer_provider=provider)
+        agent = Agent(
+            name="Order support",
+            model="openai:gpt-6.1-terra",
+            tools=[order_status],
+        )
+        response = await agent.arun(
+            "Use order_status to check order A42. When did it ship?"
+        )
+        response.raise_for_status()
+        print(response.content)
+    finally:
+        provider.shutdown()
 
 
 if __name__ == "__main__":
