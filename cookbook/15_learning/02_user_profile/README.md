@@ -22,7 +22,7 @@ Ask the agent to save a name, recall it and update it.
 
 ### [03_custom_schema.py](03_custom_schema.py)
 
-Extend the default name fields with a developer's role and programming preferences.
+Extend a profile with a developer’s role and programming preferences. Check the saved profile after each turn. The role and programming stack can arrive in separate sessions. Validate strings before interpreting them as numbers or lists.
 
 ```bash
 .venvs/demo/bin/python cookbook/15_learning/02_user_profile/03_custom_schema.py

@@ -1,4 +1,4 @@
-"""Extend the default name fields with a developer's role and programming preferences."""
+"""Extend a profile with a developer’s role and programming preferences."""
 
 from dataclasses import dataclass, field
 from typing import Optional
@@ -35,48 +35,34 @@ class DeveloperProfile(UserProfile):
     )
 
 
-db = SqliteDb(db_file="tmp/learning/02_03_custom_schema.db")
-
-agent = Agent(
-    model="openai:gpt-6.1-terra",
-    db=db,
-    learning=LearningMachine(
-        user_profile=UserProfileConfig(
-            mode=LearningMode.ALWAYS,
-            schema=DeveloperProfile,
-        ),
-    ),
-)
-
-
 if __name__ == "__main__":
+    db = SqliteDb(db_file="tmp/learning/02_03_custom_schema.db")
     user_id = "alex@example.com"
-
-    # Share info that maps to schema fields
-
-    agent.print_response(
-        "Hi! I'm Alex Chen, a senior backend engineer at Stripe. "
-        "I've been coding for about 12 years now.",
-        user_id=user_id,
-        session_id="conv_1",
-        stream=True,
+    learning = LearningMachine(
+        user_profile=UserProfileConfig(
+            mode=LearningMode.ALWAYS, schema=DeveloperProfile
+        )
     )
-    agent.learning_machine.user_profile_store.print(user_id=user_id)
-
-    # Add tech stack details
-
-    agent.print_response(
-        "I mainly work with Go and Python. For Python, I use FastAPI "
-        "and SQLAlchemy a lot. I'm also familiar with Rust.",
-        user_id=user_id,
-        session_id="conv_2",
-        stream=True,
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        db=db,
+        learning=learning,
     )
-    agent.learning_machine.user_profile_store.print(user_id=user_id)
 
-    agent.print_response(
-        "How should I structure a new microservice?",
-        user_id=user_id,
-        session_id="conv_3",
-        stream=True,
-    )
+    for session_id, message in (
+        (
+            "conv_1",
+            "I'm Alex Chen, a senior backend engineer with 12 years of experience.",
+        ),
+        (
+            "conv_2",
+            "I mainly write Python and use FastAPI and SQLAlchemy. I also know Go.",
+        ),
+        ("conv_3", "What stack should I use for my next service?"),
+    ):
+        print(message)
+        result = agent.run(message, user_id=user_id, session_id=session_id)
+        result.raise_for_status()
+        print(result.content)
+        profile = learning.recall(user_id=user_id).get("user_profile")
+        print("Saved profile", profile.to_dict() if profile else "No profile yet.")

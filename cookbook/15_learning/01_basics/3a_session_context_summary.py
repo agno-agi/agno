@@ -4,41 +4,29 @@ from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
 from agno.learn import LearningMachine
 
-db = SqliteDb(db_file="tmp/learning/01_3a_session_context_summary.db")
-
-agent = Agent(
-    model="openai:gpt-6.1-terra",
-    db=db,
-    add_history_to_context=True,
-    instructions="Be very concise. Give brief answers in 1-2 sentences.",
-    learning=LearningMachine(session_context=True),
-)
-
-
 if __name__ == "__main__":
+    db = SqliteDb(db_file="tmp/learning/01_3a_session_context_summary.db")
     user_id = "session@example.com"
     session_id = "api_design"
-
-    agent.print_response(
-        "I'm designing a REST API for a todo app. PUT or PATCH for updates?",
-        user_id=user_id,
-        session_id=session_id,
-        stream=True,
+    learning = LearningMachine(session_context=True)
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        db=db,
+        learning=learning,
+        add_history_to_context=True,
+        instructions="""\
+Keep answers brief. Explain one design choice at a time.
+""",
     )
-    agent.learning_machine.session_context_store.print(session_id=session_id)
 
-    agent.print_response(
-        "What URL structure for that endpoint?",
-        user_id=user_id,
-        session_id=session_id,
-        stream=True,
-    )
-    agent.learning_machine.session_context_store.print(session_id=session_id)
-
-    agent.print_response(
-        "What did we decide?",
-        user_id=user_id,
-        session_id=session_id,
-        stream=True,
-    )
-    agent.learning_machine.session_context_store.print(session_id=session_id)
+    for message in (
+        "I'm designing a REST API for a todo app. PUT or PATCH for partial updates?",
+        "Let's use PATCH. What should the URL look like?",
+        "What did we decide about partial updates?",
+    ):
+        print(message)
+        result = agent.run(message, user_id=user_id, session_id=session_id)
+        result.raise_for_status()
+        print(result.content)
+        context = learning.recall(session_id=session_id).get("session_context")
+        print(context.get_context_text() if context else "No session summary yet.")

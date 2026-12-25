@@ -4,35 +4,24 @@ from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
 from agno.learn import LearningMachine, LearningMode, UserMemoryConfig
 
-db = SqliteDb(db_file="tmp/learning/01_2b_user_memory_agentic.db")
-
-agent = Agent(
-    model="openai:gpt-6.1-terra",
-    db=db,
-    learning=LearningMachine(
-        user_memory=UserMemoryConfig(
-            mode=LearningMode.AGENTIC,
-        ),
-    ),
-)
-
-
 if __name__ == "__main__":
+    db = SqliteDb(db_file="tmp/learning/01_2b_user_memory_agentic.db")
     user_id = "bob@example.com"
-
-    agent.print_response(
-        "I'm a backend engineer at Stripe. "
-        "I specialize in distributed systems and prefer Rust over Go.",
-        user_id=user_id,
-        session_id="session_1",
-        stream=True,
+    learning = LearningMachine(user_memory=UserMemoryConfig(mode=LearningMode.AGENTIC))
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        db=db,
+        learning=learning,
     )
-    agent.learning_machine.user_memory_store.print(user_id=user_id)
 
-    agent.print_response(
-        "What programming language would you recommend for my next project?",
-        user_id=user_id,
-        session_id="session_2",
-        stream=True,
-    )
-    agent.learning_machine.user_memory_store.print(user_id=user_id)
+    for session_id, message in (
+        ("session_1", "Remember that I prefer Rust over Go for backend work."),
+        ("session_2", "Which language should I use for a small backend project?"),
+    ):
+        print(message)
+        result = agent.run(message, user_id=user_id, session_id=session_id)
+        result.raise_for_status()
+        print(result.content)
+        print("Tools used", [tool.tool_name for tool in result.tools or []])
+        memories = learning.recall(user_id=user_id).get("user_memory")
+        print(memories.get_memories_text() if memories else "No saved preferences yet.")

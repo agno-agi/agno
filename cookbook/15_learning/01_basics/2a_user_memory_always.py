@@ -4,37 +4,23 @@ from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
 from agno.learn import LearningMachine, LearningMode, UserMemoryConfig
 
-db = SqliteDb(db_file="tmp/learning/01_2a_user_memory_always.db")
-
-# Automatic extraction runs alongside the response.
-agent = Agent(
-    model="openai:gpt-6.1-terra",
-    db=db,
-    learning=LearningMachine(
-        user_memory=UserMemoryConfig(
-            mode=LearningMode.ALWAYS,
-        ),
-    ),
-)
-
-
 if __name__ == "__main__":
+    db = SqliteDb(db_file="tmp/learning/01_2a_user_memory_always.db")
     user_id = "alice@example.com"
-
-    agent.print_response(
-        "Hi! I work at Anthropic as a research scientist. "
-        "I prefer concise responses without too much explanation. "
-        "I'm currently working on a paper about transformer architectures.",
-        user_id=user_id,
-        session_id="session_1",
-        stream=True,
+    learning = LearningMachine(user_memory=UserMemoryConfig(mode=LearningMode.ALWAYS))
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        db=db,
+        learning=learning,
     )
-    agent.learning_machine.user_memory_store.print(user_id=user_id)
 
-    agent.print_response(
-        "What's a good Python library for async HTTP requests?",
-        user_id=user_id,
-        session_id="session_2",
-        stream=True,
-    )
-    agent.learning_machine.user_memory_store.print(user_id=user_id)
+    for session_id, message in (
+        ("session_1", "I prefer concise answers with a short code example."),
+        ("session_2", "How do I read a text file in Python?"),
+    ):
+        print(message)
+        result = agent.run(message, user_id=user_id, session_id=session_id)
+        result.raise_for_status()
+        print(result.content)
+        memories = learning.recall(user_id=user_id).get("user_memory")
+        print(memories.get_memories_text() if memories else "No saved preferences yet.")

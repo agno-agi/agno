@@ -1,6 +1,7 @@
-"""Ask for confirmation before saving a lesson. The model decides whether to follow the request."""
+"""Ask the model to propose a lesson and choose whether to save it."""
 
 from os import getenv
+from uuid import uuid4
 
 from agno.agent import Agent
 from agno.db.postgres import PostgresDb
@@ -22,62 +23,47 @@ if __name__ == "__main__":
         ),
     )
 
+    learning = LearningMachine(
+        knowledge=knowledge,
+        learned_knowledge=LearnedKnowledgeConfig(
+            mode=LearningMode.PROPOSE, namespace="global"
+        ),
+    )
     agent = Agent(
         model="openai:gpt-6.1-terra",
         db=db,
+        learning=learning,
         instructions="""\
-When you discover a valuable insight, propose saving it.
-Wait for user confirmation before using save_learning.
+Propose a reusable lesson before saving it.
+Wait for approval in a separate message before using save_learning.
 """,
-        learning=LearningMachine(
-            knowledge=knowledge,
-            learned_knowledge=LearnedKnowledgeConfig(
-                mode=LearningMode.PROPOSE,
-            ),
-        ),
     )
 
     user_id = "propose@example.com"
-    session_id = "propose_session"
-
-    # User shares experience
-    print("MESSAGE 1: User shares experience")
-
-    agent.print_response(
-        "I just spent 2 hours debugging why my Docker container couldn't "
-        "connect to localhost. Turns out you need to use host.docker.internal "
-        "on Mac to access the host machine from inside a container.",
+    session_id = str(uuid4())
+    proposal = agent.run(
+        "We caught missing columns by testing our importer with a tiny CSV first. What lesson would you save?",
         user_id=user_id,
         session_id=session_id,
-        stream=True,
     )
-    # Agent should propose saving this
+    proposal.raise_for_status()
+    print(proposal.content)
+    print(
+        "Tools before confirmation", [tool.tool_name for tool in proposal.tools or []]
+    )
 
-    # User confirms
-    print("MESSAGE 2: User confirms")
-
-    agent.print_response(
-        "Yes, please save that. It would be helpful.",
+    # PROPOSE is a prompt, so the model has access to save_learning even before this reply.
+    approved = input("Ask the agent to save this lesson? [y/N] ").strip().lower() in {
+        "y",
+        "yes",
+    }
+    reply = agent.run(
+        "Yes, save that lesson." if approved else "No, do not save that lesson.",
         user_id=user_id,
         session_id=session_id,
-        stream=True,
     )
-    agent.learning_machine.learned_knowledge_store.print(query="docker localhost")
-
-    # Rejection example
-    print("MESSAGE 3: User shares, then rejects")
-
-    agent.print_response(
-        "I fixed my bug by restarting my computer.",
-        user_id=user_id,
-        session_id="session_2",
-        stream=True,
-    )
-
-    agent.print_response(
-        "No, don't save that. It's not generally useful.",
-        user_id=user_id,
-        session_id="session_2",
-        stream=True,
-    )
-    agent.learning_machine.learned_knowledge_store.print(query="restart")
+    reply.raise_for_status()
+    print(reply.content)
+    print("Tools after confirmation", [tool.tool_name for tool in reply.tools or []])
+    lessons = learning.recall(message="CSV importer").get("learned_knowledge")
+    print("Matching lessons", [lesson.learning for lesson in lessons or []])

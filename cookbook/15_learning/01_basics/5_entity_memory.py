@@ -4,34 +4,38 @@ from uuid import uuid4
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.learn import EntityMemoryConfig, LearningMachine
-
-db = SqliteDb(db_file="tmp/learning/01_5_entity_memory.db")
-
-NAMESPACE = f"basics_{uuid4().hex[:6]}"
-
-agent = Agent(
-    model="openai:gpt-6.1-terra",
-    db=db,
-    instructions="You are a sales assistant. Acknowledge notes briefly.",
-    learning=LearningMachine(
-        entity_memory=EntityMemoryConfig(namespace=NAMESPACE),
-    ),
-)
-
+from agno.learn import EntityMemoryConfig, LearningMachine, LearningMode
 
 if __name__ == "__main__":
-    agent.print_response(
-        "Note on Acme Corp: fintech startup in SF, about 50 people. "
-        "Jane Smith is their CTO.",
-        session_id="s1",
-        stream=True,
+    db = SqliteDb(db_file="tmp/learning/01_5_entity_memory.db")
+    user_id = "sales@example.com"
+    namespace = f"basics_{uuid4().hex}"
+    learning = LearningMachine(
+        entity_memory=EntityMemoryConfig(mode=LearningMode.AGENTIC, namespace=namespace)
+    )
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        db=db,
+        learning=learning,
+        instructions="""\
+Track fictional customers and their contacts. Record the supplied facts before replying.
+""",
     )
 
-    # A fresh session: the entity directory plus relevance recall carry the
-    # context - no tool call needed to answer.
-    agent.print_response(
-        "What do we know about Acme?",
-        session_id="s2",
-        stream=True,
-    )
+    for session_id, message in (
+        (
+            "s1",
+            "Remember Acme Corp, a fictional company in San Francisco. Jane Smith is its CTO.",
+        ),
+        ("s2", "What do we know about Acme Corp?"),
+    ):
+        print(message)
+        result = agent.run(message, user_id=user_id, session_id=session_id)
+        result.raise_for_status()
+        print(result.content)
+        print("Tools used", [tool.tool_name for tool in result.tools or []])
+        memory = learning.recall(
+            user_id=user_id, namespace=namespace, message="Acme Corp"
+        ).get("entity_memory")
+        for entity in (memory or {}).get("entities", []):
+            print(entity.get_context_text())

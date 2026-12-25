@@ -23,31 +23,36 @@ if __name__ == "__main__":
         ),
     )
 
+    learning = LearningMachine(
+        knowledge=knowledge,
+        learned_knowledge=LearnedKnowledgeConfig(
+            mode=LearningMode.AGENTIC, namespace="global"
+        ),
+    )
     agent = Agent(
         model="openai:gpt-6.1-terra",
         db=db,
-        instructions="Be concise. Search for relevant learnings before answering questions.",
-        learning=LearningMachine(
-            knowledge=knowledge,
-            learned_knowledge=LearnedKnowledgeConfig(
-                mode=LearningMode.AGENTIC,
-            ),
-        ),
+        learning=learning,
+        instructions="""\
+Search for relevant lessons before answering.
+Save only reusable engineering practices when asked.
+""",
     )
 
-    user_id = "learner@example.com"
-
-    agent.print_response(
-        "Save this: Always check cloud egress costs first - they vary 10x between providers.",
-        user_id=user_id,
+    saved = agent.run(
+        "Remember to compare outbound transfer costs before choosing a cloud provider.",
+        user_id="learner@example.com",
         session_id="session_1",
-        stream=True,
     )
-    agent.learning_machine.learned_knowledge_store.print(query="cloud")
+    saved.raise_for_status()
+    print(saved.content)
+    lessons = learning.recall(message="cloud transfer costs").get("learned_knowledge")
+    print("Matching lessons", [lesson.learning for lesson in lessons or []])
 
-    agent.print_response(
-        "I'm picking a cloud provider for a 10TB daily data pipeline. Key considerations?",
+    answer = agent.run(
+        "Which costs should I check for a daily data export?",
         user_id="different_user@example.com",
         session_id="session_2",
-        stream=True,
     )
+    answer.raise_for_status()
+    print(answer.content)

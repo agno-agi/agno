@@ -1,5 +1,19 @@
 # 09_decision_logs test log
 
+## 25 December 2026 · Offline learning checks
+
+Both development and demo environments passed. Each script imported without credentials, ran twice against isolated data and stopped on a simulated provider error. OpenAI responses were scripted. Tests used real SQLite in temporary folders. These checks cover storage and control flow. Model decisions can vary.
+
+### [02_record_outcomes.py](02_record_outcomes.py)
+
+**Status:** PASS
+
+**Description:** Record an engineering decision and attach its outcome in a second session.
+
+**Result:** The model logged a decision, found its generated ID and recorded the outcome. A fresh agent ID separated reruns. A skipped log was visible.
+
+---
+
 ## 2026-12-24 · Offline checks
 
 Ran each script in an isolated working directory with network access blocked and temporary SQLite storage. Used model response fixtures, SQLite in place of PostgreSQL, stubbed vector search and an in-process app in place of the server. No live provider, web search or vector service calls.
