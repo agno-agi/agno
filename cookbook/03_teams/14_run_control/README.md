@@ -24,7 +24,7 @@ driven through AgentOS routes lives in
 | [`cancel_run_persistence.py`](./cancel_run_persistence.py) | Cancel mid-stream and verify partial content and messages are preserved in the database. | PostgreSQL |
 | [`team_cancel_while_member_runs.py`](./team_cancel_while_member_runs.py) | Cancel a team run while a member agent is actively streaming; the cancellation propagates and both runs persist as cancelled. | PostgreSQL |
 | [`background_execution.py`](./background_execution.py) | Start a run that returns immediately as `PENDING`, then poll for completion or request cancellation. | In-memory database |
-| [`background_execution_metrics.py`](./background_execution_metrics.py) | Metrics are tracked for team background runs and read back off the stored run. | PostgreSQL |
+| [`background_execution_metrics.py`](./background_execution_metrics.py) | Compare leader, member and session usage after a background run. | In-memory database |
 | [`model_inheritance.py`](./model_inheritance.py) | Member models inherit from the parent team's model. | — |
 | [`remote_team.py`](./remote_team.py) | Call and stream a team hosted on a remote AgentOS instance. | AgentOS on `:7778` |
 | [`retries.py`](./retries.py) | Team retry configuration for transient run errors. | — |
@@ -60,3 +60,18 @@ python cookbook/03_teams/14_run_control/background_execution.py
 ```
 
 Look for `PENDING`, then the stored status and answer. Add `--cancel` to request cancellation after one second. A fast run can complete first. The example polls once per second for up to 90 attempts and discards its database on exit.
+
+## Inspect model inheritance and background usage
+
+Use the same setup above. [Inspect model inheritance](model_inheritance.py) to see which agents inherit a model and which choose their own. The inspection makes no provider requests. Add `--run` to generate an update. The leader uses `gpt-6.1-terra`, Editor uses `gpt-5.4-mini` and the Analysis team uses `gpt-5-mini`. The run can involve multiple paid calls.
+
+```bash
+python cookbook/03_teams/14_run_control/model_inheritance.py
+python cookbook/03_teams/14_run_control/model_inheritance.py --run
+```
+
+[Read background usage](background_execution_metrics.py) for a fictional quote. Only the model calls use a provider. A local tool supplies the price. Watch the status change, then compare the leader, analyst and session token counts. The process polls up to 60 times. A timeout stops polling without requesting cancellation. The in-memory database lasts until the script exits.
+
+```bash
+python cookbook/03_teams/14_run_control/background_execution_metrics.py
+```

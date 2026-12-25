@@ -1,71 +1,45 @@
-"""
-Model Inheritance
-=============================
+"""Inspect which model each member gets before asking the team to write a brief."""
 
-Demonstrates how member models inherit from parent team models.
-"""
+from argparse import ArgumentParser
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
 from agno.team import Team
 
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
-researcher = Agent(
-    name="Researcher",
-    role="Research and gather information",
-    instructions=["Be thorough and detailed"],
-)
-
-writer = Agent(
-    name="Writer",
-    role="Write content based on research",
-    instructions=["Write clearly and concisely"],
-)
-
-editor = Agent(
-    name="Editor",
-    role="Edit and refine content",
-    model=OpenAIResponses(id="gpt-5.2"),
-    instructions=["Ensure clarity and correctness"],
-)
-
-analyst = Agent(
-    name="Analyst",
-    role="Analyze data and provide insights",
-)
-
-sub_team = Team(
-    name="Analysis Team",
-    model=OpenAIResponses(id="gpt-5.2"),
-    members=[analyst],
-)
-
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
-team = Team(
-    name="Content Production Team",
-    model=OpenAIResponses(id="gpt-5.2"),
-    members=[researcher, writer, editor, sub_team],
-    instructions=[
-        "Research the topic thoroughly",
-        "Write clear and engaging content",
-        "Edit for quality and clarity",
-        "Coordinate the entire process",
-    ],
-)
-
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--run",
+        action="store_true",
+        help="Ask the team for an update after inspecting the models.",
+    )
+    args = parser.parse_args()
+    researcher = Agent(name="Researcher", role="Find the important facts in the notes.")
+    writer = Agent(name="Writer", role="Write a two-sentence update.")
+    editor = Agent(
+        name="Editor", model="openai:gpt-5.4-mini", role="Check the update for clarity."
+    )
+    analyst = Agent(name="Analyst", role="Calculate the change in signups.")
+    analysis = Team(
+        name="Analysis",
+        model="openai:gpt-5-mini",
+        members=[analyst],
+        instructions="Ask Analyst to calculate the difference.",
+    )
+    team = Team(
+        model="openai:gpt-6.1-terra",
+        members=[researcher, writer, editor, analysis],
+        instructions="""\
+Ask Researcher for the facts and Analysis for the change.
+Give both to Writer. Ask Editor to check the update.
+""",
+    )
     team.initialize_team()
-
-    print(f"Researcher model: {researcher.model.id}")
-    print(f"Writer model: {writer.model.id}")
-    print(f"Editor model: {editor.model.id}")
-    print(f"Analyst model: {analyst.model.id}")
-
-    team.print_response("Write a brief article about AI", stream=True)
+    for member in (researcher, writer, editor, analyst):
+        if member.model:
+            print(member.name, member.model.id)
+    if args.run:
+        result = team.run(
+            "Report on our workshop. Signups rose from 20 to 30 this week."
+        )
+        result.raise_for_status()
+        print(result.content)

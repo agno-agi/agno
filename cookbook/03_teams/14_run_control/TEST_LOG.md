@@ -1,5 +1,14 @@
 # Test log
 
+## 25 December 2026 · Offline team checks
+
+Both development and demo interpreters imported each script with no credentials, output or working-directory changes. Network access was blocked. Model responses came from local HTTP fixtures. Live provider behavior and usage remain unverified.
+
+| Script | Status | Observed result |
+| --- | --- | --- |
+| [background_execution_metrics.py](background_execution_metrics.py) | PASS (offline) | The in-memory run went from pending to completed. The leader and analyst each reported 22 tokens, the session 44. A simulated rejected request produced an error status and raised. |
+| [model_inheritance.py](model_inheritance.py) | PASS (offline) | Inspection made no model requests. With `--run`, Researcher and Writer used Terra, Analyst inherited the Analysis team's model and Editor used its own. |
+
 ## 2026-12-24 · Background team runs
 
 Offline checks in the development and demo environments used temporary directories and blocked network access. Model and external data responses were local fixtures. Live provider responses, data freshness and service access remain unverified. Imports made no requests. Ruff, scoped mypy and the folder pattern check passed. The focused team tests passed in both environments (55 tests each). The commands below identify the entry points replayed offline. Running them directly can incur charges.
@@ -170,4 +179,3 @@ DEBUG *
 **Result:** Completed successfully. Two runs persisted (member + team), both Status=CANCELLED with partial content preserved (178 + 171 chars).
 
 ---
-
