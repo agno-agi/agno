@@ -1,226 +1,151 @@
-"""
-Observe AgentOS run responses without private response classes
-==============================================================
-
-This middleware captures non-streaming JSON bodies and streaming SSE content
-for ``POST .../runs`` requests carrying ``X-APP-UUID``. A public ASGI ``send``
-wrapper observes response body frames without rebuilding the response, so no
-private Starlette response import or type check is needed.
-
-Prerequisites: OPENAI_API_KEY
-Run: .venvs/demo/bin/python cookbook/05_agent_os/06_customize/response_middleware.py
-Try: Run this file with --demo in another terminal
-"""
+"""Observe JSON and SSE responses without replacing the ASGI body."""
 
 import argparse
 import json
-from typing import Any
+import os
+import re
 
 import httpx
+import uvicorn
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS
+from fastapi import FastAPI
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-# ---------------------------------------------------------------------------
-# Create Response Middleware
-# ---------------------------------------------------------------------------
-
-BASE_URL = "http://localhost:7777"
+BASE_URL = "http://127.0.0.1:7777"
 AGENT_ID = "response-middleware-agent"
-
-
-def event_content(event_text: str) -> str:
-    """Extract RunContent text from one complete SSE event."""
-    content_parts: list[str] = []
-    for line in event_text.splitlines():
-        if not line.startswith("data: "):
-            continue
-        try:
-            data = json.loads(line[6:])
-        except json.JSONDecodeError:
-            continue
-        if data.get("event") == "RunContent" and data.get("content"):
-            content_parts.append(str(data["content"]))
-    return "".join(content_parts)
+RUNS = f"/agents/{AGENT_ID}/runs"
 
 
 class ContentCaptureMiddleware:
-    """Observe response body frames while forwarding the original ASGI messages."""
+    """Measure a small JSON or SSE response without changing its body."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
 
-    async def __call__(
-        self,
-        scope: Scope,
-        receive: Receive,
-        send: Send,
-    ) -> None:
-        """Capture only run endpoints explicitly correlated by a request header."""
-        if scope["type"] != "http":
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        request_id = dict(scope.get("headers", [])).get(b"x-app-uuid", b"")
+        if (
+            scope["type"] != "http"
+            or scope["method"] != "POST"
+            or not scope["path"].endswith("/runs")
+            or not re.fullmatch(rb"[a-zA-Z0-9_-]{1,64}", request_id)
+        ):
             await self.app(scope, receive, send)
             return
 
-        request_headers = dict(scope.get("headers") or [])
-        app_uuid_bytes = request_headers.get(b"x-app-uuid")
-        is_run_request = scope.get("method") == "POST" and str(
-            scope.get("path", "")
-        ).endswith("/runs")
-        if not app_uuid_bytes or not is_run_request:
-            await self.app(scope, receive, send)
-            return
-
-        app_uuid = app_uuid_bytes.decode("utf-8")
         body = bytearray()
+        limit = 64 * 1024
         streaming = False
-        notified = False
+        capture = False
 
         async def capture_send(message: Message) -> None:
-            nonlocal notified, streaming
+            nonlocal streaming, capture
             if message["type"] == "http.response.start":
-                response_headers = list(message.get("headers") or [])
-                content_type = ""
-                for name, value in response_headers:
-                    if name.lower() == b"content-type":
-                        content_type = value.decode("latin-1")
-                        break
-                streaming = content_type.startswith("text/event-stream")
-                response_headers.append((b"x-content-capture", b"enabled"))
-                message = {**message, "headers": response_headers}
-
-            if message["type"] == "http.response.body":
-                body.extend(message.get("body", b""))
-                stream_finished = streaming and b"event: RunCompleted" in body
-                response_finished = not message.get("more_body", False)
-                if not notified and (stream_finished or response_finished):
-                    self.notify_from_body(
-                        app_uuid=app_uuid,
-                        body=bytes(body),
-                        streaming=streaming,
-                    )
-                    notified = True
-
+                headers = list(message.get("headers", []))
+                content_type = dict(headers).get(b"content-type", b"").split(b";")[0]
+                streaming = content_type == b"text/event-stream"
+                capture = message["status"] == 200 and (
+                    streaming or content_type == b"application/json"
+                )
+                if capture:
+                    headers.append((b"x-content-capture", b"enabled"))
+                    message = {**message, "headers": headers}
+            # Forward every frame, including oversized responses.
             await send(message)
+            if capture and message["type"] == "http.response.body":
+                chunk = message.get("body", b"")
+                if len(body) + len(chunk) > limit:
+                    capture = False
+                    print("Skipped capture above 64 KiB.")
+                    return
+                body.extend(chunk)
+                if not message.get("more_body", False):
+                    self.notify_from_body(request_id.decode(), bytes(body), streaming)
 
         await self.app(scope, receive, capture_send)
 
-    @classmethod
-    def notify_from_body(
-        cls,
-        app_uuid: str,
-        body: bytes,
-        streaming: bool,
-    ) -> None:
-        """Extract captured content and pass it to the notification stand-in."""
-        text = body.decode("utf-8")
-        if streaming:
-            captured_content = "".join(
-                event_content(event_text) for event_text in text.split("\n\n")
-            )
-        else:
-            try:
-                payload: Any = json.loads(text)
-                captured_content = str(payload.get("content", payload))
-            except (json.JSONDecodeError, AttributeError):
-                captured_content = text
-        cls.send_notification(
-            app_uuid=app_uuid,
-            content=captured_content,
-            streaming=streaming,
-        )
-
     @staticmethod
-    def send_notification(
-        app_uuid: str,
-        content: str,
-        streaming: bool,
-    ) -> None:
-        """Stand in for a notification integration after capture completes."""
-        mode = "streaming" if streaming else "non-streaming"
-        print(f"Notification app={app_uuid} mode={mode} content={content}")
+    def notify_from_body(app_uuid: str, body: bytes, streaming: bool) -> None:
+        """Simulate a notification using a character count instead of private text."""
+        try:
+            if streaming:
+                # AgentOS emits each JSON event on one data line.
+                events = (
+                    json.loads(line[5:])
+                    for line in body.splitlines()
+                    if line.startswith(b"data:")
+                )
+                text = "".join(
+                    str(event.get("content") or "")
+                    for event in events
+                    if event.get("event") == "RunContent"
+                )
+            else:
+                text = str(json.loads(body).get("content") or "")
+        except (ValueError, AttributeError):
+            return
+        mode = "SSE" if streaming else "JSON"
+        print(f"Captured {len(text)} characters for {app_uuid} ({mode}).")
 
 
-# ---------------------------------------------------------------------------
-# Create Response-Aware AgentOS
-# ---------------------------------------------------------------------------
-
-db = SqliteDb(
-    id="response-middleware-db",
-    db_file="tmp/agent_os_response_middleware.db",
-)
-
-response_agent = Agent(
-    id=AGENT_ID,
-    name="Response Middleware Agent",
-    model=OpenAIResponses(id="gpt-5.5"),
-    db=db,
-    instructions="Answer in one short sentence.",
-)
-
-agent_os = AgentOS(
-    id="response-middleware-os",
-    db=db,
-    agents=[response_agent],
-)
-app = agent_os.get_app()
-app.add_middleware(ContentCaptureMiddleware)
+def app() -> FastAPI:
+    db = SqliteDb(
+        id="response-middleware-db", db_file="tmp/agent_os_response_middleware.db"
+    )
+    agent = Agent(
+        id=AGENT_ID,
+        name="Response Middleware Agent",
+        model="openai:gpt-6.1-terra",
+        db=db,
+        instructions="""\
+Answer in one short sentence.
+Use plain language and a concrete example.""",
+    )
+    server = AgentOS(
+        id="response-middleware-os", db=db, agents=[agent], telemetry=False
+    )
+    application = server.get_app()
+    application.add_middleware(ContentCaptureMiddleware)
+    return application
 
 
 def run_demo() -> None:
-    """Exercise both response shapes through the checked-in middleware."""
-    headers = {"X-APP-UUID": "cookbook-app"}
-    with httpx.Client(base_url=BASE_URL, timeout=120.0) as client:
-        response = client.post(
-            f"/agents/{AGENT_ID}/runs",
-            headers=headers,
-            data={
-                "message": "Say that non-streaming capture works.",
-                "session_id": "response-middleware-json",
-                "stream": "false",
-            },
-        )
+    with httpx.Client(
+        base_url=BASE_URL, timeout=120, headers={"X-APP-UUID": "cookbook-app"}
+    ) as client:
+        question = "How does a greenhouse work?"
+        response = client.post(RUNS, data={"message": question, "stream": "false"})
         response.raise_for_status()
-        if response.headers.get("X-Content-Capture") != "enabled":
-            raise RuntimeError("Non-streaming response bypassed the middleware")
-        print(f"Non-streaming status: {response.json()['status']}")
-
+        print("JSON capture:", response.headers.get("X-Content-Capture", "off"))
+        run = response.json()
+        if run.get("status") != "COMPLETED":
+            raise RuntimeError(f"JSON run ended with {run.get('status')}.")
+        print(run["content"])
         with client.stream(
-            "POST",
-            f"/agents/{AGENT_ID}/runs",
-            headers=headers,
-            data={
-                "message": "Say that streaming capture works.",
-                "session_id": "response-middleware-sse",
-                "stream": "true",
-            },
-        ) as stream_response:
-            stream_response.raise_for_status()
-            if stream_response.headers.get("X-Content-Capture") != "enabled":
-                raise RuntimeError("Streaming response bypassed the middleware")
-            event_count = sum(
-                1 for line in stream_response.iter_lines() if line.startswith("event: ")
-            )
-        if event_count == 0:
-            raise RuntimeError("The streaming response contained no SSE events")
-        print(f"Streaming events: {event_count}")
+            "POST", RUNS, data={"message": question, "stream": "true"}
+        ) as stream:
+            stream.raise_for_status()
+            print("SSE capture:", stream.headers.get("X-Content-Capture", "off"))
+            for line in stream.iter_lines():
+                if line.startswith("data:"):
+                    event = json.loads(line[5:])
+                    if event.get("event") == "RunContent":
+                        print(event.get("content") or "", end="", flush=True)
+                    if event.get("event") == "RunError":
+                        raise RuntimeError("The streamed run failed.")
+            print()
 
-
-# ---------------------------------------------------------------------------
-# Run Response-Aware AgentOS
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--demo",
-        action="store_true",
-        help="Run both HTTP clients against a server listening on port 7777.",
+        "--demo", action="store_true", help="Call a running server on port 7777."
     )
-    args = parser.parse_args()
-
-    if args.demo:
+    if parser.parse_args().demo:
         run_demo()
+    elif not os.getenv("OPENAI_API_KEY"):
+        raise SystemExit("Set OPENAI_API_KEY on the server.")
     else:
-        agent_os.serve(app=app, port=7777)
+        uvicorn.run(app(), host="127.0.0.1", port=7777)

@@ -211,3 +211,47 @@ Example command `.venvs/demo/bin/python cookbook/05_agent_os/06_customize/cors_a
 **Result:** In-process requests returned the sample customers and the support agent configuration. The lifespan changed state from ready to stopped. Verified with the development and demo interpreters with external connections blocked.
 
 ---
+
+## AgentOS offline checks, 2026-12-25
+
+Both development and demo Python ran the real in-process ASGI apps with temporary SQLite files. Network and process launches were blocked. Model responses were simulated. No live model or listening server was tested.
+
+### custom_events.py
+
+**Status:** PASS (offline)
+
+**Description:** Stream a profile event from request state.
+
+**Result:** The client displayed the sample name and email from a custom tool event.
+
+---
+
+### dependencies.py
+
+**Status:** PASS (offline)
+
+**Description:** Resolve a request dependency inside agent instructions.
+
+**Result:** Anna reached the model prompt. The client displayed the fixture story.
+
+---
+
+### lifespan.py
+
+**Status:** PASS (offline)
+
+**Description:** Observe startup and shutdown through ASGI.
+
+**Result:** Both agent IDs appeared in configuration. Shutdown cleared the ready flag.
+
+---
+
+### response_middleware.py
+
+**Status:** PASS (offline)
+
+**Description:** Forward both complete and split response frames.
+
+**Result:** JSON and SSE reported the expected lengths. A split UTF-8 response with an early completion marker triggered one notification after the last frame. Oversized and headerless streams passed through without capture.
+
+---

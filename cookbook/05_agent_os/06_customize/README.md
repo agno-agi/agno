@@ -144,3 +144,31 @@ Expect 401 without a token, 200 with the token, and an allowed browser
 preflight for `https://console.example.com`. Stop with Ctrl+C. Restart with
 `RUNTIME_ENV=prod` to disable `/docs` and `/openapi.json`. Passing
 `cors_allowed_origins` replaces the default origins.
+
+## Inspect startup and run data
+
+These four examples use an `app()` factory, listen on loopback and keep SQLite files under `tmp/`. Start one server at a time. Stop with Ctrl+C. Use only synthetic request data.
+
+```bash
+.venvs/demo/bin/python cookbook/05_agent_os/06_customize/lifespan.py
+```
+
+No API key is needed for discovery. In another terminal run `curl -fsS http://127.0.0.1:7777/config`. Look for `initial-agent` and `startup-agent` and check the server log at shutdown.
+
+For the next three servers, set `OPENAI_API_KEY` on the server. Model calls can incur charges.
+
+```bash
+.venvs/demo/bin/python cookbook/05_agent_os/06_customize/custom_events.py
+```
+
+```bash
+.venvs/demo/bin/python cookbook/05_agent_os/06_customize/custom_events.py --demo
+```
+
+Repeat both commands with the file you want to try.
+
+| File | What to look for |
+|---|---|
+| `custom_events.py` | A streamed profile event for Sam Lee. Change the sample name in the client and run it again. |
+| `dependencies.py` | The request supplies Anna as the robot name in a one-sentence story. |
+| `response_middleware.py` | The client sends both JSON and streaming requests with `X-APP-UUID`. The server logs character counts for small responses after the last body frame. Above 64 KiB, it stops capturing and keeps forwarding. |
