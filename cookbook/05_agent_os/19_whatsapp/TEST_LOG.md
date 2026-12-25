@@ -119,3 +119,45 @@ from two Meta apps with distinct app secrets.
   records; every status is PASS.
 - Stale-model, stale-path, emoji, and legacy-log scans: 0 hits.
 - `git diff --check` passed for the new folder and mapped legacy deletions.
+
+## 2026-12-25 · Offline webhook checks
+
+Dev and demo Python 3.12 with locally cached optional packages. Imported
+without provider SDKs or credentials and checked for no writes or output.
+Checked loopback startup arguments and rejected incomplete or conflicting
+settings. Exercised the actual app factories and routers in process with
+synthetic credentials, intercepted runs and replies, and networking blocked.
+Each prefix used temporary SQLite storage and resumed after a persisted
+`/new` session change. No public webhook or provider delivery tested.
+
+### basic.py
+
+**Status:** PASS (offline)
+
+**Result:** Verified a signed text event, rejected invalid verification and ignored repeated delivery.
+
+### interactive.py
+
+**Status:** PASS (offline)
+
+**Result:** Checked button and list inputs. Intercepted all four tool calls and checked the sender and reaction target override plus missing-context rejection.
+
+### media.py
+
+**Status:** PASS (offline)
+
+**Result:** Verified text dispatch, the 60-second transfer setting and a simulated empty Gemini image result. No media transfers or generation.
+
+### multiple_instances.py
+
+**Status:** PASS (offline)
+
+**Result:** Both prefixes selected their respective bots. A mismatched phone ID still followed the prefix. Duplicate configured IDs failed startup.
+
+### reasoning_agent.py
+
+**Status:** PASS (offline)
+
+**Result:** Checked separate reasoning and reply output.
+
+---

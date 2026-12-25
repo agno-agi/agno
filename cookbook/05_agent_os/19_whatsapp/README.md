@@ -18,6 +18,14 @@ than repeating generic Agent, Team, or Workflow patterns.
 
 ## Prerequisites
 
+From the repository root, install into the active demo environment.
+
+```bash
+uv pip install -e "libs/agno[os,sqlite]" openai ddgs yfinance
+# For media.py also install Gemini and Fal support.
+uv pip install -e "libs/agno[google,fal]"
+```
+
 All examples require a Meta app with the WhatsApp product enabled, a WhatsApp
 Business phone-number ID, and a public HTTPS endpoint that Meta can reach.
 
@@ -29,7 +37,7 @@ Business phone-number ID, and a public HTTPS endpoint that Meta can reach.
 | `WHATSAPP_APP_SECRET` | Verifies `X-Hub-Signature-256` on incoming POST requests |
 | `OPENAI_API_KEY` | Runs `basic.py`, `interactive.py`, `reasoning_agent.py`, and `multiple_instances.py` |
 | `GOOGLE_API_KEY` | Runs the Gemini Agent and image tool in `media.py` |
-| `FAL_API_KEY` | Runs video generation in `media.py` |
+| `FAL_API_KEY` and `FAL_KEY` | Set both to the same Fal key for the Agno tool and underlying video client |
 
 `media.py` also requires the `fal-client` package, which is included by the
 Agno `fal` optional dependency.
@@ -41,7 +49,7 @@ Agno `fal` optional dependency.
 3. In **App settings > Basic**, copy the app secret.
 4. Choose a private verification token; the same string must be entered in
    Meta and exported as `WHATSAPP_VERIFY_TOKEN`.
-5. Start one example and expose port 7777 through an HTTPS tunnel or deployment.
+5. Start one example. Forward only GET and POST on its webhook paths through an HTTPS proxy to `127.0.0.1:7777`. Keep other routes private.
 6. Configure the callback URL as
    `https://your-public-domain/whatsapp/webhook`.
 7. Subscribe the app to the `messages` webhook field.
@@ -88,7 +96,12 @@ and `/web-research`.
 .venvs/demo/bin/python cookbook/05_agent_os/19_whatsapp/multiple_instances.py
 ```
 
-Only one standalone example should bind to port 7777 at a time.
+Run one example at a time from the repository root. Each server below uses
+an `app()` factory and listens on `127.0.0.1:7777`. Use dedicated test
+accounts and synthetic messages. Messages may reach external services and
+incur charges. Local SQLite files in `tmp/` persist after shutdown. Send
+`/new` to start another session. Disconnect the webhook, close the proxy
+and stop the server with Ctrl+C.
 
 ## Interactive Messages
 
@@ -101,8 +114,9 @@ The interface adds two values to the Agent's run context:
 - `User's WhatsApp number`
 - `Incoming WhatsApp message ID`
 
-The Agent must pass the number as `recipient` to every WhatsApp tool and the
-message ID to `send_reaction`. Reply-button events are presented to the Agent
+The `reply_to_sender` hook replaces the recipient and reaction target with
+these values and rejects sends without that context. Keep the general run
+API private so other callers cannot supply their own context. Reply-button events are presented to the Agent
 as the displayed button title. List replies are presented as
 `title: description`; the internal row IDs are not included.
 
@@ -116,7 +130,7 @@ Incoming images, video, audio, and documents are downloaded from Meta and
 passed to the Agent as Agno media objects. Media returned by the Agent or its
 tools is uploaded to Meta before it is sent to the user.
 
-`media.py` uses Gemini for inbound understanding, Gemini's image tool for still
+`media.py` uses Gemini for inbound understanding, a second Gemini agent with native image output for still
 images, and Fal for short generated video. Set `media_timeout` on `Whatsapp`
 when large Meta downloads or uploads need more than the 30-second default.
 This timeout is separate from `WhatsAppTools(timeout=...)`.
@@ -131,13 +145,7 @@ Incoming POST requests are checked against `WHATSAPP_APP_SECRET` using the
 `X-Hub-Signature-256` header. WhatsApp routes authenticate themselves and are
 therefore outside AgentOS's central authorization middleware.
 
-For local construction or payload development only, the library supports:
-
-```bash
-export WHATSAPP_SKIP_SIGNATURE_VALIDATION=true
-```
-
-Never use that bypass in production.
+Leave `WHATSAPP_SKIP_SIGNATURE_VALIDATION` unset. These examples require a secret.
 
 The optional `enable_encryption=True` setting protects phone-derived user IDs
 and session IDs stored in the database:
@@ -178,10 +186,13 @@ processes for separate app secrets until the interface supports per-instance
 signature secrets. Do not use the signature-validation bypass as a production
 workaround.
 
+Use two WhatsApp Business Accounts subscribed to the same app, with a
+callback override per account and distinct phone-number IDs. Routing uses
+the URL prefix. The router does not match the signed phone-number ID to the
+prefix. For multiple numbers sharing one callback, route by verified metadata
+before dispatch. Keep separate trust domains in separate processes.
+
 ## Test Scope
 
-The entries in `TEST_LOG.md` are construction smokes. They use sentinel
-credentials to construct each app and exercise only local `/health`, `/config`,
-status, and GET verification-challenge routes. They do not claim successful
-Meta delivery, provider inference, signed webhook processing, or generated
-media delivery.
+See [TEST_LOG.md](TEST_LOG.md) for signed synthetic events, recipient
+checks, media limits and SQLite session checks. No live delivery was tested.
