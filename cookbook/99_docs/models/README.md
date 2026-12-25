@@ -4,6 +4,10 @@ These guides have their own runnable examples. For the rest of the provider exam
 
 Run the commands from the Agno repository root in an activated environment. The providers can charge for requests.
 
+## Use OpenAI Chat Completions
+
+The [Chat Completions guides](openai_completion/) use the `openai-chat:` provider. Start with a single answer or a stream, then try local caching, search, image input, reasoning effort, structured output or PostgreSQL. For the OpenAI Responses API, use [the provider examples](../../90_models/openai/responses/README.md).
+
 ## Choose a model and cache a response
 
 Install `openai` and set `OPENAI_API_KEY` for these examples.
