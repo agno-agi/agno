@@ -1,91 +1,83 @@
-"""
-Calendar Meeting Scheduler
-===========================
-Finds a time that works for all attendees and creates the meeting.
+"""Check the next working day for a shared half hour before creating an event."""
 
-Multi-step workflow: check_availability across attendees, find overlapping
-free slots, present options, then create_event with the chosen time.
-
-Key concepts:
-- check_availability: FreeBusy API for multi-person scheduling
-- find_available_slots: user's own free windows
-- create_event: with attendees, Google Meet link, and reminders
-- Multi-step agent reasoning: query -> analyze -> propose -> create
-
-Setup:
-1. Create OAuth credentials at https://console.cloud.google.com (enable Calendar API)
-2. Export GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_PROJECT_ID env vars
-3. pip install openai google-api-python-client google-auth-httplib2 google-auth-oauthlib
-4. First run opens browser for OAuth consent, saves token.json for reuse
-"""
-
-from typing import List, Optional
-
-from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
-from agno.tools.google.calendar import GoogleCalendarTools
-from pydantic import BaseModel, Field
-
-
-class TimeSlot(BaseModel):
-    start: str = Field(..., description="Slot start in ISO format")
-    end: str = Field(..., description="Slot end in ISO format")
-    duration_minutes: int = Field(..., description="Duration in minutes")
-
-
-class SchedulingResult(BaseModel):
-    attendees: List[str] = Field(..., description="Email addresses of all attendees")
-    available_slots: List[TimeSlot] = Field(
-        default_factory=list, description="Time slots where all attendees are free"
-    )
-    chosen_slot: Optional[TimeSlot] = Field(
-        None, description="The slot that was selected for the meeting"
-    )
-    event_created: bool = Field(False, description="Whether the event was created")
-    event_id: Optional[str] = Field(None, description="Created event ID if applicable")
-    notes: str = Field(..., description="Summary of scheduling outcome")
-
-
-agent = Agent(
-    name="Meeting Scheduler",
-    model=OpenAIResponses(id="gpt-5.5"),
-    tools=[
-        GoogleCalendarTools(
-            quick_add_event=True,
-        )
-    ],
-    description="You are a meeting scheduling assistant that finds times that work for everyone.",
-    instructions=[
-        "When asked to schedule a meeting with attendees:",
-        "1. Use check_availability to find when all attendees are free.",
-        "2. Cross-reference with find_available_slots for the user's own free windows.",
-        "3. Present the best 3 available slots (prefer morning, avoid lunch 12-1pm).",
-        "4. Create the event with the first available slot unless the user specifies otherwise.",
-        "Always add a Google Meet link for remote meetings (set add_google_meet=True).",
-        "Set a 10-minute popup reminder by default.",
-    ],
-    output_schema=SchedulingResult,
-    add_datetime_to_context=True,
-    markdown=True,
-)
-
+import json
+from argparse import ArgumentParser
+from datetime import date, timedelta
+from tempfile import TemporaryDirectory
 
 if __name__ == "__main__":
-    agent.print_response(
-        "Schedule a 30-minute meeting with alice@company.com and bob@company.com "
-        "sometime this week. Add a Google Meet link.",
-        stream=True,
+    from agno.tools.google.calendar import GoogleCalendarTools
+
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--guest",
+        action="append",
+        default=[],
+        help="Repeat for each guest calendar you may inspect.",
     )
-
-    # Schedule with specific constraints
-    # agent.print_response(
-    #     "Find a 1-hour slot for a team review with alice@company.com, bob@company.com, "
-    #     "and carol@company.com. Must be in the afternoon (after 2pm) this week.",
-    #     stream=True,
-    # )
-
-    # Quick scheduling without availability check
-    # agent.print_response(
-    #     "Quick add: Design review with the team Friday at 3pm for 45 minutes",
-    #     stream=True,
-    # )
+    parser.add_argument("--create", action="store_true")
+    args = parser.parse_args()
+    day = date.today() + timedelta(days=1)
+    while day.weekday() >= 5:
+        day += timedelta(days=1)
+    with TemporaryDirectory() as folder:
+        calendar = GoogleCalendarTools(
+            include_tools=["find_available_slots", "check_availability"],
+            scopes=["https://www.googleapis.com/auth/calendar.readonly"],
+            token_path=f"{folder}/google.json",
+            oauth_port=0,
+        )
+        page = json.loads(
+            calendar.find_available_slots(
+                start_date=day.isoformat(),
+                end_date=day.isoformat(),
+                duration_minutes=30,
+            )
+        )
+        if "error" in page:
+            raise SystemExit(page["error"])
+        choices = []
+        for slot in page["available_slots"][:6]:
+            result = json.loads(
+                calendar.check_availability(
+                    start_date=slot["start"],
+                    end_date=slot["end"],
+                    attendee_emails=["me", *args.guest],
+                )
+            )
+            if "error" in result:
+                raise SystemExit(result["error"])
+            if all(item["is_free"] for item in result["availability"].values()):
+                choices.append(slot)
+                if len(choices) == 3:
+                    break
+        if not choices:
+            raise SystemExit("No shared slot confirmed among the first six candidates.")
+        print("Team sync with Meet. Guests:", args.guest)
+        print(json.dumps(choices, indent=2))
+        if args.create:
+            if (
+                input("Type CREATE to book the first slot on your primary calendar: ")
+                != "CREATE"
+            ):
+                print("Cancelled.")
+                raise SystemExit(0)
+            writer = GoogleCalendarTools(
+                include_tools=["create_event"],
+                token_path=f"{folder}/write.json",
+                oauth_port=0,
+            )
+            event = json.loads(
+                writer.create_event(
+                    title="Team sync",
+                    start_date=choices[0]["start"],
+                    end_date=choices[0]["end"],
+                    timezone=page["timezone"],
+                    attendees=args.guest,
+                    add_google_meet_link=True,
+                    notify_attendees=False,
+                )
+            )
+            if "error" in event:
+                raise SystemExit(event["error"])
+            print("Created event:", event["id"])
