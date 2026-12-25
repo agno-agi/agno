@@ -29,7 +29,7 @@ python cookbook/90_models/llama_cpp/structured_output.py
 
 ## Use web search
 
-This example sends a search query to an external service. Use a model with tool support.
+Use a model with tool support. Add `--stream` to see the answer arrive. Set `--model` and `--port` to match your local server if needed. Web search can send queries to third parties and lead to additional model requests. Verify the dates and links for the stories from France.
 
 ```bash
 uv pip install ddgs

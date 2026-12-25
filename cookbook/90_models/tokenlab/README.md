@@ -14,7 +14,7 @@ source ~/.venvs/aienv/bin/activate
 ### 2. Export your `TOKENLAB_API_KEY`
 
 ```shell
-export TOKENLAB_API_KEY=***
+export TOKENLAB_API_KEY="your-api-key"
 ```
 
 ### 3. Install libraries
@@ -23,7 +23,9 @@ export TOKENLAB_API_KEY=***
 uv pip install -U openai agno
 ```
 
-### 4. Run the basic Agent
+### 4. Ask for a science fiction story
+
+Check access to `gpt-5.6-luna`. Requests can incur charges. Run one prompt at a time. Add `--stream` to see the answer arrive, `--async` for the asynchronous client or both for async streaming. Check for the lost satellite in the reply.
 
 ```shell
 python cookbook/90_models/tokenlab/basic.py

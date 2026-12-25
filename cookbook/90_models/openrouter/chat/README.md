@@ -11,6 +11,15 @@ uv pip install -e libs/agno openai
 python cookbook/90_models/openrouter/chat/basic.py
 ```
 
+## Search with a chat model
+
+[Web search](tool_use.py) streams one answer using a provider-qualified model ID. Add `--async` for the asynchronous client. Search queries can go to external services and lead to more model calls. Check the dates and links for the two stories from France.
+
+```sh
+uv pip install ddgs
+python cookbook/90_models/openrouter/chat/tool_use.py
+```
+
 ## Route across models
 
 ```sh
