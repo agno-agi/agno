@@ -1188,6 +1188,60 @@
   "knowledge/concepts/content-types": [
     "cookbook/11_knowledge/05_integrations/readers/04_pdf.py"
   ],
+  "knowledge/concepts/embedder/aws-bedrock/aws-bedrock-embedder": [
+    "cookbook/11_knowledge/05_integrations/embedders/aws_bedrock_embedder.py"
+  ],
+  "knowledge/concepts/embedder/azure-openai/azure-embedder": [
+    "cookbook/11_knowledge/05_integrations/embedders/azure_openai_embedder.py"
+  ],
+  "knowledge/concepts/embedder/cohere/cohere-embedder": [
+    "cookbook/11_knowledge/05_integrations/embedders/cohere_embedder.py"
+  ],
+  "knowledge/concepts/embedder/fireworks/fireworks-embedder": [
+    "cookbook/11_knowledge/05_integrations/embedders/fireworks_embedder.py"
+  ],
+  "knowledge/concepts/embedder/gemini/gemini-embedder": [
+    "cookbook/11_knowledge/05_integrations/embedders/gemini_embedder.py"
+  ],
+  "knowledge/concepts/embedder/huggingface/huggingface-embedder": [
+    "cookbook/11_knowledge/05_integrations/embedders/huggingface_embedder.py"
+  ],
+  "knowledge/concepts/embedder/jina/jina-embedder": [
+    "cookbook/11_knowledge/05_integrations/embedders/jina_embedder.py"
+  ],
+  "knowledge/concepts/embedder/langdb/langdb-embedder": [
+    "cookbook/11_knowledge/05_integrations/embedders/langdb_embedder.py"
+  ],
+  "knowledge/concepts/embedder/mistral/mistral-embedder": [
+    "cookbook/11_knowledge/05_integrations/embedders/mistral_embedder.py"
+  ],
+  "knowledge/concepts/embedder/nebius/nebius-embedder": [
+    "cookbook/11_knowledge/05_integrations/embedders/nebius_embedder.py"
+  ],
+  "knowledge/concepts/embedder/ollama/ollama-embedder": [
+    "cookbook/11_knowledge/05_integrations/embedders/ollama_embedder.py"
+  ],
+  "knowledge/concepts/embedder/openai/openai-embedder": [
+    "cookbook/11_knowledge/05_integrations/embedders/openai_embedder.py"
+  ],
+  "knowledge/concepts/embedder/overview": [
+    "cookbook/11_knowledge/02_building_blocks/06_embedders.py"
+  ],
+  "knowledge/concepts/embedder/qdrant-fastembed/qdrant-fastembed": [
+    "cookbook/11_knowledge/05_integrations/embedders/fastembed_embedder.py"
+  ],
+  "knowledge/concepts/embedder/sentencetransformers/sentence-transformer-embedder": [
+    "cookbook/11_knowledge/05_integrations/embedders/sentence_transformer_embedder.py"
+  ],
+  "knowledge/concepts/embedder/together/together-embedder": [
+    "cookbook/11_knowledge/05_integrations/embedders/together_embedder.py"
+  ],
+  "knowledge/concepts/embedder/vllm/vllm-embedder": [
+    "cookbook/11_knowledge/05_integrations/embedders/vllm_embedder.py"
+  ],
+  "knowledge/concepts/embedder/voyageai/voyageai-embedder": [
+    "cookbook/11_knowledge/05_integrations/embedders/voyageai_embedder.py"
+  ],
   "knowledge/concepts/filters/advanced-filtering": [
     "cookbook/11_knowledge/02_building_blocks/04_filtering.py"
   ],
@@ -3052,6 +3106,18 @@
   ],
   "other/agent-ui": [
     "cookbook/99_docs/agent_ui/agentos.py"
+  ],
+  "other/database-migrations": [
+    "cookbook/99_docs/reference/migrations.py"
+  ],
+  "other/v2-migration": [
+    "cookbook/02_agents/15_dependencies/dependencies.py"
+  ],
+  "other/v3-migration": [
+    "cookbook/99_docs/reference/migrations.py"
+  ],
+  "other/workflows-migration": [
+    "cookbook/99_docs/workflows/blog_generator.py"
   ],
   "reasoning/overview": [
     "cookbook/16_reasoning/tools/reasoning_tools.py",
