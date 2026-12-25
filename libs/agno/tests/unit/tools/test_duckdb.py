@@ -29,6 +29,26 @@ def test_full_text_search_returns_highest_scoring_matches_first(schema):
         assert result.splitlines() == ["score,id,body", "1.5,2,best match", "0.2,1,partial match"]
 
 
+def test_full_text_search_supports_volatile_score_expression():
+    """DuckDB 2.x treats match_bm25 as volatile and rejects its alias in the WHERE clause of the same SELECT."""
+    with duckdb.connect() as connection:
+        connection.execute("CREATE TABLE docs (id INTEGER, body VARCHAR)")
+        connection.executemany(
+            "INSERT INTO docs VALUES (?, ?)",
+            [(1, "partial match"), (2, "best match"), (3, "no match")],
+        )
+        connection.execute("CREATE SCHEMA fts_main_docs")
+        # random() makes the macro volatile on every DuckDB version, without downloading the FTS extension.
+        connection.execute(
+            "CREATE MACRO fts_main_docs.match_bm25(doc_id, query) AS "
+            "CASE WHEN random() < 2 THEN CASE doc_id WHEN 1 THEN 0.2 WHEN 2 THEN 1.5 ELSE NULL END END"
+        )
+
+        result = DuckDbTools(connection=connection).full_text_search("docs", "id", "duck")
+
+        assert result.splitlines() == ["score,id,body", "1.5,2,best match", "0.2,1,partial match"]
+
+
 @pytest.fixture
 def mock_duckdb_connection():
     """Mock DuckDB connection used by DuckDbTools."""
