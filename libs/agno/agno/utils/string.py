@@ -9,7 +9,7 @@ from pydantic import BaseModel, ValidationError
 
 from agno.utils.log import log_warning, logger
 
-POSTGRES_INVALID_CHARS_REGEX = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
+POSTGRES_INVALID_CHARS_REGEX = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 
 
 def is_valid_uuid(uuid_str: str) -> bool:

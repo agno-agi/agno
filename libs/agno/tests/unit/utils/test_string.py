@@ -11,6 +11,7 @@ from agno.utils.string import (
     parse_response_dict_str,
     parse_response_model_str,
     sanitize_postgres_string,
+    sanitize_postgres_strings,
     url_safe_string,
 )
 
@@ -488,6 +489,23 @@ def test_sanitize_postgres_string_other_illegal_chars():
     assert sanitize_postgres_string("hello\x0e\x1fworld") == "helloworld"
     # Unicode replacement characters
     assert sanitize_postgres_string("hello\ufffe\uffffworld") == "helloworld"
+
+
+def test_sanitize_postgres_string_lone_surrogates():
+    """Lone surrogates have no UTF-8 encoding and break Postgres text/json columns."""
+    # Half of a surrogate pair produced by json.loads on an escaped emoji
+    raw = json.loads('"tool output \\ud83d"')
+    cleaned = sanitize_postgres_string(raw)
+    assert cleaned == "tool output "
+    cleaned.encode("utf-8")
+
+    # Both high and low surrogates are dropped, valid pairs are preserved
+    assert sanitize_postgres_string("a\ud83db\udc3dc") == "abc"
+    assert sanitize_postgres_string("ok \U0001f600") == "ok \U0001f600"
+    assert sanitize_postgres_strings({"v": raw, "items": ["\udc00", "fine"]}) == {
+        "v": "tool output ",
+        "items": ["", "fine"],
+    }
 
 
 def test_extract_json_objects_ignores_unmatched_closing_brace():
