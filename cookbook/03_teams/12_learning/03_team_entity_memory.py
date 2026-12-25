@@ -1,114 +1,72 @@
-"""
-Team Learning: Entity Memory
-=============================
-Teams can track entities (people, projects, companies) across conversations
-using the EntityMemory store.
+"""Track a project across two sessions and inspect its updated facts."""
 
-Entity memory captures:
-- Facts about entities
-- Events involving entities
-- Relationships between entities
-
-This is useful for teams that deal with complex multi-entity contexts
-like project management, CRM, or research coordination.
-"""
+from contextlib import closing
+from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
-from agno.db.postgres import PostgresDb
+from agno.db.sqlite import SqliteDb
 from agno.learn import (
     EntityMemoryConfig,
     LearningMachine,
     LearningMode,
     UserProfileConfig,
 )
-from agno.models.openai import OpenAIResponses
 from agno.team import Team
 
-db = PostgresDb(db_url="postgresql+psycopg://ai:ai@localhost:5532/ai")
-
-
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
-project_manager = Agent(
-    name="Project Manager",
-    model=OpenAIResponses(id="gpt-5.2"),
-    role="Track project status, milestones, and team assignments.",
-)
-
-technical_lead = Agent(
-    name="Technical Lead",
-    model=OpenAIResponses(id="gpt-5.2"),
-    role="Provide technical guidance and architecture decisions.",
-)
-
-
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
-team = Team(
-    name="Engineering Leadership",
-    model=OpenAIResponses(id="gpt-5.2"),
-    members=[project_manager, technical_lead],
-    db=db,
-    learning=LearningMachine(
-        user_profile=UserProfileConfig(
-            mode=LearningMode.ALWAYS,
-        ),
-        entity_memory=EntityMemoryConfig(),  # AGENTIC-only: the agent records through its four tools
-    ),
-    markdown=True,
-    show_members_responses=True,
-)
-
-
-# ---------------------------------------------------------------------------
-# Run Demo
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    user_id = "carol@example.com"
-
-    # Session 1: Introduce project context
-    print("\n" + "=" * 60)
-    print("SESSION 1: Introduce project and team context")
-    print("=" * 60 + "\n")
-
-    team.print_response(
-        "I'm Carol, engineering director. We have three key projects: "
-        "Project Atlas (backend rewrite, led by Dave), "
-        "Project Beacon (mobile app, led by Eve), and "
-        "Project Compass (data pipeline, led by Frank). "
-        "Atlas is behind schedule, Beacon launches next month, "
-        "and Compass needs more engineers. What should I prioritize?",
-        user_id=user_id,
-        session_id="session_1",
-        stream=True,
-    )
-
-    lm = team.learning_machine
-    print("\n--- Entities Tracked ---")
-    entities = lm.entity_memory_store.search(query="project", user_id=user_id)
-    for entity in entities:
-        lm.entity_memory_store.print(
-            entity_id=entity.entity_id, entity_type=entity.entity_type, user_id=user_id
+    with (
+        TemporaryDirectory() as directory,
+        closing(SqliteDb(db_file=f"{directory}/learning.db")) as db,
+    ):
+        project_manager = Agent(
+            name="Project Manager",
+            model="openai:gpt-6.1-terra",
+            role="Report project risks.",
+        )
+        technical_lead = Agent(
+            name="Technical Lead",
+            model="openai:gpt-6.1-terra",
+            role="Suggest ways to reduce scope.",
+        )
+        learning = LearningMachine(
+            user_profile=UserProfileConfig(),
+            entity_memory=EntityMemoryConfig(mode=LearningMode.AGENTIC),
+        )
+        team = Team(
+            name="Engineering Leadership",
+            model="openai:gpt-6.1-terra",
+            members=[project_manager, technical_lead],
+            db=db,
+            learning=learning,
+            instructions="""\
+Use remember_about to record facts about Atlas under the project category.
+Ask the project manager and technical lead to assess the latest status.
+""",
         )
 
-    # Session 2: Update and query entities
-    print("\n" + "=" * 60)
-    print("SESSION 2: Update on projects")
-    print("=" * 60 + "\n")
+        user_id = "carol"
 
-    team.print_response(
-        "Good news: Dave got Atlas back on track by cutting scope. "
-        "But Eve is now on medical leave - who should take over Beacon?",
-        user_id=user_id,
-        session_id="session_2",
-        stream=True,
-    )
-
-    print("\n--- Updated Entities ---")
-    entities = lm.entity_memory_store.search(query="project", user_id=user_id)
-    for entity in entities:
-        lm.entity_memory_store.print(
-            entity_id=entity.entity_id, entity_type=entity.entity_type, user_id=user_id
-        )
+        for session_id, message in (
+            (
+                "introduction",
+                "I'm Carol. Remember project Atlas. Dave leads this backend rewrite and it's behind schedule. What should I prioritize?",
+            ),
+            (
+                "follow-up",
+                "Atlas is back on track after a scope cut. Record this update and tell me who leads the project.",
+            ),
+        ):
+            print(message)
+            result = team.run(message, user_id=user_id, session_id=session_id)
+            result.raise_for_status()
+            print(result.content)
+            saved = learning.recall(
+                user_id=user_id, session_id=session_id, message="Atlas"
+            )
+            print("Tools used", [tool.tool_name for tool in result.tools or []])
+            memory = saved.get("entity_memory")
+            entities = (memory or {}).get("entities", [])
+            if not entities:
+                print("No project recorded yet.")
+            for entity in entities:
+                print(entity.get_context_text())

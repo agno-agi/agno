@@ -1,67 +1,54 @@
-"""
-Team Learning: User Profile
-===========================
-Team learns and recalls user profile across sessions.
+"""Use a saved profile to greet a reader in a new session."""
 
-This demonstrates that Team.add_learnings_to_context works correctly:
-- Session 1: Team extracts user profile from conversation
-- Session 2: Team recalls profile in new session (different session_id)
-"""
+from contextlib import closing
+from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
-from agno.db.postgres import PostgresDb
-from agno.models.openai import OpenAIResponses
+from agno.db.sqlite import SqliteDb
+from agno.learn import LearningMachine, LearningMode, UserProfileConfig
 from agno.team import Team
 
-db = PostgresDb(db_url="postgresql+psycopg://ai:ai@localhost:5532/ai")
-
-researcher = Agent(
-    name="Researcher",
-    model=OpenAIResponses(id="gpt-5.2"),
-    role="Research and provide detailed information.",
-)
-
-writer = Agent(
-    name="Writer",
-    model=OpenAIResponses(id="gpt-5.2"),
-    role="Write clear, concise content.",
-)
-
-team = Team(
-    name="Content Team",
-    model=OpenAIResponses(id="gpt-5.2"),
-    members=[researcher, writer],
-    db=db,
-    learning=True,
-    markdown=True,
-)
-
 if __name__ == "__main__":
-    user_id = "profile_test@example.com"
+    with (
+        TemporaryDirectory() as directory,
+        closing(SqliteDb(db_file=f"{directory}/learning.db")) as db,
+    ):
+        researcher = Agent(
+            name="Researcher",
+            model="openai:gpt-6.1-terra",
+            role="Collect relevant examples.",
+        )
+        writer = Agent(
+            name="Writer", model="openai:gpt-6.1-terra", role="Write a short greeting."
+        )
+        learning = LearningMachine(
+            user_profile=UserProfileConfig(mode=LearningMode.ALWAYS)
+        )
+        team = Team(
+            name="Content Team",
+            model="openai:gpt-6.1-terra",
+            members=[researcher, writer],
+            db=db,
+            learning=learning,
+            instructions="""\
+Ask the writer for a greeting using the reader's preferred name.
+Use only the profile details the reader has provided.
+""",
+        )
 
-    print("\n" + "=" * 60)
-    print("SESSION 1: Share profile information")
-    print("=" * 60 + "\n")
+        user_id = "marcus"
 
-    team.print_response(
-        "Hi, I'm Marcus. I'm a DevOps engineer at a fintech startup. "
-        "I prefer practical examples over theory, and I work primarily with Kubernetes.",
-        user_id=user_id,
-        session_id="profile_session_1",
-        stream=True,
-    )
-
-    lm = team.learning_machine
-    print("\n--- Extracted Profile ---")
-    lm.user_profile_store.print(user_id=user_id)
-
-    print("\n" + "=" * 60)
-    print("SESSION 2: Team should recall profile (NEW SESSION)")
-    print("=" * 60 + "\n")
-
-    team.print_response(
-        "What do you know about me? Keep it brief.",
-        user_id=user_id,
-        session_id="profile_session_2",
-        stream=True,
-    )
+        for session_id, message in (
+            (
+                "introduction",
+                "I'm Marcus Lee, a DevOps engineer. Please call me Marc. I work with Kubernetes.",
+            ),
+            ("follow-up", "How would you greet me? Use my preferred name."),
+        ):
+            print(message)
+            result = team.run(message, user_id=user_id, session_id=session_id)
+            result.raise_for_status()
+            print(result.content)
+            saved = learning.recall(user_id=user_id, session_id=session_id)
+            profile = saved.get("user_profile")
+            print("Saved profile", profile.to_dict() if profile else "No profile yet.")

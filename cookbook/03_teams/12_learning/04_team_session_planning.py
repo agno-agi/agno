@@ -1,120 +1,55 @@
-"""
-Team Learning: Session Planning
-================================
-Teams can track session goals and progress using SessionContext
-with planning mode enabled.
+"""Follow a release plan as the team completes each review."""
 
-Planning mode captures:
-- Current goal and sub-tasks
-- Plan steps with completion status
-- Progress markers across turns
-
-This is useful for teams that work on multi-step tasks like
-deployment pipelines, project planning, or onboarding flows.
-"""
+from contextlib import closing
+from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
-from agno.db.postgres import PostgresDb
-from agno.learn import (
-    LearningMachine,
-    LearningMode,
-    SessionContextConfig,
-    UserProfileConfig,
-)
-from agno.models.openai import OpenAIResponses
+from agno.db.sqlite import SqliteDb
+from agno.learn import LearningMachine, SessionContextConfig, UserProfileConfig
 from agno.team import Team
 
-db = PostgresDb(db_url="postgresql+psycopg://ai:ai@localhost:5532/ai")
-
-
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
-devops_engineer = Agent(
-    name="DevOps Engineer",
-    model=OpenAIResponses(id="gpt-5.2"),
-    role="Handle infrastructure, CI/CD, and deployment tasks.",
-)
-
-security_reviewer = Agent(
-    name="Security Reviewer",
-    model=OpenAIResponses(id="gpt-5.2"),
-    role="Review security considerations and compliance requirements.",
-)
-
-
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
-team = Team(
-    name="Release Team",
-    model=OpenAIResponses(id="gpt-5.2"),
-    members=[devops_engineer, security_reviewer],
-    db=db,
-    learning=LearningMachine(
-        user_profile=UserProfileConfig(
-            mode=LearningMode.ALWAYS,
-        ),
-        session_context=SessionContextConfig(
-            enable_planning=True,
-        ),
-    ),
-    markdown=True,
-    show_members_responses=True,
-)
-
-
-# ---------------------------------------------------------------------------
-# Run Demo
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    user_id = "diana@example.com"
-    session_id = "release_v2"
+    with (
+        TemporaryDirectory() as directory,
+        closing(SqliteDb(db_file=f"{directory}/learning.db")) as db,
+    ):
+        devops_engineer = Agent(
+            name="DevOps Engineer",
+            model="openai:gpt-6.1-terra",
+            role="Plan staging and rollout steps.",
+        )
+        security_reviewer = Agent(
+            name="Security Reviewer",
+            model="openai:gpt-6.1-terra",
+            role="Review the release checklist.",
+        )
+        learning = LearningMachine(
+            user_profile=UserProfileConfig(),
+            session_context=SessionContextConfig(enable_planning=True),
+        )
+        team = Team(
+            name="Release Team",
+            model="openai:gpt-6.1-terra",
+            members=[devops_engineer, security_reviewer],
+            db=db,
+            learning=learning,
+            instructions="""\
+Use the engineers' recommendations to suggest one next step.
+Only mark steps complete when the user confirms them. Do not perform a deployment.
+""",
+        )
 
-    # Turn 1: Define the release goal
-    print("\n" + "=" * 60)
-    print("TURN 1: Define release goal")
-    print("=" * 60 + "\n")
-
-    team.print_response(
-        "I'm Diana, release manager. We need to deploy v2.0 to production. "
-        "Give me a 3-step release checklist covering infra, security, and rollout.",
-        user_id=user_id,
-        session_id=session_id,
-        stream=True,
-    )
-
-    lm = team.learning_machine
-    print("\n--- Session Context ---")
-    lm.session_context_store.print(session_id=session_id)
-
-    # Turn 2: Complete first step
-    print("\n" + "=" * 60)
-    print("TURN 2: Infrastructure ready")
-    print("=" * 60 + "\n")
-
-    team.print_response(
-        "Infrastructure is ready - staging tests passed. "
-        "What security checks should we run before proceeding?",
-        user_id=user_id,
-        session_id=session_id,
-        stream=True,
-    )
-
-    print("\n--- Updated Session Context ---")
-    lm.session_context_store.print(session_id=session_id)
-
-    # Turn 3: Final step
-    print("\n" + "=" * 60)
-    print("TURN 3: Security cleared, ready for rollout")
-    print("=" * 60 + "\n")
-
-    team.print_response(
-        "Security review passed. What's the recommended rollout strategy?",
-        user_id=user_id,
-        session_id=session_id,
-        stream=True,
-    )
-
-    print("\n--- Final Session Context ---")
-    lm.session_context_store.print(session_id=session_id)
+        user_id = "diana"
+        session_id = "release"
+        for message in (
+            "I'm Diana. Plan our v2 launch in three steps. Check staging, review security and roll out.",
+            "Staging passed. What should our security review cover?",
+            "The security review passed. How should we roll out?",
+        ):
+            print(message)
+            result = team.run(message, user_id=user_id, session_id=session_id)
+            result.raise_for_status()
+            print(result.content)
+            saved = learning.recall(user_id=user_id, session_id=session_id)
+            context = saved.get("session_context")
+            print(context.get_context_text() if context else "No session summary yet.")

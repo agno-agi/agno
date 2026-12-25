@@ -1,76 +1,63 @@
-"""
-Team Learning: Agentic Mode
-===========================
-Team decides when to update user memory using tools.
+"""Let a team choose when to save product milestones with a memory tool."""
 
-In agentic mode:
-- Learning is NOT automatic after each response
-- Team has tools to explicitly save/update memories
-- More control over what gets stored
-"""
+from contextlib import closing
+from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
-from agno.db.postgres import PostgresDb
-from agno.learn.config import LearningMode
-from agno.learn.machine import LearningMachine
-from agno.models.openai import OpenAIResponses
+from agno.db.sqlite import SqliteDb
+from agno.learn import (
+    LearningMachine,
+    LearningMode,
+    UserMemoryConfig,
+    UserProfileConfig,
+)
 from agno.team import Team
 
-db = PostgresDb(db_url="postgresql+psycopg://ai:ai@localhost:5532/ai")
-
-planner = Agent(
-    name="Planner",
-    model=OpenAIResponses(id="gpt-5.2"),
-    role="Create project plans and timelines.",
-)
-
-executor = Agent(
-    name="Executor",
-    model=OpenAIResponses(id="gpt-5.2"),
-    role="Execute tasks and track progress.",
-)
-
-team = Team(
-    name="Project Team",
-    model=OpenAIResponses(id="gpt-5.2"),
-    members=[planner, executor],
-    db=db,
-    learning=LearningMachine(
-        db=db,
-        user_profile=True,
-        user_memory=LearningMode.AGENTIC,
-    ),
-    markdown=True,
-    show_members_responses=True,
-)
-
 if __name__ == "__main__":
-    user_id = "agentic_test@example.com"
+    with (
+        TemporaryDirectory() as directory,
+        closing(SqliteDb(db_file=f"{directory}/learning.db")) as db,
+    ):
+        planner = Agent(
+            name="Planner", model="openai:gpt-6.1-terra", role="Draft a launch plan."
+        )
+        coordinator = Agent(
+            name="Coordinator",
+            model="openai:gpt-6.1-terra",
+            role="Check the order of milestones.",
+        )
+        learning = LearningMachine(
+            user_profile=UserProfileConfig(),
+            user_memory=UserMemoryConfig(mode=LearningMode.AGENTIC),
+        )
+        team = Team(
+            name="Project Team",
+            model="openai:gpt-6.1-terra",
+            members=[planner, coordinator],
+            db=db,
+            learning=learning,
+            instructions="""\
+Use update_user_memory when asked to save launch dates.
+Give the planner the saved milestones and ask the coordinator to check their order.
+""",
+        )
 
-    print("\n" + "=" * 60)
-    print("SESSION 1: Team uses tools to save important context")
-    print("=" * 60 + "\n")
+        user_id = "launch"
 
-    team.print_response(
-        "I'm launching a new product next month. Key dates: "
-        "beta on March 15, marketing push on March 20, GA on April 1. "
-        "Please save these important dates.",
-        user_id=user_id,
-        session_id="agentic_session_1",
-        stream=True,
-    )
-
-    lm = team.learning_machine
-    print("\n--- Saved Memories (Agentic) ---")
-    lm.user_memory_store.print(user_id=user_id)
-
-    print("\n" + "=" * 60)
-    print("SESSION 2: Recall saved context")
-    print("=" * 60 + "\n")
-
-    team.print_response(
-        "What are my upcoming launch milestones?",
-        user_id=user_id,
-        session_id="agentic_session_2",
-        stream=True,
-    )
+        for session_id, message in (
+            (
+                "introduction",
+                "I'm Sam. Save these launch dates. Beta on March 15, marketing on March 20 and release on April 1.",
+            ),
+            ("follow-up", "What milestones did we agree on? Give me a timeline."),
+        ):
+            print(message)
+            result = team.run(message, user_id=user_id, session_id=session_id)
+            result.raise_for_status()
+            print(result.content)
+            saved = learning.recall(user_id=user_id, session_id=session_id)
+            print("Tools used", [tool.tool_name for tool in result.tools or []])
+            memories = saved.get("user_memory")
+            print(
+                memories.get_memories_text() if memories else "No memories saved yet."
+            )

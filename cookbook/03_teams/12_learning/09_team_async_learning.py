@@ -1,71 +1,73 @@
-"""
-Team Learning: Async Mode
-=========================
-Demonstrates Team learning with async database operations.
-
-Uses AsyncPostgresDb for non-blocking database access.
-"""
+"""Extract and recall a reader profile using asynchronous PostgreSQL operations."""
 
 import asyncio
+import os
+from uuid import uuid4
 
 from agno.agent import Agent
-from agno.db.postgres import AsyncPostgresDb
-from agno.models.openai import OpenAIResponses
 from agno.team import Team
 
-db = AsyncPostgresDb(db_url="postgresql+psycopg://ai:ai@localhost:5532/ai")
 
-researcher = Agent(
-    name="Researcher",
-    model=OpenAIResponses(id="gpt-5.2"),
-    role="Research topics thoroughly.",
-)
+async def main() -> None:
+    from agno.db.postgres import AsyncPostgresDb
 
-summarizer = Agent(
-    name="Summarizer",
-    model=OpenAIResponses(id="gpt-5.2"),
-    role="Create concise summaries.",
-)
+    db_url = os.getenv("COOKBOOK_DB_URL")
+    if not db_url:
+        raise SystemExit("Set COOKBOOK_DB_URL to a disposable PostgreSQL database.")
+    db = AsyncPostgresDb(db_url=db_url)
+    try:
+        researcher = Agent(
+            name="Researcher",
+            model="openai:gpt-6.1-terra",
+            role="Explain distributed systems.",
+        )
+        summarizer = Agent(
+            name="Summarizer",
+            model="openai:gpt-6.1-terra",
+            role="Adapt technical summaries for the reader.",
+        )
+        team = Team(
+            name="Research Team",
+            model="openai:gpt-6.1-terra",
+            members=[researcher, summarizer],
+            db=db,
+            learning=True,
+            instructions="""\
+Ask the researcher for an example and the summarizer for a short explanation.
+Use the reader's preferences when available.
+""",
+        )
 
-team = Team(
-    name="Research Team",
-    model=OpenAIResponses(id="gpt-5.2"),
-    members=[researcher, summarizer],
-    db=db,
-    learning=True,
-    markdown=True,
-)
+        user_id = f"reader-{uuid4().hex}"
 
-
-async def main():
-    user_id = "async_test@example.com"
-
-    print("\n" + "=" * 60)
-    print("SESSION 1: Async learning extraction")
-    print("=" * 60 + "\n")
-
-    await team.aprint_response(
-        "I'm a backend engineer interested in distributed systems. "
-        "I prefer deep technical content with architecture diagrams.",
-        user_id=user_id,
-        session_id="async_session_1",
-        stream=True,
-    )
-
-    lm = team.learning_machine
-    print("\n--- Extracted Profile (Async) ---")
-    lm.user_profile_store.print(user_id=user_id)
-
-    print("\n" + "=" * 60)
-    print("SESSION 2: Async recall in new session")
-    print("=" * 60 + "\n")
-
-    await team.aprint_response(
-        "Based on my background, explain consensus algorithms.",
-        user_id=user_id,
-        session_id="async_session_2",
-        stream=True,
-    )
+        for session_id, message in (
+            (
+                f"{user_id}-0",
+                "I'm Lee, a backend engineer. I prefer technical explanations with simple diagrams.",
+            ),
+            (
+                f"{user_id}-1",
+                "Explain consensus algorithms for someone with my background.",
+            ),
+        ):
+            print(message)
+            result = await team.arun(message, user_id=user_id, session_id=session_id)
+            result.raise_for_status()
+            print(result.content)
+            learning = team.learning_machine
+            if learning is None:
+                raise RuntimeError("Team learning requires a database.")
+            saved = await learning.arecall(user_id=user_id, session_id=session_id)
+            profile = saved.get("user_profile")
+            print("Saved profile", profile.to_dict() if profile else "No profile yet.")
+            memories = saved.get("user_memory")
+            print(
+                memories.get_memories_text()
+                if memories
+                else "No saved preferences yet."
+            )
+    finally:
+        await db.close()
 
 
 if __name__ == "__main__":

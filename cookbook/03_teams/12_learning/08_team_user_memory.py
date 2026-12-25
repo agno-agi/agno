@@ -1,68 +1,61 @@
-"""
-Team Learning: User Memory
-==========================
-Team learns observations and context about the user across sessions.
+"""Recall a business constraint before recommending a metric."""
 
-User memory captures:
-- Observations about the user's situation
-- Context from conversations
-- Patterns in user behavior
-"""
+from contextlib import closing
+from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
-from agno.db.postgres import PostgresDb
-from agno.models.openai import OpenAIResponses
+from agno.db.sqlite import SqliteDb
+from agno.learn import LearningMachine, LearningMode, UserMemoryConfig
 from agno.team import Team
 
-db = PostgresDb(db_url="postgresql+psycopg://ai:ai@localhost:5532/ai")
-
-analyst = Agent(
-    name="Analyst",
-    model=OpenAIResponses(id="gpt-5.2"),
-    role="Analyze data and provide insights.",
-)
-
-advisor = Agent(
-    name="Advisor",
-    model=OpenAIResponses(id="gpt-5.2"),
-    role="Provide strategic recommendations.",
-)
-
-team = Team(
-    name="Strategy Team",
-    model=OpenAIResponses(id="gpt-5.2"),
-    members=[analyst, advisor],
-    db=db,
-    learning=True,
-    markdown=True,
-)
-
 if __name__ == "__main__":
-    user_id = "memory_test@example.com"
+    with (
+        TemporaryDirectory() as directory,
+        closing(SqliteDb(db_file=f"{directory}/learning.db")) as db,
+    ):
+        analyst = Agent(
+            name="Analyst",
+            model="openai:gpt-6.1-terra",
+            role="Identify relevant business metrics.",
+        )
+        advisor = Agent(
+            name="Advisor",
+            model="openai:gpt-6.1-terra",
+            role="Suggest a follow-up experiment.",
+        )
+        learning = LearningMachine(
+            user_memory=UserMemoryConfig(mode=LearningMode.ALWAYS)
+        )
+        team = Team(
+            name="Strategy Team",
+            model="openai:gpt-6.1-terra",
+            members=[analyst, advisor],
+            db=db,
+            learning=learning,
+            instructions="""\
+Use the analyst's findings to explain one metric.
+Ask the advisor for an experiment that addresses the user's constraint.
+""",
+        )
 
-    print("\n" + "=" * 60)
-    print("SESSION 1: Share context about current situation")
-    print("=" * 60 + "\n")
+        user_id = "founder"
 
-    team.print_response(
-        "We're preparing for a Series A raise. Our MRR is $50K, growing 15% month-over-month. "
-        "Main challenge is our CAC is too high relative to LTV.",
-        user_id=user_id,
-        session_id="memory_session_1",
-        stream=True,
-    )
-
-    lm = team.learning_machine
-    print("\n--- Extracted Memories ---")
-    lm.user_memory_store.print(user_id=user_id)
-
-    print("\n" + "=" * 60)
-    print("SESSION 2: Follow up (team should remember context)")
-    print("=" * 60 + "\n")
-
-    team.print_response(
-        "Given what you know about our situation, what metrics should we focus on improving?",
-        user_id=user_id,
-        session_id="memory_session_2",
-        stream=True,
-    )
+        for session_id, message in (
+            (
+                "introduction",
+                "Our startup has $50,000 in monthly recurring revenue and 15% monthly growth. Customer acquisition costs are too high. What should we investigate?",
+            ),
+            (
+                "follow-up",
+                "Which metric should we improve first, and what experiment would you run?",
+            ),
+        ):
+            print(message)
+            result = team.run(message, user_id=user_id, session_id=session_id)
+            result.raise_for_status()
+            print(result.content)
+            saved = learning.recall(user_id=user_id, session_id=session_id)
+            memories = saved.get("user_memory")
+            print(
+                memories.get_memories_text() if memories else "No memories saved yet."
+            )

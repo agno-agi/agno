@@ -1,39 +1,54 @@
-# Team Learning
+# Team learning
 
-Choose which information a team keeps across sessions and when it saves new information.
+Share a fact in one session. Start a new one with the same user ID and inspect what the team remembered. The release plan keeps one session throughout so you can follow its progress.
 
-## Prerequisites
+## Start with automatic learning
 
-Run `./scripts/demo_setup.sh` from the repository root and set `OPENAI_API_KEY`. Model and embedding requests can incur charges. The examples use PostgreSQL (`./cookbook/scripts/run_pgvector.sh`) and retain data between runs, except for example 05.
+Run `./scripts/demo_setup.sh` from the repository root and set `OPENAI_API_KEY` privately. Model requests, including delegation and learning, can incur charges. Use fictional input. The team may make different decisions each time it runs.
 
-## Review a launch with saved lessons
+These eight examples use a temporary SQLite file. The team and its learning stores share the file for the duration of the script. The script removes it on exit.
 
-[Team learned knowledge](05_team_learned_knowledge.py) uses in-memory sessions and a temporary LanceDB index. No database service is required. The first two sessions ask the team to save operating practices. Check the printed lessons before the third session asks the two engineers to review a launch.
+```bash
+uv pip install --python .venvs/demo/bin/python openai sqlalchemy
+.venvs/demo/bin/python cookbook/03_teams/12_learning/01_team_always_learn.py
+.venvs/demo/bin/python cookbook/03_teams/12_learning/02_team_configured_learning.py
+.venvs/demo/bin/python cookbook/03_teams/12_learning/03_team_entity_memory.py
+.venvs/demo/bin/python cookbook/03_teams/12_learning/04_team_session_planning.py
+.venvs/demo/bin/python cookbook/03_teams/12_learning/06_team_decision_log.py
+.venvs/demo/bin/python cookbook/03_teams/12_learning/07_team_user_profile.py
+.venvs/demo/bin/python cookbook/03_teams/12_learning/08_team_user_memory.py
+.venvs/demo/bin/python cookbook/03_teams/12_learning/10_team_agentic_learning.py
+```
+
+| Example | What to look for |
+| --- | --- |
+| [Automatic Learning](01_team_always_learn.py) | The team saves a name and a preference without an explicit memory request. Compare the printed profile and memories with the answer about transformers. |
+| [Configure Learning Stores](02_team_configured_learning.py) | The profile and session summary update automatically. Look for `update_user_memory` in the first turn's tools. The new session can recall the hiring target but has its own summary. |
+| [Track a Project](03_team_entity_memory.py) | The project manager and technical lead review Atlas. Compare the saved project facts before and after the scope change. Check whether the team remembers the project lead. |
+| [Track a Release Plan](04_team_session_planning.py) | All three turns reuse one session ID. Compare the saved plan and progress after each update. The example tracks a fictional rollout and performs no deployment. |
+| [Keep a Decision Log](06_team_decision_log.py) | The board recommends a database and then a cache. Each `log_decision` call records reasons and alternatives. The final printout shows recent decisions from this isolated database across both sessions. |
+| [Remember a Preferred Name](07_team_user_profile.py) | The profile store can keep a full name and a preferred name separately. Check for Marc in the second greeting. Change the preferred name to see what the team saves. |
+| [Recall a Business Constraint](08_team_user_memory.py) | The strategy team learns the founder's situation in one session. Check whether the follow-up advice addresses acquisition costs without repeating that constraint in the question. |
+| [Save Milestones with a Tool](10_team_agentic_learning.py) | The profile updates automatically. The team chooses when to call `update_user_memory` for the dates. Check for the tool name and compare the saved milestones with the timeline. |
+
+## Save operating practices
+
+[Save operating practices](05_team_learned_knowledge.py) uses in-memory sessions and a temporary LanceDB index. OpenAI embedding requests can incur additional charges. The script removes its index on exit.
 
 ```bash
 uv pip install --python .venvs/demo/bin/python openai lancedb pyarrow
 .venvs/demo/bin/python cookbook/03_teams/12_learning/05_team_learned_knowledge.py
 ```
 
-Look for PgBouncer and Kubernetes resource limits in the review. Remove the second session and compare the advice. The script removes its temporary index on exit.
+The launch review should reflect two earlier lessons, one about PgBouncer and another about resource limits. Try omitting one lesson.
 
-## Files
+## Learn with asynchronous PostgreSQL
 
-| File | Description |
-|------|-------------|
-| [01_team_always_learn.py](01_team_always_learn.py) | Capture profile details and memories automatically with `learning=True` |
-| [02_team_configured_learning.py](02_team_configured_learning.py) | Configure independent `ALWAYS` and `AGENTIC` store modes |
-| [03_team_entity_memory.py](03_team_entity_memory.py) | Track people, projects and relationships |
-| [04_team_session_planning.py](04_team_session_planning.py) | Track a multi-step goal in session context |
-| [05_team_learned_knowledge.py](05_team_learned_knowledge.py) | Save and apply operating practices across three sessions |
-| [06_team_decision_log.py](06_team_decision_log.py) | Log team decisions for later review |
-| [07_team_user_profile.py](07_team_user_profile.py) | Recall a user's profile in a second session |
-| [08_team_user_memory.py](08_team_user_memory.py) | Remember a user's business situation and constraints |
-| [09_team_async_learning.py](09_team_async_learning.py) | Store team learnings with asynchronous PostgreSQL calls |
-| [10_team_agentic_learning.py](10_team_agentic_learning.py) | Let a team decide when to update user memories |
-
-## Start with automatic learning
+[Learn with async PostgreSQL](09_team_async_learning.py) requires a disposable PostgreSQL database. Set `COOKBOOK_DB_URL` privately to its SQLAlchemy connection URL using `postgresql+psycopg://`. The example writes sessions and learning records, which remain in the database. Each run uses a fresh reader ID to avoid reusing earlier data.
 
 ```bash
-.venvs/demo/bin/python cookbook/03_teams/12_learning/01_team_always_learn.py
+uv pip install --python .venvs/demo/bin/python openai sqlalchemy "psycopg[binary]"
+.venvs/demo/bin/python cookbook/03_teams/12_learning/09_team_async_learning.py
 ```
+
+The team awaits each run and reads the saved profile and preferences with `arecall`. The second question uses a new session for the same reader. Look for a systems explanation that reflects the reader's background.
