@@ -406,3 +406,13 @@ Both development and demo interpreters ran the scripts with a temporary home dir
 **Result:** A structured response reached the hook and the model. Text-only results took the fallback path.
 
 ---
+
+### groq_mcp.py and include_tools.py
+
+**Status:** PASS (local, 2026-12-25)
+
+**Description:** Check imports in a development environment without the optional Groq package, then repeat the MCP scenarios with Groq available.
+
+**Result:** The first cold check failed because both examples imported Groq before checking configuration. Both now load it in main. The in-process replay passed with both interpreters, using a cached Groq package for development. No live model or package server was contacted.
+
+---

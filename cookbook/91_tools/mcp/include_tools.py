@@ -6,12 +6,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
-from agno.models.groq import Groq
 from agno.tools.mcp import MCPTools
 from mcp import StdioServerParameters
 
 
 async def main() -> None:
+    from agno.models.groq import Groq
+
     with TemporaryDirectory(prefix="sample project ") as folder:
         root = Path(folder).resolve()
         (root / "README.md").write_text(
