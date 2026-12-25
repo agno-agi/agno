@@ -6,20 +6,22 @@ Multi-turn conversations are persisted to Postgres and visible
 in the AgentOS UI.
 
 Requirements:
-    pip install dspy ddgs
+    pip install -e "libs/agno[os,postgres]" dspy ddgs
+    Set OPENAI_API_KEY for model calls. Check the local PostgreSQL URL below.
+    Runs can send queries to a search service and save conversation data.
 
 Usage:
     python cookbook/93_frameworks/dspy/dspy_session_agentos.py
 
 Then call the API:
     # Streaming
-    curl -X POST http://localhost:7777/agents/dspy-search/runs \\
+    curl -X POST http://localhost:7777/agents/dspy-search-agent/runs \\
         -F "message=What are the latest AI agent developments?" \\
         -F "stream=true" \\
         --no-buffer
 
     # Non-streaming
-    curl -X POST http://localhost:7777/agents/dspy-search/runs \\
+    curl -X POST http://localhost:7777/agents/dspy-search-agent/runs \\
         -F "message=What is quantum computing?" \\
         -F "stream=false"
 

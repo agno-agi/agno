@@ -5,26 +5,30 @@ A LangGraph ReAct-style agent with web search, served through
 the same AgentOS runtime used for native Agno agents.
 
 Requirements:
-    pip install langgraph langchain-openai langchain-community
+    pip install -e "libs/agno[os,postgres]" langgraph langchain-openai langchain-community ddgs
+    Set OPENAI_API_KEY for model calls. Check the local PostgreSQL URL below.
+    Runs can send queries to a search service and save conversation data.
 
 Usage:
     python cookbook/93_frameworks/langgraph/langgraph_session_agentos.py
 
 Then call the API:
     # Streaming
-    curl -X POST http://localhost:7777/agents/langgraph-search/runs \\
+    curl -X POST http://localhost:7777/agents/langgraph-search-agent/runs \\
         -F "message=What are the latest AI agent developments?" \\
         -F "stream=true" \\
         --no-buffer
 
     # Non-streaming
-    curl -X POST http://localhost:7777/agents/langgraph-search/runs \\
+    curl -X POST http://localhost:7777/agents/langgraph-search-agent/runs \\
         -F "message=What is quantum computing?" \\
         -F "stream=false"
 
     # List agents
     curl http://localhost:7777/agents
 """
+
+from functools import cache
 
 from agno.agents.langgraph import LangGraphAgent
 from agno.db.postgres import PostgresDb
@@ -35,20 +39,24 @@ from langgraph.graph import MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode
 
 # ----- Tools -----
-search_tool = DuckDuckGoSearchResults(max_results=3)
+search_tool = DuckDuckGoSearchResults(num_results=3)
 tools = [search_tool]
 
+
 # ----- Build the LangGraph with tools -----
-llm = ChatOpenAI(model="gpt-5.4").bind_tools(tools)
+@cache
+def get_model():
+    """Bind the search tool on first use and reuse the model across graph steps."""
+    return ChatOpenAI(model="gpt-5.4").bind_tools(tools)
 
 
 def chatbot(state: MessagesState):
-    return {"messages": [llm.invoke(state["messages"])]}
+    return {"messages": [get_model().invoke(state["messages"])]}
 
 
 def should_continue(state: MessagesState):
     last_message = state["messages"][-1]
-    if last_message.tool_calls:
+    if getattr(last_message, "tool_calls", None):
         return "tools"
     return "end"
 

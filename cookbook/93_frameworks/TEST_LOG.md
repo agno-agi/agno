@@ -501,3 +501,63 @@ The quickstart and server modules passed static checks only. Model responses wer
 **Result:** Replay and fork both chose the first question.
 
 ---
+
+## 25 December 2026 · Isolated AgentOS app checks
+
+Each app was imported in a fresh development and demo interpreter with
+a disposable home and working directory. In-process requests to the agent
+list and the registered agent's detail route returned HTTP 200. The run
+route was present in OpenAPI. No server port was opened. No live models,
+search services, credentials or PostgreSQL connections were used. Streaming
+and session persistence were outside these checks.
+
+### [dspy/dspy_agentos.py](dspy/dspy_agentos.py)
+
+**Status:** PASS (offline construction)
+
+**Description:** Check the ChainOfThought program and its registration.
+
+**Result:** Registered `dspy-assistant`. Development DSPy 3.5.1 created no
+cache files on import. Demo DSPy 3.3.1 initialized a disk cache under
+`~/.dspy_cache`. Setting `DSPY_CACHEDIR` redirected it to another temporary
+directory. Neither run wrote application data in the working directory.
+
+### [dspy/dspy_session_agentos.py](dspy/dspy_session_agentos.py)
+
+**Status:** PASS (offline construction and tool fixture)
+
+**Description:** Inspect the ReAct program and exercise its search formatter
+with simulated results.
+
+**Result:** The previous `dspy-search` detail URL returned 404. The documented
+ID now matches `dspy-search-agent`. The search wrapper requested up to three
+results and handled both a sample and an empty list. Only the demo version
+of DSPy created cache files on import. Redirecting its cache worked. The
+PostgreSQL adapter was configured without connecting.
+
+### [langgraph/langgraph_agentos.py](langgraph/langgraph_agentos.py)
+
+**Status:** PASS (offline construction and graph)
+
+**Description:** Inspect the chatbot registration and invoke the compiled
+graph with model generation intercepted.
+
+**Result:** Registered `langgraph-chatbot` without a key or files. One
+simulated model reply passed through the chatbot node into the result.
+
+### [langgraph/langgraph_session_agentos.py](langgraph/langgraph_session_agentos.py)
+
+**Status:** Missing optional dependency in both environments. PASS offline
+with the dependency supplied from a local cache.
+
+**Description:** Both environments lacked `langchain-community`. With
+version 0.4.2 on the import path, compare app construction, tool binding
+and routing before and after the change.
+
+**Result:** The previous app required a key on import. Its `langgraph-search`
+detail URL returned 404. The updated app exposed `langgraph-search-agent`
+without credentials and checked for a key only on first model use. With a
+placeholder key and intercepted generation and search, both graph steps
+reused one model. The search wrapper received the requested limit of three
+instead of the previous four. A message without tool calls ended the branch.
+The PostgreSQL adapter was configured without connecting.

@@ -90,25 +90,40 @@ export ANTHROPIC_API_KEY=sk-ant-...
 export OPENAI_API_KEY=sk-...
 ```
 
-Run any of the examples:
+From the repository root, start the combined example in a disposable
+working directory. The Claude examples preapprove `Read`, `Edit` and
+`Bash` through `allowed_tools`. This setting does not restrict the
+available tools. Use an isolated development environment with only test
+data and the credentials needed for this example. Keep the API local.
 
 ```bash
-python cookbook/93_frameworks/00_quickstart/multi_framework_agentos.py
+repo_root="$PWD"
+demo_dir="$(mktemp -d)"
+(
+  cd "${demo_dir:?}" || exit 1
+  printf 'print("Hello from the demo")\n' > hello.py
+  AGENT_OS_HOST=127.0.0.1 AGENT_OS_PORT=7777 \
+    python "$repo_root/cookbook/93_frameworks/00_quickstart/multi_framework_agentos.py"
+)
 ```
 
-The AgentOS UI is at <http://localhost:7777>. To list agents over HTTP:
+The database and traces can contain private prompts, tool results and
+answers. They remain in `tmp/agentos.db` under `$demo_dir` after the
+process stops. Check the registered agents from a second terminal.
 
 ```bash
-curl http://localhost:7777/agents
+curl http://127.0.0.1:7777/agents
 ```
 
-To run an agent:
+Ask the Agno agent to list the files. Look for `hello.py` in the answer.
 
 ```bash
-curl -X POST http://localhost:7777/agents/agno-agent/runs \
+curl -X POST http://127.0.0.1:7777/agents/agno-agent/runs \
     -F "message=List the Python files in this directory" \
     -F "stream=true" --no-buffer
 ```
+
+Stop the server with Ctrl+C in the first terminal.
 
 ## Where to Go Next
 
