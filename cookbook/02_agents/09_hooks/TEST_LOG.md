@@ -1,5 +1,39 @@
 # Test Log -- 09_hooks
 
+## 25 December 2026 · Local execution
+
+Development and demo interpreters ran these examples in isolated directories. Model and external service responses were simulated. No live provider behavior was tested.
+
+### message_history_hooks.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/02_agents/09_hooks/message_history_hooks.py` from the repository root.
+
+**Result:** Both hooks saw the same system, user and assistant roles. The post-hook also saw the result that reached the next model request.
+
+---
+
+### stream_hook.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/02_agents/09_hooks/stream_hook.py` from the repository root.
+
+**Result:** The async post-hook printed the complete summary once. A direct call without recipient metadata printed nothing.
+
+---
+
+### tool_hooks.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/02_agents/09_hooks/tool_hooks.py` from the repository root.
+
+**Result:** The argument log preceded the timing line. The next model request received the capacity of Maple.
+
+---
+
 ## Offline checks on 24 December 2026
 
 The development and demo interpreters ran each example with simulated OpenAI responses in a temporary directory. Imports made no requests. Ruff, mypy and the cookbook pattern check passed. No live API calls were made.

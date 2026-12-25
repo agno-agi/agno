@@ -1,31 +1,19 @@
-"""
-Introduction Message
-=============================
-
-Use the introduction parameter to set an initial greeting message.
-"""
+"""Read the assistant's opening greeting back from a new conversation."""
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
+from agno.db.sqlite import SqliteDb
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-agent = Agent(
-    model=OpenAIResponses(id="gpt-5.2"),
-    # The introduction is sent as the agent's first message in a conversation
-    introduction="Hello! I'm your coding assistant. I can help you write, debug, and explain code. What would you like to work on?",
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # The introduction message is available as a property
-    print("Introduction:", agent.introduction)
-    print()
-    agent.print_response(
-        "Help me write a Python function to check if a string is a palindrome.",
-        stream=True,
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        db=SqliteDb(db_url="sqlite:///:memory:"),
+        introduction="Hello! I'm your Python tutor. What would you like to build?",
+        add_history_to_context=True,
     )
+    response = agent.run(
+        "Help me check whether a word is a palindrome.", session_id="lesson"
+    )
+    response.raise_for_status()
+
+    for message in agent.get_chat_history(session_id="lesson"):
+        print(message.role, message.content)

@@ -21,7 +21,21 @@ python cookbook/02_agents/03_context_management/support_context.py
 
 For a fixed prompt, start with [the meeting notes example](../01_quickstart/agent_with_instructions.py).
 
-### Time and location
+## Set the opening message
+
+[Introduction Message](introduction_message.py) · The greeting comes before the learner’s question and the model’s answer. Change the opening line and read back the conversation. The SQLite database lives in memory.
+
+```bash
+python cookbook/02_agents/03_context_management/introduction_message.py
+```
+
+[System Message](system_message.py) · Look for three bullet points and an example about cookies. Change the audience and compare the level of detail.
+
+```bash
+python cookbook/02_agents/03_context_management/system_message.py
+```
+
+## Time and location
 
 ```bash
 python cookbook/02_agents/03_context_management/instructions.py
@@ -146,8 +160,6 @@ Azure OpenAI and caching on other providers were not measured.
 - `filter_tool_calls_from_history.py` - Filter tool calls from conversation history.
 - `instructions.py` - Add the current UTC time to the agent context.
 - `instructions_with_state.py` - Dynamic instructions using session state.
-- `introduction_message.py` - Set an initial greeting message for the agent.
-- `system_message.py` - Customize the agent's system message and role.
 - `datetime_format.py` - Customize the datetime format injected into agent context.
 
 ## Prerequisites

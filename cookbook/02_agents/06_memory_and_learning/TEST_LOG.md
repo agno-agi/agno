@@ -1,5 +1,19 @@
 # Test Log -- 06_memory_and_learning
 
+## 25 December 2026 · Local execution
+
+Development and demo interpreters ran these examples in isolated directories. Model and external service responses were simulated. No live provider behavior was tested.
+
+### learning_machine.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/02_agents/06_memory_and_learning/learning_machine.py` from the repository root.
+
+**Result:** The profile tool saved Alex. A second session received the saved name without a previous response ID. Both runs started with fresh SQLite storage.
+
+---
+
 ## 25 December 2026 · Agent guide checks
 
 The development and demo interpreters imported the listed scripts without credentials, stdout or working-directory changes. Tests ran in temporary directories with network access blocked and simulated provider replies. Live model behavior and external data remain unverified.

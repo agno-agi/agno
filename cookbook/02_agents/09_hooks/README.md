@@ -50,6 +50,22 @@ python cookbook/02_agents/09_hooks/pre_hook_input.py
 
 Run `python cookbook/02_agents/09_hooks/session_state_hooks.py` with `agno`, `openai` and `OPENAI_API_KEY`. Before each answer a second agent extracts topics from the new question. The hook adds new topics to the same in-memory session. Compare the list after each answer, then change the second question. Starting the script again clears the list. Each question makes two model requests and can incur charges.
 
-## More hooks
+## Inspect tool calls and streamed answers
 
-Explore [message history](message_history_hooks.py), [stream events](stream_hook.py) and [tool calls](tool_hooks.py).
+[Message History Hooks](message_history_hooks.py) · Compare the two lists. The post-hook can read the tool result before the tool message appears in the history. Try asking about another city. The weather data is fictional.
+
+```bash
+python cookbook/02_agents/09_hooks/message_history_hooks.py
+```
+
+[Stream Hook](stream_hook.py) · Look for one local preview with the final summary. Remove the recipient metadata to skip it. No email is sent.
+
+```bash
+python cookbook/02_agents/09_hooks/stream_hook.py
+```
+
+[Tool Hooks](tool_hooks.py) · The first hook logs the argument names. The second prints the time spent on the local lookup. Try Oak and compare the seat count.
+
+```bash
+python cookbook/02_agents/09_hooks/tool_hooks.py
+```

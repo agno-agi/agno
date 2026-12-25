@@ -1,33 +1,18 @@
-"""
-Response As Variable
-=============================
+"""Use a completed response as the subject line of a draft email."""
 
-Response As Variable.
-"""
-
-from typing import Iterator  # noqa
-from rich.pretty import pprint
 from agno.agent import Agent, RunOutput
-from agno.models.openai import OpenAIResponses
-from agno.tools.yfinance import YFinanceTools
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
 agent = Agent(
-    model=OpenAIResponses(id="gpt-5.2"),
-    tools=[YFinanceTools()],
-    instructions=["Use tables where possible"],
-    markdown=True,
+    model="openai:gpt-6.1-terra",
+    instructions="""\
+Write a subject line of at most eight words.
+Return just the subject line without a prefix or quotes.
+""",
 )
 
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    run_response: RunOutput = agent.run("What is the stock price of NVDA")
-    pprint(run_response)
-
-    # run_response_strem: Iterator[RunOutputEvent] = agent.run("What is the stock price of NVDA", stream=True)
-    # for response in run_response_strem:
-    #     pprint(response)
+    body = "Friday's workshop has moved to the library. We still start at 10 am."
+    response: RunOutput = agent.run(body)
+    response.raise_for_status()
+    print("Subject:", response.content)
+    print(body)

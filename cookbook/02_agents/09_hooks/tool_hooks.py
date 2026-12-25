@@ -1,52 +1,38 @@
-"""
-Tool Hooks
-=============================
+"""Log and time a local lookup using two tool hooks."""
 
-Use tool_hooks to add middleware that wraps every tool call.
-
-Tool hooks act as middleware: each hook receives the tool name, arguments,
-and a next_func callback. The hook must call next_func(**args) to continue
-the chain, and can inspect or modify args before and the result after.
-"""
-
-import time
+from time import perf_counter
+from typing import Callable
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
-from agno.tools.websearch import WebSearchTools
 
 
-def timing_hook(function_name: str, func: callable, args: dict):
-    """Measure and print the execution time of each tool call."""
-    start = time.time()
-    result = func(**args)
-    elapsed = time.time() - start
-    print(f"[timing_hook] {function_name} took {elapsed:.3f}s")
-    return result
+def room_capacity(room: str) -> str:
+    """Look up seating capacity in a sample venue."""
+    rooms = {"Oak": 18, "Maple": 40}
+    return f"{room} seats {rooms[room]}." if room in rooms else "Unknown room."
 
 
-def logging_hook(function_name: str, func: callable, args: dict):
-    """Log the tool name and arguments before execution."""
-    print(f"[logging_hook] Calling {function_name} with args: {list(args.keys())}")
+def logging_hook(function_name: str, func: Callable, args: dict):
+    """Log the argument names before forwarding the call."""
+    print("Calling", function_name, "with", list(args))
     return func(**args)
 
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
+def timing_hook(function_name: str, func: Callable, args: dict):
+    """Time the call and pass its result back to the agent."""
+    start = perf_counter()
+    result = func(**args)
+    print(f"{function_name} took {perf_counter() - start:.6f} seconds")
+    return result
+
+
 agent = Agent(
-    model=OpenAIResponses(id="gpt-5.2"),
-    tools=[WebSearchTools()],
-    # Hooks are applied to every tool call in middleware order
+    model="openai:gpt-6.1-terra",
+    tools=[room_capacity],
     tool_hooks=[logging_hook, timing_hook],
-    markdown=True,
 )
 
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
     agent.print_response(
-        "What is the current population of Tokyo?",
-        stream=True,
+        "Look up the capacity of Maple. Can it seat 24 people?", stream=True
     )

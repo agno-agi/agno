@@ -8,6 +8,14 @@ From the repository root, run `./scripts/demo_setup.sh` and set `OPENAI_API_KEY`
 uv pip install --python .venvs/demo/bin/python openai lancedb pyarrow pyyaml
 ```
 
+## Search two articles locally
+
+[Custom Retriever](custom_retriever.py) · The retriever prints article titles as it searches. Look for Python Basics. Try Rust, then a language missing from the list. The example uses no embedding service or vector database.
+
+```bash
+.venvs/demo/bin/python cookbook/02_agents/07_knowledge/custom_retriever.py
+```
+
 ## Compare two ways to retrieve the same recipe
 
 [Agentic RAG](agentic_rag.py) gives the agent a search tool. [Traditional RAG](traditional_rag.py) attaches the recipe to the first request and disables the tool.

@@ -16,6 +16,34 @@ python cookbook/02_agents/05_state_and_session/session_state_basic.py
 
 See the [state guides](../../99_docs/state/) for changing a profile at run time and replacing saved state.
 
+## Inspect and edit a shopping list
+
+[Session State Events](session_state_events.py) · Compare the answer with the shopping list in the final event. Change a grocery and rerun. The in-memory SQLite database starts empty each time.
+
+```bash
+python cookbook/02_agents/05_state_and_session/session_state_events.py
+```
+
+[Update Session State](session_state_manual_update.py) · The first turn adds milk and eggs. Python adds chocolate. Check the stored list before asking the agent to read it back. Change the extra grocery. The database lives in memory.
+
+```bash
+python cookbook/02_agents/05_state_and_session/session_state_manual_update.py
+```
+
+## Inspect and edit a shopping list
+
+[Session State Events](session_state_events.py) · Compare the answer with the shopping list in the final event. Change a grocery and rerun. The in-memory SQLite database starts empty each time.
+
+```bash
+python cookbook/02_agents/05_state_and_session/session_state_events.py
+```
+
+[Update Session State](session_state_manual_update.py) · The first turn adds milk and eggs. Python adds chocolate. Check the stored list before asking the agent to read it back. Change the extra grocery. The database lives in memory.
+
+```bash
+python cookbook/02_agents/05_state_and_session/session_state_manual_update.py
+```
+
 ## Find a past conversation
 
 Set `OPENAI_API_KEY` and use the [demo environment](../../../scripts/demo_setup.sh). Each example makes paid model requests. Both use SQLite in memory and discard the sample notes on exit.
@@ -31,8 +59,6 @@ Set `OPENAI_API_KEY` and use the [demo environment](../../../scripts/demo_setup.
 
 ## More examples
 - [Session metadata](metadata_resolution.py) shows which metadata wins when settings overlap.
-- `session_state_events.py` - Session state change events.
-- `session_state_manual_update.py` - Manually update session state.
 - `search_chat_history_corrections.py` - A value corrected mid-session: the search shows both turns and the agent uses the later one.
 
 ## Prerequisites

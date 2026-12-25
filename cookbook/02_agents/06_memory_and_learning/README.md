@@ -17,10 +17,10 @@ python cookbook/02_agents/06_memory_and_learning/memory_manager.py
 
 [The memory manager](memory_manager.py) uses an in-memory SQLite database. Look for a saved preference, then a reply from a different session. The agent decides when to call its memory tool. The database closes at the end of the script. OpenAI receives the sample preference and questions. Answer and memory requests can incur charges.
 
-## Prerequisites
-- Load environment variables with `direnv allow` (including `OPENAI_API_KEY`).
-- Create the demo environment with `./scripts/demo_setup.sh`, then run cookbooks with `.venvs/demo/bin/python`.
-- Some examples require optional local services (for example pgvector) or provider-specific API keys.
+## Recall a name across sessions
 
-## Run
-- `.venvs/demo/bin/python cookbook/02_agents/06_memory_and_learning/<file>.py`
+[Learning Machine](learning_machine.py) · Look for Alex in the saved profile, then check the reply in a fresh session for the same user. Try another nickname. The agent decides whether to call the profile tool. The in-memory SQLite database is discarded on exit.
+
+```bash
+python cookbook/02_agents/06_memory_and_learning/learning_machine.py
+```

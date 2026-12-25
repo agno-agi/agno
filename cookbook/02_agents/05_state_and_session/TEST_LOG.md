@@ -1,5 +1,29 @@
 # Test Log -- 05_state_and_session
 
+## 25 December 2026 · Local execution
+
+Development and demo interpreters ran these examples in isolated directories. Model and external service responses were simulated. No live provider behavior was tested.
+
+### session_state_events.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/02_agents/05_state_and_session/session_state_events.py` from the repository root.
+
+**Result:** The stream ended with the reply and all three groceries in the completed event. A second invocation started fresh.
+
+---
+
+### session_state_manual_update.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/02_agents/05_state_and_session/session_state_manual_update.py` from the repository root.
+
+**Result:** The second request included chocolate in the state instructions. The before and after values matched the two SQLite reads on both runs.
+
+---
+
 ## 25 December 2026 · Agent guide checks
 
 The development and demo interpreters imported the listed scripts without credentials, stdout or working-directory changes. Tests ran in temporary directories with network access blocked and simulated provider replies. Live model behavior and external data remain unverified.

@@ -1,49 +1,34 @@
-"""
-Message History Hooks
-=============================
-
-Access the current run's message history inside tool pre/post hooks
-via run_context.messages.
-"""
+"""Inspect the messages available before and after a weather tool runs."""
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIChat
-from agno.run.base import RunContext
+from agno.run import RunContext
 from agno.tools import FunctionCall, tool
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
+
+def before(run_context: RunContext, fc: FunctionCall) -> None:
+    roles = [message.role for message in run_context.messages or []]
+    print("Before", fc.function.name, roles)
 
 
-def pre_hook(run_context: RunContext, fc: FunctionCall):
-    msgs = run_context.messages
-    count = len(msgs) if msgs else 0
-    print(f"[pre-hook] {fc.function.name} - {count} messages in run")
+def after(run_context: RunContext, fc: FunctionCall) -> None:
+    roles = [message.role for message in run_context.messages or []]
+    print("After", fc.function.name, roles, "Result:", fc.result)
 
 
-def post_hook(run_context: RunContext, fc: FunctionCall):
-    msgs = run_context.messages
-    count = len(msgs) if msgs else 0
-    print(
-        f"[post-hook] {fc.function.name} returned '{fc.result}' - {count} messages in run"
-    )
-
-
-@tool(pre_hook=pre_hook, post_hook=post_hook)
+@tool(pre_hook=before, post_hook=after)
 def get_weather(city: str) -> str:
-    """Get the current weather for a city."""
-    return f"Sunny, 72F in {city}"
+    """Return a sample weather report."""
+    return f"Sunny and 72 F in {city}"
 
 
 agent = Agent(
-    model=OpenAIChat(id="gpt-5.6-luna"),
+    model="openai:gpt-6.1-terra",
     tools=[get_weather],
-    instructions=["Use the tools to help the user."],
+    instructions="""\
+Use get_weather for the requested city.
+Suggest what to pack based on that sample report.
+""",
 )
 
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    agent.print_response("What is the weather in San Francisco?")
+    agent.print_response("What should I pack for a day in San Francisco?", stream=True)

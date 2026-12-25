@@ -1,49 +1,38 @@
-"""
-Learning Machine
-=============================
-
-Learning Machine.
-"""
+"""Save a preferred name and ask for it again in a new session."""
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.learn import LearningMachine, LearningMode, UserProfileConfig
-from agno.models.openai import OpenAIResponses
-
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-agent_db = SqliteDb(db_file="tmp/agents.db")
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-agent = Agent(
-    name="Learning Agent",
-    model=OpenAIResponses(id="gpt-5.2"),
-    db=agent_db,
-    learning=LearningMachine(
-        user_profile=UserProfileConfig(mode=LearningMode.AGENTIC),
-    ),
-    markdown=True,
+from agno.learn import (
+    LearningMachine,
+    LearningMode,
+    UserProfileConfig,
+    UserProfileStore,
 )
 
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    user_id = "learning-demo-user"
-
-    agent.print_response(
-        "My name is Alex, and I prefer concise responses.",
-        user_id=user_id,
-        session_id="learning_session_1",
-        stream=True,
+    learning = LearningMachine(
+        user_profile=UserProfileConfig(mode=LearningMode.AGENTIC),
     )
-
-    agent.print_response(
-        "What do you remember about me?",
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        db=SqliteDb(db_url="sqlite:///:memory:"),
+        learning=learning,
+    )
+    user_id = "workshop-guest"
+    first = agent.run(
+        "My name is Alexandra. Please save Alex as my preferred name.",
         user_id=user_id,
-        session_id="learning_session_2",
+        session_id="registration",
+    )
+    first.raise_for_status()
+
+    store = learning.user_profile_store
+    if not isinstance(store, UserProfileStore) or not store.get(user_id=user_id):
+        raise RuntimeError("The agent did not save a profile.")
+    store.print(user_id=user_id)
+    agent.print_response(
+        "What should my name badge say?",
+        user_id=user_id,
+        session_id="arrival",
         stream=True,
     )

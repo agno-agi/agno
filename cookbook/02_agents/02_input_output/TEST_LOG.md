@@ -1,5 +1,59 @@
 # Test Log -- 02_input_output
 
+## 25 December 2026 · Local execution
+
+Development and demo interpreters ran these examples in isolated directories. Model and external service responses were simulated. No live provider behavior was tested.
+
+### expected_output.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/02_agents/02_input_output/expected_output.py` from the repository root.
+
+**Result:** The formatting request reached the model instructions separately from the question. This checks the hint, not compliance by a live model.
+
+---
+
+### input_formats.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/02_agents/02_input_output/input_formats.py` from the repository root.
+
+**Result:** The Responses request contained `input_text` followed by `input_image` with the original URL. No image was fetched.
+
+---
+
+### response_as_variable.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/02_agents/02_input_output/response_as_variable.py` from the repository root.
+
+**Result:** A successful response supplied the subject and the unchanged body followed it. No email service was used.
+
+---
+
+### save_to_file.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/02_agents/02_input_output/save_to_file.py` from the repository root.
+
+**Result:** Two runs produced distinct files. Both matched their replies, including an accented character.
+
+---
+
+### streaming.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/02_agents/02_input_output/streaming.py` from the repository root.
+
+**Result:** A simulated streaming response reached the terminal. The request enabled streaming.
+
+---
+
 ## 25 December 2026 · Agent guide checks
 
 The development and demo interpreters imported the listed scripts without credentials, stdout or working-directory changes. Tests ran in temporary directories with network access blocked and simulated provider replies. Live model behavior and external data remain unverified.

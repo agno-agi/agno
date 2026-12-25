@@ -1,27 +1,11 @@
-"""
-Streaming
-=============================
-
-Demonstrates streaming agent responses token by token.
-"""
+"""Display a response as it arrives."""
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-agent = Agent(
-    model=OpenAIResponses(id="gpt-5.2"),
-    markdown=True,
-)
+agent = Agent(model="openai:gpt-6.1-terra")
 
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # Stream the response token by token
     agent.print_response(
-        "Explain the difference between concurrency and parallelism.",
+        "Explain concurrency and parallelism using a restaurant kitchen.",
         stream=True,
     )

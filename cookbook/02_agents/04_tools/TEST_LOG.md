@@ -1,5 +1,39 @@
 # Test Log -- 04_tools
 
+## 25 December 2026 · Local execution
+
+Development and demo interpreters ran these examples in isolated directories. Model and external service responses were simulated. No live provider behavior was tested.
+
+### 01_callable_tools.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/02_agents/04_tools/01_callable_tools.py` from the repository root.
+
+**Result:** Only the organizer received `room_setup`. The scheduled time and table arrangement reached the model through local tool results.
+
+---
+
+### 02_session_state_tools.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/02_agents/04_tools/02_session_state_tools.py` from the repository root.
+
+**Result:** The requests exposed only the greeting tool for arrival and only the farewell tool for departure. Both returned messages for Alice.
+
+---
+
+### 04_tools_with_literal_type_param.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/02_agents/04_tools/04_tools_with_literal_type_param.py` from the repository root.
+
+**Result:** The request exposed all three sets of choices. Both preview tools ran and returned the selected settings.
+
+---
+
 ## 25 December 2026 · Guide checks
 
 Both development and demo ran in isolated directories. External requests were blocked and model responses were simulated where needed. Live services remain unverified.

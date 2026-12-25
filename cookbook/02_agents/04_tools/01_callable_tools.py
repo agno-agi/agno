@@ -1,93 +1,49 @@
-"""
-Callable Tools Factory
-======================
-Pass a function as `tools` instead of a list. The function is called
-at the start of each run, so the toolset can vary per user or session.
-
-The factory receives parameters by name via signature inspection:
-- agent: the Agent instance
-- run_context: the current RunContext (has user_id, session_id, etc.)
-- session_state: the current session state dict
-
-Results are cached per user_id (or session_id) by default.
-"""
+"""Choose which workshop details an attendee or organizer can look up."""
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
 from agno.run import RunContext
 
-# ---------------------------------------------------------------------------
-# Tools
-# ---------------------------------------------------------------------------
+
+def workshop_time() -> str:
+    """Look up the public workshop schedule."""
+    return "The workshop starts at 10 am on Friday."
 
 
-def search_web(query: str) -> str:
-    """Search the web for information."""
-    return f"Search results for: {query}"
-
-
-def search_internal_docs(query: str) -> str:
-    """Search internal documentation (admin only)."""
-    return f"Internal doc results for: {query}"
-
-
-def get_account_balance(account_id: str) -> str:
-    """Get account balance (finance only)."""
-    return f"Balance for {account_id}: $42,000"
-
-
-# ---------------------------------------------------------------------------
-# Callable Factory
-# ---------------------------------------------------------------------------
+def room_setup() -> str:
+    """Look up the organizer's setup notes."""
+    return "Arrange six tables with four chairs each."
 
 
 def tools_for_user(run_context: RunContext):
-    """Return different tools based on the user's role stored in session_state."""
-    role = (run_context.session_state or {}).get("role", "viewer")
-    print(f"--> Resolving tools for role: {role}")
-
-    base_tools = [search_web]
-    if role == "admin":
-        base_tools.append(search_internal_docs)
-    if role in ("admin", "finance"):
-        base_tools.append(get_account_balance)
-
-    return base_tools
+    """Use a role supplied by the application to select the tools."""
+    role = (run_context.session_state or {}).get("role", "attendee")
+    tools = [workshop_time]
+    if role == "organizer":
+        tools.append(room_setup)
+    print(role, [tool.__name__ for tool in tools])
+    return tools
 
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
 agent = Agent(
-    model=OpenAIResponses(id="gpt-5-mini"),
+    model="openai:gpt-6.1-terra",
     tools=tools_for_user,
-    instructions=[
-        "You are a helpful assistant.",
-        "Use the tools available to you to answer the user's question.",
-    ],
+    instructions="""\
+Use the available tools to look up workshop details.
+Say which details you cannot check.
+""",
 )
 
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # Run 1: viewer role - only search_web available
-    # Each user_id gets its own cached toolset
-    print("=== Run as viewer ===")
+    question = "When does the workshop start and how should we arrange the room?"
     agent.print_response(
-        "Search for recent news about AI agents",
-        user_id="viewer_user",
-        session_state={"role": "viewer"},
+        question,
+        user_id="alex",
+        session_state={"role": "attendee"},
         stream=True,
     )
-
-    # Run 2: admin role - all tools available
-    # Different user_id means the factory is called again with new context
-    print("\n=== Run as admin ===")
     agent.print_response(
-        "Search internal docs for the deployment guide and check account balance for ACC-001",
-        user_id="admin_user",
-        session_state={"role": "admin"},
+        question,
+        user_id="sam",
+        session_state={"role": "organizer"},
         stream=True,
     )

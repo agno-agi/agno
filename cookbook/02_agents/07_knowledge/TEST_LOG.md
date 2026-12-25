@@ -1,5 +1,19 @@
 # Test Log -- 07_knowledge
 
+## 25 December 2026 · Local execution
+
+Development and demo interpreters ran these examples in isolated directories. Model and external service responses were simulated. No live provider behavior was tested.
+
+### custom_retriever.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/02_agents/07_knowledge/custom_retriever.py` from the repository root.
+
+**Result:** The Python article reached the model through the knowledge tool. A direct search matched Rust regardless of case. A missing title and a zero limit returned no results.
+
+---
+
 ## 25 December 2026 · Agent guide checks
 
 The development and demo interpreters imported the listed scripts without credentials, stdout or working-directory changes. Tests ran in temporary directories with network access blocked and simulated provider replies. Live model behavior and external data remain unverified.

@@ -1,45 +1,29 @@
-# 04_tools
+# Agent tools
 
-Examples for callable tool factories, tool choice, and tool call limits.
+Run from the repository root with `agno`, `openai` and `OPENAI_API_KEY` in an activated environment. These examples use fictional data. Model calls can incur charges.
 
-## Run a tool example
+## Choose tools for a workshop
 
-From the repository root, install `agno` and `openai` and set `OPENAI_API_KEY`. Model calls can incur charges. These examples use fictional records.
-
-### [Limit an agent to one lookup](tool_call_limit.py)
-
-Offer two tools and let the agent call only one. Check which lookup prints a line. If status runs first, the delivery date remains unknown. Change tool_call_limit to 2 to allow both lookups.
+[Callable Tools Factory](01_callable_tools.py) · Compare the tool names for the attendee and the organizer. Only the organizer gets the setup notes. Try two attendees. Agno caches the selection by user or session by default. Use trusted roles and enforce access inside any real service.
 
 ```bash
-python cookbook/02_agents/04_tools/tool_call_limit.py
+python cookbook/02_agents/04_tools/01_callable_tools.py
 ```
 
-## Files
-- `01_callable_tools.py` - Vary the toolset per user role using callable factories.
-- `02_session_state_tools.py` - Use session_state directly as a parameter with caching disabled.
-- `03_team_callable_members.py` - Assemble team members dynamically.
-- `04_tools_with_literal_type_param.py` - Use typing.Literal for tool parameters with predefined values.
-- `tool_call_limit.py` - Limit the number of tool calls in a response loop.
-- `tool_choice.py` - Control which tool the agent selects.
-
-## Prerequisites
-- Load environment variables with `direnv allow` (including `OPENAI_API_KEY`).
-- Create the demo environment with `./scripts/demo_setup.sh`, then run cookbooks with `.venvs/demo/bin/python`.
-- Some examples require optional local services (for example pgvector) or provider-specific API keys.
-
-## Run
-- `.venvs/demo/bin/python cookbook/02_agents/04_tools/<file>.py`
-
-## Choose members from session state
-
-Run from the Agno repository root in an activated environment with `OPENAI_API_KEY` set. Each script below can make multiple paid model requests. Use sample data.
+[Session State Tools](02_session_state_tools.py) · With `cache_callables=False`, the same user and session can switch from greeting to farewell. Try two arrivals to see the same tool selected twice.
 
 ```bash
-uv pip install -e libs/agno openai
+python cookbook/02_agents/04_tools/02_session_state_tools.py
 ```
 
-[03_team_callable_members.py](03_team_callable_members.py) · Choose a writer or a research and writing team from each run's state. The first request offers only Writer. The second offers Researcher and Writer. Change needs_research to see the member list change.
+[Literal Tool Parameters](04_tools_with_literal_type_param.py) · The agent previews paper size, orientation and binding without using a printer. Try A3 or stapled binding. `Literal` describes the allowed values in the tool schema.
 
 ```bash
-python cookbook/02_agents/04_tools/03_team_callable_members.py
+python cookbook/02_agents/04_tools/04_tools_with_literal_type_param.py
 ```
+
+## Related examples
+
+- [Choose team members](03_team_callable_members.py) based on the needs of each run.
+- [Limit an agent to one lookup](tool_call_limit.py) and check which answer is missing. Change `tool_call_limit` to 2 to allow both lookups.
+- [Tool choice](tool_choice.py) controls which tool the agent selects.

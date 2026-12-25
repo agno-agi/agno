@@ -1,5 +1,29 @@
 # Test Log -- 03_context_management
 
+## 25 December 2026 · Local execution
+
+Development and demo interpreters ran these examples in isolated directories. Model and external service responses were simulated. No live provider behavior was tested.
+
+### introduction_message.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/02_agents/03_context_management/introduction_message.py` from the repository root.
+
+**Result:** The saved roles were assistant, user and assistant in order. The first message contained the configured greeting.
+
+---
+
+### system_message.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/02_agents/03_context_management/system_message.py` from the repository root.
+
+**Result:** The request carried the three-bullet instruction separately from the user question.
+
+---
+
 ## 2026-12-25 · Context and dependencies
 
 Each example ran twice in the development environment and twice in the demo

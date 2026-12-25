@@ -1,28 +1,13 @@
-# Fork Session
+# Fork a session
 
-`agent.fork_session()` deep-copies an entire session into a **new, independent
-session** — every run is copied with a fresh `run_id`, under a fresh
-`session_id`. The source session is untouched. Use it to branch a whole
-conversation thread and explore a different direction without mutating the
-original.
+Set `OPENAI_API_KEY` in an activated environment with `agno`, `openai` and `sqlalchemy`. Run from the repository root with sample data. Each script makes three paid model requests and keeps its local data in memory.
 
-This is the session-level sibling of run-level `fork` (see
-[`../20_time_travel/`](../20_time_travel/)):
+## Explore two itineraries
 
-| | `fork=True` | `fork_session()` |
-|---|---|---|
-| Granularity | **Run** | **Session** |
-| Result | new sibling run, same session | new session with copies of every run |
-| Endpoint | `POST /runs/{run_id}/continue` | `POST /sessions/{session_id}/fork` |
-| Lineage field | `run.forked_from_run_id` | `run.forked_from_session_id` |
-
-The verb is consistent across both: *fork = diverge a copy; the suffix tells you
-what you're copying.*
-
-| Example | What it shows |
-|---|---|
-| [`01_fork_session.py`](./01_fork_session.py) | `fork_session()` / `afork_session()` and the `forked_from_session_id` lineage across nested forks. |
+[Fork a Session](01_fork_session.py) · The two sessions share the morning plan but have distinct run IDs. Only the branch has a parent. Change the branch destination and check the original itinerary. `store=False` makes the model receive the history from the local in-memory SQLite database.
 
 ```bash
-.venvs/demo/bin/python cookbook/02_agents/21_fork_session/01_fork_session.py
+python cookbook/02_agents/21_fork_session/01_fork_session.py
 ```
+
+Use [regeneration](../19_regenerate/) to try another answer in the same session. Use a session fork to give each conversation its own history.

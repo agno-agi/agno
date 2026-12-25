@@ -1,5 +1,19 @@
 # Fork Session — Test Log
 
+## 25 December 2026 · Local execution
+
+Development and demo interpreters ran these examples in isolated directories. Model and external service responses were simulated. No live provider behavior was tested.
+
+### 01_fork_session.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/02_agents/21_fork_session/01_fork_session.py` from the repository root.
+
+**Result:** Two invocations produced matching morning text with fresh IDs. Both requests replayed the morning plan. Only the branch contained Osaka, and only the branch named a parent.
+
+---
+
 ### 01_fork_session.py
 
 **Status:** NOT RUN (requires OPENAI_API_KEY)

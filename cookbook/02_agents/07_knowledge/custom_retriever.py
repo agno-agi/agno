@@ -1,70 +1,43 @@
-"""
-Custom Retriever
-=============================
+"""Search a short reading list with a custom knowledge retriever."""
 
-Use knowledge_retriever to provide a custom retrieval function.
-
-Instead of using a Knowledge instance, you can supply your own callable
-that returns documents. The agent will use it as its search_knowledge_base tool.
-"""
-
-from typing import List, Optional
+from typing import Optional, Union
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
 
-# ---------------------------------------------------------------------------
-# Custom Retriever Function
-# ---------------------------------------------------------------------------
-# A simple in-memory retriever for demonstration.
-# In production, this could call an external API, database, or search engine.
-DOCUMENTS = [
+articles = [
     {
         "title": "Python Basics",
-        "content": "Python is a high-level programming language known for its readability.",
+        "content": "Use a list comprehension to transform items.",
     },
-    {
-        "title": "TypeScript Intro",
-        "content": "TypeScript adds static typing to JavaScript.",
-    },
-    {
-        "title": "Rust Overview",
-        "content": "Rust is a systems language focused on safety and performance.",
-    },
+    {"title": "Rust Basics", "content": "Use an iterator and map to transform items."},
 ]
 
 
-def my_retriever(
+def find_articles(
     query: str, num_documents: Optional[int] = None, **kwargs
-) -> Optional[List[dict]]:
-    """Search documents by simple keyword matching."""
-    query_lower = query.lower()
-    results = [
-        doc
-        for doc in DOCUMENTS
-        if query_lower in doc["content"].lower() or query_lower in doc["title"].lower()
+) -> list[Union[dict, str]]:
+    """Find articles by language name."""
+    title = query.strip().casefold()
+    matches = [
+        article
+        for article in articles
+        if title and title in article["title"].casefold()
     ]
-    if num_documents:
-        results = results[:num_documents]
-    return results if results else None
+    results = matches[:num_documents]
+    print("Matches:", [article["title"] for article in results])
+    return list(results)
 
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
 agent = Agent(
-    model=OpenAIResponses(id="gpt-5.2"),
-    # Use a custom retriever instead of a Knowledge instance
-    knowledge_retriever=my_retriever,
-    # search_knowledge is True by default when knowledge_retriever is set
-    markdown=True,
+    model="openai:gpt-6.1-terra",
+    knowledge_retriever=find_articles,
+    instructions="""\
+Search the reading list using just the language name.
+Cite the article title or say that no article matched.
+""",
 )
 
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
     agent.print_response(
-        "Tell me about Python.",
-        stream=True,
+        "What does the Python article suggest for transforming items?", stream=True
     )
