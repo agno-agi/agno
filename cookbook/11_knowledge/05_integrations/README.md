@@ -1,6 +1,6 @@
 # Integrations
 
-Specific reader, cloud storage, and vector database integrations.
+Choose a reader, embedding model, cloud storage service or vector database.
 
 ## Prerequisites
 
@@ -8,6 +8,10 @@ Specific reader, cloud storage, and vector database integrations.
 2. Set `OPENAI_API_KEY` for examples using OpenAI.
 3. Review [cloud access and embedding costs](cloud/README.md) before indexing remote files.
 4. Install the provider packages listed for each managed database.
+
+## Embedding models
+
+[Compare embedding models](embedders/README.md) using one sentence. Try a local model, compare document and query modes, or search an in-memory collection.
 
 ## Readers
 
