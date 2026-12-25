@@ -17,7 +17,7 @@ Advanced examples covering caching, compression, concurrency, events, retries, d
 - `compression_events.py` - Events during context compression.
 - `concurrent_execution.py` - Run multiple agents concurrently.
 - `custom_cancellation_manager.py` - Custom cancellation logic.
-- `custom_logging.py` - Custom logging configuration.
+- [Route logs to a file and the console](custom_logging.py). Run `python cookbook/02_agents/14_advanced/custom_logging.py` with Agno installed. No credentials are needed. Look for the warning on the console and both messages appended to `tmp/agent.log`.
 - `debug.py` - Enable debug mode for verbose output.
 - `metrics.py` - Access agent run metrics.
 - [Stream reasoning events](reasoning_agent_events.py) and print the entire answer. With `openai` and `OPENAI_API_KEY` set up, run `.venvs/demo/bin/python cookbook/02_agents/14_advanced/reasoning_agent_events.py`. This uses two models and can incur charges. Look for a start time of 2:30 pm.

@@ -1,5 +1,14 @@
 # Test Log -- 14_advanced
 
+### custom_logging.py · 2026-12-25
+
+**Status:** PASS offline
+
+**Description:** Ran `python cookbook/02_agents/14_advanced/custom_logging.py` in fresh temporary directories with both development and demo Python.
+
+**Result:** The file contained one INFO and one WARNING line. Only the warning reached standard error. No model or network access was needed.
+
+
 ## 25 December 2026 · Offline usage checks
 
 Development and demo interpreters imported the scripts without credentials, output or local files. Runs used isolated state and simulated OpenAI responses with network access blocked. No live provider behavior was tested.
