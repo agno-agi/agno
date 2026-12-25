@@ -179,3 +179,37 @@ Example command `.venvs/demo/bin/python cookbook/05_agent_os/04_run_lifecycle/ca
 **Result:** Both reached CANCELLED with the EXECUTING stage. A fast local response also exercised completion before cancellation.
 
 ---
+
+## AgentOS offline checks, 2026-12-25
+
+Both development and demo Python ran the real in-process ASGI apps with temporary SQLite files. Network and process launches were blocked. Model responses were simulated. No live model or listening server was tested.
+
+### checkpoints.py
+
+**Status:** PASS (offline)
+
+**Description:** Branch from persisted tool results.
+
+**Result:** A two-city run produced an interior checkpoint. The client continued by message index and received a distinct run ID with both tool results available.
+
+---
+
+### hooks_in_background.py
+
+**Status:** PASS (offline)
+
+**Description:** Check actual hook timing against the final HTTP body.
+
+**Result:** The initial global setting alone ran both hooks inline. Explicit decorators moved both after the response. Mixed mode blocked on completeness and deferred the notification and clarity check. Both synthetic judge results persisted.
+
+---
+
+### unpack_archives.py
+
+**Status:** PASS (offline)
+
+**Description:** Pass synthetic ZIP uploads through the real pre-hook.
+
+**Result:** A text note reached the model fixture without Finder metadata. Eight invalid uploads returned error runs before model invocation, including size, entry count, duplicate, encoding and path failures.
+
+---

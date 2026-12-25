@@ -1,138 +1,112 @@
-"""
-Run AgentOS hooks in the background
-===================================
-
-Show both levels of background-hook control without conflating their behavior:
-the ``global`` server mode applies ``run_hooks_in_background=True`` to every
-non-guardrail hook, while the ``mixed`` mode keeps one blocking evaluator and
-marks selected hooks and a second evaluator for background execution.
-
-Prerequisites: OPENAI_API_KEY
-Run: .venvs/demo/bin/python cookbook/05_agent_os/04_run_lifecycle/hooks_in_background.py --mode global
-Try: Restart with --mode mixed and compare when the response returns
-"""
+"""Compare AgentOS-wide background hooks with selective background work."""
 
 import argparse
 import asyncio
+import os
 
+import uvicorn
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
 from agno.eval.agent_as_judge import AgentAsJudgeEval
 from agno.hooks import hook
 from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS
-from agno.run.agent import RunInput, RunOutput
-
-# ---------------------------------------------------------------------------
-# Create Background Hooks
-# ---------------------------------------------------------------------------
+from agno.run.agent import RunOutput
+from fastapi import FastAPI
 
 
-def log_request(run_input: RunInput, agent: Agent) -> None:
-    """Log a request; global mode schedules this plain hook in the background."""
-    print(f"Request received by {agent.id}: {run_input.input_content}")
-
-
-async def record_global_result(run_output: RunOutput, agent: Agent) -> None:
-    """Simulate a post-run write controlled by the AgentOS-wide switch."""
-    await asyncio.sleep(1)
-    print(f"Global background hook stored run {run_output.run_id} for {agent.id}")
-
-
-def record_blocking_result(run_output: RunOutput, agent: Agent) -> None:
-    """Represent work that must finish before mixed mode returns its response."""
-    print(f"Blocking hook checked run {run_output.run_id} for {agent.id}")
+# AgentOS can lose the global hook setting when it copies an agent for an HTTP run.
+# Mark both callbacks explicitly so they still run after the response.
+@hook(run_in_background=True)
+def log_request(agent: Agent) -> None:
+    print("Request received by", agent.id)
 
 
 @hook(run_in_background=True)
-async def send_notification(run_output: RunOutput, agent: Agent) -> None:
-    """Represent non-critical work selected with the per-hook decorator."""
+async def record_global_result(run_output: RunOutput) -> None:
     await asyncio.sleep(1)
-    print(f"Background notification sent for run {run_output.run_id} by {agent.id}")
+    print("Global background hook finished for", run_output.run_id)
 
 
-global_db = SqliteDb(
-    id="global-background-hooks-db",
-    db_file="tmp/agent_os_global_background_hooks.db",
-)
-
-global_hooks_agent = Agent(
-    id="global-hooks-agent",
-    name="Global Hooks Agent",
-    model=OpenAIResponses(id="gpt-5.5"),
-    db=global_db,
-    pre_hooks=[log_request],
-    post_hooks=[record_global_result],
-)
-
-global_agent_os = AgentOS(
-    id="global-background-hooks-os",
-    agents=[global_hooks_agent],
-    run_hooks_in_background=True,
-)
-global_app = global_agent_os.get_app()
-
-mixed_db = SqliteDb(
-    id="mixed-background-hooks-db",
-    db_file="tmp/agent_os_mixed_background_hooks.db",
-)
-
-blocking_eval = AgentAsJudgeEval(
-    name="Blocking completeness check",
-    model=OpenAIResponses(id="gpt-5.5"),
-    db=mixed_db,
-    criteria="The response directly and completely answers the request.",
-    print_summary=True,
-    telemetry=False,
-)
-
-background_eval = AgentAsJudgeEval(
-    name="Background clarity check",
-    model=OpenAIResponses(id="gpt-5.5"),
-    db=mixed_db,
-    criteria="The response is concise, clear, and easy to act on.",
-    print_summary=True,
-    run_in_background=True,
-    telemetry=False,
-)
-
-mixed_hooks_agent = Agent(
-    id="mixed-hooks-agent",
-    name="Mixed Hooks Agent",
-    model=OpenAIResponses(id="gpt-5.5"),
-    db=mixed_db,
-    post_hooks=[
-        record_blocking_result,
-        blocking_eval,
-        send_notification,
-        background_eval,
-    ],
-)
-
-mixed_agent_os = AgentOS(
-    id="mixed-background-hooks-os",
-    agents=[mixed_hooks_agent],
-)
-mixed_app = mixed_agent_os.get_app()
-
-# Keep a conventional app export for module runners; it is the global example.
-app = global_app
+def record_blocking_result(run_output: RunOutput) -> None:
+    print("Blocking hook checked run", run_output.run_id)
 
 
-# ---------------------------------------------------------------------------
-# Run Background Hooks AgentOS
-# ---------------------------------------------------------------------------
+@hook(run_in_background=True)
+async def send_notification(run_output: RunOutput) -> None:
+    """Simulate a notification without sending data anywhere."""
+    await asyncio.sleep(1)
+    print("Simulated background notification for", run_output.run_id)
+
+
+def global_app() -> FastAPI:
+    agent = Agent(
+        id="global-hooks-agent",
+        name="Global Hooks Agent",
+        model="openai:gpt-6.1-terra",
+        db=SqliteDb(
+            id="global-background-hooks-db",
+            db_file="tmp/agent_os_global_background_hooks.db",
+        ),
+        pre_hooks=[log_request],
+        post_hooks=[record_global_result],
+    )
+    return AgentOS(
+        id="global-background-hooks-os",
+        agents=[agent],
+        run_hooks_in_background=True,
+        telemetry=False,
+    ).get_app()
+
+
+def mixed_app() -> FastAPI:
+    db = SqliteDb(
+        id="mixed-background-hooks-db", db_file="tmp/agent_os_mixed_background_hooks.db"
+    )
+    # AgentAsJudgeEval takes a model instance.
+    blocking_eval = AgentAsJudgeEval(
+        name="Blocking completeness check",
+        model=OpenAIResponses(id="gpt-6.1-terra"),
+        db=db,
+        criteria="The response directly and completely answers the request.",
+        print_summary=True,
+        telemetry=False,
+    )
+    background_eval = AgentAsJudgeEval(
+        name="Background clarity check",
+        model=OpenAIResponses(id="gpt-6.1-terra"),
+        db=db,
+        criteria="The response is concise, clear, and easy to act on.",
+        print_summary=True,
+        run_in_background=True,
+        telemetry=False,
+    )
+    agent = Agent(
+        id="mixed-hooks-agent",
+        name="Mixed Hooks Agent",
+        model="openai:gpt-6.1-terra",
+        db=db,
+        post_hooks=[
+            record_blocking_result,
+            blocking_eval,
+            send_notification,
+            background_eval,
+        ],
+    )
+    return AgentOS(
+        id="mixed-background-hooks-os", agents=[agent], telemetry=False
+    ).get_app()
+
+
+def app() -> FastAPI:
+    return global_app()
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--mode",
-        choices=("global", "mixed"),
-        default="global",
-        help="Serve the global switch example or the mixed per-hook example.",
-    )
+    parser.add_argument("--mode", choices=("global", "mixed"), default="global")
     args = parser.parse_args()
-
-    selected_os = global_agent_os if args.mode == "global" else mixed_agent_os
-    selected_app = global_app if args.mode == "global" else mixed_app
-    selected_os.serve(app=selected_app)
+    if not os.getenv("OPENAI_API_KEY"):
+        raise SystemExit("Set OPENAI_API_KEY on the server.")
+    selected = global_app if args.mode == "global" else mixed_app
+    uvicorn.run(selected(), host="127.0.0.1", port=7777)

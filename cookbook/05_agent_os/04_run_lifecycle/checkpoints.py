@@ -1,30 +1,19 @@
-"""
-List and continue from AgentOS run checkpoints
-==============================================
-
-Create a run with ``checkpoint="tool-batch"``, list its persisted continuation
-boundaries over HTTP, then continue from a selected ``message_index``.
-
-Prerequisites: OPENAI_API_KEY
-Run: .venvs/demo/bin/python cookbook/05_agent_os/04_run_lifecycle/checkpoints.py
-Try: Run this file with --demo in another terminal
-"""
+"""Compare two cities, then branch from saved tool results with --demo."""
 
 import argparse
+import os
+from uuid import uuid4
 
 import httpx
+import uvicorn
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS
+from fastapi import FastAPI
 
-# ---------------------------------------------------------------------------
-# Create Checkpointing AgentOS
-# ---------------------------------------------------------------------------
-
-BASE_URL = "http://localhost:7777"
+BASE_URL = "http://127.0.0.1:7777"
 AGENT_ID = "checkpoint-agent"
-SESSION_ID = "checkpoint-demo-session"
+RUNS = f"/agents/{AGENT_ID}/runs"
 
 
 def get_city_fact(city: str) -> str:
@@ -36,103 +25,81 @@ def get_city_fact(city: str) -> str:
     return facts.get(city, f"No stored fact is available for {city}.")
 
 
-db = SqliteDb(
-    id="checkpoint-run-db",
-    db_file="tmp/agent_os_checkpoints.db",
-)
-
-checkpoint_agent = Agent(
-    id=AGENT_ID,
-    name="Checkpoint Agent",
-    model=OpenAIResponses(id="gpt-5.5"),
-    db=db,
-    checkpoint="tool-batch",
-    tools=[get_city_fact],
-    instructions="Use get_city_fact for city facts before answering.",
-)
-
-agent_os = AgentOS(
-    id="checkpoint-run-os",
-    agents=[checkpoint_agent],
-)
-app = agent_os.get_app()
+def app() -> FastAPI:
+    agent = Agent(
+        id=AGENT_ID,
+        name="Checkpoint Agent",
+        model="openai:gpt-6.1-terra",
+        db=SqliteDb(id="checkpoint-run-db", db_file="tmp/agent_os_checkpoints.db"),
+        checkpoint="tool-batch",
+        tools=[get_city_fact],
+        instructions="""\
+Call get_city_fact for each city whose fact is missing.
+Reuse facts already returned by the tool. Answer from those facts only.""",
+    )
+    return AgentOS(id="checkpoint-run-os", agents=[agent], telemetry=False).get_app()
 
 
 def run_demo() -> None:
-    """Create a run, list checkpoints, and continue from an interior boundary."""
-    with httpx.Client(base_url=BASE_URL, timeout=120.0) as client:
-        run_response = client.post(
-            f"/agents/{AGENT_ID}/runs",
+    with httpx.Client(base_url=BASE_URL, timeout=120) as client:
+        source = client.post(
+            RUNS,
             data={
-                "message": (
-                    "Call get_city_fact for Paris and Kyoto, then compare the two facts "
-                    "in one short paragraph."
-                ),
+                "message": "Call get_city_fact for Paris and Kyoto, then compare the facts in one paragraph.",
+                "session_id": str(uuid4()),
                 "stream": "false",
-                "session_id": SESSION_ID,
             },
         )
-        run_response.raise_for_status()
-        run = run_response.json()
-        run_id = run["run_id"]
-        session_id = run["session_id"]
-        print(f"Completed source run: {run_id}")
+        source.raise_for_status()
+        run = source.json()
+        if run.get("status") != "COMPLETED":
+            raise RuntimeError(f"Source run ended with {run.get('status')}.")
+        print("Comparison:", run["content"])
 
-        checkpoints_response = client.get(
-            f"/agents/{AGENT_ID}/runs/{run_id}/checkpoints",
-            params={"session_id": session_id},
+        path = f"{RUNS}/{run['run_id']}"
+        timeline = client.get(
+            f"{path}/checkpoints", params={"session_id": run["session_id"]}
         )
-        checkpoints_response.raise_for_status()
-        checkpoints = checkpoints_response.json()["checkpoints"]
+        timeline.raise_for_status()
+        checkpoints = timeline.json()["checkpoints"]
+        for item in checkpoints:
+            print("Message", item["message_index"], item["reason"])
 
-        print("Checkpoint timeline:")
-        for checkpoint in checkpoints:
-            print(
-                f"- message_index={checkpoint['message_index']} "
-                f"reason={checkpoint['reason']} status={checkpoint['status']}"
-            )
-
-        interior = [
-            checkpoint for checkpoint in checkpoints if not checkpoint["is_latest"]
+        # Use the last tool boundary before the final answer.
+        indices = [
+            item["message_index"] for item in checkpoints if not item["is_latest"]
         ]
-        if not interior:
+        if not indices:
             raise RuntimeError(
-                "No tool-batch checkpoint was created. Ensure the model called get_city_fact."
+                "No tool checkpoint. Check that the model used get_city_fact."
             )
-
-        message_index = interior[0]["message_index"]
-        continue_response = client.post(
-            f"/agents/{AGENT_ID}/runs/{run_id}/continue",
+        branch = client.post(
+            f"{path}/continue",
             data={
-                "session_id": session_id,
-                "continue_from": str(message_index),
-                "input": "Continue from here, but discuss only Paris.",
+                "session_id": run["session_id"],
+                "continue_from": str(indices[-1]),
+                "input": "Use the saved facts to discuss only Paris.",
                 "stream": "false",
             },
         )
-        continue_response.raise_for_status()
-        continued = continue_response.json()
+        branch.raise_for_status()
+        result = branch.json()
+        if result.get("status") != "COMPLETED":
+            raise RuntimeError(f"Continuation ended with {result.get('status')}.")
+        print("Source run:", run["run_id"])
+        print("Branched at message:", indices[-1])
+        print("New run:", result["run_id"])
+        print("Paris:", result["content"])
 
-        print(f"Continued from message_index={message_index}")
-        print(f"New run ID: {continued['run_id']}")
-        print(f"Source run ID: {continued.get('forked_from_run_id')}")
-        print(f"Result: {continued.get('content')}")
-
-
-# ---------------------------------------------------------------------------
-# Run Checkpoint Demo
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--demo",
-        action="store_true",
-        help="Call an AgentOS server already running at http://localhost:7777.",
+        "--demo", action="store_true", help="Call a running server on port 7777."
     )
-    args = parser.parse_args()
-
-    if args.demo:
+    if parser.parse_args().demo:
         run_demo()
+    elif not os.getenv("OPENAI_API_KEY"):
+        raise SystemExit("Set OPENAI_API_KEY on the server.")
     else:
-        agent_os.serve(app=app)
+        uvicorn.run(app(), host="127.0.0.1", port=7777)

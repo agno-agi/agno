@@ -129,7 +129,7 @@ The HTTP client disconnects after the first indexed event. It sends that index a
 
 ### `checkpoints.py`
 
-Terminal 1:
+Start this server on loopback. The comparison and continuation can incur model charges. This example and the next two use local SQLite files under `tmp/`. Keep these unauthenticated demos private and use only sample data. If starting with Uvicorn, use `--factory` with the module's `app`.
 
 ```bash
 .venvs/demo/bin/python cookbook/05_agent_os/04_run_lifecycle/checkpoints.py
@@ -142,9 +142,11 @@ Terminal 2:
 ```
 
 The agent uses `checkpoint="tool-batch"`. The client calls the nested
-`/checkpoints` route with `session_id`, selects an interior boundary by its
+`/checkpoints` route with `session_id`, selects the last interior boundary by its
 `message_index`, and posts that value as `continue_from` to `/continue`.
 `checkpoint_id` is a display ordinal; it is not the continuation coordinate.
+
+Compare the original Paris and Kyoto answer with the new Paris-only run. Each demo starts a fresh session. If there is no interior checkpoint, check whether the agent used the tool. Stop the server with Ctrl+C.
 
 ### `hooks_in_background.py`
 
@@ -154,19 +156,15 @@ Run the AgentOS-wide mode:
 .venvs/demo/bin/python cookbook/05_agent_os/04_run_lifecycle/hooks_in_background.py --mode global
 ```
 
-Then POST a run for `global-hooks-agent`. In this mode,
-`AgentOS(run_hooks_in_background=True)` schedules every non-guardrail pre- and
-post-hook as a FastAPI background task. Guardrails remain synchronous so they
-can still block unsafe input or output.
+Send a request to `global-hooks-agent`. The global setting selects background execution for ordinary hooks. The HTTP route creates a fresh agent per request, and this SDK version drops the global setting on that copy. Both hooks therefore also use `@hook(run_in_background=True)`. Look for the request log and delayed result after the response. Guardrails still run in the foreground.
 
 ```bash
-curl -X POST http://localhost:7777/agents/global-hooks-agent/runs \
+curl -X POST http://127.0.0.1:7777/agents/global-hooks-agent/runs \
   -F 'message=Explain background hooks in one sentence.' \
-  -F 'stream=false' \
-  -F 'session_id=global-hooks-demo'
+  -F 'stream=false'
 ```
 
-Run the fine-grained mode:
+Stop the first server. Start mixed mode and send one request at a time because the two judges share their configuration across runs. The agent and both judges can incur model charges.
 
 ```bash
 .venvs/demo/bin/python cookbook/05_agent_os/04_run_lifecycle/hooks_in_background.py --mode mixed
@@ -179,11 +177,28 @@ the second `AgentAsJudgeEval(run_in_background=True)` are scheduled after the
 response.
 
 ```bash
-curl -X POST http://localhost:7777/agents/mixed-hooks-agent/runs \
+curl -X POST http://127.0.0.1:7777/agents/mixed-hooks-agent/runs \
   -F 'message=Explain mixed hook execution in one sentence.' \
-  -F 'stream=false' \
-  -F 'session_id=mixed-hooks-demo'
+  -F 'stream=false'
 ```
 
-The same global switch and per-hook controls apply to AgentOS teams and
-workflows.
+Watch the server log for two evaluation summaries. Wait for background tasks to finish before stopping the server. The notification only prints a run ID.
+
+### `unpack_archives.py`
+
+Start the server with the OpenAI key. Files can be saved in the session and sent to the provider. Each run can incur charges.
+
+```bash
+.venvs/demo/bin/python cookbook/05_agent_os/04_run_lifecycle/unpack_archives.py
+```
+
+In a new empty folder, create a UTF-8 file called `note.txt` containing `Launch code name: Raven`. Then run the following commands in that folder.
+
+```bash
+python -m zipfile -c notes.zip note.txt
+curl -fsS http://127.0.0.1:7777/agents/unpack-agent/runs \
+  -F 'files=@notes.zip;type=application/zip' \
+  -F 'message=What is the launch code name? Quote the source file.' -F 'stream=false'
+```
+
+Look for Raven and `note.txt`. The pre-hook reads ZIP members in memory. It accepts uniquely named UTF-8 text files with extensions `.txt`, `.md`, `.csv` or `.json`. Keep each ZIP at or below 256 KiB with at most 16 entries and 64 KiB of expanded text across all archives. Check the run's `status` and `content` for input errors even on HTTP 200. The hook runs after upload, so these limits cannot enforce an HTTP request size limit. Use only small, trusted fixtures.
