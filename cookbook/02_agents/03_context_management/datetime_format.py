@@ -1,25 +1,15 @@
-"""
-Custom Datetime Format
-======================
-
-Customize the datetime format injected into the agent's system context.
-"""
+"""Show New York time with the UTC offset in the agent's context."""
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
 agent = Agent(
-    model=OpenAIResponses(id="gpt-5-mini"),
+    model="openai:gpt-6.1-terra",
     add_datetime_to_context=True,
-    datetime_format="%Y-%m-%dT%H:%M:%SZ",  # ISO 8601 format in UTC (e.g., 2026-03-09T14:30:00Z)
-    timezone_identifier="US/Eastern",
+    datetime_format="%Y-%m-%dT%H:%M:%S%z",
+    timezone_identifier="America/New_York",
 )
 
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    agent.print_response("What is the current time and timezone?", stream=True)
+    agent.print_response(
+        "Repeat the timestamp in your context, including the offset.", stream=True
+    )

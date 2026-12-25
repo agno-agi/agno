@@ -1,5 +1,21 @@
 # Agent quickstart test log
 
+## 2026-12-25 · Context and dependencies
+
+Each example ran twice in the development environment and twice in the demo
+environment using the local framework. HTTP responses were simulated and
+outbound connections blocked. Live model behavior remains unverified.
+
+### agent_with_instructions.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/02_agents/01_quickstart/agent_with_instructions.py`. Extract meeting actions.
+
+**Result:** The streaming request contained the missing-deadline rule and both named participants. The sample reply printed.
+
+---
+
 ## 24 December 2026
 
 All three examples ran twice in both the development and demo environments with isolated temporary directories. The OpenAI SDK received simulated streaming events. The news search used a local fixture. Each import was quiet. No live search, model quality or provider access was tested.

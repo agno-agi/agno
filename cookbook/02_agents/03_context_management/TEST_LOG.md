@@ -1,5 +1,71 @@
 # Test Log -- 03_context_management
 
+## 2026-12-25 · Context and dependencies
+
+Each example ran twice in the development environment and twice in the demo
+environment using the local framework. HTTP responses were simulated and
+outbound connections blocked. Live model behavior remains unverified.
+
+### instructions.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/02_agents/03_context_management/instructions.py`. Supply UTC time to the model.
+
+**Result:** The request included the current time with a zero offset and the question about New York.
+
+---
+
+### datetime_format.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/02_agents/03_context_management/datetime_format.py`. Format New York time.
+
+**Result:** The request used a numeric Eastern offset without a misleading UTC suffix.
+
+---
+
+### instructions_with_state.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/02_agents/03_context_management/instructions_with_state.py`. Compare a fixed question across two audiences.
+
+**Result:** Each request included only its own audience. The missing-state fallback selected general readers.
+
+---
+
+### instructions_via_function.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/02_agents/03_context_management/instructions_via_function.py`. Build instructions from the agent name.
+
+**Result:** The request included Willow and the haiku constraint. The streamed response printed.
+
+---
+
+### location_instructions.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/02_agents/03_context_management/location_instructions.py`. Separate a visitor city from an optional host lookup.
+
+**Result:** The default sent Lisbon without an IP request. With `--lookup` the fixture added Oxford. A simulated connection error omitted the host location. No public IP was collected.
+
+---
+
+### support_context.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/02_agents/03_context_management/support_context.py`. Answer a follow-up in a temporary SQLite session.
+
+**Result:** Both turns used the enterprise policy. The default second request chained to the first response ID. With chaining disabled in the probe, the second request replayed both the prior question and answer. The temporary directory was removed.
+
+---
+
 ## 2026-12-24 · Compare history with examples
 
 Each command below identifies an entry point replayed twice in both the development and demo environments. The offline checks used temporary state and local model responses. Imports made no requests or `tmp/` directory. Ruff, scoped mypy and the pattern check passed. Live responses, timing and provider access remain unverified.

@@ -1,26 +1,12 @@
-"""
-Instructions
-=============================
-
-Instructions.
-"""
+"""Use the UTC time in the system message to plan a call across time zones."""
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
 agent = Agent(
-    model=OpenAIResponses(id="gpt-5.2"),
+    model="openai:gpt-6.1-terra",
     add_datetime_to_context=True,
     timezone_identifier="Etc/UTC",
 )
 
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    agent.print_response(
-        "What is the current date and time? What is the current time in NYC?"
-    )
+    agent.print_response("What time is it in UTC and in New York right now?")

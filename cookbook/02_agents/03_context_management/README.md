@@ -2,6 +2,45 @@
 
 Examples for instructions, system messages, introduction messages, and context shaping.
 
+## Choose what changes between runs
+
+Set `OPENAI_API_KEY` in an activated environment and use sample data. Each
+script below sends requests to OpenAI and may incur charges. Run the examples
+from the repository root.
+
+```bash
+uv pip install -e libs/agno openai sqlalchemy
+python cookbook/02_agents/03_context_management/instructions_via_function.py
+python cookbook/02_agents/03_context_management/instructions_with_state.py
+python cookbook/02_agents/03_context_management/support_context.py
+```
+
+- [Agent name](instructions_via_function.py) builds instructions from the agent itself. Rename Willow and check the introduction.
+- [Workshop audience](instructions_with_state.py) asks the same question in two sessions. Compare the examples for beginners and database engineers. Remove the audience to try the fallback.
+- [Support follow-up](support_context.py) uses the plan in session state and keeps up to three earlier runs in the prompt. Look for phone support followed by email. Change the plan to basic to check the policy. The temporary SQLite database disappears on exit. The provider can retain responses and continue the conversation by response ID.
+
+For a fixed prompt, start with [the meeting notes example](../01_quickstart/agent_with_instructions.py).
+
+### Time and location
+
+```bash
+python cookbook/02_agents/03_context_management/instructions.py
+python cookbook/02_agents/03_context_management/datetime_format.py
+python cookbook/02_agents/03_context_management/location_instructions.py
+```
+
+[UTC time](instructions.py) gives the model a reference for converting
+time zones. [Formatted time](datetime_format.py) uses the New York offset
+for the current date. Compare the suffix with `+0000` after changing
+`timezone_identifier` to `Etc/UTC`.
+
+[Location](location_instructions.py) supplies Lisbon as a sample visitor
+city. By default the server location is unknown. The optional `--lookup`
+flag gets the host's public IP from ipify and sends it to ip-api.com over
+unencrypted HTTP. The approximate location goes to the model. Only use the
+flag if you are comfortable sharing that data. A remote server or gateway
+can be far from the person using the app.
+
 ## Give an agent context for the current turn
 
 Use `context` when the application already knows something relevant to the question. For example, it can look up the current user's preferred language before the model answers.
@@ -105,7 +144,7 @@ Azure OpenAI and caching on other providers were not measured.
 - `compaction/compaction_anthropic_thinking.py` - Extended thinking plus tool calls, the hardest shape for a cut to respect.
 - `few_shot_learning.py` - Demonstrates few-shot learning with example messages.
 - `filter_tool_calls_from_history.py` - Filter tool calls from conversation history.
-- `instructions.py` - Set agent instructions.
+- `instructions.py` - Add the current UTC time to the agent context.
 - `instructions_with_state.py` - Dynamic instructions using session state.
 - `introduction_message.py` - Set an initial greeting message for the agent.
 - `system_message.py` - Customize the agent's system message and role.
