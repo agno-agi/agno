@@ -1,124 +1,64 @@
-# mcp/elicitation
+# Answer a tool’s questions in the terminal
 
-Answer an MCP server's request for user input, mid tool call, with `elicitation_handler`.
+A restaurant tool asks for a party size and a time while its call stays open. A trip planner pauses the run after each question. Try both patterns with fictional answers.
 
-## Files
-
-- `server.py` — a local MCP server whose `book_table` tool asks the user for a party size and time.
-- `agent.py` — an agent that connects to the server and answers on the console.
-- `team_agent.py` — the same tool on a member of a team: the handler answers the member's question, and gets the member's run as `run_context`.
-- `pause_server.py` — a local MCP server whose `plan_trip` tool asks two questions in turn, on the 2026-07-28 protocol.
-- `pause_run.py` — an agent whose run pauses on each question and continues with the answer.
-- `pause_agentos.py` — the same agent served by AgentOS, so each question shows as a form in the AgentOS UI.
-- `team_pause_run.py` — the same tool on a member of a team: the member's question pauses the team's run, and the team routes the answer back to it.
-- `team_pause_agentos.py` — that team served by AgentOS, so the member's questions show as forms on the team's chat in the AgentOS UI.
-- `workflow_agent.py` — the same tool on a workflow step's agent: the handler answers, and the workflow never pauses.
-- `workflow_pause_run.py` — the same tool on a workflow step's agent: each question pauses the workflow, and its `acontinue_run` routes the answer back to the step.
-- `workflow_pause_agentos.py` — that workflow served by AgentOS.
-- `workflow_team_pause_run.py` — the same tool on a member of a workflow step's team: each question pauses the workflow, and the answer is routed through the team to the member.
-- `url_mode/`: a tool that asks the user to open a link instead of filling in a form (URL elicitation).
-
-## How it works
-
-Pass `elicitation_handler` to `MCPTools`. It is called as `handler(message, response_type, params, context)`:
-
-- Return the data (a dict or an instance of `response_type`) to accept.
-- Return `ElicitResult(action="decline")` or `ElicitResult(action="cancel")` to refuse.
-
-The handler can be sync or async. Without a handler, a tool that elicits fails with `Elicitation not supported`.
-
-The same handler works with both protocol modes:
-
-- `protocol_mode="legacy"` (default): the server pushes the question while the call is open (`ctx.elicit()`). The handler runs inside the tool call, so it must answer within `timeout_seconds` (default 10). Raise it when a person answers, as `agent.py` does.
-- `protocol_mode="auto"`: on the 2026-07-28 protocol the server returns an `InputRequiredResult`, and the client answers and retries the call. The server's tool must use that pattern, since `ctx.elicit()` is not available there.
-
-`elicitation_handler` cannot be combined with `session`. Set the callback on your own session instead.
-
-Limits:
-
-- A sync handler runs in a thread, which cannot be cancelled. If the tool call times out first, the handler keeps running (an `input()` prompt keeps waiting), its answer is dropped, and `MCPTools` logs a warning. Give a person enough `timeout_seconds`, or use an async handler, which is cancelled with the call.
-- One handler serves every run of the toolkit. To tell runs apart, add a `run_context` parameter after the four arguments, one that accepts a keyword argument (a fourth parameter named `run_context` still receives fastmcp's context). It receives the `RunContext` of the run whose tool asked, with its `run_id`, `session_id` and `user_id`, or `None` when no run can be named, so always handle `None`:
-
-  ```python
-  async def ask_user(message, response_type, params, context, run_context=None):
-      if run_context is None:
-          return ElicitResult(action="decline")  # no run to route the question to
-      user_id = run_context.user_id
-      ...
-  ```
-
-  Whether a run can be named depends on the protocol the connection negotiated, not on `protocol_mode` alone (`"auto"` falls back to the older protocol with a server that does not speak 2026-07-28):
-
-  - 2026-07-28 (the server asks through `InputRequiredResult`), and tasks: set for a tool call made by an Agno run.
-  - Older protocol (the server pushes `elicitation/create`): `None` on the toolkit's shared connection, where the question cannot be tied to a tool call. Set for a run with its own connection (`header_provider` over HTTP).
-  - A tool call made outside an Agno run, such as calling the toolkit directly: `None`.
-
-  To have a person answer later instead, use `pause_on_elicitation` (below).
-- A URL elicitation (`ElicitRequestURLParams`) has no `requested_schema`. Check the params type before reading it, as `agent.py` does.
-
-## Pause the run instead
-
-Set `pause_on_elicitation=True` and no handler is needed (it uses `protocol_mode="auto"`, set for you unless you pass `"legacy"`). When a tool asks, the run pauses with a user input requirement, like any human-in-the-loop tool:
-
-```python
-response = await agent.arun("Plan me a trip to Lisbon.")
-while response.is_paused:
-    for requirement in response.active_requirements:
-        # Each round asks its own fields: "city" first, then "nights"
-        answers = {field.name: input(f"{field.description} ") for field in requirement.user_input_schema}
-        requirement.provide_user_input(answers)
-    response = await agent.acontinue_run(
-        run_id=response.run_id, session_id=response.session_id, requirements=response.requirements
-    )
-```
-
-- Each form field becomes a `UserInputField`. A field name asked in two questions at once gets a unique id prefixed with the question's id, as in `origin.city`, and keeps its original name as a label in `description`.
-- A field the form does not require has `required=False`: leave it empty (`None` or `""`) and it is left out of the answer.
-- An answer is converted to the form's type only when nothing is lost: `"4"` becomes `4`, but `"2.9"` for an integer or `"treu"` for a boolean is rejected.
-- The form's limits are checked too: choices (`enum`, or `oneOf` with `const`), `minLength`/`maxLength`, `minimum`/`maximum`, and the `email`, `uri`, `date` and `date-time` formats. A field's choices are listed in its `description`, a titled choice as `First (q1)`; either the title or the value is accepted, unless the title is ambiguous.
-- A rejected answer is never sent to the server: the run pauses again on the same question, with the reason added to the field's `description`.
-- To decline instead of answering, call `requirement.reject()` (a REST client sends the requirement back with `"confirmation": false`). Every question of that round goes to the server as `decline`, and the server decides what follows: `pause_server.py` stops planning, and `pause_run.py` declines when you type `decline`.
-- The answers go back to the server, which may ask again: the run then pauses once more.
-- The call's arguments and the server's request state are stored with the run. A continue request cannot change them, and any process with the same database can continue the run.
-- The server's request state expires (10 minutes by default in FastMCP). A late answer fails the tool call, and the model sees the error.
-- The server must ask through `InputRequiredResult`; `ctx.elicit()` needs the open call of `protocol_mode="legacy"`, which cannot pause.
-- The client tells servers it can answer forms and links (the `elicitation` capability), so a server that checks before asking, as AgentOS's MCP server does, still asks. If `"auto"` falls back to the older protocol and the server pushes a question over the open call, it is cancelled with a warning.
-- Works for an agent's run and a team's run with `acontinue_run`, whether the tool is the team's own or a member's: a member's question is lifted to the team run, stamped with the member, and the answer is routed back to it (`team_pause_run.py`). It works for a workflow step's agent or team too: the workflow pauses with a step requirement holding the question, and its `acontinue_run` routes the answer back (`workflow_pause_run.py`, `workflow_team_pause_run.py`). Inside a Parallel step, or with a question that is neither a form of strings, numbers and booleans nor a link (see `url_mode/`), the tool call returns an error instead. A team's or a workflow's `continue_run` (sync) refuses a call paused mid-way, as an agent's does.
-- Not supported with `elicitation_handler`, `enable_tasks` or `session`.
-
-A tool can also ask the user to open a link instead of a form: see [`url_mode/`](url_mode/README.md).
-
-## Run
+Use a virtual environment with `OPENAI_API_KEY` set. Run from the repository root. Each client starts its sibling Python server over stdio and closes the connection when it finishes. No reservation or travel service is involved. Model calls can incur charges, and answers can appear in model input and saved runs.
 
 ```bash
+uv pip install "agno[mcp]" openai
 python cookbook/91_tools/mcp/elicitation/agent.py
 ```
 
-```bash
-python cookbook/91_tools/mcp/elicitation/team_agent.py
-```
+Enter `3` and `19:00`. Look for a table for three at Luigi’s. Try a blank answer to decline or type `cancel` to cancel the booking.
 
 ```bash
 python cookbook/91_tools/mcp/elicitation/pause_run.py
 ```
 
-```bash
-python cookbook/91_tools/mcp/elicitation/team_pause_run.py
-```
+Enter `Madrid` and `3`. Look for three nights in Lisbon with a flight from Madrid. Try `2.5` to see why the second question repeats. Type `decline` at either prompt to stop planning.
 
-```bash
-python cookbook/91_tools/mcp/elicitation/workflow_agent.py
-```
+## Compare the same interaction across runs
 
-```bash
-python cookbook/91_tools/mcp/elicitation/workflow_pause_run.py
-```
+Replace the filename in the command above. In the team examples, the member owns the tool. In a workflow, the step carries the question and the workflow routes the answer back.
 
-```bash
-python cookbook/91_tools/mcp/elicitation/workflow_team_pause_run.py
-```
+| Who runs the tool | Answer in a handler | Pause and continue |
+| --- | --- | --- |
+| Agent | [agent.py](agent.py) | [pause_run.py](pause_run.py) |
+| Team member | [team_agent.py](team_agent.py) | [team_pause_run.py](team_pause_run.py) |
+| Workflow step’s agent | [workflow_agent.py](workflow_agent.py) | [workflow_pause_run.py](workflow_pause_run.py) |
+| Workflow step’s team member | — | [workflow_team_pause_run.py](workflow_team_pause_run.py) |
 
-### Answer forms in AgentOS
+For a tool that asks the user to visit a local page, try [URL elicitation](url_mode/README.md).
+
+## Answer during the call
+
+[server.py](server.py) calls `ctx.elicit()` on the legacy protocol. The client passes `elicitation_handler=ask_user` to `MCPTools`. The handler receives `message`, `response_type`, `params` and FastMCP’s `context`. Check for `ElicitRequestFormParams` before reading `requested_schema`. A URL request has no form.
+
+- Return a dictionary or an instance of `response_type` to accept.
+- Return `ElicitResult(action="decline")` or `ElicitResult(action="cancel")` to refuse. The server chooses how to respond.
+- Use `arun` to keep live output from redrawing the console prompt. The booking examples allow 300 seconds for the call, including typing time. The default read timeout is 10 seconds.
+- A synchronous handler runs in a thread. If the call times out, `input()` may keep waiting and its answer will be dropped. An asynchronous handler can be cancelled with the call.
+- With your own `session`, register the callback on the session. Passing `elicitation_handler` alongside `session` is unsupported.
+
+A handler can accept an optional fifth, keyword-compatible `run_context=None` parameter. A question pushed over the shared legacy connection in these examples has no reliable run identity. Handle `None` even for a team member. Calls made outside an Agno run can also lack context. Agno can associate a question with a run when using `InputRequiredResult`, tasks or a run-specific HTTP connection through `header_provider`.
+
+## Pause and continue
+
+[pause_server.py](pause_server.py) returns an `InputRequiredResult` on the 2026-07-28 protocol. With `pause_on_elicitation=True`, Agno uses `protocol_mode="auto"`. It pauses the run with a user input requirement and saves the request state. The terminal examples use separate SQLite files under `tmp/` in your working directory.
+
+1. Inspect each active requirement. A workflow nests the executor’s questions in `step_requirements`. A team records which member asked.
+2. Pass answers to `provide_user_input()`, or call `reject()` to decline every question in the current round. A REST client can send `"confirmation": false`.
+3. Call `acontinue_run()` with the same run ID, session ID and updated requirements. Keep going while the response is paused. The server may have another question.
+
+Agno converts values when no information would be lost. For example, `"4"` can become an integer and `"2.5"` cannot. If validation fails, the same field comes back with a reason in its description. The invalid answer stays on the client. Optional fields can be left empty. When simultaneous forms use the same name, Agno prefixes the ID with the question ID, such as `origin.city`. The original name remains in the description.
+
+The form can specify choices, string lengths, numeric limits and formats such as `email`, `uri`, `date` and `date-time`. For a titled choice such as `First (q1)`, either the value or an unambiguous title works.
+
+The server must still recognize the saved request state when the answer arrives. FastMCP’s default lifetime is ten minutes. Keep the process running for these examples. A separate client with access to the same database can continue a stored run only while the server still accepts the state. Continuing cannot replace the saved tool arguments or request state.
+
+The pause option requires asynchronous continuation and a server that supports `InputRequiredResult`. It cannot be combined with a handler, `enable_tasks`, `session` or explicit legacy mode. The client advertises form and link support. If negotiation falls back to the legacy protocol, Agno cancels a pushed question with a warning. A question inside a Parallel step or an unsupported form type returns a tool error.
+
+## Answer forms in AgentOS
 
 Install the server dependencies and set `OPENAI_API_KEY`. Model calls can incur charges. Use sample data. Each app keeps sessions in a separate SQLite file under `tmp/` in your working directory. A run can include form answers.
 

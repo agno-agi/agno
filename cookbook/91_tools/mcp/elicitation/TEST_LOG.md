@@ -133,3 +133,79 @@ Checked in the development and demo interpreters with isolated temporary state, 
 **Result:** Two forms carried Madrid and three nights into the itinerary. A fractional answer paused again, a corrected answer succeeded and declining stopped planning. The run and session IDs were preserved.
 
 ---
+
+## Terminal forms, 25 December 2026
+
+The development and demo environments used FastMCP 4.2.11 and 4.1.0 respectively. Both exercised the local server code in memory with synthetic model and terminal input. Imports and missing-key exits opened no sessions. All clients closed after success, missing tools, skipped calls and invalid tool arguments. The last three cases stopped before printing a model answer. No subprocess, live service or provider calls ran.
+
+All three callbacks used legacy mode with a 300-second timeout. The four pause clients used automatic protocol negotiation, separate temporary SQLite files and the original run and session IDs. The harness checked timeout settings without waiting for expiry.
+
+### agent.py
+
+**Status:** PASS (offline)
+
+**Description:** `python cookbook/91_tools/mcp/elicitation/agent.py` · Answered the agent’s legacy booking request in the terminal.
+
+**Result:** The handler rejected zero and non-integer party sizes, then returned three people at 19:00. A blank time declined the request and `cancel` cancelled it.
+
+---
+
+### pause_run.py
+
+**Status:** PASS (offline)
+
+**Description:** `python cookbook/91_tools/mcp/elicitation/pause_run.py` · Continued a paused agent with a departure city and a number of nights.
+
+**Result:** Madrid and 3 produced the Lisbon itinerary. A fractional answer repeated the nights question. Declining either form stopped planning.
+
+---
+
+### team_agent.py
+
+**Status:** PASS (offline)
+
+**Description:** `python cookbook/91_tools/mcp/elicitation/team_agent.py` · Delegated the booking to the Booking Agent and answered its legacy form.
+
+**Result:** The team returned the member’s booking for three at 19:00. Invalid party sizes prompted again, and decline and cancel produced distinct outcomes.
+
+---
+
+### team_pause_run.py
+
+**Status:** PASS (offline)
+
+**Description:** `python cookbook/91_tools/mcp/elicitation/team_pause_run.py` · Continued a paused team using the member’s two form requirements.
+
+**Result:** The requirements identified the Trip Planner. Correcting 2.5 to 3 produced the itinerary. Declining either question ended the plan.
+
+---
+
+### workflow_agent.py
+
+**Status:** PASS (offline)
+
+**Description:** `python cookbook/91_tools/mcp/elicitation/workflow_agent.py` · Ran the Book step while its agent handled the booking form.
+
+**Result:** The workflow returned a table for three at 19:00 after two invalid party sizes. The handler declined or cancelled without a workflow pause.
+
+---
+
+### workflow_pause_run.py
+
+**Status:** PASS (offline)
+
+**Description:** `python cookbook/91_tools/mcp/elicitation/workflow_pause_run.py` · Resolved two forms on the Plan step’s agent.
+
+**Result:** The workflow preserved Madrid while the user corrected the nights answer to 3. Declining either form returned the server’s refusal.
+
+---
+
+### workflow_team_pause_run.py
+
+**Status:** PASS (offline)
+
+**Description:** `python cookbook/91_tools/mcp/elicitation/workflow_team_pause_run.py` · Resolved the Plan step’s questions through its team to the Trip Planner.
+
+**Result:** Member identity survived continuation and a validation retry. Both the corrected itinerary and refusal on either form reached the workflow.
+
+---

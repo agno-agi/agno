@@ -1,82 +1,75 @@
-"""
-MCP Elicitation
-=============================
-
-Answer an MCP server's request for user input with elicitation_handler.
-
-When a tool needs information the model does not have, the server asks the
-user mid-call. MCPTools passes the question to elicitation_handler, which
-returns the answer (accept), or an ElicitResult to decline or cancel.
-
-The handler may be sync or async. A sync handler runs off the event loop,
-so it can block on input() as this one does. The tool call stays open while
-the user answers, so timeout_seconds must cover the time they take.
-"""
+"""Answer a restaurant tool's form while the agent's MCP call is open."""
 
 import asyncio
+import os
 import sys
 from pathlib import Path
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
 from agno.tools.mcp import MCPTools
 from fastmcp.client.elicitation import ElicitResult
+from mcp import StdioServerParameters
 from mcp_types import ElicitRequestFormParams
-
-SERVER = Path(__file__).parent / "server.py"
-
-# ---------------------------------------------------------------------------
-# Elicitation Handler
-# ---------------------------------------------------------------------------
 
 
 def ask_user(message, response_type, params, context):
-    """Ask on the console for each field the server requested."""
-    # A URL elicitation sends the user to a page and has no form to fill in
+    """Return booking details or an explicit refusal while the call is open."""
     if not isinstance(params, ElicitRequestFormParams):
         return ElicitResult(action="decline")
-    print(f"\nThe server asks: {message}")
-    schema = params.requested_schema
+
+    print(message)
     answers = {}
-    for field, spec in schema.get("properties", {}).items():
+    for field, spec in params.requested_schema.get("properties", {}).items():
         while True:
-            value = input(f"  {field} (leave empty to decline): ").strip()
+            value = input(f"{field} (blank to decline, 'cancel' to cancel): ").strip()
             if not value:
                 return ElicitResult(action="decline")
+            if value.lower() == "cancel":
+                return ElicitResult(action="cancel")
             if spec.get("type") != "integer":
                 answers[field] = value
                 break
-            if value.isdigit():
+            if value.isdecimal() and int(value) > 0:
                 answers[field] = int(value)
                 break
-            print("  Please enter a whole number.")
+            print("Enter a positive whole number.")
     return answers
 
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-
-async def run_agent(message: str) -> None:
+async def main() -> None:
+    server = StdioServerParameters(
+        command=sys.executable,
+        args=[str(Path(__file__).with_name("server.py").resolve())],
+    )
     async with MCPTools(
-        command=f"{sys.executable} {SERVER}",
+        transport="stdio",
+        server_params=server,
+        include_tools=["book_table"],
+        protocol_mode="legacy",
         elicitation_handler=ask_user,
-        # The default 10s would time out the call while the user is still typing
+        # Allow time for a person to answer in the terminal.
         timeout_seconds=300,
-    ) as restaurant_tools:
-        agent = Agent(
-            model=OpenAIResponses(id="gpt-5.6-luna"),
-            tools=[restaurant_tools],
+    ) as tools:
+        if "book_table" not in tools.functions:
+            raise RuntimeError("The local server did not provide book_table.")
+        booker = Agent(
+            model="openai:gpt-6.1-terra",
+            tools=[tools],
+            tool_call_limit=1,
+            instructions="""\
+Call book_table with the restaurant name. Let the tool ask for details.
+Report the demo booking, decline or cancellation returned by the tool.""",
         )
-        # aprint_response's live display redraws over the input() prompt
-        response = await agent.arun(message)
+
+        response = await booker.arun("Book me a table at Luigi's.")
+        response.raise_for_status()
+        calls = response.tools
+        if not calls or calls[-1].tool_call_error or not calls[-1].result:
+            raise RuntimeError("No result from book_table. Run the example again.")
         print(response.content)
 
 
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
-    asyncio.run(run_agent("Book me a table at Luigi's."))
+    if not os.getenv("OPENAI_API_KEY"):
+        raise SystemExit("Set OPENAI_API_KEY to run this example.")
+    asyncio.run(main())

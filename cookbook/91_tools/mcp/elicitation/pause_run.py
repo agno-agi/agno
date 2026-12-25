@@ -1,70 +1,73 @@
-"""
-Pause the Run on Elicitation
-=============================
-
-Pause the agent's run when an MCP tool asks the user for input, then continue it.
-
-With pause_on_elicitation=True, a tool's question does not need a handler. The
-run pauses with a user input requirement, the same as any human-in-the-loop
-tool. Fill in the fields and call acontinue_run: the answers go back to the
-server, which may ask again, pausing the run once more. Or call reject() to
-decline the question: the server is told, and decides what follows.
-
-Nothing waits while the run is paused, and the paused run is stored, so it can
-be continued later or from another process, while the server still accepts
-its request state (10 minutes by default).
-"""
+"""Pause a trip planner twice and send each answer back to the MCP server."""
 
 import asyncio
+import os
 import sys
 from pathlib import Path
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
+from agno.run.requirement import RunRequirement
 from agno.tools.mcp import MCPTools
-
-SERVER = Path(__file__).parent / "pause_server.py"
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
+from mcp import StdioServerParameters
 
 
-async def run_agent(message: str) -> None:
+def answer(requirement: RunRequirement) -> None:
+    """Return this round's answers or decline the whole form."""
+    if not requirement.user_input_schema:
+        raise RuntimeError("Expected a trip form.")
+    answers = {}
+    for field in requirement.user_input_schema:
+        value = input(f"{field.description}\n  {field.name} (or 'decline'): ").strip()
+        if value.lower() == "decline":
+            requirement.reject()
+            return
+        answers[field.name] = value
+    # Agno validates the answers against the form when the run continues.
+    requirement.provide_user_input(answers)
+
+
+async def main() -> None:
+    Path("tmp").mkdir(exist_ok=True)
+    server = StdioServerParameters(
+        command=sys.executable,
+        args=[str(Path(__file__).with_name("pause_server.py").resolve())],
+    )
     async with MCPTools(
-        command=f"{sys.executable} {SERVER}",
+        transport="stdio",
+        server_params=server,
+        include_tools=["plan_trip"],
         pause_on_elicitation=True,
-    ) as trip_tools:
-        agent = Agent(
-            model=OpenAIResponses(id="gpt-5.6-luna"),
-            tools=[trip_tools],
+    ) as tools:
+        if "plan_trip" not in tools.functions:
+            raise RuntimeError("The local server did not provide plan_trip.")
+        planner = Agent(
+            model="openai:gpt-6.1-terra",
+            tools=[tools],
+            tool_call_limit=1,
             db=SqliteDb(db_file="tmp/mcp_pause_run.db"),
+            instructions="""\
+Call plan_trip with the destination. Let the tool ask for trip details.
+Report the itinerary it returns, or say the traveler declined.""",
         )
-        response = await agent.arun(message)
 
-        # Each question pauses the run; answer it and continue
+        response = await planner.arun("Plan me a trip to Lisbon.")
         while response.is_paused:
             for requirement in response.active_requirements:
-                answers = {}
-                for field in requirement.user_input_schema or []:
-                    prompt = f"\n{field.description}\n  {field.name} (or 'decline'): "
-                    answers[field.name] = input(prompt).strip()
-                if "decline" in answers.values():
-                    requirement.reject()
-                else:
-                    requirement.provide_user_input(answers)
-            response = await agent.acontinue_run(
+                answer(requirement)
+            response = await planner.acontinue_run(
                 run_id=response.run_id,
                 session_id=response.session_id,
                 requirements=response.requirements,
             )
+        response.raise_for_status()
+        calls = response.tools
+        if not calls or calls[-1].tool_call_error or not calls[-1].result:
+            raise RuntimeError("No result from plan_trip. Run the example again.")
         print(response.content)
 
 
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
-    asyncio.run(run_agent("Plan me a trip to Lisbon."))
+    if not os.getenv("OPENAI_API_KEY"):
+        raise SystemExit("Set OPENAI_API_KEY to run this example.")
+    asyncio.run(main())
