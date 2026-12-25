@@ -1,5 +1,15 @@
 # Documentation guide runs
 
+### Toolkits, reasoning, AgentOS, tutorials and vector stores · 25 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Generated the index at documentation revision `d523a641af` and compared its links with a new index built in a temporary export containing the proposed guide updates.
+
+**Result:** Added 47 pages and 52 references. Both versions mapped 2,956 pages to 2,027 paths. The proposed guides supplied all 52 references directly. All 1,788 primary blocks matched their cookbook sources. Across the 55 updated pages, the comparison found no additional unresolved links to internal pages or headings. The full site build remains unverified.
+
+---
+
 ### History, sessions, remote execution, toolkits and vector stores · 25 December 2026
 
 **Status:** PASS (offline)

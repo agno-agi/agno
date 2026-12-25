@@ -37,16 +37,34 @@
     "cookbook/05_agent_os/15_a2a/basic.py",
     "cookbook/05_agent_os/15_a2a/client.py"
   ],
+  "agent-os/custom-fastapi/overview": [
+    "cookbook/05_agent_os/06_customize/basic.py"
+  ],
+  "agent-os/factories/team-factory": [
+    "cookbook/99_docs/agent_os/support_team_factory.py"
+  ],
   "agent-os/interfaces/a2a/introduction": [
     "cookbook/05_agent_os/15_a2a/agent_card.py",
     "cookbook/05_agent_os/15_a2a/basic.py",
     "cookbook/05_agent_os/15_a2a/client.py"
+  ],
+  "agent-os/interfaces/custom": [
+    "cookbook/99_docs/agent_os/ticket_interface.py"
+  ],
+  "agent-os/interfaces/discord/introduction": [
+    "cookbook/99_docs/agent_os/discord_announcements.py"
   ],
   "agent-os/interfaces/msteams": [
     "cookbook/05_agent_os/33_msteams/authorize_senders.py"
   ],
   "agent-os/interfaces/slack/features": [
     "cookbook/05_agent_os/17_slack/authorize_senders.py"
+  ],
+  "agent-os/interfaces/slack/hitl": [
+    "cookbook/99_docs/agent_os/slack_approval.py"
+  ],
+  "agent-os/interfaces/slack/setup": [
+    "cookbook/99_docs/agent_os/slack_assist.py"
   ],
   "agent-os/knowledge/manage-knowledge": [
     "cookbook/99_docs/agent_os/agentos_knowledge.py"
@@ -102,6 +120,9 @@
   "agent-os/overview": [
     "cookbook/99_docs/agent_os/support_server.py"
   ],
+  "agent-os/public-surface": [
+    "cookbook/99_docs/agent_os/public_editor.py"
+  ],
   "agent-os/remote-execution/gateway": [
     "cookbook/05_agent_os/20_remote/01_remote_agent.py",
     "cookbook/05_agent_os/20_remote/07_native_gateway.py",
@@ -134,6 +155,16 @@
   ],
   "agent-os/scheduler/overview": [
     "cookbook/99_docs/agent_os/scheduler_app.py"
+  ],
+  "agent-os/security/authorization/quickstart": [
+    "cookbook/99_docs/agent_os/secure_runtime.py"
+  ],
+  "agent-os/studio/cel-expressions": [
+    "cookbook/99_docs/agent_os/cel_priority.py",
+    "cookbook/99_docs/agent_os/cel_routing.py"
+  ],
+  "agent-os/studio/introduction": [
+    "cookbook/99_docs/agent_os/studio_search.py"
   ],
   "agent-os/studio/registry": [
     "cookbook/05_agent_os/22_studio/registry_and_components.py",
@@ -169,6 +200,9 @@
   ],
   "agent-os/tracing/usage/tracing-with-multi-db-scenario-and-tracing-flag": [
     "cookbook/05_agent_os/13_observability/trace_databases.py"
+  ],
+  "agent-os/ui/evaluation": [
+    "cookbook/99_docs/agent_os/evaluation_app.py"
   ],
   "agent-os/usage/background-hooks-decorator": [
     "cookbook/05_agent_os/04_run_lifecycle/hooks_in_background.py"
@@ -998,6 +1032,15 @@
   "knowledge/vector-stores/chroma/usage/chroma-hybrid-search": [
     "cookbook/11_knowledge/05_integrations/vector_dbs/06_local_agent.py"
   ],
+  "knowledge/vector-stores/clickhouse/overview": [
+    "cookbook/11_knowledge/05_integrations/vector_dbs/18_clickhouse.py"
+  ],
+  "knowledge/vector-stores/clickhouse/usage/async-clickhouse-db": [
+    "cookbook/11_knowledge/05_integrations/vector_dbs/18_clickhouse.py"
+  ],
+  "knowledge/vector-stores/clickhouse/usage/clickhouse-db": [
+    "cookbook/11_knowledge/05_integrations/vector_dbs/18_clickhouse.py"
+  ],
   "knowledge/vector-stores/elasticsearch/overview": [
     "cookbook/11_knowledge/05_integrations/vector_dbs/elasticsearch/01_vector_search.py",
     "cookbook/11_knowledge/05_integrations/vector_dbs/elasticsearch/02_async_search.py",
@@ -1066,6 +1109,18 @@
   ],
   "knowledge/vector-stores/milvus/usage/milvus-db-hybrid-search": [
     "cookbook/11_knowledge/05_integrations/vector_dbs/13_milvus.py"
+  ],
+  "knowledge/vector-stores/mongodb/overview": [
+    "cookbook/11_knowledge/05_integrations/vector_dbs/19_mongodb.py"
+  ],
+  "knowledge/vector-stores/mongodb/usage/async-mongo-db": [
+    "cookbook/11_knowledge/05_integrations/vector_dbs/19_mongodb.py"
+  ],
+  "knowledge/vector-stores/mongodb/usage/mongo-db": [
+    "cookbook/11_knowledge/05_integrations/vector_dbs/19_mongodb.py"
+  ],
+  "knowledge/vector-stores/mongodb/usage/mongo-db-hybrid-search": [
+    "cookbook/11_knowledge/05_integrations/vector_dbs/19_mongodb.py"
   ],
   "knowledge/vector-stores/pgvector/overview": [
     "cookbook/11_knowledge/05_integrations/vector_dbs/08_pgvector_search.py",
@@ -2586,6 +2641,13 @@
   "observability/traceloop": [
     "cookbook/24_observability/traceloop_op.py"
   ],
+  "reasoning/reasoning-tools": [
+    "cookbook/16_reasoning/tools/combine_toolkits.py",
+    "cookbook/16_reasoning/tools/knowledge_tools.py",
+    "cookbook/16_reasoning/tools/memory_tools.py",
+    "cookbook/16_reasoning/tools/reasoning_tools.py",
+    "cookbook/16_reasoning/tools/workflow_tools.py"
+  ],
   "reasoning/usage/agents/basic-cot": [
     "cookbook/16_reasoning/tools/check_history.py"
   ],
@@ -2634,6 +2696,9 @@
   "reasoning/usage/tools/azure-openai-reasoning-tools": [
     "cookbook/16_reasoning/tools/azure_openai_reasoning_tools.py"
   ],
+  "reasoning/usage/tools/capture-reasoning-content-knowledge-tools": [
+    "cookbook/16_reasoning/tools/capture_reasoning_content_knowledge_tools.py"
+  ],
   "reasoning/usage/tools/capture-reasoning-content-reasoning-tools": [
     "cookbook/16_reasoning/tools/capture_reasoning_content_reasoning_tools.py"
   ],
@@ -2648,6 +2713,12 @@
   ],
   "reasoning/usage/tools/groq-reasoning-tools": [
     "cookbook/16_reasoning/tools/groq_finance_agent.py"
+  ],
+  "reasoning/usage/tools/knowledge-tool-team": [
+    "cookbook/16_reasoning/teams/knowledge_tool_team.py"
+  ],
+  "reasoning/usage/tools/knowledge-tools": [
+    "cookbook/16_reasoning/tools/knowledge_tools.py"
   ],
   "reasoning/usage/tools/ollama-reasoning-tools": [
     "cookbook/16_reasoning/tools/ollama_reasoning_tools.py"
@@ -2831,6 +2902,9 @@
     "cookbook/99_docs/tools/agent_parameter.py",
     "cookbook/99_docs/tools/confirm_headlines.py"
   ],
+  "tools/creating-tools/toolkits": [
+    "cookbook/99_docs/tools/library_toolkit.py"
+  ],
   "tools/exceptions": [
     "cookbook/91_tools/exceptions/retry_tool_call.py",
     "cookbook/91_tools/exceptions/retry_tool_call_from_post_hook.py",
@@ -2896,9 +2970,36 @@
   "tools/mcp/usage/stripe": [
     "cookbook/91_tools/mcp/stripe.py"
   ],
+  "tools/overview": [
+    "cookbook/99_docs/tools/order_status.py"
+  ],
+  "tools/reasoning_tools/knowledge-tools": [
+    "cookbook/16_reasoning/tools/knowledge_tools.py"
+  ],
+  "tools/reasoning_tools/memory-tools": [
+    "cookbook/16_reasoning/tools/memory_tools.py"
+  ],
+  "tools/reasoning_tools/reasoning-tools": [
+    "cookbook/16_reasoning/tools/reasoning_tools.py"
+  ],
+  "tools/reasoning_tools/workflow-tools": [
+    "cookbook/16_reasoning/tools/workflow_tools.py"
+  ],
+  "tools/selecting-tools": [
+    "cookbook/91_tools/other/include_exclude_tools.py"
+  ],
+  "tools/tool-call-limit": [
+    "cookbook/02_agents/04_tools/tool_call_limit.py"
+  ],
   "tools/toolkits/agent-os/scheduler": [
     "cookbook/05_agent_os/12_scheduler/04_scheduler_tools_agent.py",
     "cookbook/91_tools/scheduler_tools.py"
+  ],
+  "tools/toolkits/database/google-bigquery": [
+    "cookbook/91_tools/google_bigquery_tools.py"
+  ],
+  "tools/toolkits/database/neo4j": [
+    "cookbook/91_tools/neo4j_tools.py"
   ],
   "tools/toolkits/file-generation/file-generation": [
     "cookbook/91_tools/file_generation_tools.py"
@@ -2930,11 +3031,23 @@
   "tools/toolkits/others/googlecalendar": [
     "cookbook/91_tools/googlecalendar_tools.py"
   ],
+  "tools/toolkits/others/knowledge": [
+    "cookbook/16_reasoning/tools/knowledge_tools.py"
+  ],
   "tools/toolkits/others/moviepy": [
     "cookbook/91_tools/moviepy_video_tools.py"
   ],
   "tools/toolkits/others/notion": [
     "cookbook/91_tools/notion_tools.py"
+  ],
+  "tools/toolkits/others/reasoning": [
+    "cookbook/16_reasoning/tools/reasoning_tools.py"
+  ],
+  "tools/toolkits/others/user-control-flow": [
+    "cookbook/02_agents/10_human_in_the_loop/user_input.py"
+  ],
+  "tools/toolkits/others/visualization": [
+    "cookbook/91_tools/visualization_tools.py"
   ],
   "tools/toolkits/others/webtools": [
     "cookbook/91_tools/web_tools.py"
@@ -3003,8 +3116,14 @@
   "tools/toolkits/web-scrape/trafilatura": [
     "cookbook/91_tools/trafilatura_tools.py"
   ],
+  "tools/usage/async-team-with-tools": [
+    "cookbook/03_teams/03_tools/async_tools.py"
+  ],
   "tools/usage/team-with-custom-tools": [
     "cookbook/03_teams/03_tools/custom_tools.py"
+  ],
+  "tools/usage/team-with-tool-hooks": [
+    "cookbook/03_teams/03_tools/tool_hooks.py"
   ],
   "tracing/basic-setup": [
     "cookbook/05_agent_os/13_observability/read_traces.py",
@@ -3059,6 +3178,33 @@
     "cookbook/23_data_labeling/_03_text_extraction/basic.py",
     "cookbook/23_data_labeling/_03_text_extraction/nested.py",
     "cookbook/23_data_labeling/_03_text_extraction/with_confidence.py"
+  ],
+  "tutorials/document-processing/contracts": [
+    "cookbook/99_docs/tutorials/document_processing/contracts.py"
+  ],
+  "tutorials/document-processing/forms-and-intake": [
+    "cookbook/99_docs/tutorials/document_processing/forms.py"
+  ],
+  "tutorials/document-processing/human-routing-and-eval": [
+    "cookbook/99_docs/tutorials/document_processing/review.py"
+  ],
+  "tutorials/document-processing/invoices-and-receipts": [
+    "cookbook/99_docs/tutorials/document_processing/invoices.py"
+  ],
+  "tutorials/document-processing/overview": [
+    "cookbook/99_docs/tutorials/document_processing/invoices.py"
+  ],
+  "tutorials/product-agents/connecting-your-data": [
+    "cookbook/12_context/10_custom_provider.py"
+  ],
+  "tutorials/product-agents/overview": [
+    "cookbook/99_docs/tutorials/product_agents/customer_agent.py"
+  ],
+  "tutorials/product-agents/serve-as-an-api": [
+    "cookbook/99_docs/tutorials/product_agents/customer_agent.py"
+  ],
+  "tutorials/product-agents/sessions-and-memory": [
+    "cookbook/99_docs/tutorials/product_agents/remember_preferences.py"
   ],
   "workflows/access-previous-steps": [
     "cookbook/04_workflows/01_basic_workflows/01_sequence_of_steps/workflow_using_steps_nested.py",
