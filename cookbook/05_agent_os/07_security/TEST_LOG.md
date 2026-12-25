@@ -1,5 +1,29 @@
 # Test Log: 07_security
 
+## 25 December 2026 · Local HTTP checks
+
+Ran in the demo and development environments with fresh temporary state. Invoked each script with Uvicorn startup intercepted, then exercised the FastAPI app in process. Outbound connections were blocked. Provider replies and external clients used fixtures.
+
+### basic_scopes.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/05_agent_os/07_security/basic_scopes.py` with the setup in the README. Check unauthenticated, wrong audience and reader requests.
+
+**Result:** Missing and wrong-audience tokens returned 401. An agent reader listed agents but got 403 on a run. No model requests.
+
+---
+
+### custom_scope_mappings.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/05_agent_os/07_security/custom_scope_mappings.py` with the setup in the README. Compare native scopes with the configured route scopes.
+
+**Result:** The config route rejected `config:read` and accepted `app:read`. A caller with only `agents:run` received 403 on the run.
+
+---
+
 ## 2026-12-24 · Security servers
 
 Tested the examples below in both the development and demo environments. Loaded each file without starting a server or writing data, then exercised its direct entry point with Uvicorn bound to an ephemeral loopback port in a temporary directory. Each environment passed 73 HTTP checks. Used temporary keys, SQLite and scripted model responses. External connections were blocked. Replayed 53 curl requests across the 13 command-line lessons, with the same local substitutions.
