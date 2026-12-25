@@ -39,16 +39,29 @@ which can incur charges. Stop with Ctrl+C before switching examples.
 
 ## Postgres and managed stores
 
-`postgres_filesystem.py` follows `custom_filesystem.py` with a `PostgresDb`
-backend. It uses the local PostgreSQL database started by
-`./cookbook/scripts/run_pgvector.sh` and requires `psycopg` in the cookbook
-environment. Set `OPENAI_API_KEY` for agent runs.
+Run one demo at a time from the repository root. Each binds to
+`127.0.0.1:7777`. Stop it with Ctrl+C. Use a dedicated PostgreSQL database,
+since AgentOS can create tables and persist conversations and files.
+`./cookbook/scripts/run_pgvector.sh` starts the local demo database on port 5532.
+`basic.py` and `with_user_isolation.py` also accept a `DATABASE_URL` override.
+Set `OPENAI_API_KEY` before running an agent. Model calls can incur charges.
 
 ```bash
+uv pip install --python .venvs/demo/bin/python -e 'libs/agno[os,pages]' cryptography openai
+```
+
+Use `basic.py` for an agent-managed namespace or `postgres_filesystem.py` for
+an explicit one. Ask the agent to save a short note. Open File System to find
+it under `filesystem-agent` or `agents/research-agent` respectively. Each
+namespace is shared by users of that example. Changing the namespace does
+not migrate earlier notes.
+
+```bash
+.venvs/demo/bin/python cookbook/05_agent_os/27_filesystem/basic.py
 .venvs/demo/bin/python cookbook/05_agent_os/27_filesystem/postgres_filesystem.py
 ```
 
-`basic.py` enables durable files with one agent setting:
+`basic.py` enables durable files with one agent setting.
 
 ```python
 Agent(id="filesystem-agent", db=db, filesystem=True)
@@ -66,6 +79,45 @@ agent = Agent(id="research-agent", db=db, filesystem=fs)
 The explicit form keeps the supplied backend, namespace, and limits. The
 application owns its isolation policy; AgentOS only derives a namespace for the
 managed `filesystem=True` shorthand.
+
+### Search published pages and save notes
+
+`knowledge_fs.py` sets up the PostgreSQL page store and pgvector index on
+startup. It reuses existing content by default. For the first import, add
+`--sync-pages` to fetch the Agno docs and pay for OpenAI embeddings. A sync
+can update or remove previously mirrored pages. Use a disposable database.
+A partial sync stops startup. Inspect the report before retrying.
+
+```bash
+.venvs/demo/bin/python cookbook/05_agent_os/27_filesystem/knowledge_fs.py --sync-pages
+```
+
+Ask "How do I run an agent? Cite your source and save a short note."
+The agent reads `product-docs` and writes to `working-notes`. Both are
+shared. Start the same script without the flag to reuse the index.
+
+### Compare two users
+
+Set `JWT_VERIFICATION_KEY` to your test issuer's RSA public PEM. Keep its
+private key with the issuer. Use two short-lived RS256 tokens with different
+`sub` values and `aud` set to `isolated-files-os`. Give both users
+`agents:read` and `agents:run` scopes. See the
+[local issuer example](../07_security/asymmetric_keys.py) for token creation.
+
+```bash
+.venvs/demo/bin/python cookbook/05_agent_os/27_filesystem/with_user_isolation.py
+```
+
+Ask the personal assistant to save `notes/preferences.md` for one user.
+Set `TOKEN` to each test token in turn and compare the listings.
+
+```bash
+curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:7777/filesystem/files
+```
+
+Files are stored under `tmp/agent-files` in separate user partitions of
+`research`. The server still uses PostgreSQL for sessions. Use ordinary
+accounts here because administrators can inspect other users' partitions.
 
 ## Permissions and several stores
 

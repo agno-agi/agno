@@ -1,9 +1,44 @@
 # Test Log
 
-Not run yet. Repository instructions require waiting for explicit user approval
-before running the cookbook or automated tests.
+## Offline checks, 2026-12-25
+
+Development and demo Python both passed. Imports were silent with optional SDKs hidden. Direct launches reached loopback app factories with Uvicorn intercepted. All checks ran in temporary directories with networking blocked. No live services or model calls.
+
+### basic.py
+
+**Status:** PASS
+
+**Description:** Compared the managed namespace with an unknown ID using SQLite in place of PostgreSQL.
+
+**Result:** The filesystem-agent file appeared in discovery, read back via HTTP and survived a second factory call. The unknown ID returned 404.
+
+### knowledge_fs.py
+
+**Status:** PASS
+
+**Description:** Inspected the PostgreSQL, page store and embedding configuration with setup and sync intercepted.
+
+**Result:** A normal launch skipped ingestion. Explicit completed and unchanged syncs allowed startup. Partial sync stopped startup. The agent saw read-only product-docs and writable working-notes. No indexing or downloads.
+
+### postgres_filesystem.py
+
+**Status:** PASS
+
+**Description:** Stored a note in the explicit agents/research-agent namespace with SQLite substituted.
+
+**Result:** Discovery and HTTP reads selected the intended namespace, other IDs returned 404 and the note survived rebuilding the app.
+
+### with_user_isolation.py
+
+**Status:** PASS
+
+**Description:** Used temporary local files, SQLite and two signed RS256 test identities.
+
+**Result:** Each subject listed and read only its own note. A cross-user request returned 403. Missing authentication, incorrect audience and missing agent access failed. The factory rejected an empty key, invalid PEM and a non-RSA public key.
 
 ---
+
+## Earlier checks
 
 ### read_only_consumer.py
 
