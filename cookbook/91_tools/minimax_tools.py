@@ -1,62 +1,32 @@
-"""
-MiniMax Tools
-=============================
+"""Ask MiniMax H3 for a five-second clip and print its video URL."""
 
-Demonstrates MiniMax video generation tools.
-
-The toolkit submits a text-to-video task to the MiniMax video generation API,
-polls it until it reaches a terminal state, and returns the result as a Video
-artifact.
-
-Setup:
-    export MINIMAX_API_KEY=***
-
-Prompts to try:
-    - "Generate a video of a paper boat crossing a moonlit lake"
-    - "Create a 10 second video of a hot air balloon over a desert at sunrise"
-"""
+from os import getenv
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIChat
-from agno.tools.minimax import MiniMaxTools
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-minimax_agent = Agent(
-    name="MiniMax Video Generator Agent",
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    tools=[
-        MiniMaxTools(
-            # Use region="cn_zh" for the mainland China endpoint.
-            region="global_en",
-            model="MiniMax-H3",
-        )
-    ],
-    description="You are an AI agent that can generate videos using the MiniMax API.",
-    instructions=[
-        "When the user asks you to create a video, use the `generate_video` tool.",
-        "Duration is given in whole seconds, from 4 through 15.",
-        "Return the URL as raw to the user.",
-        "Don't convert video URL to markdown or anything else.",
-    ],
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    minimax_agent.print_response(
-        "Generate a video of a paper boat crossing a moonlit lake"
+    if not getenv("OPENAI_API_KEY") or not getenv("MINIMAX_API_KEY"):
+        raise SystemExit("Set OPENAI_API_KEY and MINIMAX_API_KEY.")
+
+    from agno.tools.minimax import MiniMaxTools
+
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        tools=[
+            MiniMaxTools(
+                model="MiniMax-H3",
+                region="global_en",
+                stop_after_tool_call_tools=["generate_video"],
+            )
+        ],
+        tool_choice="required",
+        tool_call_limit=1,
+        send_media_to_model=False,
     )
-
-    # ---------------------------------------------------------------------------
-    # More Examples
-    # ---------------------------------------------------------------------------
-
-    # Vertical 9:16 output at a specific duration.
-    # minimax_agent.print_response(
-    #     "Create a 10 second vertical video of a hot air balloon over a desert at sunrise"
-    # )
+    response = agent.run(
+        "Generate a five-second 16:9 video of a paper boat crossing a moonlit lake."
+    )
+    response.raise_for_status()
+    if not response.videos or not response.videos[0].url:
+        raise SystemExit("No MiniMax video URL. Check the task before retrying.")
+    print(response.videos[0].url)

@@ -1,50 +1,46 @@
-"""
-Replicate Tools
-=============================
+"""Switch Replicate models to request either an image or a video."""
 
-Demonstrates replicate tools.
-"""
+from argparse import ArgumentParser
+from os import getenv
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIChat
-from agno.tools.replicate import ReplicateTools
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-
-"""Create an agent specialized for Replicate AI content generation"""
-
-# Example 1: Enable specific Replicate functions
-image_agent = Agent(
-    name="Image Generator Agent",
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    tools=[ReplicateTools(model="luma/photon-flash", enable_generate_media=True)],
-    description="You are an AI agent that can generate images using the Replicate API.",
-    instructions=[
-        "When the user asks you to create an image, use the `generate_media` tool to create the image.",
-        "Return the URL as raw to the user.",
-        "Don't convert image URL to markdown or anything else.",
-    ],
-    markdown=True,
-)
-
-# Example 2: Enable all Replicate functions
-full_agent = Agent(
-    name="Full Replicate Agent",
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    tools=[ReplicateTools(model="minimax/video-01", all=True)],
-    description="You are an AI agent that can generate various media using Replicate models.",
-    instructions=[
-        "Use the Replicate API to generate images or videos based on user requests.",
-        "Return the generated media URL to the user.",
-    ],
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    image_agent.print_response("Generate an image of a horse in the dessert.")
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "mode", choices=["image", "video", "hunyuan"], nargs="?", default="image"
+    )
+    mode = parser.parse_args().mode
+    if not getenv("OPENAI_API_KEY") or not getenv("REPLICATE_API_TOKEN"):
+        parser.error("Set OPENAI_API_KEY and REPLICATE_API_TOKEN.")
+
+    from agno.tools.replicate import ReplicateTools
+
+    models = {
+        "image": "luma/photon-flash",
+        "video": "minimax/video-01",
+        "hunyuan": "tencent/hunyuan-video:847dfa8b01e739637fc76f480ede0c1d76408e1d694b830b5dfb8e547bf98405",
+    }
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        tools=[
+            ReplicateTools(
+                # Use the same token as the Replicate SDK.
+                api_key=getenv("REPLICATE_API_TOKEN"),
+                model=models[mode],
+                stop_after_tool_call_tools=["generate_media"],
+            )
+        ],
+        tool_choice="required",
+        tool_call_limit=1,
+        send_media_to_model=False,
+    )
+    subject = "an image" if mode == "image" else "a video"
+    response = agent.run(f"Generate {subject} of a horse crossing the desert at dawn.")
+    response.raise_for_status()
+    results = response.images if mode == "image" else response.videos
+    if not results or not results[0].url:
+        raise SystemExit(
+            "Replicate returned no matching URL. Check the model and output type."
+        )
+    print(results[0].url)

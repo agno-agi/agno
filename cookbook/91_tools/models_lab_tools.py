@@ -1,49 +1,47 @@
-"""Run `uv pip install requests` to install dependencies."""
+"""Request a ModelsLab video, image or sound effect and inspect the returned URL."""
+
+from argparse import ArgumentParser
+from os import getenv
 
 from agno.agent import Agent
 from agno.models.response import FileType
-from agno.tools.models_labs import ModelsLabTools
-from agno.utils.media import download_audio
-from agno.utils.pprint import pprint_run_response
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-# Create an image agent (PNG, using the Flux model)
-image_agent = Agent(
-    tools=[
-        ModelsLabTools(file_type=FileType.PNG, model_id="flux", width=1024, height=1024)
-    ],
-    send_media_to_model=False,
-)
-
-# Create a video agent (set to make MP4)
-video_agent = Agent(
-    tools=[ModelsLabTools(file_type=FileType.MP4)], send_media_to_model=False
-)
-
-# Create audio agent (set to make WAV)
-audio_agent = Agent(
-    tools=[ModelsLabTools(file_type=FileType.WAV)], send_media_to_model=False
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # Generate an image
-    image_response = image_agent.run(
-        "Generate an image of a beautiful sunset over the ocean"
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "format", nargs="?", choices=["mp4", "png", "wav"], default="mp4"
     )
-    pprint_run_response(image_response, markdown=True)
+    args = parser.parse_args()
+    if not getenv("OPENAI_API_KEY") or not getenv("MODELS_LAB_API_KEY"):
+        parser.error("Set OPENAI_API_KEY and MODELS_LAB_API_KEY.")
 
-    # Generate a sound effect
-    response = audio_agent.run("Generate a SFX of a ocean wave", markdown=True)
-    pprint_run_response(response, markdown=True)
+    from agno.tools.models_labs import ModelsLabTools
 
-    if response.audio and response.audio[0].url:
-        download_audio(
-            url=response.audio[0].url,
-            output_path="./tmp/nature.wav",
-        )
+    prompts = {
+        "mp4": "Generate a video of a wave rolling over a pebble beach.",
+        "png": "Generate an image of a pebble beach at sunset.",
+        "wav": "Generate a sound effect of waves washing over pebbles.",
+    }
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        tools=[
+            ModelsLabTools(
+                file_type=FileType(args.format),
+                width=1024 if args.format == "png" else 512,
+                height=1024 if args.format == "png" else 512,
+                stop_after_tool_call_tools=["generate_media"],
+            )
+        ],
+        send_media_to_model=False,
+        tool_choice="required",
+        tool_call_limit=1,
+    )
+    response = agent.run(prompts[args.format])
+    response.raise_for_status()
+    artifacts = {"mp4": response.videos, "png": response.images, "wav": response.audio}
+    results = artifacts[args.format]
+    if not results or not results[0].url:
+        raise SystemExit("No ModelsLab URL. Check the job before retrying.")
+    print("URL (may still be processing):", results[0].url)
+    if response.videos and response.videos[0].eta not in (None, "None"):
+        print("Estimated wait in seconds:", response.videos[0].eta)

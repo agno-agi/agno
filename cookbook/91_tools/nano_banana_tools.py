@@ -1,88 +1,53 @@
-"""
-Example showing how to use the NanoBananaTools toolkit with your Agno Agent.
+"""Generate a landscape or restyle one local PNG with Nano Banana."""
 
-Usage:
-- Set your Google API key as environment variable: `export GOOGLE_API_KEY="your_api_key"`
-- Run `uv pip install agno google-genai Pillow` to install dependencies
-"""
-
+from argparse import ArgumentParser
+from os import getenv
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 from agno.agent import Agent
 from agno.media import Image
-from agno.tools.nano_banana import NanoBananaTools
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-
-# Example 1: Basic NanoBanana agent with default settings
-agent = Agent(tools=[NanoBananaTools()], name="NanoBanana Image Generator")
-
-# Example 2: Custom aspect ratio generator
-portrait_agent = Agent(
-    tools=[
-        NanoBananaTools(
-            aspect_ratio="2:3",  # Portrait orientation
-        )
-    ],
-    name="Portrait NanoBanana Generator",
-)
-
-# Example 3: Widescreen generator for panoramic images
-widescreen_agent = Agent(
-    tools=[
-        NanoBananaTools(
-            aspect_ratio="16:9"  # Widescreen format
-        )
-    ],
-    name="Widescreen NanoBanana Generator",
-)
-
-# Example 4: Reference images attached to the run are passed to the tool automatically
-editor_agent = Agent(
-    tools=[NanoBananaTools()],
-    instructions="When the user attaches an image, use it as the reference for the generated image.",
-    name="NanoBanana Image Editor",
-)
-
-# Test basic generation
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    agent.print_response(
-        "Generate an image of a futuristic city with flying cars",
-        markdown=True,
-    )
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("--ratio", choices=["1:1", "2:3", "16:9"], default="16:9")
+    parser.add_argument("--reference", type=Path, help="Local PNG to share with Google")
+    args = parser.parse_args()
+    if args.reference and (
+        not args.reference.is_file() or args.reference.suffix.lower() != ".png"
+    ):
+        parser.error("Choose a local PNG.")
+    if not getenv("OPENAI_API_KEY") or not getenv("GOOGLE_API_KEY"):
+        parser.error("Set OPENAI_API_KEY and GOOGLE_API_KEY.")
 
-    # Generate and save an image
-    response = widescreen_agent.run(
-        "Create a panoramic nature scene with mountains and a lake at sunset",
-        markdown=True,
-    )
+    from agno.tools.nano_banana import NanoBananaTools
 
-    # Save the generated image if available
-    if response.images and response.images[0].content:
-        output_path = Path("generated_image.png")
-        with open(output_path, "wb") as f:
-            f.write(response.images[0].content)
-
-        print(f"Image was succesfully generated and saved to: {output_path}")
-
-    # Recreate a reference image in a new style
-    edit_response = editor_agent.run(
-        "Recreate this scene entirely out of bananas, keeping the same composition.",
-        images=[
-            Image(url="https://agno-public.s3.amazonaws.com/images/krakow_mariacki.jpg")
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        tools=[
+            NanoBananaTools(
+                aspect_ratio=args.ratio,
+                stop_after_tool_call_tools=["create_image"],
+            )
         ],
+        tool_choice="required",
+        tool_call_limit=1,
+        send_media_to_model=False,
     )
+    if args.reference:
+        response = agent.run(
+            "Recreate the attached scene in watercolor. Keep the composition.",
+            images=[Image(filepath=args.reference, mime_type="image/png")],
+        )
+    else:
+        response = agent.run("Paint a mountain lake at sunset in watercolor.")
 
-    if edit_response.images and edit_response.images[0].content:
-        edit_path = Path("banana_scene.png")
-        with open(edit_path, "wb") as f:
-            f.write(edit_response.images[0].content)
-
-        print(f"Edited image saved to: {edit_path}")
+    response.raise_for_status()
+    if not response.images or not response.images[0].content:
+        raise SystemExit("Nano Banana returned no image bytes.")
+    data = response.images[0].content
+    # The toolkit can return PNG or JPEG bytes.
+    suffix = ".png" if data.startswith(b"\x89PNG") else ".jpg"
+    with NamedTemporaryFile(prefix="lake-", suffix=suffix, delete=False) as output:
+        output.write(data)
+    print("Saved", output.name)
