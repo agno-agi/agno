@@ -1,3 +1,59 @@
+## 2026-12-25 · Three local search services
+
+Both Python 3.12 environments passed scoped import and pattern checks.
+The commands below use the development environment. Repeated with
+`.venvs/demo/bin/python`. Optional SDKs came from cached wheels. Search
+servers, Wikipedia and OpenAI used offline fixtures. No live service,
+credential, remote upload, model response or Docker image was tested.
+
+### 15_redis.py
+
+**Status:** PASS (22 offline scenarios per environment)
+
+**Command:** `.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/15_redis.py --hybrid`
+
+**Description:** Exercised vector and hybrid queries, sync and async ingestion,
+a local PDF, name deletion, index collisions and missing input.
+
+**Result:** RedisVL wrote 1,536-dimensional embeddings to in-memory
+fakeredis. The simulated search returned the recipe. Name removal targeted
+prefixed keys. A control key survived. Missing results, skipped searches and
+model errors withheld the answer and the script requested scoped cleanup.
+The server's search and index lifecycle remain unverified.
+
+### 16_valkey.py
+
+**Status:** PASS (14 offline scenarios per environment)
+
+**Command:** `.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/16_valkey.py --async`
+
+**Description:** Checked both agent modes with a sample note and a generated
+text PDF. Exercised a name collision, missing PDF, missing results, skipped
+search and model failure.
+
+**Result:** GLIDE built the index and nearest-neighbor query commands.
+The fixture returned the recipe and observed cleanup limited to the
+generated index and key prefix. Live indexing and removal remain unverified.
+
+### 17_lightrag.py
+
+**Status:** PASS (24 offline scenarios per environment)
+
+**Command:** `.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/17_lightrag.py --async`
+
+**Description:** Checked sync and async queries, optional API-key headers,
+PDF and Wikipedia uploads, missing input, pending indexing, server errors,
+skipped retrieval and failed generation.
+
+**Result:** The hybrid query requested references and printed a returned file
+name. Each upload received a document ID or stopped without an agent call.
+The fixture saw no deletion requests. A separate catalog experiment with
+`Knowledge.insert` and `ainsert` failed after upload because LightRAG does
+not support `update_metadata`. This lesson uses the adapter upload methods
+to read the document ID. Actual indexing and source quality remain unverified.
+
+---
+
 ## 2026-12-24 · Embedded stores and serverless search
 
 Both Python 3.12 environments passed the scoped imports and pattern checks.

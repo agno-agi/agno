@@ -57,6 +57,9 @@ See [setup and storage details](vector_dbs/README.md) before starting a server.
 | [vector_dbs/12_surrealdb.py](./vector_dbs/12_surrealdb.py) | In-memory SurrealDB search with sync and async clients |
 | [vector_dbs/13_milvus.py](./vector_dbs/13_milvus.py) | Milvus Lite dense and hybrid recipe search |
 | [vector_dbs/14_upstash.py](./vector_dbs/14_upstash.py) | Upstash hosted or OpenAI embeddings in a new namespace |
+| [vector_dbs/15_redis.py](./vector_dbs/15_redis.py) | Redis vector or hybrid search and removal by name |
+| [vector_dbs/16_valkey.py](./vector_dbs/16_valkey.py) | Valkey nearest-neighbor search with GLIDE |
+| [vector_dbs/17_lightrag.py](./vector_dbs/17_lightrag.py) | LightRAG references and optional document uploads |
 | [Elasticsearch](vector_dbs/elasticsearch/README.md) | Vector, async and hybrid recipe search |
 
 ## Running

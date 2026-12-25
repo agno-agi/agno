@@ -208,7 +208,113 @@ The async agent path still uses synchronous Upstash writes and search.
 To use a local PDF you can share with both providers, install `pypdf`
 and add `--pdf recipes.pdf`.
 
-## Try a server
+## Compare Redis and Valkey
+
+[Redis](15_redis.py) and [Valkey](16_valkey.py) both search for the ingredients
+of Massaman curry. Each run writes to a fresh index on `127.0.0.1:6379`.
+Use one disposable server at a time. Start it in a separate terminal and
+stop it with Ctrl+C after the example. Docker may download an image.
+
+Each script prints the generated index name and attempts to remove that index
+and its data on exit. An interruption or cleanup failure can leave data behind.
+OpenAI receives the recipe, query and retrieved text. These calls can incur
+charges. Install `openai` and the packages for the server you choose.
+
+### Redis
+
+Use Redis with Search. Hybrid mode needs Redis 8.4 or later. The examples
+use `redis==7.4.1` and `redisvl==0.26.0`.
+
+```bash
+docker run --rm -p 127.0.0.1:6379:6379 redis:8.4
+```
+
+From the repository root in your other terminal, run one command.
+
+```bash
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/15_redis.py
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/15_redis.py --async
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/15_redis.py --hybrid
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/15_redis.py --remove
+```
+
+Look for the search query and ingredients. `--hybrid` combines keyword
+and vector search. `--remove` first deletes the recipe by name and checks
+for remaining matches. The adapter checks up to 1,000 chunks for this
+deletion. Use a small input. A `doc_type` metadata value is not an indexed
+tag in this schema. The async path uses asynchronous Redis writes and
+runs synchronous search in a worker thread.
+
+### Valkey
+
+Use Valkey with the search module and install `valkey-glide-sync==2.5.1`.
+
+```bash
+docker run --rm -p 127.0.0.1:6379:6379 valkey/valkey-bundle
+```
+
+From the repository root in your other terminal, run one command.
+
+```bash
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/16_valkey.py
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/16_valkey.py --async
+```
+
+Look for the same ingredients returned by nearest-neighbor search. The
+async path moves the synchronous GLIDE operations to worker threads.
+For either server, install `pypdf` and add `--pdf recipes.pdf` to use a
+small text PDF containing a Massaman curry recipe you can send to OpenAI.
+
+## Inspect LightRAG references
+
+[LightRAG](17_lightrag.py) queries an existing graph by default. Start a
+dedicated development server on `http://localhost:9621` or set
+`LIGHTRAG_SERVER_URL` to a trusted server. Set `LIGHTRAG_API_KEY` for
+servers that require it. The server and its model providers can retain
+content and charge for processing. Agno sends retrieved answers and
+references to OpenAI. The wrapper does not enforce filters or per-user
+isolation.
+
+Install `openai` and `httpx`. With an indexed graph, replace the question
+below with one your documents can answer.
+
+```bash
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/17_lightrag.py --question "What skills does Jordan Mitchell have?"
+```
+
+To start with the [sample CV](../../testing_resources/cv_1.pdf), use
+the following command once. This **uploads the file**. LightRAG keeps it
+until you remove it on the server. Check the returned document ID on the
+server and wait for indexing before asking a question.
+
+```bash
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/17_lightrag.py --upload-pdf cookbook/11_knowledge/testing_resources/cv_1.pdf
+```
+
+```bash
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/17_lightrag.py --async
+```
+
+Look for the answer, search query and any references the server returned.
+`--async` awaits the agent query. Both upload options use the asynchronous
+adapter and exit without running the agent. For a Wikipedia summary,
+install `wikipedia` and use the article title. This reads from Wikipedia
+and stores the summary on LightRAG.
+
+```bash
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/17_lightrag.py --upload-topic "Manchester United F.C."
+```
+
+Once the summary is indexed, ask about it.
+
+```bash
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/17_lightrag.py --question "In what year did Manchester United change their name?"
+```
+
+For a separate example of `Knowledge.ainsert`, see the
+[coffee guide](../rag/agentic_rag_with_lightrag.py).
+
+## Try another server
 
 | Script | Setup and behavior |
 | --- | --- |
