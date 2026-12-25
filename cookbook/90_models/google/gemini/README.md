@@ -149,6 +149,15 @@ python cookbook/90_models/google/gemini/file_search_rag_pipeline.py
 
 Check the finishes against the brochure. The manual explains why the light blinks amber and how long to hold the dial before pairing again. The script requests deletion of its new store even if the question fails. If interrupted, check the store name printed at startup.
 
+The explicit upload uses the bundled MP4 by default. Pass `--path clip.mp4` for a different file or `--reuse files/your-id` for a video you already uploaded with the Gemini Files API. Use the exact file name from your account. The script waits for an active video, then asks for a timestamp. Add `--stream` to see the reply as it arrives.
+
+```shell
+python cookbook/90_models/google/gemini/video_input_file_upload.py
+python cookbook/90_models/google/gemini/video_input_file_upload.py --reuse files/your-id --stream
+```
+
+The first command requests deletion of its own upload on exit. The second uses a separate, existing file and leaves it in your account. Check for leftover uploads after an interruption or a cleanup error.
+
 ### 12. Set a thinking budget
 
 Run [thinking_agent.py](thinking_agent.py) to see the reported reasoning token count when available. Add `--stream` to watch the solution arrive. Check the two banks after every crossing.

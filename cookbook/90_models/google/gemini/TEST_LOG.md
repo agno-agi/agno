@@ -210,3 +210,13 @@ All listed scripts imported without credentials in both the development and demo
 **Result:** Imports were quiet. Each run executed one web search against a fixture and passed its result to Gemini for the final answer. Used Gemini response fixtures with no live requests.
 
 ---
+
+### video_input_file_upload.py
+
+**Status:** PASS (offline, 2026-12-25)
+
+**Description:** Checked `cookbook/90_models/google/gemini/video_input_file_upload.py` in the development and demo environments with a simulated Files API, Google SDK file metadata and the Gemini attachment formatter. Exercised the sample, a custom MP4 path and an existing file name, including streaming.
+
+**Result:** The agent received a URI and video MIME type only for an active, matching file. The script requested cleanup for its own named uploads on success and failure. It never uploaded or deleted files in reuse mode. Checked a 30-poll timeout, lookup and model failures, malformed metadata, invalid inputs and import without credentials. No media was read and no provider was contacted.
+
+---
