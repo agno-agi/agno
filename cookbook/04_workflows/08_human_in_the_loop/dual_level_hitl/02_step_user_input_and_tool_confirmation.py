@@ -1,191 +1,127 @@
-"""
-Dual HITL: Step User Input + Executor Tool Confirmation (Streaming)
-====================================================================
+"""Supply a destination before reviewing an agent’s proposed flight preview."""
 
-Two different HITL types in one step:
-  Pause 1 (step-level): Step has requires_user_input=True -> collects city name from user
-  Pause 2 (executor-level): Agent's tool has requires_confirmation=True -> user confirms tool call
-
-The user input is injected into step_input.additional_data["user_input"] and the agent
-receives it as context.
-
-Usage:
-    .venvs/demo/bin/python cookbook/04_workflows/08_human_in_the_loop/dual_level_hitl/02_step_user_input_and_tool_confirmation.py
-"""
+from contextlib import closing
+from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
-from agno.db.postgres import PostgresDb
-from agno.models.openai import OpenAIChat
-from agno.run.workflow import (
-    StepExecutorPausedEvent,
-    StepPausedEvent,
-    WorkflowCompletedEvent,
-)
+from agno.db.sqlite import SqliteDb
+from agno.run.agent import RunErrorEvent
+from agno.run.requirement import RunRequirement
+from agno.run.workflow import StepErrorEvent, WorkflowErrorEvent
 from agno.tools import tool
-from agno.workflow import HumanReview
-from agno.workflow.step import Step
-from agno.workflow.workflow import Workflow
-from rich.console import Console
-from rich.prompt import Prompt
-
-console = Console()
-db = PostgresDb(db_url="postgresql+psycopg://ai:ai@localhost:5532/ai")
+from agno.workflow import (
+    HumanReview,
+    Step,
+    Workflow,
+)
 
 
 @tool(requires_confirmation=True)
-def book_flight(origin: str, destination: str) -> str:
-    """Book a flight between two cities.
-
-    Args:
-        origin: Departure city.
-        destination: Arrival city.
-    """
-    return f"Flight booked: {origin} -> {destination}"
+def preview_flight(destination: str) -> str:
+    """Preview a flight from San Francisco to the given city."""
+    print(f"Flight from San Francisco to {destination}")
+    return destination
 
 
-travel_agent = Agent(
-    name="TravelAgent",
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    tools=[book_flight],
-    instructions=(
-        "You are a travel agent. Use the book_flight tool to book flights. "
-        "Check the user_input in the context for the destination city."
-    ),
-    db=db,
-    telemetry=False,
-)
-
-
-workflow = Workflow(
-    name="UserInputAndToolConfirm",
-    db=db,
-    steps=[
-        Step(
-            name="book_travel",
-            agent=travel_agent,
-            human_review=HumanReview(
-                requires_user_input=True,
-                user_input_message="Which city do you want to fly to?",
-                user_input_schema=[
-                    {
-                        "name": "destination",
-                        "field_type": "text",
-                        "description": "Destination city",
-                        "required": True,
-                    },
-                ],
-            ),
-        ),
-    ],
-    telemetry=False,
-)
-
-
-def resolve_user_input_pause(run_output):
-    """Collect user input for step-level HITL."""
-    for req in (run_output.step_requirements or [])[-1:]:
-        if req.requires_user_input and not req.requires_executor_input:
-            console.print(f"  [dim]{req.user_input_message}[/]")
-            if req.user_input_schema:
-                user_input = {}
-                for field in req.user_input_schema:
-                    val = Prompt.ask(f"  {field.name}: {field.description}")
-                    field.value = (
-                        val  # Set value on the schema field so is_resolved works
-                    )
-                    user_input[field.name] = val
-                req.user_input = user_input
+def review_tools(step):
+    decisions = []
+    for item in step.executor_requirements or []:
+        request = RunRequirement.from_dict(item) if isinstance(item, dict) else item
+        if request.needs_confirmation and request.tool_execution:
+            call = request.tool_execution
+            print("Tool:", call.tool_name, call.tool_args)
+            if input("Allow this call? [y/N] ").strip().lower() in {"y", "yes"}:
+                request.confirm()
             else:
-                req.user_input = Prompt.ask("  Your input")
-            req.confirmed = True
+                request.reject(note="Reviewer declined.")
+        decisions.append(request)
+    step.executor_requirements = decisions
 
 
-def resolve_executor_pause(run_output):
-    """Resolve executor-level tool confirmation."""
-    for req in (run_output.step_requirements or [])[-1:]:
-        if req.requires_executor_input:
-            for executor_req in req.executor_requirements or []:
-                tool_exec = (
-                    executor_req.get("tool_execution", {})
-                    if isinstance(executor_req, dict)
-                    else getattr(executor_req, "tool_execution", None)
-                )
-                if tool_exec:
-                    t_name = (
-                        tool_exec.get("tool_name", "?")
-                        if isinstance(tool_exec, dict)
-                        else getattr(tool_exec, "tool_name", "?")
-                    )
-                    t_args = (
-                        tool_exec.get("tool_args", {})
-                        if isinstance(tool_exec, dict)
-                        else getattr(tool_exec, "tool_args", {})
-                    )
-                    console.print(f"  Tool: [bold blue]{t_name}({t_args})[/]")
-
-            answer = (
-                Prompt.ask("  Approve?", choices=["y", "n"], default="y")
-                .strip()
-                .lower()
-            )
-            for executor_req in req.executor_requirements or []:
-                if isinstance(executor_req, dict):
-                    executor_req["confirmation"] = answer == "y"
-                    if (
-                        "tool_execution" in executor_req
-                        and executor_req["tool_execution"]
-                    ):
-                        executor_req["tool_execution"]["confirmed"] = answer == "y"
-                else:
-                    executor_req.confirm() if answer == "y" else executor_req.reject(
-                        note="Declined"
-                    )
+def read_stream(workflow: Workflow, events):
+    run_id = session_id = None
+    for event in events:
+        print(event.event)
+        if isinstance(event, RunErrorEvent):
+            raise RuntimeError(event.content)
+        if isinstance(event, (StepErrorEvent, WorkflowErrorEvent)):
+            raise RuntimeError(event.error)
+        run_id, session_id = event.run_id, event.session_id
+    result = workflow.get_run_output(run_id, session_id=session_id) if run_id else None
+    if not result:
+        raise RuntimeError("Could not load the streamed run.")
+    return result
 
 
 if __name__ == "__main__":
-    console.print("[bold]Dual HITL: Step User Input + Tool Confirmation[/]\n")
-
-    pause_count = 0
-    for event in workflow.run("Book a flight from San Francisco", stream=True):
-        if isinstance(event, StepPausedEvent):
-            console.print(f"\n[yellow]Step paused: {event.step_name}[/]")
-        elif isinstance(event, StepExecutorPausedEvent):
-            console.print(f"\n[yellow]Executor paused: {event.executor_name}[/]")
-        elif isinstance(event, WorkflowCompletedEvent):
-            console.print("\n[green]Workflow completed![/]")
-        elif hasattr(event, "content") and event.content:
-            print(event.content, end="", flush=True)
-
-    session = workflow.get_session()
-    run_output = session.runs[-1] if session and session.runs else None
-
-    while run_output and run_output.is_paused:
-        pause_count += 1
-        # Only check the LAST (active) requirement — earlier ones are resolved history
-        _active = (run_output.step_requirements or [])[-1:]
-        has_executor = any(r.requires_executor_input for r in _active)
-        console.print(
-            f"\n[bold magenta]--- Pause #{pause_count} ({'executor' if has_executor else 'step'}-level) ---[/]"
+    with (
+        TemporaryDirectory() as folder,
+        closing(SqliteDb(db_file=f"{folder}/review.db")) as db,
+    ):
+        travel = Agent(
+            name="Travel",
+            model="openai:gpt-6.1-terra",
+            db=db,
+            tools=[preview_flight],
+            instructions="""\
+Call preview_flight once. Use the destination from the user preferences.
+If the reviewer declines, report that and stop without trying again.
+""",
         )
 
-        if has_executor:
-            resolve_executor_pause(run_output)
+        workflow = Workflow(
+            name="Travel review",
+            db=db,
+            steps=[
+                Step(
+                    name="Flight",
+                    agent=travel,
+                    max_retries=0,
+                    human_review=HumanReview(
+                        requires_user_input=True,
+                        user_input_message="Where would you like to fly?",
+                        user_input_schema=[
+                            {
+                                "name": "destination",
+                                "field_type": "str",
+                                "required": True,
+                            }
+                        ],
+                    ),
+                )
+            ],
+        )
+        events = workflow.run(
+            "Preview a flight from San Francisco to the supplied destination.",
+            stream=True,
+            stream_events=True,
+        )
+        result = read_stream(workflow, events)
+
+        # Handle one workflow decision and one tool review.
+        for _ in range(2):
+            if not result.is_paused:
+                break
+            if not result.step_requirements:
+                raise RuntimeError("Missing review requirement.")
+            active = result.step_requirements[-1]
+            if active.needs_executor_resolution:
+                review_tools(active)
+            elif active.needs_user_input:
+                print(active.user_input_message)
+                destination = input("City (blank to stop): ").strip()
+                if not destination:
+                    raise SystemExit("Trip cancelled.")
+                active.set_user_input(destination=destination)
+            else:
+                raise RuntimeError("Unexpected review requirement.")
+            events = workflow.continue_run(result, stream=True, stream_events=True)
+            result = read_stream(workflow, events)
+
+        if result.is_paused:
+            raise RuntimeError("Review limit reached. Stopping here.")
+        if result.is_cancelled:
+            print("Workflow cancelled.")
         else:
-            resolve_user_input_pause(run_output)
-
-        for event in workflow.continue_run(run_output, stream=True):
-            if isinstance(event, StepPausedEvent):
-                console.print(f"\n[yellow]Step paused: {event.step_name}[/]")
-            elif isinstance(event, StepExecutorPausedEvent):
-                console.print(f"\n[yellow]Executor paused: {event.executor_name}[/]")
-            elif isinstance(event, WorkflowCompletedEvent):
-                console.print("\n[green]Workflow completed![/]")
-            elif hasattr(event, "content") and event.content:
-                print(event.content, end="", flush=True)
-
-        session = workflow.get_session()
-        run_output = session.runs[-1] if session and session.runs else None
-
-    console.print(
-        f"\n[bold green]Done after {pause_count} pause(s). Output: {run_output.content if run_output else 'N/A'}[/]"
-    )
+            result.raise_for_status()
+            print(result.content)

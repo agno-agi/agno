@@ -1,208 +1,147 @@
-"""
-Dual HITL: Router Confirmation + Executor Tool Confirmation (Streaming)
-========================================================================
+"""Confirm a router before its selector runs, then review the selected preview tool."""
 
-Router as a pre-execution gate (not route selection):
-  Pause 1 (router-level): Router has requires_confirmation=True -> user confirms
-          before the router executes its selector and chosen branch
-  Pause 2 (executor-level): The agent on the chosen route has a tool with
-          requires_confirmation=True -> user confirms the tool call
-
-Unlike 04 (Router user selection), here the Router's selector picks the route
-automatically and the user just confirms/rejects the overall execution.
-
-Usage:
-    .venvs/demo/bin/python cookbook/04_workflows/08_human_in_the_loop/dual_level_hitl/07_router_confirmation_and_tool_confirmation.py
-"""
+from argparse import ArgumentParser
+from contextlib import closing
+from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
-from agno.db.postgres import PostgresDb
-from agno.models.openai import OpenAIChat
-from agno.run.workflow import (
-    StepExecutorPausedEvent,
-    StepPausedEvent,
-    WorkflowCompletedEvent,
-)
+from agno.db.sqlite import SqliteDb
+from agno.run.agent import RunErrorEvent
+from agno.run.requirement import RunRequirement
+from agno.run.workflow import StepErrorEvent, WorkflowErrorEvent
 from agno.tools import tool
-from agno.workflow.router import Router
-from agno.workflow.step import Step
-from agno.workflow.types import HumanReview, StepInput
-from agno.workflow.workflow import Workflow
-from rich.console import Console
-from rich.prompt import Prompt
+from agno.workflow import (
+    HumanReview,
+    OnReject,
+    Router,
+    Step,
+    StepInput,
+    StepOutput,
+    Workflow,
+)
+from agno.workflow.router import WorkflowSteps
 
-console = Console()
-db = PostgresDb(db_url="postgresql+psycopg://ai:ai@localhost:5532/ai")
+
+def restart(step_input: StepInput) -> StepOutput:
+    print("Selected restart.")
+    return StepOutput(content=f"Prepare a restart preview. {step_input.input}")
+
+
+def scale(step_input: StepInput) -> StepOutput:
+    print("Selected scale.")
+    return StepOutput(content=f"Prepare a scale preview. {step_input.input}")
 
 
 @tool(requires_confirmation=True)
-def restart_service(service: str) -> str:
-    """Restart a production service.
-
-    Args:
-        service: The service name to restart.
-    """
-    return f"Service '{service}' restarted successfully"
+def preview_action(message: str) -> str:
+    """Preview the action locally."""
+    print(f"Action preview: {message}")
+    return message
 
 
-@tool(requires_confirmation=True)
-def scale_service(service: str, replicas: int) -> str:
-    """Scale a service to a given number of replicas.
-
-    Args:
-        service: The service name.
-        replicas: Target replica count.
-    """
-    return f"Service '{service}' scaled to {replicas} replicas"
-
-
-restart_agent = Agent(
-    name="RestartAgent",
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    tools=[restart_service],
-    instructions="You restart services. Always use restart_service. Call it exactly once.",
-    db=db,
-    telemetry=False,
-)
-
-scale_agent = Agent(
-    name="ScaleAgent",
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    tools=[scale_service],
-    instructions="You scale services. Always use scale_service. Call it exactly once.",
-    db=db,
-    telemetry=False,
-)
-
-
-def select_action(step_input: StepInput) -> list:
-    """Selector: picks 'restart' for any input containing 'restart', else 'scale'."""
-    text = str(step_input.input or "").lower()
-    if "restart" in text:
-        return [Step(name="restart", agent=restart_agent)]
-    return [Step(name="scale", agent=scale_agent)]
-
-
-workflow = Workflow(
-    name="RouterConfirmAndToolConfirm",
-    db=db,
-    steps=[
-        Router(
-            name="ops_router",
-            choices=[
-                Step(name="restart", agent=restart_agent),
-                Step(name="scale", agent=scale_agent),
-            ],
-            selector=select_action,
-            human_review=HumanReview(
-                requires_confirmation=True,
-                confirmation_message="An ops action will be executed. Proceed?",
-            ),
-        ),
-    ],
-    telemetry=False,
-)
-
-
-def resolve_step_pause(run_output):
-    for req in (run_output.step_requirements or [])[-1:]:
-        if req.requires_confirmation and not req.requires_executor_input:
-            console.print(f"  [dim]{req.confirmation_message}[/]")
-            answer = (
-                Prompt.ask("  Confirm?", choices=["y", "n"], default="y")
-                .strip()
-                .lower()
-            )
-            if answer == "y":
-                req.confirm()
+def review_tools(step):
+    decisions = []
+    for item in step.executor_requirements or []:
+        request = RunRequirement.from_dict(item) if isinstance(item, dict) else item
+        if request.needs_confirmation and request.tool_execution:
+            call = request.tool_execution
+            print("Tool:", call.tool_name, call.tool_args)
+            if input("Allow this call? [y/N] ").strip().lower() in {"y", "yes"}:
+                request.confirm()
             else:
-                req.reject()
+                request.reject(note="Reviewer declined.")
+        decisions.append(request)
+    step.executor_requirements = decisions
 
 
-def resolve_executor_pause(run_output):
-    for req in (run_output.step_requirements or [])[-1:]:
-        if req.requires_executor_input:
-            console.print(f"  Executor: [cyan]{req.executor_name}[/]")
-            for executor_req in req.executor_requirements or []:
-                tool_exec = (
-                    executor_req.get("tool_execution", {})
-                    if isinstance(executor_req, dict)
-                    else getattr(executor_req, "tool_execution", None)
-                )
-                if tool_exec:
-                    t_name = (
-                        tool_exec.get("tool_name", "?")
-                        if isinstance(tool_exec, dict)
-                        else getattr(tool_exec, "tool_name", "?")
-                    )
-                    t_args = (
-                        tool_exec.get("tool_args", {})
-                        if isinstance(tool_exec, dict)
-                        else getattr(tool_exec, "tool_args", {})
-                    )
-                    console.print(f"  Tool: [bold blue]{t_name}({t_args})[/]")
-            answer = (
-                Prompt.ask("  Approve?", choices=["y", "n"], default="y")
-                .strip()
-                .lower()
-            )
-            for executor_req in req.executor_requirements or []:
-                if isinstance(executor_req, dict):
-                    executor_req["confirmation"] = answer == "y"
-                    if (
-                        "tool_execution" in executor_req
-                        and executor_req["tool_execution"]
-                    ):
-                        executor_req["tool_execution"]["confirmed"] = answer == "y"
-                else:
-                    executor_req.confirm() if answer == "y" else executor_req.reject(
-                        note="Declined"
-                    )
+def read_stream(workflow: Workflow, events):
+    run_id = session_id = None
+    for event in events:
+        print(event.event)
+        if isinstance(event, RunErrorEvent):
+            raise RuntimeError(event.content)
+        if isinstance(event, (StepErrorEvent, WorkflowErrorEvent)):
+            raise RuntimeError(event.error)
+        run_id, session_id = event.run_id, event.session_id
+    result = workflow.get_run_output(run_id, session_id=session_id) if run_id else None
+    if not result:
+        raise RuntimeError("Could not load the streamed run.")
+    return result
 
 
 if __name__ == "__main__":
-    console.print("[bold]Dual HITL: Router Confirmation + Tool Confirmation[/]\n")
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("--action", choices=("restart", "scale"), default="restart")
+    action = parser.parse_args().action
+    with (
+        TemporaryDirectory() as folder,
+        closing(SqliteDb(db_file=f"{folder}/review.db")) as db,
+    ):
+        reviewer = Agent(
+            name="Reviewer",
+            model="openai:gpt-6.1-terra",
+            db=db,
+            tools=[preview_action],
+            instructions="""\
+Call preview_action once. Include the selected option from the previous step in your message.
+If the reviewer declines, report that and stop without trying again.
+""",
+        )
 
-    pause_count = 0
-    for event in workflow.run("Restart the auth-service", stream=True):
-        if isinstance(event, StepPausedEvent):
-            console.print(f"\n[yellow]Paused: {event.step_name}[/]")
-        elif isinstance(event, StepExecutorPausedEvent):
-            console.print(f"\n[yellow]Executor paused: {event.executor_name}[/]")
-        elif isinstance(event, WorkflowCompletedEvent):
-            console.print("\n[green]Workflow completed![/]")
-        elif hasattr(event, "content") and event.content:
-            print(event.content, end="", flush=True)
+        restart_step = Step(name="Restart", executor=restart)
+        scale_step = Step(name="Scale", executor=scale)
 
-    session = workflow.get_session()
-    run_output = session.runs[-1] if session and session.runs else None
+        def select_action(step_input: StepInput) -> WorkflowSteps:
+            if "restart" in str(step_input.input):
+                return [restart_step]
+            return [scale_step]
 
-    while run_output and run_output.is_paused:
-        pause_count += 1
-        # Only check the LAST (active) requirement — earlier ones are resolved history
-        _active = (run_output.step_requirements or [])[-1:]
-        has_executor = any(r.requires_executor_input for r in _active)
-        label = "executor" if has_executor else "router-confirmation"
-        console.print(f"\n[bold magenta]--- Pause #{pause_count} ({label}) ---[/]")
+        workflow = Workflow(
+            name="Service review",
+            db=db,
+            steps=[
+                Router(
+                    name="Service action",
+                    selector=select_action,
+                    choices=[restart_step, scale_step],
+                    human_review=HumanReview(
+                        requires_confirmation=True,
+                        confirmation_message=f"Prepare a {action} preview?",
+                        on_reject=OnReject.cancel,
+                    ),
+                ),
+                Step(name="Preview", agent=reviewer, max_retries=0),
+            ],
+        )
+        events = workflow.run(
+            f"Preview {action} for auth-service.", stream=True, stream_events=True
+        )
+        result = read_stream(workflow, events)
 
-        if has_executor:
-            resolve_executor_pause(run_output)
+        # Handle one workflow decision and one tool review.
+        for _ in range(2):
+            if not result.is_paused:
+                break
+            if not result.step_requirements:
+                raise RuntimeError("Missing review requirement.")
+            active = result.step_requirements[-1]
+            if active.needs_executor_resolution:
+                review_tools(active)
+            elif active.needs_confirmation:
+                print(active.confirmation_message)
+                if input("Proceed? [y/N] ").strip().lower() in {"y", "yes"}:
+                    active.confirm()
+                else:
+                    active.reject()
+            else:
+                raise RuntimeError("Unexpected review requirement.")
+            events = workflow.continue_run(result, stream=True, stream_events=True)
+            result = read_stream(workflow, events)
+
+        if result.is_paused:
+            raise RuntimeError("Review limit reached. Stopping here.")
+        if result.is_cancelled:
+            print("Workflow cancelled.")
         else:
-            resolve_step_pause(run_output)
-
-        for event in workflow.continue_run(run_output, stream=True):
-            if isinstance(event, StepPausedEvent):
-                console.print(f"\n[yellow]Paused: {event.step_name}[/]")
-            elif isinstance(event, StepExecutorPausedEvent):
-                console.print(f"\n[yellow]Executor paused: {event.executor_name}[/]")
-            elif isinstance(event, WorkflowCompletedEvent):
-                console.print("\n[green]Workflow completed![/]")
-            elif hasattr(event, "content") and event.content:
-                print(event.content, end="", flush=True)
-
-        session = workflow.get_session()
-        run_output = session.runs[-1] if session and session.runs else None
-
-    console.print(
-        f"\n[bold green]Done after {pause_count} pause(s). Output: {run_output.content if run_output else 'N/A'}[/]"
-    )
+            result.raise_for_status()
+            print(result.content)

@@ -1,212 +1,134 @@
-"""
-Dual HITL: Condition Confirmation + Executor Tool Confirmation (Streaming)
-===========================================================================
+"""Choose a release environment and review a separate preview tool after either branch."""
 
-Two HITL levels across a Condition primitive:
-  Pause 1 (condition-level): Condition has requires_confirmation=True -> user decides
-          whether to execute the if-branch or the else-branch
-  Pause 2 (executor-level): The agent inside the chosen branch has a tool with
-          requires_confirmation=True -> user confirms the tool call
-
-Usage:
-    .venvs/demo/bin/python cookbook/04_workflows/08_human_in_the_loop/dual_level_hitl/03_condition_and_tool_confirmation.py
-"""
+from contextlib import closing
+from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
-from agno.db.postgres import PostgresDb
-from agno.models.openai import OpenAIChat
-from agno.run.workflow import (
-    StepExecutorPausedEvent,
-    StepPausedEvent,
-    WorkflowCompletedEvent,
-)
+from agno.db.sqlite import SqliteDb
+from agno.run.agent import RunErrorEvent
+from agno.run.requirement import RunRequirement
+from agno.run.workflow import StepErrorEvent, WorkflowErrorEvent
 from agno.tools import tool
-from agno.workflow.condition import Condition
-from agno.workflow.step import Step
-from agno.workflow.types import HumanReview, OnReject, StepInput
-from agno.workflow.workflow import Workflow
-from rich.console import Console
-from rich.prompt import Prompt
+from agno.workflow import (
+    Condition,
+    HumanReview,
+    OnReject,
+    Step,
+    StepInput,
+    StepOutput,
+    Workflow,
+)
 
-console = Console()
-db = PostgresDb(db_url="postgresql+psycopg://ai:ai@localhost:5532/ai")
+
+def production(step_input: StepInput) -> StepOutput:
+    print("Selected production.")
+    return StepOutput(content=f"Prepare a production preview. {step_input.input}")
+
+
+def staging(step_input: StepInput) -> StepOutput:
+    print("Selected staging.")
+    return StepOutput(content=f"Prepare a staging preview. {step_input.input}")
 
 
 @tool(requires_confirmation=True)
-def deploy_to_production(service: str) -> str:
-    """Deploy a service to production.
-
-    Args:
-        service: The service name to deploy.
-    """
-    return f"Deployed {service} to production successfully"
+def preview_deployment(message: str) -> str:
+    """Preview the deployment locally."""
+    print(f"Deployment preview: {message}")
+    return message
 
 
-@tool(requires_confirmation=True)
-def deploy_to_staging(service: str) -> str:
-    """Deploy a service to staging.
-
-    Args:
-        service: The service name to deploy.
-    """
-    return f"Deployed {service} to staging successfully"
-
-
-prod_agent = Agent(
-    name="ProdDeployer",
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    tools=[deploy_to_production],
-    instructions="You deploy services to production. Always use deploy_to_production.",
-    db=db,
-    telemetry=False,
-)
-
-staging_agent = Agent(
-    name="StagingDeployer",
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    tools=[deploy_to_staging],
-    instructions="You deploy services to staging. Always use deploy_to_staging.",
-    db=db,
-    telemetry=False,
-)
-
-
-def is_production_ready(step_input: StepInput) -> bool:
-    """Evaluator: always returns True so the condition triggers the if-branch."""
-    return True
-
-
-workflow = Workflow(
-    name="ConditionAndToolConfirm",
-    db=db,
-    steps=[
-        Condition(
-            name="deploy_gate",
-            evaluator=is_production_ready,
-            # If-branch: deploy to production
-            steps=[Step(name="deploy_prod", agent=prod_agent)],
-            # Else-branch: deploy to staging
-            else_steps=[Step(name="deploy_staging", agent=staging_agent)],
-            # Condition-level HITL: user decides if they want the if-branch
-            human_review=HumanReview(
-                requires_confirmation=True,
-                confirmation_message="Production deployment is ready. Deploy to production?",
-                on_reject=OnReject.else_branch,  # On reject -> else branch (staging)
-            ),
-        ),
-    ],
-    telemetry=False,
-)
-
-
-def resolve_step_pause(run_output):
-    """Resolve step/condition-level confirmation."""
-    for req in (run_output.step_requirements or [])[-1:]:
-        if req.requires_confirmation and not req.requires_executor_input:
-            console.print(f"  [dim]{req.confirmation_message}[/]")
-            answer = (
-                Prompt.ask("  Confirm?", choices=["y", "n"], default="y")
-                .strip()
-                .lower()
-            )
-            if answer == "y":
-                req.confirm()
+def review_tools(step):
+    decisions = []
+    for item in step.executor_requirements or []:
+        request = RunRequirement.from_dict(item) if isinstance(item, dict) else item
+        if request.needs_confirmation and request.tool_execution:
+            call = request.tool_execution
+            print("Tool:", call.tool_name, call.tool_args)
+            if input("Allow this call? [y/N] ").strip().lower() in {"y", "yes"}:
+                request.confirm()
             else:
-                req.reject()
-                console.print(
-                    "  [dim]Rejected -> will execute else-branch (staging)[/]"
-                )
+                request.reject(note="Reviewer declined.")
+        decisions.append(request)
+    step.executor_requirements = decisions
 
 
-def resolve_executor_pause(run_output):
-    """Resolve executor-level tool confirmation."""
-    for req in (run_output.step_requirements or [])[-1:]:
-        if req.requires_executor_input:
-            console.print(f"  Executor: [cyan]{req.executor_name}[/]")
-            for executor_req in req.executor_requirements or []:
-                tool_exec = (
-                    executor_req.get("tool_execution", {})
-                    if isinstance(executor_req, dict)
-                    else getattr(executor_req, "tool_execution", None)
-                )
-                if tool_exec:
-                    t_name = (
-                        tool_exec.get("tool_name", "?")
-                        if isinstance(tool_exec, dict)
-                        else getattr(tool_exec, "tool_name", "?")
-                    )
-                    t_args = (
-                        tool_exec.get("tool_args", {})
-                        if isinstance(tool_exec, dict)
-                        else getattr(tool_exec, "tool_args", {})
-                    )
-                    console.print(f"  Tool: [bold blue]{t_name}({t_args})[/]")
-
-            answer = (
-                Prompt.ask("  Approve tool call?", choices=["y", "n"], default="y")
-                .strip()
-                .lower()
-            )
-            for executor_req in req.executor_requirements or []:
-                if isinstance(executor_req, dict):
-                    executor_req["confirmation"] = answer == "y"
-                    if (
-                        "tool_execution" in executor_req
-                        and executor_req["tool_execution"]
-                    ):
-                        executor_req["tool_execution"]["confirmed"] = answer == "y"
-                else:
-                    executor_req.confirm() if answer == "y" else executor_req.reject(
-                        note="Declined"
-                    )
+def read_stream(workflow: Workflow, events):
+    run_id = session_id = None
+    for event in events:
+        print(event.event)
+        if isinstance(event, RunErrorEvent):
+            raise RuntimeError(event.content)
+        if isinstance(event, (StepErrorEvent, WorkflowErrorEvent)):
+            raise RuntimeError(event.error)
+        run_id, session_id = event.run_id, event.session_id
+    result = workflow.get_run_output(run_id, session_id=session_id) if run_id else None
+    if not result:
+        raise RuntimeError("Could not load the streamed run.")
+    return result
 
 
 if __name__ == "__main__":
-    console.print("[bold]Dual HITL: Condition Confirmation + Tool Confirmation[/]\n")
-    console.print("Confirm -> production branch, Reject -> staging branch")
-    console.print("Either branch has an agent with a requires_confirmation tool\n")
-
-    pause_count = 0
-    for event in workflow.run("Deploy the auth-service", stream=True):
-        if isinstance(event, StepPausedEvent):
-            console.print(f"\n[yellow]Paused: {event.step_name}[/]")
-        elif isinstance(event, StepExecutorPausedEvent):
-            console.print(f"\n[yellow]Executor paused: {event.executor_name}[/]")
-        elif isinstance(event, WorkflowCompletedEvent):
-            console.print("\n[green]Workflow completed![/]")
-        elif hasattr(event, "content") and event.content:
-            print(event.content, end="", flush=True)
-
-    session = workflow.get_session()
-    run_output = session.runs[-1] if session and session.runs else None
-
-    while run_output and run_output.is_paused:
-        pause_count += 1
-        # Only check the LAST (active) requirement — earlier ones are resolved history
-        _active = (run_output.step_requirements or [])[-1:]
-        has_executor = any(r.requires_executor_input for r in _active)
-        console.print(
-            f"\n[bold magenta]--- Pause #{pause_count} ({'executor' if has_executor else 'condition'}-level) ---[/]"
+    with (
+        TemporaryDirectory() as folder,
+        closing(SqliteDb(db_file=f"{folder}/review.db")) as db,
+    ):
+        reviewer = Agent(
+            name="Reviewer",
+            model="openai:gpt-6.1-terra",
+            db=db,
+            tools=[preview_deployment],
+            instructions="""\
+Call preview_deployment once. Include the selected option from the previous step in your message.
+If the reviewer declines, report that and stop without trying again.
+""",
         )
 
-        if has_executor:
-            resolve_executor_pause(run_output)
+        workflow = Workflow(
+            name="Release review",
+            db=db,
+            steps=[
+                Condition(
+                    name="Environment",
+                    steps=[Step(name="Production", executor=production)],
+                    else_steps=[Step(name="Staging", executor=staging)],
+                    human_review=HumanReview(
+                        requires_confirmation=True,
+                        confirmation_message="Preview production? A no selects staging.",
+                        on_reject=OnReject.else_branch,
+                    ),
+                ),
+                Step(name="Preview", agent=reviewer, max_retries=0),
+            ],
+        )
+        events = workflow.run(
+            "Preview an auth-service deployment.", stream=True, stream_events=True
+        )
+        result = read_stream(workflow, events)
+
+        # Handle one workflow decision and one tool review.
+        for _ in range(2):
+            if not result.is_paused:
+                break
+            if not result.step_requirements:
+                raise RuntimeError("Missing review requirement.")
+            active = result.step_requirements[-1]
+            if active.needs_executor_resolution:
+                review_tools(active)
+            elif active.needs_confirmation:
+                print(active.confirmation_message)
+                if input("Proceed? [y/N] ").strip().lower() in {"y", "yes"}:
+                    active.confirm()
+                else:
+                    active.reject()
+            else:
+                raise RuntimeError("Unexpected review requirement.")
+            events = workflow.continue_run(result, stream=True, stream_events=True)
+            result = read_stream(workflow, events)
+
+        if result.is_paused:
+            raise RuntimeError("Review limit reached. Stopping here.")
+        if result.is_cancelled:
+            print("Workflow cancelled.")
         else:
-            resolve_step_pause(run_output)
-
-        for event in workflow.continue_run(run_output, stream=True):
-            if isinstance(event, StepPausedEvent):
-                console.print(f"\n[yellow]Paused: {event.step_name}[/]")
-            elif isinstance(event, StepExecutorPausedEvent):
-                console.print(f"\n[yellow]Executor paused: {event.executor_name}[/]")
-            elif isinstance(event, WorkflowCompletedEvent):
-                console.print("\n[green]Workflow completed![/]")
-            elif hasattr(event, "content") and event.content:
-                print(event.content, end="", flush=True)
-
-        session = workflow.get_session()
-        run_output = session.runs[-1] if session and session.runs else None
-
-    console.print(
-        f"\n[bold green]Done after {pause_count} pause(s). Output: {run_output.content if run_output else 'N/A'}[/]"
-    )
+            result.raise_for_status()
+            print(result.content)

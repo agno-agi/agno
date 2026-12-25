@@ -1,196 +1,123 @@
-"""
-Dual HITL: Loop Confirmation + Executor Tool Confirmation (Streaming)
-======================================================================
+"""Approve a writing loop before reviewing its draft preview tool."""
 
-Two HITL levels with a Loop primitive:
-  Pause 1 (loop-level): Loop has requires_confirmation=True -> user confirms
-          before the loop starts executing
-  Pause 2 (executor-level): On each iteration, the agent's tool has
-          requires_confirmation=True -> user confirms the tool call
-
-Note: Loop iteration review (requires_iteration_review) and executor-level
-HITL cannot currently be combined because executor HITL interrupts the Loop's
-internal iteration tracking. This cookbook demonstrates Loop *confirmation*
-(pre-execution gate) + executor tool confirmation instead.
-
-Usage:
-    .venvs/demo/bin/python cookbook/04_workflows/08_human_in_the_loop/dual_level_hitl/06_loop_confirmation_and_tool_confirmation.py
-"""
+from contextlib import closing
+from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
-from agno.db.postgres import PostgresDb
-from agno.models.openai import OpenAIChat
-from agno.run.workflow import (
-    StepExecutorPausedEvent,
-    StepPausedEvent,
-    WorkflowCompletedEvent,
-)
+from agno.db.sqlite import SqliteDb
+from agno.run.agent import RunErrorEvent
+from agno.run.requirement import RunRequirement
+from agno.run.workflow import StepErrorEvent, WorkflowErrorEvent
 from agno.tools import tool
-from agno.workflow import HumanReview
-from agno.workflow.loop import Loop
-from agno.workflow.step import Step
-from agno.workflow.workflow import Workflow
-from rich.console import Console
-from rich.prompt import Prompt
-
-console = Console()
-db = PostgresDb(db_url="postgresql+psycopg://ai:ai@localhost:5532/ai")
-
-iteration_counter = 0
+from agno.workflow import (
+    HumanReview,
+    Loop,
+    OnReject,
+    Step,
+    Workflow,
+)
 
 
 @tool(requires_confirmation=True)
-def publish_draft(title: str, content: str) -> str:
-    """Publish a draft to the blog. Call this exactly once.
-
-    Args:
-        title: The blog post title.
-        content: The blog post content.
-    """
-    global iteration_counter
-    iteration_counter += 1
-    return f"[v{iteration_counter}] Published '{title}': {content[:80]}..."
+def preview_post(draft: str) -> str:
+    """Preview one sentence for the local bulletin."""
+    print(f"Post preview: {draft}")
+    return draft
 
 
-writer_agent = Agent(
-    name="WriterAgent",
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    tools=[publish_draft],
-    instructions=(
-        "You are a writer. Write a short blog post and call publish_draft EXACTLY ONCE "
-        "with the title and content. Do NOT call any tool more than once."
-    ),
-    db=db,
-    telemetry=False,
-)
-
-
-workflow = Workflow(
-    name="LoopConfirmAndToolConfirm",
-    db=db,
-    steps=[
-        Loop(
-            name="publish_loop",
-            steps=[Step(name="write_and_publish", agent=writer_agent)],
-            max_iterations=3,
-            # Loop-level HITL: confirm before loop starts
-            human_review=HumanReview(
-                requires_confirmation=True,
-                confirmation_message="This will run a publishing loop (up to 3 iterations). Proceed?",
-            ),
-        ),
-    ],
-    telemetry=False,
-)
-
-
-def resolve_step_pause(run_output):
-    """Resolve step/loop-level confirmation."""
-    for req in (run_output.step_requirements or [])[-1:]:
-        if req.requires_confirmation and not req.requires_executor_input:
-            console.print(f"  [dim]{req.confirmation_message}[/]")
-            answer = (
-                Prompt.ask("  Confirm?", choices=["y", "n"], default="y")
-                .strip()
-                .lower()
-            )
-            if answer == "y":
-                req.confirm()
+def review_tools(step):
+    decisions = []
+    for item in step.executor_requirements or []:
+        request = RunRequirement.from_dict(item) if isinstance(item, dict) else item
+        if request.needs_confirmation and request.tool_execution:
+            call = request.tool_execution
+            print("Tool:", call.tool_name, call.tool_args)
+            if input("Allow this call? [y/N] ").strip().lower() in {"y", "yes"}:
+                request.confirm()
             else:
-                req.reject()
-                console.print("  [dim]Loop skipped[/]")
+                request.reject(note="Reviewer declined.")
+        decisions.append(request)
+    step.executor_requirements = decisions
 
 
-def resolve_executor_pause(run_output):
-    """Resolve executor-level tool confirmation."""
-    for req in (run_output.step_requirements or [])[-1:]:
-        if req.requires_executor_input:
-            console.print(f"  Executor: [cyan]{req.executor_name}[/]")
-            for executor_req in req.executor_requirements or []:
-                tool_exec = (
-                    executor_req.get("tool_execution", {})
-                    if isinstance(executor_req, dict)
-                    else getattr(executor_req, "tool_execution", None)
-                )
-                if tool_exec:
-                    t_name = (
-                        tool_exec.get("tool_name", "?")
-                        if isinstance(tool_exec, dict)
-                        else getattr(tool_exec, "tool_name", "?")
-                    )
-                    t_args = (
-                        tool_exec.get("tool_args", {})
-                        if isinstance(tool_exec, dict)
-                        else getattr(tool_exec, "tool_args", {})
-                    )
-                    console.print(f"  Tool: [bold blue]{t_name}[/]")
-                    console.print(f"  Args: [dim]{t_args}[/]")
-
-            answer = (
-                Prompt.ask("  Approve publish?", choices=["y", "n"], default="y")
-                .strip()
-                .lower()
-            )
-            for executor_req in req.executor_requirements or []:
-                if isinstance(executor_req, dict):
-                    executor_req["confirmation"] = answer == "y"
-                    if (
-                        "tool_execution" in executor_req
-                        and executor_req["tool_execution"]
-                    ):
-                        executor_req["tool_execution"]["confirmed"] = answer == "y"
-                else:
-                    executor_req.confirm() if answer == "y" else executor_req.reject(
-                        note="Declined"
-                    )
+def read_stream(workflow: Workflow, events):
+    run_id = session_id = None
+    for event in events:
+        print(event.event)
+        if isinstance(event, RunErrorEvent):
+            raise RuntimeError(event.content)
+        if isinstance(event, (StepErrorEvent, WorkflowErrorEvent)):
+            raise RuntimeError(event.error)
+        run_id, session_id = event.run_id, event.session_id
+    result = workflow.get_run_output(run_id, session_id=session_id) if run_id else None
+    if not result:
+        raise RuntimeError("Could not load the streamed run.")
+    return result
 
 
 if __name__ == "__main__":
-    console.print("[bold]Dual HITL: Loop Confirmation + Tool Confirmation[/]\n")
-    console.print("First confirm the loop, then confirm each tool call per iteration\n")
-
-    pause_count = 0
-    for event in workflow.run(
-        "Write and publish a short blog post about AI safety", stream=True
+    with (
+        TemporaryDirectory() as folder,
+        closing(SqliteDb(db_file=f"{folder}/review.db")) as db,
     ):
-        if isinstance(event, StepPausedEvent):
-            console.print(f"\n[yellow]Paused: {event.step_name}[/]")
-        elif isinstance(event, StepExecutorPausedEvent):
-            console.print(f"\n[yellow]Executor paused: {event.executor_name}[/]")
-        elif isinstance(event, WorkflowCompletedEvent):
-            console.print("\n[green]Workflow completed![/]")
-        elif hasattr(event, "content") and event.content:
-            print(event.content, end="", flush=True)
+        writer = Agent(
+            name="Writer",
+            model="openai:gpt-6.1-terra",
+            db=db,
+            tools=[preview_post],
+            instructions="""\
+Call preview_post once. Keep the summary short.
+If the reviewer declines, report that and stop without trying again.
+""",
+        )
 
-    session = workflow.get_session()
-    run_output = session.runs[-1] if session and session.runs else None
+        workflow = Workflow(
+            name="Draft review",
+            db=db,
+            steps=[
+                Loop(
+                    name="Writing pass",
+                    max_iterations=1,
+                    steps=[Step(name="Draft", agent=writer, max_retries=0)],
+                    human_review=HumanReview(
+                        requires_confirmation=True,
+                        confirmation_message="Start a single writing pass?",
+                        on_reject=OnReject.cancel,
+                    ),
+                )
+            ],
+        )
+        events = workflow.run(
+            "Write one sentence about a neighborhood book exchange.",
+            stream=True,
+            stream_events=True,
+        )
+        result = read_stream(workflow, events)
 
-    while run_output and run_output.is_paused:
-        pause_count += 1
-        # Only check the LAST (active) requirement — earlier ones are resolved history
-        _active = (run_output.step_requirements or [])[-1:]
-        has_executor = any(r.requires_executor_input for r in _active)
-        label = "executor" if has_executor else "loop-confirmation"
-        console.print(f"\n[bold magenta]--- Pause #{pause_count} ({label}) ---[/]")
+        # Handle one workflow decision and one tool review.
+        for _ in range(2):
+            if not result.is_paused:
+                break
+            if not result.step_requirements:
+                raise RuntimeError("Missing review requirement.")
+            active = result.step_requirements[-1]
+            if active.needs_executor_resolution:
+                review_tools(active)
+            elif active.needs_confirmation:
+                print(active.confirmation_message)
+                if input("Proceed? [y/N] ").strip().lower() in {"y", "yes"}:
+                    active.confirm()
+                else:
+                    active.reject()
+            else:
+                raise RuntimeError("Unexpected review requirement.")
+            events = workflow.continue_run(result, stream=True, stream_events=True)
+            result = read_stream(workflow, events)
 
-        if has_executor:
-            resolve_executor_pause(run_output)
+        if result.is_paused:
+            raise RuntimeError("Review limit reached. Stopping here.")
+        if result.is_cancelled:
+            print("Workflow cancelled.")
         else:
-            resolve_step_pause(run_output)
-
-        for event in workflow.continue_run(run_output, stream=True):
-            if isinstance(event, StepPausedEvent):
-                console.print(f"\n[yellow]Paused: {event.step_name}[/]")
-            elif isinstance(event, StepExecutorPausedEvent):
-                console.print(f"\n[yellow]Executor paused: {event.executor_name}[/]")
-            elif isinstance(event, WorkflowCompletedEvent):
-                console.print("\n[green]Workflow completed![/]")
-            elif hasattr(event, "content") and event.content:
-                print(event.content, end="", flush=True)
-
-        session = workflow.get_session()
-        run_output = session.runs[-1] if session and session.runs else None
-
-    console.print(
-        f"\n[bold green]Done after {pause_count} pause(s). Output: {run_output.content if run_output else 'N/A'}[/]"
-    )
+            result.raise_for_status()
+            print(result.content)

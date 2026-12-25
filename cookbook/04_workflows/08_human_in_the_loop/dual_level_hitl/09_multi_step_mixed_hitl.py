@@ -1,347 +1,203 @@
-"""
-Dual HITL: Multi-Step Workflow with Mixed HITL Types (Streaming)
-=================================================================
+"""Collect a project brief, confirm planning tools and review the final plan."""
 
-A realistic multi-step workflow where each step has a different combination
-of step-level and executor-level HITL:
-
-  Step 1 "gather_requirements": requires_user_input (collect project details)
-      -> No executor HITL (simple function step)
-  Step 2 "generate_plan": requires_confirmation (confirm before agent runs)
-      -> Agent tool has requires_confirmation (confirm the plan creation tool)
-  Step 3 "review_plan": requires_output_review (review agent output after execution)
-      -> Agent tool has requires_confirmation (confirm the finalize tool)
-
-This demonstrates a real-world pattern where different steps in the same
-workflow have different HITL requirements at both levels.
-
-Usage:
-    .venvs/demo/bin/python cookbook/04_workflows/08_human_in_the_loop/dual_level_hitl/09_multi_step_mixed_hitl.py
-"""
+from contextlib import closing
+from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
-from agno.db.postgres import PostgresDb
-from agno.models.openai import OpenAIChat
-from agno.run.workflow import (
-    StepExecutorPausedEvent,
-    StepPausedEvent,
-    WorkflowCompletedEvent,
-)
+from agno.db.sqlite import SqliteDb
+from agno.run.agent import RunErrorEvent
+from agno.run.requirement import RunRequirement
+from agno.run.workflow import StepErrorEvent, WorkflowErrorEvent
 from agno.tools import tool
-from agno.workflow.step import Step
-from agno.workflow.types import HumanReview, OnReject, StepInput, StepOutput
-from agno.workflow.workflow import Workflow
-from rich.console import Console
-from rich.prompt import Prompt
-
-console = Console()
-db = PostgresDb(db_url="postgresql+psycopg://ai:ai@localhost:5532/ai")
-
-
-# ---------------------------------------------------------------------------
-# Step 1: Simple function that uses user input (no executor HITL)
-# ---------------------------------------------------------------------------
-def gather_requirements(step_input: StepInput) -> StepOutput:
-    """Gather project requirements from user input."""
-    user_data = (step_input.additional_data or {}).get("user_input", {})
-    project = user_data.get("project_name", "Unknown Project")
-    scope = user_data.get("scope", "Not specified")
-    return StepOutput(content=f"Requirements gathered for '{project}': scope={scope}")
+from agno.workflow import (
+    HumanReview,
+    OnReject,
+    Step,
+    StepInput,
+    StepOutput,
+    Workflow,
+)
 
 
-# ---------------------------------------------------------------------------
-# Step 2: Agent that creates a project plan
-# ---------------------------------------------------------------------------
 @tool(requires_confirmation=True)
-def create_plan(project: str, tasks: str) -> str:
-    """Create a project plan with tasks.
-
-    Args:
-        project: Project name.
-        tasks: Comma-separated list of tasks.
-    """
-    task_list = [t.strip() for t in tasks.split(",")]
-    return f"Plan for '{project}':\n" + "\n".join(f"  - {t}" for t in task_list)
+def draft_plan(project: str) -> str:
+    """Prepare two sample planning tasks for a fictional project."""
+    print(f"Planning {project}")
+    return f"For {project}, interview a user and test a prototype."
 
 
-planner_agent = Agent(
-    name="PlannerAgent",
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    tools=[create_plan],
-    instructions=(
-        "You create project plans. Use the create_plan tool EXACTLY ONCE. "
-        "Extract the project name from context and create 3-5 relevant tasks."
-    ),
-    db=db,
-    telemetry=False,
-)
-
-
-# ---------------------------------------------------------------------------
-# Step 3: Agent that finalizes and publishes the plan
-# ---------------------------------------------------------------------------
 @tool(requires_confirmation=True)
-def finalize_plan(plan: str) -> str:
-    """Finalize and publish a project plan.
-
-    Args:
-        plan: The plan content to finalize.
-    """
-    return f"FINALIZED: {plan}"
+def preview_plan(plan: str) -> str:
+    """Display a plan for review without publishing it."""
+    print(f"Plan preview: {plan}")
+    return plan
 
 
-reviewer_agent = Agent(
-    name="ReviewerAgent",
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    tools=[finalize_plan],
-    instructions=(
-        "You review and finalize project plans. Use the finalize_plan tool EXACTLY ONCE "
-        "with the plan from the previous step."
-    ),
-    db=db,
-    telemetry=False,
-)
+def gather(step_input: StepInput) -> StepOutput:
+    brief = (step_input.additional_data or {})["user_input"]
+    return StepOutput(content=f"{brief['project']}: {brief['scope']}")
 
 
-# ---------------------------------------------------------------------------
-# Workflow
-# ---------------------------------------------------------------------------
-workflow = Workflow(
-    name="MultiStepMixedHITL",
-    db=db,
-    steps=[
-        Step(
-            name="gather_requirements",
-            executor=gather_requirements,
-            human_review=HumanReview(
-                requires_user_input=True,
-                user_input_message="Provide project details:",
-                user_input_schema=[
-                    {
-                        "name": "project_name",
-                        "field_type": "text",
-                        "description": "Project name",
-                        "required": True,
-                    },
-                    {
-                        "name": "scope",
-                        "field_type": "text",
-                        "description": "Project scope",
-                        "required": True,
-                    },
-                ],
-            ),
-        ),
-        Step(
-            name="generate_plan",
-            agent=planner_agent,
-            human_review=HumanReview(
-                requires_confirmation=True,
-                confirmation_message="Ready to generate the project plan. Proceed?",
-            ),
-        ),
-        Step(
-            name="review_plan",
-            agent=reviewer_agent,
-            human_review=HumanReview(
-                requires_output_review=True,
-                output_review_message="Review the finalized plan before publishing.",
-                on_reject=OnReject.retry,
-                max_retries=2,
-            ),
-        ),
-    ],
-    telemetry=False,
-)
+def report(step_input: StepInput) -> StepOutput:
+    return StepOutput(content=f"Reviewed text: {step_input.previous_step_content}")
 
 
-# ---------------------------------------------------------------------------
-# HITL resolution helpers
-# ---------------------------------------------------------------------------
-def resolve_user_input(run_output):
-    for req in (run_output.step_requirements or [])[-1:]:
-        if req.requires_user_input and not req.requires_executor_input:
-            console.print(f"  [dim]{req.user_input_message}[/]")
-            user_input = {}
-            if req.user_input_schema:
-                for field in req.user_input_schema:
-                    val = Prompt.ask(f"  {field.name}")
-                    field.value = val
-                    user_input[field.name] = val
-            req.user_input = user_input
-            req.confirmed = True
-
-
-def resolve_confirmation(run_output):
-    for req in (run_output.step_requirements or [])[-1:]:
-        if (
-            req.requires_confirmation
-            and not req.requires_executor_input
-            and not req.requires_output_review
-        ):
-            console.print(f"  [dim]{req.confirmation_message}[/]")
-            answer = (
-                Prompt.ask("  Confirm?", choices=["y", "n"], default="y")
-                .strip()
-                .lower()
-            )
-            if answer == "y":
-                req.confirm()
+def review_tools(step):
+    decisions = []
+    for item in step.executor_requirements or []:
+        request = RunRequirement.from_dict(item) if isinstance(item, dict) else item
+        if request.needs_confirmation and request.tool_execution:
+            call = request.tool_execution
+            print("Tool:", call.tool_name, call.tool_args)
+            if input("Allow this call? [y/N] ").strip().lower() in {"y", "yes"}:
+                request.confirm()
             else:
-                req.reject()
+                request.reject(note="Reviewer declined.")
+        decisions.append(request)
+    step.executor_requirements = decisions
 
 
-def resolve_output_review(run_output):
-    for req in (run_output.step_requirements or [])[-1:]:
-        if req.requires_output_review and not req.requires_executor_input:
-            console.print(f"  [dim]{req.output_review_message}[/]")
-            if req.step_output:
-                console.print(f"  Output: {req.step_output.content}")
-            answer = (
-                Prompt.ask("  Approve?", choices=["y", "n"], default="y")
-                .strip()
-                .lower()
-            )
-            if answer == "y":
-                req.confirm()
-            else:
-                feedback = Prompt.ask("  Feedback (optional)", default="")
-                req.reject(feedback=feedback if feedback else None)
+def read_stream(workflow: Workflow, events):
+    run_id = session_id = None
+    for event in events:
+        print(event.event)
+        if isinstance(event, RunErrorEvent):
+            raise RuntimeError(event.content)
+        if isinstance(event, (StepErrorEvent, WorkflowErrorEvent)):
+            raise RuntimeError(event.error)
+        run_id, session_id = event.run_id, event.session_id
+    result = workflow.get_run_output(run_id, session_id=session_id) if run_id else None
+    if not result:
+        raise RuntimeError("Could not load the streamed run.")
+    return result
 
 
-def resolve_executor_pause(run_output):
-    for req in (run_output.step_requirements or [])[-1:]:
-        if req.requires_executor_input:
-            console.print(f"  Executor: [cyan]{req.executor_name}[/]")
-            for executor_req in req.executor_requirements or []:
-                tool_exec = (
-                    executor_req.get("tool_execution", {})
-                    if isinstance(executor_req, dict)
-                    else getattr(executor_req, "tool_execution", None)
-                )
-                if tool_exec:
-                    t_name = (
-                        tool_exec.get("tool_name", "?")
-                        if isinstance(tool_exec, dict)
-                        else getattr(tool_exec, "tool_name", "?")
-                    )
-                    t_args = (
-                        tool_exec.get("tool_args", {})
-                        if isinstance(tool_exec, dict)
-                        else getattr(tool_exec, "tool_args", {})
-                    )
-                    console.print(f"  Tool: [bold blue]{t_name}({t_args})[/]")
-            answer = (
-                Prompt.ask("  Approve?", choices=["y", "n"], default="y")
-                .strip()
-                .lower()
-            )
-            for executor_req in req.executor_requirements or []:
-                if isinstance(executor_req, dict):
-                    executor_req["confirmation"] = answer == "y"
-                    if (
-                        "tool_execution" in executor_req
-                        and executor_req["tool_execution"]
-                    ):
-                        executor_req["tool_execution"]["confirmed"] = answer == "y"
-                else:
-                    executor_req.confirm() if answer == "y" else executor_req.reject(
-                        note="Declined"
-                    )
-
-
-def resolve_pause(run_output):
-    """Route to the appropriate resolver based on requirement type."""
-    # Only check the LAST (active) requirement — earlier ones are resolved history
-    _active = (run_output.step_requirements or [])[-1:]
-    has_executor = any(r.requires_executor_input for r in _active)
-    has_user_input = any(
-        r.requires_user_input and not r.requires_executor_input for r in _active
-    )
-    has_review = any(
-        r.requires_output_review
-        and r.confirmed is None
-        and not r.requires_executor_input
-        for r in _active
-    )
-    has_confirm = any(
-        r.requires_confirmation
-        and not r.requires_executor_input
-        and not r.requires_output_review
-        for r in _active
-    )
-
-    if has_executor:
-        label = "executor"
-    elif has_user_input:
-        label = "user-input"
-    elif has_review:
-        label = "output-review"
-    elif has_confirm:
-        label = "confirmation"
-    else:
-        label = "unknown"
-
-    return label
-
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    console.print("[bold]Multi-Step Mixed HITL Workflow[/]\n")
-    console.print("Step 1: User input (project details)")
-    console.print("Step 2: Confirmation + tool confirmation (plan generation)")
-    console.print("Step 3: Tool confirmation + output review (plan finalization)\n")
+    with (
+        TemporaryDirectory() as folder,
+        closing(SqliteDb(db_file=f"{folder}/review.db")) as db,
+    ):
+        planner = Agent(
+            name="Planner",
+            model="openai:gpt-6.1-terra",
+            db=db,
+            tools=[draft_plan],
+            instructions="""\
+Call draft_plan once. Pass the project name from the brief. Adapt the tasks to its scope.
+If the reviewer declines, report that and stop without trying again.
+""",
+        )
 
-    pause_count = 0
-    for event in workflow.run("Start project planning", stream=True):
-        if isinstance(event, StepPausedEvent):
-            console.print(f"\n[yellow]Paused: {event.step_name}[/]")
-        elif isinstance(event, StepExecutorPausedEvent):
-            console.print(f"\n[yellow]Executor paused: {event.executor_name}[/]")
-        elif isinstance(event, WorkflowCompletedEvent):
-            console.print("\n[green]Workflow completed![/]")
-        elif hasattr(event, "content") and event.content:
-            print(event.content, end="", flush=True)
+        editor = Agent(
+            name="Editor",
+            model="openai:gpt-6.1-terra",
+            db=db,
+            tools=[preview_plan],
+            instructions="""\
+Call preview_plan once. Use the previous step’s plan. Apply any requested edits before previewing it.
+If the reviewer declines, report that and stop without trying again.
+""",
+        )
 
-    session = workflow.get_session()
-    run_output = session.runs[-1] if session and session.runs else None
+        workflow = Workflow(
+            name="Project review",
+            db=db,
+            steps=[
+                Step(
+                    name="Gather",
+                    executor=gather,
+                    human_review=HumanReview(
+                        requires_user_input=True,
+                        user_input_schema=[
+                            {"name": "project", "field_type": "str", "required": True},
+                            {"name": "scope", "field_type": "str", "required": True},
+                        ],
+                    ),
+                ),
+                Step(
+                    name="Plan",
+                    agent=planner,
+                    max_retries=0,
+                    human_review=HumanReview(
+                        requires_confirmation=True,
+                        confirmation_message="Generate a project plan?",
+                        on_reject=OnReject.cancel,
+                    ),
+                ),
+                Step(
+                    name="Review",
+                    agent=editor,
+                    max_retries=0,
+                    human_review=HumanReview(
+                        requires_output_review=True,
+                        on_reject=OnReject.retry,
+                        max_retries=2,
+                    ),
+                ),
+                Step(name="Report", executor=report),
+            ],
+        )
+        events = workflow.run(
+            "Prepare a plan for the supplied project.", stream=True, stream_events=True
+        )
+        result = read_stream(workflow, events)
 
-    while run_output and run_output.is_paused:
-        pause_count += 1
-        # Only check the LAST (active) requirement — earlier ones are resolved history
-        _active = (run_output.step_requirements or [])[-1:]
-        label = resolve_pause(run_output)
-        console.print(f"\n[bold magenta]--- Pause #{pause_count} ({label}) ---[/]")
+        revisions = 0
+        # Allow three initial decisions, then up to three tool and review pairs.
+        for _ in range(9):
+            if not result.is_paused:
+                break
+            if not result.step_requirements:
+                raise RuntimeError("Missing review requirement.")
+            active = result.step_requirements[-1]
+            if active.needs_executor_resolution:
+                review_tools(active)
+            elif active.needs_user_input:
+                project = input("Fictional project name (blank to stop): ").strip()
+                if not project:
+                    raise SystemExit("Plan cancelled.")
+                scope = input("Short project scope: ").strip()
+                if not scope:
+                    raise SystemExit("Provide a project scope.")
+                active.set_user_input(project=project, scope=scope)
+            elif active.needs_confirmation:
+                print(active.confirmation_message)
+                if input("Proceed? [y/N] ").strip().lower() in {"y", "yes"}:
+                    active.confirm()
+                else:
+                    active.reject()
+            elif active.needs_output_review:
+                if not active.step_output:
+                    raise RuntimeError("Missing draft.")
+                print("Draft:", active.step_output.content)
+                decision = (
+                    input("Approve, edit or retry? [a/e/r, blank to stop] ")
+                    .strip()
+                    .lower()
+                )
+                if decision == "a":
+                    active.confirm()
+                elif decision == "e":
+                    edited = input("Replacement text: ").strip()
+                    if not edited:
+                        raise SystemExit("No changes submitted.")
+                    active.edit(edited)
+                elif decision == "r":
+                    if revisions >= 2:
+                        raise SystemExit("No more revisions. Draft discarded.")
+                    revisions += 1
+                    active.reject(feedback=input("What should change? ").strip())
+                else:
+                    raise SystemExit("Draft discarded.")
+            else:
+                raise RuntimeError("Unexpected review requirement.")
+            events = workflow.continue_run(result, stream=True, stream_events=True)
+            result = read_stream(workflow, events)
 
-        if label == "executor":
-            resolve_executor_pause(run_output)
-        elif label == "user-input":
-            resolve_user_input(run_output)
-        elif label == "output-review":
-            resolve_output_review(run_output)
-        elif label == "confirmation":
-            resolve_confirmation(run_output)
+        if result.is_paused:
+            raise RuntimeError("Review limit reached. Stopping here.")
+        if result.is_cancelled:
+            print("Workflow cancelled.")
         else:
-            # Catch-all: auto-confirm any unresolved requirements from retry flows
-            for req in _active:
-                if not req.is_resolved:
-                    req.confirm()
-
-        for event in workflow.continue_run(run_output, stream=True):
-            if isinstance(event, StepPausedEvent):
-                console.print(f"\n[yellow]Paused: {event.step_name}[/]")
-            elif isinstance(event, StepExecutorPausedEvent):
-                console.print(f"\n[yellow]Executor paused: {event.executor_name}[/]")
-            elif isinstance(event, WorkflowCompletedEvent):
-                console.print("\n[green]Workflow completed![/]")
-            elif hasattr(event, "content") and event.content:
-                print(event.content, end="", flush=True)
-
-        session = workflow.get_session()
-        run_output = session.runs[-1] if session and session.runs else None
-
-    console.print(f"\n[bold green]Done after {pause_count} pause(s)![/]")
-    if run_output:
-        console.print(f"[bold green]Final output:[/] {run_output.content}")
+            result.raise_for_status()
+            print(result.content)

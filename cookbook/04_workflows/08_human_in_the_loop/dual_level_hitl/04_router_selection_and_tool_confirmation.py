@@ -1,220 +1,144 @@
-"""
-Dual HITL: Router User Selection + Executor Tool Confirmation (Streaming)
-==========================================================================
+"""Pick a notification channel, then inspect the message before previewing it."""
 
-Two HITL levels across a Router primitive:
-  Pause 1 (router-level): Router has requires_user_input=True -> user picks which route
-  Pause 2 (executor-level): The agent on the chosen route has a tool with
-          requires_confirmation=True -> user confirms the tool call
-
-Usage:
-    .venvs/demo/bin/python cookbook/04_workflows/08_human_in_the_loop/dual_level_hitl/04_router_selection_and_tool_confirmation.py
-"""
+from contextlib import closing
+from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
-from agno.db.postgres import PostgresDb
-from agno.models.openai import OpenAIChat
-from agno.run.workflow import (
-    StepExecutorPausedEvent,
-    StepPausedEvent,
-    WorkflowCompletedEvent,
-)
+from agno.db.sqlite import SqliteDb
+from agno.run.agent import RunErrorEvent
+from agno.run.requirement import RunRequirement
+from agno.run.workflow import StepErrorEvent, WorkflowErrorEvent
 from agno.tools import tool
-from agno.workflow import HumanReview
-from agno.workflow.router import Router
-from agno.workflow.step import Step
-from agno.workflow.workflow import Workflow
-from rich.console import Console
-from rich.prompt import Prompt
+from agno.workflow import (
+    HumanReview,
+    Router,
+    Step,
+    StepInput,
+    StepOutput,
+    Workflow,
+)
 
-console = Console()
-db = PostgresDb(db_url="postgresql+psycopg://ai:ai@localhost:5532/ai")
+
+def email(step_input: StepInput) -> StepOutput:
+    print("Selected email.")
+    return StepOutput(content=f"Prepare a email preview. {step_input.input}")
+
+
+def sms(step_input: StepInput) -> StepOutput:
+    print("Selected sms.")
+    return StepOutput(content=f"Prepare a sms preview. {step_input.input}")
+
+
+def slack(step_input: StepInput) -> StepOutput:
+    print("Selected slack.")
+    return StepOutput(content=f"Prepare a slack preview. {step_input.input}")
 
 
 @tool(requires_confirmation=True)
-def send_email(to: str, subject: str) -> str:
-    """Send an email notification.
-
-    Args:
-        to: Recipient email address.
-        subject: Email subject line.
-    """
-    return f"Email sent to {to}: {subject}"
+def preview_notification(message: str) -> str:
+    """Preview the notification locally."""
+    print(f"Notification preview: {message}")
+    return message
 
 
-@tool(requires_confirmation=True)
-def send_sms(phone: str, message: str) -> str:
-    """Send an SMS notification.
-
-    Args:
-        phone: Phone number.
-        message: SMS message body.
-    """
-    return f"SMS sent to {phone}: {message}"
-
-
-@tool(requires_confirmation=True)
-def post_to_slack(channel: str, message: str) -> str:
-    """Post a message to a Slack channel.
-
-    Args:
-        channel: Slack channel name.
-        message: Message to post.
-    """
-    return f"Posted to #{channel}: {message}"
+def review_tools(step):
+    decisions = []
+    for item in step.executor_requirements or []:
+        request = RunRequirement.from_dict(item) if isinstance(item, dict) else item
+        if request.needs_confirmation and request.tool_execution:
+            call = request.tool_execution
+            print("Tool:", call.tool_name, call.tool_args)
+            if input("Allow this call? [y/N] ").strip().lower() in {"y", "yes"}:
+                request.confirm()
+            else:
+                request.reject(note="Reviewer declined.")
+        decisions.append(request)
+    step.executor_requirements = decisions
 
 
-email_agent = Agent(
-    name="EmailAgent",
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    tools=[send_email],
-    instructions="Send email notifications. Always use send_email.",
-    db=db,
-    telemetry=False,
-)
-
-sms_agent = Agent(
-    name="SMSAgent",
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    tools=[send_sms],
-    instructions="Send SMS notifications. Always use send_sms.",
-    db=db,
-    telemetry=False,
-)
-
-slack_agent = Agent(
-    name="SlackAgent",
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    tools=[post_to_slack],
-    instructions="Post to Slack. Always use post_to_slack.",
-    db=db,
-    telemetry=False,
-)
-
-
-workflow = Workflow(
-    name="RouterAndToolConfirm",
-    db=db,
-    steps=[
-        Router(
-            name="notification_router",
-            choices=[
-                Step(name="email", agent=email_agent),
-                Step(name="sms", agent=sms_agent),
-                Step(name="slack", agent=slack_agent),
-            ],
-            # Router-level HITL: user picks which notification channel
-            human_review=HumanReview(
-                requires_user_input=True,
-                user_input_message="Which notification channel should we use?",
-            ),
-        ),
-    ],
-    telemetry=False,
-)
-
-
-def resolve_router_pause(run_output):
-    """Resolve router-level user selection."""
-    for req in (run_output.step_requirements or [])[-1:]:
-        if req.requires_route_selection:
-            console.print(f"  [dim]{req.user_input_message or 'Select a route'}[/]")
-            console.print(f"  Available: {req.available_choices}")
-            choice = Prompt.ask("  Your choice", choices=req.available_choices)
-            req.selected_choices = [choice]
-            req.confirmed = True
-
-
-def resolve_executor_pause(run_output):
-    """Resolve executor-level tool confirmation."""
-    for req in (run_output.step_requirements or [])[-1:]:
-        if req.requires_executor_input:
-            console.print(f"  Executor: [cyan]{req.executor_name}[/]")
-            for executor_req in req.executor_requirements or []:
-                tool_exec = (
-                    executor_req.get("tool_execution", {})
-                    if isinstance(executor_req, dict)
-                    else getattr(executor_req, "tool_execution", None)
-                )
-                if tool_exec:
-                    t_name = (
-                        tool_exec.get("tool_name", "?")
-                        if isinstance(tool_exec, dict)
-                        else getattr(tool_exec, "tool_name", "?")
-                    )
-                    t_args = (
-                        tool_exec.get("tool_args", {})
-                        if isinstance(tool_exec, dict)
-                        else getattr(tool_exec, "tool_args", {})
-                    )
-                    console.print(f"  Tool: [bold blue]{t_name}({t_args})[/]")
-
-            answer = (
-                Prompt.ask("  Approve tool call?", choices=["y", "n"], default="y")
-                .strip()
-                .lower()
-            )
-            for executor_req in req.executor_requirements or []:
-                if isinstance(executor_req, dict):
-                    executor_req["confirmation"] = answer == "y"
-                    if (
-                        "tool_execution" in executor_req
-                        and executor_req["tool_execution"]
-                    ):
-                        executor_req["tool_execution"]["confirmed"] = answer == "y"
-                else:
-                    executor_req.confirm() if answer == "y" else executor_req.reject(
-                        note="Declined"
-                    )
+def read_stream(workflow: Workflow, events):
+    run_id = session_id = None
+    for event in events:
+        print(event.event)
+        if isinstance(event, RunErrorEvent):
+            raise RuntimeError(event.content)
+        if isinstance(event, (StepErrorEvent, WorkflowErrorEvent)):
+            raise RuntimeError(event.error)
+        run_id, session_id = event.run_id, event.session_id
+    result = workflow.get_run_output(run_id, session_id=session_id) if run_id else None
+    if not result:
+        raise RuntimeError("Could not load the streamed run.")
+    return result
 
 
 if __name__ == "__main__":
-    console.print("[bold]Dual HITL: Router Selection + Tool Confirmation[/]\n")
-    console.print("First you pick a notification channel, then confirm the tool call\n")
-
-    pause_count = 0
-    for event in workflow.run("Notify the team about the deployment", stream=True):
-        if isinstance(event, StepPausedEvent):
-            console.print(f"\n[yellow]Paused: {event.step_name}[/]")
-        elif isinstance(event, StepExecutorPausedEvent):
-            console.print(f"\n[yellow]Executor paused: {event.executor_name}[/]")
-        elif isinstance(event, WorkflowCompletedEvent):
-            console.print("\n[green]Workflow completed![/]")
-        elif hasattr(event, "content") and event.content:
-            print(event.content, end="", flush=True)
-
-    session = workflow.get_session()
-    run_output = session.runs[-1] if session and session.runs else None
-
-    while run_output and run_output.is_paused:
-        pause_count += 1
-        # Only check the LAST (active) requirement — earlier ones are resolved history
-        _active = (run_output.step_requirements or [])[-1:]
-        has_executor = any(r.requires_executor_input for r in _active)
-        has_route = any(r.requires_route_selection for r in _active)
-        label = "executor" if has_executor else ("router" if has_route else "step")
-        console.print(
-            f"\n[bold magenta]--- Pause #{pause_count} ({label}-level) ---[/]"
+    with (
+        TemporaryDirectory() as folder,
+        closing(SqliteDb(db_file=f"{folder}/review.db")) as db,
+    ):
+        reviewer = Agent(
+            name="Reviewer",
+            model="openai:gpt-6.1-terra",
+            db=db,
+            tools=[preview_notification],
+            instructions="""\
+Call preview_notification once. Include the selected option from the previous step in your message.
+If the reviewer declines, report that and stop without trying again.
+""",
         )
 
-        if has_executor:
-            resolve_executor_pause(run_output)
-        elif has_route:
-            resolve_router_pause(run_output)
+        workflow = Workflow(
+            name="Notification review",
+            db=db,
+            steps=[
+                Router(
+                    name="Channel",
+                    choices=[
+                        Step(name="email", executor=email),
+                        Step(name="sms", executor=sms),
+                        Step(name="slack", executor=slack),
+                    ],
+                    human_review=HumanReview(
+                        requires_user_input=True,
+                        user_input_message="Choose a notification channel.",
+                    ),
+                ),
+                Step(name="Preview", agent=reviewer, max_retries=0),
+            ],
+        )
+        events = workflow.run(
+            "Announce the new export feature to the team.",
+            stream=True,
+            stream_events=True,
+        )
+        result = read_stream(workflow, events)
 
-        for event in workflow.continue_run(run_output, stream=True):
-            if isinstance(event, StepPausedEvent):
-                console.print(f"\n[yellow]Paused: {event.step_name}[/]")
-            elif isinstance(event, StepExecutorPausedEvent):
-                console.print(f"\n[yellow]Executor paused: {event.executor_name}[/]")
-            elif isinstance(event, WorkflowCompletedEvent):
-                console.print("\n[green]Workflow completed![/]")
-            elif hasattr(event, "content") and event.content:
-                print(event.content, end="", flush=True)
+        # Handle one workflow decision and one tool review.
+        for _ in range(2):
+            if not result.is_paused:
+                break
+            if not result.step_requirements:
+                raise RuntimeError("Missing review requirement.")
+            active = result.step_requirements[-1]
+            if active.needs_executor_resolution:
+                review_tools(active)
+            elif active.needs_route_selection:
+                print(active.user_input_message, active.available_choices)
+                channel = input("Channel (blank to stop): ").strip().lower()
+                if not channel:
+                    raise SystemExit("Notification cancelled.")
+                if channel not in (active.available_choices or []):
+                    raise SystemExit("Choose email, sms or slack.")
+                active.select(channel)
+            else:
+                raise RuntimeError("Unexpected review requirement.")
+            events = workflow.continue_run(result, stream=True, stream_events=True)
+            result = read_stream(workflow, events)
 
-        session = workflow.get_session()
-        run_output = session.runs[-1] if session and session.runs else None
-
-    console.print(
-        f"\n[bold green]Done after {pause_count} pause(s). Output: {run_output.content if run_output else 'N/A'}[/]"
-    )
+        if result.is_paused:
+            raise RuntimeError("Review limit reached. Stopping here.")
+        if result.is_cancelled:
+            print("Workflow cancelled.")
+        else:
+            result.raise_for_status()
+            print(result.content)

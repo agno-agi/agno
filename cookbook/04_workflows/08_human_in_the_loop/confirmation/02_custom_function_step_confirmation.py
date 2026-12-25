@@ -1,108 +1,57 @@
-"""
-Test script demonstrating Step-level Human-In-The-Loop (HITL) functionality.
+"""Use @pause on a custom step to ask before turning notes into a post."""
 
-This example shows a blog post workflow where:
-1. Research agent gathers information (no confirmation)
-2. Custom function processes the research (HITL via @pause decorator)
-3. Writer agent creates the final post (no confirmation)
+from contextlib import closing
+from tempfile import TemporaryDirectory
 
-Two approaches for HITL:
-1. Flag-based: Using requires_confirmation=True on Step
-2. Decorator-based: Using @pause decorator on custom functions
-"""
-
-from agno.agent import Agent
-from agno.db.postgres import PostgresDb
-from agno.models.openai import OpenAIResponses
-from agno.workflow.decorators import pause
-from agno.workflow.step import Step
-from agno.workflow.types import StepInput, StepOutput
-from agno.workflow.workflow import Workflow
-
-db_url = "postgresql+psycopg://ai:ai@localhost:5532/ai"
-
-
-# ============================================================
-# Step 1: Research Agent (no confirmation needed)
-# ============================================================
-research_agent = Agent(
-    name="Researcher",
-    model=OpenAIResponses(id="gpt-5.4"),
-    instructions=[
-        "You are a research assistant.",
-        "Given a topic, provide 3 key points about it in a concise bullet list.",
-        "Keep each point to one sentence.",
-    ],
+from agno.db.sqlite import SqliteDb
+from agno.workflow import (
+    Step,
+    StepInput,
+    StepOutput,
+    Workflow,
+    pause,
 )
 
 
-# ============================================================
-# Step 2: Process research (requires confirmation via @pause decorator)
-# ============================================================
-@pause(
-    name="Process Research",
-    requires_confirmation=True,
-    confirmation_message="Research complete. Ready to generate blog post. Proceed?",
-)
-def process_research(step_input: StepInput) -> StepOutput:
-    """Process the research data before writing."""
-    research = step_input.previous_step_content or "No research available"
+def gather(step_input: StepInput) -> StepOutput:
+    return StepOutput(content="Library book swap | Friday | 3 pm")
+
+
+@pause(requires_confirmation=True, confirmation_message="Turn the notes into a post?")
+def write_post(step_input: StepInput) -> StepOutput:
+    event, day, time = str(step_input.previous_step_content).split(" | ")
+    return StepOutput(content=f"{event} this {day} at {time}. Bring a book to share!")
+
+
+def report(step_input: StepInput) -> StepOutput:
+    post = step_input.get_step_output("Write")
     return StepOutput(
-        content=f"PROCESSED RESEARCH:\n{research}\n\nReady for blog post generation."
+        content=post.content if post and post.content else "Kept the original notes."
     )
 
 
-# ============================================================
-# Step 3: Writer Agent (no confirmation needed)
-# ============================================================
-writer_agent = Agent(
-    name="Writer",
-    model=OpenAIResponses(id="gpt-5.4"),
-    instructions=[
-        "You are a blog writer.",
-        "Given processed research, write a short 2-paragraph blog post.",
-        "Keep it concise and engaging.",
-    ],
-)
-
-
-# Define steps
-research_step = Step(name="research", agent=research_agent)
-process_step = Step(
-    name="process_research", executor=process_research
-)  # @pause auto-detected
-write_step = Step(name="write_post", agent=writer_agent)
-
-# Create workflow
-workflow = Workflow(
-    name="blog_post_workflow",
-    db=PostgresDb(db_url=db_url),
-    steps=[research_step, process_step, write_step],
-)
-
 if __name__ == "__main__":
-    print("Starting blog post workflow...")
-    print("=" * 50)
-
-    run_output = workflow.run("Benefits of morning exercise")
-
-    # Handle HITL pause
-    while run_output.is_paused:
-        for requirement in run_output.steps_requiring_confirmation:
-            print(f"\n[HITL] Step '{requirement.step_name}' requires confirmation")
-            print(f"[HITL] {requirement.confirmation_message}")
-
-            user_input = input("\nContinue? (yes/no): ").strip().lower()
-
-            if user_input in ("yes", "y"):
-                requirement.confirm()
-                print("[HITL] Confirmed - continuing workflow...")
-            else:
-                requirement.reject()
-                print("[HITL] Rejected - cancelling workflow...")
-
-        run_output = workflow.continue_run(run_output)
-
-    print("\n" + "=" * 50)
-    print(f"Status: {run_output.status}")
-    print(f"Output:\n{run_output.content}")
+    with (
+        TemporaryDirectory() as folder,
+        closing(SqliteDb(db_file=f"{folder}/review.db")) as db,
+    ):
+        workflow = Workflow(
+            name="Library post",
+            db=db,
+            steps=[
+                Step(name="Notes", executor=gather),
+                Step(name="Write", executor=write_post),
+                Step(name="Report", executor=report),
+            ],
+        )
+        result = workflow.run("Prepare a library post.")
+        if result.is_paused:
+            for review in result.steps_requiring_confirmation:
+                print(review.confirmation_message)
+                if input("Write the post? [y/N] ").strip().lower() in {"y", "yes"}:
+                    review.confirm()
+                else:
+                    review.reject()
+            result = workflow.continue_run(result)
+        result.raise_for_status()
+        print(result.content)
