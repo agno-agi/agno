@@ -24,6 +24,14 @@ Enter `y` to count five words. Press Enter to skip the async function. The workf
 python cookbook/04_workflows/08_human_in_the_loop/confirmation/04_async_step_confirmation.py
 ```
 
+## [Review a step while streaming](03_step_confirmation_streaming.py)
+
+The draft appears before the review prompt. Enter `y` to include the compass reminder or press Enter to skip it. Look for the preview either way. The script reloads the paused run by ID from in-memory SQLite and resumes its event stream.
+
+```bash
+python cookbook/04_workflows/08_human_in_the_loop/confirmation/03_step_confirmation_streaming.py
+```
+
 ## Resume a reviewed greeting
 
 Set `OPENAI_API_KEY` in your environment. Model calls may incur charges. Each example keeps the run in temporary SQLite storage only until the script exits.

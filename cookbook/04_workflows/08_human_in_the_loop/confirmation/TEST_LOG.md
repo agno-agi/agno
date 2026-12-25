@@ -1,4 +1,18 @@
-# Resume a reviewed greeting
+# Workflow confirmation tests
+
+## 25 December 2026 · Offline checks
+
+Development and demo used temporary state with external connections blocked. Provider responses, where needed, were simulated.
+
+### cookbook/04_workflows/08_human_in_the_loop/confirmation/03_step_confirmation_streaming.py
+
+**Status:** PASS
+
+**Description:** Pause a newsletter workflow and choose whether to add a reminder.
+
+**Result:** Two approvals and three refusals resumed the original paused run. Only approvals completed Reminder. Every run produced the expected preview.
+
+---
 
 ## 25 December 2026 · Custom functions
 
