@@ -1,67 +1,49 @@
-"""
-Team Session Metrics
-=============================
+"""Compare the token counts for two runs with their PostgreSQL session total."""
 
-Demonstrates session-level metrics for teams with PostgreSQL persistence.
-Metrics accumulate across multiple team runs within the same session.
-
-Run: ./cookbook/scripts/run_pgvector.sh
-"""
+from contextlib import closing
+from os import getenv
+from uuid import uuid4
 
 from agno.agent import Agent
-from agno.db.postgres import PostgresDb
-from agno.models.openai import OpenAIChat
 from agno.team import Team
-from rich.pretty import pprint
 
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-db_url = "postgresql+psycopg://ai:ai@localhost:5532/ai"
-db = PostgresDb(db_url=db_url, session_table="team_metrics_sessions")
-
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
-assistant = Agent(
-    name="Assistant",
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    role="Helpful assistant that answers questions.",
-)
-
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
-team = Team(
-    name="Research Team",
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    members=[assistant],
-    db=db,
-    session_id="team_session_metrics_demo",
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # First run
-    run_output_1 = team.run("What is the capital of Japan?")
-    print("=" * 50)
-    print("RUN 1 METRICS")
-    print("=" * 50)
-    pprint(run_output_1.metrics)
+    from agno.db.postgres import PostgresDb
 
-    # Second run on the same session
-    run_output_2 = team.run("What about South Korea?")
-    print("=" * 50)
-    print("RUN 2 METRICS")
-    print("=" * 50)
-    pprint(run_output_2.metrics)
+    db_url = getenv("COOKBOOK_DB_URL")
+    if not db_url:
+        raise SystemExit("Set COOKBOOK_DB_URL to a disposable PostgreSQL database.")
 
-    # Session metrics aggregate both runs
-    print("=" * 50)
-    print("SESSION METRICS (accumulated)")
-    print("=" * 50)
-    session_metrics = team.get_session_metrics()
-    pprint(session_metrics)
+    assistant = Agent(
+        name="Guide",
+        role="Answer geography questions in one sentence.",
+        model="openai:gpt-6.1-terra",
+    )
+    with closing(
+        PostgresDb(db_url=db_url, session_table="team_metrics_sessions")
+    ) as db:
+        session_id = f"capitals-{uuid4().hex}"
+        team = Team(
+            model="openai:gpt-6.1-terra",
+            members=[assistant],
+            instructions="Ask Guide for the capital of each country.",
+            add_history_to_context=True,
+            store_member_responses=True,
+            db=db,
+        )
+
+        print("Session:", session_id)
+        for question in ("What is the capital of Japan?", "What about South Korea?"):
+            result = team.run(question, session_id=session_id)
+            result.raise_for_status()
+            print(result.content)
+            if result.metrics:
+                print("Leader tokens:", result.metrics.total_tokens)
+            for member in result.member_responses or []:
+                member.raise_for_status()
+                if member.metrics:
+                    print("Member tokens:", member.metrics.total_tokens)
+
+            session = team.get_session_metrics(session_id=session_id)
+            if session:
+                print("Session tokens so far:", session.total_tokens)

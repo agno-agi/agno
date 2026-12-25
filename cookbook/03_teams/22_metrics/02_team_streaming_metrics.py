@@ -1,56 +1,34 @@
-"""
-Team Streaming Metrics
-=============================
-
-Demonstrates how to capture metrics from team streaming responses.
-Use yield_run_output=True to receive a TeamRunOutput at the end of the stream.
-"""
+"""Read the leader's metrics after streaming the answer."""
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIChat
-from agno.run.team import TeamRunOutput
+from agno.run.team import RunContentEvent, RunErrorEvent, TeamRunOutput
 from agno.team import Team
-from rich.pretty import pprint
 
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
-assistant = Agent(
-    name="Assistant",
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    role="Helpful assistant that answers questions.",
-)
-
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
-team = Team(
-    name="Streaming Team",
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    members=[assistant],
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Team (Streaming)
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    response = None
-    for event in team.run("Count from 1 to 5.", stream=True, yield_run_output=True):
-        if isinstance(event, TeamRunOutput):
-            response = event
-
-    if response and response.metrics:
-        print("=" * 50)
-        print("STREAMING TEAM METRICS")
-        print("=" * 50)
-        pprint(response.metrics)
-
-        print("=" * 50)
-        print("MODEL DETAILS")
-        print("=" * 50)
-        if response.metrics.details:
-            for model_type, model_metrics_list in response.metrics.details.items():
-                print(f"\n{model_type}:")
-                for model_metric in model_metrics_list:
-                    pprint(model_metric)
+    writer = Agent(
+        name="Writer",
+        model="openai:gpt-6.1-terra",
+        role="Write a one-sentence reminder.",
+    )
+    team = Team(
+        model="openai:gpt-6.1-terra",
+        members=[writer],
+        instructions="Ask Writer for a reminder and return it to the reader.",
+    )
+    for event in team.run(
+        "Remind everyone to bring a laptop on Friday.",
+        stream=True,
+        yield_run_output=True,
+    ):
+        if isinstance(event, RunContentEvent) and event.content:
+            print(event.content, end="", flush=True)
+        elif isinstance(event, RunErrorEvent):
+            raise RuntimeError(event.content or "The team stream failed.")
+        elif isinstance(event, TeamRunOutput):
+            event.raise_for_status()
+            print()
+            if event.metrics:
+                print("Leader tokens:", event.metrics.total_tokens)
+                for role, models in (event.metrics.details or {}).items():
+                    for model in models:
+                        print(role, model.id, model.total_tokens)

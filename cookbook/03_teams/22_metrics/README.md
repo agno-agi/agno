@@ -1,22 +1,34 @@
-# metrics
+# Team metrics
 
-Examples for team-level metrics: run metrics, streaming metrics, session metrics, and tool call timing.
+Run from the repository root in an activated virtual environment. Set `OPENAI_API_KEY` privately. Model requests can incur charges, including member calls. Use fictional data.
 
-## Files
-- `01_team_metrics.py` - Team, session, and member-level execution metrics.
-- `02_team_streaming_metrics.py` - Capturing metrics from team streaming responses with per-model detail breakdown.
-- `03_team_session_metrics.py` - Session-level metrics that accumulate across multiple team runs.
-- `04_team_tool_metrics.py` - Tool execution timing and member-level metrics.
-- `05_team_eval_metrics.py` - Eval-model metrics from post-hooks (eval_model key in run details).
-- `06_loop_team_and_member_metrics.py` - Loop the team leader's metrics and each member's metrics, recurse for nested teams, and compute the full run total.
+## Read usage during a run
 
-## Prerequisites
-- Load environment variables with `direnv allow` (including `OPENAI_API_KEY`).
-- Create the demo environment with `./scripts/demo_setup.sh`, then run cookbooks with `.venvs/demo/bin/python`.
-- Some examples require PostgreSQL (`./cookbook/scripts/run_pgvector.sh`).
+```bash
+uv pip install -e libs/agno openai
+python cookbook/03_teams/22_metrics/02_team_streaming_metrics.py
+python cookbook/03_teams/22_metrics/05_team_eval_metrics.py
+python cookbook/03_teams/22_metrics/06_loop_team_and_member_metrics.py
+```
 
-## Run
-- `.venvs/demo/bin/python cookbook/03_teams/22_metrics/<file>.py`
+[Stream Team Usage](02_team_streaming_metrics.py) · The loop prints text as it arrives. Exhaust the stream to receive `TeamRunOutput` via `yield_run_output=True`. Its token count covers the leader and any auxiliary models. Check member responses separately for delegated usage.
+
+[Measure the Cost of a Team Evaluation](05_team_eval_metrics.py) · The judge makes an extra request after the response. Compare `model` with `eval_model`. The leader total includes the evaluator. Add the member usage separately with the [recursive totals example](06_loop_team_and_member_metrics.py).
+
+[Count Nested Team Tokens](06_loop_team_and_member_metrics.py) · Each team reports its own usage. The recursive helper visits the leader, the research team and any recorded agent runs, adding each total once. Missing provider usage can leave gaps. The printed model rows explain each total. Adding them again would double-count tokens.
+
+For Azure, append `--azure` and set `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_API_KEY` and `AZURE_OPENAI_DEPLOYMENT` privately. Choose a deployment that supports the Responses API. This mode sends each model request to Azure.
+
+## Compare two turns in PostgreSQL
+
+Set `COOKBOOK_DB_URL` privately to a disposable PostgreSQL database using a `postgresql+psycopg://` URL. The database must allow table creation. The example writes session records to `team_metrics_sessions`.
+
+```bash
+uv pip install -e libs/agno openai sqlalchemy "psycopg[binary]"
+python cookbook/03_teams/22_metrics/03_team_session_metrics.py
+```
+
+[Accumulate Team Session Usage](03_team_session_metrics.py) · Each invocation uses a new session ID and keeps both questions together. `add_history_to_context=True` makes the first question available for the follow-up. The session token total includes the leader and members across both runs. The database keeps the records after the script exits. Ask about a third country to add another turn.
 
 ## Time one member tool
 
