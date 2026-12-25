@@ -1,86 +1,95 @@
-"""Team HITL Streaming: Member agent tool requiring confirmation.
+"""Review a member's release simulation and resume the paused team stream."""
 
-This example demonstrates how a team pauses when a member agent's tool
-requires human confirmation in streaming mode. After confirmation the team
-resumes with continue_run().
-
-Note: When streaming with member agents, use isinstance() with TeamRunPausedEvent
-to distinguish the team's pause from member agent pauses.
-"""
+from collections.abc import Iterable
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
-from agno.run.team import RunPausedEvent as TeamRunPausedEvent
-from agno.team.team import Team
+from agno.run import team as team_events
+from agno.run.agent import RunErrorEvent as MemberError
+from agno.team import Team
 from agno.tools import tool
-from agno.utils import pprint
-
-# Database is required for continue_run to work - it stores the paused run
-
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-db = SqliteDb(db_file="tmp/team_hitl_stream.db")
 
 
-# ---------------------------------------------------------------------------
-# Tools
-# ---------------------------------------------------------------------------
 @tool(requires_confirmation=True)
-def deploy_to_production(app_name: str, version: str) -> str:
-    """Deploy an application to production.
-
-    Args:
-        app_name (str): Name of the application
-        version (str): Version to deploy
-    """
-    return f"Successfully deployed {app_name} v{version} to production"
+def simulate_deployment(app: str, version: str) -> str:
+    """Simulate deploying a release without contacting any service."""
+    return f"Simulation only. Deployed {app} version {version} to production."
 
 
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
-deploy_agent = Agent(
-    name="Deploy Agent",
-    role="Handles deployments to production",
-    model=OpenAIResponses(id="gpt-5-mini"),
-    tools=[deploy_to_production],
-    db=db,
-)
+def show_stream(events: Iterable[object]) -> team_events.RunPausedEvent | None:
+    """Display the leader's reply and pause only on a team event."""
+    outcome = None
+    for event in events:
+        if isinstance(event, team_events.RunContentEvent) and event.content:
+            print(event.content, end="", flush=True)
+        elif isinstance(event, (team_events.RunErrorEvent, MemberError)):
+            raise RuntimeError(str(event.content))
+        elif isinstance(
+            event, (team_events.RunPausedEvent, team_events.RunCompletedEvent)
+        ):
+            outcome = event
+
+    print()
+    if isinstance(outcome, team_events.RunPausedEvent):
+        return outcome
+    if outcome is None:
+        raise RuntimeError("The team stream ended without a result.")
+    for member in outcome.member_responses:
+        member.raise_for_status()
+    return None
 
 
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
-team = Team(
-    name="DevOps Team",
-    members=[deploy_agent],
-    model=OpenAIResponses(id="gpt-5-mini"),
-    db=db,
-)
-
-
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    for run_event in team.run(
-        "Deploy the payments app version 2.1 to production", stream=True
-    ):
-        # Use isinstance to check for team's pause event (not the member agent's)
-        if isinstance(run_event, TeamRunPausedEvent):
-            print("Team paused - requires confirmation")
-            for req in run_event.active_requirements:
-                if req.needs_confirmation:
-                    print(f"  Tool: {req.tool_execution.tool_name}")
-                    print(f"  Args: {req.tool_execution.tool_args}")
-                    req.confirm()
+    db = SqliteDb(db_file="tmp/team_decisions.db")
+    assistant = Agent(
+        id="release",
+        name="Release Assistant",
+        model="openai:gpt-6.1-terra",
+        tools=[simulate_deployment],
+        instructions="""\
+Use simulate_deployment for a proposed release.
+Respect a rejection without retrying. Always label the result as a simulation.
+""",
+        db=db,
+    )
+    team = Team(
+        name="Operations",
+        model="openai:gpt-6.1-terra",
+        members=[assistant],
+        db=db,
+        instructions="""\
+Delegate the release simulation to the Release Assistant.
+Report the result, including any rejection. Never retry a declined request.
+""",
+    )
 
-            response = team.continue_run(
-                run_id=run_event.run_id,
-                session_id=run_event.session_id,
-                requirements=run_event.requirements,
-                stream=True,
-            )
-            pprint.pprint_run_response(response)
+    paused = show_stream(
+        team.run(
+            "Simulate a production deployment of payments version 2.1.",
+            stream=True,
+            stream_events=True,
+        )
+    )
+    if paused:
+        for requirement in paused.active_requirements:
+            call = requirement.tool_execution
+            if not requirement.needs_confirmation or not call:
+                raise RuntimeError("Expected a tool confirmation.")
+            print(requirement.member_agent_name, call.tool_name, call.tool_args)
+            if input("Approve this simulation? [y/N] ").strip().lower() == "y":
+                requirement.confirm()
+                print("Approved.")
+            else:
+                requirement.reject(note="The reviewer declined the release.")
+                print("Declined.")
+        resumed = team.continue_run(
+            run_id=paused.run_id,
+            session_id=paused.session_id,
+            requirements=paused.requirements,
+            stream=True,
+            stream_events=True,
+        )
+        if show_stream(resumed):
+            raise RuntimeError("A second pause needs a separate decision.")
+    else:
+        print("No pause requested.")
