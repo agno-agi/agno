@@ -1,4 +1,4 @@
-# context management
+# Team context management
 
 Give the team leader fresh information with `context`. In [turn_context.py](turn_context.py), the leader reads the blocker count from the current session and includes it in the task it gives the writer.
 
@@ -17,11 +17,38 @@ Use a string, a synchronous function, or an async function with `arun()`. A func
 
 If a tool pauses for confirmation, Agno leaves the context message out of the saved run. When you resume it with `continue_run()` or `acontinue_run()`, Agno runs the lookup again and sends the result before the original message. If that lookup fails, the call raises and the run stays paused. Other continuations, such as a follow-up `input` on a finished run or a retry of a failed one, send no context message. A provider that manages conversation history is not sent the new message and may still have the earlier context.
 
-## Prerequisites
+## Set the time or introduce the team
 
-- Load environment variables (for example, OPENAI_API_KEY) via direnv allow.
-- Use .venvs/demo/bin/python to run cookbook examples.
-- Some examples require additional services (for example PostgreSQL, LanceDB, or Infinity server) as noted in file docstrings.
+Run these examples from the repository root in an activated virtual environment. Set `OPENAI_API_KEY` privately. Use fictional data. OpenAI calls, including delegations and summaries, can incur charges.
+
+```bash
+uv pip install -e libs/agno openai tzdata
+python cookbook/03_teams/09_context_management/datetime_format.py
+python cookbook/03_teams/09_context_management/introduction.py
+```
+
+[Date and time](datetime_format.py) provides the leader with the current time in New York. Compare it with the proposed meeting time 30 minutes later. The team has no calendar access.
+
+[Introduction](introduction.py) prints the saved conversation. The first assistant message opens the session once. It gives the newsletter request context and does not enforce a topic restriction.
+
+## Compact a team conversation
+
+Use the same setup and install SQLite support and the token estimator. Run one example at a time. The scripts each create a fresh session in `tmp/team_compactions.db`. The database retains previous sessions. A first token estimate can download tokenizer data.
+
+```bash
+uv pip install sqlalchemy tiktoken
+python cookbook/03_teams/09_context_management/compaction/team_compaction.py
+python cookbook/03_teams/09_context_management/compaction/team_compaction_events.py
+python cookbook/03_teams/09_context_management/compaction/team_compaction_members.py
+python cookbook/03_teams/09_context_management/compaction/team_compaction_searchable_archive.py
+```
+
+- [Manual compaction](compaction/team_compaction.py) keeps the latest exchange and summarizes the earlier one. Compare the saved chat counts before and after `team.compact()`. Check whether the summary retained the $4,000 budget. A very short conversation can grow when summarized.
+- [Streaming events](compaction/team_compaction_events.py) shows the leader’s compaction events between the start and end of a run. A zero count means no fold completed.
+- [Member compaction](compaction/team_compaction_members.py) gives the researcher a lower threshold than the leader. Look for `researcher` as the record owner. Only delegated questions add to its history.
+- [Searchable archive](compaction/team_compaction_searchable_archive.py) keeps the original inventory rows. Check the printed search arguments and compare the answer with `PART-1017` in the sample list, bin F17 with 88 in stock. The model may answer without searching.
+
+These examples set `store=False` on the models reading history so Agno controls which earlier messages reach the next request. Automatic compaction checks the size at the start of a run. The demonstration thresholds are small enough to produce warnings for long replies. If short replies leave the context below the threshold, try another question. A fold needs an older turn in addition to the one kept intact.
 
 ## Files
 
@@ -29,15 +56,9 @@ If a tool pauses for confirmation, Agno leaves the context message out of the sa
 
 - few_shot_learning.py - Demonstrates few shot learning.
 - filter_tool_calls_from_history.py - Demonstrates filter tool calls from history.
-- introduction.py - Demonstrates introduction.
 - additional_context.py - Demonstrates additional_context and resolve_in_context.
 - custom_system_message.py - Demonstrates custom system message and system message role.
-- datetime_format.py - Demonstrates custom datetime format in team context.
 - location_context.py - Demonstrates location and timezone context.
-- compaction/team_compaction.py - Keep a long conversation with a Team in the context window with `compaction`, and fold now with `team.compact()`.
-- compaction/team_compaction_events.py - Stream `TeamCompactionStarted` / `TeamCompactionCompleted` and show what was reclaimed.
-- compaction/team_compaction_searchable_archive.py - Let the team leader search the history that was compacted away.
-- compaction/team_compaction_members.py - Compact a member's own history with a `compaction` on the member.
 
 ## Compare examples with earlier tool calls
 

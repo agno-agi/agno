@@ -1,5 +1,18 @@
 # Test log
 
+## 25 December 2026 · Team context and compaction
+
+Both development and demo interpreters imported these scripts without the OpenAI package, credentials, output or file writes. Each entry point ran in a temporary directory with network access blocked and synthetic OpenAI responses. Token counts used a local estimate. Compaction, archive lookup and SQLite storage ran locally. Live model replies, routing choices and costs remain unverified.
+
+| Script | Status | Observed result |
+| --- | --- | --- |
+| [compaction/team_compaction.py](compaction/team_compaction.py) | PASS (offline) | The team replaced the first exchange with a summary and kept the latest turn. All four chat messages remained in storage. A rerun used a fresh session. A failed summary stopped the example before the reminder. |
+| [compaction/team_compaction_events.py](compaction/team_compaction_events.py) | PASS (offline) | The third streamed run emitted start, compaction start, compaction completion and run completion in order. Short responses produced zero compactions. A simulated provider error raised an exception. |
+| [compaction/team_compaction_members.py](compaction/team_compaction_members.py) | PASS (offline) | Only the researcher had a compaction record. Its request contained the summary and the most recent exchange. The leader retained earlier messages. A direct-answer control produced zero records. |
+| [compaction/team_compaction_searchable_archive.py](compaction/team_compaction_searchable_archive.py) | PASS (offline) | The search returned the original F17 row with 88 units. A second run reported that the leader skipped search. Provider and summarizer failures stopped the run. |
+| [datetime_format.py](datetime_format.py) | PASS (offline) | The leader’s request included the formatted New York time and the simulated reply streamed to the terminal. |
+| [introduction.py](introduction.py) | PASS (offline) | The introduction occurred once in the saved chat and once per model request. The second prompt included the first reply. |
+
 ## 25 December 2026 · Offline team checks
 
 Both development and demo interpreters imported each script with no credentials, output or working-directory changes. Network access was blocked. Model responses came from local HTTP fixtures. Live provider behavior and usage remain unverified.

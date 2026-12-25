@@ -1,87 +1,53 @@
-"""
-Compaction For A Team Member
-=============================
+"""Give a researcher a smaller compaction threshold than the team leader."""
 
-`Team(compaction=...)` compacts the team leader's conversation only. A member
-that keeps its own history across delegations, with `add_history_to_context=True`,
-is compacted by a `compaction` of its own.
-
-A Team gives a member its earlier tasks and answers as input. When that history
-reaches the member's `compact_at_tokens`, the Team folds it before it hands over
-the next task: the member is given a summary and the turns kept after it. The
-summary is written once and stored, then replayed on later delegations.
-
-The leader and the member each keep their own folds in the shared session. Each
-compaction record names its owner, and each reads only its own.
-
-The size measured for a member is its history, without its system prompt, its
-tools and the new task. The summary's usage is added to the team run that
-delegates.
-"""
+from uuid import uuid4
 
 from agno.agent import Agent
 from agno.compaction import Compaction
-from agno.db.postgres import PostgresDb
-from agno.models.openai import OpenAIResponses
+from agno.db.sqlite import SqliteDb
 from agno.team import Team
 
-# ---------------------------------------------------------------------------
-# Create Database
-# ---------------------------------------------------------------------------
-db_url = "postgresql+psycopg://ai:ai@localhost:5532/ai"
-db = PostgresDb(db_url=db_url)
-
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
-researcher = Agent(
-    name="Researcher",
-    id="researcher",
-    role="Explains database topics in detail and remembers what it explained earlier",
-    model=OpenAIResponses(id="gpt-5.6-luna"),
-    add_history_to_context=True,
-    num_history_runs=20,
-    # A low threshold so a short demo folds. The member's history is folded by this
-    # setting, whatever the Team's own compaction is.
-    compaction=Compaction(compact_at_tokens=2_000, uncompacted_runs=1),
-)
-
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
-team = Team(
-    name="Database Team",
-    id="database-team",
-    model=OpenAIResponses(id="gpt-5.6-luna"),
-    members=[researcher],
-    db=db,
-    session_id="team_compaction_members",
-    add_history_to_context=True,
-    instructions="Delegate every question to the Researcher. Answer in two sentences.",
-    # The leader's own conversation, compacted separately from the member's.
-    compaction=Compaction(compact_at_tokens=100_000),
-)
-
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    questions = [
-        "Explain database indexing in detail, with worked examples.",
-        "Explain B-tree indexes in depth and when they are the right choice.",
-        "Explain hash indexes and how they differ, in detail.",
-        "Explain covering indexes and index-only scans, in detail.",
-        "Which of the index types you explained suits a range query best?",
-    ]
+    from agno.models.openai import OpenAIResponses
 
-    for question in questions:
-        team.print_response(question)
+    session_id = uuid4().hex
+    db = SqliteDb(db_file="tmp/team_compactions.db")
+    researcher = Agent(
+        id="researcher",
+        name="Researcher",
+        model=OpenAIResponses(id="gpt-6.1-terra", store=False),
+        role="Explain database indexes with a worked example in about 150 words.",
+        add_history_to_context=True,
+        num_history_runs=10,
+        compaction=Compaction(compact_at_tokens=275, uncompacted_runs=1),
+    )
+    team = Team(
+        name="Database Team",
+        id="database-team",
+        model=OpenAIResponses(id="gpt-6.1-terra", store=False),
+        members=[researcher],
+        db=db,
+        add_history_to_context=True,
+        instructions="""\
+Delegate every question to the Researcher.
+Answer in two sentences.
+""",
+        compaction=Compaction(compact_at_tokens=100_000),
+    )
 
-    # Each record names whose conversation it folded: the member's id here.
-    records = db.get_compactions_for_session("team_compaction_members")
-    print(f"\nCompaction records in the session: {len(records)}")
+    for question in (
+        "Explain a B-tree index with an example.",
+        "How does a hash index work?",
+        "Which of those indexes suits a range query?",
+    ):
+        result = team.run(question, session_id=session_id)
+        result.raise_for_status()
+        print(result.content)
+
+    records = db.get_compactions_for_session(session_id)
+    print("Compactions in this session:", len(records))
     for record in reversed(records):
         print(
-            f"  owner={record['owner_id']} folded {record['messages_compacted']} messages: "
-            f"{record['tokens_before']} -> {record['tokens_after']} tokens"
+            f"Owner {record['owner_id']} compacted {record['messages_compacted']} messages. "
+            f"Tokens: {record['tokens_before']} -> {record['tokens_after']}"
         )

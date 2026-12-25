@@ -1,46 +1,31 @@
-"""
-Team Introduction
-=============================
-
-Demonstrates setting a reusable team introduction message for a session.
-"""
+"""Inspect a team's opening message across two turns of a new session."""
 
 from agno.agent import Agent
-from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
+from agno.db.in_memory import InMemoryDb
 from agno.team import Team
 
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-db = SqliteDb(db_file="tmp/teams.db", session_table="team_sessions")
-INTRODUCTION = (
-    "Hello, I'm your personal assistant. I can help you only with questions "
-    "related to mountain climbing."
-)
-
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
-agent = Agent(
-    model=OpenAIResponses(id="gpt-5.2"),
-)
-
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
-team = Team(
-    model=OpenAIResponses(id="gpt-5.2"),
-    db=db,
-    members=[agent],
-    introduction=INTRODUCTION,
-    session_id="introduction_session_mountain_climbing",
-    add_history_to_context=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    team.print_response("Easiest 14er in USA?")
-    team.print_response("Is K2 harder to climb than Everest?")
+    from agno.models.openai import OpenAIResponses
+
+    team = Team(
+        model=OpenAIResponses(id="gpt-6.1-terra", store=False),
+        members=[
+            Agent(
+                name="Editor",
+                model="openai:gpt-6.1-terra",
+                role="Suggest names for a fictional climbing club.",
+            )
+        ],
+        introduction="Welcome to the climbing club. Let's name our newsletter.",
+        db=InMemoryDb(),
+        add_history_to_context=True,
+    )
+
+    session_id = "newsletter"
+    for prompt in ("Suggest two titles.", "Which of those sounds more playful?"):
+        result = team.run(prompt, session_id=session_id)
+        result.raise_for_status()
+
+    for message in team.get_chat_history(session_id=session_id):
+        if message.content:
+            print(message.role, message.content)
