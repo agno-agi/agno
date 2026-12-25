@@ -1,5 +1,39 @@
 # Test Log: cookbook/00_quickstart
 
+## SDK introduction · 25 December 2026
+
+Both environments used simulated OpenAI responses and a local Yahoo Finance fixture.
+
+### agent_with_tools.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/00_quickstart/agent_with_tools.py`. Run the agent with tools example.
+
+**Result:** The price tool received AAPL and returned the sample price to the model.
+
+---
+
+### multi_agent_team.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/00_quickstart/multi_agent_team.py`. Run the multi agent team example.
+
+**Result:** The leader called both analysts. Each requested NVDA fundamentals and the script named both members.
+
+---
+
+### sequential_workflow.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/00_quickstart/sequential_workflow.py`. Run the sequential workflow example.
+
+**Result:** The three steps passed the sample data and an open question through to the editor.
+
+---
+
 ### agent_with_guardrails.py
 
 **Status:** PASS (offline, 24 December 2026)
