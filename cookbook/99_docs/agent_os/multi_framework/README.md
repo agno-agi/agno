@@ -1,4 +1,4 @@
-# Run Codex through AgentOS
+# Run support agents through AgentOS
 
 Use [the local support tools](#serve-support-tools-over-mcp) to try a separate MCP server with sample data.
 
@@ -54,3 +54,14 @@ Connect a local MCP client and call `get_ticket` with `ticket_id=T-100`. Pass th
 To try a write, call `save_note` with `operation_id=note-100`, `ticket_id=T-100` and `note=Delivery tomorrow`. Repeat it. Both calls should return the same receipt. Change just the text to see a conflict. Use a new operation ID for another note.
 
 [Connect your tools](https://docs.agno.com/agent-os/multi-framework/tools) shows how to enable the tools in Claude or Codex. This requires a separate client configuration. The Codex service above uses no tools by default. Model requests may incur charges. Enabling the note tool gives the client write access to the fixture even with a read-only local workspace. Stop both services with Ctrl+C.
+
+## Try the same ticket with Claude
+
+Stop the other service before starting [claude_support.py](claude_support.py). Use a dedicated Python 3.12 environment and `ANTHROPIC_API_KEY` or a test Claude login. Use only sample tickets. The service has no caller authentication, can make paid requests and stores runs in `data/claude/runs.db`. The Claude SDK also uses local transcript files.
+
+```bash
+uv pip install -e 'libs/agno[os,sqlite]' 'claude-agent-sdk==0.2.165'
+python cookbook/99_docs/agent_os/multi_framework/claude_support.py
+```
+
+Repeat the first ticket request above with a fresh session ID. Look for a reply based on the supplied order details and a completion event. Built-in tools are disabled. Try a follow-up in the same session before stopping with Ctrl+C.
