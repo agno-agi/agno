@@ -74,10 +74,11 @@ need a token. Explicit authentication exclusions still apply. Without
 .venvs/demo/bin/python cookbook/05_agent_os/06_customize/basic.py
 ```
 
-Then inspect the custom route and AgentOS discovery route:
+The base app serves the customer list and a sample account. The agent has no account lookup tool. Discovery works without a model key. Use only sample data on this local server. Sending a support request requires `OPENAI_API_KEY` and can incur model charges. Agent sessions use `tmp/agent_os_custom_base_app.db`.
 
 ```bash
 curl http://localhost:7777/customers
+curl http://localhost:7777/account/42
 curl http://localhost:7777/config
 ```
 

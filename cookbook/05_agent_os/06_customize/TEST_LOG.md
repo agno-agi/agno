@@ -1,5 +1,17 @@
 # Test Log: 06_customize
 
+### basic.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Serve an existing FastAPI application and an agent through the same app.
+
+**Result:** The local ASGI client saw Ada and Grace, the active account for 42 and the original agent ID. A simulated support run returned text without customer details or account tools. The lifespan marked startup and shutdown. Both interpreters used temporary SQLite and an intercepted Responses transport.
+
+---
+
+## Earlier checks
+
 Tested on 2026-07-24 against Agno source commit
 `37496c5ccd3be632cdbb97a9111a4a09999850fb`.
 
