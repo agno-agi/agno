@@ -1,5 +1,19 @@
 # Test log
 
+## 25 December 2026 · Offline member cancellation
+
+Development and demo interpreters imported the script without credentials, output or local files. Runs used isolated state and simulated OpenAI responses with network access blocked. No live provider behavior was tested.
+
+### team_cancel_while_member_runs.py
+
+**Status:** PASS (offline, saved text discrepancy reproduced)
+
+**Description:** Run `python cookbook/03_teams/14_run_control/team_cancel_while_member_runs.py` from the repository root.
+
+**Result:** A cancellation after two 30-character fragments left two linked CANCELLED records with assistant messages in independently reopened SQLite. The parent repeated the second fragment, while the member retained a third. The example reported that difference. A short answer completed normally. A direct answer from the team did not trigger cancellation. Both model error paths raised. PostgreSQL selection used a SQLite substitute.
+
+---
+
 ## 25 December 2026 · Local execution
 
 Development and demo interpreters ran these examples in isolated directories. Model and external service responses were simulated. No live provider behavior was tested.

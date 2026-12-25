@@ -28,13 +28,23 @@ After 60 characters of the leader’s answer, the script requests cancellation. 
 
 For PostgreSQL, install `psycopg`, set `COOKBOOK_DB_URL` to a disposable PostgreSQL database and add `--postgres`. This writes session records and leaves them for inspection.
 
+## Stop during a member’s answer
+
+[Cancel the parent team](team_cancel_while_member_runs.py) when its researcher has streamed at least 60 characters. Use the same OpenAI and SQLAlchemy setup as above. Each run makes paid requests and saves a new session in `tmp/member_cancellation.db`. The same `--postgres` option is available.
+
+```bash
+python cookbook/03_teams/14_run_control/team_cancel_while_member_runs.py
+```
+
+Compare the printed text with both saved statuses and the member’s parent ID. The texts can differ. In route mode the saved team answer can repeat the last visible fragment, and the member may retain a further fragment. Treat both as partial drafts. Raise the threshold to let a short answer finish. If the team does not delegate, the cancellation trigger never fires.
+
 ## Examples
 
 | Example | What it shows | Needs |
 |---|---|---|
 | [`cancel_run.py`](./cancel_run.py) | Cancel an in-flight team run from a separate thread. | — |
 | [`cancel_run_persistence.py`](./cancel_run_persistence.py) | Inspect the leader’s saved text after cancellation. | SQLite or PostgreSQL |
-| [`team_cancel_while_member_runs.py`](./team_cancel_while_member_runs.py) | Cancel a team run while a member agent is actively streaming; the cancellation propagates and both runs persist as cancelled. | PostgreSQL |
+| [`team_cancel_while_member_runs.py`](./team_cancel_while_member_runs.py) | Cancel the parent during a member stream and compare both saved runs. | SQLite or PostgreSQL |
 | [`background_execution.py`](./background_execution.py) | Start a run that returns immediately as `PENDING`, then poll for completion or request cancellation. | In-memory database |
 | [`background_execution_metrics.py`](./background_execution_metrics.py) | Compare leader, member and session usage after a background run. | In-memory database |
 | [`model_inheritance.py`](./model_inheritance.py) | Member models inherit from the parent team's model. | — |

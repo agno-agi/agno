@@ -1,121 +1,88 @@
-"""
-Cancel While Member Runs
-========================
-Cancel a team run while a member agent is actively streaming.
+"""Stop a team during a member’s answer and inspect both saved runs."""
 
-The cancellation propagates from the team to the in-flight member,
-and both runs are persisted with status=cancelled.
-
-Requires: PostgreSQL running on localhost:5532 (see cookbook/scripts/run_pgvector.sh)
-"""
+import os
+from argparse import ArgumentParser
+from uuid import uuid4
 
 from agno.agent import Agent
-from agno.db.postgres import PostgresDb
-from agno.models.openai import OpenAIResponses
-from agno.run.team import RunCancelledEvent as TeamRunCancelledEvent
-from agno.run.team import ToolCallStartedEvent
+from agno.db.base import BaseDb
+from agno.db.sqlite import SqliteDb
+from agno.run.agent import RunContentEvent, RunErrorEvent, RunOutput
+from agno.run.team import RunErrorEvent as TeamRunErrorEvent
+from agno.run.team import TeamRunOutput
+from agno.team import Team
 from agno.team.mode import TeamMode
-from agno.team.team import Team
-
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
-
-researcher = Agent(
-    name="Researcher",
-    id="researcher",
-    role="Writes long-form research essays with many paragraphs",
-    model=OpenAIResponses(id="gpt-5.4"),
-    instructions=[
-        "You are a researcher.",
-        "Write very detailed, very long responses with many paragraphs.",
-    ],
-)
-
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
-
-team = Team(
-    name="CancelWhileMemberRuns",
-    mode=TeamMode.route,
-    model=OpenAIResponses(id="gpt-5.4"),
-    members=[researcher],
-    db=PostgresDb(db_url="postgresql+psycopg://ai:ai@localhost:5532/ai"),
-    show_members_responses=True,
-    store_tool_messages=True,
-    store_history_messages=True,
-)
-
-
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    run_id = None
-    cancelled = False
-    delegation_started = False
-    member_content_chunks = 0
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("--postgres", action="store_true", help="Use COOKBOOK_DB_URL.")
+    args = parser.parse_args()
+    db: BaseDb
+    if args.postgres:
+        url = os.getenv("COOKBOOK_DB_URL")
+        if not url:
+            raise SystemExit("Set COOKBOOK_DB_URL to a disposable PostgreSQL database.")
+        from agno.db.postgres import PostgresDb
 
+        db = PostgresDb(db_url=url)
+    else:
+        db = SqliteDb(db_file="tmp/member_cancellation.db")
+
+    researcher = Agent(
+        name="Researcher",
+        model="openai:gpt-6.1-terra",
+        role="Explain the history of artificial intelligence.",
+    )
+    team = Team(
+        mode=TeamMode.route,
+        model="openai:gpt-6.1-terra",
+        members=[researcher],
+        db=db,
+        show_members_responses=True,
+    )
+
+    session_id = str(uuid4())
+    run_id = str(uuid4())
+    characters = 0
+    requested = False
     for event in team.run(
-        input=(
-            "Write a very long essay about the history of artificial intelligence"
-            " with at least 10 major milestones. Be extremely detailed."
-        ),
+        "Explain five milestones in AI history. Write a paragraph for each.",
+        session_id=session_id,
+        run_id=run_id,
         stream=True,
         stream_events=True,
     ):
-        if run_id is None and hasattr(event, "run_id") and event.run_id:
-            run_id = event.run_id
-
-        # Watch for delegation kicking off so cancel lands while the member is in flight.
-        if isinstance(event, ToolCallStartedEvent):
-            tool_name = getattr(getattr(event, "tool", None), "tool_name", None)
-            if tool_name == "delegate_task_to_member":
-                delegation_started = True
-                print(f"\n[delegation started: {tool_name}]")
-
-        if hasattr(event, "content") and event.content:
-            if delegation_started:
-                member_content_chunks += 1
-            print(event.content, end="", flush=True)
-
+        if isinstance(event, (RunErrorEvent, TeamRunErrorEvent)):
+            raise RuntimeError(event.content)
+        # Count only the member's text. Route mode can also echo it as team text.
         if (
-            delegation_started
-            and member_content_chunks >= 10
-            and not cancelled
-            and run_id
+            isinstance(event, RunContentEvent)
+            and event.parent_run_id == run_id
+            and isinstance(event.content, str)
         ):
-            print(
-                f"\n\nCancelling mid-member-stream after {member_content_chunks} member chunks"
-            )
-            team.cancel_run(run_id)
-            cancelled = True
+            print(event.content, end="", flush=True)
+            characters += len(event.content)
+            if characters >= 60 and not requested:
+                requested = True
+                team.cancel_run(run_id)
+                print("\nRequested cancellation of the parent team.")
 
-        if isinstance(event, TeamRunCancelledEvent):
-            print("\nReceived TeamRunCancelled")
-            break
-
-    # Verify persistence — both the team run and the member run end up in
-    # session.runs. Team runs carry team_id; member runs carry agent_id and
-    # link back via parent_run_id.
-    print("\n--- Verification ---")
-    session = team.get_session(session_id=team.session_id)
-    if session and session.runs:
-        team_runs = [run for run in session.runs if getattr(run, "team_id", None)]
-        member_runs = [run for run in session.runs if getattr(run, "agent_id", None)]
-
-        for run in team_runs:
-            print(
-                f"Team run {run.run_id}: status={run.status}, "
-                f"content_length={len(str(run.content or ''))}, "
-                f"messages={len(run.messages or [])}"
-            )
-
-        for run in member_runs:
-            print(
-                f"Member run {run.run_id} (agent={run.agent_name}, parent={run.parent_run_id}): "
-                f"status={run.status}, content_length={len(str(run.content or ''))}, "
-                f"messages={len(run.messages or [])}"
-            )
+    # Let the stream finish so the database has both statuses.
+    session = team.get_session(session_id=session_id)
+    saved = session.get_run(run_id) if session else None
+    if not session or not isinstance(saved, TeamRunOutput):
+        raise SystemExit("No saved team run found.")
+    print("\nTeam:", saved.run_id, saved.status.value, saved.content)
+    print("Team messages:", len(saved.messages or []))
+    members = [
+        run
+        for run in session.runs or []
+        if isinstance(run, RunOutput) and run.parent_run_id == run_id
+    ]
+    if not members:
+        print("The team did not delegate.")
+    for member in members:
+        print("Member:", member.run_id, member.status.value, member.content)
+        print("Parent:", member.parent_run_id, "Messages:", len(member.messages or []))
+        if saved.content != member.content:
+            print("The stored team and member text differ.")
