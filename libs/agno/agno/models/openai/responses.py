@@ -20,6 +20,7 @@ from agno.tools.function import Function
 from agno.utils.log import log_debug, log_error, log_warning
 from agno.utils.models.openai_responses import images_to_message
 from agno.utils.models.schema_utils import get_response_schema_for_provider
+from agno.utils.openai import _dispose_stale_async_client, _get_running_loop
 from agno.utils.tokens import count_schema_tokens
 
 try:
@@ -101,6 +102,8 @@ class OpenAIResponses(Model):
     # OpenAI clients
     client: Optional[OpenAI] = None
     async_client: Optional[AsyncOpenAI] = None
+    # Event loop the cached async client was created on, to detect stale clients (see get_async_client)
+    _async_client_loop: Optional[asyncio.AbstractEventLoop] = None
 
     # The role to map the message role to.
     role_map: Dict[str, str] = field(
@@ -316,8 +319,20 @@ class OpenAIResponses(Model):
         Returns:
             AsyncOpenAI: An instance of the asynchronous OpenAI client.
         """
-        if self.async_client and not self.async_client.is_closed():
+        running_loop = _get_running_loop()
+        # Return cached client if it exists, is not closed, and was not created on a different
+        # event loop: an async client's connection pool is bound to the loop it is used on, so
+        # reusing one from a previous loop fails with "Event loop is closed".
+        if (
+            self.async_client
+            and not self.async_client.is_closed()
+            and (self._async_client_loop is None or running_loop is None or self._async_client_loop is running_loop)
+        ):
             return self.async_client
+
+        # The cached client belongs to a previous event loop; rebuild for the current one.
+        if self.async_client:
+            _dispose_stale_async_client(self.async_client, self._async_client_loop)
 
         client_params: Dict[str, Any] = self._get_client_params()
         if self.http_client and isinstance(self.http_client, httpx.AsyncClient):
@@ -327,6 +342,7 @@ class OpenAIResponses(Model):
         # protocol edge cases with OpenAI's infrastructure.
 
         self.async_client = AsyncOpenAI(**client_params)
+        self._async_client_loop = running_loop
         return self.async_client
 
     def _poll_background_response(self, response_id: str) -> "Response":

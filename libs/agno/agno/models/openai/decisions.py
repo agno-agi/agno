@@ -1,3 +1,4 @@
+import asyncio
 import json
 from dataclasses import dataclass
 from typing import Any, ClassVar, Dict, List, Optional, Union
@@ -17,6 +18,7 @@ from agno.models.decision.types import (
     choice_answer,
     score_answer,
 )
+from agno.utils.openai import _dispose_stale_async_client, _get_running_loop
 
 try:
     from openai import (
@@ -52,6 +54,9 @@ class OpenAIDecisions(DecisionModel):
     max_retries: Optional[int] = None
     default_query: Optional[Dict[str, Any]] = None
 
+    # Event loop the cached async client was created on, to detect stale clients (see get_async_client)
+    _async_client_loop: Optional[asyncio.AbstractEventLoop] = None
+
     api_key_env: ClassVar[Optional[str]] = "OPENAI_API_KEY"
 
     def _get_client_params(self) -> Dict[str, Any]:
@@ -81,14 +86,28 @@ class OpenAIDecisions(DecisionModel):
         return self.client
 
     def get_async_client(self) -> AsyncOpenAI:  # type: ignore[override]
-        if self.async_client is not None and not self.async_client.is_closed():
+        running_loop = _get_running_loop()
+        # Return cached client if it exists, is not closed, and was not created on a different
+        # event loop: an async client's connection pool is bound to the loop it is used on, so
+        # reusing one from a previous loop fails with "Event loop is closed".
+        if (
+            self.async_client is not None
+            and not self.async_client.is_closed()
+            and (self._async_client_loop is None or running_loop is None or self._async_client_loop is running_loop)
+        ):
             return self.async_client
+
+        # The cached client belongs to a previous event loop; rebuild for the current one.
+        if self.async_client is not None:
+            _dispose_stale_async_client(self.async_client, self._async_client_loop)
+
         client_params = self._get_client_params()
         if isinstance(self.http_client, httpx.AsyncClient):
             client_params["http_client"] = self.http_client
         elif self.http_client is not None:
             raise TypeError("`http_client` is an httpx.Client; adecide() needs an httpx.AsyncClient")
         self.async_client = _require_decisions(AsyncOpenAI(**client_params))
+        self._async_client_loop = running_loop
         return self.async_client
 
     def _build_request(

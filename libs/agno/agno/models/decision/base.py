@@ -106,7 +106,7 @@ class DecisionModel:
         memo[id(self)] = new_model
         for f in fields(self):
             value = getattr(self, f.name)
-            if f.name in ("client", "async_client"):
+            if f.name in ("client", "async_client", "_async_client_loop"):
                 setattr(new_model, f.name, None)
             elif f.name == "http_client":
                 setattr(new_model, f.name, value)

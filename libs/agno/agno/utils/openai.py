@@ -1,3 +1,4 @@
+import asyncio
 import base64
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Union
@@ -5,6 +6,30 @@ from typing import Any, Dict, List, Optional, Sequence, Union
 from agno.media import Audio, File, Image
 from agno.utils.log import log_error, log_warning
 from agno.utils.media import resolve_image_mime_type
+
+
+def _get_running_loop() -> Optional[asyncio.AbstractEventLoop]:
+    """The event loop running the current task, or None when called outside asyncio."""
+    try:
+        return asyncio.get_running_loop()
+    except RuntimeError:
+        return None
+
+
+def _dispose_stale_async_client(client: Any, loop: Optional[asyncio.AbstractEventLoop]) -> None:
+    """Best-effort cleanup of a cached async client that belongs to a previous event loop.
+
+    Never blocks: if the client's loop is still running, its aclose() is scheduled there
+    fire-and-forget; if the loop is closed, its connections died with it and dropping the
+    reference is all that is left to do.
+    """
+    if client.is_closed() or loop is None or not loop.is_running():
+        return
+    try:
+        asyncio.run_coroutine_threadsafe(client.aclose(), loop)
+    except RuntimeError:
+        # The loop stopped between the is_running() check and the scheduling.
+        pass
 
 
 def audio_to_message(audio: Sequence[Audio]) -> List[Dict[str, Any]]:

@@ -3276,7 +3276,7 @@ class Model(ABC):
             if k in {"response_format", "_tools", "_functions"}:
                 continue
             # Skip client objects
-            if k in {"client", "async_client", "http_client", "mistral_client", "model_client"}:
+            if k in {"client", "async_client", "_async_client_loop", "http_client", "mistral_client", "model_client"}:
                 setattr(new_model, k, None)
                 continue
             try:

@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from os import getenv
@@ -18,7 +19,13 @@ from agno.run.agent import RunOutput
 from agno.run.team import TeamRunOutput
 from agno.tools.function import Function
 from agno.utils.log import log_debug, log_error, log_warning
-from agno.utils.openai import _format_file_for_message, audio_to_message, images_to_message
+from agno.utils.openai import (
+    _dispose_stale_async_client,
+    _format_file_for_message,
+    _get_running_loop,
+    audio_to_message,
+    images_to_message,
+)
 from agno.utils.reasoning import extract_thinking_content
 
 try:
@@ -90,6 +97,8 @@ class OpenAIChat(Model):
     # Cached clients to avoid recreating them on every request
     client: Optional[OpenAIClient] = None
     async_client: Optional[AsyncOpenAIClient] = None
+    # Event loop the cached async client was created on, to detect stale clients (see get_async_client)
+    _async_client_loop: Optional[asyncio.AbstractEventLoop] = None
 
     # The role to map the message role to.
     default_role_map = {
@@ -166,9 +175,20 @@ class OpenAIChat(Model):
         Returns:
             AsyncOpenAIClient: An instance of the asynchronous OpenAI client.
         """
-        # Return cached client if it exists and is not closed
-        if self.async_client is not None and not self.async_client.is_closed():
+        running_loop = _get_running_loop()
+        # Return cached client if it exists, is not closed, and was not created on a different
+        # event loop: an async client's connection pool is bound to the loop it is used on, so
+        # reusing one from a previous loop fails with "Event loop is closed".
+        if (
+            self.async_client is not None
+            and not self.async_client.is_closed()
+            and (self._async_client_loop is None or running_loop is None or self._async_client_loop is running_loop)
+        ):
             return self.async_client
+
+        # The cached client belongs to a previous event loop; rebuild for the current one.
+        if self.async_client is not None:
+            _dispose_stale_async_client(self.async_client, self._async_client_loop)
 
         log_debug(f"Creating new async OpenAI client for model {self.id}")
         client_params: Dict[str, Any] = self._get_client_params()
@@ -185,6 +205,7 @@ class OpenAIChat(Model):
 
         # Create and cache the client
         self.async_client = AsyncOpenAIClient(**client_params)
+        self._async_client_loop = running_loop
         return self.async_client
 
     def _format_function(self, function: Function) -> Dict[str, Any]:
