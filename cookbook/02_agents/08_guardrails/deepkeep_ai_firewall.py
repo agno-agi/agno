@@ -1,45 +1,35 @@
-"""
-DeepKeep AI Firewall Guardrails
-===============================
+"""Check a sample question and its answer with two DeepKeep firewalls."""
 
-This example shows how to use DeepKeep AI Firewall as custom guardrails for
-Agno Agents. DeepKeep runs before user input reaches the model and after model
-output is generated.
-
-Requirements:
-- pip install agno-deepkeep
-- DEEPKEEP_API_KEY and DEEPKEEP_BASE_URL set
-
-Set credentials before running:
-
-    export DEEPKEEP_API_KEY="dk_..."
-    export DEEPKEEP_BASE_URL="https://api.example.deepkeep.ai"
-
-Usage:
-    python cookbook/02_agents/08_guardrails/deepkeep_ai_firewall.py
-"""
+from os import getenv
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
-from agno_deepkeep import DeepKeepGuardrail
 
-agent = Agent(
-    name="DeepKeep Protected Agent",
-    model=OpenAIResponses(id="gpt-5.2"),
-    instructions="Answer user questions safely and concisely.",
-    pre_hooks=[
-        DeepKeepGuardrail(
-            pre_model="input-firewall-id",
-        )
-    ],
-    post_hooks=[
-        DeepKeepGuardrail(
-            post_model="output-firewall-id",
-        )
-    ],
-    markdown=True,
-)
+
+def setting(name: str) -> str:
+    value = getenv(name)
+    if not value:
+        raise SystemExit(f"Set {name} before running this example.")
+    return value
 
 
 if __name__ == "__main__":
-    agent.print_response("Explain how to store API keys securely.")
+    for name in ("OPENAI_API_KEY", "DEEPKEEP_API_KEY", "DEEPKEEP_BASE_URL"):
+        setting(name)
+    input_id = setting("DEEPKEEP_INPUT_MODEL")
+    output_id = setting("DEEPKEEP_OUTPUT_MODEL")
+
+    from agno_deepkeep import DeepKeepGuardrail
+
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        instructions="""\
+Explain the concept to a new developer in two sentences.
+Use a concrete example.
+""",
+        pre_hooks=[DeepKeepGuardrail(pre_model=input_id)],
+        post_hooks=[DeepKeepGuardrail(post_model=output_id)],
+    )
+    response = agent.run("What is a Python virtual environment?")
+    print("Run status:", response.status.value)
+    response.raise_for_status()
+    print(response.content)

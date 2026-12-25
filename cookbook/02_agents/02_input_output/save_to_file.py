@@ -1,18 +1,27 @@
-"""Write each answer to a separate Markdown file and check the saved text."""
+"""Keep only completed answers in the guides directory."""
 
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
 
-agent = Agent(
-    model="openai:gpt-6.1-terra",
-    save_response_to_file="tmp/guides/{run_id}.md",
-)
-
 if __name__ == "__main__":
-    response = agent.run("Write a short Markdown guide to Python virtual environments.")
-    response.raise_for_status()
-    path = Path("tmp/guides") / f"{response.run_id}.md"
-    if not response.content or path.read_text(encoding="utf-8") != response.content:
-        raise RuntimeError("The file does not contain the expected answer.")
-    print("Saved guide:", path)
+    guides = Path("tmp/guides")
+    guides.mkdir(parents=True, exist_ok=True)
+
+    # Agno can save error text too. Check the run before keeping its file.
+    with TemporaryDirectory(dir=guides) as draft:
+        path = Path(draft) / "guide.md"
+        agent = Agent(
+            model="openai:gpt-6.1-terra",
+            save_response_to_file=str(path),
+        )
+        response = agent.run(
+            "Write a short Markdown guide to Python virtual environments."
+        )
+        response.raise_for_status()
+        if not response.content or path.read_text(encoding="utf-8") != response.content:
+            raise RuntimeError("The file does not contain the expected answer.")
+
+        saved = path.rename(guides / f"{response.run_id}.md")
+        print("Saved guide:", saved)

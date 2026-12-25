@@ -55,7 +55,7 @@ python cookbook/02_agents/02_input_output/input_formats.py
 python cookbook/02_agents/02_input_output/response_as_variable.py
 ```
 
-[Save to a File](save_to_file.py) · Run twice and compare the two Markdown files in `tmp/guides/`. The files persist after the script exits. Change the question to save a different guide.
+[Save to a File](save_to_file.py) · Run twice and compare the two Markdown files in `tmp/guides/`. The files persist after the script exits. Agno can write error text before you check the status. The script stages each response in a temporary folder and keeps the file only after a successful run and a matching readback. Change the question to save a different guide.
 
 ```bash
 python cookbook/02_agents/02_input_output/save_to_file.py

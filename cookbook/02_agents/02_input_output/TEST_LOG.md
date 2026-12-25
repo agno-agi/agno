@@ -4,6 +4,20 @@
 
 Development and demo interpreters ran these examples in isolated directories. Model and external service responses were simulated. No live provider behavior was tested.
 
+### save_to_file.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/02_agents/02_input_output/save_to_file.py` from the repository root.
+
+**Result:** Two successful answers produced separate, verified Markdown files. A simulated provider error, empty answer and readback mismatch left both files unchanged and no new guide.
+
+---
+
+## 25 December 2026 · Local execution
+
+Development and demo interpreters ran these examples in isolated directories. Model and external service responses were simulated. No live provider behavior was tested.
+
 ### expected_output.py
 
 **Status:** PASS (offline)

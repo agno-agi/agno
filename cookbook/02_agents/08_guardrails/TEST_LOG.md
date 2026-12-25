@@ -1,5 +1,19 @@
 # Test Log -- 08_guardrails
 
+## 25 December 2026 · Local execution
+
+Development and demo interpreters ran these examples in isolated directories. Model and external service responses were simulated. No live provider behavior was tested.
+
+### deepkeep_ai_firewall.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/02_agents/08_guardrails/deepkeep_ai_firewall.py` from the repository root.
+
+**Result:** Four missing settings stopped startup. With a substitute DeepKeep adapter, Agno ran both hooks for an accepted answer, skipped generation after an input rejection and rejected a blocked draft. The SDK was unavailable. Live enforcement remains unverified.
+
+---
+
 ## Offline checks on 24 December 2026
 
 The development and demo interpreters ran each example with simulated OpenAI responses in a temporary directory. Imports made no requests. Ruff, mypy and the cookbook pattern check passed. No live API calls were made.

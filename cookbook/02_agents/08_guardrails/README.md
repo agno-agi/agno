@@ -30,6 +30,17 @@ Both commands print the request length first. The PII guardrail catches the exam
 
 Also see [custom checks](custom_guardrail.py), [output checks](output_guardrail.py) and the [DeepKeep firewall](deepkeep_ai_firewall.py).
 
+## Check both sides of a run with DeepKeep
+
+Install the integration and set `OPENAI_API_KEY`, `DEEPKEEP_API_KEY` and `DEEPKEEP_BASE_URL` privately. Set `DEEPKEEP_INPUT_MODEL` and `DEEPKEEP_OUTPUT_MODEL` to your two firewall IDs. DeepKeep receives the sample text for checks. OpenAI receives the accepted question. Both services may incur charges. Use sample data.
+
+```bash
+uv pip install -U agno agno-deepkeep openai
+python cookbook/02_agents/08_guardrails/deepkeep_ai_firewall.py
+```
+
+Check the status before reading the reply. Test a second sample covered by your policy and compare the firewall logs. The script displays the answer only for a completed run. A completed run alone cannot confirm that a remote check succeeded.
+
 ## Block or mask an email address
 
 Use only synthetic inputs. Set `OPENAI_API_KEY` in an activated virtual environment. Masking allows the request to reach the model and can incur charges.
