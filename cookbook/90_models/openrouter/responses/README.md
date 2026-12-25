@@ -36,3 +36,13 @@ The script supplies a primary model and an ordered list of alternatives. Check t
 uv pip install ddgs
 python cookbook/90_models/openrouter/responses/tool_use.py
 ```
+
+## Validate a movie script
+
+[Structured output](structured_output.py) asks for a film set in New York. Choose a model that supports reasoning and JSON Schema together. The script checks the run status and requires a `MovieScript` before printing its fields as JSON.
+
+```sh
+python cookbook/90_models/openrouter/responses/structured_output.py
+```
+
+Try a different setting. Check whether the plot fits it and whether the characters appear in the story. A valid schema alone cannot check those details.

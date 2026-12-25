@@ -1,5 +1,15 @@
 # TEST_LOG
 
+### structured_output.py · 2026-12-25
+
+**Status:** PASS (offline)
+
+**Description:** Ran `python cookbook/90_models/openrouter/responses/structured_output.py` in development and demo with the real Responses adapter and an intercepted OpenRouter transport.
+
+**Result:** Import without a key made no request. Both successful runs sent the MovieScript schema, reasoning enabled and storage disabled. The six fields printed as JSON after local validation. A string in place of a character list, plain text and an HTTP 400 response each stopped the run. Live availability and model quality remain unverified.
+
+---
+
 ## 2026-12-24 · Offline script checks
 
 [Import and execution checks](../../TEST_LOG.md) intercepted the calls before any external request. The provider model class was available. Live behavior remains unverified.
