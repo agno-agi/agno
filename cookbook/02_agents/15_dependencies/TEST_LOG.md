@@ -12,7 +12,7 @@ outbound connections blocked. Live model behavior remains unverified.
 
 **Description:** Run `python cookbook/02_agents/15_dependencies/dependencies.py`. Fill a static reader placeholder.
 
-**Result:** Maya appeared in both instructions and input, with no unexpanded placeholder.
+**Result:** Maya appeared in both instructions and input, with no unexpanded placeholder. The same example also resolved the placeholder using Agno 2.7.2 in an isolated compatibility check with a simulated Responses request.
 
 ---
 

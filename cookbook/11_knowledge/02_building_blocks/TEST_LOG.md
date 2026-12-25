@@ -119,7 +119,7 @@ Paths below are relative to this folder.
 
 **Description:** Checked import behavior and the script pattern.
 
-**Result:** Checked quiet import with stand-ins. Real import skipped because the Ollama SDK was unavailable.
+**Result:** The initial import used stand-ins. On 25 December 2026, ran `python cookbook/11_knowledge/02_building_blocks/06_embedders.py` twice in each environment using the cached Ollama SDK, local Qdrant and intercepted HTTP requests. Both collections returned the cold brew passage for the no-heat query. Each run used six fixture responses. No live model or download was involved.
 
 ---
 
