@@ -6,6 +6,8 @@ Run the commands from the Agno repository root in an activated virtual environme
 
 Use sample data. Model, embedding, search and image requests can reach external providers and incur charges. Chat bots send real messages, may download attachments and store sessions in SQLite files under `tmp/`. Use dedicated test accounts and a fresh working directory for demo data.
 
+The [API reference examples](reference_api/) show how to submit a workflow, save a draft, schedule an echo and call the same agent over HTTP or A2A.
+
 ## Try a local app
 
 Activate an environment at the repository root. Use a fresh terminal without
