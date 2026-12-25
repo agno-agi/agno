@@ -1135,6 +1135,15 @@
   "knowledge/vector-stores/pgvector/usage/pgvector-hybrid-search": [
     "cookbook/11_knowledge/05_integrations/vector_dbs/08_pgvector_search.py"
   ],
+  "knowledge/vector-stores/pinecone/overview": [
+    "cookbook/11_knowledge/05_integrations/vector_dbs/22_pinecone.py"
+  ],
+  "knowledge/vector-stores/pinecone/usage/async-pinecone-db": [
+    "cookbook/11_knowledge/05_integrations/vector_dbs/22_pinecone.py"
+  ],
+  "knowledge/vector-stores/pinecone/usage/pinecone-db": [
+    "cookbook/11_knowledge/05_integrations/vector_dbs/22_pinecone.py"
+  ],
   "knowledge/vector-stores/qdrant/overview": [
     "cookbook/11_knowledge/05_integrations/vector_dbs/06_local_agent.py"
   ],
@@ -1156,6 +1165,15 @@
   ],
   "knowledge/vector-stores/redis/usage/redis-db": [
     "cookbook/11_knowledge/05_integrations/vector_dbs/15_redis.py"
+  ],
+  "knowledge/vector-stores/singlestore/overview": [
+    "cookbook/11_knowledge/05_integrations/vector_dbs/21_singlestore.py"
+  ],
+  "knowledge/vector-stores/singlestore/usage/async-singlestore-db": [
+    "cookbook/11_knowledge/05_integrations/vector_dbs/21_singlestore.py"
+  ],
+  "knowledge/vector-stores/singlestore/usage/singlestore-db": [
+    "cookbook/11_knowledge/05_integrations/vector_dbs/21_singlestore.py"
   ],
   "knowledge/vector-stores/surrealdb/overview": [
     "cookbook/11_knowledge/05_integrations/vector_dbs/12_surrealdb.py"
@@ -1183,6 +1201,18 @@
   ],
   "knowledge/vector-stores/valkey/usage/valkey-db": [
     "cookbook/11_knowledge/05_integrations/vector_dbs/16_valkey.py"
+  ],
+  "knowledge/vector-stores/weaviate/overview": [
+    "cookbook/11_knowledge/05_integrations/vector_dbs/20_weaviate.py"
+  ],
+  "knowledge/vector-stores/weaviate/usage/async-weaviate-db": [
+    "cookbook/11_knowledge/05_integrations/vector_dbs/20_weaviate.py"
+  ],
+  "knowledge/vector-stores/weaviate/usage/weaviate-db": [
+    "cookbook/11_knowledge/05_integrations/vector_dbs/20_weaviate.py"
+  ],
+  "knowledge/vector-stores/weaviate/usage/weaviate-db-hybrid-search": [
+    "cookbook/11_knowledge/05_integrations/vector_dbs/20_weaviate.py"
   ],
   "memory/agent/agent-with-memory": [
     "cookbook/14_memory/01_agent_with_memory.py"
@@ -2561,6 +2591,12 @@
     "cookbook/90_models/openai_like/chat_completions.py",
     "cookbook/90_models/openai_like/open_responses.py"
   ],
+  "multimodal/agent/usage/agent-same-run-image-analysis": [
+    "cookbook/02_agents/12_multimodal/image_from_tool.py"
+  ],
+  "multimodal/agent/usage/agent-using-multimodal-tool-response-in-runs": [
+    "cookbook/02_agents/12_multimodal/image_from_tool.py"
+  ],
   "multimodal/agent/usage/audio-input-output": [
     "cookbook/02_agents/12_multimodal/audio_input_output.py"
   ],
@@ -2579,8 +2615,26 @@
   "multimodal/agent/usage/audio_generation": [
     "cookbook/91_tools/elevenlabs_tools.py"
   ],
+  "multimodal/agent/usage/audio_input": [
+    "cookbook/90_models/openai/chat/audio_input_agent.py"
+  ],
   "multimodal/agent/usage/file-input-for-tool": [
     "cookbook/02_agents/12_multimodal/media_input_for_tool.py"
+  ],
+  "multimodal/agent/usage/file_generation": [
+    "cookbook/91_tools/file_generation_tools.py"
+  ],
+  "multimodal/agent/usage/file_input": [
+    "cookbook/90_models/anthropic/pdf_input_url.py"
+  ],
+  "multimodal/agent/usage/image-input": [
+    "cookbook/02_agents/12_multimodal/image_and_news.py"
+  ],
+  "multimodal/agent/usage/image-input-for-tool": [
+    "cookbook/02_agents/12_multimodal/images_for_tool.py"
+  ],
+  "multimodal/agent/usage/image-input-high-fidelity": [
+    "cookbook/02_agents/12_multimodal/image_detail.py"
   ],
   "multimodal/agent/usage/image-to-audio": [
     "cookbook/02_agents/12_multimodal/image_to_audio.py"
@@ -2594,11 +2648,17 @@
   "multimodal/agent/usage/image-to-text": [
     "cookbook/02_agents/12_multimodal/image_to_text.py"
   ],
+  "multimodal/agent/usage/speech-to-text": [
+    "cookbook/02_agents/12_multimodal/transcribe_with_tool.py"
+  ],
   "multimodal/agent/usage/video-caption": [
     "cookbook/02_agents/12_multimodal/video_caption.py"
   ],
   "multimodal/agent/usage/video_generation": [
     "cookbook/91_tools/fal_tools.py"
+  ],
+  "multimodal/agent/usage/video_input": [
+    "cookbook/90_models/google/gemini/video_input_bytes_content.py"
   ],
   "multimodal/team/usage/audio-sentiment-analysis": [
     "cookbook/03_teams/19_multimodal/audio_sentiment_analysis.py"
@@ -2621,16 +2681,34 @@
   "multimodal/team/usage/video-caption-generation": [
     "cookbook/03_teams/19_multimodal/video_caption_generation.py"
   ],
+  "observability/agentops": [
+    "cookbook/24_observability/agent_ops.py"
+  ],
   "observability/arize": [
     "cookbook/24_observability/arize_phoenix_via_openinference.py",
     "cookbook/24_observability/arize_phoenix_via_openinference_local.py"
+  ],
+  "observability/confident-ai": [
+    "cookbook/24_observability/confident_ai.py"
+  ],
+  "observability/langdb": [
+    "cookbook/24_observability/langdb.py"
   ],
   "observability/langfuse": [
     "cookbook/24_observability/langfuse_via_openinference.py",
     "cookbook/24_observability/langfuse_via_openlit.py"
   ],
+  "observability/langsmith": [
+    "cookbook/24_observability/langsmith_via_openinference.py"
+  ],
   "observability/langtrace": [
     "cookbook/24_observability/langtrace_op.py"
+  ],
+  "observability/langwatch": [
+    "cookbook/24_observability/langwatch_op.py"
+  ],
+  "observability/latitude": [
+    "cookbook/24_observability/latitude_via_openinference.py"
   ],
   "observability/logfire": [
     "cookbook/24_observability/logfire_via_openinference.py"
@@ -2638,8 +2716,22 @@
   "observability/maxim": [
     "cookbook/24_observability/maxim_ops.py"
   ],
+  "observability/mlflow": [
+    "cookbook/24_observability/mlflow_agent_os.py",
+    "cookbook/24_observability/mlflow_via_autolog.py",
+    "cookbook/24_observability/mlflow_via_openinference.py"
+  ],
+  "observability/openlit": [
+    "cookbook/24_observability/openlit_agent.py"
+  ],
+  "observability/the-context-company": [
+    "cookbook/24_observability/the_context_company.py"
+  ],
   "observability/traceloop": [
     "cookbook/24_observability/traceloop_op.py"
+  ],
+  "observability/weave": [
+    "cookbook/24_observability/weave_op.py"
   ],
   "reasoning/reasoning-tools": [
     "cookbook/16_reasoning/tools/combine_toolkits.py",
@@ -3146,6 +3238,9 @@
   "tracing/usage/basic-workflow-tracing": [
     "cookbook/05_agent_os/13_observability/trace_workflow.py"
   ],
+  "tutorials/customer-support": [
+    "cookbook/99_docs/tutorials/operations/support.py"
+  ],
   "tutorials/data-labeling/classification": [
     "cookbook/23_data_labeling/_01_text_classification/basic.py",
     "cookbook/23_data_labeling/_01_text_classification/with_confidence.py",
@@ -3179,6 +3274,30 @@
     "cookbook/23_data_labeling/_03_text_extraction/nested.py",
     "cookbook/23_data_labeling/_03_text_extraction/with_confidence.py"
   ],
+  "tutorials/deep-research/grounding-research": [
+    "cookbook/99_docs/tutorials/deep_research/grounding.py"
+  ],
+  "tutorials/deep-research/institutional-learning": [
+    "cookbook/99_docs/tutorials/deep_research/learning.py"
+  ],
+  "tutorials/deep-research/orchestration-patterns": [
+    "cookbook/99_docs/tutorials/deep_research/orchestration.py",
+    "cookbook/99_docs/tutorials/deep_research/review.py"
+  ],
+  "tutorials/deep-research/overview": [
+    "cookbook/99_docs/tutorials/deep_research/review.py"
+  ],
+  "tutorials/deep-research/parallel-investigation": [
+    "cookbook/99_docs/tutorials/deep_research/review.py"
+  ],
+  "tutorials/deep-research/serve-and-embed": [
+    "cookbook/99_docs/tutorials/deep_research/review.py",
+    "cookbook/99_docs/tutorials/deep_research/serve_review.py"
+  ],
+  "tutorials/deep-research/structured-deliverable": [
+    "cookbook/99_docs/tutorials/deep_research/decision.py",
+    "cookbook/99_docs/tutorials/deep_research/review.py"
+  ],
   "tutorials/document-processing/contracts": [
     "cookbook/99_docs/tutorials/document_processing/contracts.py"
   ],
@@ -3205,6 +3324,12 @@
   ],
   "tutorials/product-agents/sessions-and-memory": [
     "cookbook/99_docs/tutorials/product_agents/remember_preferences.py"
+  ],
+  "tutorials/structured-output-as-api": [
+    "cookbook/99_docs/tutorials/operations/company_research.py"
+  ],
+  "tutorials/workflow-automation": [
+    "cookbook/99_docs/tutorials/operations/incident.py"
   ],
   "workflows/access-previous-steps": [
     "cookbook/04_workflows/01_basic_workflows/01_sequence_of_steps/workflow_using_steps_nested.py",

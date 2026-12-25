@@ -1,5 +1,15 @@
 # Documentation guide runs
 
+### Observability, vector stores, tutorials and multimodal input · 25 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Checked the guide index against documentation revision `d523a641af` and a temporary export with the proposed updates. Compared page links, source paths, primary examples and internal references.
+
+**Result:** Added 40 pages and 45 references. Both indexes resolved 2,996 pages to 2,047 distinct paths. The proposed guides supplied all 45 references directly. All 1,788 primary examples matched their sources. No new unresolved internal page or heading references appeared across the 47 changed pages. The full site build remains unverified.
+
+---
+
 ### Toolkits, reasoning, AgentOS, tutorials and vector stores · 25 December 2026
 
 **Status:** PASS (offline)
