@@ -14,12 +14,21 @@ Other providers have their own setup instructions.
 - [SDK](sdk/) shows how to extract package versions, review an API change and follow a task across runs.
 - [Reasoning](reasoning/) covers native summaries, separate reasoning passes and research teams.
 - [Models](models/) covers model strings, response caching, Gemini image streams, search and PostgreSQL, two ways to get structured output from Mercury and how to reuse a Claude response. See the folder for provider keys.
-- [Tools](tools/) covers the calling agent, tool replacement, a stopping condition and a news lookup that asks before fetching headlines.
+- [Tools](tools/) covers the calling agent, tool replacement, a stopping condition and approval before a news lookup or a Supabase schema review.
+- [Multimodal](multimodal/) shows how to inspect an audio job, follow image events, review narration and choose video clips.
 - [Human review](hitl/) covers confirmation, collecting missing fields and providing external results. Try the streaming reservation with a sample workshop. The script makes no real booking.
 - [Agent UI](agent_ui/) connects a local browser app to web and finance agents with separate histories.
 - [Workflows](workflows/) drafts a post from release notes and reuses it on the second run.
 - [Storage reference](reference/) rehearses a database migration using only sample data in memory.
 - [AgentOS](agent_os/) covers a local market analyst over A2A and AG-UI, a research demo and messaging interfaces. Follow the setup in that folder before starting a server. Use dedicated test accounts for chat examples because they can send messages.
+
+### Guides for retired services
+
+The index uses the page titles from the pinned documentation. Some related
+examples teach a current way to perform the task.
+
+- Atla Insights shut down. [Trace a run in SQLite](../24_observability/README.md#inspect-a-local-trace) to inspect the agent, model and tool spans locally.
+- The DALL-E guides link to current image tools. The [music job example](multimodal/music_job_status.py) inspects a response without requesting or fetching audio.
 
 ### Sorting Hat
 

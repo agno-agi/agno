@@ -1,5 +1,15 @@
 # Documentation guide runs
 
+### Multimodal, model and access guides · 25 December 2026
+
+**Status:** PASS offline
+
+**Description:** Regenerated `cookbook/99_docs/INDEX.md`, ran `python cookbook/scripts/generate_docs_index.py --docs-repo ../agno-docs --check` and ran the 66 documentation index tests in development Python.
+
+**Result:** Added 40 associations across 19 guides, including 11 previously unlinked pages. The expanded Gemini Interactions list retained both earlier scripts when one was linked inline. Atla now points to a local SQLite tracing alternative. The changelog points to a temporary Workspace exercise. All 6,823 local links resolved. The checks cover the pinned documentation and local files only.
+
+---
+
 ### Multimodal generation guides · 25 December 2026
 
 **Status:** PASS offline

@@ -31,6 +31,13 @@ from cookbook.scripts import generate_docs_index as index
             "cookbook/04_workflows/05_conditional_branching/step_choices_parameter.py",
         ),
         ("tools/mcp/usage/notion", "cookbook/91_tools/mcp/notion_mcp_agent.py"),
+        ("tools/mcp/usage/supabase", "cookbook/99_docs/tools/supabase_schema.py"),
+        (
+            "knowledge/vector-stores/azure_cosmos_mongodb/overview",
+            "cookbook/11_knowledge/05_integrations/vector_dbs/25_cosmos_mongodb.py",
+        ),
+        ("observability/atla", "cookbook/24_observability/trace_to_database.py"),
+        ("other/v3-changelog", "cookbook/91_tools/workspace_tools/allow_one_file.py"),
     ],
 )
 def test_inline_guides_link_existing_scripts(route: str, source: str) -> None:
@@ -39,14 +46,26 @@ def test_inline_guides_link_existing_scripts(route: str, source: str) -> None:
     assert index.references(route, {"source": declared}, "") == ([declared], "")
 
 
-def test_gemini_interactions_preserves_both_guides_when_one_is_linked() -> None:
+def test_gemini_interactions_preserves_all_examples_when_one_is_linked() -> None:
     route = "models/providers/native/google/gemini-interactions"
     folder = "cookbook/90_models/google/gemini_interactions"
     turns = f"{folder}/multi_turn.py"
-    charts = f"{folder}/deep_research_visualization.py"
+    expected = [
+        f"{folder}/{lesson}.py"
+        for lesson in (
+            "antigravity",
+            "basic",
+            "deep_research_visualization",
+            "multi_turn",
+            "search",
+            "structured_output",
+            "thinking",
+            "tool_use",
+        )
+    ]
     page = f"[Multi-turn](https://github.com/agno-agi/agno/blob/main/{turns})"
-    assert index.references(route, {}, "") == ([charts, turns], "related")
-    assert index.references(route, {}, page) == ([charts, turns], "related")
+    assert index.references(route, {}, "") == (expected, "related")
+    assert index.references(route, {}, page) == (expected, "related")
     assert index.references(route, {"source": turns}, page) == ([turns], "")
 
 

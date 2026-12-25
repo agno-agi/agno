@@ -1366,10 +1366,12 @@
   ],
   "hitl/user-confirmation": [
     "cookbook/02_agents/10_human_in_the_loop/confirmation_toolkit.py",
-    "cookbook/02_agents/10_human_in_the_loop/confirmation_with_session_state.py"
+    "cookbook/02_agents/10_human_in_the_loop/confirmation_with_session_state.py",
+    "cookbook/99_docs/hitl/confirmation_mixed.py"
   ],
   "hitl/user-input": [
-    "cookbook/02_agents/10_human_in_the_loop/user_input_required.py"
+    "cookbook/02_agents/10_human_in_the_loop/user_input_required.py",
+    "cookbook/99_docs/hitl/input_all_fields.py"
   ],
   "hooks/overview": [
     "cookbook/02_agents/09_hooks/input_transformation_pre_hook.py",
@@ -1400,7 +1402,13 @@
     "cookbook/03_teams/13_hooks/post_hook_output.py"
   ],
   "input-output/multimodal": [
-    "cookbook/02_agents/12_multimodal/image_to_text.py"
+    "cookbook/02_agents/12_multimodal/audio_input_output.py",
+    "cookbook/02_agents/12_multimodal/image_to_text.py",
+    "cookbook/90_models/anthropic/pdf_input_local.py",
+    "cookbook/90_models/google/gemini/video_input_bytes_content.py",
+    "cookbook/90_models/openai/chat/audio_input_agent.py",
+    "cookbook/90_models/openai/chat/audio_output_agent.py",
+    "cookbook/90_models/openai/responses/image_generation_agent.py"
   ],
   "input-output/output-model": [
     "cookbook/02_agents/02_input_output/output_model.py",
@@ -1656,6 +1664,9 @@
   ],
   "knowledge/teams/team-with-knowledge": [
     "cookbook/03_teams/05_knowledge/01_team_with_knowledge.py"
+  ],
+  "knowledge/vector-stores/azure_cosmos_mongodb/overview": [
+    "cookbook/11_knowledge/05_integrations/vector_dbs/25_cosmos_mongodb.py"
   ],
   "knowledge/vector-stores/cassandra/overview": [
     "cookbook/11_knowledge/05_integrations/vector_dbs/23_cassandra.py"
@@ -2045,6 +2056,7 @@
     "cookbook/90_models/aws/claude/tool_use.py"
   ],
   "models/providers/cloud/azure-ai-foundry/overview": [
+    "cookbook/90_models/azure/ai_foundry/basic.py",
     "cookbook/90_models/azure/ai_foundry/demo_cohere.py"
   ],
   "models/providers/cloud/azure-ai-foundry/usage/basic": [
@@ -2872,12 +2884,29 @@
     "cookbook/90_models/deepseek/tool_use.py"
   ],
   "models/providers/native/google/gemini-interactions": [
+    "cookbook/90_models/google/gemini_interactions/antigravity.py",
+    "cookbook/90_models/google/gemini_interactions/basic.py",
     "cookbook/90_models/google/gemini_interactions/deep_research_visualization.py",
-    "cookbook/90_models/google/gemini_interactions/multi_turn.py"
+    "cookbook/90_models/google/gemini_interactions/multi_turn.py",
+    "cookbook/90_models/google/gemini_interactions/search.py",
+    "cookbook/90_models/google/gemini_interactions/structured_output.py",
+    "cookbook/90_models/google/gemini_interactions/thinking.py",
+    "cookbook/90_models/google/gemini_interactions/tool_use.py"
   ],
   "models/providers/native/google/overview": [
+    "cookbook/90_models/google/gemini/basic.py",
+    "cookbook/90_models/google/gemini/file_search_basic.py",
+    "cookbook/90_models/google/gemini/file_upload_with_cache.py",
+    "cookbook/90_models/google/gemini/gemini_3_pro_thinking_level.py",
+    "cookbook/90_models/google/gemini/image_generation.py",
+    "cookbook/90_models/google/gemini/image_input.py",
+    "cookbook/90_models/google/gemini/search.py",
+    "cookbook/90_models/google/gemini/text_to_speech.py",
     "cookbook/90_models/google/gemini/thinking_agent.py",
-    "cookbook/90_models/google/gemini/url_context.py"
+    "cookbook/90_models/google/gemini/tool_use.py",
+    "cookbook/90_models/google/gemini/url_context.py",
+    "cookbook/90_models/google/gemini/vertex_ai_search.py",
+    "cookbook/90_models/google/gemini/vertexai.py"
   ],
   "models/providers/native/google/usage/audio-input-bytes-content": [
     "cookbook/90_models/google/gemini/audio_input_bytes_content.py"
@@ -3317,7 +3346,8 @@
     "cookbook/90_models/xai/tool_use.py"
   ],
   "models/providers/native/xiaomi/overview": [
-    "cookbook/90_models/xiaomi/basic.py"
+    "cookbook/90_models/xiaomi/basic.py",
+    "cookbook/90_models/xiaomi/thinking_mode.py"
   ],
   "models/providers/native/xiaomi/usage/basic": [
     "cookbook/90_models/xiaomi/basic.py"
@@ -3368,6 +3398,13 @@
   "multimodal/agent/usage/audio_input": [
     "cookbook/90_models/openai/chat/audio_input_agent.py"
   ],
+  "multimodal/agent/usage/audio_output": [
+    "cookbook/02_agents/12_multimodal/audio_input_output.py",
+    "cookbook/90_models/openai/chat/audio_output_agent.py"
+  ],
+  "multimodal/agent/usage/blog-to-podcast": [
+    "cookbook/99_docs/multimodal/blog_to_podcast.py"
+  ],
   "multimodal/agent/usage/file-input-for-tool": [
     "cookbook/02_agents/12_multimodal/media_input_for_tool.py"
   ],
@@ -3376,6 +3413,15 @@
   ],
   "multimodal/agent/usage/file_input": [
     "cookbook/90_models/anthropic/pdf_input_url.py"
+  ],
+  "multimodal/agent/usage/generate-image": [
+    "cookbook/90_models/openai/responses/image_generation_agent.py"
+  ],
+  "multimodal/agent/usage/generate-image-with-intermediate-steps": [
+    "cookbook/99_docs/multimodal/image_events.py"
+  ],
+  "multimodal/agent/usage/generate-music-agent": [
+    "cookbook/99_docs/multimodal/music_job_status.py"
   ],
   "multimodal/agent/usage/generate-video-using-models-lab": [
     "cookbook/91_tools/models_lab_tools.py"
@@ -3395,6 +3441,9 @@
   "multimodal/agent/usage/image-input-high-fidelity": [
     "cookbook/02_agents/12_multimodal/image_detail.py"
   ],
+  "multimodal/agent/usage/image-output": [
+    "cookbook/90_models/google/gemini/image_generation.py"
+  ],
   "multimodal/agent/usage/image-to-audio": [
     "cookbook/02_agents/12_multimodal/image_to_audio.py"
   ],
@@ -3412,6 +3461,9 @@
   ],
   "multimodal/agent/usage/video-caption": [
     "cookbook/02_agents/12_multimodal/video_caption.py"
+  ],
+  "multimodal/agent/usage/video-to-shorts": [
+    "cookbook/99_docs/multimodal/video_to_shorts.py"
   ],
   "multimodal/agent/usage/video_generation": [
     "cookbook/91_tools/fal_tools.py"
@@ -3446,6 +3498,9 @@
   "observability/arize": [
     "cookbook/24_observability/arize_phoenix_via_openinference.py",
     "cookbook/24_observability/arize_phoenix_via_openinference_local.py"
+  ],
+  "observability/atla": [
+    "cookbook/24_observability/trace_to_database.py"
   ],
   "observability/confident-ai": [
     "cookbook/24_observability/confident_ai.py"
@@ -3500,6 +3555,9 @@
   ],
   "other/v2-migration": [
     "cookbook/02_agents/15_dependencies/dependencies.py"
+  ],
+  "other/v3-changelog": [
+    "cookbook/91_tools/workspace_tools/allow_one_file.py"
   ],
   "other/v3-migration": [
     "cookbook/99_docs/reference/migrations.py"
@@ -4070,6 +4128,9 @@
   "tools/mcp/usage/stripe": [
     "cookbook/91_tools/mcp/stripe.py"
   ],
+  "tools/mcp/usage/supabase": [
+    "cookbook/99_docs/tools/supabase_schema.py"
+  ],
   "tools/overview": [
     "cookbook/99_docs/tools/order_status.py"
   ],
@@ -4118,6 +4179,9 @@
   ],
   "tools/toolkits/models/nebius": [
     "cookbook/91_tools/models/nebius_tools.py"
+  ],
+  "tools/toolkits/models/openai": [
+    "cookbook/90_models/openai/chat/text_to_speech_agent.py"
   ],
   "tools/toolkits/others/apify": [
     "cookbook/91_tools/apify_tools.py",
