@@ -1,5 +1,69 @@
 # Test Log
 
+## 25 December 2026 · Search and extraction
+
+Both environments used OpenAI response fixtures and intercepted search SDK calls or HTTP responses. The checks used cached packages for missing optional dependencies. Each mode ran twice. A skipped lookup stopped every example, and the four keyed providers stopped before making a request when their key was missing. No live searches ran.
+
+### arxiv_tools.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/91_tools/arxiv_tools.py`. Search arXiv abstracts.
+
+**Result:** The toolkit requested the supplied query and returned the fixture abstract. Only the metadata search function was offered.
+
+---
+
+### exa_tools.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/91_tools/exa_tools.py`. Filter news sources with Exa.
+
+**Result:** Both searches requested three news results. Only the default sent a domain list.
+
+---
+
+### websearch_tools.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/91_tools/websearch_tools.py`. Choose a web search backend.
+
+**Result:** The default, four explicit backends and the news mode requested three results from the selected tool.
+
+---
+
+### scavio_tools.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/91_tools/scavio_tools.py`. Select a Scavio provider.
+
+**Result:** The agent received one search tool in each mode. Google and YouTube received the expected query.
+
+---
+
+### sofya_tools.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/91_tools/sofya_tools.py`. Search or extract with Sofya.
+
+**Result:** The default called the search endpoint. Extraction called the fetch endpoint and returned the fixture text.
+
+---
+
+### tavily_tools.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/91_tools/tavily_tools.py`. Search or extract with Tavily.
+
+**Result:** The default requested basic search. Basic and advanced extraction passed the target URL, depth and text back through the toolkit.
+
+---
+
 ## 25 December 2026 · Search providers
 
 Each environment ran all ten search modes twice with simulated responses and

@@ -18,10 +18,22 @@ check dates and claims. Each example limits the agent to one search tool call.
 | [Choose a SerpApi search engine](serpapi_tools.py) | `agno openai google-search-results` | `SERP_API_KEY` | The default exposes Google search. Add `--youtube` to return video links without downloading or playing them. |
 | [Choose a Serper search source](serper_tools.py) | `agno openai requests` | `SERPER_API_KEY` | The default uses news. Try `--source web` or `--source scholar` and compare the source URLs. Page scraping is disabled in the example. |
 | [Filter You.com results](youcom_tools.py) | `agno openai httpx` | `YDC_API_KEY` | Add `--filtered` to limit sources to CNBC, Reuters and Bloomberg. The toolkit logs search results with `show_results=True`. Live crawling is off. Use `freshness="week"` for a time filter. |
+| [Search arXiv abstracts](arxiv_tools.py) | `agno openai arxiv pypdf` | No search key | Search abstracts without downloading PDFs. Compare the arXiv IDs with the source links. |
+| [Filter news sources with Exa](exa_tools.py) | `agno openai exa-py` | `EXA_API_KEY` | Check the domains in the answer. Add `--open-search` to remove the domain restriction. |
+| [Choose a web search backend](websearch_tools.py) | `agno openai ddgs` | No search key | Try `--backend duckduckgo` for web results or `--news` to search news. Check which sources appear in each run. |
+| [Select a Scavio provider](scavio_tools.py) | `agno openai "scavio>=0.4.0"` | `SCAVIO_API_KEY` | Google web search is the default. Add `--youtube` to find video links. Only the selected search tool is exposed. |
+| [Search or extract with Sofya](sofya_tools.py) | `agno openai requests` | `SOFYA_API_KEY` | The default searches snippets. Add `--extract` to read the public Python documentation. Research is disabled. |
+| [Search or extract with Tavily](tavily_tools.py) | `agno openai tavily-python` | `TAVILY_API_KEY` | Use `--extract` to read the Python venv page. For a deeper extraction with image URLs, add `--advanced`. |
 
 Run from the repository root. Compare the returned sources and URLs when you change a filter.
 
 ```bash
+python cookbook/91_tools/arxiv_tools.py
+python cookbook/91_tools/exa_tools.py
+python cookbook/91_tools/websearch_tools.py
+python cookbook/91_tools/scavio_tools.py
+python cookbook/91_tools/sofya_tools.py
+python cookbook/91_tools/tavily_tools.py
 python cookbook/91_tools/bravesearch_tools.py
 python cookbook/91_tools/perplexity_tools.py --filtered
 python cookbook/91_tools/serpapi_tools.py --youtube
