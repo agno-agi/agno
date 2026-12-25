@@ -1,56 +1,30 @@
-"""
-Email Tools
-=============================
+"""Preview a reminder, then send the same text through Gmail with --send."""
 
-Demonstrates email tools.
-"""
+from argparse import ArgumentParser
+from os import environ
 
-from agno.agent import Agent
 from agno.tools.email import EmailTools
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-
-receiver_email = "<receiver_email>"
-sender_email = "<sender_email>"
-sender_name = "<sender_name>"
-sender_passkey = "<sender_passkey>"
-
-# Example 1: Enable specific email functions
-agent = Agent(
-    tools=[
-        EmailTools(
-            receiver_email=receiver_email,
-            sender_email=sender_email,
-            sender_name=sender_name,
-            sender_passkey=sender_passkey,
-            enable_email_user=True,
-        )
-    ]
-)
-
-# Example 2: Enable all email functions
-agent_all = Agent(
-    tools=[
-        EmailTools(
-            receiver_email=receiver_email,
-            sender_email=sender_email,
-            sender_name=sender_name,
-            sender_passkey=sender_passkey,
-            all=True,
-        )
-    ]
-)
-
-# Test the agent
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    agent.print_response(
-        "Send an email to the receiver with subject 'Test Email' and a friendly greeting message",
-        markdown=True,
-    )
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("--send", action="store_true", help="Send one real email")
+    args = parser.parse_args()
+
+    subject = "Workshop reminder"
+    body = "Please bring your laptop to the workshop on Friday at 10 am."
+    print(f"To: {environ.get('RECEIVER_EMAIL') or '(set RECEIVER_EMAIL)'}")
+    print(f"Subject: {subject}\n\n{body}")
+
+    if args.send:
+        email = EmailTools(
+            receiver_email=environ["RECEIVER_EMAIL"],
+            sender_name=environ["SENDER_NAME"],
+            sender_email=environ["SENDER_EMAIL"],
+            sender_passkey=environ["GMAIL_APP_PASSWORD"],
+        )
+        result = email.email_user(subject=subject, body=body)
+        if result.startswith("error:"):
+            raise SystemExit(result)
+        print(result)
+    else:
+        print("\nPreview only. Use --send to deliver this reminder.")
