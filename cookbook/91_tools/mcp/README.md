@@ -43,6 +43,15 @@ Choose trusted servers, test data and read-only permissions. Verify the availabl
 
 ## Other servers
 
+For the four scripts with commands below, install `uv pip install "agno[mcp]" openai` and add `yfinance` for the profile comparison. Set `OPENAI_API_KEY` before making model calls. Use only data you can share with the provider and model. External calls may incur charges. The Node.js examples use offline package resolution through `npx`.
+
+```bash
+python cookbook/91_tools/mcp/sequential_thinking.py
+python cookbook/91_tools/mcp/peer_cash.py
+python cookbook/91_tools/mcp/getyoutubetranscript.py
+python cookbook/91_tools/mcp/importly.py
+```
+
 ### GitHub Agent (`github.py`)
 
 [List up to three open issues](github.py) with the hosted GitHub MCP server.
@@ -51,17 +60,17 @@ Choose trusted servers, test data and read-only permissions. Verify the availabl
 
 The agent uses two local servers with different transports.
 
-### Sequential Thinking (`sequential_thinking.py`)
+### [Compare company profiles with Sequential Thinking](sequential_thinking.py)
 
-This example shows how to use the MCP agent to perform sequential thinking.
+Use the Sequential Thinking MCP server for a two-item checklist, then compare the sectors and industries returned by YFinanceTools. Install [Node.js](https://nodejs.org/en/download) and run `npm install @modelcontextprotocol/server-sequential-thinking` in your working directory. The [Sequential Thinking server](https://github.com/modelcontextprotocol/servers/tree/main/src/sequentialthinking) keeps a checklist of the fields and ticker symbols. Only `get_company_info` is enabled in YFinanceTools. Look for both NVDA and TSLA in the resulting table. Yahoo Finance can reject or rate-limit lookups.
 
 ### Airbnb Agent (`airbnb.py`)
 
 [Search Barcelona](airbnb.py) for two adults on a future weekend. See the local package setup below.
 
-### Peer Cash Agent (`peer_cash.py`)
+### [Read the Peer Cash platform catalog](peer_cash.py)
 
-This example connects to the published Peer Cash MCP server to discover fiat payout rails, read market-rate estimates, prepare unsigned Base USDC cash-outs, and track their order state. Wallet custody stays outside the agent: the server never accepts private keys, signs transactions, or broadcasts them.
+Parse a read-only Peer Cash capabilities response into a structured list of platforms. Use Node.js 22 or newer. Run `npm install peer-cash-mcp@0.1.2` in your working directory. The agent sees only `peer_cash_capabilities` from the [Peer Cash server](https://github.com/zkp2p/peer-cash-mcp). Look for the platform names, network and asset in the resulting JSON. JSON mode lets the model use the server’s original tool schema. Keep wallet credentials and payment details out of this example. No order or transfer tools are registered.
 
 ### Protocol Mode (`protocol_mode.py`)
 
@@ -71,21 +80,21 @@ This example shows how to choose which MCP protocol era `MCPTools` negotiates. T
 
 This example connects to Magic Hour's hosted MCP server to create images and videos. It shows bearer authentication, long-running render handling, reuse of project IDs after timeouts, and exact output URL retrieval.
 
-### GetYouTubeTranscript Agent (`getyoutubetranscript.py`)
+### [Summarize a captioned talk](getyoutubetranscript.py)
 
-This example connects to GetYouTubeTranscript's hosted MCP server to read and research YouTube videos: transcripts in any caption language a video has, YouTube search, and channel and playlist data. It shows bearer authentication and quoting with timestamps.
+Summarize three topics from captions and link to their start times. Set `GETYOUTUBETRANSCRIPT_API_KEY` for [GetYouTubeTranscript](https://getyoutubetranscript.com/developers). The default run prints help. To use service credits, pass `--video-id VIDEO_ID` with the 11-character ID of a talk you own and can share with both services. Check the caption language and timestamps. Only `get_youtube_transcript` is exposed.
 
-### Importly Agent (`importly.py`)
+### [Inspect an Importly metadata job](importly.py)
 
-This example connects to Importly's hosted MCP server to turn any video or audio link - YouTube, TikTok, X, podcasts and 1000+ other sites - into a downloadable file, a timestamped transcript, or full metadata. It shows bearer authentication, async jobs the agent polls, and paging through a playlist, channel or podcast feed.
+Read a video title and duration or check the status of an existing metadata job. Set `IMPORTLY_API_KEY` for [Importly](https://www.importly.io/docs/integrations/mcp). The default run lists operations without invoking a model or tool. Review the catalog before spending service credits. Pass `--video-id VIDEO_ID` for `get_basic_metadata` with the 11-character ID of a video you own. If the service returns a pending job, pass `--job-id JOB_ID --status-tool NAME` on a later run. Select only a reviewed read-only `check_` operation for that job. If the server has no matching operation, check the job through the provider. Each run exposes one selected tool to the model.
 
 ### Elicitation (`elicitation/`)
 
-This example shows how to answer an MCP server's request for user input mid tool call. A local server's `book_table` tool asks for a party size and time, and the `elicitation_handler` passed to `MCPTools` answers on the console, or declines.
+See [elicitation](elicitation/README.md) for console answers and AgentOS forms. A local server's `book_table` tool asks for a party size and time, and the `elicitation_handler` passed to `MCPTools` answers on the console, or declines.
 
 ### Tasks (`tasks/`)
 
-This example shows how to wait for a slow MCP tool that the server runs as a task. With `enable_tasks=True`, `MCPTools` polls the task for up to `task_timeout_seconds` and cancels it on the server if the wait runs out or the run is cancelled. `task_with_input.py` shows a task that stops to ask the user a question through `elicitation_handler`, then carries on. Requires `pip install 'agno[mcp-tasks]'` and `protocol_mode="auto"`.
+See [tasks](tasks/README.md) to wait for a slow MCP tool in an agent, team or workflow. With `enable_tasks=True`, `MCPTools` polls the task for up to `task_timeout_seconds` and cancels it on the server if the wait runs out or the run is cancelled. `task_with_input.py` shows a task that stops to ask the user a question through `elicitation_handler`, then carries on. Requires `pip install 'agno[mcp-tasks]'` and `protocol_mode="auto"`.
 
 ## Local package setup
 
@@ -93,7 +102,6 @@ These examples call a locally installed Node.js package through `npx`. Install o
 
 - [Airbnb](airbnb.py) uses `npm install @openbnb/mcp-server-airbnb` and exposes only `airbnb_search`. Run `python cookbook/91_tools/mcp/airbnb.py`. The dates are printed with the results. Respect service restrictions and availability.
 - [Stagehand](stagehand.py) uses the legacy Browserbase MCP interface. It requires an installed `@browserbasehq/mcp` package exposing `start`, `navigate`, `extract` and `end`. Set `BROWSERBASE_API_KEY`, `BROWSERBASE_PROJECT_ID`, `GEMINI_API_KEY` and `OPENAI_API_KEY`. Run `python cookbook/91_tools/mcp/stagehand.py`. The script opens a browser session and requests cleanup even if generation fails. Browser and model charges may apply. Check the [Browserbase setup](https://docs.browserbase.com/integrations/mcp/setup) for hosted deployments.
-- [Peer Cash](peer_cash.py) requires Node.js 22 or newer and `npx`.
 
 ## Try one lookup
 
@@ -131,9 +139,7 @@ From this directory, run
 
 ```bash
 python github.py
-python peer_cash.py
 python magic_hour.py
-python getyoutubetranscript.py
 ```
 
 ## More information

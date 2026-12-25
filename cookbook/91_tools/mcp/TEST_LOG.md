@@ -416,3 +416,47 @@ Both development and demo interpreters ran the scripts with a temporary home dir
 **Result:** The first cold check failed because both examples imported Groq before checking configuration. Both now load it in main. The in-process replay passed with both interpreters, using a cached Groq package for development. No live model or package server was contacted.
 
 ---
+
+## Focused MCP clients, 25 December 2026
+
+Both interpreters ran the clients with temporary state, scripted model calls and in-memory FastMCP servers. The checks included imports, missing keys, unavailable tools, skipped calls and tool failures. Network access and subprocess startup were blocked. Actual package startup, provider credentials, quotas and live schemas remain unverified.
+
+### sequential_thinking.py
+
+**Status:** PASS (offline)
+
+**Description:** Ran `python cookbook/91_tools/mcp/sequential_thinking.py` with fixtures. Use the Sequential Thinking MCP server for a two-item checklist, then compare the sectors and industries returned by YFinanceTools.
+
+**Result:** The agent recorded two checklist entries, retrieved both profiles through a simulated ticker and rejected a lookup that returned an error string.
+
+---
+
+### peer_cash.py
+
+**Status:** PASS (offline)
+
+**Description:** Ran `python cookbook/91_tools/mcp/peer_cash.py` with fixtures. Parse a read-only Peer Cash capabilities response into a structured list of platforms.
+
+**Result:** Only the capabilities operation reached the model. The sample catalog parsed into a typed response with the expected asset. No account, wallet, transaction, order or real service was involved.
+
+---
+
+### getyoutubetranscript.py
+
+**Status:** PASS (offline)
+
+**Description:** Ran `python cookbook/91_tools/mcp/getyoutubetranscript.py` with fixtures. Summarize three topics from captions and link to their start times.
+
+**Result:** Help ran without connecting. Synthetic caption text and a missing-caption reply reached the model. Checked bearer configuration and invalid input rejection. No audio, video or live transcript was accessed.
+
+---
+
+### importly.py
+
+**Status:** PASS (offline)
+
+**Description:** Ran `python cookbook/91_tools/mcp/importly.py` with fixtures. Read a video title and duration or check the status of an existing metadata job.
+
+**Result:** Discovery made no model or tool call. The sample metadata request returned a pending job and a separate status request returned its title and duration. Invalid arguments stopped before discovery. No media or real job was accessed.
+
+---
