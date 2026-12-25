@@ -85,3 +85,13 @@ local `postgres://` URL and a query parameter.
 opening a database connection.
 
 ---
+
+### postgres_for_agent.py
+
+**Status:** PASS (local, 2026-12-25)
+
+**Description:** Verify the TablePlus guide uses the right PostgreSQL defaults and shows a fresh session ID.
+
+**Result:** Constructed the PostgreSQL adapter and checked the ai schema and agno_sessions table. Each of two runs used a SQLite stand-in and simulated replies. Both printed distinct session IDs and two saved runs. No live PostgreSQL or TablePlus check in this replay. Verified with the development and demo interpreters with external connections blocked.
+
+---
