@@ -51,6 +51,8 @@ uv pip install -U openai ddgs duckdb yfinance agno
 
 ## Examples
 
+The [movie pitch](structured_output.py) makes one request. Check the title, cast and ending against the prompt. Use `--adapter-default` on a separate run to let Agno choose the response format. Both modes request a JSON object with this adapter. The script checks the parsed `MovieScript` before printing it.
+
 [Thinking mode](thinking_mode.py) accepts `--thinking default`, `on` or `off`. Compare one run at a time. [Web search](tool_use.py) uses a complete response by default. Add `--async-stream` for asynchronous streaming. Search queries can reach external services and prompt extra model calls. Check the dates and cited sources.
 
 Run `basic.py` from the repository root. The default streams a single story. Use `--async` for the asynchronous client, `--no-stream` for a complete reply, or both. Change the setting and compare the ending.

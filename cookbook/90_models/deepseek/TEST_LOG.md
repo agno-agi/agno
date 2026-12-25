@@ -60,7 +60,7 @@ Tested against the DeepSeek V4 API (`DEEPSEEK_API_KEY` set) on 2026-05-29.
 
 ---
 
-### structured_output.py
+### structured_output.py (previous version)
 
 **Status:** PASS
 
@@ -122,3 +122,13 @@ Tested against the DeepSeek V4 API (`DEEPSEEK_API_KEY` set) on 2026-05-29.
 | --- | --- | --- |
 | `basic.py` | PASS | Checked the selected model, endpoint and one request in each sync, async and streaming combination. |
 | `reasoning_effort.py` | PASS | Checked both reasoning_effort values and thinking enabled. An unsupported effort stopped before sending. |
+
+### structured_output.py
+
+**Status:** PASS (offline, 2026-12-25)
+
+**Description:** Checked `cookbook/90_models/deepseek/structured_output.py` in development and demo with intercepted SDK requests. Ran the default and `--adapter-default` paths with a movie pitch, a missing field and a simulated provider error.
+
+**Result:** Each run sent one JSON Object request with the expected schema in the prompt. Both modes printed the validated `MovieScript`. Invalid responses and provider failures stopped the script. Imports were quiet without credentials. No live requests.
+
+---

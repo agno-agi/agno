@@ -1,62 +1,37 @@
-"""
-Deepseek Structured Output
-==========================
+"""Ask DeepSeek for a movie pitch and validate the JSON locally."""
 
-Cookbook example for `deepseek/structured_output.py`.
-"""
+from argparse import ArgumentParser
 
-from typing import List
-
-from agno.agent import Agent, RunOutput  # noqa
+from agno.agent import Agent
 from agno.models.deepseek import DeepSeek
 from pydantic import BaseModel, Field
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
 
 class MovieScript(BaseModel):
-    setting: str = Field(
-        ..., description="Provide a nice setting for a blockbuster movie."
-    )
-    ending: str = Field(
-        ...,
-        description="Ending of the movie. If not available, provide a happy ending.",
-    )
-    genre: str = Field(
-        ...,
-        description="Genre of the movie. If not available, select action, thriller or romantic comedy.",
-    )
-    name: str = Field(..., description="Give a name to this movie")
-    characters: List[str] = Field(..., description="Name of characters for this movie.")
-    storyline: str = Field(
-        ..., description="3 sentence storyline for the movie. Make it exciting!"
-    )
+    name: str
+    setting: str
+    genre: str
+    characters: list[str]
+    storyline: str = Field(description="A three-sentence plot summary.")
+    ending: str
 
-
-# Agent that uses JSON mode (recommended for DeepSeek).
-# DeepSeek supports JSON mode (response_format={"type": "json_object"}) but not
-# native/json_schema structured outputs, so use_json_mode=True is the reliable path.
-json_mode_agent = Agent(
-    model=DeepSeek(id="deepseek-v4-flash"),
-    description="You help people write movie scripts.",
-    output_schema=MovieScript,
-    use_json_mode=True,
-)
-
-# Agent that uses native structured outputs (output_schema without JSON mode).
-structured_output_agent = Agent(
-    model=DeepSeek(id="deepseek-v4-flash"),
-    description="You help people write movie scripts.",
-    output_schema=MovieScript,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    json_mode_agent.print_response("New York")
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--adapter-default",
+        action="store_true",
+        help="Let Agno choose the response format for this model.",
+    )
+    args = parser.parse_args()
 
-    structured_output_agent.print_response("New York")
+    agent = Agent(
+        model=DeepSeek(id="deepseek-v4-flash"),
+        output_schema=MovieScript,
+        use_json_mode=not args.adapter_default,
+    )
+    result = agent.run("Pitch an original mystery set in New York with a happy ending.")
+    result.raise_for_status()
+    if not isinstance(result.content, MovieScript):
+        raise ValueError("Expected a movie pitch matching MovieScript.")
+    print(result.content.model_dump_json(indent=2))
