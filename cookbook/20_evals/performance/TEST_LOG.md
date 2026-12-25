@@ -185,3 +185,13 @@ These results predate the current examples. Paths have been updated to the curre
 **Description:** Benchmarks team memory growth with reasoning tools and large tool payloads.
 
 ---
+
+### instantiate_agent.py
+
+**Status:** PASS (local, 2026-12-25)
+
+**Description:** Measure construction of ten agent instances after warmup.
+
+**Result:** The example produced a performance summary without calling a provider. Verified with the development and demo interpreters with external connections blocked.
+
+---

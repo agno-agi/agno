@@ -79,3 +79,13 @@
 **Result:** Two requests produced two identical results and one headline lookup per fresh directory.
 
 ---
+
+### tool_decorator.py
+
+**Status:** PASS (local, 2026-12-25)
+
+**Description:** Limit the streamed headlines to two.
+
+**Result:** The HTTP fixture provided three IDs. The generator loaded only the first two stories and the next model request contained the titles. Verified with the development and demo interpreters with external connections blocked.
+
+---

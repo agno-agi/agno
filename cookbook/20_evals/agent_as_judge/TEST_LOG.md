@@ -254,3 +254,13 @@ These results predate the current examples. Paths have been updated to the curre
 **Result:** Shows agent "model" and "eval_model" tokens in metrics.details. Async variant confirms eval_model present.
 
 ---
+
+### agent_as_judge_basic.py
+
+**Status:** PASS (local, 2026-12-25)
+
+**Description:** Exercise both CLI modes with simulated writer and judge replies.
+
+**Result:** The threshold path ran for a low score. Failed writers stopped before grading and failed judges did not leave stale results. Verified with the development and demo interpreters with external connections blocked.
+
+---

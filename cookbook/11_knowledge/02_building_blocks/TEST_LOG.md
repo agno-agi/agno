@@ -273,3 +273,13 @@ Development and demo interpreters ran the commands in [README.md](README.md) wit
 **Result:** All three in-memory Qdrant searches returned CB-12. Dense and sparse vectors were fixtures. This checks routing and retrieval only. Verified with the development and demo interpreters with external connections blocked.
 
 ---
+
+### 08_mmr_diverse_results.py
+
+**Status:** PASS (local, 2026-12-25)
+
+**Description:** Compare the first three search results in local Qdrant.
+
+**Result:** A controlled embedding fixture yielded three near-duplicates initially and one after MMR. A simulated agent call retrieved the coffee notes. Verified with the development and demo interpreters with external connections blocked.
+
+---

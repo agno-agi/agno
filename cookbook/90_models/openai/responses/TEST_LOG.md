@@ -178,3 +178,13 @@ The development and demo interpreters imported each module in an empty folder. E
 | [tool_use_o3.py](tool_use_o3.py) | PASS (offline) | The request selected o3 and passed the simulated TSLA price to the model. |
 | [websearch_builtin_tool.py](websearch_builtin_tool.py) | PASS (offline) | Only web search and save_file were available. The file tool wrote a nonempty temporary report. A missing file raised an error. |
 | [zdr_reasoning_agent.py](zdr_reasoning_agent.py) | PASS (offline) | Three requests sent store=False and requested encrypted reasoning. The final input carried the full exchange without a prior response ID. |
+
+### metrics.py
+
+**Status:** PASS (local, 2026-12-25)
+
+**Description:** Compare message and run totals after one tool call.
+
+**Result:** Two simulated responses reported 18 tokens each. The run total was 36. Verified with the development and demo interpreters with external connections blocked.
+
+---

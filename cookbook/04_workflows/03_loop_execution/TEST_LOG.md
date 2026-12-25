@@ -36,3 +36,13 @@ ruff format --check cookbook/04_workflows/03_loop_execution
 ## Earlier results
 
 On 8 February 2026 both research examples timed out after 35 seconds. The earlier log had no result for the accumulation example.
+
+### loop_iterative_accumulation.py
+
+**Status:** PASS (local, 2026-12-25)
+
+**Description:** Forward the score across loop iterations.
+
+**Result:** The loop printed 35 to 45 and 45 to 55, then stopped. Verified with the development and demo interpreters with external connections blocked.
+
+---

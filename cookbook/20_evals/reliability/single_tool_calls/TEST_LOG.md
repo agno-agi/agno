@@ -31,3 +31,13 @@ These results predate the current examples. Paths have been updated to the curre
 **Description:** Two evaluations: factorial tool call check and multiply with argument validation (`expected_tool_call_arguments`). Both passed.
 
 ---
+
+### calculator.py
+
+**Status:** PASS (local, 2026-12-25)
+
+**Description:** Check the expected factorial tool call against scripted model responses.
+
+**Result:** Correct and incorrect arguments, a missing call and provider rejection followed separate paths. Verified with the development and demo interpreters with external connections blocked.
+
+---

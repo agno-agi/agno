@@ -229,3 +229,13 @@ These results predate the current examples. Paths have been updated to the curre
 **Result:** Shows agent "model" tokens and "eval_model" tokens separately in metrics.details with full breakdown.
 
 ---
+
+### accuracy_basic.py
+
+**Status:** PASS (local, 2026-12-25)
+
+**Description:** Replay the calculator grading example with controlled answers and evaluations.
+
+**Result:** The normal and low grades were reported. An unavailable judge or incomplete trial set did not produce a misleading average. Verified with the development and demo interpreters with external connections blocked.
+
+---

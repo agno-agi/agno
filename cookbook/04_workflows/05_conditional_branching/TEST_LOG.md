@@ -185,3 +185,13 @@ Generated: 2026-02-08 16:39:09
 **Result:** Executed successfully. Completed in 8.4s
 
 ---
+
+### selector_types.py
+
+**Status:** PASS (local, 2026-12-25)
+
+**Description:** Select a label by name, object, list and group.
+
+**Result:** The individual modes printed the title or price. Both multi-step selections returned the combined label. Verified with the development and demo interpreters with external connections blocked.
+
+---

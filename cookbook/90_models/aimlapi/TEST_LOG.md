@@ -67,3 +67,13 @@ Each script imported without side effects and ran twice in isolated development 
 **Description:** Imported the script and used scripted replies in isolated development and demo interpreters. Both environments loaded the provider adapter. Intercepted SDK requests in the demo environment confirmed JSON object mode. A simulated HTTP 404 propagated.
 
 **Result:** A valid movie script printed as JSON. Incomplete fields and simulated model failures raised errors. Live model access and provider behavior remain unverified.
+
+### basic.py
+
+**Status:** PASS (local, 2026-12-25)
+
+**Description:** Check synchronous and asynchronous calls with and without buffering.
+
+**Result:** All four calls used the expected provider host and model ID and printed the simulated completion. Hosted model availability remains unverified. Verified with the development and demo interpreters with external connections blocked.
+
+---

@@ -67,3 +67,13 @@ Imported without API keys and ran the following examples twice in both environme
 **Result:** Two approvals produced one lookup. Declining immediately made no lookup. After an approved call the next rejection withheld the cached result from the second response.
 
 ---
+
+### library_toolkit.py
+
+**Status:** PASS (local, 2026-12-25)
+
+**Description:** Request counts for two titles with the same toolkit.
+
+**Result:** The simulated tool requests used the synchronous lookup first and the asynchronous lookup second. Verified with the development and demo interpreters with external connections blocked.
+
+---

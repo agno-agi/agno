@@ -37,3 +37,13 @@ ruff format --check cookbook/04_workflows/02_conditional_execution
 ## Earlier results
 
 The 8 February 2026 runs of `condition_basic.py` and `condition_with_else.py` timed out after 35 seconds. The other two scripts failed because `exa_py` was missing.
+
+### conditional_delivery.py
+
+**Status:** PASS (local, 2026-12-25)
+
+**Description:** Compare pickup and delivery at two order values.
+
+**Result:** Only the higher-value pickup required a signature. The second order printed the delivery estimate. Verified with the development and demo interpreters with external connections blocked.
+
+---

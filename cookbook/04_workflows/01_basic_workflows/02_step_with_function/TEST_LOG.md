@@ -67,3 +67,13 @@ The commands below identify the runs replayed from the repository root. Each scr
 **Description:** Runs step_with_function.py and validates expected behavior.
 
 ---
+
+### step_with_function.py
+
+**Status:** PASS (local, 2026-12-25)
+
+**Description:** Run the teaching plan in sync, stream and async modes.
+
+**Result:** All modes passed the research notes to the model and printed its simulated response. Verified with the development and demo interpreters with external connections blocked.
+
+---

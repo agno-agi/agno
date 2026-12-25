@@ -109,3 +109,13 @@ The development and demo environments used isolated directories with network acc
 **Description:** Runs workflow_with_session_metrics.py and validates expected behavior.
 
 ---
+
+### workflow_using_steps.py
+
+**Status:** PASS (local, 2026-12-25)
+
+**Description:** Execute the checklist group synchronously and asynchronously.
+
+**Result:** Both modes returned three checkboxes with the repeated task present once. Verified with the development and demo interpreters with external connections blocked.
+
+---

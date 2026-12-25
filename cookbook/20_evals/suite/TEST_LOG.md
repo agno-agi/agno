@@ -128,3 +128,13 @@ Re-run with `?background=true` on `POST /eval-suites/math-tutor-quality/runs`: i
 **Result:** Both cases listed. Repeated after the runner cleanup. Both answers improved and the link score increased by one in each case. No hosted model was called.
 
 ---
+
+### suite_basic.py
+
+**Status:** PASS (local, 2026-12-25)
+
+**Description:** List, select and run cases with scripted replies and JSON reports.
+
+**Result:** The smoke and complete suite passed. An omitted tool, negative grade, failed answer and missing grade each returned a failure code. Verified with the development and demo interpreters with external connections blocked.
+
+---
