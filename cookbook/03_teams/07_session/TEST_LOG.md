@@ -1,5 +1,13 @@
 # Validation run 2026-02-15T01:01:12
 
+### persistent_session.py · 2026-12-25
+
+**Status:** PASS offline
+
+**Description:** Ran `python cookbook/03_teams/07_session/persistent_session.py` with scripted model responses and a temporary SQLite database in place of PostgreSQL in the development and demo environments.
+
+**Result:** Both sessions saved four messages with direct answers and five with a delegated lookup. Only the second leader received Neptune on the follow-up. Neither used a previous provider response ID. PostgreSQL and live model behavior remain unverified.
+
 ## 25 December 2026 · Offline team checks
 
 Both development and demo interpreters imported each script with no credentials, output or working-directory changes. Network access was blocked. Model responses came from local HTTP fixtures. Live provider behavior and usage remain unverified.

@@ -1,5 +1,18 @@
 # Team sessions
 
+## Compare stored messages with history in the prompt
+
+[Team history](persistent_session.py) runs the same conversation twice. In the first session the leader sees only the new question. In the second the leader gets up to three previous runs. Both sessions save messages in PostgreSQL. Delegating a fact lookup to the astronomer can add a tool message.
+
+Use a disposable PostgreSQL database and set `OPENAI_API_KEY`. Requests from the leader and member can incur charges. The default database is the [local PostgreSQL container](../../scripts/run_pgvector.sh) on port 5532. To use a different database, set `TEAM_DB_URL` privately. Each execution uses fresh session IDs and leaves the conversations in the database.
+
+```bash
+uv pip install -e libs/agno openai sqlalchemy "psycopg[binary]"
+python cookbook/03_teams/07_session/persistent_session.py
+```
+
+Look for a nonzero saved message count in both sessions. The second follow-up should name Neptune. Change the planet and check which reply follows the change.
+
 ## Find an earlier trip
 
 The [session search](search_past_sessions.py) example uses the team leader to look up a travel note. It stores the sessions in memory for one run. Set `OPENAI_API_KEY` first. Model requests can incur charges.
@@ -20,7 +33,7 @@ The team leader handles the lookup directly. Look for a search and a read for Ma
 
 - chat_history.py - Demonstrates chat history.
 - nested_team_history_to_members.py - Nested sub-team receives its own history via add_team_history_to_members.
-- persistent_session.py - Demonstrates persistent session.
+- persistent_session.py - Compare history in storage and in the next prompt.
 - search_past_sessions.py - Search and read previous team sessions (two-step pattern).
 - share_session_with_agent.py - Demonstrates share session with agent.
 
