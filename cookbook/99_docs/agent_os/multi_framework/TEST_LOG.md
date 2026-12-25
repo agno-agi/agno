@@ -1,5 +1,15 @@
 # Multi-framework guide test log
 
+### claude_shipping.py · 2026-12-25
+
+**Status:** PASS (offline)
+
+**Description:** Ran `python cookbook/99_docs/agent_os/multi_framework/claude_shipping.py` with the Claude SDK client replaced before startup. Used the actual SDK options and result messages in development and demo, then repeated with the documented SDK version 0.2.165.
+
+**Result:** Import without credentials created no files. The request used an empty temporary directory, disabled built-in tools and requested an object with fee and explanation. A simulated $100 order returned $0 twice. A copy with a $99 subtotal returned $5. Missing fields, unstructured text, an incorrect fee and a failed run all stopped before printing a quote. No Claude process or provider request ran.
+
+---
+
 ### support_tools.py · 2026-12-25
 
 **Status:** PASS offline

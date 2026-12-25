@@ -65,3 +65,14 @@ python cookbook/99_docs/agent_os/multi_framework/claude_support.py
 ```
 
 Repeat the first ticket request above with a fresh session ID. Look for a reply based on the supplied order details and a completion event. Built-in tools are disabled. Try a follow-up in the same session before stopping with Ctrl+C.
+
+## Validate a shipping quote with Claude
+
+[Claude shipping](claude_shipping.py) uses no built-in tools and needs no server. From the repository root, use a Python 3.12 environment with a Claude login or `ANTHROPIC_API_KEY`. This makes a paid request. Keep the sample order fictional. The script uses an empty temporary working directory. The Claude SDK can retain its own local session data.
+
+```bash
+uv pip install -e libs/agno 'claude-agent-sdk==0.2.165'
+python cookbook/99_docs/agent_os/multi_framework/claude_shipping.py
+```
+
+Look for a zero-dollar fee and an explanation. Change `subtotal` to `99` to check the five-dollar rate. The script verifies the run status, checks that the response is a `ShippingAnswer` and compares its fee with the shipping rule. The [structured output guide](https://docs.agno.com/agent-os/multi-framework/structured-output) also shows how to use a schema over HTTP.
