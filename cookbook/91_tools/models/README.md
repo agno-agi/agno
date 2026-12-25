@@ -5,14 +5,28 @@ Cookbook examples for this tools subsection.
 | Example | Toolkit | What it shows |
 |:--------|:--------|:--------------|
 | `aimlapi_tools.py` | `AIMLAPITools` | Image, speech and transcription on AI/ML API through one agent; a second agent that makes a short video. Set `AIMLAPI_API_KEY`. |
-| `azure_openai_tools.py` | `AzureOpenAITools` | Image generation on Azure OpenAI. |
-| `gemini_image_generation.py` | `GeminiTools` | Image generation with Imagen. |
-| `gemini_video_generation.py` | `GeminiTools` | Video generation with Veo (Vertex AI). |
-| `morph.py` | `MorphTools` | Fast code edits with Morph. |
-| `nebius_tools.py` | `NebiusTools` | Image generation on Nebius Token Factory. |
+| `azure_openai_tools.py` | `AzureOpenAITools` | Historical Azure DALL-E example. The supported deployments are retired. |
+| `gemini_image_generation.py` | `GeminiTools` | Historical Imagen example. The default endpoint is retired. |
+| [gemini_video_generation.py](gemini_video_generation.py) | `GeminiTools` | Video generation with Veo (Vertex AI). |
+| [morph.py](morph.py) | `MorphTools` | Fast code edits with Morph. |
+| `nebius_tools.py` | `NebiusTools` | Historical example. The hosted image service was discontinued. |
 | [openai_tools.py](openai_tools.py) | `OpenAITools` | Transcribe a recording or generate an image. |
 
 ## Run from the repository root
+
+### Review a Morph edit
+
+Install `agno openai`. Run [morph.py](morph.py) without a flag to see the
+sample. Set `OPENAI_API_KEY` and `MORPH_API_KEY` to send that sample to both
+providers. Requests can incur charges.
+
+```bash
+.venvs/demo/bin/python cookbook/91_tools/models/morph.py --apply
+```
+
+Look for type hints and `sum(values)` in the printed diff. Only the host
+chooses the temporary file path. The script never runs the edited code.
+The sample and Morph backup disappear when the temporary directory closes.
 
 ### Choose one OpenAI media tool
 

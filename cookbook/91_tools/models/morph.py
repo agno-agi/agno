@@ -1,79 +1,78 @@
-"""
-Simple example showing Morph Fast Apply with file creation and editing.
-"""
+"""Show how a single Morph edit changes a temporary Python file."""
 
+import argparse
+import os
+from difflib import unified_diff
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIChat
-from agno.tools.models.morph import MorphTools
+from agno.tools import tool
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-
-def create_sample_file():
-    """Create a simple Python file in tmp directory for testing"""
-    # Create tmp directory if it doesn't exist
-    tmp_dir = Path("tmp")
-    tmp_dir.mkdir(exist_ok=True)
-
-    # Create a simple Python file
-    sample_file = tmp_dir / "calculator.py"
-
-    sample_code = """
-def add(a, b):
-    return a + b
-
-def multiply(x, y):
-    result = x * y
+original = """\
+def total(values):
+    result = 0
+    for value in values:
+        result += value
     return result
-
-class Calculator:
-    def __init__(self):
-        self.history = []
-    
-    def calculate(self, operation, a, b):
-        if operation == "add":
-            result = add(a, b)
-        elif operation == "multiply":
-            result = multiply(a, b)
-        else:
-            result = None
-        return result
 """
 
-    with open(sample_file, "w") as f:
-        f.write(sample_code)
-
-    return str(sample_file)
-
-
-def main():
-    target_file = create_sample_file()
-
-    code_editor = Agent(
-        model=OpenAIChat(id="gpt-5.6-luna"),
-        tools=[MorphTools(model="morph-v3-large")],
-        markdown=True,
-    )
-
-    # Request to improve the code
-    improvement_request = f"""
-        Please improve the Python code in "{target_file}" by adding:
-
-        1. Type hints for all functions and methods
-        2. Docstrings for all functions and the Calculator class
-        3. Error handling and input validation
-    """  # <-- Or directly provide the code here
-
-    code_editor.print_response(improvement_request)
-
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--apply",
+        action="store_true",
+        help="Send the sample to OpenAI and Morph. Charges may apply.",
+    )
+    if not parser.parse_args().apply:
+        print(original)
+        parser.print_help()
+        raise SystemExit
+
+    if not os.getenv("OPENAI_API_KEY") or not os.getenv("MORPH_API_KEY"):
+        raise SystemExit("Set OPENAI_API_KEY and MORPH_API_KEY to apply the edit.")
+
+    from agno.tools.models.morph import MorphTools
+
+    editor = MorphTools(model="morph-v3-large")
+    with TemporaryDirectory() as folder:
+        target = Path(folder) / "totals.py"
+        target.write_text(original, encoding="utf-8")
+
+        # Only the host chooses the file. The agent supplies the edit.
+        @tool(stop_after_tool_call=True)
+        def edit_sample(instructions: str, code_edit: str) -> str:
+            """Apply one update to the sample function using Morph Fast Apply."""
+            return editor.edit_file(str(target), instructions, code_edit)
+
+        agent = Agent(
+            model="openai:gpt-6.1-terra",
+            tools=[edit_sample],
+            tool_choice="required",
+            tool_call_limit=1,
+            instructions="""\
+Use edit_sample once. Describe the change and provide the updated function.
+Keep the function name and preserve its behavior for integer lists.""",
+        )
+        answer = agent.run(
+            f"Add type hints and a docstring, then replace the loop with sum.\n{original}"
+        )
+        answer.raise_for_status()
+        updated = target.read_text(encoding="utf-8")
+        if not updated.strip() or updated == original:
+            raise SystemExit(
+                "Morph returned no change. Check the tool result and credentials."
+            )
+
+        # Review the diff without executing the returned code.
+        print(
+            "\n".join(
+                unified_diff(
+                    original.splitlines(),
+                    updated.splitlines(),
+                    fromfile="before",
+                    tofile="after",
+                    lineterm="",
+                )
+            )
+        )

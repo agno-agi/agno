@@ -1,5 +1,30 @@
 # Test Log
 
+## 25 December 2026 · Model toolkits
+
+### [morph.py](morph.py)
+
+**Status:** PASS offline in the development and demo environments.
+
+**Description:** Intercepted OpenAI and Morph requests under a network guard.
+Applied a scripted edit to a temporary function and inspected the diff.
+
+**Result:** The tool accepted editing instructions and code only. No existing
+file changed. The temporary folder closed after the run. Empty and unchanged
+replies and a model rejection stopped the example. Returned code was never run.
+
+### [gemini_video_generation.py](gemini_video_generation.py)
+
+**Status:** PASS for configuration and failure handling only.
+
+**Description:** Both interpreters used a simulated Vertex AI client with
+an empty result or a service error. The guard blocked network access.
+
+**Result:** Only the video tool appeared. The selected model, location,
+project and prompt enhancement reached the fixture. Missing setup, an empty
+result and service errors stopped the example. No media was generated,
+downloaded or played. The hosted deployment was not verified.
+
 ## 24 December 2026
 
 Ran both environments with scripted responses and placeholder bytes. Each path ran twice and handled a simulated failure. No live providers, media generation or playback.
