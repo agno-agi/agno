@@ -21,6 +21,21 @@ files or search queries can reach external providers. Use only public topics
 with the research tools. The SQLite examples keep sessions and tool results
 under `tmp/`. Start in a clean working directory and protect these files.
 
+## Try a follow-up
+
+For [basic.py](basic.py), use a test workspace and set `SLACK_TOKEN`,
+`SLACK_SIGNING_SECRET` and `OPENAI_API_KEY` in the server terminal.
+Starting the server connects to Slack. Messages can trigger paid model
+calls and send real replies. Session history uses `tmp/slack_basic.db`.
+
+```bash
+.venvs/demo/bin/python cookbook/05_agent_os/17_slack/basic.py
+```
+
+Send “My project is Cedar” in a direct message. Ask for the project name
+in the same thread, then compare a new thread. Stop with Ctrl+C. If using
+Uvicorn directly, start this example with `--factory`.
+
 ## Files
 
 | File | What it teaches |

@@ -1,5 +1,21 @@
 # Test Log: 17_slack
 
+## 25 December 2026 · Local HTTP checks
+
+Ran in the demo and development environments with fresh temporary state. Invoked each script with Uvicorn startup intercepted, then exercised the FastAPI app in process. Outbound connections were blocked. Provider replies and external clients used fixtures.
+
+### basic.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/05_agent_os/17_slack/basic.py` with the setup in the README. Send a signed direct message and a follow-up with the same thread timestamp.
+
+**Result:** The route rejected an invalid signature. The Slack SDK received simulated reply calls and the second model request retained context. Missing credentials stopped startup. No workspace connection.
+
+---
+
+## Earlier workspace checks
+
 Tested on 2026-11-12 against a real Slack workspace, with a development Slack app
 reached through a cloudflared tunnel, `slack_bolt` 1.30 and `slack_sdk` 3.43.
 
