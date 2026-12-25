@@ -1,21 +1,7 @@
-"""
-Bring Your Own Provider
-=======================
-A provider is a `FinanceProvider` subclass that declares which capabilities
-it serves and returns the normalized dataclasses from `agno.tools.finance`.
-FinanceTools registers only the tools the provider declares, serializes the
-dataclasses to JSON, and turns any `FinanceProviderError` into a clean
-`{"error": ...}` payload for the model.
+"""Look up fictional closing prices with a provider that runs locally."""
 
-This example wraps an internal price table (a dict here; a database, a
-data lake or a broker API in real life). It serves `get_quote` and
-`search_symbols` only, and registers itself under the id "internal" so it
-can also be selected by id with `FinanceTools(provider="internal")`.
-"""
+from argparse import ArgumentParser
 
-from typing import List
-
-from agno.agent import Agent
 from agno.tools.finance import (
     FinanceProvider,
     FinanceProviderError,
@@ -26,67 +12,73 @@ from agno.tools.finance import (
     register_provider,
 )
 
-# ---------------------------------------------------------------------------
-# A tiny in-house data source
-# ---------------------------------------------------------------------------
+# Company, closing price and previous close for a single sample day.
 PRICES = {
-    "ACME": {"name": "Acme Robotics", "price": 41.25, "previous_close": 40.10},
-    "GLOBX": {"name": "Globex Corporation", "price": 128.4, "previous_close": 130.0},
+    "ACME": ("Acme Robotics", 41.25, 40.10),
+    "GLOBX": ("Globex Corporation", 128.40, 130.00),
 }
 
 
 class InternalPrices(FinanceProvider):
     id = "internal"
-    name = "Internal price table"
+    name = "Fictional closing prices"
     capabilities = frozenset({"get_quote", "search_symbols"})
 
     def status(self) -> ProviderStatus:
         return ProviderStatus(ok=True, detail=f"{len(PRICES)} symbols loaded")
 
-    def search_symbols(self, query: str, limit: int = 5) -> List[SymbolMatch]:
-        needle = query.lower()
-        hits = [
-            SymbolMatch(
-                symbol=symbol, name=row["name"], exchange="INTERNAL", type="EQUITY"
-            )
-            for symbol, row in PRICES.items()
-            if needle in symbol.lower() or needle in row["name"].lower()
+    def search_symbols(self, query: str, limit: int = 5) -> list[SymbolMatch]:
+        matches = [
+            SymbolMatch(symbol=symbol, name=name, exchange="INTERNAL", type="EQUITY")
+            for symbol, (name, _, _) in PRICES.items()
+            if query.lower() in f"{symbol} {name}".lower()
         ]
-        return hits[:limit]
+        return matches[:limit]
 
     def get_quote(self, symbol: str) -> Quote:
-        row = PRICES.get(symbol)
-        if row is None:
-            raise FinanceProviderError(f"{symbol} is not in the internal price table")
-        change = round(row["price"] - row["previous_close"], 4)
+        if symbol not in PRICES:
+            raise FinanceProviderError(f"Unknown sample symbol: {symbol}")
+        name, price, previous = PRICES[symbol]
+        change = round(price - previous, 2)
         return Quote(
             symbol=symbol,
-            name=row["name"],
-            price=row["price"],
-            previous_close=row["previous_close"],
+            name=name,
+            price=price,
+            previous_close=previous,
             change=change,
-            change_percent=round(change / row["previous_close"] * 100, 4),
+            change_percent=round(change / previous * 100, 2),
             currency="USD",
-            as_of="2026-08-18T16:00:00+00:00",
+            as_of="2026-08-18T20:00:00+00:00",
         )
 
 
-register_provider("internal", InternalPrices)
-
-# ---------------------------------------------------------------------------
-# Create the Agent
-# ---------------------------------------------------------------------------
-agent = Agent(
-    name="Desk Agent",
-    model="openai:gpt-5.6",
-    tools=[FinanceTools(provider=InternalPrices())],
-    instructions="Answer from the internal price table only. If a symbol is unknown, say so.",
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run the Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    print(FinanceTools(provider="internal"))
-    agent.print_response("How did Acme and Globex close today?", stream=True)
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--summarize", action="store_true", help="Send the fictional quotes to OpenAI."
+    )
+    args = parser.parse_args()
+
+    register_provider(InternalPrices.id, InternalPrices)
+    finance = FinanceTools(provider="internal")
+    print("Available tools:", finance.registered_tools)
+    print(finance.search_symbols("Acme"))
+    print(finance.get_quote("ACME"))
+    print(finance.get_quote("GLOBX"))
+
+    if args.summarize:
+        from agno.agent import Agent
+
+        agent = Agent(
+            model="openai:gpt-6.1-terra",
+            tools=[finance],
+            instructions="""\
+Use only the fictional closing prices. Include the date and change for each stock.
+If the table does not have a symbol, say so.
+""",
+        )
+        result = agent.run("How did Acme and Globex close on the sample day?")
+        result.raise_for_status()
+        if not result.tools:
+            raise RuntimeError("The agent skipped the sample table.")
+        print(result.content)

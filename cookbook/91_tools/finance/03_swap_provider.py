@@ -1,60 +1,49 @@
-"""
-Swap the Provider, Keep the Agent
-=================================
-The point of FinanceTools: the agent is written once against a fixed tool
-surface, and the data provider is a configuration choice.
+"""Compare two providers with the same agent settings and question."""
 
-Three ways to pick a provider:
-1. `FinanceTools()`                                 -> YFinance() (default, no key)
-2. `FinanceTools(provider=FinancialDatasets())`     -> a provider instance (recommended)
-3. `FinanceTools(provider="financial_datasets")`    -> registered id, for env/config-driven setups
-
-This example builds the same agent for each configured provider and runs the
-same prompt, so you can compare answers side by side.
-
-Run:
-    python cookbook/91_tools/finance/03_swap_provider.py            # yfinance only
-    FINANCIAL_DATASETS_API_KEY=... python cookbook/91_tools/finance/03_swap_provider.py
-"""
-
+import json
+from argparse import ArgumentParser
 from os import getenv
 
 from agno.agent import Agent
-from agno.tools.finance import FinanceTools
+from agno.tools.finance import FinanceProvider, FinanceTools
 from agno.tools.finance.providers import FinancialDatasets, YFinance
 
-# ---------------------------------------------------------------------------
-# Providers to compare (financialdatasets.ai only when a key is present)
-# ---------------------------------------------------------------------------
-providers = [YFinance()]
-if getenv("FINANCIAL_DATASETS_API_KEY"):
-    providers.append(FinancialDatasets())
 
-INSTRUCTIONS = [
-    "Lead with the answer, then show the evidence.",
-    "State the ticker, currency and the as-of time of the data you used.",
-]
-
-# ---------------------------------------------------------------------------
-# Create one agent per provider - the agent code is identical
-# ---------------------------------------------------------------------------
-agents = [
-    Agent(
-        name=f"Finance Agent ({provider.id})",
-        model="openai:gpt-5.6",
-        tools=[FinanceTools(provider=provider)],
-        instructions=INSTRUCTIONS,
-        markdown=True,
+def show_snapshot(provider: FinanceProvider) -> None:
+    finance = FinanceTools(
+        provider=provider, include_tools=["get_quote", "get_key_metrics"]
     )
-    for provider in providers
-]
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        tools=[finance],
+        tool_call_limit=2,
+        instructions="""\
+Use the quote and key metrics. State the source, ticker, currency and timestamps.
+Mark missing data as unavailable and surface any provider error.
+""",
+    )
+    print("Provider:", provider.name)
+    result = agent.run("Show AAPL's latest price, P/E ratio and market cap.")
+    result.raise_for_status()
+    if not result.tools:
+        raise RuntimeError("The agent skipped the snapshot lookup.")
+    for call in result.tools:
+        if call.tool_call_error or not call.result:
+            raise RuntimeError(f"{call.tool_name} failed.")
+        if error := json.loads(call.result).get("error"):
+            raise RuntimeError(f"{call.tool_name}: {error}")
+    print(result.content)
 
-# ---------------------------------------------------------------------------
-# Run the same prompt through each
-# ---------------------------------------------------------------------------
+
 if __name__ == "__main__":
-    for provider, agent in zip(providers, agents):
-        print(f"\n===== {provider.name} | status: {provider.status()} =====\n")
-        agent.print_response(
-            "What is Apple's current price, P/E and market cap?", stream=True
-        )
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--compare", action="store_true", help="Also use Financial Datasets credits."
+    )
+    args = parser.parse_args()
+    if args.compare and not getenv("FINANCIAL_DATASETS_API_KEY"):
+        parser.error("Set FINANCIAL_DATASETS_API_KEY to compare providers.")
+
+    show_snapshot(YFinance())
+    if args.compare:
+        show_snapshot(FinancialDatasets())

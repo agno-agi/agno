@@ -1,44 +1,38 @@
-"""
-FinanceTools with financialdatasets.ai
-======================================
-Same agent as 01_market_brief.py, different data provider.
+"""Read a quarterly income statement with the Financial Datasets provider."""
 
-financialdatasets.ai is a structured, real-time market data API built for
-agents (statements, metrics, filings, insider trades, news). Swap it in with
-`provider=FinancialDatasets()` (or the shorthand `provider="financial_datasets"`);
-the tool names and JSON shapes the agent sees do not change.
-
-The provider does not offer symbol search or analyst consensus, so those two
-tools are simply not registered. Everything else is served from the API.
-
-Setup:
-    export FINANCIAL_DATASETS_API_KEY=...   # requests cost credits: https://financialdatasets.ai/pricing
-"""
+import json
+from os import getenv
 
 from agno.agent import Agent
 from agno.tools.finance import FinanceTools
 from agno.tools.finance.providers import FinancialDatasets
 
-# ---------------------------------------------------------------------------
-# Create the Agent
-# ---------------------------------------------------------------------------
-finance_tools = FinanceTools(provider=FinancialDatasets(), all=True)
-
-agent = Agent(
-    name="Finance Agent",
-    model="openai:gpt-5.6",
-    tools=[finance_tools],
-    instructions="Lead with the answer, then show the evidence. Cite the reporting period for any statement figures.",
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run the Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    print("Provider status:", finance_tools.status())
-    print("Registered tools:", finance_tools.registered_tools)
-    agent.print_response(
-        "Give me a market brief on NVIDIA, including last quarter's revenue and net margin.",
-        stream=True,
+    if not getenv("FINANCIAL_DATASETS_API_KEY"):
+        raise SystemExit("Set FINANCIAL_DATASETS_API_KEY. Data requests use credits.")
+
+    finance = FinanceTools(provider=FinancialDatasets(), all=True)
+    print("Provider configuration:", finance.status())
+    print("Available tools:", finance.registered_tools)
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        tools=[finance],
+        tool_call_limit=2,
+        instructions="""\
+Use get_financials with the latest quarterly income statement.
+Show the period and currency. Compute net margin only if both figures are available.
+Report missing figures and provider errors instead of guessing.
+""",
     )
+    result = agent.run(
+        "Summarize NVDA's latest quarterly revenue, net income and net margin."
+    )
+    result.raise_for_status()
+    if not result.tools:
+        raise RuntimeError("The agent skipped the statement lookup.")
+    for call in result.tools:
+        if call.tool_call_error or not call.result:
+            raise RuntimeError(f"{call.tool_name} failed.")
+        if error := json.loads(call.result).get("error"):
+            raise RuntimeError(f"{call.tool_name}: {error}")
+    print(result.content)
