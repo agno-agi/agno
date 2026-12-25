@@ -1,5 +1,15 @@
 # Documentation guide runs
 
+### SDK, Knowledge, teams, workflows and search · 25 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Checked the index at documentation revision `d523a641af` and in a temporary export containing the proposed guide changes. Compared primary examples with their source scripts, then checked internal links and headings on the 70 updated pages.
+
+**Result:** Added 22 guides and 33 links. Both indexes resolved 3,052 pages to 2,081 distinct paths. The guide pages supplied the links directly. All 1,788 primary examples matched their sources. No new unresolved internal references appeared. The full site build remains unverified.
+
+---
+
 ### Agents, context, learning and vector stores · 25 December 2026
 
 **Status:** PASS (offline)

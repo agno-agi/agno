@@ -836,6 +836,32 @@
   "examples/tools/mcp/parallel": [
     "cookbook/91_tools/mcp/parallel.py"
   ],
+  "features/sdk/agents": [
+    "cookbook/99_docs/sdk/conversation.py",
+    "cookbook/99_docs/sdk/meeting_notes.py",
+    "cookbook/99_docs/sdk/stream_notes.py"
+  ],
+  "features/sdk/filesystem": [
+    "cookbook/99_docs/sdk/notes.py"
+  ],
+  "features/sdk/knowledge": [
+    "cookbook/99_docs/sdk/trial_policy.py"
+  ],
+  "features/sdk/memory-and-learning": [
+    "cookbook/99_docs/sdk/memory.py"
+  ],
+  "features/sdk/overview": [
+    "cookbook/99_docs/sdk/extract.py",
+    "cookbook/99_docs/sdk/serve.py"
+  ],
+  "features/sdk/teams": [
+    "cookbook/99_docs/sdk/async_review.py",
+    "cookbook/99_docs/sdk/member_responses.py",
+    "cookbook/99_docs/sdk/review_team.py"
+  ],
+  "features/sdk/workflows": [
+    "cookbook/99_docs/sdk/summarize_logs.py"
+  ],
   "guardrails/included/openai-moderation": [
     "cookbook/02_agents/08_guardrails/openai_moderation.py",
     "cookbook/03_teams/18_guardrails/openai_moderation.py"
@@ -1065,14 +1091,41 @@
   "knowledge/concepts/chunking/fixed-size-chunking": [
     "cookbook/11_knowledge/02_building_blocks/01_chunking_strategies.py"
   ],
+  "knowledge/concepts/chunking/markdown-chunking": [
+    "cookbook/11_knowledge/05_integrations/readers/05_markdown.py"
+  ],
   "knowledge/concepts/chunking/overview": [
     "cookbook/11_knowledge/02_building_blocks/01_chunking_strategies.py"
   ],
   "knowledge/concepts/chunking/recursive-chunking": [
     "cookbook/11_knowledge/02_building_blocks/01_chunking_strategies.py"
   ],
+  "knowledge/concepts/chunking/semantic-chunking": [
+    "cookbook/11_knowledge/05_integrations/readers/04_pdf.py"
+  ],
+  "knowledge/concepts/content-types": [
+    "cookbook/11_knowledge/05_integrations/readers/04_pdf.py"
+  ],
+  "knowledge/concepts/readers/docling-reader": [
+    "cookbook/11_knowledge/05_integrations/readers/04_pdf.py"
+  ],
+  "knowledge/concepts/readers/llms-txt-reader": [
+    "cookbook/11_knowledge/05_integrations/readers/06_llms_txt.py"
+  ],
+  "knowledge/concepts/readers/markdown-reader": [
+    "cookbook/11_knowledge/05_integrations/readers/05_markdown.py"
+  ],
+  "knowledge/concepts/readers/pdf-reader": [
+    "cookbook/11_knowledge/05_integrations/readers/04_pdf.py"
+  ],
+  "knowledge/concepts/readers/youtube-reader": [
+    "cookbook/11_knowledge/05_integrations/readers/07_youtube.py"
+  ],
   "knowledge/concepts/search-and-retrieval/agentic-rag": [
     "cookbook/11_knowledge/02_building_blocks/07_knowledge_level_reranking.py"
+  ],
+  "knowledge/concepts/search-and-retrieval/custom-retriever": [
+    "cookbook/11_knowledge/04_advanced/08_qdrant_retriever.py"
   ],
   "knowledge/concepts/search-and-retrieval/overview": [
     "cookbook/11_knowledge/05_integrations/rag/recipe_search.py"
@@ -1089,6 +1142,9 @@
     "cookbook/11_knowledge/06_docs_knowledge/07_full_page.py",
     "cookbook/11_knowledge/06_docs_knowledge/10_page_context.py",
     "cookbook/11_knowledge/06_docs_knowledge/11_shared_tools.py"
+  ],
+  "knowledge/quickstart": [
+    "cookbook/11_knowledge/01_getting_started/04_gemini_knowledge.py"
   ],
   "knowledge/vector-stores/cassandra/overview": [
     "cookbook/11_knowledge/05_integrations/vector_dbs/23_cassandra.py"
@@ -2960,6 +3016,11 @@
   "run-cancellation/team-cancel-run": [
     "cookbook/03_teams/14_run_control/cancel_run.py"
   ],
+  "sdk/introduction": [
+    "cookbook/00_quickstart/agent_with_tools.py",
+    "cookbook/00_quickstart/multi_agent_team.py",
+    "cookbook/00_quickstart/sequential_workflow.py"
+  ],
   "sdk/setup": [
     "cookbook/99_docs/sorting_hat.py",
     "cookbook/99_docs/workbench.py"
@@ -3057,7 +3118,17 @@
     "cookbook/03_teams/21_state/change_state_on_run.py"
   ],
   "state/team/overview": [
-    "cookbook/03_teams/21_state/overwrite_stored_session_state.py"
+    "cookbook/03_teams/21_state/agentic_session_state.py",
+    "cookbook/03_teams/21_state/change_state_on_run.py",
+    "cookbook/03_teams/21_state/nested_shared_state.py",
+    "cookbook/03_teams/21_state/overwrite_stored_session_state.py",
+    "cookbook/03_teams/21_state/state_sharing.py"
+  ],
+  "state/team/session-state-in-instructions": [
+    "cookbook/03_teams/21_state/change_state_on_run.py"
+  ],
+  "state/team/share-member-interactions": [
+    "cookbook/03_teams/21_state/state_sharing.py"
   ],
   "state/workflows/access-session-state-in-condition-evaluator-function": [
     "cookbook/04_workflows/06_advanced_concepts/session_state/state_in_condition.py"
@@ -3071,6 +3142,9 @@
   "teams/building-teams": [
     "cookbook/02_agents/04_tools/03_team_callable_members.py",
     "cookbook/03_teams/02_modes/coordinate/02_with_tools.py"
+  ],
+  "teams/debugging-teams": [
+    "cookbook/99_docs/teams/debug_team.py"
   ],
   "teams/delegation": [
     "cookbook/03_teams/02_modes/broadcast/01_basic.py",
@@ -3095,6 +3169,9 @@
   "teams/usage/streaming": [
     "cookbook/03_teams/02_modes/coordinate/02_with_tools.py",
     "cookbook/03_teams/08_streaming/team_streaming.py"
+  ],
+  "teams/usage/team-with-followup-suggestions": [
+    "cookbook/99_docs/teams/followup_suggestions.py"
   ],
   "tools/agent": [
     "cookbook/91_tools/hackernews_tools.py",
