@@ -284,6 +284,18 @@ an Agno `Function`. Direct Python calls go to the original callable.
 `MCPConfig(tools=[...])`, leaving a
 single client-visible tool.
 
+Try the memory toolkit in a separate terminal.
+
+```bash
+.venvs/demo/bin/python cookbook/05_agent_os/14_mcp/toolkit_tools.py
+```
+
+List tools at `http://127.0.0.1:7777/mcp`. Call `add_memory` with a sample
+preference, then `get_memories`. These calls need no model key. This local
+example has no authentication. Clients share the data in `tmp/mcp_toolkit.db`
+and can edit or delete it. Use synthetic data and stop the server with Ctrl+C.
+See [secure_mcp.py](./secure_mcp.py) before exposing a server to others.
+
 `toolkit_tools.py` passes a whole `Toolkit` instead of a single tool. AgentOS
 flattens it into one MCP tool per method -- `MemoryTools(enable_think=False,
 enable_analyze=False)` becomes `get_memories`, `add_memory`, `update_memory`,

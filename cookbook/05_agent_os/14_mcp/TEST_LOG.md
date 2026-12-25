@@ -1,5 +1,21 @@
 # Test Log: 14_mcp
 
+## Offline checks, 2026-12-25
+
+Development and demo Python both passed. Imports were silent with optional SDKs hidden. Direct launches reached loopback app factories with Uvicorn intercepted. All checks ran in temporary directories with networking blocked. No live services or model calls.
+
+### toolkit_tools.py
+
+**Status:** PASS
+
+**Description:** Called the actual FastMCP server through an in-memory client using a temporary SQLite database.
+
+**Result:** The four advertised tools added, listed, updated and deleted a sample preference. Client-supplied run_context failed validation.
+
+---
+
+## Earlier checks
+
 ### basic.py
 
 **Status:** PASS (offline, 24 December 2026)

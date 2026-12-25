@@ -168,6 +168,12 @@ starts, so the demo reads the finished task back with `aget_task`.
 
 ## Run the multi-agent topology
 
+The weather server needs `requests` and an OpenWeather key for geocoding and
+current conditions. It reports Celsius, so check the city and country when
+several places share a name. A lookup can use two service calls. Avoid HTTP
+debug logging because OpenWeather puts the key in the URL. Model and service
+calls can incur charges. The SQLite file `tmp/a2a_weather.db` persists locally.
+
 Start the services in this order, one terminal per command:
 
 ```bash

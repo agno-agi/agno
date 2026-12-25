@@ -1,89 +1,63 @@
 """
-Serve a toolkit as MCP tools
-============================
+Serve Memory Tools over MCP
+==========================
 
-Pass a Toolkit to MCPConfig.tools and AgentOS flattens it into one MCP tool per
-method, the way an agent takes it apart. MemoryTools becomes get_memories,
-add_memory, update_memory, and delete_memory.
+AgentOS exposes four memory operations from one toolkit. It supplies the
+RunContext and rejects attempts to pass that argument from a client.
 
-Every one of those methods declares `run_context: RunContext`. AgentOS keeps it
-out of the client-facing schema -- pydantic cannot describe a RunContext, so a
-visible one would stop the server from starting -- and fills it at call time
-with a context carrying the authenticated caller. A client cannot claim to be
-anyone else: the argument is not in the schema, and a value supplied for it is
-rejected.
+This local server has no authentication. All clients share the same memory.
+Use synthetic data. See secure_mcp.py before sharing a deployment.
 
-Who that caller is depends on the deployment. This example runs without an
-authorization layer, so the resolved caller is None and every client shares one
-memory bucket -- fine for a local lesson, wrong for anything shared. Add
-`AgentOS(authorization=True, ...)` and the JWT subject becomes the memory owner;
-see secure_mcp.py for the full configuration.
-
-Prerequisites: OPENAI_API_KEY
+Prerequisites: agno[mcp,os,sqlite], OPENAI_API_KEY only for model calls
 Run: .venvs/demo/bin/python cookbook/05_agent_os/14_mcp/toolkit_tools.py
-Try: connect an MCP client to http://localhost:7777/mcp and call add_memory
+Try: Connect an MCP client to http://127.0.0.1:7777/mcp and list the tools.
 """
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS, MCPConfig
-from agno.tools.memory import MemoryTools
+from fastapi import FastAPI
 
-# ---------------------------------------------------------------------------
-# Create Database
-# ---------------------------------------------------------------------------
 
-db = SqliteDb(
-    id="mcp-toolkit-db",
-    db_file="tmp/mcp_toolkit.db",
-)
+def app() -> FastAPI:
+    from agno.tools.memory import MemoryTools
 
-# ---------------------------------------------------------------------------
-# Create the toolkit
-# ---------------------------------------------------------------------------
+    db = SqliteDb(
+        id="mcp-toolkit-db",
+        db_file="tmp/mcp_toolkit.db",
+    )
 
-# think and analyze are left off: both accumulate into the run's session_state,
-# and an MCP tool call has no run behind it to accumulate into.
-memory_tools = MemoryTools(
-    db=db,
-    enable_think=False,
-    enable_analyze=False,
-)
+    # MCP tool calls have no agent session state for think or analyze.
+    memory_tools = MemoryTools(
+        db=db,
+        enable_think=False,
+        enable_analyze=False,
+    )
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-memory_agent = Agent(
-    id="memory-agent",
-    name="Memory Agent",
-    model=OpenAIResponses(id="gpt-5.6-luna"),
-    db=db,
-    tools=[memory_tools],
-    instructions="Remember what the user tells you, and recall it on request.",
-    add_history_to_context=True,
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Serve the toolkit as the whole MCP surface
-# ---------------------------------------------------------------------------
-
-agent_os = AgentOS(
-    id="mcp-toolkit-os",
-    description="AgentOS serving a memory toolkit as individual MCP tools.",
-    db=db,
-    agents=[memory_agent],
-    mcp=MCPConfig(
+    memory_agent = Agent(
+        id="memory-agent",
+        name="Memory Agent",
+        model="openai:gpt-6.1-terra",
+        db=db,
         tools=[memory_tools],
-    ),
-)
-app = agent_os.get_app()
+        instructions="Remember what the user tells you, and recall it on request.",
+        add_history_to_context=True,
+    )
 
-# ---------------------------------------------------------------------------
-# Run Toolkit AgentOS
-# ---------------------------------------------------------------------------
+    agent_os = AgentOS(
+        id="mcp-toolkit-os",
+        description="AgentOS serving a memory toolkit as individual MCP tools.",
+        db=db,
+        agents=[memory_agent],
+        mcp=MCPConfig(
+            tools=[memory_tools],
+        ),
+    )
+
+    return agent_os.get_app()
+
 
 if __name__ == "__main__":
-    agent_os.serve(app=app)
+    import uvicorn
+
+    uvicorn.run(app, factory=True, host="127.0.0.1", port=7777)

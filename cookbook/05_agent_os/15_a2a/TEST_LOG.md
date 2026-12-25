@@ -1,5 +1,21 @@
 # Test Log: 15_a2a
 
+## Offline checks, 2026-12-25
+
+Development and demo Python both passed. Imports were silent with optional SDKs hidden. Direct launches reached loopback app factories with Uvicorn intercepted. All checks ran in temporary directories with networking blocked. No live services or model calls.
+
+### multi_agent/weather_agent.py
+
+**Status:** PASS
+
+**Description:** Used intercepted requests and an in-process HTTP client for A2A card discovery. The older demo environment used a cached a2a-sdk 1.4.1 overlay.
+
+**Result:** The card advertised Weather Agent. Synthetic geocoding and metric weather succeeded. An empty key stopped startup. Missing locations, malformed data and provider errors returned safe results without exposing the key. No live provider or trip planned.
+
+---
+
+## Earlier checks
+
 ### basic.py
 
 **Status:** PASS (offline, 24 December 2026)

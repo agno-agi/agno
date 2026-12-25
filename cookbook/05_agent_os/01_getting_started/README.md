@@ -28,8 +28,11 @@ as `{ "data": [...], "meta": {...} }`.
 
 ## Prerequisites
 
-Set `OPENAI_API_KEY`. SQLite and Chroma run locally and require no external
-service.
+Set `OPENAI_API_KEY` for paid model calls and document embeddings.
+The server stores sessions and content metadata in `tmp/getting_started.db`
+and vectors in `tmp/getting_started_chroma`. Start it from the repository
+root to reuse both stores on restart. Use sample data on this local server.
+Stop it with Ctrl+C after the walkthrough.
 
 ## Run
 

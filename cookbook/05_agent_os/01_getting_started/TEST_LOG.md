@@ -1,5 +1,21 @@
 # Test Log: 01_getting_started
 
+## Offline checks, 2026-12-25
+
+Development and demo Python both passed. Imports were silent with optional SDKs hidden. Direct launches reached loopback app factories with Uvicorn intercepted. All checks ran in temporary directories with networking blocked. No live services or model calls.
+
+### full_os.py
+
+**Status:** PASS
+
+**Description:** Exercised the HTTP walkthrough against the in-process server with temporary SQLite, local Chroma and scripted responses.
+
+**Result:** Discovery, a regular response and a completed stream worked. SQLite retained two runs under one session. Chroma created its persistent store. No document upload or embedding.
+
+---
+
+## Earlier checks
+
 Tested on 2026-07-24 against Agno source commit
 `64129408633bb3f4837b2a09a0eb087eddbed86a`.
 
