@@ -1,185 +1,92 @@
-"""
-Custom Tools
-=============================
+"""See how Agno sends seven Python return types back to a model."""
 
-Demonstrates custom tools.
-"""
-
+import asyncio
+from argparse import ArgumentParser
 from dataclasses import dataclass
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIChat
 from pydantic import BaseModel
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
+
+class Guest(BaseModel):
+    name: str
+    city: str
 
 
-def dict_tool(name: str, age: int, city: str):
-    """
-    Return a dictionary with the name, age, and city of the person.
-    """
-    return {"name": name, "age": age, "city": city}
+@dataclass
+class Badge:
+    name: str
+    city: str
 
 
-def list_tool(items: list[str]):
-    """
-    Return a list of items.
-    """
-    return items
+def guest_details(name: str, city: str) -> dict[str, str]:
+    """Return the guest details as a dictionary."""
+    return {"name": name, "city": city}
 
 
-def set_tool(items: list[str]):
-    """
-    Return a set of items.
-    """
-    return set(items)
+def guest_list(names: list[str]) -> list[str]:
+    """Keep all guest names in order."""
+    return names
 
 
-def tuple_tool(name: str, age: int, city: str):
-    """
-    Return a tuple with the name, age, and city of the person.
-    """
-    return (name, age, city)
+def unique_names(names: list[str]) -> set[str]:
+    """Remove duplicate guest names."""
+    return set(names)
 
 
-def generator_tool(items: list[str]):
-    """
-    Return a generator of items.
-    """
-    for item in items:
-        yield item
-        yield " "
+def seating_pair(name: str, city: str) -> tuple[str, str]:
+    """Return a guest and city as a tuple."""
+    return name, city
 
 
-def pydantic_tool(name: str, age: int, city: str):
-    """
-    Return a Pydantic model with the name, age, and city of the person.
-    """
-
-    class CustomTool(BaseModel):
-        name: str
-        age: int
-        city: str
-
-    return CustomTool(name=name, age=age, city=city)
+def welcome(names: list[str]):
+    """Generate one greeting per guest."""
+    for name in names:
+        yield f"Welcome, {name}! "
 
 
-def data_class_tool(name: str, age: int, city: str):
-    """
-    Return a data class with the name, age, and city of the person.
-    """
-
-    @dataclass
-    class CustomTool:
-        name: str
-        age: int
-        city: str
-
-    return CustomTool(name=name, age=age, city=city)
+async def welcome_async(names: list[str]):
+    """Generate one greeting per guest asynchronously."""
+    for greeting in welcome(names):
+        yield greeting
 
 
-agent = Agent(
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    tools=[
-        dict_tool,
-        list_tool,
-        generator_tool,
-        pydantic_tool,
-        data_class_tool,
-        set_tool,
-        tuple_tool,
-    ],
-)
+def guest_record(name: str, city: str) -> Guest:
+    """Validate a guest as a Pydantic model."""
+    return Guest(name=name, city=city)
 
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
+
+def guest_badge(name: str, city: str) -> Badge:
+    """Create a guest badge as a dataclass."""
+    return Badge(name=name, city=city)
+
+
 if __name__ == "__main__":
-    agent.print_response("Call all the tools and make up interesting arguments")
-
-    # ---------------------------------------------------------------------------
-    # Async Variant
-    # ---------------------------------------------------------------------------
-
-    import asyncio
-    from dataclasses import dataclass
-
-    from agno.agent import Agent
-    from agno.models.openai import OpenAIChat
-    from pydantic import BaseModel
-
-    async def dict_tool(name: str, age: int, city: str):
-        """
-        Return a dictionary with the name, age, and city of the person.
-        """
-        return {"name": name, "age": age, "city": city}
-
-    async def list_tool(items: list[str]):
-        """
-        Return a list of items.
-        """
-        return items
-
-    async def set_tool(items: list[str]):
-        """
-        Return a set of items.
-        """
-        return set(items)
-
-    async def tuple_tool(name: str, age: int, city: str):
-        """
-        Return a tuple with the name, age, and city of the person.
-        """
-        return (name, age, city)
-
-    async def generator_tool(items: list[str]):
-        """
-        Return a generator of items.
-        """
-        for item in items:
-            yield item
-            yield " "
-
-    async def pydantic_tool(name: str, age: int, city: str):
-        """
-        Return a Pydantic model with the name, age, and city of the person.
-        """
-
-        class CustomTool(BaseModel):
-            name: str
-            age: int
-            city: str
-
-        return CustomTool(name=name, age=age, city=city)
-
-    async def data_class_tool(name: str, age: int, city: str):
-        """
-        Return a data class with the name, age, and city of the person.
-        """
-
-        @dataclass
-        class CustomTool:
-            name: str
-            age: int
-            city: str
-
-        return CustomTool(name=name, age=age, city=city)
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("--async", dest="use_async", action="store_true")
+    args = parser.parse_args()
 
     agent = Agent(
-        model=OpenAIChat(id="gpt-5.6-luna"),
+        model="openai:gpt-6.1-terra",
         tools=[
-            dict_tool,
-            list_tool,
-            generator_tool,
-            pydantic_tool,
-            data_class_tool,
-            set_tool,
-            tuple_tool,
+            guest_details,
+            guest_list,
+            unique_names,
+            seating_pair,
+            welcome_async if args.use_async else welcome,
+            guest_record,
+            guest_badge,
         ],
+        instructions="""\
+Call each tool once. Use the first guest for tools that take one name and city.
+Compare which results preserve duplicates and which keep the field names.
+""",
     )
-
-    asyncio.run(
-        agent.aprint_response("Call all the tools and make up interesting arguments")
-    )
+    prompt = "Check the guest list for Ada from London, Sam from Leeds and Ada from London again."
+    result = asyncio.run(agent.arun(prompt)) if args.use_async else agent.run(prompt)
+    result.raise_for_status()
+    if not result.tools:
+        raise RuntimeError("The agent skipped the guest tools.")
+    for call in result.tools:
+        print(call.tool_name, call.result)
+    print(result.content)

@@ -1,5 +1,22 @@
 # Test Log
 
+## 25 December 2026 · Offline local tools and injected settings
+
+Run from the repository root with `python cookbook/91_tools/<filename>`. Both development and demo imported each file in a fresh process without credentials or local files. The runs used isolated temporary state, synthetic credentials and intercepted SDK requests. All scripts surfaced a simulated model error and a skipped tool. Hacker News used fixture responses. No web data was fetched. Live provider access, charges and answer quality remain unverified.
+
+| Example | Status | Observed result |
+| --- | --- | --- |
+| [calculator_tools.py](calculator_tools.py) | PASS | Basic, exclusion and full modes exposed four, five and eight operations respectively. Both calculation paths yielded 2,500. |
+| [file_tools.py](file_tools.py) | PASS | Compared three filters in fresh temporary projects. Read both CSVs, matched the package text only when visible and confirmed no save, replace or delete tool reached the agent. |
+| [duckdb_tools.py](duckdb_tools.py) | PASS | Ran the fixed aggregate in DuckDB twice. Both runs returned three films and a mean of 8.5. |
+| [pandas_tools.py](pandas_tools.py) | PASS | Created a real DataFrame twice. The model received per-row totals, including the largest sale of 31,980 cents. |
+| [sql_tools.py](sql_tools.py) | PASS | Created, inspected and disposed of two temporary SQLite databases. Only list, describe and sample tools were exposed. Both titles reached the next request. |
+| [custom_tools.py](custom_tools.py) | PASS | Checked all seven result types in sync and async runs. The set removed duplicate names and both generators assembled all three greetings. |
+| [custom_tool_events.py](custom_tool_events.py) | PASS | Observed Ada’s event before the streamed response. An unknown ID produced no event and stopped the example with a clear error. |
+| [tool_calls_accesing_agent.py](tool_calls_accesing_agent.py) | PASS | Verified three default item requests, a one-item override, a missing item and an HTTP 503. Only titles and discussion links reached the next request. The model schema omitted the injected agent. |
+
+---
+
 ## 25 December 2026 · Service toolkits
 
 Development and demo checks ran with isolated temporary state and network

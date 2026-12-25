@@ -2,6 +2,53 @@
 
 Examples for using and creating tools in Agno.
 
+## Try a local tool
+
+Use an activated environment from the repository root. Install `agno openai`, set `OPENAI_API_KEY` and choose one example. The tools use sample data locally. The agent sends prompts and tool results to OpenAI and can incur charges.
+
+```bash
+python cookbook/91_tools/calculator_tools.py
+```
+
+- [Calculator](calculator_tools.py) prints the operations used to square the product of 10 and 5. Try `--mode full` to allow exponentiation, or `--mode exclude` to remove three advanced operations.
+- [Files](file_tools.py) gives the agent four read and search tools over a temporary sample project. Compare the default listing with `--show packages` and `--show all`. Exclusions filter listings and searches. A direct read can still open an excluded file by name. Keep secrets outside the project.
+- [Custom results](custom_tools.py) prints seven return types. Look for duplicate names in the list and set. Try `--async` for the async generator.
+- [Custom events](custom_tool_events.py) prints a fictional customer's profile as the tool yields it, before the model finishes. Keep `stream_events=True` to receive it.
+
+```bash
+python cookbook/91_tools/file_tools.py
+python cookbook/91_tools/custom_tools.py
+python cookbook/91_tools/custom_tool_events.py
+```
+
+### Compare three ways to query data
+
+Install the package for the script you choose. Each example starts fresh. Only the sample operation is available to the model. Use read-only roles and separately controlled permissions when connecting to real data.
+
+| Example | Extra package | What to check |
+| --- | --- | --- |
+| [DuckDB](duckdb_tools.py) | `duckdb` | Three movie ratings average 8.5. Change a rating in the in-memory table. |
+| [pandas](pandas_tools.py) | `pandas` | Look for 31,980 cents on Jan 5. Change a quantity and rerun. |
+| [SQL](sql_tools.py) | `sqlalchemy` | The agent can inspect the temporary SQLite schema and request two sample rows. Night Map is 40 pages longer. |
+
+```bash
+python cookbook/91_tools/duckdb_tools.py
+python cookbook/91_tools/pandas_tools.py
+python cookbook/91_tools/sql_tools.py
+```
+
+### Pass settings to a tool
+
+Install `httpx` for the [Hacker News lookup](tool_calls_accesing_agent.py). Agno supplies the calling agent. Its dependencies set the number of public stories to read. Titles and discussion links go to OpenAI. Try a count between 1 and 5. Deleted stories can reduce the result count.
+
+```bash
+python cookbook/91_tools/tool_calls_accesing_agent.py --count 2
+```
+
+See [tool hooks](tool_hooks/README.md) to observe individual calls or [advisor tools](advisor_tools/README.md) to ask another model for a review.
+
+## Preview Google messages and meetings
+
 To list unread subjects or upcoming meetings, follow the [Google setup](google/README.md#setup) and run `python cookbook/91_tools/google/gmail/basic.py` or `python cookbook/91_tools/googlecalendar_tools.py`. Both print results locally. Adding `--summarize` sends subjects or event titles and start times to OpenAI and can incur charges.
 
 ## Preview a tool before using a service

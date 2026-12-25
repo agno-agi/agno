@@ -1,61 +1,54 @@
-"""This example demonstrate how to yield custom events from a custom tool."""
+"""Display a customer lookup event as soon as an async tool yields it."""
 
 import asyncio
 from dataclasses import dataclass
-from typing import Optional
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIChat
-from agno.run.agent import CustomEvent
+from agno.run.agent import CustomEvent, RunContentEvent, RunErrorEvent
 from agno.tools import tool
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
 
-
-# Our custom event, extending the CustomEvent class
 @dataclass
 class CustomerProfileEvent(CustomEvent):
-    """CustomEvent for customer profile."""
-
-    customer_name: Optional[str] = None
-    customer_email: Optional[str] = None
-    customer_phone: Optional[str] = None
+    customer_id: int = 0
+    customer_name: str = ""
+    customer_email: str = ""
 
 
-# Our custom tool
-@tool()
-async def get_customer_profile():
-    """Example custom tool that simply yields a custom event."""
-
-    yield CustomerProfileEvent(
-        customer_name="John Doe",
-        customer_email="john.doe@example.com",
-        customer_phone="1234567890",
-    )
-
-
-# Setup an Agent with our custom tool.
-agent = Agent(
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    tools=[get_customer_profile],
-    instructions="Your task is to retrieve customer profiles for the user.",
-)
+@tool
+async def get_customer_profile(customer_id: int):
+    """Look up a fictional customer and emit the matching profile."""
+    if customer_id == 123:
+        yield CustomerProfileEvent(
+            customer_id=customer_id,
+            customer_name="Ada Green",
+            customer_email="ada@example.com",
+        )
+    else:
+        yield "No customer found."
 
 
-async def run_agent():
-    # Running the Agent: it should call our custom tool and yield the custom event
+async def main() -> None:
+    agent = Agent(model="openai:gpt-6.1-terra", tools=[get_customer_profile])
+    received_profile = False
     async for event in agent.arun(
-        "Hello, can you get me the customer profile for customer with ID 123?",
-        stream=True,
+        "Look up customer 123 and tell me their name.", stream=True, stream_events=True
     ):
-        if isinstance(event, CustomEvent):
-            print(f"Custom event emitted: {event}")
+        if isinstance(event, CustomerProfileEvent):
+            received_profile = True
+            print(
+                f"Profile {event.customer_id}: {event.customer_name} ({event.customer_email})"
+            )
+        elif isinstance(event, RunContentEvent) and event.content:
+            print(event.content, end="", flush=True)
+        elif isinstance(event, RunErrorEvent):
+            raise RuntimeError(event.content)
+    print()
+    if not received_profile:
+        raise RuntimeError(
+            "No profile event arrived. Check the customer ID and tool call."
+        )
 
 
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    asyncio.run(run_agent())
+    asyncio.run(main())
