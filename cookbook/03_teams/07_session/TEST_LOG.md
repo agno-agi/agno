@@ -1,5 +1,14 @@
 # Validation run 2026-02-15T01:01:12
 
+## 25 December 2026 · Offline team checks
+
+Both development and demo interpreters imported each script with no credentials, output or working-directory changes. Network access was blocked. Model responses came from local HTTP fixtures. Live provider behavior and usage remain unverified.
+
+| Script | Status | Observed result |
+| --- | --- | --- |
+| [custom_session_summary.py](custom_session_summary.py) | PASS (offline) | Three summary requests used the selected model. The second and third leader requests each included the preceding summary. |
+| [nested_team_history_to_members.py](nested_team_history_to_members.py) | PASS (offline) | The second nested request contained the sub-team's earlier finding. The parent-only marker was absent. Both turns selected Research. |
+
 ## 25 December 2026 · Session and history checks
 
 The development and demo environments both used isolated temporary directories and local imports without credentials. OpenAI responses were simulated with network access blocked. Token counts are fixture values.

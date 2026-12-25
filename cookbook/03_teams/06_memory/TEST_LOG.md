@@ -1,5 +1,14 @@
 # Test log
 
+## 25 December 2026 · Offline team checks
+
+Both development and demo interpreters imported each script with no credentials, output or working-directory changes. Network access was blocked. Model responses came from local HTTP fixtures. Live provider behavior and usage remain unverified.
+
+| Script | Status | Observed result |
+| --- | --- | --- |
+| [03_memories_in_context.py](03_memories_in_context.py) | PASS (offline) | The manager saved the coding and hiking preference in SQLite. It appeared in the next leader request and did not appear in the member's system message. |
+| [learning_machine.py](learning_machine.py) | PASS (offline) | The leader used separate profile and memory tools. The new session received Alex Chen and the preference for short bullet points. |
+
 ## 2026-12-24 · Compare two ways to save a preference
 
 Each command below identifies an entry point replayed twice in both the development and demo environments. The offline checks used temporary state and local model responses. Imports made no requests or `tmp/` directory. Ruff, scoped mypy and the pattern check passed. Live responses, timing and provider access remain unverified.
@@ -1535,4 +1544,3 @@ DEBUG **** Team Run End: e639e949-be46-4a7a-9637-9580fc6d56cb ****
 ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
 
 ---
-

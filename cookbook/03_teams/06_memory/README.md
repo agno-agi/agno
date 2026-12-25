@@ -1,19 +1,4 @@
-# memory
-
-Examples for team workflows in memory.
-
-## Prerequisites
-
-- Load environment variables (for example, OPENAI_API_KEY) via direnv allow.
-- Use .venvs/demo/bin/python to run cookbook examples.
-- Some examples require additional services (for example PostgreSQL, LanceDB, or Infinity server) as noted in file docstrings.
-
-## Files
-
-- 01_team_with_memory_manager.py - Demonstrates team with memory manager.
-- 02_team_with_agentic_memory.py - Demonstrates team with agentic memory.
-- 03_memories_in_context.py - Demonstrates add_memories_to_context.
-- learning_machine.py - Demonstrates learning machine.
+# Team memory
 
 ## Compare two ways to save a preference
 
@@ -34,3 +19,17 @@ python cookbook/03_teams/06_memory/02_team_with_agentic_memory.py
 ```bash
 python cookbook/03_teams/06_memory/01_team_with_memory_manager.py
 ```
+
+## Inspect context in a new session
+
+Run from the repository root in an activated virtual environment. Set `OPENAI_API_KEY` privately. Model requests can incur charges, including member calls. Use fictional data. Both scripts below remove their temporary SQLite files on exit.
+
+```bash
+uv pip install -e libs/agno openai sqlalchemy
+python cookbook/03_teams/06_memory/03_memories_in_context.py
+python cookbook/03_teams/06_memory/learning_machine.py
+```
+
+[Include Saved Memories in Team Context](03_memories_in_context.py) · `update_memory_on_run` starts memory extraction in the background. The leader can receive saved observations on later runs with `add_memories_to_context`. The same user ID connects these two sessions. Members have independent memory settings.
+
+[Let a Team Save a Profile and Preference](learning_machine.py) · The default profile holds name fields. A separate user memory store can save a writing preference. Both use `AGENTIC` mode, so a write depends on the leader choosing a tool. Compare the recorded tool names and stored values with the next session's answer. Change the writing preference and inspect the second answer.

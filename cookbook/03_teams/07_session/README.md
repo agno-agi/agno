@@ -39,3 +39,17 @@ python cookbook/03_teams/07_session/session_summary.py
 ```bash
 python cookbook/03_teams/07_session/session_options.py
 ```
+
+## Compare summaries with delegated history
+
+Run from the repository root in an activated virtual environment. Set `OPENAI_API_KEY` privately. Model requests can incur charges, including member calls. Use fictional data. These two examples keep sessions in memory within one process.
+
+```bash
+uv pip install -e libs/agno openai
+python cookbook/03_teams/07_session/custom_session_summary.py
+python cookbook/03_teams/07_session/nested_team_history_to_members.py
+```
+
+[Customize Team Session Summaries](custom_session_summary.py) · `SessionSummaryManager` uses a separate `gpt-5-mini` call to update the summary. With `add_session_summary_to_context=True`, the next request in the same session can refer to the saved plan. Compare the topics after adding rollout milestones.
+
+[Give a Nested Team Its Own History](nested_team_history_to_members.py) · `add_team_history_to_members=True` passes a text rendering of prior runs as part of the delegated task. The sub-team sees history scoped to its ID. Look for Research after each answer to confirm that the leader chose the whole sub-team. This mechanism does not generate a summary. Try another starting number.

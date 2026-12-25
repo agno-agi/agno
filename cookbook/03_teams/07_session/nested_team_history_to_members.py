@@ -1,79 +1,50 @@
-"""
-Nested Team History for Members
-===============================
-
-Demonstrates `add_team_history_to_members` for nested teams: when a parent team
-delegates to a nested sub-team, the sub-team is given ITS OWN prior history
-(filtered by the sub-team's id) rather than the root team leader's history.
-
-Key concept: `add_team_history_to_members=True` injects a text summary of past
-runs into each delegated task. For a nested sub-team, that summary is now scoped
-to the sub-team, so it can recall what it specifically worked on across turns.
-
-Note: a parent can delegate directly to a leaf agent inside a sub-team, so the
-instructions below force delegation to the sub-team as a unit — that is the path
-that receives the sub-team's own history.
-"""
+"""Give a nested research team access to its own earlier work."""
 
 from agno.agent import Agent
-from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
+from agno.db.in_memory import InMemoryDb
+from agno.run.team import TeamRunOutput
 from agno.team import Team
 
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-db = SqliteDb(db_file="tmp/nested_team_history_to_members.db")
-
-# ---------------------------------------------------------------------------
-# Create Nested Sub-Team
-# ---------------------------------------------------------------------------
-analyst = Agent(
-    name="Research Analyst",
-    model=OpenAIResponses(id="gpt-5.5"),
-    role="Research a topic and report a concise finding",
-)
-
-research_team = Team(
-    name="Research Team",
-    id="research_team",
-    model=OpenAIResponses(id="gpt-5.5"),
-    members=[analyst],
-    role="Handle all research requests",
-)
-
-# ---------------------------------------------------------------------------
-# Create Parent Team
-# ---------------------------------------------------------------------------
-main_team = Team(
-    name="Main Team",
-    model=OpenAIResponses(id="gpt-5.5"),
-    members=[research_team],
-    db=db,
-    add_team_history_to_members=True,  # Share history with members
-    num_team_history_runs=5,
-    instructions=[
-        "You coordinate sub-teams. Delegate every request to the member with id 'research_team' (the Research Team).",
-        "Delegate to the team as a whole using member_id='research_team'. Never delegate to an individual agent inside a sub-team.",
-    ],
-)
-
-# ---------------------------------------------------------------------------
-# Run Multi-Turn Conversation
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    session_id = "nested-team-history-to-members"
-
-    # Turn 1: the Research Team investigates a topic
-    main_team.print_response(
-        "Research the number 7 and report one concise, memorable fact about it.",
-        session_id=session_id,
-        stream=True,
+    analyst = Agent(
+        name="Analyst",
+        model="openai:gpt-6.1-terra",
+        role="Find one fact about the number provided.",
     )
-
-    # Turn 2: the Research Team should recall its own previous finding
-    main_team.print_response(
-        "What number did the Research Team research last time, and what fact did it report?",
-        session_id=session_id,
-        stream=True,
+    research = Team(
+        name="Research",
+        id="research_team",
+        model="openai:gpt-6.1-terra",
+        members=[analyst],
+        instructions="""\
+Ask Analyst for a new fact on the first request.
+Use your own prior finding for follow-up questions.
+""",
     )
+    team = Team(
+        model="openai:gpt-6.1-terra",
+        members=[research],
+        db=InMemoryDb(),
+        add_team_history_to_members=True,
+        num_team_history_runs=5,
+        store_member_responses=True,
+        instructions="""\
+Delegate each request to the whole Research team using member_id research_team.
+Pass only the current question and report the finding.
+""",
+    )
+    for question in (
+        "Find one fact about the number 7.",
+        "Which number did you study and what did you learn?",
+    ):
+        result = team.run(question, session_id="numbers")
+        result.raise_for_status()
+        print(result.content)
+        for member in result.member_responses or []:
+            member.raise_for_status()
+            print(
+                "Delegated to:",
+                member.team_name
+                if isinstance(member, TeamRunOutput)
+                else member.agent_name,
+            )

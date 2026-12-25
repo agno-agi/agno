@@ -1,79 +1,42 @@
-"""
-Custom Session Summary
-=====================
-
-Demonstrates configuring a custom session summary manager and reusing summaries in
-context.
-"""
+"""Use a dedicated summary model to keep a sprint plan in context."""
 
 from agno.agent import Agent
-from agno.db.sqlite import SqliteDb
+from agno.db.in_memory import InMemoryDb
 from agno.models.openai import OpenAIResponses
 from agno.session import SessionSummaryManager
 from agno.team import Team
 
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-db = SqliteDb(
-    db_file="tmp/team_session_summary.db",
-    session_table="team_summary_sessions",
-)
-summary_manager = SessionSummaryManager(model=OpenAIResponses(id="gpt-5-mini"))
-
-
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
-planner = Agent(
-    name="Sprint Planner",
-    model=OpenAIResponses(id="gpt-5-mini"),
-    instructions=[
-        "Build concise, sequenced plan summaries.",
-        "Keep recommendations practical.",
-    ],
-)
-
-
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
-sprint_team = Team(
-    name="Sprint Team",
-    model=OpenAIResponses(id="gpt-5-mini"),
-    members=[planner],
-    db=db,
-    session_summary_manager=summary_manager,
-    add_session_summary_to_context=True,
-)
-
-
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    session_id = "sprint-planning-session"
-
-    sprint_team.print_response(
-        "Plan a two-week sprint for a small team shipping a documentation portal.",
-        stream=True,
-        session_id=session_id,
+    planner = Agent(
+        name="Planner",
+        model="openai:gpt-6.1-terra",
+        role="Break a sprint plan into concrete steps.",
     )
-
-    sprint_team.print_response(
-        "Now add testing and rollout milestones to that plan.",
-        stream=True,
-        session_id=session_id,
+    team = Team(
+        model="openai:gpt-6.1-terra",
+        members=[planner],
+        db=InMemoryDb(),
+        session_summary_manager=SessionSummaryManager(
+            model=OpenAIResponses(id="gpt-5-mini")
+        ),
+        add_session_summary_to_context=True,
+        instructions="""\
+Ask Planner for milestones. Pass along any relevant details from the summary.
+Describe the proposed plan without claiming work has been completed.
+""",
     )
-
-    summary = sprint_team.get_session_summary(session_id=session_id)
-    if summary is not None:
-        print(f"\nSession summary: {summary.summary}")
-        if summary.topics:
-            print(f"Topics: {', '.join(summary.topics)}")
-
-    sprint_team.print_response(
-        "Using what we discussed, suggest the most important next action.",
-        stream=True,
-        session_id=session_id,
-    )
+    session_id = "sprint"
+    for message in (
+        "Plan a two-week sprint for a documentation portal.",
+        "Add testing and rollout milestones.",
+        "What is the next action for this plan?",
+    ):
+        result = team.run(message, session_id=session_id)
+        result.raise_for_status()
+        print(result.content)
+        summary = team.get_session_summary(session_id=session_id)
+        if summary:
+            print("Summary:", summary.summary)
+            print("Topics:", ", ".join(summary.topics or []))
+        else:
+            print("No summary was saved.")
