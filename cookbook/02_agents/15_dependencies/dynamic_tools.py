@@ -1,45 +1,44 @@
-"""
-Dynamic Tools
-=============================
-
-Dynamic Tools.
-"""
+"""Offer a project lookup only when a project is selected for this run."""
 
 from datetime import datetime, timezone
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
 from agno.run import RunContext
 
 
-def get_runtime_tools(run_context: RunContext):
-    """Return tools dynamically based on session state."""
+def get_time() -> str:
+    """Return the current UTC time."""
+    return datetime.now(timezone.utc).isoformat()
 
-    def get_time() -> str:
-        return datetime.now(timezone.utc).isoformat()
+
+def get_runtime_tools(run_context: RunContext):
+    project = (run_context.session_state or {}).get("project")
+    if not project:
+        return [get_time]
 
     def get_project() -> str:
-        project = (run_context.session_state or {}).get("project", "unknown")
-        return f"Current project: {project}"
+        """Return the selected project name."""
+        return project
 
     return [get_time, get_project]
 
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
 agent = Agent(
-    name="Dynamic Tools Agent",
-    model=OpenAIResponses(id="gpt-5.2"),
+    model="openai:gpt-6.1-terra",
     tools=get_runtime_tools,
+    cache_callables=False,
+    instructions="""Call get_time to report the current UTC time.
+If get_project is available, call it and include the project name.""",
 )
 
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
     agent.print_response(
-        "Use available tools to report current context.",
-        session_state={"project": "cookbook-restructure"},
-        stream=True,
+        "What is the current context?",
+        session_id="demo",
+        session_state={"project": "Spring release"},
+    )
+    agent.print_response(
+        "What is the current context?",
+        session_id="demo",
+        session_state={"project": None},
     )

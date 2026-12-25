@@ -1,5 +1,71 @@
 # Test Log -- 15_dependencies
 
+## 2026-12-25 · Context and dependencies
+
+Each example ran twice in the development environment and twice in the demo
+environment using the local framework. HTTP responses were simulated and
+outbound connections blocked. Live model behavior remains unverified.
+
+### dependencies.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/02_agents/15_dependencies/dependencies.py`. Fill a static reader placeholder.
+
+**Result:** Maya appeared in both instructions and input, with no unexpanded placeholder.
+
+---
+
+### dependencies_on_run.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/02_agents/15_dependencies/dependencies_on_run.py`. Pass a time budget with the request.
+
+**Result:** The additional context contained 15 and the reader’s interest in puzzles.
+
+---
+
+### runtime_dependencies.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/02_agents/15_dependencies/runtime_dependencies.py`. Resolve a callable with the question and session.
+
+**Result:** The two requests contained the correct question lengths and prior message counts of zero and two. Neither appended a dependency dictionary.
+
+---
+
+### dependencies_in_tools.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/02_agents/15_dependencies/dependencies_in_tools.py`. Read the current profile in a tool.
+
+**Result:** The model could not pass a user ID to the tool. Only the selected profile reached the next request. An unknown ID returned the fallback.
+
+---
+
+### dynamic_tools.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/02_agents/15_dependencies/dynamic_tools.py`. Change the tool list across two runs in one session.
+
+**Result:** Both runs could get UTC time. Only the first had the project tool and saw Spring release.
+
+---
+
+### dependencies_in_context.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/02_agents/15_dependencies/dependencies_in_context.py`. Inject Hacker News titles.
+
+**Result:** A missing story left two titles. Both an HTTP error and a null story list produced an empty list without stale titles.
+
+---
+
 ## 2026-12-24 · Add context to a single request
 
 Each command below identifies an entry point replayed twice in both the development and demo environments. The offline checks used temporary state and local model responses. Imports made no requests or `tmp/` directory. Ruff, scoped mypy and the pattern check passed. Live responses, timing and provider access remain unverified.
