@@ -47,6 +47,30 @@ python cookbook/91_tools/tool_calls_accesing_agent.py --count 2
 
 See [tool hooks](tool_hooks/README.md) to observe individual calls or [advisor tools](advisor_tools/README.md) to ask another model for a review.
 
+## Look up a place, route or catalog entry
+
+Pick one script from the table and run it from the repository root. Install `agno openai` and set `OPENAI_API_KEY`. Spotify uses Claude, so install `agno anthropic` and set `ANTHROPIC_API_KEY` for that example. Add the packages and credentials in the chosen row. Live runs send queries to the service and share prompts and tool results with the model provider. Usage and data charges may apply. Use public locations and queries. One agent tool call can involve several service requests.
+
+| Example | Additional packages | Setup and variations |
+| --- | --- | --- |
+| [OpenWeather](openweather_tools.py) | `requests` | Set `OPENWEATHER_API_KEY`. Read current conditions in Tokyo, or try `--city Oslo,NO --units imperial`. Use `--view forecast` for eight three-hour intervals or `--view air` for pollutant readings. Each lookup uses the first geocoding match. |
+| [OpenRouteService](openrouteservice_tools.py) | `httpx` | Set `ORS_API_KEY`. Check the driving distance from Berlin to Amsterdam. Try `--mode cycle`, or `--mode matrix` to add Paris and compare routes in both directions. |
+| [Google Maps](google_maps_tools.py) | `googlemaps google-maps-places` | Set `GOOGLE_MAPS_API_KEY` and configure [Application Default Credentials](https://docs.cloud.google.com/docs/authentication/client-libraries). Both clients initialize on every run. Enable billing and Places API (New) for the museum search. It requests all place fields, including reviews. Use `--view geocode` with the Geocoding API or `--view directions` with an eligible legacy Directions API project. |
+| [YouTube captions](youtube_tools.py) | `youtube-transcript-api` | Replace `VIDEO_ID` with the 11-character ID of a talk whose captions you can share. The toolkit fetches the transcript and sends up to the first 4,000 characters to OpenAI. English is the default. Try `--language es` for captions available in Spanish. |
+| [Spotify catalog](spotify_tools.py) | `httpx` | Set `SPOTIFY_TOKEN` to an access token that can search the catalog. Use `--query ambient` to change the search. Claude receives titles, artists and albums from up to five US results. Playback and playlist editing stay disabled. |
+| [Custom API](custom_api_tools.py) | `requests` | No service key. Read the Dog CEO breed directory and show the terrier sub-breeds. Try `--breed hound`. The script fixes the GET endpoint in Python and filters the response locally. |
+| [Unsplash credits](unsplash_tools.py) | None | Set `UNSPLASH_ACCESS_KEY`. Find photographer credits and page links for up to three mountain photos. Try `--orientation portrait`. The lookup fetches metadata only and leaves download tracking disabled. |
+
+```bash
+python cookbook/91_tools/openweather_tools.py
+python cookbook/91_tools/openrouteservice_tools.py
+python cookbook/91_tools/google_maps_tools.py
+python cookbook/91_tools/youtube_tools.py VIDEO_ID
+python cookbook/91_tools/spotify_tools.py
+python cookbook/91_tools/custom_api_tools.py
+python cookbook/91_tools/unsplash_tools.py
+```
+
 ## Read calendars, issues and tasks
 
 Pick one row and run its script from the repository root. Each example gives the model one read tool. Use a test account with access only to data you can share. A tool filter limits operations. The provider credentials determine which records the tool can access.

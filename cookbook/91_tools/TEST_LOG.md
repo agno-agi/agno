@@ -1,5 +1,21 @@
 # Test Log
 
+## 25 December 2026 · Read-only discovery examples
+
+From the repository root, use `python cookbook/91_tools/<script>` with the arguments shown below. Development and demo each passed seven clean imports and 70 offline scenarios with temporary state, dummy credentials, synthetic responses and outbound connections blocked. Each agent exposed one read tool. The probes covered missing model credentials, skipped tools, malformed input, empty results, provider failures and model errors. Development loaded the Maps packages from demo for runtime checks. Live access, permissions, data, billing and answer quality remain unverified.
+
+| Script under `cookbook/91_tools/` | Status | Observation |
+| --- | --- | --- |
+| [openweather_tools.py](openweather_tools.py) | PASS (offline) | Checked geocoding, metric and imperial requests, eight forecast intervals and air pollution. A simulated 401 kept the dummy key out of Agno logs and model input. |
+| [openrouteservice_tools.py](openrouteservice_tools.py) | PASS (offline) | Checked car and cycling profiles, longitude before latitude, conversion from meters to kilometers and a three-city matrix with second-based durations. |
+| [google_maps_tools.py](google_maps_tools.py) | PASS (offline) | Checked Places text search with anonymous test credentials and the Maps clients for geocoding and directions. Missing dependencies and credentials stopped early. A simulated transport error kept the key out of printed output. |
+| [youtube_tools.py](youtube_tools.py) `VIDEO_ID` | PASS (offline) | Used a synthetic talk ID and transcript objects. Checked language choice, the 4,000-character cutoff and rejection of a malformed ID. No real captions or media were retrieved. |
+| [spotify_tools.py](spotify_tools.py) | PASS (offline) | Only catalog search was requested. The intercepted Claude request contained names, artists and albums without preview URLs or track URIs. No playback or playlists. |
+| [custom_api_tools.py](custom_api_tools.py) | PASS (offline) | Checked the fixed GET path and TLS verification. Only the requested breed's entries reached the model. An unknown breed and an API error inside an HTTP 200 both stopped the run. |
+| [unsplash_tools.py](unsplash_tools.py) | PASS (offline) | Both orientations requested three metadata records. Photographer, profile and page links reached the model. Asset and download URLs stayed out. |
+
+---
+
 ## 25 December 2026 · Read-only calendar, issue and task examples
 
 Both development and demo passed cold imports in empty directories and 64 offline scenarios each. Each agent exposed one read tool. Every example stopped on missing model credentials, missing provider configuration, a skipped lookup, a simulated provider failure and a simulated model error. Traffic was intercepted with synthetic data and outbound access blocked. Development loaded the GitHub, GitLab and Redmine packages from demo. Both loaded the cached Todoist SDK. Neither had the Jira or Trello SDK, so those two Agno adapters used stand-in clients. Live authentication, provider data, SDK compatibility for those two clients, answer quality and billing remain unverified.

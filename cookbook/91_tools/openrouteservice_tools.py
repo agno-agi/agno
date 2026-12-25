@@ -1,58 +1,50 @@
-"""
-OpenRouteService Tools - Accurate distance and travel time between locations
+"""Compare routed distances by car or bicycle, or build a three-city matrix."""
 
-This example shows how to use OpenRouteServiceTools to get real, routed distances
-and travel times instead of letting the language model guess. It geocodes place
-names automatically, so you can ask about cities directly (e.g. Berlin to Amsterdam)
-for driving, cycling or walking.
-
-Prerequisites:
-1. Create a free account at https://account.heigit.org and generate an API token
-   (no credit card required).
-2. Set the ORS_API_KEY environment variable, or pass api_key="..." to the tool.
-
-Note:
-- OpenRouteService does not support public transit / train routing. Use the
-  driving-car, cycling-* or foot-* profiles, or GoogleMapTools for transit.
-"""
+from argparse import ArgumentParser
+from os import getenv
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
-from agno.tools.openrouteservice import OpenRouteServiceTools
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=OpenAIResponses(id="gpt-5.5"),
-    tools=[OpenRouteServiceTools()],
-    instructions=[
-        "Use the routing tools to answer distance and travel time questions accurately.",
-        "Never estimate distances yourself, always call a tool.",
-        "Report distances in kilometers and durations in hours and minutes.",
-    ],
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    print("=== Driving distance ===")
-    agent.print_response(
-        "How far is it to drive from Berlin to Amsterdam, and how long does it take?",
-        stream=True,
-    )
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("--mode", choices=["drive", "cycle", "matrix"], default="drive")
+    args = parser.parse_args()
+    for name in ["OPENAI_API_KEY", "ORS_API_KEY"]:
+        if not getenv(name):
+            parser.error(f"Set {name} before running this example.")
 
-    print("\n=== Cycling distance ===")
-    agent.print_response(
-        "What is the cycling distance and time from Berlin to Amsterdam?",
-        stream=True,
-    )
+    from agno.tools.openrouteservice import OpenRouteServiceTools
 
-    print("\n=== Distance matrix ===")
-    agent.print_response(
-        "Give me a driving distance matrix between Berlin, Amsterdam and Paris.",
-        stream=True,
+    routes = OpenRouteServiceTools()
+
+    def read_route() -> dict:
+        """Look up a Berlin to Amsterdam route or a driving matrix including Paris."""
+        if args.mode == "matrix":
+            data = routes.get_distance_matrix(["Berlin", "Amsterdam", "Paris"])
+        else:
+            profile = "cycling-regular" if args.mode == "cycle" else "driving-car"
+            data = routes.get_directions("Berlin", "Amsterdam", profile=profile)
+        if "error" in data:
+            raise RuntimeError("Check the route and OpenRouteService access.")
+        return data
+
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        tools=[read_route],
+        tool_call_limit=1,
+        instructions="""\
+Call the routing tool once. Name the resolved locations and travel profile.
+Use the returned distances in kilometers and convert seconds to hours and minutes.
+For a matrix, show both directions. Mark missing routes as unavailable.
+""",
     )
+    result = agent.run(
+        f"Show me distances and travel times for the {args.mode} example."
+    )
+    result.raise_for_status()
+    if not result.tools:
+        raise RuntimeError("The agent skipped OpenRouteService.")
+    for call in result.tools:
+        if call.tool_call_error or not call.result:
+            raise RuntimeError("Check the chosen profile and API access.")
+    print(result.content)
