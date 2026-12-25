@@ -20,7 +20,7 @@ In development and demo environments, imported each script from an empty folder 
 | [tool_use.py](tool_use.py) | PASS | All four invocation modes declared the external web search function. The fixture returned an answer without invoking it. |
 | [audio_understanding.py](audio_understanding.py) | PASS | Sent inline audio with the MPEG MIME type and encoded marker bytes. |
 | [document_processing.py](document_processing.py) | PASS | Sent a document part with the PDF MIME type and encoded marker bytes. |
-| [image_generation.py](image_generation.py) | PASS | Requested text and images. Checked the no-image case and intercepted an inert marker sent to a new file with the PNG suffix. |
+| [image_generation.py](image_generation.py) | PASS | Requested text and images from `gemini-3.1-flash-image`. Checked the no-image case and intercepted an inert marker sent to a new file with the PNG suffix. |
 | [image_understanding.py](image_understanding.py) | PASS | Sent inline image input with the JPEG MIME type and encoded marker bytes. |
 | [video_understanding.py](video_understanding.py) | PASS | Sent inline video input with the MP4 MIME type and encoded marker bytes. |
 

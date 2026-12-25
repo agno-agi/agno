@@ -9,7 +9,7 @@ from agno.models.google import GeminiInteractions
 if __name__ == "__main__":
     agent = Agent(
         model=GeminiInteractions(
-            id="gemini-3.1-flash-image-preview",
+            id="gemini-3.1-flash-image",
             response_modalities=["text", "image"],
         ),
     )

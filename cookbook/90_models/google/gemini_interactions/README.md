@@ -25,7 +25,7 @@ Compare [Google Search](search.py) with the external search function. For [think
 
 The [image](image_understanding.py), [audio](audio_understanding.py), [video](video_understanding.py) and [paper](document_processing.py) examples fetch a public file and send it to Google. Check the source before substituting another URL. Only use material you can share.
 
-[Image generation](image_generation.py) requests text and pictures from an image-capable preview model. It writes each returned image to a new `sunset-*` file in your current folder. Check the printed paths. Image generation can incur additional charges.
+[Image generation](image_generation.py) requests text and pictures from `gemini-3.1-flash-image`. It writes each returned image to a new `sunset-*` file in your current folder. Check the printed paths. Image generation can incur additional charges.
 
 ## Run Deep Research
 
