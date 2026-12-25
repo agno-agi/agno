@@ -1,86 +1,65 @@
-"""
-External Tool Execution
-=============================
-
-Demonstrates resolving external tool execution requirements in team flows.
-"""
+"""Supply a simulated email result to a paused team without sending a message."""
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
 from agno.team import Team
 from agno.tools import tool
-from agno.utils import pprint
-from rich.console import Console
-from rich.prompt import Prompt
-
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-console = Console()
-
-db = SqliteDb(session_table="team_ext_exec_sessions", db_file="tmp/team_hitl.db")
 
 
 @tool(external_execution=True)
 def send_email(to: str, subject: str, body: str) -> str:
-    """Send an email to someone. Executed externally."""
-    return ""
+    """Request a delivery result from the caller's sample outbox."""
+    raise RuntimeError("The caller supplies the delivery result.")
 
 
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
-email_agent = Agent(
-    name="EmailAgent",
-    model=OpenAIResponses(id="gpt-5.2"),
-    tools=[send_email],
-    db=db,
-    telemetry=False,
-)
-
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
-team = Team(
-    name="CommunicationTeam",
-    model=OpenAIResponses(id="gpt-5.2"),
-    members=[email_agent],
-    db=db,
-    telemetry=False,
-    add_history_to_context=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    session_id = "team_email_session"
-    run_response = team.run(
-        "Send an email to john@example.com with subject 'Meeting Tomorrow' and body 'Let's meet at 3pm.'",
-        session_id=session_id,
+    db = SqliteDb(db_file="tmp/team_decisions.db")
+    assistant = Agent(
+        id="mail",
+        name="Mail Assistant",
+        model="openai:gpt-6.1-terra",
+        tools=[send_email],
+        instructions="""\
+Request send_email once with the supplied draft.
+Report only the sample result the caller provides. Never retry.
+""",
+        db=db,
+        telemetry=False,
+    )
+    team = Team(
+        name="Communications",
+        model="openai:gpt-6.1-terra",
+        members=[assistant],
+        db=db,
+        telemetry=False,
+        instructions="""\
+Delegate the draft to the Mail Assistant.
+Describe the outcome as a simulation. No real email is sent.
+""",
     )
 
-    if run_response.is_paused:
-        console.print("[bold yellow]Team is paused - external execution needed[/]")
+    result = team.run(
+        "Test this draft to sam@example.com. Subject: Demo. Body: Let's meet at 3 pm."
+    )
+    if result.is_paused:
+        for requirement in result.active_requirements:
+            call = requirement.tool_execution
+            if (
+                not requirement.needs_external_execution
+                or not call
+                or call.tool_name != "send_email"
+            ):
+                raise RuntimeError("Unexpected external request.")
+            print(requirement.member_agent_name, call.tool_name, call.tool_args)
+            status = input("Simulated delivery result (e.g. rejected): ").strip()
+            if not status:
+                raise SystemExit("Stopped without submitting a delivery result.")
+            requirement.set_external_execution_result(f"Simulated delivery: {status}")
+        result = team.continue_run(result)
+    else:
+        print("No pause requested.")
 
-        for requirement in run_response.active_requirements:
-            if requirement.needs_external_execution:
-                tool_args = requirement.tool_execution.tool_args
-                console.print(
-                    f"Member [bold cyan]{requirement.member_agent_name}[/] needs external execution of "
-                    f"[bold blue]{requirement.tool_execution.tool_name}[/]"
-                )
-                console.print(f"  To: {tool_args.get('to')}")
-                console.print(f"  Subject: {tool_args.get('subject')}")
-                console.print(f"  Body: {tool_args.get('body')}")
-
-                result = Prompt.ask(
-                    "Enter the result of the email send",
-                    default="Email sent successfully",
-                )
-                requirement.set_external_execution_result(result)
-
-        run_response = team.continue_run(run_response)
-
-    pprint.pprint_run_response(run_response)
+    result.raise_for_status()
+    for member in result.member_responses:
+        member.raise_for_status()
+    print(result.content)

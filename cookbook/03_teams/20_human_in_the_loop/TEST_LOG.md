@@ -1,5 +1,26 @@
 # Test log
 
+## 25 December 2026 · Team approvals, streamed pauses and caller input
+
+Each script below imported silently without an OpenAI package, credentials or file writes in the development and demo environments. Both ran 97 scripted cases and 243 focused team unit tests apiece. Network access was blocked. Synthetic OpenAI responses drove actual tool dispatch, pause handling and continuation. SQLite files stayed in temporary directories. Live model choices and costs remain unverified.
+
+All 12 scripts handled a direct answer, a second pause and provider errors before and after the first decision. A failed non-streaming member can retain its earlier pause text in the error message even when the leader finishes. Check its status. The six interactive confirmation examples skipped the proposed action on `n`, Enter and `yes`. Each also received a pair of proposals and executed only the one approved with `y`.
+
+| Script | Status | Observed result |
+| --- | --- | --- |
+| [confirmation_rejected.py](confirmation_rejected.py) | PASS (offline) | The account tool never ran. The member received the manager approval note on resumption. |
+| [confirmation_rejected_stream.py](confirmation_rejected_stream.py) | PASS (offline) | The rejected account proposal produced zero executions. The team resumed its saved run and streamed the final reply. |
+| [confirmation_required.py](confirmation_required.py) | PASS (offline) | Approving the Tokyo request returned the sample forecast. A refusal ran no tool. In a paired request only the approved city ran. |
+| [confirmation_required_async.py](confirmation_required_async.py) | PASS (offline) | The asynchronous member resumed with the simulation result or a refusal. Only the second release ran in a mixed decision. |
+| [confirmation_required_async_stream.py](confirmation_required_async_stream.py) | PASS (offline) | Both asynchronous streams completed under the same run ID. The approved release ran once and the rejected proposal never ran. |
+| [confirmation_required_stream.py](confirmation_required_stream.py) | PASS (offline) | The stream resumed after an explicit choice. When two releases were proposed, only the approved release ran. |
+| [external_tool_execution.py](external_tool_execution.py) | PASS (offline) | The member received the typed test delivery status. Blank input stopped the script before resumption. No email handler ran. |
+| [external_tool_execution_stream.py](external_tool_execution_stream.py) | PASS (offline) | The caller returned the fixed listing for reports. Unknown names, different case and extra arguments yielded refusals. No external tool body or shell ran. |
+| [team_tool_confirmation.py](team_tool_confirmation.py) | PASS (offline) | The leader owned the staging tool. The simulation ran only on approval, including after a readiness review. |
+| [team_tool_confirmation_stream.py](team_tool_confirmation_stream.py) | PASS (offline) | The leader resumed by ID in SQLite after review. Approval and denial were independent for two services. No PostgreSQL connection was needed. |
+| [user_input_required.py](user_input_required.py) | PASS (offline) | The model-facing tool had no destination or budget fields. The resumed tool received Lisbon and 900 euros. Either blank answer stopped the run. |
+| [user_input_required_stream.py](user_input_required_stream.py) | PASS (offline) | The model supplied the city and date. The caller supplied only the passenger alias. A missing date or blank alias prevented execution. |
+
 ## 25 December 2026 · Offline team decisions
 
 Development and demo interpreters imported the scripts without credentials, output or local files. Runs used isolated state and simulated OpenAI responses with network access blocked. No live provider behavior was tested.
