@@ -15,6 +15,158 @@ AgentOS security settings unless the example asks for a specific key. Start
 one app at a time on a trusted machine. The local HTTP examples bind to
 `127.0.0.1:7777`. Keep this port private. Use Ctrl+C to stop a server.
 
+### Inspect a running server
+
+Install the local SDK once. Start each example separately. With Uvicorn
+use `--factory` for the `app()` functions below. The first three checks use
+no model credentials. Send requests from another terminal.
+
+```bash
+uv pip install -e "libs/agno[os,openai]" httpx
+python cookbook/99_docs/agent_os/shared_client.py
+```
+
+Open [the client status](http://127.0.0.1:7777/client-status) twice.
+Look for `"open": true`. Stop the server and check the terminal for
+`HTTP client closed: True`. No upstream request is sent.
+
+```bash
+python cookbook/99_docs/agent_os/timing.py
+```
+
+Run `curl -i http://127.0.0.1:7777/health`. Compare the `Server-Timing`
+header with the one from `/config`. The measurement ends when the handler
+returns a response. A streamed body can take longer.
+
+```bash
+export DEMO_SIGNING_KEY="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+python cookbook/99_docs/agent_os/browser_access.py
+```
+
+Try this preflight, then change the origin to `https://unrelated.example.com`.
+Only the allowed site receives a matching allow-origin header. A plain
+`GET /config` still needs a token. Close the demo shell when done.
+
+```bash
+curl -i -X OPTIONS http://127.0.0.1:7777/config \
+  -H 'Origin: https://app.example.com' \
+  -H 'Access-Control-Request-Method: GET' \
+  -H 'Access-Control-Request-Headers: authorization'
+```
+
+### Follow a run from request to storage
+
+Set `OPENAI_API_KEY` privately. These requests can incur charges. Choose
+one server per run. The review and evaluation examples write SQLite data
+in the current directory. Use a fresh directory for private test data.
+
+```bash
+python cookbook/99_docs/agent_os/hooks_server.py
+```
+
+Send a request and compare its `run_id` with the server's completion log.
+
+```bash
+curl -sS http://127.0.0.1:7777/agents/editor/runs -F stream=false \
+  -F 'message=Shorten this sentence. We have added support for CSV exports.'
+```
+
+[Review a change](reviews.py), then ask a follow-up in the same session.
+Both turns and their traces should appear in `reviews.db`.
+
+```bash
+python cookbook/99_docs/agent_os/reviews.py
+```
+
+In a second terminal, send both messages. Change the session ID to start over.
+
+```bash
+for prompt in 'Review a change from limit > 0 to limit >= 0.' 'Which test should I add?'; do
+  curl -sS http://127.0.0.1:7777/agents/code-reviewer/runs \
+    -F stream=false -F session_id=review --form-string "message=$prompt"
+done
+```
+
+[Check a returns policy](returns_suite.py) with two deterministic scorers.
+The suite records its runs in `support.db`.
+
+```bash
+python cookbook/99_docs/agent_os/returns_suite.py
+```
+
+In another terminal, submit the smoke case, then repeat with `{}` for
+the full suite. Read the returned ID at `/eval-runs/{id}`. Check whether
+each answer includes both `30 days` and `/returns`.
+
+```bash
+curl -sS 'http://127.0.0.1:7777/eval-suites/returns/runs?background=true' \
+  -H 'Content-Type: application/json' -d '{"tag":"smoke"}'
+```
+
+### Compare two callers
+
+[Issue access](issue_access.py) uses an in-memory list of open issues.
+It stores sessions in `issue_access.db`. Keep this server local. In a
+fresh Bash shell with the model key set, start the server in the background.
+
+```bash
+export DEMO_SIGNING_KEY="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+python cookbook/99_docs/agent_os/issue_access.py &
+```
+
+After startup, run this in the same shell. These are local test tokens.
+
+```bash
+for user in user-123 user-456; do
+  token=$(python -c '
+import os, sys
+from agno.os import create_dev_token
+print(create_dev_token(sys.argv[1], secret=os.environ["DEMO_SIGNING_KEY"],
+    audience="issue-demo", scopes=["agents:read", "agents:run"], expires_in=900))' "$user")
+  curl -sS http://127.0.0.1:7777/agents/issue-reviewer/runs \
+    -H "Authorization: Bearer $token" -F stream=false \
+    -F 'message=Read issue 42 in engineering/api.'
+done
+```
+
+Check the tool results. Only `user-123` can read the June import issue.
+A close request pauses for confirmation. Reject it to leave the issue open.
+Use `fg` and Ctrl+C to stop the server, then close the shell.
+
+### Connect an interface
+
+Use dedicated test accounts. Keep the local API private. Forward only the
+provider's webhook path. Model calls and provider operations can incur
+charges. Chat bots send real messages. Use the [Slack](../../05_agent_os/17_slack/),
+[Telegram](../../05_agent_os/18_telegram/) and [WhatsApp](../../05_agent_os/19_whatsapp/)
+setup instructions for credentials and callback paths.
+
+```bash
+uv pip install -e "libs/agno[os,openai,agui,slack,telegram,mcp]"
+```
+
+| Command | What to try |
+| --- | --- |
+| `python cookbook/99_docs/agent_os/dashboard.py` | Ask what changed in the latest release via [AG-UI](../../05_agent_os/16_agui/). Look for a `ReleasePublished` event with version 2.4 and the release summary. |
+| `python cookbook/99_docs/agent_os/support_interfaces.py` | With Slack configured, ask for help in a direct message and via AG-UI. Both routes use the agent listed at `/agents/support`. |
+| `python cookbook/99_docs/agent_os/telegram_bot.py` | Send `/start`, then a meeting note and a follow-up about its owner. Use `meetings.db` for this test chat only. |
+| `python cookbook/99_docs/agent_os/returns_bot.py` | Ask about returning an item. Supply a missing detail in a second message. Session history uses `returns.db`. |
+| `python cookbook/99_docs/agent_os/docs_search.py` | Startup connects to the Agno Docs MCP server. Ask `/agents/researcher/runs` how to include history. Check the `search_docs` call and its source. |
+
+[Record GitHub issue openings](issues.py) with `GITHUB_WEBHOOK_SECRET` set to a fresh random value
+and `GITHUB_REPOSITORY` set to `owner/repo`. This example needs no model key
+or GitHub API token. It writes `service.db` and `deliveries.db`.
+
+```bash
+python cookbook/99_docs/agent_os/issues.py
+```
+
+Configure a test repository's Issues webhook to send signed JSON to
+`/github/events`. Redeliver an opening event, then compare with an edit.
+Run `sqlite3 deliveries.db 'SELECT * FROM deliveries;'` to see one receipt
+for the opening. Edits are ignored. See [the GitHub setup](../../05_agent_os/32_github/)
+for delivery and repository settings.
+
 ### Compare construction times without a model call
 
 [Measure the time to construct an editor](evaluation_app.py). Run it twice

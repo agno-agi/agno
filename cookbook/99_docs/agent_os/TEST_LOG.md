@@ -1,5 +1,139 @@
 # AgentOS guide checks
 
+## 25 December 2026 · Local HTTP checks
+
+Ran in the demo and development environments with fresh temporary state. Invoked each script with Uvicorn startup intercepted, then exercised the FastAPI app in process. Outbound connections were blocked. Provider replies and external clients used fixtures.
+
+### shared_client.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/99_docs/agent_os/shared_client.py` with the setup in the README. Start the same app twice and read `/client-status` twice each time.
+
+**Result:** Each lifespan kept the same open HTTP client across both requests and closed the handle on exit. No upstream HTTP call.
+
+---
+
+### timing.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/99_docs/agent_os/timing.py` with the setup in the README. Inspect response timing on successful and missing routes.
+
+**Result:** The health, configuration and missing routes returned a numeric `Server-Timing` duration.
+
+---
+
+### browser_access.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/99_docs/agent_os/browser_access.py` with the setup in the README. Send preflights and unauthenticated requests from three browser origins.
+
+**Result:** Both configured origins received matching CORS headers, including on 401 responses. An unrelated origin did not.
+
+---
+
+### hooks_server.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/99_docs/agent_os/hooks_server.py` with the setup in the README. Record when the last response body and the post-hook arrive.
+
+**Result:** The final HTTP body preceded the hook. The log contained the same run ID as the JSON response.
+
+---
+
+### reviews.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/99_docs/agent_os/reviews.py` with the setup in the README. Restart the reviewer between two requests in the same SQLite session.
+
+**Result:** The second request continued the earlier provider response. SQLite contained two runs and two traces.
+
+---
+
+### returns_suite.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/99_docs/agent_os/returns_suite.py` with the setup in the README. Start two background suites with a restart between them.
+
+**Result:** The first passed both cases. Omitting the link in the second shipping response failed one case. Saved run lookup and comparison returned the expected baseline and shipping case.
+
+---
+
+### issues.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/99_docs/agent_os/issues.py` with the setup in the README. Submit signed fixture events and restart with the same SQLite files.
+
+**Result:** Invalid signatures returned 403. Other repositories and edited issues were ignored. Replays were marked duplicate on a running app. Only one row remained after redelivery to a new app.
+
+---
+
+### dashboard.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/99_docs/agent_os/dashboard.py` with the setup in the README. Deliver a release tool event over the AG-UI stream.
+
+**Result:** Saw `ReleasePublished` with version 2.4, a tool result containing the import fix and a text response before `RUN_FINISHED`. No browser or JavaScript client.
+
+---
+
+### telegram_bot.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/99_docs/agent_os/telegram_bot.py` with the setup in the README. Check `/start`, two private messages, a wrong secret and missing settings.
+
+**Result:** The greeting used no model. The second request included the prior turn and SQLite held two runs for the chat. Invalid secrets returned 403. Missing credentials and development mode prevented startup.
+
+---
+
+### returns_bot.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/99_docs/agent_os/returns_bot.py` with the setup in the README. Verify a subscription and send two synthetic WhatsApp messages.
+
+**Result:** Rejected a bad signature and accepted the challenge. Both replies targeted the expected sender and test phone. The second request continued the first response and SQLite held two runs.
+
+---
+
+### issue_access.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/99_docs/agent_os/issue_access.py` with the setup in the README. Compare two synthetic users, then reject a pending close request.
+
+**Result:** The verified user could read the fixture. A second identity received `Access denied` even with a supplied user ID. Rejecting the paused close left the sample issue open.
+
+---
+
+### support_interfaces.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/99_docs/agent_os/support_interfaces.py` with the setup in the README. Serve Slack and AG-UI on one app.
+
+**Result:** Rejected an invalid signature. A signed direct message led to a mock Slack reply. Agent discovery, AG-UI status and an independent streamed response passed.
+
+---
+
+### docs_search.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/99_docs/agent_os/docs_search.py` with the setup in the README. Search twice using an in-memory FastMCP service.
+
+**Result:** The model received only `search_docs`. Both requests returned a fixture source and the connection closed at shutdown. The live endpoint and its tool names remain unverified.
+
+---
+
 ## AgentOS apps and Studio, 25 December 2026
 
 All twelve scripts, including the FastAPI example, also imported in both
