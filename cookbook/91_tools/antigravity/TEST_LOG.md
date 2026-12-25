@@ -1,5 +1,19 @@
 # Antigravity tool checks
 
+## 2026-12-25 · Folder-defined agents
+
+Checked in both development and demo Python. Each script imported in a fresh process without credentials. Runs used isolated temporary state and simulated model responses with outbound access blocked.
+
+### antigravity_directory_tools.py
+
+**Status:** PASS (offline)
+
+**Description:** `python cookbook/91_tools/antigravity/antigravity_directory_tools.py` — Delegate a haiku request to a folder-defined agent.
+
+**Result:** Simulated creation and a 409 response for an existing definition. Both routed the task through the configured agent ID with the folder’s sources. The fixture reply reached Gemini’s next intercepted request. Registration and execution were simulated throughout.
+
+---
+
 ### cookbook/91_tools/antigravity/antigravity_agents_crud_tools.py
 
 **Status:** PASS (offline, 2026-12-25)

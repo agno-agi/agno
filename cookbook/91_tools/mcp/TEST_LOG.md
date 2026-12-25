@@ -1,5 +1,19 @@
 # Test Log
 
+## 2026-12-25 · MCP tool names
+
+Checked in both development and demo Python. Each script imported in a fresh process without credentials. Runs used isolated temporary state and simulated model responses with outbound access blocked.
+
+### tool_name_prefix.py
+
+**Status:** PASS (offline)
+
+**Description:** `python cookbook/91_tools/mcp/tool_name_prefix.py` — List MCP tools with a development prefix.
+
+**Result:** An in-memory session returned a tool named `search`. Agno exposed `dev_search` to the simulated model and closed the session. No connection to the documentation service was attempted.
+
+---
+
 ## Local transports and simulated integrations
 
 Both Python environments used simulated model replies. Remote tools and external packages were replaced with in-memory FastMCP fixtures. No live credentials, browsers or hosted services were used. Provider availability remains unverified.
