@@ -27,18 +27,28 @@ an Agno agent consumes another MCP server belong in `cookbook/91_tools/mcp`.
 | `oauth_agno.py` | Run the same server with sign-in on os.agno.com instead of a connect secret. |
 | `oauth_authkit.py` | Use WorkOS AuthKit as an external authorization server. |
 
-## Prerequisites
+## Run a local server
 
-Install the MCP extras through the demo environment and set the model key:
+Start with [inspect_tools.py](inspect_tools.py) below for an example without a model. For the agent examples, activate a virtual environment in the repository root, install the packages and set `OPENAI_API_KEY` on the server. Requests to the model can incur charges.
 
 ```bash
-./scripts/demo_setup.sh
-export OPENAI_API_KEY=...
+uv pip install -e 'libs/agno[os,mcp,openai]'
+python cookbook/05_agent_os/14_mcp/custom_tools.py
 ```
 
-The examples use the current `mcp=` / `MCPConfig` API. The deprecated
-spellings (`mcp_server=`, `MCPServerConfig`, `enable_builtin_tools`) are still
-accepted as silent aliases.
+Leave the server running and open `http://127.0.0.1:7777/mcp/server-card`. Look for `ask_workspace`. From another terminal, try the sample question.
+
+```bash
+curl -sS -H 'Content-Type: application/json' \
+  -d '{"arguments":{"question":"Where can I find a quiet room?"}}' \
+  http://127.0.0.1:7777/mcp/server/tools/ask_workspace/run
+```
+
+Look for floor two in the answer. Stop the server with Ctrl+C before trying the next example. Use a trusted local computer and fictional data. Model inputs may include tool results. The open examples bind to loopback and share local data. SQLite files under `tmp/` can contain prompts and responses. The OAuth files can also contain sensitive credentials.
+
+The tool, identity, stateless, elicitation, task and OAuth servers below build their applications in `create_app()`. Run their files directly or use an ASGI factory, for example `uvicorn custom_tools:create_app --factory --app-dir cookbook/05_agent_os/14_mcp --host 127.0.0.1 --port 7777`.
+
+The examples use `mcp=` and `MCPConfig`. The deprecated names `mcp_server=`, `MCPServerConfig` and `enable_builtin_tools` remain aliases.
 
 ## Inspect an order tool over HTTP
 
@@ -60,9 +70,7 @@ Look for the required `order_id`, then compare “Out for delivery” with “Ar
 
 ## Default MCP tools
 
-When MCP is enabled, the startup panel shows its endpoint below the OS address.
-It uses `MCPConfig.server_card_url` when configured; otherwise it uses the serving
-address and configured MCP path.
+Connect an MCP client to `http://127.0.0.1:7777/mcp` for the local examples. Configure `MCPConfig.server_card_url` to advertise a different endpoint on the server card.
 
 Plain `mcp=True` exposes eight tools:
 
@@ -97,7 +105,7 @@ means the server received the request. Stop the server with Ctrl+C.
 Run tools return a trimmed result by default: answer content plus
 `run_id`, `session_id`, `status`, and unresolved requirements when paused.
 
-## Migrating to the next Agno 3.0.x release
+## Choose the published tools
 
 Both `default_tools` and `lifecycle_tools` now default to `False` in `MCPConfig`.
 A custom tool list publishes exactly those tools. `mcp=True` still enables all
@@ -137,37 +145,9 @@ also needs `default_tools=True`. The deprecated aliases follow the same defaults
 
 ## Server name, version and instructions
 
-`server_identity.py` sets the identity and instructions reported to clients:
+Run [server_identity.py](server_identity.py). The public card at `http://127.0.0.1:7777/mcp/server-card` shows **Acme Support**, version **1.4.0** and the eight default tools. The MCP name can differ from the AgentOS name, **Support AgentOS**. If omitted, the MCP name and version default to the AgentOS settings.
 
-```python
-agent_os = AgentOS(
-    name="Support AgentOS",
-    version="1.4.0",
-    agents=[support_agent],
-    mcp=MCPConfig(
-        default_tools=True,
-        name="Acme Support",
-        version="1.4.0",
-        instructions="This server answers questions about Acme products. Start with run_agent ...",
-    ),
-)
-```
-
-`name` defaults to the AgentOS name and `version` to `AgentOS(version=...)`.
-`instructions` tells the calling model what the tools are for and how to use them;
-Claude, Cursor and ChatGPT read it when they connect.
-
-Open `/mcp` in a browser and you are sent to `/mcp/server-card`, a JSON Server Card
-with the name, description and endpoint URL in the shape of the MCP Server Card
-extension. The `version` is the one the server reports at connect time, so set it on
-`MCPConfig` or `AgentOS` to publish your deployment's version rather than the default.
-`MCPConfig(default_tools=True, server_card=False)` turns it off.
-
-The card also lists the served tools in the same shape `tools/list` returns — name,
-title, description and `inputSchema` — built from each tool's own MCP representation,
-so it cannot drift from the live surface. That makes the endpoint readable by people
-and crawlers who never speak the protocol, while `tools/list` stays the authority a
-connected client calls.
+A legacy client’s `initialize` response also carries instructions to use `run_agent` with `support-agent`. Ask how many seats the demo plan includes. Look for five. The card advertises schemas and descriptions. Use `tools/list` for the connected client’s tools. Set `server_card=False` to disable the public card.
 
 Behind a proxy or load balancer, set the public endpoint explicitly:
 
@@ -185,35 +165,15 @@ so an unvalidated forwarded host is never echoed into it.
 
 ## Agents as tools
 
-`agents_as_tools.py` serves the deployment's agents as the whole MCP surface:
+Start [agents_as_tools.py](agents_as_tools.py) and inspect the server card. Only `chief` and `deep_research` are available over MCP. The first tool uses the agent ID. The second uses `researcher.as_tool(...)` to set a name, title, description and behavior hints. Repeated calls append session entries.
 
-```python
-agent_os = AgentOS(
-    agents=[chief, researcher],
-    mcp=MCPConfig(
-        tools=[
-            chief,
-            researcher.as_tool(
-                name="deep_research",
-                description="Thorough, sourced research. Send one clear question.",
-            ),
-        ],
-    ),
-)
+```bash
+python cookbook/05_agent_os/14_mcp/agents_as_tools.py
 ```
 
-`tools/list` then shows `chief` and `deep_research`, plus the riding
-`continue_run`/`cancel_run` pair (see the HITL section). A bare component is named
-after its id and described by its own description; `as_tool(name=...,
-description=...)` publishes it under a model-facing name and pitch instead --
-a tool description is a prompt for the calling model, so it often wants to be
-different from the component's human-facing description. Either way the call
-runs through the same machinery as `run_agent` (fresh session minting, RBAC
-scopes such as `agents:run` -- keyed on the component id, not the tool name --
-per-step progress), and the result's structuredContent carries the component
-id for `continue_run`/`get_sessions`. Teams and workflows expose the same way.
-Exposed components must be part of the AgentOS roster, and tool-name
-collisions fail at startup.
+Pass a `message` such as “Source A says six weeks. Source B says four. What do they disagree on?” to `deep_research`. The agent compares supplied evidence. Return its `session_id` with your next question. Try `chief` with a project update and ask for a decision.
+
+The named components use the same session, progress and scope checks as the corresponding default run tools. Permissions use the underlying ID, such as `researcher`. The structured result includes that ID. Teams and workflows can also be served as tools. Components must be part of the AgentOS roster. Duplicate tool names fail at startup.
 
 Tool names (a bare component's id, or the `as_tool` override) must start with
 a letter or underscore and contain only letters, digits, hyphens, and
@@ -227,8 +187,7 @@ tool list is fixed at startup: components added to a live deployment (resync)
 are immediately runnable through the generic run tools where those are served,
 but appear as named tools only after a restart -- and with
 `default_tools=False` a component added after boot is unreachable over MCP
-until the restart (the riding `continue_run`/`cancel_run` are bounded to the
-components published at build time).
+until the restart. If enabled, the lifecycle tools are bounded to the components published at build time.
 
 To support paused (human-in-the-loop) runs over a custom MCP surface, set
 `lifecycle_tools=True`. This adds `continue_run` and `cancel_run` alongside the
@@ -280,9 +239,7 @@ an Agno `Function`. Direct Python calls go to the original callable.
 
 ## Custom and scoped surfaces
 
-`custom_tools.py` passes an Agno `@tool` through
-`MCPConfig(tools=[...])`, leaving a
-single client-visible tool.
+[custom_tools.py](custom_tools.py) publishes only `ask_workspace` through `MCPConfig(tools=[...])`. See the [local request](#run-a-local-server) above. Its input schema exposes only `question`. AgentOS supplies `user_id` from the authenticated request when available. The local example is open and provides no verified caller identity. The tool’s annotations describe the hosted model call and local session write. They grant no permissions.
 
 Try the memory toolkit in a separate terminal.
 
@@ -386,6 +343,8 @@ for issuance, default permissions and revocation.
 
 ## Paused runs and elicitation
 
+Start [elicitation.py](elicitation.py) in one terminal. In another, leave `AGENTOS_MCP_URL` unset and run [elicitation_client.py](elicitation_client.py). Try `y` for the restart and `3` for the replica count. Look for two completed simulations. Try `n` for the first request on a second run. With `auto team`, look for **Operator** in both prompts. No service changes.
+
 When an agent or team run pauses for a tool confirmation or user input, and the MCP client
 supports elicitation, AgentOS asks the client's user and continues the run in the same
 tool call. Clients without elicitation still get the PAUSED result and `continue_run`.
@@ -443,8 +402,11 @@ and the approval gate, and an answer naming someone else's run is refused.
 
 ## Agents and teams as MCP tasks
 
-With `MCPConfig(enable_tasks=True)`, a `2026-07-28` client that asks for a task gets a
-task id from `run_agent` or `run_team` (or an agent's or team's own tool) at once, while it works:
+Use a separate terminal for the client. Install the task extension in its environment with `uv pip install -e 'libs/agno[mcp-tasks]'`. Keep FastMCP and FastMCP Tasks on compatible versions. Leave `AGENTOS_MCP_URL` unset for port 7777.
+
+Start [tasks.py](tasks.py), then run [tasks_client.py](tasks_client.py). Look for a task ID and a report title and summary. Enter `y` to simulate publication or `n` to decline. The tool simulates publication locally. With `team`, the Report Writer asks for approval. With `cancel`, the client requests cancellation and waits for the final state.
+
+With `MCPConfig(default_tools=True, enable_tasks=True)`, a client on the 2026-07-28 protocol can request a task from `run_agent` or `run_team`.
 
 | Client sends | AgentOS |
 |---|---|
@@ -464,13 +426,26 @@ agent_os = AgentOS(agents=[agent], db=db, mcp=MCPConfig(default_tools=True, enab
 .venvs/demo/bin/python cookbook/05_agent_os/14_mcp/tasks_client.py team     # the team, run_team
 ```
 
-On a durable queue (`tasks_durable.py`, Postgres from `./cookbook/scripts/run_pgvector.sh`), start two workers and point the client at either:
+### Share a durable queue
+
+Stop the single-worker server first. [tasks_durable.py](tasks_durable.py) needs a dedicated PostgreSQL database. Install `uv pip install -e 'libs/agno[os,mcp,openai,postgres]'` in the server environment. Set `MCP_TASKS_DB_URL` to the same private SQLAlchemy connection URL in both server terminals. Use the `postgresql+psycopg` driver and a disposable database where Agno can create its run and queue tables.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/14_mcp/tasks_durable.py
-.venvs/demo/bin/python cookbook/05_agent_os/14_mcp/tasks_durable.py --port 7778
-AGENTOS_MCP_URL=http://localhost:7778/mcp .venvs/demo/bin/python cookbook/05_agent_os/14_mcp/tasks_client.py
+# Worker one
+python cookbook/05_agent_os/14_mcp/tasks_durable.py
 ```
+
+```bash
+# Worker two
+python cookbook/05_agent_os/14_mcp/tasks_durable.py --port 7778
+```
+
+```bash
+# Client
+AGENTOS_MCP_URL=http://127.0.0.1:7778/mcp python cookbook/05_agent_os/14_mcp/tasks_client.py team
+```
+
+Either worker can claim a queued report. Each client invocation creates a fresh task. To follow one task on a different worker, retain its task ID and poll that ID from a client with the same identity and permissions.
 
 - The task is the run: there is no separate task store. Every tasks method checks the
   caller's scopes and that they own the run, as `cancel_run` does, and an id they cannot
@@ -504,6 +479,8 @@ AGENTOS_MCP_URL=http://localhost:7778/mcp .venvs/demo/bin/python cookbook/05_age
   `pip install 'agno[mcp-tasks]'`; the server needs nothing extra.
 
 ## Stateless transport
+
+Run [stateless.py](stateless.py). Call `run_agent` with `agent_id="stateless-agent"` and a message such as “The project is called Maple.” Pass the returned `session_id` with the follow-up “What is the project called?” Look for Maple. Compare the legacy `initialize` response with [server_identity.py](server_identity.py). The stateless response omits `Mcp-Session-Id`.
 
 `stateless.py` sets `MCPConfig(default_tools=True, stateless=True)` to disable
 transport sessions for legacy clients (protocol `2025-11-25` and earlier).
@@ -563,10 +540,9 @@ Clients with native remote-MCP support can send the same
 
 ## OAuth connectors
 
-Claude.ai and ChatGPT custom connectors use OAuth rather than a pasted bearer
-token. Every OAuth example passes an `AuthProvider` object through `mcp_auth=`.
-Unauthenticated `/mcp` requests receive an RFC 9728 challenge, while discovery
-is served at `/.well-known/oauth-protected-resource/mcp`.
+Each OAuth example passes a provider through `mcp_auth=`. Start one server at a time with `OPENAI_API_KEY` set. Use the exact public HTTPS origin configured in `AGENTOS_URL`. These examples bind to `127.0.0.1:7777`. Route the MCP and provider endpoints through your trusted proxy. Protect the other AgentOS routes separately. The server card is public by default.
+
+An unauthenticated `/mcp` request receives a challenge. Inspect `/.well-known/oauth-protected-resource/mcp` on the configured origin for discovery. With an authorized client, call `run_agent` with the appropriate ID and a sample message such as “The launch review moved to Thursday.” Use `oauth-assistant` for the built-in server, `signed-in-assistant` for Agno or `authkit-assistant` for WorkOS.
 
 ### Built-in authorization server
 
@@ -580,8 +556,8 @@ export AGENTOS_MCP_SIGNING_KEY=$(openssl rand -base64 32)  # optional
 ```
 
 `AGENTOS_URL` must be the public origin the connector reaches.
-`MCP_CONNECT_SECRET` must contain at least 16 characters. The optional signing
-key must contain at least 32 high-entropy characters; otherwise AgentOS
+`MCP_CONNECT_SECRET` must contain at least 16 characters. If supplied, the optional signing
+key needs at least 32 high-entropy characters. When it is unset, AgentOS
 generates and persists one. SQLite is suitable for this local lesson.
 Production should pass a synchronous `PostgresDb` at the AgentOS level so
 OAuth clients, codes, signing keys, and rotating refresh tokens survive
@@ -613,8 +589,7 @@ export AGENTOS_MCP_SIGNING_KEY=$(openssl rand -base64 32)  # optional
 .venvs/demo/bin/python cookbook/05_agent_os/14_mcp/oauth_agno.py
 ```
 
-Register the AgentOS on os.agno.com at the `AGENTOS_URL` address. Nothing else
-is needed. The consent page sends the person to `https://os.agno.com/connect/mcp`
+Register the AgentOS on os.agno.com at the `AGENTOS_URL` address. The consent page sends the person to `https://os.agno.com/connect/mcp`
 to sign in. Agno sends the browser back to `/mcp-auth/agno/callback` with a
 one-minute assertion for that callback URL, signed with the key of the AgentOS
 Agno matched. AgentOS checks it, then shows an approve page that names the

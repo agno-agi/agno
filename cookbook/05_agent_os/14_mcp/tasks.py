@@ -1,94 +1,71 @@
-"""
-Run agents and teams as MCP tasks
-=================================
+"""Let an MCP client follow a report task and approve a simulated publication."""
 
-With MCPConfig(enable_tasks=True), a 2026-07-28 MCP client can run an agent or
-a team as a task: run_agent or run_team returns a task id at once, and the
-client polls tasks/get for the result or calls tasks/cancel to stop the run.
-Nobody holds a call open while it works.
+import os
 
-The run is a background run, so it needs a database. With a durable queue
-(QueueConfig(durable=True)) it runs on whichever worker claims it; otherwise on
-the worker that accepted it. Any worker that shares the database can report on it.
-
-When the run pauses, here for a confirmation, the task asks through tasks/get
-and the client answers with tasks/update. A team's task asks about its members'
-pauses too, and the question names the member that asks.
-
-Prerequisites: OPENAI_API_KEY
-Run: python cookbook/05_agent_os/14_mcp/tasks.py
-Try: in another terminal, run tasks_client.py
-"""
-
+import uvicorn
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
-from agno.os import AgentOS
-from agno.os.config import MCPConfig
+from agno.os import AgentOS, MCPConfig
 from agno.team import Team
 from agno.tools import tool
-
-# ---------------------------------------------------------------------------
-# Create an MCP-enabled AgentOS that serves tasks
-# ---------------------------------------------------------------------------
-
-db = SqliteDb(id="mcp-tasks-db", db_file="tmp/mcp_tasks.db")
+from fastapi import FastAPI
 
 
 @tool(requires_confirmation=True)
 def publish_report(title: str, summary: str) -> str:
-    """Publish a report. The caller confirms before it is published."""
-    return f"Published '{title}'"
+    """Simulate publication after the user approves the title and summary."""
+    return f"Simulated publication of '{title}': {summary}"
 
 
-report_agent = Agent(
-    id="report-agent",
-    name="Report Agent",
-    model=OpenAIResponses(id="gpt-5.6-luna"),
-    db=db,
-    tools=[publish_report],
-    instructions=(
-        "Write a three-sentence report on the topic you are given and publish it with publish_report. "
-        "Do not ask for confirmation in chat: the tool asks the user. "
-        "Then reply with the report and whether it was published."
-    ),
-)
+def create_app() -> FastAPI:
+    db = SqliteDb(id="mcp-tasks-db", db_file="tmp/mcp_tasks.db")
+    instructions = """\
+Draft a three-sentence report on the requested topic.
+Call publish_report once with the title and summary. The tool asks for approval.
+Return the report and say whether the simulated publication was approved or declined."""
 
-# The same tool on a member of a team: run_team's task asks about the member's pause
-report_writer = Agent(
-    id="report-writer",
-    name="Report Writer",
-    role="Writes and publishes reports with publish_report",
-    model=OpenAIResponses(id="gpt-5.6-luna"),
-    tools=[publish_report],
-    instructions=(
-        "Write a three-sentence report on the topic you are given and publish it with publish_report. "
-        "Do not ask for confirmation in chat: the tool asks the user."
-    ),
-)
+    reporter = Agent(
+        id="report-agent",
+        name="Report Agent",
+        model="openai:gpt-6.1-terra",
+        db=db,
+        tools=[publish_report],
+        tool_call_limit=1,
+        instructions=instructions,
+    )
+    writer = Agent(
+        id="report-writer",
+        name="Report Writer",
+        role="Drafts reports and requests approval for publication.",
+        model="openai:gpt-6.1-terra",
+        tools=[publish_report],
+        tool_call_limit=1,
+        instructions=instructions,
+    )
+    team = Team(
+        id="report-team",
+        name="Report Team",
+        model="openai:gpt-6.1-terra",
+        db=db,
+        tool_call_limit=1,
+        members=[writer],
+        instructions="""\
+Delegate once to the Report Writer. Let its tool ask for approval.
+Relay the report and the simulated publication decision.""",
+    )
 
-report_team = Team(
-    id="report-team",
-    name="Report Team",
-    model=OpenAIResponses(id="gpt-5.6-luna"),
-    db=db,
-    members=[report_writer],
-    instructions="Delegate the report to the Report Writer, then reply with the report and whether it was published.",
-)
+    agent_os = AgentOS(
+        telemetry=False,
+        id="mcp-tasks-os",
+        db=db,
+        agents=[reporter],
+        teams=[team],
+        mcp=MCPConfig(default_tools=True, enable_tasks=True),
+    )
+    return agent_os.get_app()
 
-agent_os = AgentOS(
-    id="mcp-tasks-os",
-    description="AgentOS that runs agents and teams as MCP tasks.",
-    db=db,
-    agents=[report_agent],
-    teams=[report_team],
-    mcp=MCPConfig(default_tools=True, enable_tasks=True),
-)
-app = agent_os.get_app()
-
-# ---------------------------------------------------------------------------
-# Run AgentOS
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    agent_os.serve(app=app)
+    if not os.getenv("OPENAI_API_KEY"):
+        raise SystemExit("Set OPENAI_API_KEY to run this server.")
+    uvicorn.run(create_app(), host="127.0.0.1", port=7777)

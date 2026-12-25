@@ -1,99 +1,79 @@
-"""
-Ask the MCP client's user to resolve paused runs
-================================================
+"""Ask an MCP client to confirm a simulated restart or supply a replica count."""
 
-When an agent or team served over MCP pauses for a tool confirmation or for
-user input, AgentOS asks the client's user through MCP elicitation and continues
-the run, instead of returning a PAUSED result for continue_run. A team asks
-about its members' pauses too, and the question names the member that asks.
+import os
 
-It asks only when the client supports elicitation. Other clients still get the
-PAUSED result. Set MCPConfig(elicit_on_pause=False) to always return it.
-
-Prerequisites: OPENAI_API_KEY
-Run: python cookbook/05_agent_os/14_mcp/elicitation.py
-Try: in another terminal, run elicitation_client.py
-"""
-
-from typing import Optional
-
+import uvicorn
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
-from agno.os import AgentOS
+from agno.os import AgentOS, MCPConfig
 from agno.team import Team
 from agno.tools import tool
-
-# ---------------------------------------------------------------------------
-# Create an MCP-enabled AgentOS
-# ---------------------------------------------------------------------------
-
-db = SqliteDb(id="mcp-elicitation-db", db_file="tmp/mcp_elicitation.db")
+from fastapi import FastAPI
 
 
 @tool(requires_confirmation=True)
 def restart_service(service: str) -> str:
-    """Restart a service. The caller confirms before it runs."""
-    return f"Restarted {service}"
+    """Simulate a restart after confirmation."""
+    return f"Simulated restart of {service}."
 
 
 @tool(requires_user_input=True, user_input_fields=["replicas"])
-def scale_service(service: str, replicas: Optional[int] = None) -> str:
-    """Scale a service. The caller chooses the number of replicas."""
-    return f"Scaled {service} to {replicas} replicas"
+def scale_service(service: str, replicas: int | None = None) -> str:
+    """Ask the user how many replicas to simulate."""
+    if replicas is None or replicas < 1:
+        return "Skipped scaling. Choose a positive replica count."
+    return f"Simulated scaling of {service} to {replicas} replicas."
 
 
-operations_agent = Agent(
-    id="operations-agent",
-    name="Operations Agent",
-    model=OpenAIResponses(id="gpt-5.6-luna"),
-    db=db,
-    tools=[restart_service, scale_service],
-    instructions=(
-        "Call restart_service or scale_service as soon as you are asked to. "
-        "Do not ask for confirmation or for the replica count in chat: the tools ask the user."
-    ),
-)
+def create_app() -> FastAPI:
+    db = SqliteDb(id="mcp-elicitation-db", db_file="tmp/mcp_elicitation.db")
+    instructions = """\
+Call restart_service or scale_service once, as requested.
+Let the tool ask for confirmation or the replica count.
+Report the simulation result or refusal. Never retry a declined request."""
 
-# The same tools on a member of a team: run_team asks about the member's pauses
-operator = Agent(
-    id="operator",
-    name="Operator",
-    role="Restarts and scales services with restart_service and scale_service",
-    model=OpenAIResponses(id="gpt-5.6-luna"),
-    tools=[restart_service, scale_service],
-    instructions=(
-        "Call restart_service or scale_service as soon as you are asked to. "
-        "Do not ask for confirmation or for the replica count in chat: the tools ask the user."
-    ),
-)
+    operations = Agent(
+        id="operations-agent",
+        name="Operations Agent",
+        model="openai:gpt-6.1-terra",
+        db=db,
+        tools=[restart_service, scale_service],
+        tool_call_limit=1,
+        instructions=instructions,
+    )
+    operator = Agent(
+        id="operator",
+        name="Operator",
+        role="Simulates service restarts and scaling.",
+        model="openai:gpt-6.1-terra",
+        tools=[restart_service, scale_service],
+        tool_call_limit=1,
+        instructions=instructions,
+    )
+    team = Team(
+        id="operations-team",
+        name="Operations Team",
+        model="openai:gpt-6.1-terra",
+        db=db,
+        tool_call_limit=1,
+        members=[operator],
+        instructions="""\
+Delegate each request to the Operator once, even when details are missing.
+Let the Operator's tools ask the questions. Relay the result or refusal.""",
+    )
 
-operations_team = Team(
-    id="operations-team",
-    name="Operations Team",
-    model=OpenAIResponses(id="gpt-5.6-luna"),
-    db=db,
-    members=[operator],
-    instructions=(
-        "Delegate every service request to the Operator right away, even when details such as the "
-        "replica count are missing: the Operator's tools ask the user. Never ask the user in chat. "
-        "If the user declines a request, report that it was declined and do not try it again."
-    ),
-)
+    agent_os = AgentOS(
+        telemetry=False,
+        id="mcp-elicitation-os",
+        db=db,
+        agents=[operations],
+        teams=[team],
+        mcp=MCPConfig(default_tools=True, elicit_on_pause=True),
+    )
+    return agent_os.get_app()
 
-agent_os = AgentOS(
-    id="mcp-elicitation-os",
-    description="AgentOS that asks the MCP client's user to resolve paused runs.",
-    db=db,
-    agents=[operations_agent],
-    teams=[operations_team],
-    mcp=True,
-)
-app = agent_os.get_app()
-
-# ---------------------------------------------------------------------------
-# Run AgentOS
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    agent_os.serve(app=app)
+    if not os.getenv("OPENAI_API_KEY"):
+        raise SystemExit("Set OPENAI_API_KEY to run this server.")
+    uvicorn.run(create_app(), host="127.0.0.1", port=7777)
