@@ -1,69 +1,90 @@
-"""
-Remote Agent as Team Member
-===========================
+"""Combine a remote Explorer with a local Summarizer. Start with --serve."""
 
-This cookbook demonstrates using a RemoteAgent as a team member.
-A RemoteAgent connects to an agent running on a remote AgentOS server,
-enabling distributed agent architectures.
-
-Requirements:
-    - A running AgentOS server (e.g., `python -m agno.os --agents my_agent.py`)
-    - The remote agent must be registered on the server
-
-Key Points:
-    - RemoteAgent only supports async methods (arun, aprint_response)
-    - Teams with RemoteAgent members MUST use async team methods
-    - Supports both AgentOS protocol and A2A (Agent-to-Agent) protocol
-"""
-
+import argparse
 import asyncio
 
 from agno.agent import Agent
 from agno.agent.remote import RemoteAgent
-from agno.models.openai import OpenAIResponses
-from agno.team.team import Team
+from agno.exceptions import RemoteServerUnavailableError
+from agno.run import team as team_events
+from agno.run.agent import RunErrorEvent as MemberError
+from agno.run.agent import RunOutput
+from agno.team import Team
 
 
-async def main():
-    # 1. Create a local agent
-    summarizer = Agent(
-        name="Summarizer",
-        model=OpenAIResponses(id="gpt-5.6-luna"),
-        instructions="You summarize information concisely in 2-3 sentences.",
-    )
+def list_sample_files() -> str:
+    """Return the names in a fictional repository."""
+    return "app.py, orders.py, test_orders.py, README.md"
 
-    # 2. Create a RemoteAgent pointing to a remote AgentOS server
-    # Replace with your actual remote server URL and agent ID
-    remote_explorer = RemoteAgent(
-        base_url="http://localhost:7777",  # Your AgentOS server URL
-        agent_id="explorer",  # ID of the agent on the remote server
-        timeout=60.0,  # Request timeout in seconds
-    )
 
-    # 3. Create a team with both local and remote agents
-    team = Team(
-        name="Hybrid Research Team",
-        model=OpenAIResponses(id="gpt-5.6-luna"),
-        members=[summarizer, remote_explorer],
+def serve() -> None:
+    import uvicorn
+    from agno.os import AgentOS
+
+    explorer = Agent(
+        id="explorer",
+        name="Explorer",
+        model="openai:gpt-6.1-terra",
+        tools=[list_sample_files],
         instructions="""\
-You are a research team leader. You have access to:
-- Summarizer: Summarizes information concisely
-- Explorer: Explores codebases and finds information (runs remotely)
-
-Delegate code exploration tasks to Explorer, then have Summarizer condense the findings.""",
-        show_members_responses=True,
+Use list_sample_files to determine the main programming language.
+Cite the filenames that support your conclusion.
+""",
     )
+    app = AgentOS(agents=[explorer]).get_app()
+    uvicorn.run(app, host="127.0.0.1", port=7777)
 
-    # 4. Use the team with async methods (required for RemoteAgent)
-    print("Testing hybrid team with remote agent...")
-    print("=" * 60)
 
-    await team.aprint_response(
-        "Use Explorer to find out what the main programming language is in the repo, "
-        "then have Summarizer give me a one-line summary.",
-        stream=True,
+async def main() -> None:
+    explorer = RemoteAgent(
+        base_url="http://127.0.0.1:7777", agent_id="explorer", timeout=30
     )
+    try:
+        await explorer.refresh_config()
+    except RemoteServerUnavailableError as exc:
+        raise SystemExit(
+            "Start this script with --serve in another terminal first."
+        ) from exc
+
+    summarizer = Agent(
+        id="summarizer",
+        name="Summarizer",
+        model="openai:gpt-6.1-terra",
+        instructions="Summarize the supplied findings in one sentence.",
+    )
+    team = Team(
+        name="Repository Review",
+        model="openai:gpt-6.1-terra",
+        # Async teams can delegate to RemoteAgent, which the current type hint omits.
+        members=[explorer, summarizer],  # type: ignore[list-item]
+        instructions="""\
+Ask Explorer to identify the main language in the sample repository.
+Pass its findings to Summarizer. Return that one-sentence summary.
+""",
+    )
+    async for event in team.arun(
+        "What language does this sample project use?", stream=True, stream_events=True
+    ):
+        if isinstance(event, (team_events.RunErrorEvent, MemberError)):
+            raise RuntimeError(event.content)
+        if isinstance(event, team_events.RunContentEvent) and event.content:
+            print(event.content, end="", flush=True)
+        if isinstance(event, team_events.RunCompletedEvent):
+            print()
+            if not event.member_responses:
+                print("The leader answered without delegating.")
+            for member in event.member_responses:
+                member.raise_for_status()
+                if isinstance(member, RunOutput):
+                    print(member.agent_name, member.content)
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--serve", action="store_true", help="Start Explorer on the loopback interface."
+    )
+    if parser.parse_args().serve:
+        serve()
+    else:
+        asyncio.run(main())
