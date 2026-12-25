@@ -4,7 +4,7 @@ Examples for using and creating tools in Agno.
 
 ## Timers and reading public information
 
-The timer runs locally by default. For its optional agent mode and both reading examples, install `openai` and set `OPENAI_API_KEY`. Model calls can incur charges. Treat retrieved text as untrusted input.
+The timer runs locally by default. For its optional agent mode and the reading examples, install `openai` and set `OPENAI_API_KEY`. Model calls can incur charges. Treat retrieved text as untrusted input.
 
 ### [Sleep](sleep_tools.py)
 
@@ -24,6 +24,24 @@ uv pip install agno openai
 python cookbook/91_tools/searxng_tools.py
 ```
 
+### [Jina Reader](jinareader_tools.py)
+
+Ask for three things you can build with Agno. The agent reads a fixed GitHub URL through Jina Reader and streams its answer. The tool limits the source to 4,000 characters and marks longer results as truncated. Set `JINA_API_KEY` if your Jina account requires authentication. Try asking which projects on the page use teams.
+
+```bash
+uv pip install agno openai
+python cookbook/91_tools/jinareader_tools.py
+```
+
+### [Newspaper](newspaper_tools.py)
+
+Use Newspaper to parse Wikipedia’s article on language models. The script asks OpenAI to explain the first 4,000 characters and stops if the article cannot be read. Try asking for a definition in a single sentence. Install Newspaper3k and Newspaper4k in separate environments because both provide the `newspaper` module.
+
+```bash
+uv pip install agno openai newspaper3k lxml_html_clean
+python cookbook/91_tools/newspaper_tools.py
+```
+
 ### [Newspaper4k](newspaper4k_tools.py)
 
 The script fetches a fixed Rocky Mountaineer article and shares up to 4,000 characters with OpenAI. The model cannot choose another URL. Use only content you have permission to share. The page must be accessible to Newspaper4k.
@@ -32,6 +50,35 @@ The script fetches a fixed Rocky Mountaineer article and shares up to 4,000 char
 uv pip install agno openai newspaper4k lxml_html_clean
 python cookbook/91_tools/newspaper4k_tools.py
 ```
+
+## Preview a tool action
+
+The four commands below run locally with `agno` installed. They preview the action even if your keys are already set. Each optional flag can incur provider charges. Check the destination before opting in. If delivery is uncertain, check the provider’s dashboard before trying again.
+
+```bash
+python cookbook/91_tools/composio_tools.py
+python cookbook/91_tools/resend_tools.py
+python cookbook/91_tools/whatsapp_tools.py
+python cookbook/91_tools/gandr_tools.py
+```
+
+### [Composio](composio_tools.py)
+
+The preview names the GitHub repository. For a real star, install `openai` and a compatible `composio-agno` release that exports the legacy `Action` and `ComposioToolSet` APIs. Set `OPENAI_API_KEY` and connect the intended GitHub account to Composio. Append `--star` only if you want to star `agno-agi/agno` with that account. The hook rejects a different owner or repository. Review the tool result and check the star on GitHub.
+
+### [Resend](resend_tools.py)
+
+Review the subject and HTML body in the preview. Install `openai` and `resend`, set `OPENAI_API_KEY` and `RESEND_API_KEY`, and set `RESEND_FROM_EMAIL` to an address on a [verified domain](https://resend.com/docs/send-with-python). To send a real email, append `--send EMAIL` with your own test address. The agent can trigger only the configured greeting. The toolkit reports the API result. Check delivery separately.
+
+### [WhatsApp](whatsapp_tools.py)
+
+Create an app with the WhatsApp product in the [Meta Apps dashboard](https://developers.facebook.com/apps/). Follow [Cloud API setup](https://developers.facebook.com/docs/whatsapp/cloud-api/get-started) to register a test recipient and set `WHATSAPP_ACCESS_TOKEN` and `WHATSAPP_PHONE_NUMBER_ID`. Set `WHATSAPP_RECIPIENT_WAID` to the recipient’s digits including country code. Set `WHATSAPP_VERSION` if your app needs a specific Graph API version.
+
+Install `google-genai` and set `GOOGLE_API_KEY` for Gemini. Review the recipient in the preview and confirm the [approved template](https://developers.facebook.com/docs/whatsapp/cloud-api/guides/send-message-templates) `hello_world` is available in `en_US`. Append `--send` to send the template. Look for the message ID. Meta’s acceptance does not guarantee delivery.
+
+### [Gandr](gandr_tools.py)
+
+Check the output path in the preview. Install `openai`, set `OPENAI_API_KEY` and get `GANDR_API_KEY` from [Gandr](https://gandr.ai). Append `--generate` to request a spoken greeting and save it to `tmp/greeting.mp3`. The script refuses to overwrite an existing file. To try another greeting, change both the text and the output path first.
 
 ## Read from connected services and review outgoing actions
 

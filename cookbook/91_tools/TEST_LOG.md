@@ -1,5 +1,69 @@
 # Test Log
 
+## 2026-12-25 · Reader and action tools
+
+Checked in both development and demo Python. Each script imported in a fresh process without credentials. Runs used isolated temporary state and simulated model responses with outbound access blocked. The four previews ran without keys or optional SDKs. The opt-in paths used synthetic credentials and fixture services. Live provider behavior remains unverified.
+
+### composio_tools.py
+
+**Status:** PASS (offline)
+
+**Description:** `python cookbook/91_tools/composio_tools.py` — Preview a GitHub star.
+
+**Result:** A stand-in for Composio’s legacy action exposed one tool. A request for another repository was rejected. Two requests for the approved repository in one response invoked the fixture once. No account was connected.
+
+---
+
+### gandr_tools.py
+
+**Status:** PASS (offline)
+
+**Description:** `python cookbook/91_tools/gandr_tools.py` — Preview a speech request and its output path.
+
+**Result:** The simulated request used the MP3 setting. Inert text bytes exercised exclusive file creation in a temporary folder. A second run refused to overwrite the file. Failed, skipped and wrong-format replies created no output. No audio was generated.
+
+---
+
+### jinareader_tools.py
+
+**Status:** PASS (offline)
+
+**Description:** `python cookbook/91_tools/jinareader_tools.py` — Summarize Agno’s repository overview.
+
+**Result:** Verified the fixed Jina Reader URL, requests with and without an API key, truncation at 4,000 characters and streaming. An HTTP error produced an unavailable-page notice for the model.
+
+---
+
+### newspaper_tools.py
+
+**Status:** PASS (offline)
+
+**Description:** `python cookbook/91_tools/newspaper_tools.py` — Explain a Wikipedia excerpt.
+
+**Result:** A stand-in for Newspaper3k exercised the article download and parse methods on a fixed URL. OpenAI received 4,000 characters. Blank text, a failed fetch and a skipped tool each stopped the script.
+
+---
+
+### resend_tools.py
+
+**Status:** PASS (offline)
+
+**Description:** `python cookbook/91_tools/resend_tools.py` — Preview an email greeting.
+
+**Result:** A cached Resend 2.11.0 client sent a fixed greeting to a simulated transport. Two calls in a single model reply resulted in one request. A skipped or failed call stopped the script. No email was sent.
+
+---
+
+### whatsapp_tools.py
+
+**Status:** PASS (offline)
+
+**Description:** `python cookbook/91_tools/whatsapp_tools.py` — Preview an approved template.
+
+**Result:** A simulated Gemini reply requested the action twice. One intercepted request used the configured recipient and the English template. Skipped, failed and missing-ID responses stopped the script. No message was sent.
+
+---
+
 ## 2026-12-25 · Timers and reading public information
 
 The development and demo interpreters used simulated model and service responses with networking blocked. All three scripts imported without the optional Newspaper4k dependency. The article checks then used a cached Newspaper4k 0.9.6.1 installation with a stubbed article fetch. Each agent exposed one argument-free tool and checked for a missing key.

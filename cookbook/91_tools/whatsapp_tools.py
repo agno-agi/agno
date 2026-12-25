@@ -1,57 +1,62 @@
-"""
-WhatsApp Cookbook
-----------------
+"""Preview an approved WhatsApp template or send it to a registered test recipient."""
 
-This cookbook demonstrates how to use WhatsApp integration with Agno. Before running this example,
-you'll need to complete these setup steps:
-
-1. Create Meta Developer Account
-   - Go to [Meta Developer Portal](https://developers.facebook.com/) and create a new account
-   - Create a new app at [Meta Apps Dashboard](https://developers.facebook.com/apps/)
-   - Enable WhatsApp integration for your app [here](https://developers.facebook.com/docs/whatsapp/cloud-api/get-started)
-
-2. Set Up WhatsApp Business API
-   You can get your WhatsApp Business Account ID from [Business Settings](https://developers.facebook.com/docs/whatsapp/cloud-api/get-started)
-
-3. Configure Environment
-   - Set these environment variables:
-     WHATSAPP_ACCESS_TOKEN=your_access_token          # Access Token
-     WHATSAPP_PHONE_NUMBER_ID=your_phone_number_id    # Phone Number ID
-     WHATSAPP_RECIPIENT_WAID=your_recipient_waid      # Recipient WhatsApp ID (e.g. 1234567890)
-     WHATSAPP_VERSION=your_whatsapp_version           # WhatsApp API Version (e.g. v22.0)
-
-Important Notes:
-- For first-time outreach, you must use pre-approved message templates
-  [here](https://developers.facebook.com/docs/whatsapp/cloud-api/guides/send-message-templates)
-- Test messages can only be sent to numbers that are registered in your test environment
-
-The example below shows how to send a template message using Agno's WhatsApp tools.
-For more complex use cases, check out the WhatsApp Cloud API documentation:
-[here](https://developers.facebook.com/docs/whatsapp/cloud-api/overview)
-"""
+import json
+from argparse import ArgumentParser
+from os import getenv
 
 from agno.agent import Agent
-from agno.models.google import Gemini
+from agno.tools import tool
 from agno.tools.whatsapp import WhatsAppTools
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-
-agent = Agent(
-    name="whatsapp",
-    model=Gemini(id="gemini-3.5-flash"),
-    tools=[WhatsAppTools()],
-)
-
-# Example: Send a template message
-# Note: Replace 'hello_world' with your actual template name
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    agent.print_response(
-        "Send a template message using the 'hello_world' template in English to +1 123456789"
+    parser = ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument(
+        "--send",
+        action="store_true",
+        help="Send the template to WHATSAPP_RECIPIENT_WAID.",
     )
+    args = parser.parse_args()
+
+    recipient = getenv("WHATSAPP_RECIPIENT_WAID", "")
+    if not args.send:
+        print(
+            f"Preview: hello_world (en_US) to {recipient or 'WHATSAPP_RECIPIENT_WAID'}."
+        )
+        print("Check the recipient, then use --send to send the template.")
+    else:
+        if not recipient.isascii() or not recipient.isdigit():
+            parser.error(
+                "Set WHATSAPP_RECIPIENT_WAID to your test recipient's digits, including country code."
+            )
+        if not getenv("WHATSAPP_ACCESS_TOKEN") or not getenv(
+            "WHATSAPP_PHONE_NUMBER_ID"
+        ):
+            parser.error("Set WHATSAPP_ACCESS_TOKEN and WHATSAPP_PHONE_NUMBER_ID.")
+        if not getenv("GOOGLE_API_KEY"):
+            parser.error("Set GOOGLE_API_KEY to use Gemini.")
+
+        from agno.models.google import Gemini
+
+        whatsapp = WhatsAppTools(enable_send_text_message=False)
+
+        @tool(stop_after_tool_call=True)
+        def send_greeting() -> str:
+            """Send the approved English greeting to the registered test recipient."""
+            response = whatsapp.send_template_message(
+                template_name="hello_world", language_code="en_US", recipient=recipient
+            )
+            message_id = json.loads(response).get("message_id")
+            if not message_id or message_id == "unknown":
+                raise RuntimeError("WhatsApp returned no message ID.")
+            return f"WhatsApp accepted the template with ID {message_id}."
+
+        agent = Agent(
+            model=Gemini(id="gemini-3.5-flash"),
+            tools=[send_greeting],
+            tool_call_limit=1,
+        )
+        result = agent.run("Call send_greeting once.")
+        result.raise_for_status()
+        if not result.tools or result.tools[0].tool_call_error:
+            raise RuntimeError("Check the message in WhatsApp Manager before retrying.")
+        print(result.tools[0].result)
