@@ -1,51 +1,119 @@
 # Remote components
 
-`RemoteAgent`, `RemoteTeam`, and `RemoteWorkflow` let one Python process compose
-components hosted elsewhere. This lesson compares the native AgentOS protocol
-with A2A peers from Agno and Google ADK, uses remote Agents as Team members,
-and finishes with one AgentOS gateway over all three transports.
+Run the native examples first. One local AgentOS hosts two agents, a team and
+a workflow. The client sends a request to a component by ID and gets back a
+complete result or a stream. The server holds the model key and persists runs.
 
-## Files
+## Start the server
 
-| File | What it teaches |
-|---|---|
-| `01_remote_agent.py` | Await and stream an Agent hosted on another AgentOS. |
-| `02_remote_team_and_workflow.py` | Run a remote Team and Workflow through the native AgentOS protocol. |
-| `03_remote_via_a2a.py` | Compare an Agno A2A peer with a Google ADK A2A peer. |
-| `04_remote_as_team_member.py` | Delegate one Team run to AgentOS and A2A remote members. |
-| `05_gateway.py` | Serve local, AgentOS, Agno A2A, and Google ADK components behind one AgentOS. |
-| `06_remote_auth.py` | Supply a per-call Bearer credential with `auth_token`. |
-| `servers/agentos_server.py` | Host two Agents, one Team, and one Workflow on port 7780. |
-| `servers/a2a_server.py` | Host one Agno Agent through A2A on port 7781. |
-| `servers/adk_server.py` | Host one Google ADK Agent through A2A on port 8001. |
-
-## Prerequisites
-
-Run the examples from the repository root. Set the provider keys only in the terminals that call each model. These examples can incur charges. Use the public backend configuration for the gateway and keep it on loopback.
+Run these commands from the Agno repository root. Set `OPENAI_API_KEY` privately
+in the server terminal. Model calls can incur charges. Use a trusted local
+machine, keep these examples on loopback and send only sample data. Anyone
+with access to the unsecured port can make calls using the server’s key.
+Leave `OS_SECURITY_KEY` unset for the first run.
 
 ```bash
 ./scripts/demo_setup.sh
-export OPENAI_API_KEY=...
-export GOOGLE_API_KEY=...
+.venvs/demo/bin/python cookbook/05_agent_os/20_remote/servers/agentos_server.py
 ```
 
-The demo environment includes Agno's A2A dependency. Google ADK currently
-requires older OpenTelemetry and WebSocket versions than the shared demo
-environment. Run that one server in an isolated `uv` environment so its
-dependencies cannot downgrade the Agno environment:
+Wait for startup to finish. The server listens on port 7780 and writes to
+`tmp/remote_agentos.db`. No search or database service is required.
+Leave the server running and use a second terminal for the clients.
 
 ```bash
-uv run --isolated \
-  --with "google-adk>=2.5" \
-  --with "a2a-sdk[http-server]>=1.2.2,<2" \
-  --with uvicorn \
-  cookbook/05_agent_os/20_remote/servers/adk_server.py
+.venvs/demo/bin/python cookbook/05_agent_os/20_remote/01_remote_agent.py
+.venvs/demo/bin/python cookbook/05_agent_os/20_remote/02_remote_team_and_workflow.py
+.venvs/demo/bin/python cookbook/05_agent_os/20_remote/08_remote_team.py
+.venvs/demo/bin/python cookbook/05_agent_os/20_remote/09_remote_workflow.py
 ```
 
-These examples use SQLite under `tmp/`. They do not require Postgres, a vector
-database, or an external search service.
+| Client | What to look for |
+|---|---|
+| [01_remote_agent.py](01_remote_agent.py) | The first answer should be 391. The streamed follow-up should be 392. Both use one user and session. |
+| [02_remote_team_and_workflow.py](02_remote_team_and_workflow.py) | One user gets a team comparison and a workflow calculation, each with its own session and run IDs. |
+| [08_remote_team.py](08_remote_team.py) | The coordinator delegates to a researcher. Filter by team event classes to print the coordinated answer once. |
+| [09_remote_workflow.py](09_remote_workflow.py) | Send structured sales figures, then stream a profit calculation. Wait for workflow completion even after the agent step returns text. |
 
-## Port and entity map
+Each native client creates a new sample user per invocation. A user ID
+groups records. A session ID groups turns. A run ID identifies one execution.
+These IDs do not authenticate the caller. The wrappers are asynchronous.
+Await a complete run, check `raise_for_status()`, or iterate `arun(..., stream=True)`
+directly and handle errors and early disconnects.
+
+## Try the native gateway
+
+Keep the unsecured server running. In a second terminal with its own
+`OPENAI_API_KEY` for the gateway’s local agent, start [07_native_gateway.py](07_native_gateway.py).
+
+```bash
+.venvs/demo/bin/python cookbook/05_agent_os/20_remote/07_native_gateway.py
+```
+
+Once port 7777 is ready, run the same assistant client in a third terminal.
+
+```bash
+.venvs/demo/bin/python cookbook/05_agent_os/20_remote/01_remote_agent.py --gateway
+```
+
+The gateway serves `gateway-agent` locally with `tmp/native_gateway.db`.
+Calls for the other four IDs still run on port 7780. Check both server logs
+to see the forwarding. Stop the gateway before switching servers or trying
+the multi-protocol gateway below.
+
+## Authenticate discovery and execution
+
+Stop the unsecured server. Set the same private development key in
+`OS_SECURITY_KEY` in both terminals. Keep `OPENAI_API_KEY` on the server.
+Restart the [server](servers/agentos_server.py) in the first terminal.
+
+```bash
+.venvs/demo/bin/python cookbook/05_agent_os/20_remote/servers/agentos_server.py
+```
+
+In the second terminal, [06_remote_auth.py](06_remote_auth.py) authenticates
+discovery using a bearer header on `AgentOSClient` and supplies `auth_token`
+to a separate `RemoteAgent.arun` call. The team and workflow clients do both
+when started with `--auth`. Pass the raw key to `auth_token` on every call.
+
+```bash
+.venvs/demo/bin/python cookbook/05_agent_os/20_remote/06_remote_auth.py
+.venvs/demo/bin/python cookbook/05_agent_os/20_remote/08_remote_team.py --auth
+.venvs/demo/bin/python cookbook/05_agent_os/20_remote/09_remote_workflow.py --auth
+```
+
+A shared key protects the demo service. For deployments use HTTPS and enforce
+caller-specific authorization. Stop the secured server and unset
+`OS_SECURITY_KEY` in the demo terminals before continuing.
+
+## Try the same components over A2A
+
+Agno's A2A server needs `a2a-sdk[http-server]>=1.2.2,<2`. If your demo
+environment has 0.3.x, create a separate environment for these commands.
+
+```bash
+uv venv .venvs/remote
+uv pip install --python .venvs/remote/bin/python -e "libs/agno[os,a2a]" openai sqlalchemy
+.venvs/remote/bin/python cookbook/05_agent_os/20_remote/servers/agentos_server.py --a2a
+```
+
+In another terminal run [10_a2a_components.py](10_a2a_components.py).
+
+```bash
+.venvs/remote/bin/python cookbook/05_agent_os/20_remote/10_a2a_components.py
+```
+
+Each wrapper uses its full entity URL for Agent Card discovery and messaging.
+The same backend also keeps its native AgentOS routes. Stop the A2A-enabled
+server before starting another process on port 7780.
+
+## Combine Agno and Google ADK peers
+
+Use an environment with A2A 1.x for the Agno processes below. If needed,
+substitute `.venvs/remote/bin/python` for `.venvs/demo/bin/python`.
+Set `GOOGLE_API_KEY` in the ADK terminal. Use `OPENAI_API_KEY` in the Agno
+server, hybrid team and gateway terminals. Keep Google ADK and its dependencies
+in a separate environment.
 
 | Process | Port | Entities |
 |---|---:|---|
@@ -82,42 +150,16 @@ curl -fsS http://127.0.0.1:7781/a2a/agents/a2a-assistant/.well-known/agent-card.
 curl -fsS http://127.0.0.1:8001/.well-known/agent-card.json
 ```
 
-## Run the clients
-
-With the required servers running:
+Run these clients when their dependencies are ready. The first compares two
+A2A peers on 7781 and 8001. The second delegates to the native and Agno A2A
+agents on 7780 and 7781.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/20_remote/01_remote_agent.py
-.venvs/demo/bin/python cookbook/05_agent_os/20_remote/02_remote_team_and_workflow.py
 .venvs/demo/bin/python cookbook/05_agent_os/20_remote/03_remote_via_a2a.py
 .venvs/demo/bin/python cookbook/05_agent_os/20_remote/04_remote_as_team_member.py
 ```
 
-The server requirements are:
-
-| Example | Required upstreams |
-|---|---|
-| `01_remote_agent.py` | AgentOS 7780 |
-| `02_remote_team_and_workflow.py` | AgentOS 7780 |
-| `03_remote_via_a2a.py` | Agno A2A 7781 and Google ADK 8001 |
-| `04_remote_as_team_member.py` | AgentOS 7780 and Agno A2A 7781 |
-| `05_gateway.py` | All three |
-| `06_remote_auth.py` | Secured AgentOS 7780 |
-
-Remote components are asynchronous. Await a complete run, or iterate a stream
-directly:
-
-```python
-response = await remote_agent.arun("Hello")
-
-async for event in remote_agent.arun("Hello", stream=True):
-    ...
-```
-
-There is no synchronous `run()` or `print_response()` counterpart on
-`RemoteAgent`, `RemoteTeam`, or `RemoteWorkflow`.
-
-## Run the gateway
+### Run the multi-protocol gateway
 
 After all three upstreams are ready:
 
@@ -146,26 +188,6 @@ forwarded through their configured transports.
 view derived from its Agent card, read from `/.well-known/agent-card.json`
 under the configured `base_url`. `03_remote_via_a2a.py` demonstrates
 card-derived introspection and runs for both peers. The hybrid team prints each member’s response followed by the combined answer.
-
-## Authenticated remote runs
-
-Stop the public AgentOS backend, then restart it with a shared development key:
-
-```bash
-export OS_SECURITY_KEY="replace-with-a-private-development-key"
-.venvs/demo/bin/python cookbook/05_agent_os/20_remote/servers/agentos_server.py
-```
-
-In another terminal with the same environment:
-
-```bash
-.venvs/demo/bin/python cookbook/05_agent_os/20_remote/06_remote_auth.py
-```
-
-`auth_token` adds `Authorization: Bearer <value>` to that run. Remote
-configuration helpers and sync metadata properties do not accept a token, so
-the secured mode is intentionally a direct-run example. Restart the backend
-without `OS_SECURITY_KEY` before running the gateway.
 
 ## Current remote boundaries
 

@@ -1,10 +1,110 @@
-# Test Log: 20_remote
+# Test log for remote components
+
+## Offline checks on 2026-12-25
+
+The development and demo interpreters ran the eight scripts below with
+temporary homes, fresh SQLite databases and no real credentials. Both used
+the local Agno SDK and real Uvicorn servers on randomly assigned loopback
+ports. The replay substituted those ports in client URLs, intercepted model
+requests at the HTTP transport and blocked outside connections. It exercised
+47 local requests and 43 simulated OpenAI Responses requests per interpreter.
+No model quality, live keys, Google ADK or external deployments were tested.
+
+The native cases used each environment as installed. The optional A2A case
+used SDK 1.4.1 in development. The demo environment has 0.3.26, so the demo
+replay temporarily added cached SDK 1.4.1, culsans, aiologic and json-rpc
+packages to the process path. Installed packages stayed unchanged.
+
+All eight imports completed without output or working-directory changes.
+For each streaming client, additional event fixtures exercised an explicit
+failure, a disconnect before completion and final text without earlier chunks.
+
+### servers/agentos_server.py
+
+**Status:** PASS
+
+**Description:** Start the backend in public, protected and A2A modes.
+
+**Result:** All three started and stopped cleanly. Native calls saved five sessions for four sample users in the public run.
+
+---
+
+### 01_remote_agent.py
+
+**Status:** PASS
+
+**Description:** Run a calculation and stream a follow-up directly and through the gateway.
+
+**Result:** The calculator returned 391 and 392. The second provider request sequence referenced the previous answer. Both turns shared a session.
+
+---
+
+### 02_remote_team_and_workflow.py
+
+**Status:** PASS
+
+**Description:** Delegate to a team and execute a workflow as one user.
+
+**Result:** The remote coordinator called the researcher. The workflow used the calculator. The two session records shared a user ID.
+
+---
+
+### 06_remote_auth.py
+
+**Status:** PASS
+
+**Description:** Authenticate metadata discovery and execution separately.
+
+**Result:** The client stopped without a key. The secured server rejected anonymous discovery and invalid credentials before any provider call. Valid discovery and execution succeeded.
+
+---
+
+### 07_native_gateway.py
+
+**Status:** PASS
+
+**Description:** Serve one local agent alongside four remote components.
+
+**Result:** Configuration listed all five IDs. The gateway forwarded two assistant requests and served the local agent without forwarding it.
+
+---
+
+### 08_remote_team.py
+
+**Status:** PASS
+
+**Description:** Stream the coordinator’s answer in both public and secured modes.
+
+**Result:** The researcher received delegated work. The client printed each answer once and reached team completion.
+
+---
+
+### 09_remote_workflow.py
+
+**Status:** PASS
+
+**Description:** Pass structured input and stream the answer step with and without authorization.
+
+**Result:** The SDK received the Q4 sales figures. The calculator returned 60 on the second turn and the workflow completed.
+
+---
+
+### 10_a2a_components.py
+
+**Status:** PASS
+
+**Description:** Discover and run one agent, team and workflow over A2A.
+
+**Result:** All three Agent Card reads and all three message requests succeeded with the A2A 1.x setup above.
+
+---
+
+## Earlier live runs on previous versions
 
 Tested live on 2026-07-24 against Agno source commit
 `a7ffb023da5f99a1c43fe28a181e379d855831ba`.
 
-Every Agno process loaded source from this worktree through
-`PYTHONPATH=/Users/ab/code/worktrees/agno-agent-os-rewrite/libs/agno`.
+Every Agno process loaded source from the earlier worktree.
 Provider credentials were loaded with `direnv exec .`; no credential values
 were recorded. The shared demo environment was not modified. The Google ADK
 server ran in an isolated `uv` environment that resolved `google-adk==2.5.0`,

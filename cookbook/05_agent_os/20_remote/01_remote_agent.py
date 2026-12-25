@@ -1,66 +1,53 @@
-"""
-Call and stream an Agent on another AgentOS
-===========================================
-
-RemoteAgent presents a remote AgentOS Agent through the same asynchronous run
-shape used by local Agno components.
-
-Prerequisites: start `servers/agentos_server.py` and set OPENAI_API_KEY
-Run: .venvs/demo/bin/python cookbook/05_agent_os/20_remote/01_remote_agent.py
-Try: change either arithmetic prompt and observe the remote calculator call
-"""
+"""Stream a follow-up question in the same remote calculator session."""
 
 import asyncio
+from argparse import ArgumentParser
+from uuid import uuid4
 
 from agno.agent import RemoteAgent
-from agno.run.agent import (
-    RunCompletedEvent,
-    RunContentEvent,
-    RunErrorEvent,
-    RunStartedEvent,
-)
-
-BASE_URL = "http://127.0.0.1:7780"
-
-# ---------------------------------------------------------------------------
-# Create Remote Agent
-# ---------------------------------------------------------------------------
-
-remote_assistant = RemoteAgent(
-    base_url=BASE_URL,
-    agent_id="assistant-agent",
-)
-
-# ---------------------------------------------------------------------------
-# Run Remote Agent
-# ---------------------------------------------------------------------------
+from agno.run.agent import RunCompletedEvent, RunContentEvent, RunErrorEvent
 
 
-async def run_remote_agent() -> None:
-    """Run one complete response and one typed remote stream."""
-    response = await remote_assistant.arun(
-        "Use the calculator to multiply 17 by 23.",
-        session_id="remote-agent-session",
+async def main(base_url: str) -> None:
+    assistant = RemoteAgent(base_url=base_url, agent_id="assistant-agent")
+    config = await assistant.get_agent_config()
+    print("Connected to", config.name)
+
+    user_id = f"reader-{uuid4()}"
+    response = await assistant.arun(
+        "Use the calculator to multiply 17 by 23.", user_id=user_id
     )
-    print(f"Non-streaming run: {response.run_id}")
-    print(response.content)
+    response.raise_for_status()
+    if not response.session_id:
+        raise RuntimeError("The remote agent returned no session ID.")
+    print("Session", response.session_id)
+    print("First run", response.run_id, response.content)
 
-    print("\nStreaming response:")
-    async for event in remote_assistant.arun(
-        "Use the calculator to add 41 and 1, then explain the result.",
-        session_id="remote-agent-session",
+    saw_text = False
+    async for event in assistant.arun(
+        "Use the calculator to add 1 to that result.",
+        user_id=user_id,
+        session_id=response.session_id,
         stream=True,
         stream_events=True,
     ):
-        if isinstance(event, RunStartedEvent):
-            print(f"Run started: {event.run_id}")
-        elif isinstance(event, RunContentEvent) and event.content is not None:
+        if isinstance(event, RunContentEvent) and event.content:
+            saw_text = True
             print(event.content, end="", flush=True)
-        elif isinstance(event, RunCompletedEvent):
-            print(f"\nRun completed: {event.run_id}")
         elif isinstance(event, RunErrorEvent):
-            raise RuntimeError(event.content or "Remote Agent run failed")
+            raise RuntimeError(event.content or "Remote agent failed.")
+        elif isinstance(event, RunCompletedEvent):
+            if not saw_text and event.content:
+                print(event.content, end="")
+            print("\nFollow-up run", event.run_id)
+            return
+    raise RuntimeError("The remote agent stream ended without completion.")
 
 
 if __name__ == "__main__":
-    asyncio.run(run_remote_agent())
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--gateway", action="store_true", help="Use the gateway on port 7777."
+    )
+    port = 7777 if parser.parse_args().gateway else 7780
+    asyncio.run(main(f"http://127.0.0.1:{port}"))
