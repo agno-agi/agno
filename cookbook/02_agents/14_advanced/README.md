@@ -192,3 +192,21 @@ python cookbook/02_agents/14_advanced/session_metrics.py
 ```bash
 python cookbook/02_agents/14_advanced/metrics.py
 ```
+
+### Trace usage by model
+
+Install `agno` and `openai` in your environment. Run one command from the repository root with `OPENAI_API_KEY` set. These examples send fictional data to OpenAI and may incur charges. Each process starts fresh. The first three scripts use an in-memory database.
+
+```bash
+python cookbook/02_agents/14_advanced/background_execution_metrics.py
+python cookbook/02_agents/14_advanced/multi_model_metrics.py
+python cookbook/02_agents/14_advanced/session_summary_metrics.py
+python cookbook/02_agents/14_advanced/streaming_metrics.py
+```
+
+- [Background requests](background_execution_metrics.py) use a local sample price. Compare the run and session totals after completion. A recorded error or cancellation raises immediately on the next poll. If 60 polls pass without a terminal status, the script times out. Closing the event loop cancels unfinished tasks.
+- [Memory updates](multi_model_metrics.py) compare `model` with `memory_model`. The memory manager decides whether to save the sample preference. Try a question without personal details and compare the saved count.
+- [Session summaries](session_summary_metrics.py) compare `model` with `session_summary_model` on each turn. The summary feeds the next request. Watch the session total grow. Both this example and the memory example use `gpt-5.4-mini` for extra requests.
+- [Streaming](streaming_metrics.py) prints the answer first. Finish reading the stream to get the final `RunOutput`. Compare the time to the first token with the total duration. In the background example the first response timing measures a complete nonstreaming response.
+
+The run total already includes reported usage for memory or summary calls. If a model fails to report usage, its contribution can be missing.

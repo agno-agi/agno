@@ -1,5 +1,49 @@
 # Test Log -- 14_advanced
 
+## 25 December 2026 · Offline usage checks
+
+Development and demo interpreters imported the scripts without credentials, output or local files. Runs used isolated state and simulated OpenAI responses with network access blocked. No live provider behavior was tested.
+
+### background_execution_metrics.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/02_agents/14_advanced/background_execution_metrics.py` from the repository root.
+
+**Result:** The local quote reached the response request. The saved run and session each reported 36 tokens. An error, a cancelled run and an exhausted 60-poll timeout were distinct.
+
+---
+
+### multi_model_metrics.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/02_agents/14_advanced/multi_model_metrics.py` from the repository root.
+
+**Result:** Two fresh runs each saved one preference. The reply used 18 tokens and the memory manager 36, for a run total of 54. An auxiliary request failure printed missing usage. A reply failure raised.
+
+---
+
+### session_summary_metrics.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/02_agents/14_advanced/session_summary_metrics.py` from the repository root.
+
+**Result:** Each of two turns used 18 reply and 18 summary tokens. Session totals grew from 36 to 72. The first summary reached the second request. A failed summary call printed missing usage and a failed reply raised.
+
+---
+
+### streaming_metrics.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/02_agents/14_advanced/streaming_metrics.py` from the repository root.
+
+**Result:** The text arrived before the final 18-token total and timing fields. A simulated failed request raised without printing success metrics.
+
+---
+
 ## 25 December 2026 · Compression checks
 
 Development and demo interpreters ran these examples in isolated directories. Model and external service responses were simulated. No live provider behavior was tested.
