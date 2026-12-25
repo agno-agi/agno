@@ -20,6 +20,7 @@ from agno.workflow import (
     StepOutput,
     Workflow,
 )
+from agno.workflow.router import WorkflowSteps
 
 
 @tool(requires_confirmation=True)
@@ -78,7 +79,7 @@ If the reviewer declines, stop without trying again.
         summary = Step(name="Quick", executor=quick)
         detailed = Step(name="Detailed", agent=agent, max_retries=0)
 
-        def select_report(step_input: StepInput) -> list[Step]:
+        def select_report(step_input: StepInput) -> WorkflowSteps:
             return [summary] if step_input.input == "summary" else [detailed]
 
         workflow = Workflow(
