@@ -58,7 +58,7 @@ Set `OPENAI_API_KEY` and use the [demo environment](../../../scripts/demo_setup.
 [Limit search](last_n_session_messages.py) sets the number of previous sessions to search. Look for two session previews from three travel notes. Change `num_past_sessions_to_search` to 1. Sessions saved in the same second can tie, so compare the number of previews rather than the city order.
 
 ## More examples
-- [Session metadata](metadata_resolution.py) shows which metadata wins when settings overlap.
+- [Session metadata](metadata_resolution.py) compares agent defaults, saved settings and a request override. With `agno`, `openai` and `OPENAI_API_KEY` configured, run `python cookbook/02_agents/05_state_and_session/metadata_resolution.py`. Look for free, premium and enterprise in that order. The three model calls can incur charges.
 - `search_chat_history_corrections.py` - A value corrected mid-session: the search shows both turns and the agent uses the later one.
 
 ## Prerequisites

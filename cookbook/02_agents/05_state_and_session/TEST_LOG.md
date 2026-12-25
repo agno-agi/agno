@@ -1,5 +1,19 @@
 # Test Log -- 05_state_and_session
 
+## 25 December 2026 · Offline replay in development and demo environments
+
+Provider responses were simulated. External connections were blocked.
+
+### cookbook/02_agents/05_state_and_session/metadata_resolution.py
+
+**Status:** PASS
+
+**Description:** Compare agent defaults, stored settings and a request override.
+
+**Result:** The three tiers matched. The request ID, channel and theme survived the final merge across sync and async calls.
+
+---
+
 ## 25 December 2026 · Local execution
 
 Development and demo interpreters ran these examples in isolated directories. Model and external service responses were simulated. No live provider behavior was tested.
