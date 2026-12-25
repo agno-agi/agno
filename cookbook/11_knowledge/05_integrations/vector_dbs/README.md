@@ -486,6 +486,77 @@ uv pip install pinecone-text==0.11.0
 .venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/22_pinecone.py --hybrid
 ```
 
+## Reserve temporary data for Cassandra and Couchbase
+
+Use a development service with the permissions below. Start with the
+built-in recipe. Choose `--pdf recipes.pdf` to load a local text PDF after
+installing `pypdf`. Set `OPENAI_API_KEY` unless using Mistral. The model
+provider receives text for embedding and generation. API and hosting
+charges can apply. Each run prints the temporary resource name, search
+query and answer. If interrupted, check the printed name for leftover data.
+
+### Cassandra
+
+Start a disposable Cassandra 5 node on loopback in another terminal.
+
+```bash
+docker run --rm --name recipes-cassandra -p 127.0.0.1:9042:9042 cassandra:5.0
+```
+
+Wait for the CQL listener. Check with `docker exec recipes-cassandra cqlsh -e "DESCRIBE CLUSTER"`. Stop the server with Ctrl+C when finished.
+
+The example reserves a new keyspace for one local node before constructing the adapter. CassIO creates the table and storage-attached indexes during initialization. The script tries to drop only the keyspace it created. Use a disposable instance that allows this setup and cleanup.
+
+```bash
+uv pip install cassio==0.1.10 cassandra-driver==3.30.1 openai
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/23_cassandra.py
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/23_cassandra.py --pdf recipes.pdf
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/23_cassandra.py --remove-by name
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/23_cassandra.py --remove-by metadata
+```
+
+For Mistral, set `MISTRAL_API_KEY` and add `--mistral`. This switches both
+the embedder and agent. Both configurations use 1,024 dimensions. Try the
+[agent guide](https://docs.agno.com/agents/overview.md) saved as UTF-8
+`agents.md` to change the question and source together.
+
+```bash
+uv pip install "mistralai>=2.0.0" "httpx2!=2.16.1"
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/23_cassandra.py --mistral
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/23_cassandra.py --async --mistral --agent-guide agents.md
+```
+
+### Couchbase
+
+Use a development cluster with vector search and SQL++ sequential scans. To start a disposable server on loopback, run this in a second terminal.
+
+```bash
+docker run --rm --name recipes-couchbase -p 127.0.0.1:8091-8096:8091-8096 -p 127.0.0.1:11210:11210 couchbase:latest
+```
+
+Open [the local console](http://localhost:8091) and follow the [cluster setup guide](https://docs.couchbase.com/server/current/manage/manage-nodes/create-cluster.html). Enable Data, Search, Query and Index. Create a bucket named `recipe_bucket` and set `COUCHBASE_USER` and `COUCHBASE_PASSWORD` to your local credentials. Stop the container with Ctrl+C when finished.
+
+For [Capella](https://cloud.couchbase.com/), use a development cluster with the same bucket. Set the two credential variables for that cluster and set `COUCHBASE_CONNECTION_STRING` to `couchbases://` followed by the hostname. Add `--capella` to the Python command. Without that flag the client uses loopback.
+
+Grant permission to manage scopes, collections and scoped search indexes, query the collection and read and write its documents. The script reserves a new scope before creating the `recipes` collection and its index. Cleanup targets the index and that scope. The bucket remains.
+
+```bash
+uv pip install couchbase==4.6.2 openai
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/24_couchbase.py
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/24_couchbase.py --async --large
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/24_couchbase.py --remove-by name
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/24_couchbase.py --remove-by metadata
+```
+
+The search index uses the embedder's dimension, normally 1,536. With
+`--large`, the script uses 3,072 dimensions. It polls up to 60 times for
+the first indexed document. More PDF chunks can arrive later.
+
+In both examples, each removal command requests filtered deletion
+before cleanup. A successful Couchbase request can match zero rows.
+For a second question that reads chat history, see
+[the ClickHouse example](18_clickhouse.py).
+
 ## Try another server
 
 | Script | Setup and behavior |

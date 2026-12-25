@@ -1,3 +1,52 @@
+## 2026-12-25 · Cassandra and Couchbase
+
+Both Python 3.12 environments passed two scoped import checks, two
+pattern checks, 174 script scenarios and 139 framework adapter tests
+each. SDKs were loaded from cached wheels. Database operations and
+OpenAI and Mistral HTTP responses were simulated. No network, Docker
+server, remote document or paid model was used.
+
+### 23_cassandra.py
+
+**Status:** PASS (92 offline scenarios per environment)
+
+**Command:** `.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/23_cassandra.py --async --mistral --agent-guide agents.md`
+
+**Description:** Exercised sync and async OpenAI and Mistral ingestion,
+a local Markdown guide, generated PDF and built-in text. Captured CassIO
+schema, insert and nearest-neighbor statements and deletion requests
+by name and metadata.
+
+**Result:** The fixture saw a new keyspace before the table, vector and
+metadata indexes, 1,024-dimensional embeddings, retrieved text, filtered
+deletion and scoped cleanup. Covered name collisions, invalid inputs,
+setup and model failures, empty and skipped searches, refused deletion,
+cleanup failure and connection closure. Live CQL execution and removal
+remain unverified.
+
+---
+
+### 24_couchbase.py
+
+**Status:** PASS (82 offline scenarios per environment)
+
+**Command:** `.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/24_couchbase.py --async --large`
+
+**Description:** Exercised sync and async ingestion, local and Capella
+settings, both embedding sizes, generated PDF and sample text. Inspected
+the serialized scope-specific index, vector query, key-value retrieval,
+SQL++ deletion parameters and async client shutdown.
+
+**Result:** The fixture saw a missing index followed by zero and then
+positive indexed counts. A separate timeout stopped before generation.
+Checked 1,536 and 3,072 dimensions, name collisions, invalid inputs,
+missing credentials, rejected connection strings, skipped and empty
+searches, setup and model errors, removal and cleanup failures. Cleanup
+targeted only the new scope and its index. Live cluster setup, indexing
+and removal remain unverified.
+
+---
+
 ## 2026-12-25 · Weaviate, SingleStore and Pinecone
 
 Both Python 3.12 environments passed three import checks, three pattern
