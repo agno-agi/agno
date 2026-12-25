@@ -8,6 +8,28 @@ Use sample data. Model, embedding, search and image requests can reach external 
 
 The [API reference examples](reference_api/) show how to submit a workflow, save a draft, schedule an echo and call the same agent over HTTP or A2A.
 
+## Check a support role locally
+
+[Check a role](support_role.py) before adding it to a server. This script uses in-memory SQLite. It needs no token or model key.
+
+```bash
+uv pip install -e "libs/agno[os,sqlite]"
+python cookbook/99_docs/agent_os/support_role.py
+```
+
+Look for `support allowed` and `internal blocked`. The script checks the run permission for a sample subject. See [managed roles](../../05_agent_os/26_authorization/) for examples that verify tokens on HTTP requests.
+
+## Draft a customer update over MCP
+
+[Serve the support agent](support_mcp.py) on a trusted machine. This local server has no authentication. Leave `AGNO_TELEMETRY` unset to use the individual telemetry settings. Set `OPENAI_API_KEY` before requesting a draft.
+
+```bash
+uv pip install -e "libs/agno[os,mcp,openai]"
+python cookbook/99_docs/agent_os/support_mcp.py
+```
+
+Connect a Streamable HTTP client to `http://127.0.0.1:7777/mcp`. Call `get_agentos_config` and find `support`. Call `run_agent` with `agent_id` set to `support` and `message` set to “Exports are failing. We are investigating. Draft a customer update.” This sends the prompt to OpenAI and can incur charges. The agent has no delivery tool.
+
 ## Set a goal and review a proposal
 
 [Your first goal](first_goal.py) starts Super Agent, CompanyOS and the scheduler. Use a private local environment with `OPENAI_API_KEY` set. Chat and scheduled checks can incur charges. The example uses `company.db` in the current directory. Use a fresh database for this walkthrough. Restarting with the same file resumes any active schedules.

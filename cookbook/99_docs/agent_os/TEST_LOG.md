@@ -1,5 +1,22 @@
 # AgentOS guide checks
 
+### support_role.py · 2026-12-25
+
+**Status:** PASS offline
+
+**Description:** Ran `python cookbook/99_docs/agent_os/support_role.py` in both environments using in-memory SQLite.
+
+**Result:** The managed role allowed a run on support and denied a run on internal. The script checks the permission directly. No identity provider or HTTP server was involved.
+
+### support_mcp.py · 2026-12-25
+
+**Status:** PASS offline
+
+**Description:** Exercised `python cookbook/99_docs/agent_os/support_mcp.py` in both environments. Captured the Uvicorn settings and initialized a Streamable HTTP session against the app in process.
+
+**Result:** Found eight tools, discovered support through `get_agentos_config` and received the scripted model response through `run_agent`. Both telemetry settings were off with the environment variable unset. Setting `AGNO_TELEMETRY=true` overrode only the agent setting during construction. No live provider or external MCP client was used.
+
+
 ### studio_research.py · 2026-12-25
 
 **Status:** PASS offline
