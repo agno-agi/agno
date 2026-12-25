@@ -186,7 +186,8 @@
   ],
   "agent-os/multi-framework/claude-agent-sdk": [
     "cookbook/06_coding_agents/claude-agent-sdk/claude_basic.py",
-    "cookbook/06_coding_agents/claude-agent-sdk/claude_native_sdk.py"
+    "cookbook/06_coding_agents/claude-agent-sdk/claude_native_sdk.py",
+    "cookbook/99_docs/agent_os/multi_framework/claude_support.py"
   ],
   "agent-os/multi-framework/codex": [
     "cookbook/06_coding_agents/codex/codex_basic.py",
@@ -268,6 +269,9 @@
   "agent-os/scheduler/overview": [
     "cookbook/99_docs/agent_os/scheduler_app.py"
   ],
+  "agent-os/security/authorization/managed-roles": [
+    "cookbook/99_docs/agent_os/managed_access.py"
+  ],
   "agent-os/security/authorization/quickstart": [
     "cookbook/99_docs/agent_os/secure_runtime.py"
   ],
@@ -276,6 +280,9 @@
   ],
   "agent-os/security/authorization/self-hosted": [
     "cookbook/05_agent_os/07_security/workflow_scopes.py"
+  ],
+  "agent-os/security/authorization/user-management": [
+    "cookbook/99_docs/agent_os/managed_access.py"
   ],
   "agent-os/security/browser-access": [
     "cookbook/99_docs/agent_os/browser_access.py"
@@ -606,6 +613,7 @@
     "cookbook/02_agents/14_advanced/background_execution_structured.py",
     "cookbook/02_agents/14_advanced/background_streaming_resume.py",
     "cookbook/02_agents/14_advanced/redis_event_stream_resume.py",
+    "cookbook/03_teams/14_run_control/background_execution.py",
     "cookbook/04_workflows/06_advanced_concepts/background_execution/background_poll.py"
   ],
   "cli/connect": [
@@ -628,6 +636,9 @@
   ],
   "context-providers/providers/mcp": [
     "cookbook/99_docs/context/github_mcp.py"
+  ],
+  "context-providers/providers/wiki": [
+    "cookbook/12_context/22_wiki_streaming_events.py"
   ],
   "context-providers/using-providers": [
     "cookbook/99_docs/context/refund_policy.py"
@@ -654,8 +665,10 @@
     "cookbook/02_agents/03_context_management/location_instructions.py"
   ],
   "context/agent/overview": [
+    "cookbook/02_agents/03_context_management/additional_context.py",
     "cookbook/02_agents/03_context_management/few_shot_learning.py",
     "cookbook/02_agents/03_context_management/filter_tool_calls_from_history.py",
+    "cookbook/02_agents/03_context_management/system_message.py",
     "cookbook/02_agents/15_dependencies/dependencies_on_run.py"
   ],
   "context/overview": [
@@ -666,6 +679,8 @@
   ],
   "context/team/overview": [
     "cookbook/03_teams/02_modes/coordinate/02_with_tools.py",
+    "cookbook/03_teams/09_context_management/additional_context.py",
+    "cookbook/03_teams/09_context_management/custom_system_message.py",
     "cookbook/03_teams/09_context_management/few_shot_learning.py",
     "cookbook/03_teams/09_context_management/filter_tool_calls_from_history.py",
     "cookbook/03_teams/17_dependencies/dependencies_to_members.py"
@@ -1219,6 +1234,7 @@
     "cookbook/04_workflows/06_advanced_concepts/guardrails/prompt_injection.py"
   ],
   "guardrails/overview": [
+    "cookbook/02_agents/08_guardrails/custom_guardrail.py",
     "cookbook/02_agents/08_guardrails/mixed_hooks.py"
   ],
   "guardrails/usage/agent/openai-moderation": [
@@ -1304,8 +1320,9 @@
     "cookbook/02_agents/10_human_in_the_loop/user_input.py"
   ],
   "hitl/external-execution": [
+    "cookbook/02_agents/10_human_in_the_loop/external_tool_execution.py",
     "cookbook/02_agents/10_human_in_the_loop/mixed_external_and_regular_tools.py",
-    "cookbook/02_agents/10_human_in_the_loop/external_tool_execution.py"
+    "cookbook/99_docs/hitl/external_toolkit.py"
   ],
   "hitl/overview": [
     "cookbook/02_agents/10_human_in_the_loop/side_effecting_tool_approval.py"
@@ -1641,7 +1658,8 @@
     "cookbook/11_knowledge/02_building_blocks/02_hybrid_search.py"
   ],
   "knowledge/overview": [
-    "cookbook/11_knowledge/02_building_blocks/01_chunking_strategies.py"
+    "cookbook/11_knowledge/02_building_blocks/01_chunking_strategies.py",
+    "cookbook/11_knowledge/05_integrations/readers/05_markdown.py"
   ],
   "knowledge/published-pages": [
     "cookbook/11_knowledge/06_docs_knowledge/01_index.py",
@@ -4526,6 +4544,7 @@
   ],
   "workflows/hitl/overview": [
     "cookbook/04_workflows/08_human_in_the_loop/confirmation/01_basic_step_confirmation.py",
+    "cookbook/04_workflows/08_human_in_the_loop/confirmation/03_step_confirmation_streaming.py",
     "cookbook/05_agent_os/05_human_in_the_loop/workflow_hitl.py"
   ],
   "workflows/hitl/pause-anatomy": [
@@ -4539,7 +4558,9 @@
   ],
   "workflows/hitl/step": [
     "cookbook/04_workflows/08_human_in_the_loop/confirmation/01_basic_step_confirmation.py",
+    "cookbook/04_workflows/08_human_in_the_loop/confirmation/03_step_confirmation_streaming.py",
     "cookbook/04_workflows/08_human_in_the_loop/output_review/01_basic_output_review.py",
+    "cookbook/04_workflows/08_human_in_the_loop/user_input/01_basic_user_input.py",
     "cookbook/05_agent_os/05_human_in_the_loop/workflow_hitl.py"
   ],
   "workflows/hitl/steps": [

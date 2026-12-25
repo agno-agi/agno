@@ -46,6 +46,42 @@ def test_inline_guides_link_existing_scripts(route: str, source: str) -> None:
     assert index.references(route, {"source": declared}, "") == ([declared], "")
 
 
+@pytest.mark.parametrize(
+    ("route", "script", "companion"),
+    [
+        (
+            "background-execution/overview",
+            "cookbook/03_teams/14_run_control/background_execution.py",
+            "cookbook/02_agents/14_advanced/background_execution.py",
+        ),
+        (
+            "context/agent/overview",
+            "cookbook/02_agents/03_context_management/additional_context.py",
+            "cookbook/02_agents/15_dependencies/dependencies_on_run.py",
+        ),
+        (
+            "agent-os/security/authorization/managed-roles",
+            "cookbook/99_docs/agent_os/managed_access.py",
+            "cookbook/05_agent_os/26_authorization/01_managed_roles.py",
+        ),
+        (
+            "agent-os/security/authorization/user-management",
+            "cookbook/99_docs/agent_os/managed_access.py",
+            "cookbook/05_agent_os/26_authorization/02_managed_users.py",
+        ),
+    ],
+)
+def test_guide_preserves_complementary_examples(
+    route: str, script: str, companion: str
+) -> None:
+    page = f"[Example](https://github.com/agno-agi/agno/blob/main/{companion})"
+    paths, label = index.references(route, {}, page)
+    assert script in index.references(route, {}, "")[0]
+    assert label == "related"
+    assert paths.count(script) == paths.count(companion) == 1
+    assert index.references(route, {"source": script}, page) == ([script], "")
+
+
 def test_gemini_interactions_preserves_all_examples_when_one_is_linked() -> None:
     route = "models/providers/native/google/gemini-interactions"
     folder = "cookbook/90_models/google/gemini_interactions"
