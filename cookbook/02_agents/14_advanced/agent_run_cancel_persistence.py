@@ -1,64 +1,61 @@
-"""
-Cancel Run Persistence
-======================
-Cancel an agent run mid-stream and verify that partial content
-and messages are preserved in the database.
+"""Stop a streaming agent after a few words and read the saved response."""
 
-Requires: PostgreSQL running on localhost:5532 (see cookbook/scripts/run_pgvector.sh)
-"""
+import os
+from argparse import ArgumentParser
+from uuid import uuid4
 
 from agno.agent import Agent
-from agno.db.postgres import PostgresDb
-from agno.models.openai import OpenAIResponses
-from agno.run.agent import RunEvent
+from agno.db.base import BaseDb
+from agno.db.sqlite import SqliteDb
+from agno.run.agent import RunCancelledEvent, RunContentEvent, RunErrorEvent, RunOutput
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-agent = Agent(
-    name="Storyteller",
-    model=OpenAIResponses(id="gpt-5.4"),
-    instructions="You are a storyteller. Write very long detailed stories.",
-    db=PostgresDb(db_url="postgresql+psycopg://ai:ai@localhost:5532/ai"),
-    store_tool_messages=True,
-    store_history_messages=True,
-)
-
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    run_id = None
-    cancelled = False
-    content_chunks: list = []
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--postgres",
+        action="store_true",
+        help="Save to COOKBOOK_DB_URL instead of SQLite.",
+    )
+    args = parser.parse_args()
+    session_id = str(uuid4())
+    run_id = str(uuid4())
+    db: BaseDb
+    if args.postgres:
+        url = os.getenv("COOKBOOK_DB_URL")
+        if not url:
+            raise SystemExit("Set COOKBOOK_DB_URL to a disposable PostgreSQL database.")
+        from agno.db.postgres import PostgresDb
 
+        db = PostgresDb(db_url=url)
+    else:
+        db = SqliteDb(db_file="tmp/agent_cancellation.db")
+
+    agent = Agent(model="openai:gpt-6.1-terra", db=db)
+    characters = 0
+    requested = False
     for event in agent.run(
-        input="Write a very long story about a dragon who learns to code. Make it at least 2000 words.",
+        "Tell a three-paragraph story about a dragon learning to code.",
+        session_id=session_id,
+        run_id=run_id,
         stream=True,
         stream_events=True,
     ):
-        if run_id is None and hasattr(event, "run_id") and event.run_id:
-            run_id = event.run_id
-
-        if hasattr(event, "content") and event.content:
-            content_chunks.append(event.content)
+        if isinstance(event, RunContentEvent) and isinstance(event.content, str):
             print(event.content, end="", flush=True)
+            characters += len(event.content)
+            if characters >= 60 and not requested:
+                requested = True
+                agent.cancel_run(run_id)
+        elif isinstance(event, RunCancelledEvent):
+            print("\nCancellation took effect.")
+        elif isinstance(event, RunErrorEvent):
+            raise RuntimeError(event.content)
 
-        # Cancel after collecting some content
-        if len(content_chunks) >= 20 and run_id and not cancelled:
-            agent.cancel_run(run_id)
-            cancelled = True
-
-        if hasattr(event, "event") and event.event == RunEvent.run_cancelled:
-            print("\nRun was cancelled")
-            break
-
-    # Verify persistence
-    print("\n--- Verification ---")
-    session = agent.get_session(session_id=agent.session_id)
-    if session and session.runs:
-        last_run = session.runs[-1]
-        print(f"Status: {last_run.status}")
-        print(f"Content length: {len(last_run.content or '')}")
-        print(f"Messages: {len(last_run.messages or [])}")
+    # Drain the stream before reading the final stored status.
+    session = agent.get_session(session_id=session_id)
+    saved = session.get_run(run_id) if session else None
+    if not isinstance(saved, RunOutput):
+        raise SystemExit("No saved run found.")
+    print("\nSaved run:", run_id, saved.status.value)
+    print("Saved messages:", len(saved.messages or []))
+    print("Saved text:", saved.content)

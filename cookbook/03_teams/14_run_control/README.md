@@ -16,12 +16,24 @@ driven through AgentOS routes lives in
 - Use .venvs/demo/bin/python to run cookbook examples.
 - Some examples require additional services (for example PostgreSQL, LanceDB, or Infinity server) as noted in file docstrings.
 
+## Read a saved cancellation
+
+Install `agno`, `sqlalchemy` and `openai` and set `OPENAI_API_KEY`. The example makes paid requests. It saves a new session in `tmp/team_cancellation.db` each time.
+
+```bash
+python cookbook/03_teams/14_run_control/cancel_run_persistence.py
+```
+
+After 60 characters of the leader’s answer, the script requests cancellation. Compare the printed text with the saved run status, message count and text. A fast response may finish before cancellation. Raise the threshold to compare outcomes.
+
+For PostgreSQL, install `psycopg`, set `COOKBOOK_DB_URL` to a disposable PostgreSQL database and add `--postgres`. This writes session records and leaves them for inspection.
+
 ## Examples
 
 | Example | What it shows | Needs |
 |---|---|---|
 | [`cancel_run.py`](./cancel_run.py) | Cancel an in-flight team run from a separate thread. | — |
-| [`cancel_run_persistence.py`](./cancel_run_persistence.py) | Cancel mid-stream and verify partial content and messages are preserved in the database. | PostgreSQL |
+| [`cancel_run_persistence.py`](./cancel_run_persistence.py) | Inspect the leader’s saved text after cancellation. | SQLite or PostgreSQL |
 | [`team_cancel_while_member_runs.py`](./team_cancel_while_member_runs.py) | Cancel a team run while a member agent is actively streaming; the cancellation propagates and both runs persist as cancelled. | PostgreSQL |
 | [`background_execution.py`](./background_execution.py) | Start a run that returns immediately as `PENDING`, then poll for completion or request cancellation. | In-memory database |
 | [`background_execution_metrics.py`](./background_execution_metrics.py) | Compare leader, member and session usage after a background run. | In-memory database |

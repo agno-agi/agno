@@ -65,6 +65,18 @@ keeps the cancellation outcome.
 .venvs/demo/bin/python cookbook/02_agents/14_advanced/cancel_run.py
 ```
 
+### Read a saved cancellation
+
+Install `agno`, `sqlalchemy` and `openai` and set `OPENAI_API_KEY`. The example makes paid requests. It saves a new session in `tmp/agent_cancellation.db` each time.
+
+```bash
+python cookbook/02_agents/14_advanced/agent_run_cancel_persistence.py
+```
+
+After 60 characters of the agent’s answer, the script requests cancellation. Compare the printed text with the saved run status, message count and text. A fast response may finish before cancellation. Raise the threshold to compare outcomes.
+
+For PostgreSQL, install `psycopg`, set `COOKBOOK_DB_URL` to a disposable PostgreSQL database and add `--postgres`. This writes session records and leaves them for inspection.
+
 ### Resume a background stream
 
 First, try the in-memory example. It closes the client after three indexed

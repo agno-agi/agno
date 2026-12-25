@@ -1,5 +1,29 @@
 # Test Log -- 14_advanced
 
+## 25 December 2026 · Local execution
+
+Development and demo interpreters ran these examples in isolated directories. Model and external service responses were simulated. No live provider behavior was tested.
+
+### agent_run_cancel_persistence.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/02_agents/14_advanced/agent_run_cancel_persistence.py` from the repository root.
+
+**Result:** A fast story completed. A longer stream stopped after 60 characters. Reopening SQLite by session and run ID returned the partial text and assistant message. A simulated model error raised. PostgreSQL selection and missing configuration were checked with a local substitute.
+
+---
+
+### cancel_run.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/02_agents/14_advanced/cancel_run.py` from the repository root.
+
+**Result:** The fast response finished before the timer. A delayed response triggered the real timer and the cancelled outcome survived the completion event.
+
+---
+
 ## 25 December 2026 · Session and history checks
 
 The development and demo environments both used isolated temporary directories and local imports without credentials. OpenAI responses were simulated with network access blocked. Token counts are fixture values.

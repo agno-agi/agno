@@ -1,5 +1,19 @@
 # TEST_LOG for cookbook/04_workflows/06_advanced_concepts/run_control
 
+## 25 December 2026 · Local execution
+
+Development and demo interpreters ran these examples in isolated directories. Model and external service responses were simulated. No live provider behavior was tested.
+
+### cancel_run.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/04_workflows/06_advanced_concepts/run_control/cancel_run.py` from the repository root.
+
+**Result:** With no flags and with --thread, the workflow cancelled after the outline. With --continue, the draft ran. All three runs used local steps.
+
+---
+
 ## 24 December 2026 · Workflow guide checks
 
 Development and demo Python both ran the scripts from isolated temporary directories. Imports ran without keys. Model calls, where needed, used local responses with network access blocked.

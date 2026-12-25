@@ -1,5 +1,19 @@
 # Test log
 
+## 25 December 2026 · Local execution
+
+Development and demo interpreters ran these examples in isolated directories. Model and external service responses were simulated. No live provider behavior was tested.
+
+### cancel_run_persistence.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/03_teams/14_run_control/cancel_run_persistence.py` from the repository root.
+
+**Result:** A delegated research response did not count toward the leader’s 60-character threshold. Reopening SQLite showed the cancelled leader response and message. A short answer completed, and a provider error raised. PostgreSQL selection and missing configuration were checked with a local substitute.
+
+---
+
 ## 25 December 2026 · Offline team checks
 
 Both development and demo interpreters imported each script with no credentials, output or working-directory changes. Network access was blocked. Model responses came from local HTTP fixtures. Live provider behavior and usage remain unverified.
