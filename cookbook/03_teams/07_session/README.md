@@ -23,19 +23,37 @@ The [session search](search_past_sessions.py) example uses the team leader to lo
 
 The team leader handles the lookup directly. Look for a search and a read for Maya, then an empty search for Leo. Try a second note in the hotel conversation and ask about that stay.
 
-## Prerequisites
+## Follow a conversation across requests
 
-- Load environment variables (for example, OPENAI_API_KEY) via direnv allow.
-- Use .venvs/demo/bin/python to run cookbook examples.
-- Some examples require additional services (for example PostgreSQL, LanceDB, or Infinity server) as noted in file docstrings.
+Run from the repository root with an activated virtual environment. Set `OPENAI_API_KEY` privately. Use fictional data. Each script sends requests to OpenAI, including any calls a team delegates. These requests can incur charges.
 
-## Files
+```bash
+uv pip install -e libs/agno openai sqlalchemy
+python cookbook/03_teams/07_session/chat_history.py
+python cookbook/03_teams/07_session/metadata_resolution.py
+python cookbook/03_teams/07_session/share_session_with_agent.py
+```
 
-- chat_history.py - Demonstrates chat history.
-- nested_team_history_to_members.py - Nested sub-team receives its own history via add_team_history_to_members.
-- persistent_session.py - Compare history in storage and in the next prompt.
-- search_past_sessions.py - Search and read previous team sessions (two-step pattern).
-- share_session_with_agent.py - Demonstrates share session with agent.
+These three scripts start with a fresh in-memory database.
+
+- [Chat history](chat_history.py) prints both caption requests and replies. The second request includes just one eligible earlier message. Change `num_history_messages` to compare what the leader can see.
+- [Metadata resolution](metadata_resolution.py) shows the team default, a saved tier and a request override. The synchronous calls on `returning` keep the saved theme and the default channel. The asynchronous call uses a new session. In this version, `Team.arun()` resolves metadata before reading the session, so it cannot demonstrate the saved layer.
+- [Share a session with an agent](share_session_with_agent.py) passes Tokyo from a planner to a team, then asks the planner to recall the team’s suggestions. The forecast and activities are local samples. Try another city.
+
+The examples that replay earlier messages use `OpenAIResponses(store=False)` on the participants reading history. This lets Agno supply the history without chaining the request to a stored provider response.
+
+## Follow a delegation through nested teams
+
+Use the same setup. Each script starts a new session and retains its own SQLite database in `tmp/` under the script’s name. Routing is a model decision, so check the printed member names before interpreting the answer.
+
+```bash
+python cookbook/03_teams/07_session/nested_team_history.py
+python cookbook/03_teams/07_session/nested_team_deep_history.py
+```
+
+[Research and writing](nested_team_history.py) routes a trial result to Research, an unrelated announcement to the Writer, then asks Research for the original numbers. Look for 50 and 35 minutes in the last reply.
+
+[Support escalation](nested_team_deep_history.py) passes a fictional case through Support, Escalation and Experts. The first nested team can reuse its earlier tasks. Look for both 12 seconds and 200 milliseconds in the final task it sends to the next team. A deeper team may receive only the task, even with history enabled. No agent has access to a live database server.
 
 ## Name a team session or reuse a summary
 

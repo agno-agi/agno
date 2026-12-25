@@ -1,4 +1,18 @@
-# Validation run 2026-02-15T01:01:12
+# Test log
+
+## 25 December 2026 · Session history and delegation
+
+Both development and demo interpreters imported these scripts without the OpenAI package, credentials, output or file writes. Each entry point ran in a temporary directory with network access blocked and synthetic OpenAI responses. The examples used in-memory databases and temporary SQLite files. Live model replies, routing choices and costs remain unverified.
+
+| Script | Status | Observed result |
+| --- | --- | --- |
+| [chat_history.py](chat_history.py) | PASS (offline) | The second request included the prior reply and omitted the first question. The saved chat retained all four messages. A simulated provider error raised a run error. |
+| [metadata_resolution.py](metadata_resolution.py) | PASS (offline) | A new asynchronous run used team defaults. Synchronous calls on the returning session preferred its saved tier and then the request override. A separate asynchronous control omitted the saved theme, as expected for the current dispatch order. |
+| [nested_team_deep_history.py](nested_team_deep_history.py) | PASS (offline) | Escalation received both measurements. The next team received both when included in the delegated task and neither in a control without them. The printed route included the database specialist. |
+| [nested_team_history.py](nested_team_history.py) | PASS (offline) | A Research → Writer → Research route replayed the trial numbers to Research without the writing task. A direct-answer control reported no route. |
+| [share_session_with_agent.py](share_session_with_agent.py) | PASS (offline) | The planner called the local forecast tool. The team saw Tokyo, the guide called the activities tool and the planner received the team’s reply in its recap request. |
+
+## Validation run 2026-02-15T01:01:12
 
 ### persistent_session.py · 2026-12-25
 

@@ -1,83 +1,68 @@
-"""
-Nested Team History
-===================
+"""Route two research questions around a writing task in one team session."""
 
-Demonstrates how nested teams (teams as members of other teams) maintain
-their own conversation history across multiple delegations.
-
-Key concept: When a parent team delegates to a nested team, the nested team
-receives its previous conversation history via `add_history_to_context=True`.
-"""
+from uuid import uuid4
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
-from agno.team import Team
+from agno.run.team import TeamRunOutput
+from agno.team import Team, TeamMode
 
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-db = SqliteDb(db_file="tmp/nested_team_history.db")
-
-# ---------------------------------------------------------------------------
-# Create Nested Team
-# ---------------------------------------------------------------------------
-analyst = Agent(
-    name="Data Analyst",
-    model=OpenAIResponses(id="gpt-5.6-sol"),
-    role="Analyze data and provide insights",
-)
-
-research_team = Team(
-    name="Research Team",
-    model=OpenAIResponses(id="gpt-5.6-sol"),
-    members=[analyst],
-    add_history_to_context=True,
-    role="Conduct research and analysis",
-)
-
-# ---------------------------------------------------------------------------
-# Create Parent Team
-# ---------------------------------------------------------------------------
-writer = Agent(
-    name="Writer",
-    model=OpenAIResponses(id="gpt-5.6-sol"),
-    role="Write and format outputs",
-)
-
-main_team = Team(
-    name="Main Team",
-    model=OpenAIResponses(id="gpt-5.6-sol"),
-    members=[writer, research_team],
-    db=db,
-    add_history_to_context=True,
-    mode="route",
-    show_members_responses=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Multi-Turn Conversation
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    session_id = "nested-team-demo"
+    from agno.models.openai import OpenAIResponses
 
-    # Turn 1: Research request
-    main_team.print_response(
-        "Research the top 3 benefits of AI coding assistants",
-        session_id=session_id,
-        stream=True,
+    analyst = Agent(
+        id="analyst",
+        name="Data Analyst",
+        model="openai:gpt-6.1-terra",
+        role="Calculate changes in trial results.",
+    )
+    research = Team(
+        id="research",
+        name="Research Team",
+        model=OpenAIResponses(id="gpt-6.1-terra", store=False),
+        members=[analyst],
+        role="Analyze data from product trials.",
+        add_history_to_context=True,
+        instructions="""\
+Ask the analyst to calculate the change on the first request.
+For follow-ups, use the numbers in your own earlier task.
+""",
+    )
+    writer = Agent(
+        id="writer",
+        name="Writer",
+        model="openai:gpt-6.1-terra",
+        role="Draft project announcements.",
+    )
+    team = Team(
+        name="Project Team",
+        model=OpenAIResponses(id="gpt-6.1-terra", store=False),
+        members=[research, writer],
+        db=SqliteDb(db_file="tmp/nested_team_history.db"),
+        add_history_to_context=True,
+        mode=TeamMode.route,
+        instructions="""\
+Send each analysis request to the Research Team and announcements to the Writer.
+Pass only the current request, with no details from previous turns.
+""",
     )
 
-    # Turn 2: Follow-up - research team should remember Turn 1
-    main_team.print_response(
-        "Based on your research, which benefit is best for startups?",
-        session_id=session_id,
-        stream=True,
-    )
-
-    # Turn 3: Another follow-up
-    main_team.print_response(
-        "What challenges might startups face adopting that?",
-        session_id=session_id,
-        stream=True,
-    )
+    session_id = uuid4().hex
+    for question in (
+        "Analyze our coding assistant trial. Review time fell from 50 to 35 minutes.",
+        "Write an announcement for Friday's product demo.",
+        "Ask Research to repeat the original times and the percentage saved.",
+    ):
+        result = team.run(question, session_id=session_id)
+        result.raise_for_status()
+        if not result.member_responses:
+            print("The leader answered directly.")
+        for member in result.member_responses or []:
+            member.raise_for_status()
+            print(
+                "Routed to:",
+                member.team_name
+                if isinstance(member, TeamRunOutput)
+                else member.agent_name,
+            )
+        print(result.content)

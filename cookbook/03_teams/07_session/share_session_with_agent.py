@@ -1,80 +1,66 @@
-"""
-Share Session With Agent
-========================
-
-Demonstrates sharing one session across team and single-agent interactions.
-"""
-
-import uuid
+"""Use one session to plan a fictional outing with an agent and a team."""
 
 from agno.agent import Agent
 from agno.db.in_memory import InMemoryDb
-from agno.models.openai import OpenAIResponses
 from agno.team import Team
-
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-db = InMemoryDb()
 
 
 def get_weather(city: str) -> str:
-    """Get the weather for the given city."""
-    return f"The weather in {city} is sunny."
+    """Return the sample forecast for the city."""
+    return f"Expect sunshine in {city}."
 
 
 def get_activities(city: str) -> str:
-    """Get the activities for the given city."""
-    return f"The activities in {city} are swimming and hiking."
+    """Return two sample activities for the city."""
+    return f"In {city}, try a garden walk or a river cruise."
 
 
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
-agent = Agent(
-    name="City Planner Agent",
-    id="city-planner-agent-id",
-    model=OpenAIResponses(id="gpt-5.2"),
-    db=db,
-    tools=[get_weather, get_activities],
-    add_history_to_context=True,
-)
-
-weather_agent = Agent(
-    name="Weather Agent",
-    id="weather-agent-id",
-    model=OpenAIResponses(id="gpt-5.2"),
-    tools=[get_weather],
-)
-
-activities_agent = Agent(
-    name="Activities Agent",
-    id="activities-agent-id",
-    model=OpenAIResponses(id="gpt-5.2"),
-    tools=[get_activities],
-)
-
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
-team = Team(
-    name="City Planner Team",
-    id="city-planner-team-id",
-    model=OpenAIResponses(id="gpt-5.2"),
-    db=db,
-    members=[weather_agent, activities_agent],
-    add_history_to_context=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    session_id = str(uuid.uuid4())
+    from agno.models.openai import OpenAIResponses
 
-    agent.print_response("What is the weather like in Tokyo?", session_id=session_id)
-    team.print_response("What activities can I do there?", session_id=session_id)
-    agent.print_response(
-        "What else can you tell me about the city? Should I visit?",
+    db = InMemoryDb()
+    session_id = "day-trip"
+    planner = Agent(
+        name="City Planner",
+        model=OpenAIResponses(id="gpt-6.1-terra", store=False),
+        db=db,
+        tools=[get_weather],
+        add_history_to_context=True,
+        instructions="""\
+Use the forecast tool for weather.
+Summarize past suggestions from history.
+""",
+    )
+    team = Team(
+        name="Activities Team",
+        model=OpenAIResponses(id="gpt-6.1-terra", store=False),
+        members=[
+            Agent(
+                id="guide",
+                name="Tour Guide",
+                model="openai:gpt-6.1-terra",
+                tools=[get_activities],
+                instructions="Call get_activities for the requested city.",
+            )
+        ],
+        db=db,
+        add_history_to_context=True,
+        instructions="Find the city in our conversation and ask the Tour Guide for activities.",
+    )
+
+    forecast = planner.run(
+        "What's the sample forecast for Tokyo?", session_id=session_id
+    )
+    forecast.raise_for_status()
+    print("Planner:", forecast.content)
+
+    activities = team.run("What can I do there?", session_id=session_id)
+    activities.raise_for_status()
+    print("Team:", activities.content)
+
+    recap = planner.run(
+        "Recap the forecast and both activities the team suggested.",
         session_id=session_id,
     )
+    recap.raise_for_status()
+    print("Planner:", recap.content)
