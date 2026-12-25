@@ -1,5 +1,13 @@
 # Test Log -- 06_memory_and_learning
 
+## 25 December 2026 · Agent guide checks
+
+The development and demo interpreters imported the listed scripts without credentials, stdout or working-directory changes. Tests ran in temporary directories with network access blocked and simulated provider replies. Live model behavior and external data remain unverified.
+
+| Script | Status | Offline result |
+| --- | --- | --- |
+| [memory_manager.py](memory_manager.py) | PASS (offline) | The memory tool and manager inserted a preference in temporary SQLite. A different session received the saved preference without the previous conversation. A skipped memory write raised an error. |
+
 **Tested:** 2026-02-13
 **Environment:** .venvs/demo/bin/python, pgvector: running
 
