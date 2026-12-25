@@ -836,6 +836,18 @@
   "examples/tools/mcp/parallel": [
     "cookbook/91_tools/mcp/parallel.py"
   ],
+  "faq/default-model": [
+    "cookbook/90_models/anthropic/basic.py"
+  ],
+  "faq/openai-key-request-for-other-models": [
+    "cookbook/90_models/google/gemini/basic.py"
+  ],
+  "faq/switching-models": [
+    "cookbook/02_agents/14_advanced/interchange_model/openai_gemini.py"
+  ],
+  "faq/tpm-issues": [
+    "cookbook/90_models/openai/chat/with_retries.py"
+  ],
   "features/sdk/agents": [
     "cookbook/99_docs/sdk/conversation.py",
     "cookbook/99_docs/sdk/meeting_notes.py",
@@ -1077,7 +1089,11 @@
     "cookbook/11_knowledge/05_integrations/rag/recipe_search.py"
   ],
   "knowledge/concepts/chunking/agentic-chunking": [
-    "cookbook/11_knowledge/02_building_blocks/01_chunking_strategies.py"
+    "cookbook/11_knowledge/02_building_blocks/01_chunking_strategies.py",
+    "cookbook/11_knowledge/02_building_blocks/16_pdf_chunking.py"
+  ],
+  "knowledge/concepts/chunking/code-chunking": [
+    "cookbook/11_knowledge/02_building_blocks/15_code_chunking.py"
   ],
   "knowledge/concepts/chunking/csv-row-chunking": [
     "cookbook/11_knowledge/02_building_blocks/14_csv_rows.py"
@@ -1086,10 +1102,12 @@
     "cookbook/11_knowledge/04_advanced/02_custom_chunking.py"
   ],
   "knowledge/concepts/chunking/document-chunking": [
-    "cookbook/11_knowledge/02_building_blocks/01_chunking_strategies.py"
+    "cookbook/11_knowledge/02_building_blocks/01_chunking_strategies.py",
+    "cookbook/11_knowledge/02_building_blocks/16_pdf_chunking.py"
   ],
   "knowledge/concepts/chunking/fixed-size-chunking": [
-    "cookbook/11_knowledge/02_building_blocks/01_chunking_strategies.py"
+    "cookbook/11_knowledge/02_building_blocks/01_chunking_strategies.py",
+    "cookbook/11_knowledge/02_building_blocks/16_pdf_chunking.py"
   ],
   "knowledge/concepts/chunking/markdown-chunking": [
     "cookbook/11_knowledge/05_integrations/readers/05_markdown.py"
@@ -1098,13 +1116,17 @@
     "cookbook/11_knowledge/02_building_blocks/01_chunking_strategies.py"
   ],
   "knowledge/concepts/chunking/recursive-chunking": [
-    "cookbook/11_knowledge/02_building_blocks/01_chunking_strategies.py"
+    "cookbook/11_knowledge/02_building_blocks/01_chunking_strategies.py",
+    "cookbook/11_knowledge/02_building_blocks/16_pdf_chunking.py"
   ],
   "knowledge/concepts/chunking/semantic-chunking": [
     "cookbook/11_knowledge/05_integrations/readers/04_pdf.py"
   ],
   "knowledge/concepts/content-types": [
     "cookbook/11_knowledge/05_integrations/readers/04_pdf.py"
+  ],
+  "knowledge/concepts/filters/advanced-filtering": [
+    "cookbook/11_knowledge/02_building_blocks/04_filtering.py"
   ],
   "knowledge/concepts/readers/docling-reader": [
     "cookbook/11_knowledge/05_integrations/readers/04_pdf.py"
@@ -1122,13 +1144,18 @@
     "cookbook/11_knowledge/05_integrations/readers/07_youtube.py"
   ],
   "knowledge/concepts/search-and-retrieval/agentic-rag": [
-    "cookbook/11_knowledge/02_building_blocks/07_knowledge_level_reranking.py"
+    "cookbook/11_knowledge/02_building_blocks/07_knowledge_level_reranking.py",
+    "cookbook/11_knowledge/05_integrations/rag/agentic_rag_cohere.py"
   ],
   "knowledge/concepts/search-and-retrieval/custom-retriever": [
     "cookbook/11_knowledge/04_advanced/08_qdrant_retriever.py"
   ],
   "knowledge/concepts/search-and-retrieval/overview": [
     "cookbook/11_knowledge/05_integrations/rag/recipe_search.py"
+  ],
+  "knowledge/concepts/search-and-retrieval/query-transformation": [
+    "cookbook/11_knowledge/02_building_blocks/12_hyde_query_transformer.py",
+    "cookbook/11_knowledge/02_building_blocks/13_hyde_with_hybrid_search.py"
   ],
   "knowledge/concepts/search-and-retrieval/reranking": [
     "cookbook/11_knowledge/02_building_blocks/07_knowledge_level_reranking.py"
@@ -1145,6 +1172,18 @@
   ],
   "knowledge/quickstart": [
     "cookbook/11_knowledge/01_getting_started/04_gemini_knowledge.py"
+  ],
+  "knowledge/teams/distributed-rag-lancedb": [
+    "cookbook/03_teams/15_distributed_rag/02_distributed_rag_lancedb.py"
+  ],
+  "knowledge/teams/distributed-rag-pgvector": [
+    "cookbook/03_teams/15_distributed_rag/01_distributed_rag_pgvector.py"
+  ],
+  "knowledge/teams/overview": [
+    "cookbook/99_docs/teams/knowledge_overview.py"
+  ],
+  "knowledge/teams/team-with-knowledge": [
+    "cookbook/03_teams/05_knowledge/01_team_with_knowledge.py"
   ],
   "knowledge/vector-stores/cassandra/overview": [
     "cookbook/11_knowledge/05_integrations/vector_dbs/23_cassandra.py"
@@ -1452,6 +1491,16 @@
   ],
   "memory/working-with-memories/sqlite-memory": [
     "cookbook/14_memory/09_persistent_memory.py"
+  ],
+  "models/cache-response": [
+    "cookbook/99_docs/models/response_cache.py"
+  ],
+  "models/model-as-string": [
+    "cookbook/99_docs/models/model_string.py",
+    "cookbook/99_docs/models/team_models.py"
+  ],
+  "models/overview": [
+    "cookbook/99_docs/models/model_string.py"
   ],
   "models/providers/cloud/aws-bedrock/overview": [
     "cookbook/90_models/aws/bedrock/async_client.py",
@@ -2908,6 +2957,20 @@
   "observability/weave": [
     "cookbook/24_observability/weave_op.py"
   ],
+  "reasoning/overview": [
+    "cookbook/16_reasoning/tools/reasoning_tools.py",
+    "cookbook/99_docs/reasoning/native_reasoning.py",
+    "cookbook/99_docs/reasoning/separate_reasoner.py"
+  ],
+  "reasoning/reasoning-agents": [
+    "cookbook/99_docs/reasoning/separate_reasoner.py"
+  ],
+  "reasoning/reasoning-models": [
+    "cookbook/16_reasoning/models/openai/gpt_5_mini_with_tools.py",
+    "cookbook/99_docs/reasoning/claude_events.py",
+    "cookbook/99_docs/reasoning/deepseek_thinking.py",
+    "cookbook/99_docs/reasoning/native_reasoning.py"
+  ],
   "reasoning/reasoning-tools": [
     "cookbook/16_reasoning/tools/combine_toolkits.py",
     "cookbook/16_reasoning/tools/knowledge_tools.py",
@@ -2924,8 +2987,17 @@
   "reasoning/usage/agents/non-reasoning-model-cot": [
     "cookbook/16_reasoning/tools/check_fibonacci.py"
   ],
+  "reasoning/usage/agents/team-cot": [
+    "cookbook/99_docs/reasoning/research_team.py"
+  ],
   "reasoning/usage/models/azure-ai-foundry/azure-ai-foundry": [
     "cookbook/16_reasoning/models/azure_openai/foundry_responses.py"
+  ],
+  "reasoning/usage/models/azure-openai/o1": [
+    "cookbook/99_docs/reasoning/azure_dilemma.py"
+  ],
+  "reasoning/usage/models/azure-openai/o3": [
+    "cookbook/99_docs/reasoning/azure_market_data.py"
   ],
   "reasoning/usage/models/azure-openai/reasoning-model-gpt4-1": [
     "cookbook/16_reasoning/models/azure_openai/reasoning_model_gpt_4_1.py"
@@ -2947,6 +3019,12 @@
   ],
   "reasoning/usage/models/openai/gpt5-mini-tools": [
     "cookbook/16_reasoning/models/openai/gpt_5_mini_with_tools.py"
+  ],
+  "reasoning/usage/models/openai/o1-pro": [
+    "cookbook/99_docs/reasoning/native_reasoning.py"
+  ],
+  "reasoning/usage/models/openai/o4-mini": [
+    "cookbook/99_docs/reasoning/native_reasoning.py"
   ],
   "reasoning/usage/models/openai/reasoning-effort": [
     "cookbook/16_reasoning/models/openai/gpt_5_mini_with_tools.py"
@@ -2992,6 +3070,9 @@
   ],
   "reasoning/usage/tools/openai-reasoning-tools": [
     "cookbook/16_reasoning/tools/openai_reasoning_tools.py"
+  ],
+  "reasoning/usage/tools/reasoning-tool-team": [
+    "cookbook/16_reasoning/teams/reasoning_finance_team.py"
   ],
   "reasoning/usage/tools/reasoning-tools": [
     "cookbook/16_reasoning/tools/reasoning_tools.py"

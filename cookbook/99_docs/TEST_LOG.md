@@ -1,5 +1,15 @@
 # Documentation guide runs
 
+### Models, reasoning, Knowledge, teams and workflows · 25 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Checked the index at documentation revision `d523a641af` and on a temporary export with the proposed updates. Checked the 63 revised pages for new broken internal links and removed headings.
+
+**Result:** Added 23 guides and 35 links. Both indexes resolved 3,075 pages to 2,095 distinct paths. The proposed pages declared every link directly. All 1,788 primary examples matched their sources. No new unresolved internal references appeared. The full site build remains unverified.
+
+---
+
 ### SDK, Knowledge, teams, workflows and search · 25 December 2026
 
 **Status:** PASS (offline)
