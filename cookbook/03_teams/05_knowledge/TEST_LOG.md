@@ -1,5 +1,13 @@
 # Knowledge test log
 
+## 25 December 2026 · Team knowledge and learning
+
+Development and demo interpreters imported each listed script in a fresh process without credentials or working-directory changes. Two runs used real local LanceDB, fixed embeddings, scripted model responses and a local search reply. The demo interpreter used the development environment's installed LanceDB packages. External calls were blocked. Live provider decisions, service behavior and billing remain unverified.
+
+| Script | Status | Offline result |
+| --- | --- | --- |
+| [01_team_with_knowledge.py](01_team_with_knowledge.py) | PASS (offline) | The leader searched the temporary support pilot note with hybrid retrieval. The web researcher returned a simulated public reference. |
+
 ## 2026-12-24 · Offline verification
 
 Imported each script without credentials or working-directory changes. The development interpreter ran the examples with network access blocked and scripted responses. Each example ran twice in an isolated working directory. Vector search used real temporary LanceDB tables with fixed embeddings. All temporary tables were removed. Live provider behavior and model choices remain unverified.

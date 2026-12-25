@@ -1,5 +1,14 @@
 # Distributed retrieval test log
 
+## 25 December 2026 · Team knowledge and learning
+
+Development and demo interpreters imported each listed script in a fresh process without credentials or working-directory changes. Each example ran twice per combination of sync or async and default or `--menu`. Fixed embeddings and scripted model responses exercised local LanceDB tables. No PostgreSQL service was used. The demo interpreter used the development environment's installed LanceDB packages. External calls were blocked. Live provider decisions, service behavior and billing remain unverified.
+
+| Script | Status | Offline result |
+| --- | --- | --- |
+| [01_distributed_rag_pgvector.py](01_distributed_rag_pgvector.py) | PASS (offline) | The real adapter was constructed without a connection. Temporary LanceDB tables supplied one recipe or three with `--menu`. Simulated cleanup targeted only new tables and ran after an injected error. Missing configuration and table collision stopped safely. |
+| [02_distributed_rag_lancedb.py](02_distributed_rag_lancedb.py) | PASS (offline) | The recipe reader found all three recipes. The tips reader found both notes in a separate hybrid table. Both were followed by writing and review. |
+
 ## 2026-12-24 · Offline team checks
 
 Both development and demo environments imported the examples in this check without credentials. No agents or indexes were created at import. In the development environment, an offline harness ran the scripts listed in this table with network access blocked, fixed embeddings and scripted model responses. Each script ran twice for each combination of sync or async and the default or alternate prompt. LanceDB search used local tables. The harness simulated the PostgreSQL connection, PostgreSQL table operations and Cohere SDK. Live provider behavior and model decisions remain unverified.
