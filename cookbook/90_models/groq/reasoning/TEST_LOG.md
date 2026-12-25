@@ -1,5 +1,15 @@
 # TEST_LOG
 
+## Offline checks on 25 December 2026
+
+Both development and demo imported the scripts in empty directories without credentials and ran them against simulated responses. The requests used synthetic credentials and intercepted SDK traffic. Network access was blocked. Development used the cached Groq SDK. Each example also surfaced a simulated HTTP error. No live service, billing or model behavior was verified.
+
+| Example | Status | Observation |
+| --- | --- | --- |
+| [basic.py](basic.py) | PASS | Sent low, medium and high effort to GPT-OSS. Both display modes succeeded. Invalid effort was rejected before sending. |
+
+---
+
 ## 2026-12-24 · Offline script checks
 
 [Import and execution checks](../../TEST_LOG.md) intercepted the calls before any external request. The optional SDK was unavailable, so a substitute model class captured the options. Live behavior remains unverified.

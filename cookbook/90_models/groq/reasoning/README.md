@@ -10,6 +10,14 @@ See [the Groq guide](../README.md) for other examples.
 
 The file names retain older model names for existing links. The scripts select Qwen 3.6 or GPT-OSS. Check availability in your Groq account.
 
+## Check a deadline with GPT-OSS
+
+[The basic example](basic.py) asks whether a workshop fits into two hours. Three sessions and two breaks take 125 minutes, so the finish time should be 11:15. Try `--effort low`, `--effort medium` or `--effort high` one at a time. Add `--stream` to print the answer as it arrives.
+
+```shell
+python cookbook/90_models/groq/reasoning/basic.py --effort medium
+```
+
 ## Check a workshop schedule
 
 Two Qwen calls test whether the talks and breaks fit. The second receives the first stage’s text. Look for an 11:20 finish, five minutes past the deadline. Shorten one break and compare.

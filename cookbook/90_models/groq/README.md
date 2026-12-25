@@ -70,6 +70,24 @@ The script sends a bundled receipt to Groq. Compare the prices with the original
 python cookbook/90_models/groq/image_agent.py
 ```
 
+## Search across three notes
+
+[Deep knowledge](deep_knowledge.py) asks Groq to search separate notes about indexing, embeddings and retrieval, using a temporary LanceDB hybrid index. It prints the search terms before the answer. Check the citations against the three notes in the script. Try changing the wording of one note.
+
+Set `GROQ_API_KEY` and `OPENAI_API_KEY`. OpenAI receives the notes and queries for embedding. Groq receives the question, retrieved notes and any saved history. Both providers may charge for the requests. The agent can call the search tool up to four times per run.
+
+```shell
+uv pip install agno groq openai lancedb sqlalchemy
+python cookbook/90_models/groq/deep_knowledge.py
+```
+
+The default discards local history on exit. To try a follow-up, use a dedicated SQLite file you control. The prompts and answers remain in that file. The temporary search index is rebuilt on each run.
+
+```shell
+python cookbook/90_models/groq/deep_knowledge.py --session-file demo-notes.db
+python cookbook/90_models/groq/deep_knowledge.py --session-file demo-notes.db "Which of those steps uses keywords?"
+```
+
 ## Compare search, teamwork and reasoning
 
 Set `GROQ_API_KEY` for an account with access to the models in these examples. Model calls and hosted tools can incur charges.

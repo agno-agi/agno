@@ -1,5 +1,15 @@
 # TEST_LOG
 
+## Offline checks on 25 December 2026
+
+Both development and demo imported the scripts in empty directories without credentials and ran them against simulated responses. The requests used synthetic credentials and intercepted SDK traffic. Network access was blocked. Development used the cached Groq SDK. Demo used the development environment’s LanceDB dependencies. The local database and hybrid searches ran with fixture embeddings. Each example also surfaced a simulated HTTP error. No live service, billing or model behavior was verified.
+
+| Example | Status | Observation |
+| --- | --- | --- |
+| [deep_knowledge.py](deep_knowledge.py) | PASS | Indexed three notes in temporary LanceDB. Three hybrid searches returned the matching notes. SQLite supplied the earlier conversation on a later invocation. A failed embedding and a skipped search both stopped the example. |
+
+---
+
 ### 2026-12-24 · [Retry limits](retry.py)
 
 **Status:** PASS (offline, development and demo)
