@@ -1,79 +1,55 @@
-"""
-Expose one custom MCP tool
-==========================
+"""Expose one MCP tool that passes a workspace question to an agent."""
 
-Publish one purpose-built tool using the custom AgentOS MCP surface. The
-tool routes a question through an agent while AgentOS owns the MCP transport,
-mount, and lifespan.
+import os
 
-Prerequisites: OPENAI_API_KEY
-Run: .venvs/demo/bin/python cookbook/05_agent_os/14_mcp/custom_tools.py
-Try: connect an MCP client to http://localhost:7777/mcp and call ask_workspace
-"""
-
+import uvicorn
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS, MCPConfig
 from agno.tools import tool
-
-# ---------------------------------------------------------------------------
-# Create the custom tool
-# ---------------------------------------------------------------------------
-
-db = SqliteDb(
-    id="mcp-custom-tools-db",
-    db_file="tmp/mcp_custom_tools.db",
-)
-
-workspace_agent = Agent(
-    id="workspace-agent",
-    name="Workspace Agent",
-    model=OpenAIResponses(id="gpt-5.5"),
-    db=db,
-    instructions="Answer workspace questions clearly and concisely.",
-)
+from fastapi import FastAPI
 
 
-@tool(
-    name="ask_workspace",
-    title="Ask the Workspace Agent",
-    description="Ask the workspace agent a question",
-    # A custom tool publishes whatever it declares here and nothing more, so state all
-    # three hints: a client that finds one missing falls back to a protocol default,
-    # and a directory submission is rejected outright for leaving any of them unset.
-    # These are true of this tool: the run persists a session (not read-only), it only
-    # appends (nothing destroyed), and the agent calls a model over the network.
-    annotations={
-        "readOnlyHint": False,
-        "destructiveHint": False,
-        "openWorldHint": True,
-    },
-)
-async def ask_workspace(question: str) -> str:
-    """Route one question through the workspace agent."""
-    response = await workspace_agent.arun(question)
-    return response.content or ""
+def create_app() -> FastAPI:
+    db = SqliteDb(id="mcp-custom-tools-db", db_file="tmp/mcp_custom_tools.db")
+    workspace = Agent(
+        id="workspace-agent",
+        name="Workspace Agent",
+        model="openai:gpt-6.1-terra",
+        db=db,
+        instructions="""\
+The demo workspace has quiet rooms on floor two and meeting rooms on floor three.
+Answer from those facts. Say when a detail is unknown.""",
+    )
 
+    @tool(
+        name="ask_workspace",
+        title="Ask the Workspace Agent",
+        description="Find the floor for a quiet room or a meeting room.",
+        # The agent calls a hosted model and appends to a local session.
+        annotations={
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "openWorldHint": True,
+        },
+    )
+    async def ask_workspace(question: str, user_id: str | None = None) -> str:
+        """AgentOS supplies the caller identity when authenticated."""
+        response = await workspace.arun(question, user_id=user_id)
+        response.raise_for_status()
+        return response.get_content_as_string()
 
-# ---------------------------------------------------------------------------
-# Serve only the custom tool
-# ---------------------------------------------------------------------------
+    agent_os = AgentOS(
+        telemetry=False,
+        id="mcp-custom-tools-os",
+        db=db,
+        agents=[workspace],
+        mcp=MCPConfig(tools=[ask_workspace]),
+    )
+    return agent_os.get_app()
 
-agent_os = AgentOS(
-    id="mcp-custom-tools-os",
-    description="AgentOS exposing one purpose-built MCP tool.",
-    db=db,
-    agents=[workspace_agent],
-    mcp=MCPConfig(
-        tools=[ask_workspace],
-    ),
-)
-app = agent_os.get_app()
-
-# ---------------------------------------------------------------------------
-# Run Custom Tool AgentOS
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    agent_os.serve(app=app)
+    if not os.getenv("OPENAI_API_KEY"):
+        raise SystemExit("Set OPENAI_API_KEY to run this server.")
+    uvicorn.run(create_app(), host="127.0.0.1", port=7777)
