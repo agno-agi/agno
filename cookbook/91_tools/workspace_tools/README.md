@@ -94,3 +94,12 @@ so the LLM tool spec is self-explanatory.
 # Let the agent write the committed template while the real .env stays refused.
 tools = [Workspace(".", allow_paths=[".env.example"])]
 ```
+
+## [Allow one sample file](allow_one_file.py)
+
+Run this example without an API key. It creates two fictional profiles under a temporary root. The default workspace refuses both paths named `credentials.json`. A read-only workspace with one exact exception can read the workshop profile. The second file stays excluded. Remove the exception and compare the output. Keep real secrets outside the workspace.
+
+```bash
+uv pip install agno
+python cookbook/91_tools/workspace_tools/allow_one_file.py
+```

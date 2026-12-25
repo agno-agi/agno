@@ -6,6 +6,18 @@ convention.
 
 ---
 
+## 25 December 2026 · Allow one sample file
+
+### allow_one_file.py
+
+**Status:** PASS (offline)
+
+**Description:** `python cookbook/91_tools/workspace_tools/allow_one_file.py` — Read one fictional profile from a temporary directory using an explicit file exception.
+
+**Result:** Two runs per interpreter showed an initial refusal, the workshop profile and another refusal for the same filename at the root. No real credentials or model calls were involved.
+
+---
+
 ### basic_usage.py
 
 **Status:** PASS
