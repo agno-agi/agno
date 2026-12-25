@@ -4,6 +4,21 @@ These guides have their own runnable examples. For the rest of the provider exam
 
 Run the commands from the Agno repository root in an activated environment. The providers can charge for requests.
 
+## Choose a model and cache a response
+
+Install `openai` and set `OPENAI_API_KEY` for these examples.
+
+```bash
+python cookbook/99_docs/models/model_string.py
+python cookbook/99_docs/models/team_models.py
+python cookbook/99_docs/models/response_cache.py
+python cookbook/99_docs/models/response_cache.py --stream
+```
+
+The first script sends a single question to GPT-6.1 Terra. The team asks a GPT-5.4 mini researcher for a finding, then Terra explains it. Try changing just the member model.
+
+The cache example repeats a prompt and prints both answers and elapsed times. Each invocation starts in a new temporary directory and removes the local files on exit. A complete stream can be replayed. Timing alone cannot establish a cache hit.
+
 ## Reuse a Claude response
 
 Set `ANTHROPIC_API_KEY` for Claude Sonnet 4.6. The first request sends the story prompt to Claude. Agno stores the response in a temporary directory and can reuse it for the second identical prompt. The directory disappears when the script exits.

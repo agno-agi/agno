@@ -11,7 +11,8 @@ and set `OPENAI_API_KEY` for the OpenAI examples. Model calls can incur charges.
 Other providers have their own setup instructions.
 
 - [SDK](sdk/) shows how to extract package versions, review an API change and follow a task across runs.
-- [Models](models/) covers Gemini image streams, search and PostgreSQL, two ways to get structured output from Mercury and how to reuse a Claude response. See the folder for provider keys.
+- [Reasoning](reasoning/) covers native summaries, separate reasoning passes and research teams.
+- [Models](models/) covers model strings, response caching, Gemini image streams, search and PostgreSQL, two ways to get structured output from Mercury and how to reuse a Claude response. See the folder for provider keys.
 - [Tools](tools/) covers the calling agent, tool replacement, a stopping condition and a news lookup that asks before fetching headlines.
 - [Human review](hitl/) covers confirmation, collecting missing fields and providing external results. Try the streaming reservation with a sample workshop. The script makes no real booking.
 - [AgentOS](agent_os/) covers a local market analyst over A2A and AG-UI, a research demo and messaging interfaces. Follow the setup in that folder before starting a server. Use dedicated test accounts for chat examples because they can send messages.

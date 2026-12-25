@@ -1,5 +1,39 @@
 # Model guide checks
 
+## 25 December 2026 · Model and reasoning guides
+
+Both environments used temporary state and simulated provider responses. Live model access and external data remain unverified.
+
+### model_string.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/99_docs/models/model_string.py`. Stream a short answer using a model string.
+
+**Result:** The OpenAI client sent the Terra model ID to Responses and printed the streamed text.
+
+---
+
+### team_models.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/99_docs/models/team_models.py`. Select the leader and member models by name.
+
+**Result:** Terra delegated to GPT-5.4 mini and received the member response before producing the answer.
+
+---
+
+### response_cache.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/99_docs/models/response_cache.py`. Compare two requests, then repeat with `--stream`.
+
+**Result:** Both the regular and streamed modes sent one provider request for two answers. Each removed its temporary cache on exit.
+
+---
+
 ## 2026-12-24
 
 Both development and demo environments ran these commands from isolated working directories. Imports used no credentials and left each directory empty. The installed clients serialized requests to an in-process HTTP fixture. No live provider requests or model availability checks.

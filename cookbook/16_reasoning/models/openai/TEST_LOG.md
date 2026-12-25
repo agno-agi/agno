@@ -1,5 +1,19 @@
 # Openai test log
 
+## 25 December 2026 · Model and reasoning guides
+
+Both environments used temporary state and simulated provider responses. Live model access and external data remain unverified.
+
+### gpt_5_mini_with_tools.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/16_reasoning/models/openai/gpt_5_mini_with_tools.py`. Compare a news summary with `--high-effort`.
+
+**Result:** Each run retrieved five sample stories. Only the second requested high effort. Both sent the headlines into a follow-up request.
+
+---
+
 ## 2026-12-24 · SDK request checks
 
 **PASS** in both development and demo environments with temporary state. Each import ran with credentials unset. HTTP fixtures intercepted SDK requests. No live model, search, pricing or account access was tested.

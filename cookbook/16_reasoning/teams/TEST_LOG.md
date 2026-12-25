@@ -1,5 +1,19 @@
 # Teams test log
 
+## 25 December 2026 · Model and reasoning guides
+
+Both environments used temporary state and simulated provider responses. Live model access and external data remain unverified.
+
+### reasoning_finance_team.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/16_reasoning/teams/reasoning_finance_team.py`. Run a comparison under a Claude leader.
+
+**Result:** A planning call and both delegations ran. Sample web and historical price responses reached the members and the leader streamed a final answer.
+
+---
+
 ## 25 December 2026 · Combine tools
 
 Both development and demo ran in isolated directories. External requests were blocked and model responses were simulated where needed. Live services remain unverified.
