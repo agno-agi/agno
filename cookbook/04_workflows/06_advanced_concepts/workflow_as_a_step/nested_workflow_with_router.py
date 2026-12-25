@@ -1,88 +1,58 @@
-"""
-Nested Workflow with Router
+"""Route a reader's question to a specialist before editing the answer."""
 
-Demonstrates using a workflow (containing a Router step) as a step
-in an outer workflow. The inner workflow routes to different specialist
-agents based on the topic, then the outer workflow polishes the output.
-"""
-
-from typing import List
+import re
+from argparse import ArgumentParser
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
-from agno.workflow import Router
-from agno.workflow.step import Step
-from agno.workflow.types import StepInput
-from agno.workflow.workflow import Workflow
+from agno.workflow import Router, Step, StepInput, Workflow
+from agno.workflow.router import WorkflowSteps
 
 
-def topic_router(step_input: StepInput) -> List[Step]:
-    """Route to a specialist based on keywords in the input."""
-    text = (step_input.input or "").lower()
+def specialist(name: str, instructions: str) -> Step:
+    agent = Agent(model="openai:gpt-6.1-terra", instructions=instructions)
+    return Step(name=name, agent=agent)
 
-    if any(kw in text for kw in ["code", "programming", "software", "api"]):
-        return [Step(name="tech_research", agent=tech_specialist)]
-    elif any(kw in text for kw in ["history", "war", "ancient", "century"]):
-        return [Step(name="history_research", agent=history_specialist)]
+
+technology = specialist("Technology", "Explain the technology with a small example.")
+history = specialist("History", "Explain the historical setting and its significance.")
+general = specialist("General", "Give a concise answer for a curious reader.")
+
+
+def choose_desk(step_input: StepInput) -> WorkflowSteps:
+    words = set(re.findall(r"\w+", str(step_input.input).lower()))
+    if words & {"api", "apis", "code", "software"}:
+        desk = technology
+    elif words & {"history", "ancient", "century"}:
+        desk = history
     else:
-        return [Step(name="general_research", agent=general_specialist)]
+        desk = general
+    print("Selected:", desk.name)
+    return [desk]
 
 
-# --- Specialist agents ---
-tech_specialist = Agent(
-    name="Tech Specialist",
-    model=OpenAIResponses(id="gpt-5.4"),
-    instructions="You are a technology expert. Provide detailed technical explanations.",
-)
-
-history_specialist = Agent(
-    name="History Specialist",
-    model=OpenAIResponses(id="gpt-5.4"),
-    instructions="You are a historian. Provide detailed historical context and analysis.",
-)
-
-general_specialist = Agent(
-    name="General Specialist",
-    model=OpenAIResponses(id="gpt-5.4"),
-    instructions="You are a general knowledge expert. Provide clear, informative answers.",
-)
-
-# --- Inner workflow: routed research ---
-inner_workflow = Workflow(
-    name="Routed Research",
-    description="Routes to the right specialist based on the topic",
+answers = Workflow(
+    name="Reader questions",
     steps=[
         Router(
-            name="specialist_router",
-            selector=topic_router,
-            choices=[
-                Step(name="tech_research", agent=tech_specialist),
-                Step(name="history_research", agent=history_specialist),
-                Step(name="general_research", agent=general_specialist),
-            ],
-        ),
+            name="Desk", selector=choose_desk, choices=[technology, history, general]
+        )
     ],
 )
-
-# --- Outer workflow ---
 editor = Agent(
-    name="Editor",
-    model=OpenAIResponses(id="gpt-5.4"),
-    instructions="You are an editor. Polish and improve the specialist's research into a clear article.",
+    model="openai:gpt-6.1-terra",
+    instructions="""Edit the specialist's answer for a newsletter.
+Keep the key facts and use at most three sentences.""",
 )
-
-outer_workflow = Workflow(
-    name="Smart Research and Edit",
-    description="Routes to the right specialist, then edits the result",
-    steps=[
-        Step(name="research_phase", workflow=inner_workflow),
-        Step(name="editing_phase", agent=editor),
-    ],
+newsletter = Workflow(
+    name="Newsletter",
+    steps=[Step(name="Answer", workflow=answers), Step(name="Edit", agent=editor)],
 )
 
 
 if __name__ == "__main__":
-    outer_workflow.print_response(
-        input="Explain how REST APIs work and best practices for designing them",
-        stream=True,
-    )
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("question", nargs="?", default="How do REST APIs work?")
+    args = parser.parse_args()
+    result = newsletter.run(args.question)
+    result.raise_for_status()
+    print(result.content)
