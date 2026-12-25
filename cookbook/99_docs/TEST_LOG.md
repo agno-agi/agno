@@ -1,5 +1,15 @@
 # Documentation guide runs
 
+### Toolkit configuration and voice selection · 25 December 2026
+
+**Status:** PASS offline
+
+**Description:** Regenerated `cookbook/99_docs/INDEX.md` and ran `python cookbook/scripts/generate_docs_index.py --docs-repo ../agno-docs --check`, 62 index tests and a local link check.
+
+**Result:** All checks passed. The index now covers six more toolkit guides. Azure OpenAI, Nebius and DesiVocal inspect legacy settings. OpenCV and EVM show available tools and permissions. Cartesia uses an existing voice. All 6,740 local links resolved. Service access, camera capture and transactions were outside these checks.
+
+---
+
 ### Agent follow-ups and AgentOS MCP · 25 December 2026
 
 **Status:** PASS offline

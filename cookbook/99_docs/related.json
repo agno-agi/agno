@@ -4098,11 +4098,17 @@
   "tools/toolkits/local/local-file-system": [
     "cookbook/91_tools/local_file_system_tools.py"
   ],
+  "tools/toolkits/models/azure-openai": [
+    "cookbook/91_tools/models/azure_openai_tools.py"
+  ],
   "tools/toolkits/models/gemini": [
     "cookbook/91_tools/models/gemini_video_generation.py"
   ],
   "tools/toolkits/models/morph": [
     "cookbook/91_tools/models/morph.py"
+  ],
+  "tools/toolkits/models/nebius": [
+    "cookbook/91_tools/models/nebius_tools.py"
   ],
   "tools/toolkits/others/apify": [
     "cookbook/91_tools/apify_tools.py",
@@ -4117,14 +4123,23 @@
   "tools/toolkits/others/brandfetch": [
     "cookbook/91_tools/brandfetch_tools.py"
   ],
+  "tools/toolkits/others/cartesia": [
+    "cookbook/91_tools/cartesia_tools.py"
+  ],
   "tools/toolkits/others/clickup": [
     "cookbook/91_tools/clickup_tools.py"
   ],
   "tools/toolkits/others/confluence": [
     "cookbook/91_tools/confluence_tools.py"
   ],
+  "tools/toolkits/others/desi-vocal": [
+    "cookbook/91_tools/desi_vocal_tools.py"
+  ],
   "tools/toolkits/others/docling": [
     "cookbook/91_tools/docling_tools/basic_examples.py"
+  ],
+  "tools/toolkits/others/evm": [
+    "cookbook/91_tools/evm_tools.py"
   ],
   "tools/toolkits/others/giphy": [
     "cookbook/91_tools/giphy_tools.py"
@@ -4146,6 +4161,9 @@
   ],
   "tools/toolkits/others/notion": [
     "cookbook/91_tools/notion_tools.py"
+  ],
+  "tools/toolkits/others/opencv": [
+    "cookbook/91_tools/opencv_tools.py"
   ],
   "tools/toolkits/others/reasoning": [
     "cookbook/16_reasoning/tools/reasoning_tools.py"
