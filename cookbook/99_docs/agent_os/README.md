@@ -53,6 +53,45 @@ curl -fsSN http://127.0.0.1:7778/agents/resumable-stream-agent/runs/$RUN_ID/resu
 
 Look for the same run ID and higher event indexes. To try cancellation, stop curl and follow [the cancellation steps](https://docs.agno.com/agent-os/background-execution/multi-replica) before the run finishes. Both workers can claim jobs. Stop both servers after the run finishes. Saved sessions remain in PostgreSQL.
 
+See the [CompanyOS guides](company_os/) for a source preview, triage routines and a manager that delegates release editing.
+
+## Try the Studio examples in Python
+
+[Research a release](studio_research.py) with a single agent, then run the same question as part of a team. Set `OPENAI_API_KEY`. Requests to OpenAI can incur charges. Web searches and Hacker News requests go to external services. Use public information only.
+
+```bash
+uv pip install -e libs/agno openai ddgs httpx
+python cookbook/99_docs/agent_os/studio_research.py
+python cookbook/99_docs/agent_os/studio_research.py --team
+```
+
+Check the tag, date and link against the release page. In team mode look for both delegated tasks. A release can be absent from the ten stories, or a lookup can fail. Check the results before relying on the answer.
+
+[Review breaking changes](studio_review.py) runs locally with just Agno. The workflow requests a migration review only for the boolean `True`. Compare the outcomes for a missing field and the string `"true"`. Use a required boolean input schema when a malformed request must stop the workflow.
+
+```bash
+python cookbook/99_docs/agent_os/studio_review.py
+```
+
+## Filter a release search
+
+[Release notes](release_notes.py) serves a small knowledge base. Set `AGENTOS_DEMO_DB_URL` to a dedicated PostgreSQL database with pgvector enabled. Set `OPENAI_API_KEY`. Seeding sends sample text for embedding and saves the three notes in `demo_release_contents` and `demo_release_vectors`. Model and embedding calls can incur charges. Restart without `--seed` to reuse the data.
+
+```bash
+uv pip install -e "libs/agno[os,openai]" "psycopg[binary]" pgvector
+python cookbook/99_docs/agent_os/release_notes.py --seed
+```
+
+Use another terminal to ask for published notes from 2024 onward.
+
+```bash
+curl -fsS http://127.0.0.1:7777/agents/release-notes/runs \
+  -F 'message=Search for API changes. Cite the sources.' -F 'stream=false' \
+  --form-string 'knowledge_filters={"op":"AND","conditions":[{"op":"EQ","key":"status","value":"published"},{"op":"GT","key":"year","value":2023}]}'
+```
+
+Check the search result for pagination. Leave out the filter and compare the sources. The unfiltered result can also include API keys and draft batching. Client-supplied filters control search relevance. Enforce access to private content separately.
+
 ## Try a local app
 
 Activate an environment at the repository root. Use a fresh terminal without

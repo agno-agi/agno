@@ -1,5 +1,29 @@
 # AgentOS guide checks
 
+### studio_research.py · 2026-12-25
+
+**Status:** PASS offline
+
+**Description:** Replayed `python cookbook/99_docs/agent_os/studio_research.py` alone and with `--team` using scripted model, search and Hacker News responses in both environments.
+
+**Result:** One agent received the release result. In team mode the leader received both members’ answers. The analyst read ten of twelve stories. A simulated timeout reached the leader as a reported lookup failure. Live sources and model choices remain unverified.
+
+### studio_review.py · 2026-12-25
+
+**Status:** PASS locally
+
+**Description:** Ran `python cookbook/99_docs/agent_os/studio_review.py` in both environments.
+
+**Result:** Only a boolean true selected the migration branch. False, missing and string values selected the standard checklist. The evaluator also rejected the integer 1.
+
+### release_notes.py · 2026-12-25
+
+**Status:** PASS offline
+
+**Description:** Replayed `python cookbook/99_docs/agent_os/release_notes.py --seed` twice and once without the flag in both environments. Used temporary SQLite content records, a substitute vector store and scripted model responses.
+
+**Result:** Three distinct notes survived repeated seeding. An incomplete count stopped startup. The HTTP request passed both conditions to the search tool. PgVector compiled the status match and integer year comparison. The simulated search returned only pagination with the filter and all three notes without it. Real PostgreSQL execution and live embeddings remain unverified.
+
 ### first_goal.py · 2026-12-25
 
 **Status:** PASS offline
