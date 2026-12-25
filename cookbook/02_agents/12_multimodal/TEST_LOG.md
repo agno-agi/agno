@@ -1,5 +1,17 @@
 # Test Log -- 12_multimodal
 
+## 2026-12-25 · Image and speech inputs
+
+Both the development and demo interpreters imported these scripts without credentials, output or working-directory changes. Runs used temporary state and intercepted HTTP requests with synthetic replies. No requests reached OpenAI or Hacker News. No media was generated, edited or played. Live availability, model decisions, reading accuracy and transcription quality remain unverified.
+
+| Script | Status | Observed result |
+| --- | --- | --- |
+| [image_from_tool.py](image_from_tool.py) | PASS (offline) | The receipt appeared as JPEG input after the tool call. With `--follow-up` the next request referenced the prior response. Skipping the tool raised an error. |
+| [image_and_news.py](image_and_news.py) | PASS (offline) | The stream included the receipt and a request for three stories. The agent sent the three returned titles in its next request. A failed news lookup, missing tool call and rejected model request each raised an error. |
+| [images_for_tool.py](images_for_tool.py) | PASS (offline) | The local tool reported one and then two attachments with the expected formats and byte counts. The model requests contained no images or file arguments. |
+| [image_detail.py](image_detail.py) | PASS (offline) | The request carried the JPEG at high and low detail and an explicit PNG at high detail. Missing, empty and unsupported files failed before any request. |
+| [transcribe_with_tool.py](transcribe_with_tool.py) | PASS (offline) | The tool exposed no path argument. The simulated transcription endpoint received the chosen WAV or MP3, `whisper-1` and a text response format. Invalid paths, a skipped tool and a rejected transcription failed visibly. |
+
 ## 2026-12-24 · Offline verification
 
 Imported each script without credentials or working-directory changes. The development interpreter ran the examples with network access blocked and scripted responses. The scripts ran with their repository samples and again with explicit file paths. Each rejected a missing input before sending a request. No audio was generated, downloaded or played. Live transcripts, speech quality and sentiment assessments remain unverified.
