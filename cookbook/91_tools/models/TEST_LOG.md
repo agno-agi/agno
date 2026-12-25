@@ -1,5 +1,49 @@
 # Test Log
 
+## 25 December 2026 · Offline checks
+
+Development and demo used temporary state with external connections blocked. Provider responses, where needed, were simulated.
+
+### cookbook/91_tools/models/azure_openai_tools.py
+
+**Status:** PASS
+
+**Description:** See how AzureOpenAITools maps a deployment name to a model and constructs its URL.
+
+**Result:** The illustrative URL contained the deployment, the printed model was dall-e-3 and only generate_image was registered.
+
+---
+
+### cookbook/91_tools/models/nebius_tools.py
+
+**Status:** PASS
+
+**Description:** Compare the registered tools with image generation enabled and disabled.
+
+**Result:** All three model options printed their IDs. Disabling the tool left the list empty and the run never created an API client.
+
+---
+
+### cookbook/91_tools/models/gemini_image_generation.py
+
+**Status:** PASS
+
+**Description:** Show which Imagen model GeminiTools selects and which tools it registers.
+
+**Result:** Only generate_image was registered. The default Imagen identifier printed. The Vertex AI setting stopped execution before client creation.
+
+---
+
+### cookbook/91_tools/models/aimlapi_tools.py
+
+**Status:** PASS
+
+**Description:** Give the agent one generation tool or transcribe a file selected by the caller.
+
+**Result:** Image, speech and video modes each exposed a single function. Inert bytes reached distinct temporary files after one simulated chat request. Transcription sent only the selected placeholder file to the intercepted request. Missing input, missing credentials, ambiguous choices, skipped tools and empty results stopped the example. No real media was created, uploaded, downloaded or played.
+
+---
+
 ## 25 December 2026 · Model toolkits
 
 ### [morph.py](morph.py)
