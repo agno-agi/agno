@@ -5,10 +5,10 @@ from argparse import ArgumentParser
 from agno.agent import Agent
 from agno.models.anthropic import Claude
 from agno.run.agent import (
+    ReasoningContentDeltaEvent,
     RunCancelledEvent,
     RunContentEvent,
     RunErrorEvent,
-    ReasoningContentDeltaEvent,
 )
 
 if __name__ == "__main__":
