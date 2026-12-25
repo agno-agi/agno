@@ -573,3 +573,16 @@ reranking. The order may be identical for this small sample.
 
 The server examples attempt to remove just their generated collection,
 namespace or table after the demo. A failed setup or cleanup can leave data behind.
+
+## [Search a Cosmos DB MongoDB vCore index](25_cosmos_mongodb.py)
+
+Use a dedicated test collection named `recipes` in an existing database. Each record needs a `name`, `content` and an `embedding` computed with `text-embedding-3-small` at 1,536 dimensions. Create the vector index on `embedding` before running the example.
+
+Set `COSMOS_MONGODB_HOST` to the cluster hostname only. Set `COSMOS_MONGODB_DATABASE`, `COSMOS_MONGODB_USERNAME` and `COSMOS_MONGODB_PASSWORD` for a read-only account. Set `OPENAI_API_KEY` for the embedding and answer. The question and retrieved recipes go to OpenAI. Database and model calls can incur charges.
+
+The script queries the existing index through PyMongo with TLS enabled. It never creates a collection or writes vectors. Look for up to three recipe names and a cited answer. Change the question to ask about another dish.
+
+```bash
+uv pip install agno pymongo openai
+python cookbook/11_knowledge/05_integrations/vector_dbs/25_cosmos_mongodb.py
+```

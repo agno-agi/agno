@@ -1,3 +1,15 @@
+## 25 December 2026 · Search a Cosmos DB MongoDB vCore index
+
+### 25_cosmos_mongodb.py
+
+**Status:** PASS (offline)
+
+**Description:** `python cookbook/11_knowledge/05_integrations/vector_dbs/25_cosmos_mongodb.py` — Read three nearby recipes from an existing vector index and pass their names and contents to the agent.
+
+**Result:** Both interpreters ran against a simulated PyMongo client and embedding with a streamed model fixture. Verified the search pipeline, field projection, TLS settings, timeout and connection cleanup. A missing host, a URI supplied in place of the host, an incorrect vector length, an empty collection and a database failure all stopped before the answer. Live Cosmos DB, index compatibility and model quality remain unverified.
+
+---
+
 ## 2026-12-25 · Cassandra and Couchbase
 
 Both Python 3.12 environments passed two scoped import checks, two
