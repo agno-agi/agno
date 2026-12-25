@@ -1,5 +1,13 @@
 # Test Log -- 05_state_and_session
 
+## 25 December 2026 · Agent guide checks
+
+The development and demo interpreters imported the listed scripts without credentials, stdout or working-directory changes. Tests ran in temporary directories with network access blocked and simulated provider replies. Live model behavior and external data remain unverified.
+
+| Script | Status | Offline result |
+| --- | --- | --- |
+| [persistent_session.py](persistent_session.py) | PASS (offline) | Reopened the temporary SQLite file. Verified the previous question and reply in the second request and two then four saved messages. |
+
 ## 25 December 2026 · Session and history checks
 
 The development and demo environments both used isolated temporary directories and local imports without credentials. OpenAI responses were simulated with network access blocked. Token counts are fixture values.

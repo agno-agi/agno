@@ -1,5 +1,13 @@
 # Test Log -- 07_knowledge
 
+## 25 December 2026 · Agent guide checks
+
+The development and demo interpreters imported the listed scripts without credentials, stdout or working-directory changes. Tests ran in temporary directories with network access blocked and simulated provider replies. Live model behavior and external data remain unverified.
+
+| Script | Status | Offline result |
+| --- | --- | --- |
+| [agentic_rag.py](agentic_rag.py) | PASS (offline) | Two simulated embedding requests and a real temporary LanceDB hybrid search returned the lime instruction in the model request. The demo interpreter used the development environment's local LanceDB dependencies. No table remained after the run. |
+
 ## 2026-12-24 · Offline retrieval checks
 
 Both development and demo environments imported the examples in this check without credentials. No agents or indexes were created at import. In the development environment, an offline harness ran the scripts listed in this table twice with network access blocked, fixed embeddings and scripted model responses. Each run used a real temporary LanceDB table and removed it on exit. Live provider behavior and model decisions remain unverified.
