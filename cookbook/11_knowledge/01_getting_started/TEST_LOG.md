@@ -1,3 +1,22 @@
+## 2026-12-25 · In-memory retrieval
+
+Both Python 3.12 environments passed the focused import and pattern
+checks. Ruff, formatting and mypy checks were run in development.
+These runs used actual in-memory vector search and simulated model
+responses and remote inputs. No live service was tested.
+
+### 04_gemini_knowledge.py
+
+**Status:** PASS (offline)
+
+**Command:** `.venv/bin/python cookbook/11_knowledge/01_getting_started/04_gemini_knowledge.py`
+
+**Description:** Tested Gemini embeddings and a streamed tool call followed by a final answer.
+
+**Result:** Chroma ran hybrid search and returned the introduction to the agent. The Google SDK methods used typed response fixtures.
+
+---
+
 ## 2026-12-24 · Offline verification
 
 **Status:** PASS (offline imports)

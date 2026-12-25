@@ -246,6 +246,23 @@ def test_getting_started_sources_and_retrieval_modes(path, providers):
     runpy.run_path(str(path), run_name="__main__")
     config = agent.call_args.kwargs
     assert config["knowledge"] is knowledge
+    if path.name == "04_gemini_knowledge.py":
+        db, options = vector_store(providers)
+        assert not options.get("persistent_client")
+        assert (
+            options["search_type"]
+            is providers["agno.vectordb.search"].SearchType.hybrid
+        )
+        assert (
+            options["embedder"]
+            is providers["agno.knowledge.embedder.google"].GeminiEmbedder.return_value
+        )
+        assert config["model"] is providers["agno.models.google"].Gemini.return_value
+        assert config["search_knowledge"] is True
+        assert "AgentOS" in knowledge.insert.call_args.kwargs["text_content"]
+        db.get_count.assert_called_once_with()
+        agent.return_value.print_response.assert_called_once()
+        return
     db = providers["agno.vectordb.qdrant"].Qdrant.call_args.kwargs
     if path.name == "05_website_per_page.py":
         assert db["url"] == "http://localhost:6333"

@@ -1,3 +1,58 @@
+## 2026-12-25 · In-memory retrieval
+
+Both Python 3.12 environments passed the focused import and pattern
+checks. Ruff, formatting and mypy checks were run in development.
+These runs used actual in-memory vector search and simulated model
+responses and remote inputs. No live service was tested.
+
+### 04_pdf.py
+
+**Status:** PASS (offline)
+
+**Command:** `.venv/bin/python cookbook/11_knowledge/05_integrations/readers/04_pdf.py recipes.pdf --async`
+
+**Description:** Ingested a generated recipe PDF with sync and async PDFReader, semantic splitting and Docling. Checked missing files and incompatible switches.
+
+**Result:** The actual PDF reader and Chonkie passed text into Chroma. DoclingReader ran with a simulated converter. All four modes retrieved the expected passage.
+
+---
+
+### 05_markdown.py
+
+**Status:** PASS (offline)
+
+**Command:** `.venv/bin/python cookbook/11_knowledge/05_integrations/readers/05_markdown.py --headings`
+
+**Description:** Read the bundled coffee guide in the default and heading modes.
+
+**Result:** The default produced one chunk and the heading mode produced 16. Both retrieved the cappuccino recipe. Unstructured imports used stand-ins that reject calls to its partitioning functions.
+
+---
+
+### 06_llms_txt.py
+
+**Status:** PASS (offline)
+
+**Command:** `.venv/bin/python cookbook/11_knowledge/05_integrations/readers/06_llms_txt.py`
+
+**Description:** Parsed a synthetic llms.txt response with a local guide, an external link and an optional section.
+
+**Result:** The transport fixture received requests for the index and the allowed guide only. Chroma indexed two chunks and retrieved the guide.
+
+---
+
+### 07_youtube.py
+
+**Status:** PASS (offline)
+
+**Command:** `.venv/bin/python cookbook/11_knowledge/05_integrations/readers/07_youtube.py`
+
+**Description:** Extracted the video ID and indexed synthetic captions from a transcript API fixture.
+
+**Result:** The retrieved text reached the agent. No video or audio was accessed.
+
+---
+
 ## 2026-12-24 · Offline checks
 
 Run `.venv/bin/python -m pytest -q cookbook/scripts/tests/test_knowledge_imports.py` from the repository root to check safe imports. Paths below are relative to this folder.

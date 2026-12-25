@@ -1,3 +1,22 @@
+## 2026-12-25 · In-memory retrieval
+
+Both Python 3.12 environments passed the focused import and pattern
+checks. Ruff, formatting and mypy checks were run in development.
+These runs used actual in-memory vector search and simulated model
+responses and remote inputs. No live service was tested.
+
+### 08_qdrant_retriever.py
+
+**Status:** PASS (offline)
+
+**Command:** `.venv/bin/python cookbook/11_knowledge/04_advanced/08_qdrant_retriever.py`
+
+**Description:** Embedded and upserted a recipe, queried Qdrant directly and returned its payload through the custom retriever.
+
+**Result:** The in-memory client returned the ingredient text to the agent and closed after the run. Development loaded the Qdrant package from the demo environment.
+
+---
+
 ### 02_custom_chunking.py
 
 **Status:** PASS (offline, 24 December 2026)

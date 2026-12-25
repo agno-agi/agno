@@ -17,6 +17,19 @@ and set `OPENAI_API_KEY`. OpenAI embeddings and model responses can incur charge
 | [Prefix search](06_prefix_search.py) | Compare standard and prefix keyword matches in the same temporary PgVector table. |
 | [Per-user isolation](07_per_user_isolation/README.md) | Compare private and shared notes with an unscoped search across 18 vector backends. |
 
+## Query Qdrant directly
+
+The [Qdrant retriever](08_qdrant_retriever.py) builds a small collection in memory
+and returns recipe payloads directly to the agent. Install `qdrant-client`
+and `openai` and set `OPENAI_API_KEY`. The recipe and question go to OpenAI.
+
+```bash
+.venv/bin/python cookbook/11_knowledge/04_advanced/08_qdrant_retriever.py
+```
+
+Look for the query and the ingredient list. Change the recipe to see how
+the answer follows the stored payload.
+
 ## Follow a chunk back to its paragraph
 
 ```bash
