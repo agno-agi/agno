@@ -4,12 +4,13 @@ import uvicorn
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
 from agno.os import AgentOS
-from agno.os.interfaces.slack import Slack
-from agno.tools.mcp import MCPTools
 from fastapi import FastAPI
 
 
 def app() -> FastAPI:
+    from agno.os.interfaces.slack import Slack
+    from agno.tools.mcp import MCPTools
+
     db = SqliteDb(db_file="tmp/slack_assist.db")
     agent = Agent(
         id="agno-assist",

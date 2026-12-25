@@ -1,12 +1,18 @@
 """Draft short announcements in a dedicated Discord test channel."""
 
-import discord
+from typing import TYPE_CHECKING
+
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.integrations.discord import DiscordClient
+
+if TYPE_CHECKING:
+    from agno.integrations.discord import DiscordClient
 
 
-def build_client() -> DiscordClient:
+def build_client() -> "DiscordClient":
+    import discord
+    from agno.integrations.discord import DiscordClient
+
     agent = Agent(
         id="announcements",
         model="openai:gpt-6.1-terra",

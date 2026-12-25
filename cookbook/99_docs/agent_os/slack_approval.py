@@ -4,7 +4,6 @@ import uvicorn
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
 from agno.os import AgentOS
-from agno.os.interfaces.slack import Slack
 from agno.tools import tool
 from fastapi import FastAPI
 
@@ -16,6 +15,8 @@ def send_email(to: str, subject: str, body: str) -> str:
 
 
 def app() -> FastAPI:
+    from agno.os.interfaces.slack import Slack
+
     db = SqliteDb(db_file="tmp/slack_approval.db")
     agent = Agent(
         id="email-assistant",

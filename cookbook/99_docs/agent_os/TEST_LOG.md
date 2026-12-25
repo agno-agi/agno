@@ -2,6 +2,8 @@
 
 ## AgentOS apps and Studio, 25 December 2026
 
+All twelve scripts, including the FastAPI example, also imported in both
+unmodified environments without access to optional package overlays.
 Both development and demo used isolated temporary state, in-process ASGI
 requests, synthetic identities and fixture model responses. The tests blocked
 external connections. Both used cached optional dependencies for CEL and
