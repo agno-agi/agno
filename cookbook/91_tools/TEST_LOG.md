@@ -1,5 +1,39 @@
 # Test Log
 
+## 2026-12-25 · Timers and reading public information
+
+The development and demo interpreters used simulated model and service responses with networking blocked. All three scripts imported without the optional Newspaper4k dependency. The article checks then used a cached Newspaper4k 0.9.6.1 installation with a stubbed article fetch. Each agent exposed one argument-free tool and checked for a missing key.
+
+### sleep_tools.py
+
+**Status:** PASS (offline)
+
+**Description:** `python cookbook/91_tools/sleep_tools.py` — Pause for a fixed interval with SleepTools.
+
+**Result:** Simulated both durations in local and agent modes. An invalid duration was rejected before waiting, and the local runs made no model requests.
+
+---
+
+### searxng_tools.py
+
+**Status:** PASS (offline)
+
+**Description:** `python cookbook/91_tools/searxng_tools.py` — Summarize web, news or science search results.
+
+**Result:** Checked JSON searches in three categories and the five-result limit on eight fixtures. An empty response reached the model as a list. A simulated service error stopped the script.
+
+---
+
+### newspaper4k_tools.py
+
+**Status:** PASS (offline)
+
+**Description:** `python cookbook/91_tools/newspaper4k_tools.py` — Summarize the beginning of a travel article.
+
+**Result:** The reader used the fixed address and passed only the first 4,000 characters to the model. A missing body and a fetch error both stopped the script.
+
+---
+
 ## 2026-12-25 · Messaging, spreadsheets, commerce and memory
 
 Offline checks in both development and demo Python with simulated service and model responses. Development used optional packages from demo. Both used the cached Zep 3.30.0 client. No real accounts or providers were contacted.

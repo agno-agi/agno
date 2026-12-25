@@ -2,6 +2,37 @@
 
 Examples for using and creating tools in Agno.
 
+## Timers and reading public information
+
+The timer runs locally by default. For its optional agent mode and both reading examples, install `openai` and set `OPENAI_API_KEY`. Model calls can incur charges. Treat retrieved text as untrusted input.
+
+### [Sleep](sleep_tools.py)
+
+Run locally to pause for two seconds. Use `--seconds 5` for a longer pause. With `--agent`, the model can request the timer through an argument-free tool. You still choose the duration. A pause blocks the calling thread.
+
+```bash
+uv pip install agno
+python cookbook/91_tools/sleep_tools.py
+```
+
+### [SearXNG](searxng_tools.py)
+
+Start a trusted SearXNG instance at `http://localhost:53153` with JSON responses enabled. The script searches for artificial intelligence. Use `--category news` or `--category science` for a narrower search. Up to five titles, URLs and snippets go to OpenAI. The instance can query external engines.
+
+```bash
+uv pip install agno openai
+python cookbook/91_tools/searxng_tools.py
+```
+
+### [Newspaper4k](newspaper4k_tools.py)
+
+The script fetches a fixed Rocky Mountaineer article and shares up to 4,000 characters with OpenAI. The model cannot choose another URL. Use only content you have permission to share. The page must be accessible to Newspaper4k.
+
+```bash
+uv pip install agno openai newspaper4k lxml_html_clean
+python cookbook/91_tools/newspaper4k_tools.py
+```
+
 ## Read from connected services and review outgoing actions
 
 Use test accounts. The examples with `openai` require `OPENAI_API_KEY`, can incur model charges and send tool results to the model. The mail and x402scan examples run locally by default. Review each example’s permissions before connecting it to a service.
