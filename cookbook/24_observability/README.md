@@ -91,14 +91,23 @@ experiment ID 0.
 ```
 
 For [the AgentOS server](mlflow_agent_os.py), install `"agno[os,mcp]" anthropic`
-and set `ANTHROPIC_API_KEY`. Run the command below and open
-<http://127.0.0.1:8000/docs>. Ask Agno Assist how to define a tool.
+and set `ANTHROPIC_API_KEY`. Set `OS_SECURITY_KEY` to a fresh random secret.
 This local demo calls Claude and the Agno documentation MCP server,
 sends traces to MLflow and stores local data in `tmp/mlflow_assist.db`.
-Keep the unauthenticated server on loopback. Stop it with Ctrl+C.
+Keep the server on loopback and stop it with Ctrl+C.
 
 ```bash
 .venvs/demo/bin/python cookbook/24_observability/mlflow_agent_os.py
+```
+
+In another terminal with the same key, ask Agno Assist a question.
+Look for the documentation tool call and Claude response in MLflow.
+
+```bash
+curl --fail-with-body http://127.0.0.1:8000/agents/agno-assist/runs \
+  -H "Authorization: Bearer $OS_SECURITY_KEY" \
+  -F 'message=How do I define a tool in Agno?' \
+  -F 'stream=false'
 ```
 
 ### Compare an agent and a team

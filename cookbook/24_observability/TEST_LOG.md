@@ -125,7 +125,7 @@ unverified.
 
 **Description:** Run `python cookbook/24_observability/mlflow_agent_os.py`. Construct the local documentation assistant.
 
-**Result:** Verified the loopback factory settings, custom experiment, autolog setup and generated agent routes. OpenAPI warned about the existing duplicate `get_config` operation ID. No listener or live MCP session started.
+**Result:** Verified the loopback factory settings, custom experiment, autolog setup and generated agent routes. Startup required a key. Run requests with missing and invalid keys returned 401. Authenticated agent lookup returned 200. OpenAPI warned about the existing duplicate `get_config` operation ID. No listener or live MCP session started.
 
 ---
 

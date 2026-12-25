@@ -2,8 +2,13 @@
 
 import os
 
+from fastapi import FastAPI
 
-def create_app():
+
+def create_app() -> FastAPI:
+    if not os.getenv("OS_SECURITY_KEY", "").strip():
+        raise RuntimeError("Set OS_SECURITY_KEY before starting the local demo.")
+
     import mlflow
     from agno.agent import Agent
     from agno.db.sqlite import SqliteDb
@@ -17,6 +22,7 @@ def create_app():
 
     db = SqliteDb(db_file="tmp/mlflow_assist.db")
     assistant = Agent(
+        id="agno-assist",
         name="Agno Assist",
         model=Claude(id="claude-sonnet-4-6"),
         db=db,
@@ -24,7 +30,13 @@ def create_app():
         instructions="""Search the Agno docs before answering.
 Cite the documentation URL for each recommendation.""",
     )
-    return AgentOS(agents=[assistant], db=db, tracing=True).get_app()
+    return AgentOS(
+        agents=[assistant],
+        db=db,
+        tracing=True,
+        telemetry=False,
+        cors_allowed_origins=["http://localhost:3000"],
+    ).get_app()
 
 
 if __name__ == "__main__":
