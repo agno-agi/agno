@@ -1,3 +1,48 @@
+## 2026-12-25 · ClickHouse and MongoDB Atlas search
+
+Both Python 3.12 environments passed the two scoped import and pattern
+checks and 110 focused adapter tests with offline fixtures. Development used
+cached driver wheels. Server calls and OpenAI responses were simulated.
+No external database, model, Docker image or remote file was used.
+
+### 18_clickhouse.py
+
+**Status:** PASS (47 offline scenarios per environment)
+
+**Command:** `.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/18_clickhouse.py --history`
+
+**Description:** Checked sync and async ingestion, L2 query parameters,
+recipe and guide text, a generated PDF, optional session recall and
+deletion requests by name and metadata.
+
+**Result:** ClickHouse Connect bound the table and query parameters.
+The fixture saw recipe and guide rows, 1,536-dimensional vectors and
+filtered delete requests. SQLite stored the question before the agent
+read its history. Skipped tools, empty results, invalid inputs, setup and
+model errors, name collisions and refused deletion were exercised. The
+table cleanup request was scoped and the temporary SQLite file disappeared.
+Live SQL execution and removal remain unverified.
+
+### 19_mongodb.py
+
+**Status:** PASS (32 offline scenarios per environment)
+
+**Command:** `.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/19_mongodb.py --hybrid`
+
+**Description:** Checked sync and async vector search, synchronous hybrid
+search, index readiness, a custom question, a generated recipe PDF and
+scoped cleanup.
+
+**Result:** The PyMongo models and BSON payloads contained a vector index
+and, in hybrid mode, a separate keyword index on content. Simulated searches
+waited for a usable index and a matching document. The hybrid pipeline
+combined both rankings. Missing input, incompatible options, name collisions,
+failed setup, missing writes, timeout, skipped retrieval, empty results and
+failed generation stopped the example. Actual Atlas indexing, ranking and
+collection removal remain unverified.
+
+---
+
 ## 2026-12-25 · Three local search services
 
 Both Python 3.12 environments passed scoped import and pattern checks.

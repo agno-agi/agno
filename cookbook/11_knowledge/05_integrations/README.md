@@ -60,6 +60,8 @@ See [setup and storage details](vector_dbs/README.md) before starting a server.
 | [vector_dbs/15_redis.py](./vector_dbs/15_redis.py) | Redis vector or hybrid search and removal by name |
 | [vector_dbs/16_valkey.py](./vector_dbs/16_valkey.py) | Valkey nearest-neighbor search with GLIDE |
 | [vector_dbs/17_lightrag.py](./vector_dbs/17_lightrag.py) | LightRAG references and optional document uploads |
+| [vector_dbs/18_clickhouse.py](./vector_dbs/18_clickhouse.py) | ClickHouse L2 search with optional SQLite history |
+| [vector_dbs/19_mongodb.py](./vector_dbs/19_mongodb.py) | Atlas vector search, async retrieval and hybrid ranking |
 | [Elasticsearch](vector_dbs/elasticsearch/README.md) | Vector, async and hybrid recipe search |
 
 ## Running

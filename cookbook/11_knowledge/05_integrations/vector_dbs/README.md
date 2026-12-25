@@ -314,6 +314,92 @@ Once the summary is indexed, ask about it.
 For a separate example of `Knowledge.ainsert`, see the
 [coffee guide](../rag/agentic_rag_with_lightrag.py).
 
+## Search ClickHouse and recall a question
+
+[ClickHouse search](18_clickhouse.py) writes a generated table in the
+`ai` database. It asks OpenAI for embeddings and an answer, which can incur
+charges. The script tries to remove just its table on exit. An interruption
+can leave data behind. Use a disposable development server.
+
+Set `CLICKHOUSE_PASSWORD` to the same development password in both terminals.
+In one terminal, start a local server with JSON columns and vector indexes.
+Docker may download the image. Wait for startup before running Python.
+
+```bash
+docker run --rm -p 127.0.0.1:8123:8123 \
+  -e CLICKHOUSE_DB=ai -e CLICKHOUSE_USER=ai -e CLICKHOUSE_PASSWORD \
+  --ulimit nofile=262144:262144 clickhouse/clickhouse-server
+```
+
+In the other terminal, install `clickhouse-connect[async]>=1.7.2,<2`,
+`sqlalchemy` and `openai`. Run one command from the repository root.
+
+```bash
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/18_clickhouse.py
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/18_clickhouse.py --history
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/18_clickhouse.py --async
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/18_clickhouse.py --remove-by name
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/18_clickhouse.py --remove-by metadata
+```
+
+Look for the table name, search query and Massaman curry ingredients.
+The search uses L2 distance to match the HNSW index. With `--history`,
+the agent reads the first question from a temporary SQLite session.
+`--async` awaits ingestion, retrieval and generation in one event loop.
+The adapter still embeds the query synchronously. The two removal options
+request deletion by name or the `doc_type` field before table cleanup.
+The message confirms the request, without checking how many rows changed.
+
+To ask about Agno instead, save the [agent guide](https://docs.agno.com/agents/overview.md)
+as a local UTF-8 file. Use content you can send to OpenAI.
+
+```bash
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/18_clickhouse.py --async --agent-guide agents.md
+```
+
+Stop the server with Ctrl+C when finished.
+
+## Compare vector and hybrid search on MongoDB Atlas
+
+[Atlas search](19_mongodb.py) needs Atlas Search and Vector Search.
+Every run writes a new collection and indexes to the `agno` database.
+The script drops only that collection on exit. A failed cleanup can
+leave the collection and indexes behind. The database can persist.
+OpenAI receives the text, query and retrieved passage. Charges can apply.
+
+For local development, leave `ATLAS_DEMO_URI` unset and start Atlas Local
+in a separate terminal. Docker may download the image.
+
+```bash
+docker run --rm -p 127.0.0.1:27017:27017 mongodb/mongodb-atlas-local:8.0.3
+```
+
+Alternatively, set `ATLAS_DEMO_URI` to a dedicated [Atlas](https://www.mongodb.com/docs/atlas/getting-started/)
+development cluster URI. The account needs permission to list, create,
+read, write and drop collections and manage search indexes. Hosted usage
+can incur additional charges.
+
+Wait for Atlas to start. Install `pymongo>=4.17,<5` and `openai`. Run one
+command from the repository root.
+
+```bash
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/19_mongodb.py
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/19_mongodb.py --async
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/19_mongodb.py --hybrid --question "Does Massaman curry contain peanuts?"
+```
+
+Look for the generated collection, search query and recipe answer.
+The example checks that the indexes are queryable and return data.
+It reuses an existing embedding while polling for up to two minutes.
+`--async` uses the async vector search path. `--hybrid` uses synchronous
+search to combine vector and keyword rankings. The script creates the
+second text index named `default` on `content` for that mode. Stop Atlas
+Local with Ctrl+C when finished.
+
+For either script, install `pypdf` and add `--pdf recipes.pdf` to use a small
+text PDF containing a Massaman curry recipe. Choose a file you can share
+with OpenAI and your database provider.
+
 ## Try another server
 
 | Script | Setup and behavior |
