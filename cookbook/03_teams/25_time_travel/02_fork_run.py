@@ -1,68 +1,70 @@
-"""Fork a team run at a specific message.
-
-``fork=True`` + ``continue_from="last_user"`` creates a new team run by
-truncating the source's messages at the last user boundary. Same primitive
-that powers regenerate, but with explicit control over where to rewind to.
-
-Use when you want to explore an alternative path from a specific point —
-e.g. an eval that varies the prompt after the first round of delegation.
-The source team and its member rows stay durable; only the team's own
-state (messages, tools, requirements) is forked.
-"""
+"""Fork a team run at the user's question and request a shorter answer."""
 
 import asyncio
-import time
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
+from agno.run.team import TeamRunOutput
 from agno.team import Team
-
-DB_FILE = f"tmp/team_fork_{int(time.time())}.db"
 
 
 def get_weather(city: str) -> str:
-    data = {"Paris": "Cloudy, 14°C", "Tokyo": "Sunny, 22°C", "Lagos": "Hot, 31°C"}
-    return data.get(city, "unknown")
+    """Look up a fictional forecast."""
+    return {"Paris": "Cloudy, 14 C", "Tokyo": "Sunny, 22 C"}.get(city, "Unknown city.")
 
 
 async def main() -> None:
-    weather_agent = Agent(
-        name="weather-agent",
-        role="Answers weather questions.",
-        model=OpenAIResponses(id="gpt-5.4"),
+    from agno.models.openai import OpenAIResponses
+
+    db = SqliteDb(db_url="sqlite:///:memory:")
+    weather = Agent(
+        id="weather",
+        name="Weather Reporter",
+        model="openai:gpt-6.1-terra",
+        instructions="Call get_weather for the requested city and report the sample forecast.",
         tools=[get_weather],
-        db=SqliteDb(session_table="team_fork", db_file=DB_FILE),
+        db=db,
     )
     team = Team(
-        name="weather-team",
-        model=OpenAIResponses(id="gpt-5.4"),
-        members=[weather_agent],
-        db=SqliteDb(session_table="team_fork", db_file=DB_FILE),
-        instructions="Delegate weather questions to weather-agent. Summarize.",
+        name="Weather Desk",
+        model=OpenAIResponses(id="gpt-6.1-terra", store=False),
+        members=[weather],
+        db=db,
+        instructions="Delegate each weather request to the Weather Reporter.",
     )
-
     original = await team.arun(
-        input="What's the weather in Paris?",
-        session_id="team-sess-fork",
+        "What is the sample forecast for Paris?", session_id="forecast"
     )
-    print(f"Original: {original.run_id}  msgs={len(original.messages or [])}")
-    print(f"  content: {original.content}")
-    print()
+    original.raise_for_status()
+    for member in original.member_responses:
+        member.raise_for_status()
+    print("Original:", original.run_id, original.content)
 
-    # Fork from the last user message. The fork drops everything after the
-    # user's question and replays from there with a different framing.
+    # Keep the question and discard the delegation and answer in the new branch.
     forked = await team.acontinue_run(
         run_id=original.run_id,
-        session_id="team-sess-fork",
+        session_id="forecast",
         fork=True,
         continue_from="last_user",
-        input="Actually, give me a one-word answer.",
+        input="Give me just the weather in one word.",
     )
-    print(f"Forked: {forked.run_id}  (new)")
-    print(f"  forked_from_run_id: {forked.forked_from_run_id}")
-    print(f"  forked_from_message_index: {forked.forked_from_message_index}")
-    print(f"  content: {forked.content}")
+    forked.raise_for_status()
+    for member in forked.member_responses:
+        member.raise_for_status()
+    print("Fork:", forked.run_id, forked.content)
+    print(
+        "From:",
+        forked.forked_from_run_id,
+        "after message",
+        forked.forked_from_message_index,
+    )
+
+    session = await team.aget_session(session_id="forecast")
+    if not session:
+        raise RuntimeError("Missing forecast session.")
+    for run in session.runs or []:
+        if not isinstance(run, TeamRunOutput):
+            print("Member:", run.run_id, "parent:", run.parent_run_id)
 
 
 if __name__ == "__main__":

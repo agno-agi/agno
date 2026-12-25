@@ -1,31 +1,27 @@
-# Team Time Travel
+# Continue a team run from an earlier message
 
-Rewind a team run to an earlier point and resume. The boundary is chosen with
-`continue_from`:
-
-- `"end"` — keep the whole transcript
-- `"last_user"` — keep through the last user message, drop the post-user tail
-- `K` (int) — keep `messages[:K]`
-
-A `COMPLETED` team run **auto-forks** into a new sibling so the source remains a
-durable record of the completed model loop. `fork=True` makes that explicit and
-also works on non-completed runs — run-level fork is time-travel that keeps both
-the original and the new line in the same session. Boundaries are snapped to a
-tool-call-safe index so the resumed transcript is never left with an orphaned
-delegation.
-
-| Example | What it shows |
-|---|---|
-| [`01_continue_from.py`](./01_continue_from.py) | `continue_from="end"`, `"last_user"`, and the numeric `K` form. COMPLETED runs auto-fork. |
-| [`02_fork_run.py`](./02_fork_run.py) | `fork=True` + `continue_from` for an explicit non-destructive sibling team run. |
+Run either example from the repository root with an activated environment and `OPENAI_API_KEY` set privately. Model calls by the leader and members may incur charges. Sample lookups use local tables. Each script stores its session in memory with SQLite. The leader uses `store=False` to replay the selected messages without relying on an earlier OpenAI response ID.
 
 ```bash
-.venvs/demo/bin/python cookbook/03_teams/25_time_travel/01_continue_from.py
-.venvs/demo/bin/python cookbook/03_teams/25_time_travel/02_fork_run.py
+uv pip install -e libs/agno openai sqlalchemy
+python cookbook/03_teams/25_time_travel/01_continue_from.py
+python cookbook/03_teams/25_time_travel/02_fork_run.py
 ```
 
-## Related
+## Compare three boundaries
 
-- Redo just the last answer: [`../24_regenerate/`](../24_regenerate/)
-- Copy a whole session: [`../26_fork_session/`](../26_fork_session/)
-- The persistence layer: [`../23_checkpointing/`](../23_checkpointing/)
+[Continue a run](01_continue_from.py) prints the original population question, the delegation and the final answer. Each continuation starts from that same completed team run and creates a sibling with a new ID.
+
+| Boundary | What reaches the next request |
+| --- | --- |
+| `"end"` | The complete original exchange and a request to compare Paris with Lagos. |
+| `"last_user"` | The original question followed by a request for Tokyo. The Paris lookup and answer are absent. |
+| `after_result` | A count of messages through the last tool result. The leader can read the Paris figure without the original summary. |
+
+Agno adjusts a numeric boundary if necessary to keep a tool call with its result. This script derives the count from the actual messages and stops if delegation never produced a result. Look for four team runs. Member rows have separate IDs.
+
+## Fork explicitly
+
+[Fork the weather request](02_fork_run.py) sets `fork=True` and keeps the last user question. The leader can delegate again. Compare each member’s parent ID with the team IDs to see which run performed the work.
+
+To keep the old delegation results, [regenerate the summary](../24_regenerate/). To branch the entire conversation, [fork the session](../26_fork_session/). See also [checkpoint recovery](../23_checkpointing/).

@@ -1,26 +1,16 @@
-# Team Regenerate
+# Regenerate a team summary
 
-Redo the last response of a team run. `regenerate=True` drops only the trailing
-assistant answer, keeps intermediate tool exchanges (member delegations are not
-re-run), and re-generates a fresh final answer.
+[Revise a city brief](01_regenerate.py) after the weather and population members return their sample data. The first answer covers both topics. The revision asks for the weather only.
 
-Regenerate **always forks** — a new team `run_id` with fresh metrics; the source
-is always retained. `replace_original` controls only history visibility of the
-source:
-
-- default (`replace_original=True`) — source marked `REGENERATED` and hidden; new run replaces it
-- `replace_original=False` — source stays `COMPLETED` and visible, so both attempts show
-
-Member rows the original team produced stay attached to the original team — fork
-replays the team's own model loop with a new `run_id`; delegated work that
-already happened is a fact of history, not state to copy.
-
-| Example | What it shows |
-|---|---|
-| [`01_regenerate.py`](./01_regenerate.py) | `team.continue_run(regenerate=True)` — new `run_id`, fresh metrics, original team and members untouched. |
+Run from the repository root in an activated environment with `OPENAI_API_KEY` set privately. OpenAI requests can incur charges. SQLite holds the session in memory until the script exits.
 
 ```bash
-.venvs/demo/bin/python cookbook/03_teams/24_regenerate/01_regenerate.py
+uv pip install -e libs/agno openai sqlalchemy
+python cookbook/03_teams/24_regenerate/01_regenerate.py
 ```
 
-Foundation: [`../23_checkpointing/`](../23_checkpointing/).
+`regenerate=True` removes the leader’s last answer from the new request and keeps the earlier delegation results. The leader can reuse them or delegate again. The printed member rows show which team run created them. The leader uses `store=False` to replay the selected local messages without continuing a stored OpenAI response.
+
+Compare the two run IDs and look for the original ID after `Regenerated from`. The original stays in storage with status `REGENERATED` and drops out of subsequent history. The new run has its own metrics. Try adding `replace_original=False` to `acontinue_run()` to leave both versions visible.
+
+See [team checkpoints](../23_checkpointing/) for recovery after an interruption.
