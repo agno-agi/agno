@@ -133,24 +133,59 @@ The gateway supplies model access. Check that your project supports
 .venvs/demo/bin/python cookbook/24_observability/langdb.py --team
 ```
 
-## Trace a workflow or a team
+## Trace a single agent and a team
 
-For a single workflow, install `traceloop-sdk` and set `TRACELOOP_API_KEY`
-and `OPENAI_API_KEY`. Run the following command and look for the
-`data_analysis_pipeline` span in the `agno_workflows` application.
+Use a test project. The commands below send prompts to OpenAI and can export
+prompts, tool results and answers to a tracing service. They can incur charges.
+A successful answer only confirms that the model replied. Check your project
+separately to confirm delivery. Run each command in a fresh process because
+the SDKs can instrument the whole application.
+
+### Maxim
+
+Install `maxim-py`, `yfinance` and `openai`. Set `MAXIM_API_KEY`,
+`MAXIM_LOG_REPO_ID` and `OPENAI_API_KEY`. Start with the
+[stock lookup](maxim_agent.py) and compare the printed tool name with the
+trace. It requests a public quote from Yahoo Finance.
 
 ```bash
-.venvs/demo/bin/python cookbook/24_observability/traceloop_op.py
+.venvs/demo/bin/python cookbook/24_observability/maxim_agent.py
 ```
 
-For a conversation, install `maxim-py`, `ddgs` and `yfinance`. Set
-`MAXIM_API_KEY`, `MAXIM_LOG_REPO_ID` and `OPENAI_API_KEY`. Ask about a
-public company’s stock price, then ask for recent news about it. The team
-keeps the conversation in memory until you type `exit`. Look for the
-delegated agents’ calls in Maxim. A separate team leader span may be absent.
+For a [team conversation](maxim_ops.py), also install `ddgs`. Ask about a
+public company’s stock price, then ask for recent news. The team keeps the
+conversation in memory until you type `exit`. Look for the delegated agents’
+calls in Maxim. A separate team leader span may be absent. Ending the
+conversation does not remove traces from your project.
 
 ```bash
 .venvs/demo/bin/python cookbook/24_observability/maxim_ops.py
+```
+
+### Traceloop
+
+Install `traceloop-sdk` and `openai`. Set `TRACELOOP_API_KEY` and
+`OPENAI_API_KEY`. Start with the [same question](traceloop_agent.py) in
+two processes. Compare `agno_agent` with `agno_dev`. The second run asks
+the SDK to export spans without batching. It still sends traces.
+
+```bash
+.venvs/demo/bin/python cookbook/24_observability/traceloop_agent.py
+.venvs/demo/bin/python cookbook/24_observability/traceloop_agent.py --no-batch
+```
+
+Choose one more example to inspect.
+
+| Script | Look for |
+| --- | --- |
+| [Team](traceloop_team.py) | Compare the member response count with the calls to Researcher and Writer in `agno_team`. The leader decides which members to call. |
+| [Workflow](traceloop_op.py) | The `data_analysis_pipeline` span in `agno_workflows`. |
+| [Async agent](traceloop_async.py) | The `get_weather` call in `agno_async`. The tool uses a local sample forecast. The model and tracing requests still use external services. |
+
+```bash
+.venvs/demo/bin/python cookbook/24_observability/traceloop_team.py
+.venvs/demo/bin/python cookbook/24_observability/traceloop_op.py
+.venvs/demo/bin/python cookbook/24_observability/traceloop_async.py
 ```
 
 For longer runs, compare [team traces](teams/) with [workflow traces](workflows/).

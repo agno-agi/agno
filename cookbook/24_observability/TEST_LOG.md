@@ -1,5 +1,60 @@
 # Verification
 
+## 2026-12-25 · Maxim and Traceloop guide examples
+
+Each command below ran twice with both the development and demo interpreters
+in temporary directories. Agno constructed and ran the agents and team. HTTP
+responses, the Yahoo Finance quote and both tracing SDKs were simulated.
+Network access and child processes were blocked. No API keys, live data or
+trace exports were used. Neither tracing SDK was installed, so compatibility,
+dashboard visibility and export timing remain unverified.
+
+All four imports were silent and made no requests or working directory
+changes without credentials or optional SDKs. Each script stopped before
+running a model with a missing required setting or a simulated instrumentation
+exception. All four surfaced a synthetic provider error.
+
+### [maxim_agent.py](maxim_agent.py)
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/24_observability/maxim_agent.py`.
+
+**Result:** Instrumentation preceded agent construction. Only the stock price
+tool was advertised. Its TSLA result reached the model's second request and
+the script printed the tool name and reply.
+
+### [traceloop_agent.py](traceloop_agent.py)
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/24_observability/traceloop_agent.py`,
+then repeat with `--no-batch`.
+
+**Result:** The same question reached both runs. The first initialized
+`agno_agent` with batching, the second `agno_dev` without batching.
+The application names and replies printed. `--help` worked without SDKs.
+
+### [traceloop_team.py](traceloop_team.py)
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/24_observability/traceloop_team.py`.
+
+**Result:** After initialization of `agno_team`, the leader delegated to the
+researcher and then the writer. The writer received the research notes and
+the leader received the draft. The count was two and the final reply printed.
+
+### [traceloop_async.py](traceloop_async.py)
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/24_observability/traceloop_async.py`.
+
+**Result:** In `agno_async`, the first async request triggered the local
+weather function. Its forecast reached the second request. The script printed
+the tool name and answer. An unknown city returned the no-sample message.
+
 ## 25 December 2026 · Follow a local trace after Atla
 
 ### trace_to_database.py
