@@ -69,3 +69,13 @@ only the transcript. Captions and network access must be available.
 python cookbook/11_knowledge/05_integrations/readers/06_llms_txt.py
 python cookbook/11_knowledge/05_integrations/readers/07_youtube.py
 ```
+
+## Read a small website
+
+Install `beautifulsoup4` and run [08_website.py](08_website.py) with network access.
+
+```bash
+.venv/bin/python cookbook/11_knowledge/05_integrations/readers/08_website.py
+```
+
+The reader starts at the Agno docs, limits requests to `docs.agno.com` and prints a URL and character count for each page it reads. Change `max_links` to 1 to inspect just the starting page.

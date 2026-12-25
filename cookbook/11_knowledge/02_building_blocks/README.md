@@ -112,3 +112,13 @@ after each run. The database and schema persist.
 - [Chunking Strategies](https://docs.agno.com/knowledge/concepts/chunking/overview)
 - [Embedders](https://docs.agno.com/knowledge/concepts/embedder/overview)
 - [Vector Databases](https://docs.agno.com/knowledge/concepts/vector-db)
+
+## Separate draft and published policies
+
+Install `qdrant-client` and `openai` and set `OPENAI_API_KEY`. [17_metadata_filters.py](17_metadata_filters.py) stores the sample policies in memory. It sends their text and the question to OpenAI for embeddings, which can incur charges.
+
+```bash
+.venv/bin/python cookbook/11_knowledge/02_building_blocks/17_metadata_filters.py
+```
+
+The first search can return both policies. Filtering for `published` should show two weeks. Switching to `draft` should show four weeks.

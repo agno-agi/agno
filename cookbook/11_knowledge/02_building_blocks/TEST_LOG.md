@@ -253,3 +253,23 @@ Development and demo interpreters ran the commands in [README.md](README.md) wit
 **Result:** A two-page pypdf fixture produced 3 fixed, 3 document, 4 recursive and 3 agentic chunks. All four strategies retrieved a Thai curry passage with a simulated agent. Split positions for agentic mode used a model fixture.
 
 ---
+
+### 17_metadata_filters.py
+
+**Status:** PASS (local, 2026-12-25)
+
+**Description:** Search for the laptop policy with no filter and then by publication status.
+
+**Result:** Two fresh Qdrant runs each returned both entries, then only the published two-week policy and only the draft four-week policy. Embeddings were simulated. Verified with the development and demo interpreters with external connections blocked.
+
+---
+
+### 02_hybrid_search.py
+
+**Status:** PASS (local, 2026-12-25)
+
+**Description:** Run dense, keyword and hybrid search on the same menu.
+
+**Result:** All three in-memory Qdrant searches returned CB-12. Dense and sparse vectors were fixtures. This checks routing and retrieval only. Verified with the development and demo interpreters with external connections blocked.
+
+---

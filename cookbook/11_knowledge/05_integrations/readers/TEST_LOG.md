@@ -88,3 +88,23 @@ The local file checks used cached openpyxl, aiofiles and pypdf. The web check us
 **Result:** A simulated HTML response and a local PDF populated in-memory Qdrant with fixed embeddings. Both agent calls were intercepted. Live URLs and answers remain unverified.
 
 ---
+
+### 08_website.py
+
+**Status:** PASS (local, 2026-12-25)
+
+**Description:** Read two HTML pages through WebsiteReader with a same-host link and a link to another host.
+
+**Result:** The output included the two allowed URLs. The HTTP fixture received no request for the other host. DNS and HTTP were simulated. Verified with the development and demo interpreters with external connections blocked.
+
+---
+
+### 02_data.py
+
+**Status:** PASS (local, 2026-12-25)
+
+**Description:** Read the same two records from CSV and JSON bytes.
+
+**Result:** Both readers printed both names. Used a cached aiofiles dependency. Verified with the development and demo interpreters with external connections blocked.
+
+---

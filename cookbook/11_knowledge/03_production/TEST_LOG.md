@@ -85,3 +85,23 @@ Paths below are relative to this folder.
 **Result:** The real WebsiteReader skipped the excluded host. Only docs.agno.com reached the stubbed page fetch. Temporary LanceDB was used with a placeholder embedding.
 
 ---
+
+### 02_knowledge_lifecycle.py
+
+**Status:** PASS (local, 2026-12-25)
+
+**Description:** Read the catalog and vectors after insertion, revision and removal.
+
+**Result:** Across two fresh Qdrant runs the original $4 price was replaced by $5 and the final vector search was empty. Embeddings were simulated. Verified with the development and demo interpreters with external connections blocked.
+
+---
+
+### 03_multi_tenant.py
+
+**Status:** PASS (local, 2026-12-25)
+
+**Description:** Search a shared local Qdrant collection directly and through both agents.
+
+**Result:** Inspected the tool results sent to each model. North saw only PostgreSQL and South only DynamoDB. Embeddings and streaming responses were simulated. Verified with the development and demo interpreters with external connections blocked.
+
+---
