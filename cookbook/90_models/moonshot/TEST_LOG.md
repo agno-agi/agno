@@ -6,6 +6,7 @@ Imported each example below without credentials from an empty directory. Checked
 
 | Example | Status | Model | Observation |
 | --- | --- | --- | --- |
+| [structured_output.py](structured_output.py) | PASS | `kimi-k3` | Low reasoning effort in both requests. The first used `json_schema`, the second used `json_object`. Both displayed the sample movie name. |
 | [basic.py](basic.py) | PASS | `kimi-k3` | Full and streamed answers used low reasoning effort. |
 | [file_input.py](file_input.py) | PASS | `kimi-k3` | Uploaded the in-memory text fixture once. Retrieved extracted text on both turns and checked the displayed file ID. Refused uploads and chat requests surfaced. |
 | [reasoning_effort.py](reasoning_effort.py) | PASS | `kimi-k3` | The selected low, high or maximum effort reached K3. An invalid level stopped before any request. |

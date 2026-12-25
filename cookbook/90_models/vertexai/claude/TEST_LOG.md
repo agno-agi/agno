@@ -6,6 +6,7 @@ Imported each example below without credentials from an empty directory. Checked
 
 | Example | Status | Model | Observation |
 | --- | --- | --- | --- |
+| [betas.py](betas.py) | PASS | `claude-sonnet-4@20250514` | Listed the SDK beta options, sent `context-management-2025-06-27` on a Vertex request using a simulated token and printed the fixture response. Provider support remains unverified. |
 | [adaptive_thinking.py](adaptive_thinking.py) | PASS | `claude-sonnet-4-6` | Verified project, region, adaptive thinking and high effort in complete and streaming requests. |
 | [thinking.py](thinking.py) | PASS | `claude-sonnet-4-5@20250929` | Verified the Vertex endpoint and 1,024-token thinking budget in both response modes. |
 

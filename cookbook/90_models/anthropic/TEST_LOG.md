@@ -6,6 +6,7 @@ Imported each example below without credentials from an empty directory. Checked
 
 | Example | Status | Model | Observation |
 | --- | --- | --- | --- |
+| [advisor.py](advisor.py) | PASS | `claude-sonnet-4-6` | The request set the advisor beta header and included `claude-opus-4-6` as the advisor tool. Printed the simulated reply. No live advisor invocation was tested. |
 | [adaptive_thinking.py](adaptive_thinking.py) | PASS | `claude-sonnet-4-6` | Both modes requested adaptive thinking, high effort and 4,096 output tokens. |
 | [append_trailing_user_message.py](append_trailing_user_message.py) | PASS | `claude-opus-4-7` | Opus used adaptive thinking. Sonnet received the assistant turn and the default or custom user continuation. A refused final request surfaced. |
 | [pydantic_tool_input.py](pydantic_tool_input.py) | PASS | `claude-sonnet-4-6` | Ran both fulfillment branches, sync and async. The local tool returned 825 cents in all four cases. A skipped tool and a refused request surfaced. |

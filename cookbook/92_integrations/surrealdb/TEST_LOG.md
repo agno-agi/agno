@@ -1,5 +1,39 @@
 # Verification
 
+## 2026-12-25 · Embedded memory checks
+
+Both development and demo environments imported the scripts without credentials. Runs used an embedded SurrealDB 2.0.0 client in place of the server and simulated model decisions. Development loaded the client from a local wheel cache. No external database or live model was contacted.
+
+### db_tools_control.py
+
+**Status:** PASS (offline)
+
+**Description:** Supply three sample turns and simulate the model decisions.
+
+**Result:** The agent enabled memory creation and updates for the same user. The fixture stored photography, read it back and replaced it with rock climbing. Tool choice by a live model remains unverified.
+
+---
+
+### memory_creation.py
+
+**Status:** PASS (offline)
+
+**Description:** Store John’s note and extract Jane’s preference from a chat history.
+
+**Result:** An intercepted response invoked the add-memory tool for Jane. Her chess preference and John’s original note were retrieved under separate users.
+
+---
+
+### memory_search_surreal.py
+
+**Status:** PASS (offline)
+
+**Description:** Compare first, last and query-based retrieval.
+
+**Result:** With distinct timestamps, the first memory was hiking and the last was reading. Simulated selection returned hiking for the weekend question. Entries saved in the same second can tie. No order is assumed for a tie.
+
+---
+
 ### standalone_memory_surreal.py
 
 **Status:** PASS (offline, 25 December 2026)

@@ -1,5 +1,39 @@
 # Verification
 
+## 2026-12-25 · Local trace checks
+
+Both development and demo environments passed credential-free imports and offline runs with simulated model responses. OpenInference recorded real spans in memory. Phoenix registration and OTLP export were replaced locally. No dashboard, market data, search or live service was tested.
+
+### arize_phoenix_moving_traces_to_different_projects.py
+
+**Status:** PASS (offline)
+
+**Description:** Route the two async agent runs to separate Phoenix projects.
+
+**Result:** Missing key and endpoint checks fired before registration. The agent and model spans for stock data used `default`. The search pair used `Testing-agno`.
+
+---
+
+### langfuse_via_openinference_response_model.py
+
+**Status:** PASS (offline)
+
+**Description:** Validate the stock schema and Langfuse configuration.
+
+**Result:** The structured response displayed TSLA and the USA market. The run produced an agent span with a model child and configured the US endpoint with ingestion version 4.
+
+---
+
+### opik_via_openinference.py
+
+**Status:** PASS (offline)
+
+**Description:** Check Opik trace context.
+
+**Result:** The local spans included `demo-session-001` and the development metadata. The model span was a child of the agent run.
+
+---
+
 ## 2026-12-25 · Maxim and Traceloop guide examples
 
 Each command below ran twice with both the development and demo interpreters

@@ -1,5 +1,29 @@
 # Verification
 
+## 2026-12-25 · Local trace checks
+
+Both development and demo environments passed credential-free imports and offline runs with simulated model responses. OpenInference recorded real spans in memory. Phoenix registration and OTLP export were replaced locally. No dashboard, market data, search or live service was tested.
+
+### arize_phoenix_via_openinference_workflow.py
+
+**Status:** PASS (offline)
+
+**Description:** Run the four workflow stages with Phoenix registration intercepted.
+
+**Result:** Missing key and endpoint checks fired first. With test settings, 13 spans shared a trace, including the fact check between summary and writing.
+
+---
+
+### langfuse_via_openinference_workflows.py
+
+**Status:** PASS (offline)
+
+**Description:** Run the same workflow with a local exporter in place of Langfuse.
+
+**Result:** The script selected the EU endpoint and ingestion version 4. One trace contained 13 spans covering research, summary, fact checking and writing. Agent and model spans were siblings under each streamed step.
+
+---
+
 ## 2026-12-24 provider configuration
 
 **Status:** PASS for offline checks.
