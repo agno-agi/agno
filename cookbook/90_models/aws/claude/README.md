@@ -39,6 +39,14 @@ uv pip install lancedb openai
 python cookbook/90_models/aws/claude/knowledge.py
 ```
 
+## Continue a conversation
+
+[Trailing user turns](append_trailing_user_message.py) supplies a conversation that ends with an assistant answer. Run it with and without `--custom` to compare the appended text. The example and [adaptive thinking](adaptive_thinking.py) use the US Sonnet 4.6 inference profile. Pick a supported source region. Pass `--stream` to the thinking example for an incremental response.
+
+```bash
+python cookbook/90_models/aws/claude/append_trailing_user_message.py --custom
+```
+
 ## Other Claude features
 
 To try adaptive thinking, see [adaptive_thinking.py](adaptive_thinking.py).

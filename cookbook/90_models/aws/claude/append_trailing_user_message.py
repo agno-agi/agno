@@ -1,44 +1,33 @@
-"""
-Aws Append Trailing User Message
-=================================
+"""Continue an assistant message on Amazon Bedrock with a trailing user turn."""
 
-Claude 4.6+ does not support assistant message prefill. Enable
-`append_trailing_user_message` to append a trailing user turn when the
-conversation ends with an assistant message (e.g. during reasoning).
-
-Use `trailing_user_message_content` to customise the appended text (defaults to "continue").
-
-Note: Claude 4.6+ models auto-detect and enable this flag automatically.
-"""
+from argparse import ArgumentParser
 
 from agno.agent import Agent
-from agno.models.aws import Claude
+from agno.models.message import Message
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=Claude(
-        id="us.anthropic.claude-sonnet-4-6",
-        append_trailing_user_message=True,
-    ),
-    markdown=True,
-)
-
-# With custom trailing content
-agent_custom = Agent(
-    model=Claude(
-        id="us.anthropic.claude-sonnet-4-6",
-        append_trailing_user_message=True,
-        trailing_user_message_content=".",
-    ),
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    agent.print_response("What is 15 + 27?")
-    agent_custom.print_response("What is 15 + 27?")
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--custom",
+        action="store_true",
+        help="Replace the default continuation with an explicit request.",
+    )
+    args = parser.parse_args()
+
+    from agno.models.aws import Claude
+
+    model = Claude(
+        id="us.anthropic.claude-sonnet-4-6", append_trailing_user_message=True
+    )
+    if args.custom:
+        model.trailing_user_message_content = "Explain the addition in one sentence."
+
+    agent = Agent(model=model)
+    history = [
+        Message(role="user", content="What is 15 + 27?"),
+        Message(role="assistant", content="15 + 27 = 42."),
+    ]
+    result = agent.run(history)
+    result.raise_for_status()
+    print("Trailing user turn:", model.trailing_user_message_content)
+    print(result.content)

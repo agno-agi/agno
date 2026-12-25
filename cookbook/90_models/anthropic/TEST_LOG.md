@@ -1,5 +1,19 @@
 # TEST_LOG
 
+## Offline checks on 25 December 2026
+
+Imported each example below without credentials from an empty directory. Checked the provider requests and replies using intercepted SDK traffic in both development and demo environments. Network access was blocked. No hosted tool executed. Live availability, billing and model output quality remain unverified.
+
+| Example | Status | Model | Observation |
+| --- | --- | --- | --- |
+| [adaptive_thinking.py](adaptive_thinking.py) | PASS | `claude-sonnet-4-6` | Both modes requested adaptive thinking, high effort and 4,096 output tokens. |
+| [append_trailing_user_message.py](append_trailing_user_message.py) | PASS | `claude-opus-4-7` | Opus used adaptive thinking. Sonnet received the assistant turn and the default or custom user continuation. A refused final request surfaced. |
+| [pydantic_tool_input.py](pydantic_tool_input.py) | PASS | `claude-sonnet-4-6` | Ran both fulfillment branches, sync and async. The local tool returned 825 cents in all four cases. A skipped tool and a refused request surfaced. |
+| [server_tools_multi_turn.py](server_tools_multi_turn.py) | PASS | `claude-sonnet-4-6` | Three turns declared search, fetch and code execution. The simulated hosted search block survived into both follow-ups. A refused first request stopped the run. |
+| [thinking.py](thinking.py) | PASS | `claude-sonnet-4-5` | Both modes sent a 1,024-token thinking budget and a 2,048-token output limit. |
+
+---
+
 ### basic.py
 
 **Status:** PASS (offline, 25 December 2026)

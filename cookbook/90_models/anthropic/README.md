@@ -15,6 +15,16 @@ The default prints the finished answer. Add `--stream` to see the response as
 it arrives or `--async` to use the async client. Combine both flags for async
 streaming. Each invocation runs one mode.
 
+## Thinking and tools
+
+Compare [adaptive thinking](adaptive_thinking.py) on Sonnet 4.6 with a [fixed budget](thinking.py) on Sonnet 4.5. Each script sends one request. Add `--stream` to see the answer arrive.
+
+[Trailing user turns](append_trailing_user_message.py) uses Opus 4.7 for reasoning and Sonnet 4.6 for the answer. Expect two requests. Compare the printed continuation with the one produced by `--custom`.
+
+[Order preview](pydantic_tool_input.py) passes nested Pydantic objects into a local tool. Run it with `--delivery` to try a sample address or omit that flag for pickup. Both orders should total 825 cents. Add `--async` for the async client. The function places no orders.
+
+[Server tools](server_tools_multi_turn.py) makes three linked requests using in-memory history. The model can search the web, fetch pages and execute Python on Anthropic’s servers. Use only public sample data. Check tool access and costs first.
+
 ## Search the web
 
 This agent uses `ddgs` to search external sites for recent news. Check the

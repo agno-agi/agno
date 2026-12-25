@@ -116,7 +116,9 @@ python cookbook/90_models/vertexai/claude/pdf_input_url.py
 
 Review the [sample CV](../../../11_knowledge/testing_resources/cv_1.pdf) before running [pdf_input_local.py](pdf_input_local.py) or [pdf_input_bytes.py](pdf_input_bytes.py). Both send the CV to Vertex AI. Compare passing a path with reading the bytes first.
 
-### 13. Run Agent with Thinking enabled
+### 13. Set a thinking budget
+
+Use Sonnet 4.5 for a fixed budget of 1,024 tokens. This script and the next one send one prompt. Add `--stream` to either command to see text as it arrives. Confirm support for each model in your chosen project and region.
 
 ```shell
 python cookbook/90_models/vertexai/claude/thinking.py

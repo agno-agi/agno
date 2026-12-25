@@ -1,5 +1,16 @@
 # TEST_LOG
 
+## Offline checks on 25 December 2026
+
+Imported each example below without credentials from an empty directory. Checked the provider requests and replies using intercepted SDK traffic in both development and demo environments. Network access was blocked. A placeholder access token replaced Google authentication. Live availability, billing and model output quality remain unverified.
+
+| Example | Status | Model | Observation |
+| --- | --- | --- | --- |
+| [adaptive_thinking.py](adaptive_thinking.py) | PASS | `claude-sonnet-4-6` | Verified project, region, adaptive thinking and high effort in complete and streaming requests. |
+| [thinking.py](thinking.py) | PASS | `claude-sonnet-4-5@20250929` | Verified the Vertex endpoint and 1,024-token thinking budget in both response modes. |
+
+---
+
 ## 2026-12-24 · Cloud provider guides
 
 **Status:** PASS for offline checks in development and demo.

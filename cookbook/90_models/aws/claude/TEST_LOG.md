@@ -1,5 +1,16 @@
 # TEST_LOG
 
+## Offline checks on 25 December 2026
+
+Imported each example below without credentials from an empty directory. Checked the provider requests and replies using intercepted SDK traffic in both development and demo environments. Network access was blocked. The development runtime used locally cached AWS dependencies. Both imports ran without the extra packages. Live availability, billing and model output quality remain unverified.
+
+| Example | Status | Model | Observation |
+| --- | --- | --- | --- |
+| [adaptive_thinking.py](adaptive_thinking.py) | PASS | `us.anthropic.claude-sonnet-4-6` | Checked the US profile, region, temporary session token, adaptive thinking and high effort with both a full response and a framed stream. |
+| [append_trailing_user_message.py](append_trailing_user_message.py) | PASS | `us.anthropic.claude-sonnet-4-6` | The assistant-ending input gained the default or custom user turn. A refused request surfaced. |
+
+---
+
 ## 2026-12-24 · Provider guides
 
 **Status:** PASS for the offline checks below in development and demo.
