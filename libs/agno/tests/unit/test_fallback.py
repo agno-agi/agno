@@ -235,6 +235,37 @@ class TestCallModelWithFallback:
                     result = call_model_with_fallback(primary, config, messages=[])
                     assert result.content == "second-ok"
 
+    def test_mid_run_fallback_receives_completed_tool_result(self):
+        """A provider outage after a tool call should leave its result available to the backup."""
+        primary = _make_model("primary")
+        fallback = _make_model("fallback")
+        lookups = []
+
+        def workshop_room() -> str:
+            lookups.append("workshop")
+            return "Room 8"
+
+        request = ModelResponse(
+            role="assistant",
+            tool_calls=[{"id": "room", "type": "function", "function": {"name": "workshop_room", "arguments": "{}"}}],
+        )
+        outage = ModelProviderError("service unavailable", status_code=503)
+        agent = Agent(model=primary, tools=[workshop_room], fallback_models=[fallback])
+        answer = ModelResponse(role="assistant", content="Meet in Room 8.")
+        # FallbackConfig copies the backup, so intercept requests on the class.
+        with (
+            patch.object(OpenAIChat, "invoke", autospec=True, side_effect=[request, outage, answer]) as invoke,
+            patch.object(OpenAIChat, "_parse_provider_response", side_effect=[request, answer]),
+        ):
+            result = agent.run("Where is the workshop?")
+
+        result.raise_for_status()
+        assert result.content == "Meet in Room 8."
+        assert lookups == ["workshop"]
+        assert [call.args[0].id for call in invoke.call_args_list] == ["primary", "primary", "fallback"]
+        messages = invoke.call_args.kwargs["messages"]
+        assert [m.content for m in messages if m.role == "tool"] == ["Room 8"]
+
     def test_fallback_response_synced_to_messages(self):
         """The assistant message the fallback appends lands in the caller's messages list."""
         primary = _make_model("primary")
