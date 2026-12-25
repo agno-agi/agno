@@ -1,5 +1,19 @@
 # TEST_LOG
 
+## Offline checks on 25 December 2026
+
+Imported each example below without credentials from an empty directory. Checked the provider requests and replies using intercepted SDK traffic in both development and demo environments. Network access was blocked. Live availability, billing and model output quality remain unverified.
+
+| Example | Status | Model | Observation |
+| --- | --- | --- | --- |
+| [basic.py](basic.py) | PASS | `mimo-v2.5-pro` | One story prompt per mode. Checked sync and async with and without streaming. |
+| [reasoning_agent.py](reasoning_agent.py) | PASS | `mimo-v2.5-pro` | Enabled thinking and streamed a puzzle reply. |
+| [string_model.py](string_model.py) | PASS | `mimo-v2.5-pro` | Resolved the Xiaomi shorthand and streamed a text reply. |
+| [thinking_mode.py](thinking_mode.py) | PASS | `mimo-v2.5-pro` | The default option omitted the thinking field. On and off sent distinct settings. An invalid flag stopped before any request. |
+| [tool_use.py](tool_use.py) | PASS | `mimo-v2.5-pro` | Verified thinking with the web search function declared and a streamed text response. No external tool call. |
+
+---
+
 All examples run against the live MiMo API (`mimo-v2.5-pro`) on 2026-05-29.
 
 ### basic.py

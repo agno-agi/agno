@@ -71,10 +71,13 @@ Sign in at [dashboard.sarvam.ai](https://dashboard.sarvam.ai), create a Token
 Factory API key, and export it:
 
 ```shell
-export SARVAM_API_KEY=***
+export SARVAM_API_KEY="your-api-key"
+uv pip install -U agno openai
 ```
 
 ## Examples
+
+[Basic](basic.py) sends one prompt with reasoning disabled. Add `--stream`, `--async` or both to switch modes. [Reasoning](reasoning_agent.py) uses high effort for a river crossing. Check that the boat carries at most two people. [Tool use](tool_use.py) returns a fixed forecast for illustration. Model requests can incur charges.
 
 ```shell
 # Basic agent (sync, async, streaming)

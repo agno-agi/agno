@@ -1,36 +1,21 @@
-"""
-Moonshot Thinking Mode
-======================
+"""Choose whether Kimi K2.6 reasons before answering."""
 
-Kimi models reason by default, so you get reasoning_content out of the box. Use the
-`use_thinking` flag to control it: `use_thinking=True` forces it on, `use_thinking=False`
-turns it off for a faster, cheaper response.
-
-Note that thinking cannot be turned off on every model - Kimi K3 always reasons.
-"""
+from argparse import ArgumentParser
 
 from agno.agent import Agent
 from agno.models.moonshot import MoonShot
 
-# ---------------------------------------------------------------------------
-# Thinking enabled (default) - returns reasoning_content
-# ---------------------------------------------------------------------------
-
-thinking_agent = Agent(model=MoonShot(id="kimi-k2.6"), markdown=True)
-
-# ---------------------------------------------------------------------------
-# Thinking disabled - faster, no reasoning_content
-# ---------------------------------------------------------------------------
-
-non_thinking_agent = Agent(
-    model=MoonShot(id="kimi-k2.6", use_thinking=False),
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agents
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    thinking_agent.print_response("Why is the sky blue?", stream=True)
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--thinking",
+        choices=("default", "on", "off"),
+        default="default",
+        help="Use the model default, enable thinking, or disable it.",
+    )
+    args = parser.parse_args()
+    thinking = None if args.thinking == "default" else args.thinking == "on"
 
-    non_thinking_agent.print_response("Why is the sky blue?", stream=True)
+    agent = Agent(model=MoonShot(id="kimi-k2.6", use_thinking=thinking))
+    prompt = "Why is the sky blue?"
+    agent.print_response(prompt, stream=True)

@@ -1,5 +1,18 @@
 # TEST_LOG
 
+## Offline checks on 25 December 2026
+
+Imported each example below without credentials from an empty directory. Checked the provider requests and replies using intercepted SDK traffic in both development and demo environments. Network access was blocked. The upload and file extraction responses were simulated. Live availability, billing and model output quality remain unverified.
+
+| Example | Status | Model | Observation |
+| --- | --- | --- | --- |
+| [basic.py](basic.py) | PASS | `kimi-k3` | Full and streamed answers used low reasoning effort. |
+| [file_input.py](file_input.py) | PASS | `kimi-k3` | Uploaded the in-memory text fixture once. Retrieved extracted text on both turns and checked the displayed file ID. Refused uploads and chat requests surfaced. |
+| [reasoning_effort.py](reasoning_effort.py) | PASS | `kimi-k3` | The selected low, high or maximum effort reached K3. An invalid level stopped before any request. |
+| [thinking_mode.py](thinking_mode.py) | PASS | `kimi-k2.6` | The default request omitted thinking. On and off sent distinct settings. An invalid value stopped before any request. |
+
+---
+
 ## 2026-12-24 · Offline provider examples
 
 Imported each script without credentials and ran it twice with fixtures in both Python environments. No live requests. The OpenAI client serialized requests and received simulated HTTP responses.

@@ -1,25 +1,17 @@
-"""
-Moonshot Basic
-==============
+"""Write a short story using Kimi K3 with low reasoning effort."""
 
-Cookbook example for `moonshot/basic.py`.
-"""
+from argparse import ArgumentParser
 
 from agno.agent import Agent
 from agno.models.moonshot import MoonShot
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(model=MoonShot(id="kimi-k3", reasoning_effort="low"), markdown=True)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Sync ---
-    agent.print_response("Share a 2 sentence horror story.")
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--stream", action="store_true", help="Print the answer as it arrives."
+    )
+    args = parser.parse_args()
 
-    # --- Sync + Streaming ---
-    agent.print_response("Share a 2 sentence horror story.", stream=True)
+    agent = Agent(model=MoonShot(id="kimi-k3", reasoning_effort="low"))
+    prompt = "Write a two-sentence horror story set in a library."
+    agent.print_response(prompt, stream=args.stream)

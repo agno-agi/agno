@@ -7,6 +7,17 @@ uv pip install agno openai ddgs
 python cookbook/90_models/moonshot/tool_use.py
 ```
 
+## Try one setting at a time
+
+[Basic](basic.py) uses low effort. Add `--stream` for incremental output. Compare a single K3 puzzle using [reasoning effort](reasoning_effort.py) with `--effort low`, `high` or `max`. For [K2.6](thinking_mode.py), try `--thinking off`, `on` or `default`. Each invocation makes one model call.
+
+[File input](file_input.py) uploads a small text file containing two sample recipes, prints the provider file ID and asks a follow-up. Look for the four-minute peas. Each invocation uses a temporary SQLite session and can create a fresh remote file. Closing SQLite leaves the upload on Moonshot. Manage files you own through the [Files API](https://platform.kimi.ai/docs/api/files). If extraction fails, check the warnings before trusting the summary.
+
+```bash
+uv pip install sqlalchemy
+python cookbook/90_models/moonshot/file_input.py
+```
+
 ## Reasoning
 
 Kimi models reason before answering and return their thinking as `reasoning_content`,
@@ -31,17 +42,7 @@ MoonShot(id="kimi-k3", reasoning_effort="low")
 
 Kimi K3 accepts `"low"`, `"high"` and `"max"`.
 
-**It defaults to `"max"` when the parameter is omitted.** That is a strong default:
-K3 will happily spend a minute or more reasoning before answering a prompt that does not
-need it. Lowering it to `"low"` cuts that dramatically — several times faster on simple
-prompts, with correspondingly shallower thinking.
-
-So pick deliberately rather than leaving it unset:
-
-- Leave it unset (or `"max"`) for genuinely hard reasoning — proofs, planning, multi-step
-  analysis.
-- Set `"low"` for chat, summarization, formatting, tool-calling loops, and anything else
-  where the answer is not the bottleneck.
+The script defaults to `high`. Compare the crossings and latency at each setting.
 
 ### `use_thinking`
 

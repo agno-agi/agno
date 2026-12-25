@@ -1,5 +1,16 @@
 # TEST_LOG
 
+## Offline checks on 25 December 2026
+
+Imported each example below without credentials from an empty directory. Checked the provider requests and replies using intercepted SDK traffic in both development and demo environments. Network access was blocked. Live availability, billing and model output quality remain unverified.
+
+| Example | Status | Model | Observation |
+| --- | --- | --- | --- |
+| [thinking_mode.py](thinking_mode.py) | PASS | `deepseek-v4-flash` | The adapter enabled thinking for default and on, disabled it for off and rejected an invalid flag. |
+| [tool_use.py](tool_use.py) | PASS | `deepseek-v4-flash` | Checked the web search declaration with a full reply and an asynchronous stream. No external tool call. |
+
+---
+
 ### 2026-12-24 · [Retry limits](retry.py)
 
 **Status:** PASS (offline, development and demo)

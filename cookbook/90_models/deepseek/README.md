@@ -51,9 +51,11 @@ uv pip install -U openai ddgs duckdb yfinance agno
 
 ## Examples
 
+[Thinking mode](thinking_mode.py) accepts `--thinking default`, `on` or `off`. Compare one run at a time. [Web search](tool_use.py) uses a complete response by default. Add `--async-stream` for asynchronous streaming. Search queries can reach external services and prompt extra model calls. Check the dates and cited sources.
+
 Run `basic.py` from the repository root. The default streams a single story. Use `--async` for the asynchronous client, `--no-stream` for a complete reply, or both. Change the setting and compare the ending.
 
-Model requests may incur charges. Check the safety rule at each river crossing in the puzzle. In the tool example, look for Birch, a room with 24 seats for a group of 36.
+Model requests may incur charges. Check the safety rule at each river crossing in the puzzle.
 
 ```shell
 # Stream a single story
