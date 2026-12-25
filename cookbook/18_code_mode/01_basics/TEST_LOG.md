@@ -41,4 +41,3 @@ Every run prints one ipykernel line on stderr, `[IPKernelApp] WARNING | Kernel i
 **Result:** The first cell called bare `python`, which does not exist on this machine; the agent re-issued it with `python3` on its own. The answer, 4,577 Python files and Python 3.14.6, matches `find . -name '*.py' -type f | wc -l` and `python3 -V` in a bash subshell. Exit 0, no traceback.
 
 ---
-

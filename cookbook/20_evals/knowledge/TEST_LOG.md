@@ -1,5 +1,19 @@
 # knowledge test log
 
+### [history.py](history.py) · 2026-12-25
+
+**Status:** PASS offline in both development and demo environments.
+
+**Description:** Listed both suites, then selected the single `recent-turns`
+case with `--suite history-answers --name recent-turns`. Repeated it with
+`FULL_PAGE=1`. Network access was blocked.
+
+**Result:** Both answers passed with a citation to revision r17. The excerpt
+needed one tool call to recover `num_history_runs`. The full page needed
+none. The reader, judge and costs are fixtures.
+
+---
+
 ## 2026-12-25 · Offline retrieval
 
 ### [check_search.py](check_search.py)

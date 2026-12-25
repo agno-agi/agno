@@ -42,4 +42,3 @@ Every run prints one ipykernel line on stderr, `[IPKernelApp] WARNING | Kernel i
 **Result:** The agent read the data file through the handle, computed mean 16.1429 and sample standard deviation 7.9881 in the kernel, and wrote the report back through the same handle. Exit 0, no traceback.
 
 ---
-

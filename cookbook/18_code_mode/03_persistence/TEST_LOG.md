@@ -57,4 +57,3 @@ Every run prints one ipykernel line on stderr, `[IPKernelApp] WARNING | Kernel i
 **Result:** Ran clean three times with deterministic, correct output at all five print sites. Exit 0, no traceback.
 
 ---
-
