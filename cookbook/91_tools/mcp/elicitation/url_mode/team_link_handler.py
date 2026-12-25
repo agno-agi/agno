@@ -1,81 +1,92 @@
-"""
-Answer a Link in a Team, in Code
-=============================
-
-Answer an MCP tool's request to open a link with elicitation_handler, when the
-tool belongs to a member of a team.
-
-The member's connect_calendar tool asks the user to sign in on a web page
-(URL elicitation). elicitation_handler shows the link and asks the user to
-continue or decline; nothing pauses, the call waits for the answer. The server,
-not Agno, decides whether the sign-in is done: link_server.py serves the page on
-127.0.0.1:8765 and asks again until the user has pressed Connect there.
-"""
+"""Handle a team member's calendar link while the team keeps running."""
 
 import asyncio
+import os
+import re
 import sys
 from pathlib import Path
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
 from agno.team import Team
 from agno.tools.mcp import MCPTools
 from fastmcp.client.elicitation import ElicitResult
+from mcp import StdioServerParameters
 from mcp_types import ElicitRequestURLParams
 
-SERVER = Path(__file__).parent / "link_server.py"
 
-# ---------------------------------------------------------------------------
-# Elicitation Handler
-# ---------------------------------------------------------------------------
+def ask_continue(url: str) -> bool:
+    """Show only this demo server's local page. Let the user open it."""
+    port = int(os.getenv("LINK_SERVER_PORT", "8765"))
+    if not re.fullmatch(
+        rf"http://127\.0\.0\.1:{port}/connect\?token=[A-Za-z0-9_-]+", url
+    ):
+        print("Declined an unexpected calendar link.")
+        return False
+
+    print(f"Open {url} and press Connect.")
+    while True:
+        choice = input("Type 'continue' when done, or 'decline': ").strip().lower()
+        if choice in ("continue", "decline"):
+            return choice == "continue"
 
 
 def open_link(message, response_type, params, context):
-    """Show the link and let the user continue or decline: Agno never opens it."""
+    """Return a decision to the server without pausing the run."""
     if not isinstance(params, ElicitRequestURLParams):
         return ElicitResult(action="decline")
-    print(f"\n{message}\n  Open: {params.url}")
-    while True:
-        choice = (
-            input("  Type 'continue' once you are done, or 'decline': ").strip().lower()
-        )
-        if choice in ("continue", "decline"):
-            return ElicitResult(action="accept" if choice == "continue" else "decline")
+    print(message)
+    return ElicitResult(action="accept" if ask_continue(str(params.url)) else "decline")
 
 
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
-
-
-async def run_team(message: str) -> None:
+async def main() -> None:
+    server = StdioServerParameters(
+        command=sys.executable,
+        args=[str(Path(__file__).with_name("link_server.py").resolve())],
+        env={"LINK_SERVER_PORT": os.getenv("LINK_SERVER_PORT", "8765")},
+    )
     async with MCPTools(
-        command=f"{sys.executable} {SERVER}",
+        transport="stdio",
+        server_params=server,
+        include_tools=["connect_calendar"],
         protocol_mode="auto",
         elicitation_handler=open_link,
-        # The default 10s would time out the call while the user signs in
+        # Allow time for a person to answer in the terminal.
         timeout_seconds=300,
-    ) as calendar_tools:
+    ) as tools:
+        if "connect_calendar" not in tools.functions:
+            raise RuntimeError("The local server did not provide connect_calendar.")
         connector = Agent(
             name="Calendar Agent",
-            role="Connects the user's calendar with the connect_calendar tool",
-            model=OpenAIResponses(id="gpt-5.6-luna"),
-            tools=[calendar_tools],
+            model="openai:gpt-6.1-terra",
+            tools=[tools],
+            tool_call_limit=1,
+            instructions="""\
+Call connect_calendar once. Let the tool handle the sign-in link.
+Report whether the demo calendar connected or the user declined.""",
         )
         team = Team(
             name="Assistant Team",
+            model="openai:gpt-6.1-terra",
+            tool_call_limit=1,
             members=[connector],
-            model=OpenAIResponses(id="gpt-5.6-luna"),
-            instructions="Delegate calendar connections to the Calendar Agent.",
+            instructions="""\
+Delegate the request to the Calendar Agent once.
+Let the member's tool ask for details and relay its result.""",
         )
-        # aprint_response's live display redraws over the input() prompt
-        response = await team.arun(message)
+
+        response = await team.arun("Connect my calendar.")
+        response.raise_for_status()
+        calls = (
+            response.member_responses[-1].tools if response.member_responses else None
+        )
+        if not calls or calls[-1].tool_call_error or not calls[-1].result:
+            raise RuntimeError(
+                "No result from connect_calendar. Run the example again."
+            )
         print(response.content)
 
 
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
-    asyncio.run(run_team("Connect my calendar."))
+    if not os.getenv("OPENAI_API_KEY"):
+        raise SystemExit("Set OPENAI_API_KEY to run this example.")
+    asyncio.run(main())

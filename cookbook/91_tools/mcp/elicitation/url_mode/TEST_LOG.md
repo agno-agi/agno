@@ -49,3 +49,59 @@
 **Result:** "Step 'Connect' asks:" the sign-in link. `continue` before signing in paused the workflow again on the same link; after pressing Connect, `continue` completed: "Your calendar is connected." `decline`: "Calendar connection was canceled."
 
 ---
+
+## Terminal links, 25 December 2026
+
+The development and demo environments used FastMCP 4.2.11 and 4.1.0 respectively. Both exercised the local server code in memory with synthetic model and terminal input. Imports and missing-key exits opened no sessions. All clients closed after success, missing tools, skipped calls and invalid tool arguments. The last three cases stopped before printing a model answer. No subprocess, live service or provider calls ran.
+
+The replay called the local page’s GET and POST handlers directly with a synthetic token. No browser or HTTP connection opened. Both ports 8765 and 9876 were checked in the generated links and server parameters. Unexpected links were declined without displaying them. Only `continue` and `decline` resolved the terminal prompt. The pause clients retained their run and session IDs in temporary SQLite databases.
+
+### link_run.py
+
+**Status:** PASS (offline)
+
+**Description:** `python cookbook/91_tools/mcp/elicitation/url_mode/link_run.py` · Confirmed or rejected an agent’s pending calendar link.
+
+**Result:** Early confirmation paused the same run again. Simulated submission allowed completion. Rejection returned the server’s decline.
+
+---
+
+### team_link_handler.py
+
+**Status:** PASS (offline)
+
+**Description:** `python cookbook/91_tools/mcp/elicitation/url_mode/team_link_handler.py` · Handled a team member’s link while the team stayed active.
+
+**Result:** The server asked again after early acceptance. The team relayed completion and decline without a paused run.
+
+---
+
+### team_link_run.py
+
+**Status:** PASS (offline)
+
+**Description:** `python cookbook/91_tools/mcp/elicitation/url_mode/team_link_run.py` · Continued a paused team through the Calendar Agent.
+
+**Result:** The requirement identified the correct member. Early confirmation paused again. Confirmation after simulated submission and rejection both reached the member.
+
+---
+
+### workflow_link_handler.py
+
+**Status:** PASS (offline)
+
+**Description:** `python cookbook/91_tools/mcp/elicitation/url_mode/workflow_link_handler.py` · Answered the Connect step’s link through a callback.
+
+**Result:** The workflow completed without pausing for both acceptance and decline. Early acceptance prompted again for the same token.
+
+---
+
+### workflow_link_run.py
+
+**Status:** PASS (offline)
+
+**Description:** `python cookbook/91_tools/mcp/elicitation/url_mode/workflow_link_run.py` · Resolved the workflow’s Connect step requirement and continued the same run.
+
+**Result:** Early confirmation produced another step requirement. A simulated page submission completed the workflow. Rejection returned the server’s decline.
+
+---
