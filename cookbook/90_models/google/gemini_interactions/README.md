@@ -11,21 +11,40 @@ export GOOGLE_API_KEY=your-api-key
 
 Use an up-to-date Google SDK. Preview agent availability varies by account. Leave `GOOGLE_GENAI_USE_VERTEXAI` unset.
 
-## Examples
+## Choose one question
 
-| File | Description |
-|------|-------------|
-| `basic.py` | Basic text generation (sync, async, streaming) |
-| `tool_use.py` | Function calling with external tools |
-| `multi_turn.py` | Multi-turn conversation with server-side history |
-| `thinking.py` | Reasoning/thinking mode |
-| `search.py` | Built-in Google Search tool |
-| `image_understanding.py` | Image analysis from URLs, files, and bytes |
-| `image_generation.py` | Generate images with response_modalities |
-| `audio_understanding.py` | Audio analysis and transcription |
-| `video_understanding.py` | Video analysis from URLs |
-| `document_processing.py` | PDF document processing |
-| `structured_output.py` | Structured JSON output with Pydantic schemas |
+```bash
+python cookbook/90_models/google/gemini_interactions/basic.py --stream
+```
+
+[Basic](basic.py) sends one story prompt. Add `--async`, `--stream` or both to change the invocation. The [tool example](tool_use.py) accepts the same flags and uses `WebSearchTools` to look up news. Install `ddgs` for that example. Search queries can reach third parties and tool calls can trigger more model requests.
+
+Compare [Google Search](search.py) with the external search function. For [thinking](thinking.py), check that the trip covers 270 miles in four hours. Both scripts accept `--async-stream` for a different question. [Structured output](structured_output.py) prints a validated film review as JSON.
+
+## Send a public sample
+
+The [image](image_understanding.py), [audio](audio_understanding.py), [video](video_understanding.py) and [paper](document_processing.py) examples fetch a public file and send it to Google. Check the source before substituting another URL. Only use material you can share.
+
+[Image generation](image_generation.py) requests text and pictures from an image-capable preview model. It writes each returned image to a new `sunset-*` file in your current folder. Check the printed paths. Image generation can incur additional charges.
+
+## Run Deep Research
+
+Use an account with access to `deep-research-preview-04-2026`. Google stores the interactions and runs the work in the background. A task can continue and incur charges after the client stops. Check your account before retrying. Run one script at a time.
+
+```bash
+python cookbook/90_models/google/gemini_interactions/deep_research.py
+```
+
+- [Deep Research](deep_research.py) polls for a battery report. Use `--async-stream` for a vector database comparison.
+- [Streaming](deep_research_streaming.py) streams a TPU report. Use `--async` to ask about inference engines instead.
+- [Visualization](deep_research_visualization.py) requests semiconductor market charts and counts returned images. The charts are optional.
+- [Multimodal research](deep_research_multimodal.py) sends a public wildlife image to Google. Use `--pdf` to send the linked research paper instead.
+- [MCP](deep_research_mcp.py) needs `DEMO_MCP_URL`, a public HTTPS endpoint that you control. Provide only a read-only `get_status` tool over fictional deployments. Google receives the URL and can contact the server. Keep credentials and private data out of both.
+
+For the next two examples, install `sqlalchemy`. Each invocation starts a fresh temporary SQLite session. Closing it does not remove Google's copy.
+
+- [Collaborative planning](deep_research_collaborative_planning.py) requests and refines a TPU research plan. Review both responses. Press Enter to stop or type `y` to execute the revised plan in a third request.
+- [Multi-turn research](deep_research_multi_turn.py) makes three linked requests. Check whether the final forecast refers to the battery technologies from the earlier report.
 
 ## Follow one conversation
 
@@ -35,57 +54,9 @@ Run [multi_turn.py](multi_turn.py) and check whether the second answer recalls A
 python cookbook/90_models/google/gemini_interactions/multi_turn.py
 ```
 
-## Usage
+## Inference tiers
 
-```python
-from agno.agent import Agent
-from agno.models.google import GeminiInteractions
-
-agent = Agent(
-    model=GeminiInteractions(id="gemini-3.5-flash"),
-)
-agent.print_response("Hello!")
-```
-
-### Image Understanding
-
-```python
-from agno.media import Image
-
-agent.print_response(
-    "What is in this image?",
-    images=[Image(url="https://example.com/photo.jpg")],
-)
-```
-
-### Structured Output
-
-```python
-from pydantic import BaseModel
-
-class MovieReview(BaseModel):
-    title: str
-    rating: float
-
-agent = Agent(
-    model=GeminiInteractions(id="gemini-3.5-flash"),
-    output_schema=MovieReview,
-)
-```
-
-### Inference Tiers
-
-```python
-# Lower cost, higher latency
-agent = Agent(
-    model=GeminiInteractions(id="gemini-3.5-flash", service_tier="flex"),
-)
-
-# Lowest latency
-agent = Agent(
-    model=GeminiInteractions(id="gemini-3.5-flash", service_tier="priority"),
-)
-```
+When supported, set `service_tier="flex"` or `service_tier="priority"` on the model in [basic.py](basic.py). Check your account's supported tiers and pricing.
 
 ## Notes
 

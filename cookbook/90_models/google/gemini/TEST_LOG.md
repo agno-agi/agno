@@ -1,5 +1,20 @@
 # TEST_LOG
 
+## Offline checks on 25 December 2026
+
+In development and demo environments, imported each script from an empty folder with no credentials. Ran the scripts using the checked-out Agno code and Google Gen AI SDKs 3.12.0 and 2.20.0 with intercepted HTTP requests. The checks used synthetic responses, blocked network access and left live availability, billing and answer quality untested. The thinking and technology evaluation scripts also surfaced simulated request failures.
+
+| Example | Status | Observation |
+| --- | --- | --- |
+| [thinking_agent.py](thinking_agent.py) | PASS | Both output modes sent a 1,280-token budget and requested summaries. The default printed the 32 reasoning tokens in the fixture. |
+| [gemini_3_8_flash.py](gemini_3_8_flash.py) | PASS | All four invocation modes declared the web search tool on Gemini 3.8 Flash. |
+| [search.py](search.py) | PASS | Declared Google Search on the GenerateContent request. |
+| [timeout.py](timeout.py) | PASS | The sync and async HTTP requests both used a 30-second read timeout. |
+| [gemini_4_argon.py](gemini_4_argon.py) | PASS | All four invocation modes declared the web search tool on Gemini 4 Argon. |
+| [gemini_4_argon_tech_evaluation.py](gemini_4_argon_tech_evaluation.py) | PASS | Sent search, URL context, a multiline instruction and a response schema. Parsed the sample technology brief. |
+
+---
+
 ### basic.py
 
 **Status:** PASS (offline, 25 December 2026)

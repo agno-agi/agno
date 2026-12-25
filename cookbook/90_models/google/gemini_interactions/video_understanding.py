@@ -1,32 +1,15 @@
-"""
-Gemini Interactions - Video Understanding
-==========================================
-
-Example showing video understanding with the Interactions API.
-Supports video from URLs and local files.
-
-Note: For larger videos, consider uploading via the Files API first.
-"""
+"""Describe a short MP4 clip using the Interactions API."""
 
 from agno.agent import Agent
 from agno.media import Video
 from agno.models.google import GeminiInteractions
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=GeminiInteractions(id="gemini-3.7-flash"),
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Video from URL ---
-    agent.print_response(
+    agent = Agent(
+        model=GeminiInteractions(id="gemini-3.7-flash"),
+    )
+
+    result = agent.run(
         "Describe what happens in this video.",
         videos=[
             Video(
@@ -35,3 +18,5 @@ if __name__ == "__main__":
             )
         ],
     )
+    result.raise_for_status()
+    print(result.content)

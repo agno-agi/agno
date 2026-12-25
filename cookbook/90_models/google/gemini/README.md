@@ -33,7 +33,7 @@ uv pip install -U google-genai ddgs yfinance agno
 
 ### 4. Ask for a two-sentence story
 
-The script makes one request. Add `--stream` to watch it arrive, `--async` to use the asynchronous client, or both. The search example accepts the same options.
+The script makes one request. Add `--stream` to watch it arrive, `--async` to use the asynchronous client, or both. The [web search tool example](tool_use.py) accepts the same options. To try a 30-second request timeout, run [timeout.py](timeout.py) with or without `--async`.
 
 ```shell
 python cookbook/90_models/google/gemini/basic.py
@@ -151,6 +151,8 @@ Check the finishes against the brochure. The manual explains why the light blink
 
 ### 12. Set a thinking budget
 
+Run [thinking_agent.py](thinking_agent.py) to see the reported reasoning token count when available. Add `--stream` to watch the solution arrive. Check the two banks after every crossing.
+
 This puzzle uses a token budget on Gemini 2.5 Pro. Try a larger budget and compare the crossings. For Gemini 3 Pro, see [thinking levels](gemini_3_pro_thinking_level.py).
 
 ```shell
@@ -173,7 +175,9 @@ Check the overview against the page itself and the latest release against the ci
 python cookbook/90_models/google/gemini/url_context_with_search.py
 ```
 
-### 15. Run agent with Google Search
+### 15. Search with Google's built-in tool
+
+Check whether the answer links to recent developments. This example uses Gemini’s hosted search tool.
 
 ```shell
 python cookbook/90_models/google/gemini/search.py
@@ -198,7 +202,9 @@ python cookbook/90_models/google/gemini/vertex_ai_search.py
 python cookbook/90_models/google/gemini/vertexai_with_credentials.py
 ```
 
-### 18. Run a basic agent on Gemini 3.8 Flash
+### 18. Search the web with Gemini 3.8 Flash
+
+Run one query using `WebSearchTools`. Add `--stream`, `--async` or both to change how the answer arrives. Tool use can send queries to third-party search providers and trigger additional model requests.
 
 ```shell
 python cookbook/90_models/google/gemini/gemini_3_8_flash.py
@@ -213,7 +219,9 @@ to produce a source-backed competitive brief.
 python cookbook/90_models/google/gemini/gemini_3_8_flash_market_brief.py
 ```
 
-### 20. Run a basic agent on Gemini 4 Argon
+### 20. Search the web with Gemini 4 Argon
+
+Run one query using `WebSearchTools`. Add `--stream`, `--async` or both to change how the answer arrives. Tool use can send queries to third-party search providers and trigger additional model requests.
 
 ```shell
 python cookbook/90_models/google/gemini/gemini_4_argon.py
