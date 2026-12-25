@@ -12,7 +12,7 @@ Run one prompt at a time. Add `--stream` to see the answer arrive, `--async` for
 
 ## Try a fallback or search
 
-[Fallback](fallback.py) streams a haiku using an ordered list of three candidates. The request carries a 30-second upstream timeout and attributes usage to the platform team. Check your account’s catalog IDs and metadata before running. A successful response alone cannot show which candidates the service tried.
+[Fallback](fallback.py) streams a haiku using an ordered list of three candidates. The request sets a 30-second stream idle timeout and attributes usage to the platform team. Check your account’s catalog IDs and metadata before running. A successful response alone cannot show which candidates the service tried.
 
 [Tool use](tool_use.py) supports the same streaming and async flags as the story. Web search can send queries to third parties and lead to additional model requests. Verify the dates and links for the stories from France.
 
@@ -32,8 +32,9 @@ python cookbook/90_models/ramp/tool_use.py --stream
 - `allow_flex_tier` only applies to a single `model`, so it cannot be combined with `models`.
 - `background=True` is not supported: Router queues the generation but serves no endpoint to
   read it back.
-- `provider_timeout` and `timeout_before_headers` control how long Router waits on an upstream
-  provider before moving on to the next candidate.
+- For streaming, `timeout_before_headers` sets the startup deadline and `provider_timeout`
+  sets the idle deadline. Router can [try another candidate](https://docs.router.com/guides/fallbacks)
+  before the stream starts. Once text begins arriving, a failure ends the stream.
 - Reasoning efforts are per-model and wider than OpenAI's. Values outside
   `minimal`/`low`/`medium`/`high` go through `reasoning={"effort": ...}`.
 - `temperature` and `top_p` are rejected by reasoning models, so leave them unset unless the
