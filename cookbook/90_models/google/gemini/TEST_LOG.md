@@ -230,3 +230,13 @@ All listed scripts imported without credentials in both the development and demo
 **Result:** Both modes sent the event schema in one `generateContent` request per run. The streaming path printed progress and read the validated plan from an Agno completion event. Checked local rejection of invalid dates, times, durations, statuses, contact methods, budgets and attendee counts. Invalid responses and provider failures stopped the script. Imports were quiet without credentials. No live requests.
 
 ---
+
+### reuse_uploaded_file.py
+
+**Status:** PASS (offline, 2026-12-25)
+
+**Description:** Tested `python cookbook/90_models/google/gemini/reuse_uploaded_file.py --reuse files/existing` and `--path` with and without `--search` in development and demo. Used temporary state, inert inputs and intercepted SDK requests. Imports, missing options and conflicting inputs made no calls.
+
+**Result:** Each interpreter passed 38 scenarios plus input checks. Verified the streamed first answer, file URI and MIME type in history, simulated news lookup, rejection of incomplete metadata and a five-minute polling limit. Failures stopped the follow-up or surfaced at cleanup. Existing files were never uploaded again or deleted. No media was read and no service was contacted.
+
+---

@@ -111,6 +111,21 @@ The [local input](pdf_input_local.py) sends a small PDF inline. The [upload exam
 python cookbook/90_models/google/gemini/pdf_input_local.py
 ```
 
+### Reuse a Gemini upload across two turns
+
+The [reuse example](reuse_uploaded_file.py) streams an answer and asks for a one-sentence recap. Set `GOOGLE_API_KEY` and leave `GOOGLE_GENAI_USE_VERTEXAI` unset. Requests and uploads can incur charges. Use only files you can share.
+
+Choose one command. Replace `files/your-id` with a Gemini Files API name you can access. With `--reuse`, a failed lookup stops the script and your file stays in your account. With `--path`, the script uploads an MP3, WAV, JPEG, PNG or PDF and requests deletion of that upload after both turns or on error.
+
+```bash
+python cookbook/90_models/google/gemini/reuse_uploaded_file.py --reuse files/your-id
+python cookbook/90_models/google/gemini/reuse_uploaded_file.py --path cookbook/11_knowledge/testing_resources/agno_description.mp3
+```
+
+Compare the recap with the streamed answer. The conversation stays in memory. Keep the original upload available for both turns. Check your account for leftover uploads if cleanup fails or you interrupt the script.
+
+For an image of a public landmark, add `--search` and install `ddgs` to let the agent look for related news. Queries can reach external search services. Check the cited sources and dates.
+
 ### Compare local data with URL inputs
 
 The [travel receipts](../../../99_docs/sample_files/receipts.csv) total £54. Change one amount and check the largest expense. The two PDF scripts pass a public HTTPS URL to Gemini. The second keeps the first reply in memory for a shopping list. Use a public video you can share to try another timestamp.
