@@ -1,5 +1,19 @@
 # Test Log -- 04_tools
 
+## 25 December 2026 · Offline replay in development and demo environments
+
+Provider responses were simulated. External connections were blocked.
+
+### cookbook/02_agents/04_tools/tool_choice.py
+
+**Status:** PASS
+
+**Description:** Try the same weather question with a blocked, optional and required lookup.
+
+**Result:** The requests sent none, auto and a named function. Only the latter two fixtures called the tool, once each.
+
+---
+
 ## 25 December 2026 · Local execution
 
 Development and demo interpreters ran these examples in isolated directories. Model and external service responses were simulated. No live provider behavior was tested.
