@@ -1,4 +1,10 @@
-# TEST_LOG for cookbook/04_workflows/07_cel_expressions
+# CEL workflow tests
+
+**PASS** in development and demo with local cel-python 0.5.0 supplied to the test process. All 14 examples ran twice with network access blocked. Without the optional dependency each script gave the installation hint.
+
+See [conditions](./condition/TEST_LOG.md), [loops](./loop/TEST_LOG.md) and [routers](./router/TEST_LOG.md) for individual results.
+
+## Previous results
 
 Generated: 2026-02-08 16:39:09
 

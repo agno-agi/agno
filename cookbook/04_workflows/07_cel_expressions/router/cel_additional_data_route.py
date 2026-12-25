@@ -1,80 +1,42 @@
-"""Router with CEL expression: route from additional_data field.
-=============================================================
+"""Select a message format by passing a route in additional_data."""
 
-Uses additional_data.route to let the caller specify which step
-to run, useful when the routing decision is made upstream (e.g. UI).
+from agno.workflow import CEL_AVAILABLE, Router, Step, StepInput, StepOutput, Workflow
 
-Requirements:
-    pip install cel-python
-"""
 
-from agno.agent import Agent
-from agno.models.openai import OpenAIChat
-from agno.workflow import CEL_AVAILABLE, Step, Workflow
-from agno.workflow.router import Router
+def email(step_input: StepInput) -> StepOutput:
+    return StepOutput(content=f"Hello everyone, {step_input.input}")
 
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-if not CEL_AVAILABLE:
-    print("CEL is not available. Install with: pip install cel-python")
-    exit(1)
 
-# ---------------------------------------------------------------------------
-# Create Agents
-# ---------------------------------------------------------------------------
-email_agent = Agent(
-    name="Email Writer",
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    instructions="You write professional emails. Be concise and polished.",
-    markdown=True,
-)
+def blog(step_input: StepInput) -> StepOutput:
+    return StepOutput(content=f"Release notes: {step_input.input}")
 
-blog_agent = Agent(
-    name="Blog Writer",
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    instructions="You write engaging blog posts with clear structure and headings.",
-    markdown=True,
-)
 
-tweet_agent = Agent(
-    name="Tweet Writer",
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    instructions="You write punchy tweets. Keep it under 280 characters.",
-    markdown=True,
-)
+def short_post(step_input: StepInput) -> StepOutput:
+    return StepOutput(content=f"Update: {step_input.input}")
 
-# ---------------------------------------------------------------------------
-# Create Workflow
-# ---------------------------------------------------------------------------
-workflow = Workflow(
-    name="CEL Additional Data Router",
-    steps=[
-        Router(
-            name="Content Format Router",
-            selector="additional_data.route",
-            choices=[
-                Step(name="Email Writer", agent=email_agent),
-                Step(name="Blog Writer", agent=blog_agent),
-                Step(name="Tweet Writer", agent=tweet_agent),
-            ],
-        ),
-    ],
-)
 
-# ---------------------------------------------------------------------------
-# Run Workflow
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    print("--- Route to email ---")
-    workflow.print_response(
-        input="Write about our new product launch.",
-        additional_data={"route": "Email Writer"},
-    )
-    print()
+    if not CEL_AVAILABLE:
+        raise SystemExit("Install cel-python to run this example.")
 
-    print("--- Route to tweet ---")
-    workflow.print_response(
-        input="Write about our new product launch.",
-        additional_data={"route": "Tweet Writer"},
+    workflow = Workflow(
+        name="CEL Additional Data Router",
+        steps=[
+            Router(
+                name="Choose format",
+                selector="additional_data.route",
+                choices=[
+                    Step(name="Email", executor=email),
+                    Step(name="Blog", executor=blog),
+                    Step(name="Short post", executor=short_post),
+                ],
+            ),
+        ],
     )
+    for route in ("Email", "Blog", "Short post"):
+        print(route)
+        result = workflow.run(
+            "Exports now support CSV.", additional_data={"route": route}
+        )
+        result.raise_for_status()
+        print(result.content)

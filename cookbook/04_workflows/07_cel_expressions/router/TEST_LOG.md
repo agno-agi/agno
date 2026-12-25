@@ -1,44 +1,53 @@
-# Test Log: 04_workflows/07_cel_expressions/router
+# Select a route with CEL
 
-> Tests not yet run. Run each file and update this log.
+Offline verification in both development and demo with network access blocked. Each script ran twice with cel-python 0.5.0 loaded from the local wheel cache. Without that dependency each displayed an installation hint.
 
 ### cel_additional_data_route.py
 
-**Status:** PENDING
+**Status:** PASS
 
-**Description:** Runs cel_additional_data_route.py and validates expected behavior.
+**Description:** Select a message format by passing a route in additional_data.
+
+**Result:** Each route names a step. Compare the same release note formatted as an email, a blog post and a short update.
 
 ---
 
 ### cel_previous_step_route.py
 
-**Status:** PENDING
+**Status:** PASS
 
-**Description:** Runs cel_previous_step_route.py and validates expected behavior.
+**Description:** Choose a support desk from the output of a named classifier.
+
+**Result:** The classifier selects billing, technical support or a fallback. Look for three different follow-up requests.
 
 ---
 
 ### cel_session_state_route.py
 
-**Status:** PENDING
+**Status:** PASS
 
-**Description:** Runs cel_session_state_route.py and validates expected behavior.
+**Description:** Use a session_state preference to switch between brief and detailed reports.
+
+**Result:** The same prompt yields a brief order count and a more detailed delivery report when the style changes.
 
 ---
 
 ### cel_ternary.py
 
-**Status:** PENDING
+**Status:** PASS
 
-**Description:** Runs cel_ternary.py and validates expected behavior.
+**Description:** Choose video or image instructions with a CEL ternary expression.
+
+**Result:** Compare the video and image requests. The selector picks a duration check or a dimensions check.
 
 ---
 
 ### cel_using_step_choices.py
 
-**Status:** PENDING
+**Status:** PASS
 
-**Description:** Runs cel_using_step_choices.py and validates expected behavior.
+**Description:** Choose between short and detailed replies by position in step_choices.
+
+**Result:** Check the printed step names. Reordering the choices would change which one each index selects.
 
 ---
-

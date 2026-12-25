@@ -1,128 +1,100 @@
-"""
-Agent Confirmation in Workflow Step (Streaming)
-=================================================
+"""Approve a sample weather lookup inside a streaming workflow step."""
 
-Same as 01_agent_confirmation but uses streaming. When the agent pauses,
-a StepExecutorPausedEvent is emitted in the stream.
-
-Usage:
-    .venvs/demo/bin/python cookbook/04_workflows/08_human_in_the_loop/executor_hitl/02_agent_confirmation_stream.py
-"""
+from contextlib import closing
+from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
-from agno.db.postgres import PostgresDb
-from agno.models.openai import OpenAIChat
+from agno.db.sqlite import SqliteDb
+from agno.run.agent import RunErrorEvent
+from agno.run.requirement import RunRequirement
 from agno.run.workflow import (
-    StepExecutorPausedEvent,
-    WorkflowCompletedEvent,
+    StepErrorEvent,
+    WorkflowErrorEvent,
 )
 from agno.tools import tool
-from agno.workflow.step import Step
-from agno.workflow.types import StepInput, StepOutput
-from agno.workflow.workflow import Workflow
-from rich.console import Console
-from rich.prompt import Prompt
-
-console = Console()
-
-db = PostgresDb(db_url="postgresql+psycopg://ai:ai@localhost:5532/ai")
+from agno.workflow import (
+    Step,
+    StepInput,
+    StepOutput,
+    Workflow,
+)
 
 
 @tool(requires_confirmation=True)
-def get_the_weather(city: str) -> str:
-    """Get the current weather for a city.
-
-    Args:
-        city: The city to get weather for.
-    """
-    return f"It is currently 70 degrees and cloudy in {city}"
+def sample_weather(city: str) -> str:
+    """Read a fictional weather report."""
+    print("Reading the sample for", city)
+    return f"{city}: Light rain."
 
 
-weather_agent = Agent(
-    name="WeatherAgent",
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    tools=[get_the_weather],
-    instructions="You provide weather information. Always use the get_the_weather tool.",
-    db=db,
-    telemetry=False,
-)
+def report(step_input: StepInput) -> StepOutput:
+    return StepOutput(content=f"Summary: {step_input.previous_step_content}")
 
 
-def save_result(step_input: StepInput) -> StepOutput:
-    prev = step_input.previous_step_content or "no previous content"
-    return StepOutput(content=f"Result saved: {prev}")
+def read_stream(workflow: Workflow, events):
+    run_id = session_id = None
+    for event in events:
+        print(event.event)
+        if isinstance(event, RunErrorEvent):
+            raise RuntimeError(event.content)
+        if isinstance(event, (StepErrorEvent, WorkflowErrorEvent)):
+            raise RuntimeError(event.error)
+        run_id, session_id = event.run_id, event.session_id
+    result = workflow.get_run_output(run_id, session_id=session_id) if run_id else None
+    if not result:
+        raise RuntimeError("Could not load the streamed run.")
+    return result
 
 
-workflow = Workflow(
-    name="WeatherWorkflowStream",
-    db=db,
-    steps=[
-        Step(name="get_weather", agent=weather_agent),
-        Step(name="save", executor=save_result),
-    ],
-    telemetry=False,
-)
-
-# ---------------------------------------------------------------------------
-# Run with streaming
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    for event in workflow.run("What is the weather in Tokyo?", stream=True):
-        if isinstance(event, StepExecutorPausedEvent):
-            console.print(
-                f"\n[bold yellow]StepExecutorPausedEvent received![/]\n"
-                f"  Step: {event.step_name}\n"
-                f"  Executor: {event.executor_name} ({event.executor_type})\n"
-                f"  Requirements: {len(event.executor_requirements or [])}"
-            )
-        elif isinstance(event, WorkflowCompletedEvent):
-            console.print("\n[bold green]Workflow completed![/]")
-        elif hasattr(event, "content") and event.content:
-            print(event.content, end="", flush=True)
+    with (
+        TemporaryDirectory() as folder,
+        closing(SqliteDb(db_file=f"{folder}/review.db")) as db,
+    ):
+        agent = Agent(
+            name="Weather",
+            model="openai:gpt-6.1-terra",
+            db=db,
+            tools=[sample_weather],
+            instructions="""\
+Call sample_weather once for the requested city.
+If the reviewer declines, stop without trying again.
+""",
+        )
 
-    # Get run output from session (not from stream - WorkflowRunOutput is saved to session, not yielded)
-    session = workflow.get_session()
-    paused_response = session.runs[-1] if session and session.runs else None
-
-    if paused_response and paused_response.is_paused:
-        console.print("\n[bold yellow]Workflow is paused. Resolving requirements...[/]")
-
-        for step_req in paused_response.step_requirements or []:
-            if step_req.requires_executor_input:
-                answer = (
-                    Prompt.ask(
-                        f"Approve tool call from {step_req.executor_name}?",
-                        choices=["y", "n"],
-                        default="y",
-                    )
-                    .strip()
-                    .lower()
+        workflow = Workflow(
+            name="Weather review",
+            db=db,
+            steps=[
+                Step(name="Weather", agent=agent, max_retries=0),
+                Step(name="Report", executor=report),
+            ],
+        )
+        events = workflow.run(
+            "What is the sample weather in Tokyo?", stream=True, stream_events=True
+        )
+        result = read_stream(workflow, events)
+        if result.is_paused:
+            if not result.step_requirements:
+                raise RuntimeError("Missing review requirement.")
+            active = result.step_requirements[-1]
+            decisions = []
+            for item in active.executor_requirements or []:
+                request = (
+                    RunRequirement.from_dict(item) if isinstance(item, dict) else item
                 )
-
-                for executor_req in step_req.executor_requirements or []:
-                    if isinstance(executor_req, dict):
-                        executor_req["confirmation"] = answer == "y"
-                        if (
-                            "tool_execution" in executor_req
-                            and executor_req["tool_execution"]
-                        ):
-                            executor_req["tool_execution"]["confirmed"] = answer == "y"
+                if request.needs_confirmation and request.tool_execution:
+                    call = request.tool_execution
+                    print("Tool:", call.tool_name, call.tool_args)
+                    if input("Allow this call? [y/N] ").strip().lower() in {"y", "yes"}:
+                        request.confirm()
                     else:
-                        if answer == "y":
-                            executor_req.confirm()
-                        else:
-                            executor_req.reject(note="User declined")
-
-        # Continue with streaming - tokens are streamed chunk by chunk
-        console.print("\n[bold]Continuing workflow...[/]")
-        for event in workflow.continue_run(paused_response, stream=True):
-            if isinstance(event, WorkflowCompletedEvent):
-                console.print("\n\n[bold green]Workflow completed![/]")
-            elif hasattr(event, "content") and event.content:
-                print(event.content, end="", flush=True)
-
-        # Get final output from the session
-        session = workflow.get_session()
-        if session and session.runs:
-            final_run = session.runs[-1]
-            console.print(f"[bold green]Final output:[/] {final_run.content}")
+                        request.reject(note="Reviewer declined.")
+                decisions.append(request)
+            active.executor_requirements = decisions
+            events = workflow.continue_run(result, stream=True, stream_events=True)
+            result = read_stream(workflow, events)
+        if result.is_paused:
+            raise RuntimeError("Another review was requested. Stopping here.")
+        result.raise_for_status()
+        print(result.content)

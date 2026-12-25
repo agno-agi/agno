@@ -1,193 +1,103 @@
-"""
-Loop with Executor HITL Example (Streaming)
-=============================================
+"""Review a tool call inside one iteration of a batch workflow."""
 
-A Loop repeatedly runs steps, and one of its inner steps has an agent
-with a tool that requires_confirmation=True (executor HITL).
-
-Flow:
-  gather_data -> Loop(steps=[analysis_agent]) -> report
-                    |
-                    v
-              analysis_agent pauses for confirmation each iteration
-
-Usage:
-    .venvs/demo/bin/python cookbook/04_workflows/08_human_in_the_loop/executor_hitl/05_agent_confirmation_in_loop_step.py
-"""
+from contextlib import closing
+from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
-from agno.db.postgres import PostgresDb
-from agno.models.openai import OpenAIChat
+from agno.db.sqlite import SqliteDb
+from agno.run.agent import RunErrorEvent
+from agno.run.requirement import RunRequirement
 from agno.run.workflow import (
-    StepExecutorPausedEvent,
-    WorkflowCompletedEvent,
+    StepErrorEvent,
+    WorkflowErrorEvent,
 )
 from agno.tools import tool
-from agno.workflow.loop import Loop
-from agno.workflow.step import Step
-from agno.workflow.types import StepInput, StepOutput
-from agno.workflow.workflow import Workflow
-from rich.console import Console
-from rich.prompt import Prompt
-
-console = Console()
-
-db = PostgresDb(db_url="postgresql+psycopg://ai:ai@localhost:5532/ai")
+from agno.workflow import (
+    Loop,
+    Step,
+    StepInput,
+    StepOutput,
+    Workflow,
+)
 
 
-# ---------------------------------------------------------------------------
-# Tool with executor-level HITL
-# ---------------------------------------------------------------------------
 @tool(requires_confirmation=True)
-def run_batch_analysis(batch_id: str) -> str:
-    """Run analysis on a batch of data. This is an expensive operation.
-
-    Args:
-        batch_id: The batch identifier to analyze.
-    """
-    return (
-        f"Batch '{batch_id}' analysis complete:\n"
-        "- 120 records processed\n"
-        "- 3 anomalies detected\n"
-        "- Quality score: 94%"
-    )
+def inspect_batch(batch_id: str) -> str:
+    """Inspect the sample import batch."""
+    print("Reading the sample for", batch_id)
+    return f"{batch_id}: Three missing values in 120 rows."
 
 
-analysis_agent = Agent(
-    name="BatchAnalysisAgent",
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    tools=[run_batch_analysis],
-    instructions=(
-        "You analyze data batches. "
-        "Always use the run_batch_analysis tool with the batch_id from the input."
-    ),
-    db=db,
-    telemetry=False,
-)
+def report(step_input: StepInput) -> StepOutput:
+    return StepOutput(content=f"Summary: {step_input.previous_step_content}")
 
 
-# ---------------------------------------------------------------------------
-# Simple executor functions
-# ---------------------------------------------------------------------------
-def gather_data(step_input: StepInput) -> StepOutput:
-    topic = step_input.input or "general data"
-    return StepOutput(content=f"Data gathered for: {topic}")
+def read_stream(workflow: Workflow, events):
+    run_id = session_id = None
+    for event in events:
+        print(event.event)
+        if isinstance(event, RunErrorEvent):
+            raise RuntimeError(event.content)
+        if isinstance(event, (StepErrorEvent, WorkflowErrorEvent)):
+            raise RuntimeError(event.error)
+        run_id, session_id = event.run_id, event.session_id
+    result = workflow.get_run_output(run_id, session_id=session_id) if run_id else None
+    if not result:
+        raise RuntimeError("Could not load the streamed run.")
+    return result
 
 
-def generate_report(step_input: StepInput) -> StepOutput:
-    prev = step_input.previous_step_content or "No analysis"
-    return StepOutput(content=f"=== FINAL REPORT ===\n\n{prev}\n\nReport complete.")
-
-
-# ---------------------------------------------------------------------------
-# Workflow with Loop containing an agent with HITL
-# ---------------------------------------------------------------------------
-workflow = Workflow(
-    name="LoopExecutorHITL",
-    db=db,
-    steps=[
-        Step(name="gather_data", executor=gather_data),
-        Loop(
-            name="batch_processing",
-            steps=[Step(name="batch_analysis", agent=analysis_agent)],
-            max_iterations=1,
-        ),
-        Step(name="report", executor=generate_report),
-    ],
-    telemetry=False,
-)
-
-
-# ---------------------------------------------------------------------------
-# Run with streaming
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    console.print("[bold]Starting workflow with Loop + Executor HITL...[/]\n")
-
-    paused_response = None
-
-    for event in workflow.run("batch-001", stream=True):
-        if isinstance(event, StepExecutorPausedEvent):
-            console.print(
-                f"\n[bold yellow]StepExecutorPausedEvent:[/]\n"
-                f"  Step: {event.step_name}\n"
-                f"  Executor: {event.executor_name} ({event.executor_type})\n"
-                f"  Requirements: {len(event.executor_requirements or [])}"
-            )
-        elif isinstance(event, WorkflowCompletedEvent):
-            console.print("\n[bold green]Workflow completed![/]")
-        elif hasattr(event, "content") and event.content:
-            print(event.content, end="", flush=True)
-
-    # Check if workflow is paused
-    session = workflow.get_session()
-    if session and session.runs:
-        paused_response = session.runs[-1]
-
-    if paused_response and paused_response.is_paused:
-        console.print(
-            f"\n[bold yellow]Workflow paused (step: {paused_response.paused_step_name})[/]"
+    with (
+        TemporaryDirectory() as folder,
+        closing(SqliteDb(db_file=f"{folder}/review.db")) as db,
+    ):
+        agent = Agent(
+            name="Batch",
+            model="openai:gpt-6.1-terra",
+            db=db,
+            tools=[inspect_batch],
+            instructions="""\
+Use inspect_batch once to check the supplied batch ID.
+If the reviewer declines, stop without trying again.
+""",
         )
 
-        for step_req in paused_response.step_requirements or []:
-            if step_req.requires_executor_input:
-                console.print(
-                    f"  Agent: {step_req.executor_name} ({step_req.executor_type})"
+        workflow = Workflow(
+            name="Batch review",
+            db=db,
+            steps=[
+                Loop(
+                    name="Inspect the batch",
+                    max_iterations=1,
+                    steps=[Step(name="Inspect", agent=agent, max_retries=0)],
+                ),
+                Step(name="Report", executor=report),
+            ],
+        )
+        events = workflow.run("batch-001", stream=True, stream_events=True)
+        result = read_stream(workflow, events)
+        if result.is_paused:
+            if not result.step_requirements:
+                raise RuntimeError("Missing review requirement.")
+            active = result.step_requirements[-1]
+            decisions = []
+            for item in active.executor_requirements or []:
+                request = (
+                    RunRequirement.from_dict(item) if isinstance(item, dict) else item
                 )
-                for executor_req in step_req.executor_requirements or []:
-                    tool_exec = (
-                        executor_req.get("tool_execution", {})
-                        if isinstance(executor_req, dict)
-                        else getattr(executor_req, "tool_execution", None)
-                    )
-                    if tool_exec:
-                        tool_name = (
-                            tool_exec.get("tool_name", "?")
-                            if isinstance(tool_exec, dict)
-                            else getattr(tool_exec, "tool_name", "?")
-                        )
-                        tool_args = (
-                            tool_exec.get("tool_args", {})
-                            if isinstance(tool_exec, dict)
-                            else getattr(tool_exec, "tool_args", {})
-                        )
-                        console.print(f"  Tool: [bold blue]{tool_name}({tool_args})[/]")
-
-                answer = (
-                    Prompt.ask("  Approve tool call?", choices=["y", "n"], default="y")
-                    .strip()
-                    .lower()
-                )
-                for executor_req in step_req.executor_requirements or []:
-                    if isinstance(executor_req, dict):
-                        executor_req["confirmation"] = answer == "y"
-                        if (
-                            "tool_execution" in executor_req
-                            and executor_req["tool_execution"]
-                        ):
-                            executor_req["tool_execution"]["confirmed"] = answer == "y"
+                if request.needs_confirmation and request.tool_execution:
+                    call = request.tool_execution
+                    print("Tool:", call.tool_name, call.tool_args)
+                    if input("Allow this call? [y/N] ").strip().lower() in {"y", "yes"}:
+                        request.confirm()
                     else:
-                        if answer == "y":
-                            executor_req.confirm()
-                        else:
-                            executor_req.reject(note="User declined")
-
-        # Continue with streaming
-        console.print("\n[bold]Continuing workflow...[/]")
-        for event in workflow.continue_run(paused_response, stream=True):
-            if isinstance(event, StepExecutorPausedEvent):
-                console.print(
-                    f"\n[bold yellow]StepExecutorPausedEvent (chained):[/]\n"
-                    f"  Step: {event.step_name}\n"
-                    f"  Executor: {event.executor_name}"
-                )
-            elif isinstance(event, WorkflowCompletedEvent):
-                console.print("\n[bold green]Workflow completed![/]")
-            elif hasattr(event, "content") and event.content:
-                print(event.content, end="", flush=True)
-
-    # Final output
-    session = workflow.get_session()
-    if session and session.runs:
-        final_run = session.runs[-1]
-        console.print(f"\n\n[bold green]Final output:[/] {final_run.content}")
+                        request.reject(note="Reviewer declined.")
+                decisions.append(request)
+            active.executor_requirements = decisions
+            events = workflow.continue_run(result, stream=True, stream_events=True)
+            result = read_stream(workflow, events)
+        if result.is_paused:
+            raise RuntimeError("Another review was requested. Stopping here.")
+        result.raise_for_status()
+        print(result.content)

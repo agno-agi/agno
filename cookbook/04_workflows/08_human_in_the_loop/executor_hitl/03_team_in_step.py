@@ -1,131 +1,87 @@
-"""
-Team-in-Step Executor HITL
-============================
+"""Decide whether a delegated team member may use the sample weather tool."""
 
-Demonstrates executor-level HITL when a Team is used inside a workflow Step.
-The team's member agent has a tool with `requires_confirmation=True`.
-The pause propagates: member agent -> team -> step -> workflow.
-
-Usage:
-    .venvs/demo/bin/python cookbook/04_workflows/08_human_in_the_loop/executor_hitl/03_team_in_step.py
-"""
+from contextlib import closing
+from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
-from agno.db.postgres import PostgresDb
-from agno.models.openai import OpenAIChat
+from agno.db.sqlite import SqliteDb
+from agno.run.requirement import RunRequirement
 from agno.team import Team
 from agno.tools import tool
-from agno.workflow.step import Step
-from agno.workflow.types import StepInput, StepOutput
-from agno.workflow.workflow import Workflow
-from rich.console import Console
-from rich.prompt import Prompt
-
-console = Console()
-
-db = PostgresDb(db_url="postgresql+psycopg://ai:ai@localhost:5532/ai")
+from agno.workflow import (
+    Step,
+    StepInput,
+    StepOutput,
+    Workflow,
+)
 
 
 @tool(requires_confirmation=True)
-def get_the_weather(city: str) -> str:
-    """Get the current weather for a city.
-
-    Args:
-        city: The city to get weather for.
-    """
-    return f"It is currently 70 degrees and cloudy in {city}"
+def sample_weather(city: str) -> str:
+    """Read a fictional weather report."""
+    print("Reading the sample for", city)
+    return f"{city}: Light rain."
 
 
-weather_agent = Agent(
-    name="WeatherAgent",
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    tools=[get_the_weather],
-    db=db,
-    telemetry=False,
-)
-
-weather_team = Team(
-    name="WeatherTeam",
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    members=[weather_agent],
-    db=db,
-    telemetry=False,
-    instructions=[
-        "You MUST delegate all weather-related tasks to the WeatherAgent.",
-        "Do NOT try to answer weather questions yourself.",
-    ],
-)
+def report(step_input: StepInput) -> StepOutput:
+    return StepOutput(content=f"Summary: {step_input.previous_step_content}")
 
 
-def save_result(step_input: StepInput) -> StepOutput:
-    prev = step_input.previous_step_content or "no previous content"
-    return StepOutput(content=f"Result saved: {prev}")
-
-
-workflow = Workflow(
-    name="TeamWeatherWorkflow",
-    db=db,
-    steps=[
-        Step(name="team_weather", team=weather_team),
-        Step(name="save", executor=save_result),
-    ],
-    telemetry=False,
-)
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    response = workflow.run("What is the weather in Tokyo?")
+    with (
+        TemporaryDirectory() as folder,
+        closing(SqliteDb(db_file=f"{folder}/review.db")) as db,
+    ):
+        agent = Agent(
+            name="Weather",
+            model="openai:gpt-6.1-terra",
+            db=db,
+            tools=[sample_weather],
+            instructions="""\
+Call sample_weather once for the requested city.
+If the reviewer declines, stop without trying again.
+""",
+        )
+        team = Team(
+            name="Weather desk",
+            model="openai:gpt-6.1-terra",
+            db=db,
+            members=[agent],
+            instructions="""\
+Delegate the weather question to Weather. Use only its response.
+If the lookup is declined, report the decision and stop.
+""",
+        )
+        workflow = Workflow(
+            name="Weather review",
+            db=db,
+            steps=[
+                Step(name="Weather team", team=team, max_retries=0),
+                Step(name="Report", executor=report),
+            ],
+        )
+        result = workflow.run("What is the sample weather in Tokyo?")
 
-    if response.is_paused and response.step_requirements:
-        for step_req in response.step_requirements:
-            if step_req.requires_executor_input:
-                console.print(
-                    f"[bold yellow]Workflow paused at step '{step_req.step_name}'[/]\n"
-                    f"Executor: [bold cyan]{step_req.executor_name}[/] "
-                    f"(type: {step_req.executor_type})"
+        if result.is_paused:
+            if not result.step_requirements:
+                raise RuntimeError("Missing review requirement.")
+            active = result.step_requirements[-1]
+            decisions = []
+            for item in active.executor_requirements or []:
+                request = (
+                    RunRequirement.from_dict(item) if isinstance(item, dict) else item
                 )
-
-                for executor_req in step_req.executor_requirements or []:
-                    tool_exec = (
-                        executor_req.get("tool_execution", {})
-                        if isinstance(executor_req, dict)
-                        else getattr(executor_req, "tool_execution", None)
-                    )
-                    if tool_exec:
-                        tool_name = (
-                            tool_exec.get("tool_name", "?")
-                            if isinstance(tool_exec, dict)
-                            else getattr(tool_exec, "tool_name", "?")
-                        )
-                        tool_args = (
-                            tool_exec.get("tool_args", {})
-                            if isinstance(tool_exec, dict)
-                            else getattr(tool_exec, "tool_args", {})
-                        )
-                        console.print(f"  Tool: [bold blue]{tool_name}({tool_args})[/]")
-
-                answer = (
-                    Prompt.ask("Approve?", choices=["y", "n"], default="y")
-                    .strip()
-                    .lower()
-                )
-
-                for executor_req in step_req.executor_requirements or []:
-                    if isinstance(executor_req, dict):
-                        executor_req["confirmation"] = answer == "y"
-                        if (
-                            "tool_execution" in executor_req
-                            and executor_req["tool_execution"]
-                        ):
-                            executor_req["tool_execution"]["confirmed"] = answer == "y"
+                if request.needs_confirmation and request.tool_execution:
+                    call = request.tool_execution
+                    print("Tool:", call.tool_name, call.tool_args)
+                    if input("Allow this call? [y/N] ").strip().lower() in {"y", "yes"}:
+                        request.confirm()
                     else:
-                        if answer == "y":
-                            executor_req.confirm()
-                        else:
-                            executor_req.reject(note="User declined")
-
-        response = workflow.continue_run(response)
-
-    console.print(f"\n[bold green]Final output:[/] {response.content}")
+                        request.reject(note="Reviewer declined.")
+                decisions.append(request)
+            active.executor_requirements = decisions
+            result = workflow.continue_run(result)
+        if result.is_paused:
+            raise RuntimeError("Another review was requested. Stopping here.")
+        result.raise_for_status()
+        print(result.content)

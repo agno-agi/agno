@@ -1,73 +1,42 @@
-"""Condition with CEL expression: branching on additional_data.
-============================================================
+"""Compare the same ticket at two priorities using additional_data."""
 
-Uses additional_data.priority to route high-priority requests
-to a specialized agent.
-
-Requirements:
-    pip install cel-python
-"""
-
-from agno.agent import Agent
-from agno.models.openai import OpenAIChat
-from agno.workflow import CEL_AVAILABLE, Condition, Step, Workflow
-
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-if not CEL_AVAILABLE:
-    print("CEL is not available. Install with: pip install cel-python")
-    exit(1)
-
-# ---------------------------------------------------------------------------
-# Create Agents
-# ---------------------------------------------------------------------------
-high_priority_agent = Agent(
-    name="High Priority Agent",
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    instructions="You handle high-priority tasks. Be thorough and detailed.",
-    markdown=True,
+from agno.workflow import (
+    CEL_AVAILABLE,
+    Condition,
+    Step,
+    StepInput,
+    StepOutput,
+    Workflow,
 )
 
-low_priority_agent = Agent(
-    name="Low Priority Agent",
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    instructions="You handle standard tasks. Be helpful and concise.",
-    markdown=True,
-)
 
-# ---------------------------------------------------------------------------
-# Create Workflow
-# ---------------------------------------------------------------------------
-workflow = Workflow(
-    name="CEL Priority Routing",
-    steps=[
-        Condition(
-            name="Priority Gate",
-            evaluator="additional_data.priority > 5",
-            steps=[
-                Step(name="High Priority", agent=high_priority_agent),
-            ],
-            else_steps=[
-                Step(name="Low Priority", agent=low_priority_agent),
-            ],
-        ),
-    ],
-)
+def urgent(step_input: StepInput) -> StepOutput:
+    return StepOutput(content=f"Priority queue: {step_input.input}")
 
-# ---------------------------------------------------------------------------
-# Run Workflow
-# ---------------------------------------------------------------------------
+
+def standard(step_input: StepInput) -> StepOutput:
+    return StepOutput(content=f"Standard queue: {step_input.input}")
+
+
 if __name__ == "__main__":
-    print("--- High priority (8) ---")
-    workflow.print_response(
-        input="Review this critical security report.",
-        additional_data={"priority": 8},
-    )
-    print()
+    if not CEL_AVAILABLE:
+        raise SystemExit("Install cel-python to run this example.")
 
-    print("--- Low priority (2) ---")
-    workflow.print_response(
-        input="Update the FAQ page.",
-        additional_data={"priority": 2},
+    workflow = Workflow(
+        name="CEL Priority Routing",
+        steps=[
+            Condition(
+                name="Priority",
+                evaluator="additional_data.priority > 5",
+                steps=[Step(name="High", executor=urgent)],
+                else_steps=[Step(name="Standard", executor=standard)],
+            ),
+        ],
     )
+    for priority in (8, 2):
+        print("Priority", priority)
+        result = workflow.run(
+            "Checkout is slow.", additional_data={"priority": priority}
+        )
+        result.raise_for_status()
+        print(result.content)

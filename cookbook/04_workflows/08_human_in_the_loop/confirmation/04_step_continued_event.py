@@ -1,124 +1,98 @@
-"""
-StepContinuedEvent Demo (Streaming)
-=====================================
+"""Approve a greeting step and watch the stream report StepContinued."""
 
-Demonstrates the StepContinuedEvent that is emitted when a paused step
-resumes execution after step-level HITL is resolved.
-
-Event flow:
-  StepPausedEvent    -> workflow paused, waiting for confirmation
-  StepContinuedEvent -> user confirmed, step is now executing
-  StepCompletedEvent -> step finished
-
-Usage:
-    .venvs/demo/bin/python cookbook/04_workflows/08_human_in_the_loop/confirmation/04_step_continued_event.py
-"""
+from contextlib import closing
+from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
-from agno.db.postgres import PostgresDb
-from agno.models.openai import OpenAIChat
+from agno.db.sqlite import SqliteDb
+from agno.run.agent import RunErrorEvent
 from agno.run.workflow import (
-    StepCompletedEvent,
     StepContinuedEvent,
-    StepPausedEvent,
-    StepStartedEvent,
-    WorkflowCompletedEvent,
+    StepErrorEvent,
+    WorkflowErrorEvent,
 )
-from agno.workflow import HumanReview
-from agno.workflow.step import Step
-from agno.workflow.types import StepInput, StepOutput
-from agno.workflow.workflow import Workflow
-from rich.console import Console
-from rich.prompt import Prompt
-
-console = Console()
-db = PostgresDb(db_url="postgresql+psycopg://ai:ai@localhost:5532/ai")
-
-greeting_agent = Agent(
-    name="GreetingAgent",
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    instructions="You greet people warmly. Keep it to one sentence.",
-    db=db,
-    telemetry=False,
+from agno.workflow import (
+    HumanReview,
+    OnReject,
+    Step,
+    StepInput,
+    StepOutput,
+    Workflow,
 )
 
 
-def save_result(step_input: StepInput) -> StepOutput:
-    prev = step_input.previous_step_content or "nothing"
-    return StepOutput(content=f"Saved: {prev}")
+def report(step_input: StepInput) -> StepOutput:
+    return StepOutput(content=f"Summary: {step_input.previous_step_content}")
 
 
-workflow = Workflow(
-    name="ContinuedEventDemo",
-    db=db,
-    steps=[
-        Step(
-            name="greet",
-            agent=greeting_agent,
-            human_review=HumanReview(
-                requires_confirmation=True,
-                confirmation_message="About to generate a greeting. Proceed?",
-            ),
-        ),
-        Step(name="save", executor=save_result),
-    ],
-    telemetry=False,
-)
-
-
-def process_events(event_stream):
-    """Process and display events from the stream."""
-    for event in event_stream:
-        if isinstance(event, StepStartedEvent):
-            console.print(f"  [dim]StepStartedEvent: {event.step_name}[/]")
-        elif isinstance(event, StepPausedEvent):
-            console.print(f"  [yellow]StepPausedEvent: {event.step_name}[/]")
-        elif isinstance(event, StepContinuedEvent):
-            console.print(f"  [cyan]StepContinuedEvent: {event.step_name}[/]")
-        elif isinstance(event, StepCompletedEvent):
-            console.print(f"  [green]StepCompletedEvent: {event.step_name}[/]")
-        elif isinstance(event, WorkflowCompletedEvent):
-            console.print("  [bold green]WorkflowCompletedEvent[/]")
-        elif hasattr(event, "content") and event.content:
-            print(f"  {event.content}", end="", flush=True)
+def read_stream(workflow: Workflow, events):
+    run_id = session_id = None
+    for event in events:
+        if isinstance(event, StepContinuedEvent):
+            print(event.event, event.step_name)
+        else:
+            print(event.event)
+        if isinstance(event, RunErrorEvent):
+            raise RuntimeError(event.content)
+        if isinstance(event, (StepErrorEvent, WorkflowErrorEvent)):
+            raise RuntimeError(event.error)
+        run_id, session_id = event.run_id, event.session_id
+    result = workflow.get_run_output(run_id, session_id=session_id) if run_id else None
+    if not result:
+        raise RuntimeError("Could not load the streamed run.")
+    return result
 
 
 if __name__ == "__main__":
-    console.print("[bold]StepContinuedEvent Demo[/]\n")
-    console.print("Watch for StepContinuedEvent after confirming the paused step.\n")
-
-    # Initial run — will pause at the confirmation step
-    console.print("[bold]--- Initial run ---[/]")
-    process_events(workflow.run("Hello world", stream=True, stream_events=True))
-
-    session = workflow.get_session()
-    run_output = session.runs[-1] if session and session.runs else None
-
-    if run_output and run_output.is_paused:
-        for req in run_output.step_requirements or []:
-            if req.requires_confirmation:
-                console.print(
-                    f"\n[yellow]Paused at '{req.step_name}': {req.confirmation_message}[/]"
-                )
-                answer = (
-                    Prompt.ask("Confirm?", choices=["y", "n"], default="y")
-                    .strip()
-                    .lower()
-                )
-                if answer == "y":
-                    req.confirm()
-                else:
-                    req.reject()
-
-        # Continue — StepContinuedEvent should appear here
-        console.print("\n[bold]--- Continue run ---[/]")
-        process_events(
-            workflow.continue_run(run_output, stream=True, stream_events=True)
+    with (
+        TemporaryDirectory() as folder,
+        closing(SqliteDb(db_file=f"{folder}/review.db")) as db,
+    ):
+        agent = Agent(
+            name="Greeting",
+            model="openai:gpt-6.1-terra",
+            db=db,
+            instructions="""\
+Greet the reader in one sentence.
+""",
         )
 
-        session = workflow.get_session()
-        run_output = session.runs[-1] if session and session.runs else None
-
-    console.print(
-        f"\n[bold green]Final: {run_output.content if run_output else 'N/A'}[/]"
-    )
+        workflow = Workflow(
+            name="Greeting review",
+            db=db,
+            steps=[
+                Step(
+                    name="Greet",
+                    agent=agent,
+                    max_retries=0,
+                    human_review=HumanReview(
+                        requires_confirmation=True,
+                        confirmation_message="Generate a greeting?",
+                        on_reject=OnReject.cancel,
+                    ),
+                ),
+                Step(name="Report", executor=report),
+            ],
+        )
+        events = workflow.run(
+            "Write a welcome message for a new volunteer.",
+            stream=True,
+            stream_events=True,
+        )
+        result = read_stream(workflow, events)
+        if result.is_paused:
+            if not result.step_requirements:
+                raise RuntimeError("Missing review requirement.")
+            active = result.step_requirements[-1]
+            print(active.confirmation_message)
+            if input("Proceed? [y/N] ").strip().lower() in {"y", "yes"}:
+                active.confirm()
+            else:
+                active.reject()
+            events = workflow.continue_run(result, stream=True, stream_events=True)
+            result = read_stream(workflow, events)
+        if result.is_cancelled:
+            print("Greeting cancelled.")
+        else:
+            result.raise_for_status()
+            print(result.content)
