@@ -2,6 +2,156 @@
 
 Examples for using and creating tools in Agno.
 
+## Read from connected services and review outgoing actions
+
+Use test accounts. The examples with `openai` require `OPENAI_API_KEY`, can incur model charges and send tool results to the model. The mail and x402scan examples run locally by default. Review each example’s permissions before connecting it to a service.
+
+### [Atomic Mail Workflow](atomic_mail_tools.py)
+
+Check a workshop inbox and stop on the first failed step. The default shows how to start. Set `ATOMIC_MAIL_CREDENTIALS_DIR` to a private directory outside the repository. Add `--register your-unique-name` to provision an inbox and store its API key. Use a unique username of 5–21 characters. Registration can use substantial CPU. Run again with the same name to see the inbox reused and the count of up to five messages. Adding `--send you@example.com` also sends a real reminder. Replace the address with your own test recipient. Each step has `HumanReview(on_error="fail")` so a failed registration or read stops delivery.
+
+```bash
+uv pip install agno httpx
+python cookbook/91_tools/atomic_mail_tools.py
+```
+
+### [Discord Tools](discord_tools.py)
+
+Read a Discord channel topic without reading message history. Set `DISCORD_BOT_TOKEN` and `DISCORD_CHANNEL_ID` for a test channel the bot can view. The agent sees only `get_channel_info`. Look for the name and topic. Try a channel without a topic. The bot needs no send or delete permission.
+
+```bash
+uv pip install agno requests openai
+python cookbook/91_tools/discord_tools.py
+```
+
+### [Email Tools](email_tools.py)
+
+Preview a workshop reminder before sending it through Gmail. Run without credentials to preview the subject and body. Set `RECEIVER_EMAIL`, `SENDER_NAME`, `SENDER_EMAIL` and `GMAIL_APP_PASSWORD` to deliver through a Gmail account that supports app passwords. Review the destination and text, then add `--send` to send one real email. Change the workshop time and compare the preview.
+
+```bash
+uv pip install agno
+python cookbook/91_tools/email_tools.py
+```
+
+### [Google Drive](google_drive.py)
+
+Find the five most recently edited spreadsheets by their metadata. Enable the Drive API. Use `GOOGLE_SERVICE_ACCOUNT_FILE` with access to sample files, or put OAuth client credentials in `~/.agno-google/credentials.json`. Interactive consent can cache `drive-token.json` there. Keep credential and token files private. Only `search_files` is exposed. Check the modification dates, then change the MIME type to `application/vnd.google-apps.document` to find documents.
+
+```bash
+uv pip install agno openai google-api-python-client google-auth-httplib2 google-auth-oauthlib
+python cookbook/91_tools/google_drive.py
+```
+
+### [Google Sheets Tools](googlesheets_tools.py)
+
+Count majors in ten rows of a sample spreadsheet. Enable the Sheets API. Use `GOOGLE_SERVICE_ACCOUNT_FILE` or an OAuth client file named `~/.agno-google/credentials.json`. Interactive consent can cache `sheets-token.json` there. Keep both files private. The sample ID is the part of the URL between `/d/` and the next slash. Column E holds majors. Compare the counts with `Class Data!E1:E11`, then switch to column D and ask about home states.
+
+```bash
+uv pip install agno openai google-api-python-client google-auth-httplib2 google-auth-oauthlib
+python cookbook/91_tools/googlesheets_tools.py
+```
+
+### [Salesforce](salesforce_tools.py)
+
+Inspect Contact field requirements without querying customer records. Set `SALESFORCE_USERNAME`, `SALESFORCE_PASSWORD` and `SALESFORCE_SECURITY_TOKEN` for a test org. Set `SALESFORCE_DOMAIN` to `test` for sandbox login. If SOAP login is disabled, pass `instance_url` and `session_id` from an authorized session to the constructor. The agent can only describe schema. Check how many fields were returned out of the total. The default cap is 100. Try another object or raise `max_fields` if the answer is partial. Field flags alone cannot capture all validation rules.
+
+```bash
+uv pip install agno openai simple-salesforce
+python cookbook/91_tools/salesforce_tools.py
+```
+
+### [Shopify](shopify_tools.py)
+
+Rank products by units in a sample of paid orders. Set `SHOPIFY_SHOP_NAME` to the store subdomain and `SHOPIFY_ACCESS_TOKEN` to a test shop token with `read_orders` and `read_products` access. Use the access token, never the app secret. The tool samples up to 250 paid orders and 100 line items per order, skipping variants without a product. Its value is original unit price times quantity, before discounts. Compare units over a shorter window by changing 29 to 6. Treat these figures as a sample.
+
+```bash
+uv pip install agno openai httpx
+python cookbook/91_tools/shopify_tools.py
+```
+
+### [Telegram](telegram_tools.py)
+
+Check the type and title of your bot’s configured chat. Set `TELEGRAM_TOKEN` and `TELEGRAM_CHAT_ID` for a demo bot and chat. The agent has only `get_chat`. Check the returned type and compare it with another test chat. Telegram may include personal details in metadata sent to the model even when the answer omits them.
+
+```bash
+uv pip install agno openai pyTelegramBotAPI
+python cookbook/91_tools/telegram_tools.py
+```
+
+### [Webex](webex_tools.py)
+
+Find group spaces visible to a Webex bot. Set `WEBEX_ACCESS_TOKEN` for a test bot already added to a space. The agent lists spaces without posting. Compare the group titles and read-only flags with what the bot can see. Change the prompt and instructions to show only read-only group spaces.
+
+```bash
+uv pip install agno openai webexpythonsdk
+python cookbook/91_tools/webex_tools.py
+```
+
+### [x402scan MCP Tools](x402scan_mcp_tools.py)
+
+List the tools advertised by an installed x402scan MCP server. The default prints a startup notice. To inspect a trusted local installation of `@x402scan/mcp`, use Node.js and npm from that project and add `--connect`. Server startup may create a local wallet. Use a separate unfunded profile. Compare the count with the sorted function names. The script never calls a listed tool or hands payment access to a model.
+
+```bash
+uv pip install agno mcp
+python cookbook/91_tools/x402scan_mcp_tools.py
+```
+
+### [Zep](zep_tools.py)
+
+Recall a workshop preference from the same thread in two runs. Use `ZEP_API_KEY` for a test project and replace `demo-user demo-thread` with a dedicated pair of IDs. Connecting can create the user and thread, even without `--save`. Each `--save` appends one persistent sample preference. Repeat without `--save` and add `--use-async` to compare recall. The model receives the thread messages as context and has no Zep tools. This example uses the 3.30.0 thread API. The 4.x client uses different identifiers.
+
+```bash
+uv pip install agno openai zep-cloud==3.30.0
+python cookbook/91_tools/zep_tools.py demo-user demo-thread --save
+```
+
+## Review a tool's permissions
+
+Run from the repository root with Agno installed. Only the Airflow and shell lessons use an OpenAI model. Set `OPENAI_API_KEY` for them. They send sample file content or names to OpenAI and may incur charges. Use disposable accounts and trusted service endpoints for remote examples.
+
+| Example | Additional packages | What to try |
+| --- | --- | --- |
+| [Airflow](airflow_tools.py) | `openai` | Python saves a DAG in a temporary directory. The agent can only read. Check the schedule and task order. No Airflow installation is needed. |
+| [Shell](shell_tools.py) | `openai sqlalchemy` | On macOS or Linux, approve a fixed `/bin/ls -1` in a temporary folder or press Enter to decline. Look for `report.txt` on approval. The working directory alone cannot restrict a command. |
+| [AWS Lambda](aws_lambda_tools.py) | `boto3` | Configure a profile with `lambda:ListFunctions`. Inspect one page of names in `us-east-1`, or choose `--region eu-west-1`. Invocation is disabled. |
+| [Docker](docker_tools.py) | `docker` | Use a trusted test daemon. Compare running counts with `--all`. The toolkit connects to a local socket with your permissions. |
+| [Web browser](webbrowser_tools.py) | `ddgs` for search | Preview the fixed MCP introduction. Try `--search` for related results. Only `--open tab` or `--open window` requests a desktop browser, always for the fixed URL. |
+| [Local Python](python_tools.py) | None | Review the Fibonacci loop before adding `--run`. It runs with your process permissions. Never pass untrusted source. |
+| [Browserbase](browserbase_tools.py) | `browserbase playwright` | Set `BROWSERBASE_API_KEY` and `BROWSERBASE_PROJECT_ID`. Use `--run` to read two public pages in one hosted browser. The script disconnects in a finally block. |
+| [Daytona](daytona_tools.py) | `"daytona<1"` | Set `DAYTONA_API_KEY`. Use `--run` to sort numbers in a new JavaScript sandbox. Auto-stop leaves the sandbox in your account. Review its ID and remove the example resource when done. |
+| [E2B](e2b_tools.py) | `e2b-code-interpreter` with `Sandbox.create` | Set `E2B_API_KEY`. Use `--run` to return a sequence, sum and mean from a new Python sandbox. |
+| [Superserve](superserve_tools.py) | `superserve` | Set `SUPERSERVE_API_KEY`. Use `--run` to inspect stdout and the exit status of the same calculation in a new microVM. |
+
+Browserbase and the hosted code examples preview their inputs by default. Remote runs can incur charges. E2B and Superserve request shutdown in a finally block. Check your provider for remaining resources if a run is interrupted.
+
+```bash
+python cookbook/91_tools/airflow_tools.py
+python cookbook/91_tools/aws_lambda_tools.py
+python cookbook/91_tools/browserbase_tools.py
+python cookbook/91_tools/daytona_tools.py
+python cookbook/91_tools/docker_tools.py
+python cookbook/91_tools/e2b_tools.py
+python cookbook/91_tools/python_tools.py
+python cookbook/91_tools/shell_tools.py
+python cookbook/91_tools/superserve_tools.py
+python cookbook/91_tools/webbrowser_tools.py
+```
+
+## Choose a media task
+
+Install `agno openai` and the extra packages below. Set `OPENAI_API_KEY` and the provider key privately. Each command uses paid services. Run one from the repository root. The generation examples request one tool call. Check with the provider before retrying a timed-out job.
+
+The URL examples leave files with the provider. Treat returned links as private. Nano Banana and GPT Image write new files to your temporary directory. Delete them when finished.
+
+- [Luma](lumalabs_tools.py) needs `lumaai` and `LUMAAI_API_KEY`. Print the video URL. Add `--start` and optionally `--end` with public HTTPS image URLs you control to send those keyframes to Luma. Run `python cookbook/91_tools/lumalabs_tools.py`.
+- [MiniMax](minimax_tools.py) needs `httpx` and `MINIMAX_API_KEY`. Look for the H3 video URL. Set `region` to match your account. Try asking for a vertical clip. Run `python cookbook/91_tools/minimax_tools.py`.
+- [MLX Whisper](mlx_transcribe_tools.py) needs `mlx-whisper`. Use an Apple silicon Mac with `ffmpeg` and replace the path with an MP3, WAV or M4A you can share as text. MLX may download weights on first use. The transcript goes to OpenAI for a summary by topic. Run `python cookbook/91_tools/mlx_transcribe_tools.py ./talk.wav`.
+- [ModelsLab](models_lab_tools.py) needs `requests` and `MODELS_LAB_API_KEY`. Check the MP4 URL and any wait estimate. Try `png` for a Flux image or `wav` for a sound effect. A future link can point to a pending job. Run `python cookbook/91_tools/models_lab_tools.py mp4`.
+- [Nano Banana](nano_banana_tools.py) needs `google-genai Pillow` and `GOOGLE_API_KEY`. Look for a new image path. Try `--ratio 2:3` or add `--reference ./scene.png` to share one local PNG with Google. Run `python cookbook/91_tools/nano_banana_tools.py`.
+- [GPT Image](openai_image_tools.py) uses the OpenAI key alone. Check the saved path. Try `panorama` for high quality or `icons` for two images in one request. Run `python cookbook/91_tools/openai_image_tools.py cafe`.
+- [Replicate](replicate_tools.py) needs `replicate` and `REPLICATE_API_TOKEN`. Check the image URL. Change `image` to `video` for MiniMax or `hunyuan` for the pinned HunyuanVideo version. The same token configures both toolkit and SDK. Run `python cookbook/91_tools/replicate_tools.py image`.
+- [WaveSpeed](wavespeed_tools.py) needs `wavespeed` and `WAVESPEED_API_KEY`. Look for a Seedream image URL. Add `--video` to choose Seedance. Run `python cookbook/91_tools/wavespeed_tools.py`.
+
 ## Check access before using a tool
 
 Run the first three examples locally without any service credentials. Cartesia makes paid requests.

@@ -1,5 +1,291 @@
 # Test Log
 
+## 2026-12-25 · Messaging, spreadsheets, commerce and memory
+
+Offline checks in both development and demo Python with simulated service and model responses. Development used optional packages from demo. Both used the cached Zep 3.30.0 client. No real accounts or providers were contacted.
+
+### atomic_mail_tools.py
+
+**Status:** PASS (offline)
+
+**Description:** `python cookbook/91_tools/atomic_mail_tools.py` — Check a workshop inbox and stop on the first failed step.
+
+**Result:** Preview and missing arguments left registration untouched. Simulated registration, reuse and delivery preserved the recipient. Forced failures at each step stopped the workflow before any later action. No credentials were created.
+
+---
+
+### discord_tools.py
+
+**Status:** PASS (offline)
+
+**Description:** `python cookbook/91_tools/discord_tools.py` — Read a Discord channel topic without reading message history.
+
+**Result:** The agent exposed only `get_channel_info`. One simulated GET returned the channel topic. A malformed ID stopped before the request.
+
+---
+
+### email_tools.py
+
+**Status:** PASS (offline)
+
+**Description:** `python cookbook/91_tools/email_tools.py` — Preview a workshop reminder before sending it through Gmail.
+
+**Result:** The preview skipped SMTP. The explicit send passed one message to a simulated Gmail connection with the expected recipient and body. An empty app password stopped delivery.
+
+---
+
+### google_drive.py
+
+**Status:** PASS (offline)
+
+**Description:** `python cookbook/91_tools/google_drive.py` — Find the five most recently edited spreadsheets by their metadata.
+
+**Result:** The agent exposed only search. A simulated ten-result request was capped at five, excluded trash and returned file metadata. Read-only scope and the separate Drive token path were verified.
+
+---
+
+### googlesheets_tools.py
+
+**Status:** PASS (offline)
+
+**Description:** `python cookbook/91_tools/googlesheets_tools.py` — Count majors in ten rows of a sample spreadsheet.
+
+**Result:** Only `read_sheet` was exposed. The configured spreadsheet ID and range took precedence over different simulated tool arguments. Verified the read-only scope and separate Sheets token path.
+
+---
+
+### salesforce_tools.py
+
+**Status:** PASS (offline)
+
+**Description:** `python cookbook/91_tools/salesforce_tools.py` — Inspect Contact field requirements without querying customer records.
+
+**Result:** Only `describe_object` reached the model. A simulated Contact schema with a required field was passed back through the agent. No customer records were requested.
+
+---
+
+### shopify_tools.py
+
+**Status:** PASS (offline)
+
+**Description:** `python cookbook/91_tools/shopify_tools.py` — Rank products by units in a sample of paid orders.
+
+**Result:** Only the top-selling products function was available. The GraphQL fixture received the date bound. Three units at 5.25 produced an original-price value of 15.75.
+
+---
+
+### telegram_tools.py
+
+**Status:** PASS (offline)
+
+**Description:** `python cookbook/91_tools/telegram_tools.py` — Check the type and title of your bot’s configured chat.
+
+**Result:** A simulated group lookup returned the chat title. The agent received only `get_chat` and made one bot call.
+
+---
+
+### webex_tools.py
+
+**Status:** PASS (offline)
+
+**Description:** `python cookbook/91_tools/webex_tools.py` — Find group spaces visible to a Webex bot.
+
+**Result:** Only `list_rooms` was available. The agent made one simulated room listing and received a read-only group space.
+
+---
+
+### x402scan_mcp_tools.py
+
+**Status:** PASS (offline)
+
+**Description:** `python cookbook/91_tools/x402scan_mcp_tools.py` — List the tools advertised by an installed x402scan MCP server.
+
+**Result:** The default started no process. A simulated session received `npx --no-install @x402scan/mcp` and listed two names in order without invoking either. No server, wallet or payment service was used.
+
+---
+
+### zep_tools.py
+
+**Status:** PASS (offline)
+
+**Description:** `python cookbook/91_tools/zep_tools.py demo-user demo-thread --save` — Recall a workshop preference from the same thread in two runs.
+
+**Result:** Both sync and async paths used the 3.30.0 thread signatures. Each saved only when requested, supplied the simulated messages to the agent without tools and stopped before calling the model on a read error.
+
+---
+
+## Execution and permissions · 25 December 2026
+
+Both interpreters ran with synthetic service and model responses. Optional dependencies came from demo packages and locally cached Python wheels. E2B used a recording SDK substitute. No live provider, browser, container or host command was exercised.
+
+### cookbook/91_tools/airflow_tools.py
+
+**Status:** PASS (offline, 2026-12-25)
+
+**Description:** Saved a sample DAG in a new temporary directory and exercised the read-only agent through intercepted OpenAI requests. Checked the complete DAG text, skipped reads, error handling and cleanup. Airflow never ran.
+
+**Result:** Passed in development and demo using temporary state with outgoing connections blocked.
+
+---
+
+### cookbook/91_tools/aws_lambda_tools.py
+
+**Status:** PASS (offline, 2026-12-25)
+
+**Description:** Checked the region, function names, empty listing, error handling and client closure using a recording boto3 client. No Lambda function ran.
+
+**Result:** Passed in development and demo using temporary state with outgoing connections blocked.
+
+---
+
+### cookbook/91_tools/browserbase_tools.py
+
+**Status:** PASS (offline, 2026-12-25)
+
+**Description:** Simulated the remote session and both page visits through Browserbase and Playwright fixtures. Checked text extraction, truncation, empty content, failed navigation and cleanup. No browser launched.
+
+**Result:** Passed in development and demo using temporary state with outgoing connections blocked.
+
+---
+
+### cookbook/91_tools/daytona_tools.py
+
+**Status:** PASS (offline, 2026-12-25)
+
+**Description:** Checked preview mode and intercepted the creation of a private JavaScript sandbox. Verified the fixed numeric sort, TLS setting, inactivity timeout, returned ID and simulated failure. No sandbox was created.
+
+**Result:** Passed in development and demo using temporary state with outgoing connections blocked.
+
+---
+
+### cookbook/91_tools/docker_tools.py
+
+**Status:** PASS (offline, 2026-12-25)
+
+**Description:** Replaced the Docker connection with a fixture. Checked the running-only and all-container counts, an empty daemon, errors and client closure. No labels, ports or container names reached the output.
+
+**Result:** Passed in development and demo using temporary state with outgoing connections blocked.
+
+---
+
+### cookbook/91_tools/e2b_tools.py
+
+**Status:** PASS (offline, 2026-12-25)
+
+**Description:** Used a simulated E2B SDK with the real Agno toolkit. Checked preview mode, the fixed expression, response handling and shutdown after success or failure, including a failed shutdown. No sandbox was created.
+
+**Result:** Passed in development and demo using temporary state with outgoing connections blocked.
+
+---
+
+### cookbook/91_tools/python_tools.py
+
+**Status:** PASS (offline, 2026-12-25)
+
+**Description:** Intercepted the execution step in PythonTools. Checked the fixed loop, returned list, preview and failure handling. The sample source was never executed.
+
+**Result:** Passed in development and demo using temporary state with outgoing connections blocked.
+
+---
+
+### cookbook/91_tools/shell_tools.py
+
+**Status:** PASS (offline, 2026-12-25)
+
+**Description:** Exercised approval, rejection, a skipped request and failures with real in-memory SQLite state, intercepted OpenAI responses and a simulated ShellTools command. Only approval requested the fixed directory listing. No process ran for the tool.
+
+**Result:** Passed in development and demo using temporary state with outgoing connections blocked.
+
+---
+
+### cookbook/91_tools/superserve_tools.py
+
+**Status:** PASS (offline, 2026-12-25)
+
+**Description:** Verified the Superserve SDK call signature, temporary script path, timeout, deletion policy, exit status and shutdown using simulated VM operations. No files or commands reached a VM.
+
+**Result:** Passed in development and demo using temporary state with outgoing connections blocked.
+
+---
+
+### cookbook/91_tools/webbrowser_tools.py
+
+**Status:** PASS (offline, 2026-12-25)
+
+**Description:** Intercepted both browser request modes and DuckDuckGo searches. Checked that an unrelated search result was displayed without opening it, along with empty and failed searches. No pages were opened.
+
+**Result:** Passed in development and demo using temporary state with outgoing connections blocked.
+
+---
+
+## Media tool examples, 2026-12-25
+
+Both development and demo Python passed eight silent imports and 75 offline cases each. The commands below identify the entry points. Tests used isolated temporary files, intercepted OpenAI responses and simulated provider results. Seven generation scripts rejected missing credentials, missing artifacts, provider failures and direct replies without artifacts. A duplicate tool request ran the operation once. The MLX script tested transcript handling separately. Four more cases per environment used cached Luma and WaveSpeed clients with simulated requests. No live services, generation, media processing, playback, uploads or downloads. Provider availability and media quality remain unverified.
+
+### lumalabs_tools.py
+
+**Status** PASS offline
+
+`python cookbook/91_tools/lumalabs_tools.py`
+
+Verified text, one and two keyframes, caller-only URLs, `ray-2`, rejection of invalid combinations and URLs, a failed job and a video URL. Repeated text and two-keyframe paths with Luma 1.21.0 against intercepted HTTP.
+
+### minimax_tools.py
+
+**Status** PASS offline
+
+`python cookbook/91_tools/minimax_tools.py`
+
+Verified H3 submission, task ID polling, the video URL, cancellation and a completed task with no URL. No actual wait or job.
+
+### mlx_transcribe_tools.py
+
+**Status** PASS offline
+
+`python cookbook/91_tools/mlx_transcribe_tools.py ./talk.wav`
+
+The MLX stand-in received only the chosen path. The summarizer received its text. Missing files, a directory, empty text and transcription errors stopped before OpenAI. No real MLX, model download or audio processing.
+
+### models_lab_tools.py
+
+**Status** PASS offline
+
+`python cookbook/91_tools/models_lab_tools.py mp4`
+
+Checked MP4 future and immediate links, ETA handling, Flux PNG, WAV audio and empty output. The script leaves downloads and readiness checks to the caller.
+
+### nano_banana_tools.py
+
+**Status** PASS offline
+
+`python cookbook/91_tools/nano_banana_tools.py`
+
+Checked three ratios, PNG and JPEG branches, rejected a non-PNG path and passed only the selected reference to the Google stand-in. Placeholder bytes went to fresh paths through a simulated image codec.
+
+### openai_image_tools.py
+
+**Status** PASS offline
+
+`python cookbook/91_tools/openai_image_tools.py cafe`
+
+Checked the image-only tool, panorama settings, two-icon output, incomplete results and fresh PNG and WebP paths with inert bytes.
+
+### replicate_tools.py
+
+**Status** PASS offline
+
+`python cookbook/91_tools/replicate_tools.py image`
+
+Verified all three model IDs, single and list outputs, image and video URLs, unsupported extensions and mismatched media types with an SDK stand-in.
+
+### wavespeed_tools.py
+
+**Status** PASS offline
+
+`python cookbook/91_tools/wavespeed_tools.py`
+
+Verified the prompt-only tool and caller-selected image and video models. Checked empty output and repeated both routes with WaveSpeed 2.0.3 and simulated submission and polling.
+
 ## 25 December 2026 · Offline checks
 
 Development and demo used temporary state with external connections blocked. Provider responses, where needed, were simulated. Development used the optional Cartesia, OpenCV and web3 packages from the demo environment.
