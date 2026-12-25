@@ -1,118 +1,64 @@
-"""
-Tool Call Compression With Manager
-==================================
+"""Compare a tool count threshold with a token threshold on a purchasing team."""
 
-Demonstrates custom tool result compression using CompressionManager.
-"""
-
-from textwrap import dedent
+from argparse import ArgumentParser
+from typing import Literal
 
 from agno.agent import Agent
 from agno.compression.manager import CompressionManager
-from agno.db.sqlite import SqliteDb
 from agno.models.openai import OpenAIResponses
 from agno.team import Team
-from agno.tools.websearch import WebSearchTools
 
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-compression_prompt = """
-    You are a compression expert. Your goal is to compress web search results for a competitive intelligence analyst.
 
-    YOUR GOAL: Extract only actionable competitive insights while being extremely concise.
+def quote(vendor: Literal["Atlas", "Beacon"]) -> str:
+    """Read a fictional vendor's monthly quote for ten seats."""
+    if vendor == "Atlas":
+        return "Atlas quoted $40 on May 3. The quote includes training and onboarding."
+    return "Beacon quoted $35 on May 8. Training and onboarding cost another $20."
 
-    MUST PRESERVE:
-    - Competitor names and specific actions (product launches, partnerships, acquisitions, pricing changes)
-    - Exact numbers (revenue, market share, growth rates, pricing, headcount)
-    - Precise dates (announcement dates, launch dates, deal dates)
-    - Direct quotes from executives or official statements
-    - Funding rounds and valuations
 
-    MUST REMOVE:
-    - Company history and background information
-    - General industry trends (unless competitor-specific)
-    - Analyst opinions and speculation (keep only facts)
-    - Detailed product descriptions (keep only key differentiators and pricing)
-    - Marketing fluff and promotional language
-
-    OUTPUT FORMAT:
-    Return a bullet-point list where each line follows this format:
-    "[Company Name] - [Date]: [Action/Event] ([Key Numbers/Details])"
-
-    Keep it under 200 words total. Be ruthlessly concise. Facts only.
-
-    Example:
-    - Acme Corp - Mar 15, 2024: Launched AcmeGPT at $99/user/month, targeting enterprise market
-    - TechCo - Feb 10, 2024: Acquired DataStart for $150M, gaining 500 enterprise customers
-"""
-
-compression_manager = CompressionManager(
-    model=OpenAIResponses(id="gpt-5.2"),
-    compress_tool_results_limit=2,  # Keep only last 2 tool call results uncompressed
-    compress_tool_call_instructions=compression_prompt,
-)
-
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
-tech_researcher = Agent(
-    name="Alex",
-    role="Technology Researcher",
-    model=OpenAIResponses(id="gpt-5.2"),
-    instructions=dedent("""
-        You specialize in technology and AI research.
-        - Focus on latest developments, trends, and breakthroughs
-        - Provide concise, data-driven insights
-        - Cite your sources
-    """).strip(),
-)
-
-business_analyst = Agent(
-    name="Sarah",
-    role="Business Analyst",
-    model=OpenAIResponses(id="gpt-5.2"),
-    instructions=dedent("""
-        You specialize in business and market analysis.
-        - Focus on companies, markets, and economic trends
-        - Provide actionable business insights
-        - Include relevant data and statistics
-    """).strip(),
-)
-
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
-research_team = Team(
-    name="Research Team",
-    model=OpenAIResponses(id="gpt-5.2"),
-    members=[tech_researcher, business_analyst],
-    tools=[WebSearchTools()],  # Team uses DuckDuckGo for research
-    description="Research team that investigates topics and provides analysis.",
-    instructions=dedent("""
-        You are a research coordinator that investigates topics comprehensively.
-
-        Your Process:
-        1. Use DuckDuckGo to search for a lot of information on the topic.
-        2. Delegate detailed analysis to the appropriate specialist
-        3. Synthesize research findings with specialist insights
-
-        Guidelines:
-        - Always start with web research using your DuckDuckGo tools. Try to get as much information as possible.
-        - Choose the right specialist based on the topic (tech vs business)
-        - Combine your research with specialist analysis
-        - Provide comprehensive, well-sourced responses
-    """).strip(),
-    db=SqliteDb(db_file="tmp/research_team.db"),
-    show_members_responses=True,
-    compression_manager=compression_manager,
-)
-
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    research_team.print_response(
-        "What are the latest developments in AI agents? Which companies dominate the market? Find the latest news and reports on the companies.",
-        stream=True,
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--tokens", action="store_true", help="Trigger at a low token estimate."
     )
+    args = parser.parse_args()
+    by_count = not args.tokens
+    manager = CompressionManager(
+        model=OpenAIResponses(id="gpt-5.4-mini"),
+        compress_tool_results_limit=2 if by_count else None,
+        compress_token_limit=None if by_count else 100,
+        compress_tool_call_instructions="""\
+Keep the vendor, date, price, added fees and any cost calculation.
+Omit promotional details. Use one short line per finding.
+""",
+    )
+    analyst = Agent(
+        name="Analyst",
+        model="openai:gpt-6.1-terra",
+        role="Calculate first-month costs from both quotes, including any setup fees.",
+    )
+    team = Team(
+        model="openai:gpt-6.1-terra",
+        members=[analyst],
+        tools=[quote],
+        instructions="""\
+Call quote once for Atlas and once for Beacon.
+Give both quotes to Analyst. Use the calculation to recommend a vendor.
+""",
+        compression_manager=manager,
+    )
+
+    answer = team.run("Which quote costs less with training for the first month?")
+    answer.raise_for_status()
+    print(answer.content)
+    if manager and manager.stats.get("tool_results_compressed"):
+        print("Results compressed:", manager.stats["tool_results_compressed"])
+        print(
+            "Characters before and after:",
+            manager.stats["original_size"],
+            manager.stats["compressed_size"],
+        )
+    else:
+        print(
+            "No results compressed. Check the number of tool calls and the threshold."
+        )

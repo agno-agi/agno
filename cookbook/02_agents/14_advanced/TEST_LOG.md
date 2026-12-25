@@ -1,5 +1,39 @@
 # Test Log -- 14_advanced
 
+## 25 December 2026 · Compression checks
+
+Development and demo interpreters ran these examples in isolated directories. Model and external service responses were simulated. No live provider behavior was tested.
+
+### tool_call_compression.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/02_agents/14_advanced/tool_call_compression.py` from the repository root.
+
+**Result:** All three tool results reached compression. The subsequent model request used a summary. With no calls the example printed the no-compression explanation.
+
+---
+
+### advanced_compression.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/02_agents/14_advanced/advanced_compression.py` from the repository root.
+
+**Result:** The low token threshold compressed three notes. With --count, the manager summarized two notes and left the third uncompressed. Both no-tool controls printed the explanation.
+
+---
+
+### compression_events.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/02_agents/14_advanced/compression_events.py` from the repository root.
+
+**Result:** The async stream emitted a compression event with three results and character counts, then the final answer. A no-tool response reported the missing event.
+
+---
+
 ## 25 December 2026 · Local execution
 
 Development and demo interpreters ran these examples in isolated directories. Model and external service responses were simulated. No live provider behavior was tested.

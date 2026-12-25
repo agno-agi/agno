@@ -1,81 +1,62 @@
-"""
-Compression Events
-=============================
-
-Test script to verify compression events are working correctly.
-"""
+"""Watch an asynchronous run compress tool results before its final answer."""
 
 import asyncio
+from typing import Literal
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
-from agno.run.agent import RunEvent
-from agno.tools.duckduckgo import DuckDuckGoTools
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-agent = Agent(
-    model=OpenAIResponses(id="gpt-5-mini"),
-    tools=[DuckDuckGoTools()],
-    description="Specialized in tracking competitor activities",
-    instructions="Use the search tools and always use the latest information and data.",
-    compress_tool_results=True,
+from agno.run.agent import (
+    CompressionCompletedEvent,
+    CompressionStartedEvent,
+    RunContentEvent,
+    RunErrorEvent,
 )
 
 
-async def main():
-    print("--- Running agent with compression events ---")
-
-    stream = agent.arun(
-        """
-        Research recent activities for these AI companies:
-        1. OpenAI - latest news
-        2. Anthropic - latest news
-        3. Google DeepMind - latest news
-        """,
-        stream=True,
-        stream_events=True,
+def release_note(product: Literal["Atlas", "Beacon", "Cedar"]) -> str:
+    """Read one announcement from a fictional release feed."""
+    notes = {
+        "Atlas": "On May 3, Atlas launched a $40 plan with 10 seats.",
+        "Beacon": "On May 8, Beacon cut its 10-seat plan from $50 to $35.",
+        "Cedar": "On May 9, Cedar added backups to its $45 plan for 10 seats.",
+    }
+    return notes[product] + (
+        " The launch post also included a company history, a thank-you to beta "
+        "testers and an invitation to the next community meetup."
     )
 
-    async for chunk in stream:
-        if chunk.event == RunEvent.run_started.value:
-            print(f"[RunStarted] model={chunk.model}")
 
-        elif chunk.event == RunEvent.model_request_started.value:
-            print(f"[ModelRequestStarted] model={chunk.model}")
+async def main() -> None:
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        tools=[release_note],
+        instructions="Read one release_note each for Atlas, Beacon and Cedar before answering.",
+        compress_tool_results=True,
+    )
 
-        elif chunk.event == RunEvent.model_request_completed.value:
+    compressed = False
+    async for event in agent.arun(
+        "Summarize the price changes in the three May releases.",
+        stream=True,
+        stream_events=True,
+    ):
+        if isinstance(event, CompressionStartedEvent):
+            print("Compressing the release notes...")
+        elif isinstance(event, CompressionCompletedEvent):
+            compressed = True
+            print("Results compressed:", event.tool_results_compressed)
             print(
-                f"[ModelRequestCompleted] tokens: in={chunk.input_tokens}, out={chunk.output_tokens}"
+                "Characters before and after:",
+                event.original_size,
+                event.compressed_size,
             )
-
-        elif chunk.event == RunEvent.tool_call_started.value:
-            print(f"[ToolCallStarted] {chunk.tool.tool_name}")
-
-        elif chunk.event == RunEvent.tool_call_completed.value:
-            print(f"[ToolCallCompleted] {chunk.tool.tool_name}")
-
-        elif chunk.event == RunEvent.compression_started.value:
-            print("[CompressionStarted]")
-
-        elif chunk.event == RunEvent.compression_completed.value:
-            print(
-                f"[CompressionCompleted] compressed={chunk.tool_results_compressed} results"
-            )
-            print(
-                f"  Original: {chunk.original_size} chars -> Compressed: {chunk.compressed_size} chars"
-            )
-            if chunk.original_size and chunk.compressed_size:
-                ratio = (1 - chunk.compressed_size / chunk.original_size) * 100
-                print(f"  Compression ratio: {ratio:.1f}% reduction")
-
-        elif chunk.event == RunEvent.run_completed.value:
-            print("[RunCompleted]")
+        elif isinstance(event, RunContentEvent) and event.content:
+            print(event.content, end="", flush=True)
+        elif isinstance(event, RunErrorEvent):
+            raise RuntimeError(event.content)
+    print()
+    if not compressed:
+        print("No compression event. Check how many notes the agent read.")
 
 
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
     asyncio.run(main())

@@ -32,6 +32,19 @@ Advanced examples covering caching, compression, concurrency, events, retries, d
 ## Run
 - `.venvs/demo/bin/python cookbook/02_agents/14_advanced/<file>.py`
 
+### Compress tool results
+
+Install `agno` and `openai` and set `OPENAI_API_KEY`. The release feed is fictional and local. The agent and compression model make paid requests. Run one command from the repository root.
+
+```bash
+python cookbook/02_agents/14_advanced/tool_call_compression.py
+python cookbook/02_agents/14_advanced/advanced_compression.py
+python cookbook/02_agents/14_advanced/advanced_compression.py --count
+python cookbook/02_agents/14_advanced/compression_events.py
+```
+
+Compare the prices with the three announcements. Look for the number of results summarized and their character counts. The custom manager uses a low token threshold. Add `--count` to trigger after two tool results instead. The asynchronous example prints the events during the run. If the model skips a lookup, the threshold may never be reached.
+
 ### Background runs and cancellation
 
 From the repository root, install the dependencies and set `OPENAI_API_KEY` in
