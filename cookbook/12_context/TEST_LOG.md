@@ -1,5 +1,49 @@
 # Context Cookbook Test Log
 
+## 25 December 2026 · Local execution
+
+Development and demo interpreters ran these examples in isolated directories. Model and external service responses were simulated. No live provider behavior was tested.
+
+### 06_mcp_server.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/12_context/06_mcp_server.py` from the repository root.
+
+**Result:** The local MCP session fixture exposed get_current_time directly to the agent. The Tokyo request reached it. A failed connection stopped before calling OpenAI. The uvx download was not tested.
+
+---
+
+### 02_web_exa_mcp.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/12_context/02_web_exa_mcp.py` from the repository root.
+
+**Result:** The agent called query_web, the provider used web_search_exa and the parent received a summary. The session was closed.
+
+---
+
+### 11_web_parallel_mcp.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/12_context/11_web_parallel_mcp.py` from the repository root.
+
+**Result:** The agent called query_web, the provider used web_search and the parent received a summary. The session was closed.
+
+---
+
+### 10_custom_provider.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/12_context/10_custom_provider.py` from the repository root.
+
+**Result:** The query tool returned the local return policy, shipping information and the no-match reply in three separate runs.
+
+---
+
 ## 2026-12-24 · Provider setup and optional writes
 
 All 28 scripts imported without credentials in both the development and demo environments. A second pass with an invalid service-account path and no delegated user also passed. Imports produced no output and left the temporary working directory empty.

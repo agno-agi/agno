@@ -162,6 +162,8 @@ The SDK examples need `exa-py` and `EXA_API_KEY` or `parallel-web` and `PARALLEL
 .venvs/demo/bin/python cookbook/12_context/11_web_parallel_mcp.py
 ```
 
+Use `agno[mcp]` and `openai`. Time queries use the server's tools directly. Change Tokyo to Rome and look for the local time. Web queries go through `query_web` and can make several paid OpenAI requests. Expect a release URL. The public search services also receive the query and can use your configured provider key.
+
 ### Read Slack and prepare a briefing
 
 Set `SLACK_BOT_TOKEN` and invite the bot to a test channel. Set `SLACK_READ_CHANNEL` to its name (default `#agents`). Leave `SLACK_WRITE_CHANNEL` unset for read-only tools. Setting it enables real posting in 05 and 12. Give the bot access to the destination channel before testing writes.

@@ -10,6 +10,7 @@ From the repository root, run [the demo setup script](../../scripts/demo_setup.s
 and set `OPENAI_API_KEY` for the OpenAI examples. Model calls can incur charges.
 Other providers have their own setup instructions.
 
+- [Context providers](context/) use a local refund policy and a read-only GitHub connection.
 - [SDK](sdk/) shows how to extract package versions, review an API change and follow a task across runs.
 - [Reasoning](reasoning/) covers native summaries, separate reasoning passes and research teams.
 - [Models](models/) covers model strings, response caching, Gemini image streams, search and PostgreSQL, two ways to get structured output from Mercury and how to reuse a Claude response. See the folder for provider keys.

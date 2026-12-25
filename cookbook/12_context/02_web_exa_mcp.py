@@ -1,25 +1,4 @@
-"""
-Web Context Provider with Exa's keyless MCP endpoint
-====================================================
-
-`ExaMCPBackend` speaks to Exa's public MCP server at
-https://mcp.exa.ai/mcp — keyless by default (rate-limited), keyed if
-`EXA_API_KEY` is set.
-
-Good first step for trying out web research with no signup. For
-higher throughput or once you have a key, prefer `ExaBackend` (direct
-SDK) in `02_web_exa.py`.
-
-Because the backend holds an MCP session, the cookbook explicitly
-brackets usage with `asetup()` / `aclose()`. In a real app those
-would normally be wired into the framework's lifespan hook.
-
-Requires:
-    OPENAI_API_KEY
-    (optional) EXA_API_KEY   raises the rate ceiling
-"""
-
-from __future__ import annotations
+"""Look up the latest stable CPython release with Exa's public MCP endpoint."""
 
 import asyncio
 
@@ -29,31 +8,22 @@ from agno.models.openai import OpenAIResponses
 
 
 async def main() -> None:
-    # ------------------------------------------------------------------
-    # Create the provider (unconnected)
-    # ------------------------------------------------------------------
     web = WebContextProvider(
-        backend=ExaMCPBackend(),  # reads EXA_API_KEY if present; works keyless otherwise
-        model=OpenAIResponses(id="gpt-5.6-luna"),
+        backend=ExaMCPBackend(),
+        model=OpenAIResponses(id="gpt-6.1-terra"),
     )
-
-    # ------------------------------------------------------------------
-    # Bracket with asetup / aclose so the MCP session lives on this task
-    # ------------------------------------------------------------------
-    await web.asetup()
     try:
-        print(f"\nweb.status() = {web.status()}\n")
-
+        await web.asetup()
         agent = Agent(
-            model=OpenAIResponses(id="gpt-5.4"),
+            model="openai:gpt-6.1-terra",
             tools=web.get_tools(),
-            instructions=web.instructions() + "\nAlways cite URLs inline.",
-            markdown=True,
+            instructions=web.instructions(),
         )
-
-        prompt = "What is the latest stable release of CPython? Cite the source."
-        print(f"> {prompt}\n")
-        await agent.aprint_response(prompt)
+        await agent.aprint_response(
+            "Use query_web to find the latest stable CPython release. "
+            "Cite the official release URL.",
+            stream=True,
+        )
     finally:
         await web.aclose()
 
