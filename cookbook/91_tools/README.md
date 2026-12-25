@@ -47,6 +47,38 @@ python cookbook/91_tools/tool_calls_accesing_agent.py --count 2
 
 See [tool hooks](tool_hooks/README.md) to observe individual calls or [advisor tools](advisor_tools/README.md) to ask another model for a review.
 
+## Read calendars, issues and tasks
+
+Pick one row and run its script from the repository root. Each example gives the model one read tool. Use a test account with access only to data you can share. A tool filter limits operations. The provider credentials determine which records the tool can access.
+
+Install `agno openai` and set `OPENAI_API_KEY` for all examples except Todoist, which uses `agno google-genai` and `GOOGLE_API_KEY`. Add the packages and environment variables in the table. Live runs send prompts and results to the model provider and can incur charges. Keep credentials in your environment and out of prompts.
+
+| Example | Additional packages | Environment | What to try |
+| --- | --- | --- | --- |
+| [Cal.com](calcom_tools.py) | `requests pytz` | `CALCOM_API_KEY`, numeric `CALCOM_EVENT_TYPE_ID` | Show upcoming bookings in New York time. The query covers the account's upcoming bookings, including titles and identifiers. |
+| [GitHub](github_tools.py) | `PyGithub` | `GITHUB_ACCESS_TOKEN` | Ask for five open pull requests from `agno-agi/agno`. Override with `--repo owner/repo`. For Enterprise, set `GITHUB_BASE_URL` to the trusted API URL ending in `/api/v3`. |
+| [GitLab](gitlab_tools.py) | `python-gitlab httpx` | `GITLAB_ACCESS_TOKEN` | Read one page of merge requests, including descriptions. Try `--async` or `--project group/project`. Set `GITLAB_BASE_URL` for a trusted self-managed instance. |
+| [Jira](jira_tools.py) | `jira` | `JIRA_SERVER_URL`, `JIRA_USERNAME`, `JIRA_TOKEN` | Pass a key such as `DEMO-42`. Draft a question from the issue type and summary. |
+| [Linear](linear_tools.py) | `requests` | `LINEAR_API_KEY` | Group one page of results by priority. The GraphQL request reads IDs, titles and priorities. |
+| [Redmine](redmine_tools.py) | `python-redmine` | `REDMINE_SERVER_URL`, `REDMINE_TOKEN` | Pass a numeric issue ID. Compare the status with the percent complete. For password authentication, unset the token and set `REDMINE_USERNAME` and `REDMINE_PASSWORD`. |
+| [Todoist](todoist_tools.py) | `todoist-api-python` | `TODOIST_API_TOKEN` | Pass a task ID. Gemini sees its title and due date, or an indication that it is unscheduled. |
+| [Trello](trello_tools.py) | `py-trello` | `TRELLO_API_KEY`, `TRELLO_API_SECRET`, `TRELLO_TOKEN` | Pass a board ID. The toolkit fetches cards for each list. The agent sees list names and counts. |
+| [Zendesk](zendesk_tools.py) | `requests` | `ZENDESK_COMPANY_NAME`, `ZENDESK_USERNAME`, `ZENDESK_PASSWORD` | Search Help Center article bodies. Use the subdomain alone, `you@example.com/token` as the username and an API token in the password variable. OAuth-only accounts need a different client. |
+
+For example, with the corresponding credentials set, choose one of these commands. Replace the sample issue key or ID with one from your test project.
+
+```bash
+python cookbook/91_tools/calcom_tools.py
+python cookbook/91_tools/github_tools.py --repo agno-agi/agno
+python cookbook/91_tools/gitlab_tools.py --async
+python cookbook/91_tools/jira_tools.py DEMO-42
+python cookbook/91_tools/linear_tools.py
+python cookbook/91_tools/redmine_tools.py 42
+python cookbook/91_tools/todoist_tools.py TASK_ID
+python cookbook/91_tools/trello_tools.py BOARD_ID
+python cookbook/91_tools/zendesk_tools.py
+```
+
 ## Explore market data
 
 Start with [two fictional closing prices](finance/06_custom_provider.py). The default command runs locally with `agno` and needs no credentials.

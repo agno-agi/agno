@@ -1,5 +1,23 @@
 # Test Log
 
+## 25 December 2026 · Read-only calendar, issue and task examples
+
+Both development and demo passed cold imports in empty directories and 64 offline scenarios each. Each agent exposed one read tool. Every example stopped on missing model credentials, missing provider configuration, a skipped lookup, a simulated provider failure and a simulated model error. Traffic was intercepted with synthetic data and outbound access blocked. Development loaded the GitHub, GitLab and Redmine packages from demo. Both loaded the cached Todoist SDK. Neither had the Jira or Trello SDK, so those two Agno adapters used stand-in clients. Live authentication, provider data, SDK compatibility for those two clients, answer quality and billing remain unverified.
+
+| Script under `cookbook/91_tools/` | Status | Observation |
+| --- | --- | --- |
+| [calcom_tools.py](calcom_tools.py) | PASS (offline) | A 17:30 UTC December booking reached the model as 12:30 EST. Checked an empty schedule and an invalid event type. |
+| [github_tools.py](github_tools.py) | PASS (offline) | PyGithub returned seven fixture pull requests. The agent received five. Also checked the Enterprise API URL and a different repository. |
+| [gitlab_tools.py](gitlab_tools.py) | PASS (offline) | The sync and async requests included the encoded project path, opened state and a five-item page. The async client closed. |
+| [jira_tools.py](jira_tools.py) | PASS (offline) | The adapter used the supplied key and token credentials with a stand-in client. The model received the issue summary without the reporter or description. |
+| [linear_tools.py](linear_tools.py) | PASS (offline) | Captured a GraphQL query filtering priority at most two. The issue title reached the model. |
+| [redmine_tools.py](redmine_tools.py) | PASS (offline) | Tested token and password authentication, an invalid ID and 55 percent progress. The request omitted journals and the model received no author or description. |
+| [todoist_tools.py](todoist_tools.py) | PASS (offline) | The Todoist 4.0.1 client decoded dated and unscheduled tasks. Only title and scheduling information reached the Gemini request. |
+| [trello_tools.py](trello_tools.py) | PASS (offline) | Stand-in board, list and card objects exercised counting, including empty lists and an empty board. Card text and list IDs stayed local. |
+| [zendesk_tools.py](zendesk_tools.py) | PASS (offline) | Checked the encoded article query, token authentication, HTML removal, invalid subdomain and missing username suffix. |
+
+---
+
 ## 25 December 2026 · Offline market data checks
 
 Run each example from the repository root with `python cookbook/91_tools/<filename>`. Both development and demo passed cold imports without credentials or files in the working directory. Tests used synthetic market data, dummy keys and blocked network access. All agent runs surfaced a simulated OpenAI error and a skipped lookup in separate checks. OpenBB used a substitute client. Yahoo Finance used synthetic ticker objects. Financial Datasets and Adanos used intercepted HTTP requests. Live provider access, billing, real responses and model answers remain unverified.
