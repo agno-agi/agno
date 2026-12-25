@@ -524,3 +524,13 @@ Ruff formatting, lint and import order, scoped mypy and the cookbook pattern che
 **Result:** The default card showed eight tools and the second exposed only ask_docs. Requests to run_agent and ask_docs each used the search fixture before returning a linked answer. The real upstream MCP connection was blocked offline, so card availability alone cannot confirm that search works.
 
 ---
+
+## 25 December 2026 · Local service checks
+
+### managed_access.py
+
+**Status:** PASS (local HTTP with SQLite substitute)
+
+**Description:** Exercised the default and `--directory` servers in development and demo Python with independent temporary SQLite databases, disposable RS256 tokens and a simulated OpenAI answer.
+
+**Result:** Both rejected anonymous requests. The runner completed a research run. The viewer listed agents but received 403 on a run and the user directory. The administrator listed both profiles. Reusing the demo subject as administrator stopped startup. The PostgreSQL connection argument was checked. No live database, issuer or model was used.

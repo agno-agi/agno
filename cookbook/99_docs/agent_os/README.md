@@ -661,3 +661,22 @@ Stop the server. Run it again to publish a single tool called `ask_docs`. It tak
 ```bash
 python cookbook/99_docs/agent_os/mcp_server.py --as-tool
 ```
+
+## Serve managed roles or a user directory
+
+[managed_access.py](managed_access.py) assigns roles in a dedicated test PostgreSQL database and records authorization decisions. Use a different empty database for each mode. Startup writes initial roles and, with `--directory`, sample profiles. Changes persist. Running the agent sends the prompt to OpenAI and can incur charges.
+
+Set `COOKBOOK_DB_URL` to a disposable `postgresql+psycopg://` URL. Use a test issuer and set `JWT_VERIFICATION_KEY` to its RS256 public key, `AGNO_ADMIN_SUBJECT` to a separate administrator subject and `OPENAI_API_KEY` for model requests. Use a test account with subject `user-123`. Keep any signing keys with your issuer.
+
+```bash
+uv pip install -e 'libs/agno[os]' openai 'psycopg[binary]' 'PyJWT[crypto]'
+python cookbook/99_docs/agent_os/managed_access.py
+```
+
+In a second terminal set `DEMO_TOKEN` to the sample user's token with audience `managed-roles-os`. The runner can read and run the research agent.
+
+```bash
+curl -fsS -H "Authorization: Bearer $DEMO_TOKEN" http://127.0.0.1:7777/agents
+```
+
+Stop with Ctrl+C. Point `COOKBOOK_DB_URL` at the other test database, add `--directory` and use a token with audience `managed-users-os`. The viewer can list agents but cannot run them. Compare the viewer's 403 on `/users` with the administrator's list of profiles.
