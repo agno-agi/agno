@@ -1,5 +1,18 @@
 # Test Log -- 02_input_output
 
+## 25 December 2026 · Agent guide checks
+
+The development and demo interpreters imported the listed scripts without credentials, stdout or working-directory changes. Tests ran in temporary directories with network access blocked and simulated provider replies. Live model behavior and external data remain unverified.
+
+| Script | Status | Offline result |
+| --- | --- | --- |
+| [followup_suggestions.py](followup_suggestions.py) | PASS (offline) | The second request included the prior answer and asked for three suggestions. The script printed them in order and rejected malformed suggestions. |
+| [followup_suggestions_streaming.py](followup_suggestions_streaming.py) | PASS (offline) | Observed the streamed answer, a separate follow-up request using `gpt-5-mini`, and three numbered suggestions from the completion event. Invalid suggestions failed visibly. |
+| [input_schema.py](input_schema.py) | PASS (offline) | Dictionary and model inputs sent the same research request. Three fixture titles reached the agent. Out-of-range counts in both modes failed before any requests. |
+| [output_schema.py](output_schema.py) | PASS (offline) | Verified the requested schema and parsed the printed news JSON. A malformed reply failed visibly. |
+| [output_model.py](output_model.py) | PASS (offline) | The output model received the pantry result and its own prompt. The primary model's final answer was excluded. A skipped pantry call failed visibly. |
+| [parser_model.py](parser_model.py) | PASS (offline) | The parser received the primary reply, extraction prompt and trip schema. Checked the park plan and rejection of invalid output. |
+
 **Tested:** 2026-02-13
 **Environment:** .venvs/demo/bin/python, pgvector: running
 

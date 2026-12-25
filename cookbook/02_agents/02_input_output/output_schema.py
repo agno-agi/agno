@@ -1,43 +1,26 @@
-"""
-Output Schema
-=============================
+"""Turn a short news bulletin into a typed summary."""
 
-Use `output_schema` to return structured data that matches a Pydantic model.
-"""
-
-from typing import List
-
-from agno.agent import Agent, RunOutput  # noqa
-from agno.models.openai import OpenAIResponses
+from agno.agent import Agent
 from pydantic import BaseModel, Field
-from rich.pretty import pprint  # noqa
 
 
 class BreakingNewsSummary(BaseModel):
-    topic: str = Field(..., description="The topic or region being summarized")
-    summary: str = Field(
-        ..., description="A concise summary of the latest developments"
-    )
-    key_updates: List[str] = Field(
-        ..., description="Important updates or headlines related to the topic"
-    )
-    overall_sentiment: str = Field(
-        ..., description="Overall tone of the news coverage, such as positive or mixed"
-    )
+    topic: str
+    summary: str = Field(description="One sentence about the main change")
+    key_updates: list[str] = Field(description="Facts reported in the bulletin")
+    overall_sentiment: str = Field(description="The tone of the coverage")
 
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-agent = Agent(
-    model=OpenAIResponses(id="gpt-5.2"),
-    description="You summarize current events into clean structured outputs.",
-    output_schema=BreakingNewsSummary,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    run: RunOutput = agent.run("Latest news from France?")
-    pprint(run.content)
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        output_schema=BreakingNewsSummary,
+    )
+    result = agent.run(
+        "Summarize only this sample bulletin. The city library will reopen on Monday. "
+        "It now has a reading room and will stay open until 8 pm on Fridays."
+    )
+    result.raise_for_status()
+    if not isinstance(result.content, BreakingNewsSummary):
+        raise RuntimeError("Expected a structured news summary.")
+    print(result.content.model_dump_json(indent=2))

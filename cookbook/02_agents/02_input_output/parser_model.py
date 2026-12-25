@@ -1,98 +1,27 @@
-"""
-Parser Model
-=============================
+"""Parse a written park guide into a typed trip plan with a second model."""
 
-Parser Model.
-"""
-
-import random
-from typing import List
-
-from agno.agent import Agent, RunOutput  # noqa
-from agno.models.openai import OpenAIResponses
+from agno.agent import Agent
 from pydantic import BaseModel, Field
-from rich.pretty import pprint  # noqa
 
 
 class NationalParkAdventure(BaseModel):
-    park_name: str = Field(..., description="Name of the national park")
-    best_season: str = Field(
-        ...,
-        description="Optimal time of year to visit this park (e.g., 'Late spring to early fall')",
+    park_name: str
+    signature_attractions: list[str] = Field(
+        description="Places mentioned in the guide"
     )
-    signature_attractions: List[str] = Field(
-        ...,
-        description="Must-see landmarks, viewpoints, or natural features in the park",
-    )
-    recommended_trails: List[str] = Field(
-        ...,
-        description="Top hiking trails with difficulty levels (e.g., 'Angel's Landing - Strenuous')",
-    )
-    wildlife_encounters: List[str] = Field(
-        ..., description="Animals visitors are likely to spot, with viewing tips"
-    )
-    photography_spots: List[str] = Field(
-        ...,
-        description="Best locations for capturing stunning photos, including sunrise/sunset spots",
-    )
-    camping_options: List[str] = Field(
-        ..., description="Available camping areas, from primitive to RV-friendly sites"
-    )
-    safety_warnings: List[str] = Field(
-        ..., description="Important safety considerations specific to this park"
-    )
-    hidden_gems: List[str] = Field(
-        ..., description="Lesser-known spots or experiences that most visitors miss"
-    )
-    difficulty_rating: int = Field(
-        ...,
-        ge=1,
-        le=5,
-        description="Overall park difficulty for average visitor (1=easy, 5=very challenging)",
-    )
-    estimated_days: int = Field(
-        ...,
-        ge=1,
-        le=14,
-        description="Recommended number of days to properly explore the park",
-    )
-    special_permits_needed: List[str] = Field(
-        default=[],
-        description="Any special permits or reservations required for certain activities",
-    )
+    estimated_days: int = Field(ge=1, le=14)
 
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-agent = Agent(
-    model=OpenAIResponses(id="gpt-5.2"),
-    description="You help people plan amazing national park adventures and provide detailed park guides.",
-    output_schema=NationalParkAdventure,
-    parser_model=OpenAIResponses(id="gpt-5.2"),
-)
-
-
-# Get the response in a variable
-national_parks = [
-    "Yellowstone National Park",
-    "Yosemite National Park",
-    "Grand Canyon National Park",
-    "Zion National Park",
-    "Grand Teton National Park",
-    "Rocky Mountain National Park",
-    "Acadia National Park",
-    "Mount Rainier National Park",
-    "Great Smoky Mountains National Park",
-    "Rocky National Park",
-]
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # Get the response in a variable
-    run: RunOutput = agent.run(
-        national_parks[random.randint(0, len(national_parks) - 1)]
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        instructions="Write a short travel guide in prose. Include the park name and trip length.",
+        output_schema=NationalParkAdventure,
+        parser_model="openai:gpt-5-mini",
+        parser_model_prompt="Extract the park, places and trip length from the guide. Use only details in the text.",
     )
-    pprint(run.content)
+    result = agent.run("Describe a two-day visit to Acadia National Park.")
+    result.raise_for_status()
+    if not isinstance(result.content, NationalParkAdventure):
+        raise RuntimeError("Expected a structured trip plan.")
+    print(result.content.model_dump_json(indent=2))
