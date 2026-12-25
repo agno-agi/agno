@@ -177,3 +177,13 @@ Example command `.venvs/demo/bin/python cookbook/05_agent_os/06_customize/cors_a
 **Result:** Anonymous and authenticated discovery returned 401 and 200. The allowed preflight succeeded, another origin received 400 and production disabled the docs and schema. A missing key prevented startup.
 
 ---
+
+### basic.py
+
+**Status:** PASS (local, 2026-12-25)
+
+**Description:** Check a FastAPI application alongside the AgentOS routes.
+
+**Result:** In-process requests returned the sample customers and the support agent configuration. The lifespan changed state from ready to stopped. Verified with the development and demo interpreters with external connections blocked.
+
+---

@@ -240,3 +240,23 @@ callable as asynchronous. Runs `a4aab34a-0b85-4a5c-8ad4-1b319d87b9eb` and
 - Targeted Ruff format and check, Python compilation, inventory parity, and
   `git diff --check` passed.
 - The legacy nested `factories/` curriculum was fully consumed or deleted.
+
+### 01_basic.py
+
+**Status:** PASS (local, 2026-12-25)
+
+**Description:** Call the registered agent for two sample users.
+
+**Result:** Each first prompt contained only the current caller's name. The local endpoint returned separate simulated replies. Verified with the development and demo interpreters with external connections blocked.
+
+---
+
+### 06_workflow_factory.py
+
+**Status:** PASS (local, 2026-12-25)
+
+**Description:** Call the two-step factory workflow for two sample users.
+
+**Result:** The two simulated drafts included the respective workspace names. Each editor received the corresponding draft and returned the expected final text. Verified with the development and demo interpreters with external connections blocked.
+
+---

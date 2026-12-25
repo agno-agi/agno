@@ -325,3 +325,23 @@ after a server restart. Anonymous requests and reuse after revocation returned
 **Result:** The deployment hook issued a credential, started and read a private workflow run, and rejected the revoked credential.
 
 ---
+
+### workflow_scopes.py
+
+**Status:** PASS (local, 2026-12-25)
+
+**Description:** Compare workflow discovery and execution with local development tokens.
+
+**Result:** The reader could list workflows but received 403 on execution. The runner received a formatted note from the local step. No model calls. Verified with the development and demo interpreters with external connections blocked.
+
+---
+
+### jwt_claims.py
+
+**Status:** PASS (local, 2026-12-25)
+
+**Description:** Read the profile endpoint with and without a local development token.
+
+**Result:** An anonymous request received 401. Verified sample claims placed the name in dependencies and organization in session state. Verified with the development and demo interpreters with external connections blocked.
+
+---
