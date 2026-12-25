@@ -1,76 +1,32 @@
-"""
-Manual Compaction
-=============================
-
-`agent.compact()` folds the conversation now, rather than waiting for it to reach
-`compact_at_tokens`. Useful at a natural seam: the end of a topic, or before handing
-the agent a long task.
-
-Compaction can legitimately decline - there may be nothing in front of the kept tail
-to fold yet - so this returns a result rather than raising, and the status says which
-case you hit:
-
-- `compacted`         - the fold happened; `record` carries the token counts
-- `not_worth_it`      - with `enforce_min_fold_ratio=True`: the span is too small to pay for its summary
-- `nothing_to_fold`   - the kept tail covers the whole conversation
-- `already_compacted` - a previous fold already covers everything foldable
-- `no_history`        - the session has no stored history yet
-- `not_enabled`       - compaction is not configured on this agent
-- `summary_failed`    - the summarizer returned nothing
-
-The same result is what the AgentOS route returns as JSON:
-
-    POST /agents/{agent_id}/sessions/{session_id}/compact
-"""
+"""Ask for two summaries in a row and compare the returned statuses."""
 
 from agno.agent import Agent
 from agno.compaction import Compaction
-from agno.db.postgres import PostgresDb
-from agno.models.openai import OpenAIResponses
+from agno.db.sqlite import SqliteDb
 
-# ---------------------------------------------------------------------------
-# Create Database
-# ---------------------------------------------------------------------------
-db_url = "postgresql+psycopg://ai:ai@localhost:5532/ai"
-db = PostgresDb(db_url=db_url)
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-agent = Agent(
-    model=OpenAIResponses(id="gpt-5.6-luna"),
-    db=db,
-    session_id="compaction_manual",
-    add_history_to_context=True,
-    # No automatic trigger at all: this session folds only when asked to, keeping the
-    # latest turn verbatim.
-    compaction=Compaction(compact_at_tokens=None, uncompacted_runs=1),
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    for question in [
-        "Explain database indexing in detail, with worked examples.",
-        "Explain B-tree indexes in depth and when they are the right choice.",
-        "Explain hash indexes and how they differ, in detail.",
-        "Explain covering indexes and index-only scans, in detail.",
-    ]:
-        agent.print_response(question)
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        db=SqliteDb(db_url="sqlite:///:memory:"),
+        add_history_to_context=True,
+        session_id="workshop",
+        compaction=Compaction(compact_at_tokens=None, uncompacted_runs=1),
+    )
+    for question in (
+        "Explain when a database index helps.",
+        "Now give an example where an index slows down a write.",
+    ):
+        reply = agent.run(question)
+        reply.raise_for_status()
+        print(reply.content)
 
-    # Fold at a seam of your choosing.
-    result = agent.compact(session_id="compaction_manual")
-    print(f"\nstatus : {result.status.value}")
-    print(f"message: {result.message}")
-
-    if result.compacted:
-        print(f"tokens : {result.record.tokens_before} -> {result.record.tokens_after}")
-    else:
-        # Not an error - compaction decided folding would not help here.
-        print("History was left unchanged.")
-
-    # Calling again immediately declines: the previous fold already covers
-    # everything foldable, and nothing new has been said since.
-    again = agent.compact(session_id="compaction_manual")
-    print(f"\nsecond call: {again.status.value} - {again.message}")
+    # The second attempt has no new conversation to summarize.
+    for attempt in (1, 2):
+        result = agent.compact()
+        print("Attempt", attempt, result.status.value, result.message)
+        if result.record:
+            print(
+                "Tokens before and after:",
+                result.record.tokens_before,
+                result.record.tokens_after,
+            )

@@ -139,11 +139,15 @@ Measured on 2026-12-21: one session, four turns, a system prompt of about 7,000 
 
 Azure OpenAI and caching on other providers were not measured.
 
+## Shorten a long conversation
+
+[Run the compaction examples](compaction/) to compare manual and automatic summaries, find archived details, change token limits and inspect stored tool exchanges.
+
 ## Files
 - [static_context.py](static_context.py) - Describe the environment with a string.
 - [user_profile.py](user_profile.py) - Look up each user's preferred language.
 - [prefetch_knowledge.py](prefetch_knowledge.py) - Search Knowledge asynchronously before the first model call.
-- `compaction/compaction.py` - Keep a long session in the context window with `compaction=True`.
+- `compaction/compaction.py` - Summarize a trip plan and check the saved budget.
 - `compaction/compaction_thresholds.py` - Tune when compaction fires and how much it keeps.
 - `compaction/compaction_manual.py` - Fold now with `agent.compact()`, and read the status when it declines.
 - `compaction/compaction_token_counter.py` - Choose how tokens are counted: the local default, the model's own count with `use_model_token_count=True`, or any tokenizer such as Hugging Face.
