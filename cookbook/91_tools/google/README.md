@@ -1,37 +1,15 @@
-# Google Tools Cookbooks
+# Google tools
 
-Agents for Gmail, Google Calendar, Google Drive, and Google Slides using OAuth or service account authentication.
+## Quick start
 
-## Quick Start
+After [setup](#setup), run either read-only example from the repository root.
 
-```python
-from agno.agent import Agent
-from agno.models.openai import OpenAIChat
-from agno.tools.google.calendar import GoogleCalendarTools
-
-agent = Agent(
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    tools=[GoogleCalendarTools()],
-    add_datetime_to_context=True,
-    markdown=True,
-)
-
-agent.print_response("What meetings do I have tomorrow?", stream=True)
+```bash
+python cookbook/91_tools/google/gmail/basic.py
+python cookbook/91_tools/googlecalendar_tools.py
 ```
 
-```python
-from agno.agent import Agent
-from agno.models.openai import OpenAIChat
-from agno.tools.google.slides import GoogleSlidesTools
-
-agent = Agent(
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    tools=[GoogleSlidesTools()],
-    markdown=True,
-)
-
-agent.print_response("Create a presentation titled 'Q3 Review'", stream=True)
-```
+[Gmail](gmail/basic.py) prints up to five unread subjects. [Calendar](../googlecalendar_tools.py) prints up to five upcoming events. Both read the records locally. To group the results with OpenAI, install `openai`, set `OPENAI_API_KEY` and add `--summarize`. This sends subjects or event titles and start times to the model and can incur charges.
 
 ## Setup
 
@@ -50,6 +28,7 @@ Go to **APIs & Services > Enable APIs and Services** and enable:
 | `GoogleCalendarTools` | Google Calendar API |
 | `GmailTools` | Gmail API |
 | `GoogleDriveTools` | Google Drive API |
+| `GoogleSheetsTools` | Google Sheets API |
 | `GoogleSlidesTools` | Google Slides API + Google Drive API |
 
 ### 3. Create OAuth Credentials
@@ -72,10 +51,10 @@ export GOOGLE_PROJECT_ID=your_project_id
 ### 5. Install Dependencies
 
 ```bash
-pip install google-api-python-client google-auth-httplib2 google-auth-oauthlib
+uv pip install agno google-api-python-client google-auth-httplib2 google-auth-oauthlib
 ```
 
-On first run, a browser window opens for OAuth consent. A `token.json` file is saved for subsequent runs.
+The two quick starts use a fresh temporary token directory for each run. Expect a browser consent prompt each time with desktop OAuth. Other examples can save credentials or change your workspace. Check the requested scopes and use a test account.
 
 ### Service Account Authentication
 
@@ -93,45 +72,44 @@ export GOOGLE_DELEGATED_USER=user@yourdomain.com  # required for Gmail, optional
 
 ## Cookbooks
 
-### Gmail
-
-| File | Description |
-|------|-------------|
-| `gmail_tools.py` | Core examples: read-only agent, safe agent, label manager, full agent, thread reply |
-| `gmail_daily_digest.py` | Structured email digest with priority classification |
-| `gmail_inbox_triage.py` | Personal inbox triage agent with LearningMachine |
-| `gmail_draft_reply.py` | Thread-aware draft replies |
-| `gmail_followup_tracker.py` | Find unanswered sent emails, draft follow-ups |
-| `gmail_action_items.py` | Extract structured action items from email threads |
-
 ### Calendar
 
-| File | Description |
-|------|-------------|
-| `calendar_event_creator.py` | Event creation with attendees, Google Meet, and timezone handling |
-| `calendar_daily_briefing.py` | Structured daily briefing with conflict detection and prep notes |
-| `calendar_meeting_scheduler.py` | Multi-person scheduling with availability checking |
+- [daily_briefing.py](calendar/daily_briefing.py)
+- [event_creator.py](calendar/event_creator.py)
+- [meeting_scheduler.py](calendar/meeting_scheduler.py)
 
 ### Drive
 
-| File | Description |
-|------|-------------|
-| `drive_tools.py` | Read-only and full-access agents: search, read, upload, and download files |
-| `drive_file_search.py` | Search files with structured output schema and pagination |
-| `drive_document_reader.py` | Read and summarize Google Docs, Sheets, and Slides as text |
-| `drive_folder_organizer.py` | Browse folder structure, upload local files, and download from Drive |
+- [basic.py](drive/basic.py)
+- [document_reader.py](drive/document_reader.py)
+- [file_search.py](drive/file_search.py)
+- [folder_organizer.py](drive/folder_organizer.py)
+- [shared_drive_search.py](drive/shared_drive_search.py)
+
+### Gmail
+
+- [action_items.py](gmail/action_items.py)
+- [basic.py](gmail/basic.py)
+- [daily_digest.py](gmail/daily_digest.py)
+- [draft_reply.py](gmail/draft_reply.py)
+- [followup_tracker.py](gmail/followup_tracker.py)
+- [inbox_triage.py](gmail/inbox_triage.py)
+
+### Sheets
+
+- [action_tracker.py](sheets/action_tracker.py)
+- [sales_pipeline.py](sheets/sales_pipeline.py)
 
 ### Slides
 
-| File | Description |
-|------|-------------|
-| `slide_tools.py` | Core examples: create presentation, add slides, read content, list, delete |
-| `slides_presentation_builder.py` | Multi-slide deck builder with tables, layouts, and text annotations |
-| `slides_content_reader.py` | Read and summarize existing presentations with structured output |
-| `slides_media_slides.py` | Background images, YouTube embeds, and Drive video integration |
+- [basic.py](slides/basic.py)
+- [content_reader.py](slides/content_reader.py)
+- [media_slides.py](slides/media_slides.py)
+- [presentation_builder.py](slides/presentation_builder.py)
 
-### Combined
+### Workspace
 
-| File | Description |
-|------|-------------|
-| `calendar_gmail_meeting_prep.py` | Calendar + Gmail: meeting prep briefs with attendee email context |
+- [document_workflow.py](workspace/document_workflow.py)
+- [meeting_prep.py](workspace/meeting_prep.py)
+- [multi_toolkit.py](workspace/multi_toolkit.py)
+- [service_account.py](workspace/service_account.py)

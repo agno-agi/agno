@@ -1,5 +1,15 @@
 # Test Log
 
+### googlecalendar_tools.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/91_tools/googlecalendar_tools.py`. List all-day and timed events with read-only access. Check that only titles and start times reach the model with `--summarize`.
+
+**Result:** Both environments used a simulated browser, Google API and streamed model responses. Verified empty results, errors, removal of temporary credentials and preservation of an existing token file. No live authorization or model calls.
+
+---
+
 ## Read-only lookups, 25 December 2026
 
 Both development and demo environments ran 51 offline scenarios across these eleven scripts. The agent examples used streamed model fixtures. Network calls and provider services were simulated. Twilio used a stand-in SDK. No real accounts, messages, media or provider credentials were accessed.

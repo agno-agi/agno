@@ -2,6 +2,8 @@
 
 Examples for using and creating tools in Agno.
 
+To list unread subjects or upcoming meetings, follow the [Google setup](google/README.md#setup) and run `python cookbook/91_tools/google/gmail/basic.py` or `python cookbook/91_tools/googlecalendar_tools.py`. Both print results locally. Adding `--summarize` sends subjects or event titles and start times to OpenAI and can incur charges.
+
 ## Tool Types
 
 | Type | Description |
