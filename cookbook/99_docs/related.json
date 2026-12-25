@@ -16,6 +16,9 @@
   "agent-os/background-execution/overview": [
     "cookbook/05_agent_os/background_tasks/durable_queue.py"
   ],
+  "agent-os/background-tasks/overview": [
+    "cookbook/99_docs/agent_os/hooks_server.py"
+  ],
   "agent-os/client/a2a-client": [
     "cookbook/05_agent_os/15_a2a/agent_card.py",
     "cookbook/05_agent_os/15_a2a/basic.py",
@@ -43,6 +46,9 @@
   "agent-os/config": [
     "cookbook/05_agent_os/06_customize/basic.py"
   ],
+  "agent-os/custom-fastapi/override-routes": [
+    "cookbook/05_agent_os/06_customize/route_conflicts.py"
+  ],
   "agent-os/custom-fastapi/overview": [
     "cookbook/05_agent_os/06_customize/basic.py"
   ],
@@ -60,14 +66,23 @@
     "cookbook/05_agent_os/15_a2a/basic.py",
     "cookbook/05_agent_os/15_a2a/client.py"
   ],
+  "agent-os/interfaces/ag-ui/introduction": [
+    "cookbook/99_docs/agent_os/dashboard.py"
+  ],
   "agent-os/interfaces/custom": [
     "cookbook/99_docs/agent_os/ticket_interface.py"
   ],
   "agent-os/interfaces/discord/introduction": [
     "cookbook/99_docs/agent_os/discord_announcements.py"
   ],
+  "agent-os/interfaces/github": [
+    "cookbook/99_docs/agent_os/issues.py"
+  ],
   "agent-os/interfaces/msteams": [
     "cookbook/05_agent_os/33_msteams/authorize_senders.py"
+  ],
+  "agent-os/interfaces/overview": [
+    "cookbook/99_docs/agent_os/support_interfaces.py"
   ],
   "agent-os/interfaces/slack/features": [
     "cookbook/05_agent_os/17_slack/authorize_senders.py"
@@ -75,8 +90,32 @@
   "agent-os/interfaces/slack/hitl": [
     "cookbook/99_docs/agent_os/slack_approval.py"
   ],
+  "agent-os/interfaces/slack/introduction": [
+    "cookbook/05_agent_os/17_slack/basic.py"
+  ],
+  "agent-os/interfaces/slack/reference": [
+    "cookbook/05_agent_os/17_slack/basic.py"
+  ],
   "agent-os/interfaces/slack/setup": [
     "cookbook/99_docs/agent_os/slack_assist.py"
+  ],
+  "agent-os/interfaces/telegram/features": [
+    "cookbook/99_docs/agent_os/telegram_bot.py"
+  ],
+  "agent-os/interfaces/telegram/introduction": [
+    "cookbook/99_docs/agent_os/telegram_bot.py"
+  ],
+  "agent-os/interfaces/telegram/setup": [
+    "cookbook/99_docs/agent_os/telegram_bot.py"
+  ],
+  "agent-os/interfaces/whatsapp/features": [
+    "cookbook/99_docs/agent_os/returns_bot.py"
+  ],
+  "agent-os/interfaces/whatsapp/introduction": [
+    "cookbook/99_docs/agent_os/returns_bot.py"
+  ],
+  "agent-os/interfaces/whatsapp/setup": [
+    "cookbook/99_docs/agent_os/returns_bot.py"
   ],
   "agent-os/knowledge/manage-knowledge": [
     "cookbook/99_docs/agent_os/agentos_knowledge.py"
@@ -85,12 +124,24 @@
     "cookbook/05_agent_os/11_learnings/learnings_with_agentos.py",
     "cookbook/05_agent_os/11_learnings/rest_api_learnings.py"
   ],
+  "agent-os/lifespan": [
+    "cookbook/99_docs/agent_os/shared_client.py"
+  ],
   "agent-os/mcp/mcp": [
     "cookbook/05_agent_os/14_mcp/inspect_tools.py",
     "cookbook/99_docs/agent_os/mcp_server.py"
   ],
+  "agent-os/mcp/tools": [
+    "cookbook/99_docs/agent_os/docs_search.py"
+  ],
+  "agent-os/middleware/custom": [
+    "cookbook/05_agent_os/06_customize/custom_middleware.py"
+  ],
   "agent-os/middleware/jwt": [
     "cookbook/05_agent_os/07_security/jwt_claims.py"
+  ],
+  "agent-os/middleware/overview": [
+    "cookbook/99_docs/agent_os/timing.py"
   ],
   "agent-os/multi-framework/background": [
     "cookbook/06_coding_agents/claude-agent-sdk/background_cancel.py",
@@ -174,8 +225,23 @@
   "agent-os/security/authorization/quickstart": [
     "cookbook/99_docs/agent_os/secure_runtime.py"
   ],
+  "agent-os/security/authorization/scopes": [
+    "cookbook/05_agent_os/07_security/custom_scope_mappings.py"
+  ],
   "agent-os/security/authorization/self-hosted": [
     "cookbook/05_agent_os/07_security/workflow_scopes.py"
+  ],
+  "agent-os/security/browser-access": [
+    "cookbook/99_docs/agent_os/browser_access.py"
+  ],
+  "agent-os/security/overview": [
+    "cookbook/05_agent_os/07_security/basic_scopes.py"
+  ],
+  "agent-os/security/tool-permissions": [
+    "cookbook/99_docs/agent_os/issue_access.py"
+  ],
+  "agent-os/storage": [
+    "cookbook/99_docs/agent_os/reviews.py"
   ],
   "agent-os/studio/cel-expressions": [
     "cookbook/99_docs/agent_os/cel_priority.py",
@@ -266,6 +332,9 @@
   ],
   "agent-os/usage/demo": [
     "cookbook/99_docs/agent_os/research_demo.py"
+  ],
+  "agent-os/usage/eval-suites": [
+    "cookbook/99_docs/agent_os/returns_suite.py"
   ],
   "agent-os/usage/extra-configuration": [
     "cookbook/05_agent_os/08_os_config/yaml_config.py"
