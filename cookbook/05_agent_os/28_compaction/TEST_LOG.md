@@ -1,5 +1,21 @@
 # Test Log -- 28_compaction
 
+## Offline checks, 2026-12-25
+
+Development and demo Python both passed. Imports were silent with optional SDKs hidden. Direct launches reached loopback app factories with Uvicorn intercepted. All checks ran in temporary directories with networking blocked. No live services or model calls.
+
+### compaction_os.py
+
+**Status:** PASS
+
+**Description:** Streamed four turns per agent with SQLite, scripted models and deterministic token estimates.
+
+**Result:** Only the automatic agent emitted both compaction events. Manual requests returned compacted then already_compacted. Both stored sessions retained four runs.
+
+---
+
+## Earlier checks
+
 > Note: entries below predate the removal of `compact_at_runs` / `compact_at_messages`.
 > Compaction now triggers on `compact_at_tokens` only, or on an explicit `agent.compact()`.
 > The configurations quoted here no longer construct; the observations still stand.

@@ -48,23 +48,30 @@ Host-run Codex compacts its saved thread and stores a compaction record, without
     so it folds only when the API asks.
 - `rest_api_compaction.py` - Drive a fold over HTTP against the manual agent.
 
-Two agents rather than one because a threshold and a manual call race each other: with
-the automatic trigger on, the server usually folds first and a manual call then reports
-`already_compacted` - work it did not do.
-
-Sizing note: these agents are told to answer at length, so one turn costs roughly 10k
-tokens. `compact_at_tokens` has to sit above a single turn or it trips on turn one and
-re-evaluates every turn, mostly to decline.
+The automatic trigger checks a 25,000-token threshold. Both agents keep the
+most recent turn intact. The first fold depends on how much context the
+session accumulates. Use the manual agent to observe an on-demand fold
+without racing the automatic one.
 
 ## Prerequisites
-- Load environment variables with `direnv allow` (including `OPENAI_API_KEY`).
-- Create the demo environment with `./scripts/demo_setup.sh`, then run cookbooks with `.venvs/demo/bin/python`.
+
+Set `OPENAI_API_KEY` and use the demo environment. Both agent runs and
+summaries use paid model calls. Start a dedicated PostgreSQL instance on
+port 5532 with `./cookbook/scripts/run_pgvector.sh` if needed.
 
 ## Run
-- `.venvs/demo/bin/python cookbook/05_agent_os/28_compaction/compaction_os.py`
-- Open the chat UI, pick the Research Agent, and ask several questions in one session.
-- After the fourth turn the Behind the Scenes panel shows "Context compacted".
 
-With that server running, drive a fold over the API instead:
-- `.venvs/demo/bin/python cookbook/05_agent_os/28_compaction/rest_api_compaction.py`
-- It compacts twice at the end: the second call reports `already_compacted`.
+```bash
+.venvs/demo/bin/python cookbook/05_agent_os/28_compaction/compaction_os.py
+```
+
+Connect to `http://127.0.0.1:7777`. Ask the Research Agent several detailed
+questions in one session and watch Behind the Scenes for a compaction.
+For the manual path, use a second terminal.
+
+```bash
+.venvs/demo/bin/python cookbook/05_agent_os/28_compaction/rest_api_compaction.py
+```
+
+Compare the two requests. After a successful fold, repeating it immediately
+should report `already_compacted`. Stop the server with Ctrl+C.

@@ -1,5 +1,21 @@
 # Test Log: background_tasks
 
+## Offline checks, 2026-12-25
+
+Development and demo Python both passed. Imports were silent with optional SDKs hidden. Direct launches reached loopback app factories with Uvicorn intercepted. All checks ran in temporary directories with networking blocked. No live services or model calls.
+
+### resume_from_checkpoint.py
+
+**Status:** PASS
+
+**Description:** Simulated worker loss with two in-memory workers, a scripted model and a controlled wait inside the invoice tool.
+
+**Result:** Creation ran once. Delivery started twice and finished once. Attempt two completed. An empty DATABASE_URL failed startup. No actual process interruption, PostgreSQL queue or billing.
+
+---
+
+## Earlier checks
+
 ### durable_queue.py
 
 **Status:** PASS (offline, 24 December 2026)

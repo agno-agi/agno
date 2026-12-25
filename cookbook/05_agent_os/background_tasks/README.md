@@ -95,6 +95,40 @@ to `QueueConfig` using `RedisDb` from `agno.db.redis`. Redis durability depends
 on its persistence settings. Review AOF and fsync settings before relying on
 recovery after a restart.
 
+## Resume a checkpointed invoice run
+
+Use an isolated disposable worker. Set `DATABASE_URL` to a dedicated, empty
+PostgreSQL database so the worker cannot pick up anyone else's jobs. Set
+`OPENAI_API_KEY` for paid model calls. Both billing tools are simulations.
+
+```bash
+.venvs/demo/bin/python cookbook/05_agent_os/background_tasks/resume_from_checkpoint.py
+```
+
+Submit a single job from a second terminal. Save both IDs in the response.
+
+```bash
+curl http://127.0.0.1:7777/agents/billing-agent/runs \
+  -F 'message=Bill Acme Corp' -F 'background=true' -F 'stream=false'
+```
+
+For the recovery exercise, simulate a crash of **only this disposable worker**
+during the 30-second pause after `send_invoice started`. Check its printed
+process ID first. A graceful shutdown may let the run finish. Restart the
+script against the same database without resubmitting the job. After the
+15-second lock grace period and retry delay, watch for a second delivery
+attempt. Set `RUN_ID` and `SESSION_ID` to the saved values to inspect it.
+
+```bash
+curl "http://127.0.0.1:7777/agents/billing-agent/runs/$RUN_ID?session_id=$SESSION_ID"
+```
+
+When the calls run in separate batches, the completed creation appears once
+and the interrupted delivery starts twice. A tool checkpoint records completed
+batches only. For real operations, supply a stable idempotency key per action
+and reconcile side effects before retrying. The same applies to manual
+requeues. Stop the worker with Ctrl+C after the demonstration.
+
 ## Startup and run logs
 
 The durable PostgreSQL worker creates its jobs table before polling when AgentOS

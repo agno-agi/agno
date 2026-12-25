@@ -1,114 +1,75 @@
 """
-Compaction on AgentOS
-=====================
+Compare automatic and manual compaction on AgentOS
+==================================================
 
-Serve an agent whose context is compacted as the conversation grows, and watch it
-happen from the chat UI.
+The research agent folds older turns into a summary after a token threshold.
+The manual agent waits for a POST to /agents/{agent_id}/sessions/{session_id}/compact.
+Both keep the latest turn in context and preserve the transcript in the database.
 
-Compaction folds older turns into a summary once the conversation crosses a
-threshold, keeping recent turns verbatim. The stored transcript is never
-rewritten - only what is sent to the model gets shorter - so the session still
-holds every message.
-
-Two events stream to the UI while it runs:
-  CompactionStarted    - a fold has begun
-  CompactionCompleted  - messages_compacted, tokens_before, tokens_after
-
-Agno OS renders these in the Behind the Scenes panel of a chat, so a long
-conversation shows "Context compacted - 6 messages folded, 17.8k -> 5.5k tokens"
-rather than silently losing turns.
-
-Compaction also folds on demand, without waiting for the threshold:
-
-    POST /agents/{agent_id}/sessions/{session_id}/compact
-
-See rest_api_compaction.py in this folder for that flow end to end.
-
-Prerequisites: OPENAI_API_KEY
+Prerequisites: local PostgreSQL on port 5532, OPENAI_API_KEY for runs and summaries
 Run: .venvs/demo/bin/python cookbook/05_agent_os/28_compaction/compaction_os.py
-Try: open the chat UI, then ask several long questions in one session
+Try: Ask several questions in one session or use rest_api_compaction.py.
 """
 
 from agno.agent import Agent
-from agno.compaction import Compaction
-from agno.db.postgres import PostgresDb
-from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS
+from fastapi import FastAPI
 
-# ---------------------------------------------------------------------------
-# Create Database
-# ---------------------------------------------------------------------------
-db = PostgresDb(
-    id="compaction-db", db_url="postgresql+psycopg://ai:ai@localhost:5532/ai"
-)
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-# The default (fold at 150k tokens, keep the last 5 runs) suits a long-lived
-# session. These are lowered so a handful of turns in the UI is enough to see a fold.
-research_agent = Agent(
-    id="compaction-agent",
-    name="Research Agent",
-    model=OpenAIResponses(id="gpt-5.6-luna"),
-    db=db,
-    add_history_to_context=True,
-    compaction=Compaction(
-        # A cheaper model is enough to write the summary.
-        model=OpenAIResponses(id="gpt-5.4"),
-        # Low enough that a chat session in the UI trips it, but above what a single
-        # turn of this agent costs: it is instructed to answer at length, and one
-        # question-plus-answer runs to ~10k tokens. A threshold under that is crossed
-        # on turn one and re-evaluates every turn, mostly to decline.
-        compact_at_tokens=25_000,
-        # Keep the latest turn verbatim; everything older folds into the summary.
-        uncompacted_runs=1,
-        search_compacted_messages=True,
-    ),
-    markdown=True,
-    instructions=[
-        "Answer thoroughly and at length - long answers make the context grow,",
-        "which is what this example is demonstrating.",
-    ],
-)
+def app() -> FastAPI:
+    from agno.compaction import Compaction
+    from agno.db.postgres import PostgresDb
 
-# A second agent with the automatic trigger switched off, so folds happen only when
-# something asks for one. rest_api_compaction.py drives this agent: with a threshold
-# in play, the server would usually fold first and a manual call would just report
-# work it did not do.
-manual_agent = Agent(
-    id="manual-compaction-agent",
-    name="Manual Compaction Agent",
-    model=OpenAIResponses(id="gpt-5.6-luna"),
-    db=db,
-    add_history_to_context=True,
-    compaction=Compaction(
-        model=OpenAIResponses(id="gpt-5.4"),
-        # No automatic trigger: this session folds only via POST .../compact.
-        compact_at_tokens=None,
-        uncompacted_runs=1,
-        search_compacted_messages=True,
-    ),
-    markdown=True,
-    instructions=[
-        "Answer thoroughly and at length - long answers make the context grow,",
-        "which is what this example is demonstrating.",
-    ],
-)
+    db = PostgresDb(
+        id="compaction-db",
+        db_url="postgresql+psycopg://ai:ai@localhost:5532/ai",
+    )
+    instructions = """\
+Answer the research question in detail. Use concrete examples.
+Build on earlier turns when answering a follow-up.
+"""
 
-# ---------------------------------------------------------------------------
-# Create AgentOS
-# ---------------------------------------------------------------------------
-agent_os = AgentOS(
-    id="compaction-os",
-    description="An AgentOS showing conversation compaction in the chat UI",
-    db=db,
-    agents=[research_agent, manual_agent],
-)
-app = agent_os.get_app()
+    research_agent = Agent(
+        id="compaction-agent",
+        name="Research Agent",
+        model="openai:gpt-6.1-terra",
+        db=db,
+        add_history_to_context=True,
+        compaction=Compaction(
+            model="openai:gpt-5.4",
+            compact_at_tokens=25_000,
+            uncompacted_runs=1,
+            search_compacted_messages=True,
+        ),
+        instructions=instructions,
+    )
 
-# ---------------------------------------------------------------------------
-# Run AgentOS
-# ---------------------------------------------------------------------------
+    # Disable the automatic trigger so the client can choose when to compact.
+    manual_agent = Agent(
+        id="manual-compaction-agent",
+        name="Manual Compaction Agent",
+        model="openai:gpt-6.1-terra",
+        db=db,
+        add_history_to_context=True,
+        compaction=Compaction(
+            model="openai:gpt-5.4",
+            compact_at_tokens=None,
+            uncompacted_runs=1,
+            search_compacted_messages=True,
+        ),
+        instructions=instructions,
+    )
+
+    agent_os = AgentOS(
+        id="compaction-os",
+        description="Compare automatic and manual conversation compaction.",
+        db=db,
+        agents=[research_agent, manual_agent],
+    )
+    return agent_os.get_app()
+
+
 if __name__ == "__main__":
-    agent_os.serve(app="compaction_os:app", reload=True)
+    import uvicorn
+
+    uvicorn.run(app, factory=True, host="127.0.0.1", port=7777)
