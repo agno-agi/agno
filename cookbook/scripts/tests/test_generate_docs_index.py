@@ -172,6 +172,30 @@ def stub_archive(monkeypatch: pytest.MonkeyPatch, pages: dict[str, str]) -> None
     monkeypatch.setattr(index.subprocess, "check_output", archive)
 
 
+def test_only_repeated_filenames_show_their_paths(
+    cookbook: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (cookbook / "99_docs/example.py").touch()
+    (cookbook / "99_docs/intro.py").touch()
+    stub_archive(
+        monkeypatch,
+        {
+            "guide/check": """
+```python title="cookbook/02_agents/example.py"
+```
+```python title="cookbook/99_docs/example.py"
+```
+```python title="cookbook/99_docs/intro.py"
+```
+""",
+        },
+    )
+    result = index.render(Path("docs"), index.DOCS_REF)
+    assert "[`02_agents/example.py`](../02_agents/example.py)" in result
+    assert "[`99_docs/example.py`](example.py)" in result
+    assert "[`intro.py`](intro.py)" in result
+
+
 def test_source_precedence_and_guide_links(
     cookbook: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -1,5 +1,15 @@
 # Documentation guide runs
 
+### AgentOS, CompanyOS, history and learning · 25 December 2026
+
+**Status:** PASS offline
+
+**Description:** Ran `python cookbook/scripts/generate_docs_index.py --docs-repo ../agno-docs --check` against the pinned documentation tree and `python -m pytest cookbook/scripts/tests/test_generate_docs_index.py`. Compared each link target before and after showing folders for repeated filenames.
+
+**Result:** All 62 index tests passed. The index gained 26 guides and 32 source associations. All 3,270 indexed pages kept the same link targets after disambiguating filenames on 20 rows. The local guide proposals reproduced the same associations without new fallback entries. No published documentation or full site build was checked.
+
+---
+
 ### Integrations, agents, models, tools and clients · 25 December 2026
 
 **Status:** PASS (offline)

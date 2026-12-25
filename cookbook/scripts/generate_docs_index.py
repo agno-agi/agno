@@ -126,7 +126,9 @@ def references(route: str, metadata: dict, text: str) -> tuple[list[str], str]:
     return sorted(paths), "related"
 
 
-def script_link(route: str, path: str, moves: Counter[str]) -> tuple[str, bool]:
+def resolve_script(
+    route: str, path: str, moves: Counter[str]
+) -> tuple[Path, str, bool]:
     if (
         not isinstance(path, str)
         or not re.fullmatch(SOURCE_PATH, path)
@@ -154,7 +156,7 @@ def script_link(route: str, path: str, moves: Counter[str]) -> tuple[str, bool]:
         target = f"https://github.com/agno-agi/agno/blob/{ARCHIVE_REF}/{path}"
     else:
         raise ValueError(f"{route} points to a missing script {path}")
-    return f"[`{source.name}`]({target})", archived
+    return source, target, archived
 
 
 def render(repo: Path, revision: str) -> str:
@@ -172,7 +174,16 @@ def render(repo: Path, revision: str) -> str:
         if not paths:
             groups["Standalone examples"].append((route, row))
             continue
-        links, archived = zip(*(script_link(route, path, moves) for path in paths))
+        sources, targets, archived = zip(
+            *(resolve_script(route, path, moves) for path in paths)
+        )
+        filenames = Counter(source.name for source in sources)
+        links = []
+        for source, target in zip(sources, targets):
+            name = source.name
+            if filenames[name] > 1:
+                name = source.relative_to(COOKBOOK).as_posix()
+            links.append(f"[`{name}`]({target})")
         if any(archived):
             group = "Historical scripts"
         elif example:
