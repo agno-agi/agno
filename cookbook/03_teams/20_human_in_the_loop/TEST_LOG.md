@@ -1,4 +1,30 @@
-# Validation run 2026-02-15T00:44:18
+# Test log
+
+## 25 December 2026 · Offline team decisions
+
+Development and demo interpreters imported the scripts without credentials, output or local files. Runs used isolated state and simulated OpenAI responses with network access blocked. No live provider behavior was tested.
+
+### confirmation_required_with_dependencies.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/03_teams/20_human_in_the_loop/confirmation_required_with_dependencies.py` from the repository root.
+
+**Result:** Approval removed DEMO from Sam’s in-memory list. Rejection and the default Enter response left both symbols. A direct answer made no change. A failed member after approval surfaced even when the leader completed.
+
+---
+
+### multi_round_user_input.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/03_teams/20_human_in_the_loop/multi_round_user_input.py` from the repository root.
+
+**Result:** Each of two runs collected a name and then cuisine and budget. All three values reached the tool results. Blank input stopped either round, a third pause raised, and member and leader failures surfaced. The temporary SQLite file was gone on exit.
+
+---
+
+## Historical validation run 2026-02-15T00:44:18
 
 ## Pattern Check
 **Status:** PASS

@@ -1,6 +1,6 @@
-# human in the loop
+# Human decisions in team runs
 
-Examples for team workflows in human_in_the_loop.
+A member can pause a team while a person reviews a proposed tool call or supplies missing information. Inspect the active requirements, record the decision and resume the same run.
 
 ## Prerequisites
 
@@ -13,6 +13,24 @@ Examples for team workflows in human_in_the_loop.
   `confirmation_required_with_dependencies.py`, and `team_tool_confirmation.py`
   configure no database. They pause and resume within a single process, so the
   paused run is not recoverable after the script exits.
+
+## Try a decision
+
+Install `agno`, `openai` and `sqlalchemy` and set `OPENAI_API_KEY`. Run from the repository root. Model requests may incur charges. Use fictional inputs because the model receives the tool results. Neither example calls an external stock, search or booking service.
+
+[Confirm a watchlist change](confirmation_required_with_dependencies.py) and see which tickers remain. Enter `y` to remove the proposed symbol or press Enter to decline. Only the in-memory list changes. Rerun with the other decision. The caller supplies the same sample owner in `dependencies` on start and resume.
+
+```bash
+python cookbook/03_teams/20_human_in_the_loop/confirmation_required_with_dependencies.py
+```
+
+[Collect dinner preferences](multi_round_user_input.py) over two pauses. Try `Sam`, `Italian` and `$20`. An empty answer stops the script. If the model requests a third pause, the script raises an error. The script removes its temporary SQLite file on exit.
+
+```bash
+python cookbook/03_teams/20_human_in_the_loop/multi_round_user_input.py
+```
+
+Each prompt depends on the model calling the tool. Both examples check member status as well as team status, since the leader can finish even if a member failed.
 
 ## Files
 
