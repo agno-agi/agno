@@ -1,5 +1,17 @@
 # Verification
 
+## 25 December 2026 · Follow a local trace after Atla
+
+### trace_to_database.py
+
+**Status:** PASS (offline)
+
+**Description:** `python cookbook/24_observability/trace_to_database.py` — Follow an agent, model and Hacker News lookup through a real local SQLite trace.
+
+**Result:** Both interpreters printed a trace ID, a tool span and the answer. Each run used a fresh temporary working directory and simulated Hacker News and OpenAI responses. The database contained trace and span tables. No Atla SDK, external telemetry or live provider was used.
+
+---
+
 ## 2026-12-25 · Tracing destinations
 
 Both development and demo environments ran these scripts with outbound
