@@ -6,6 +6,7 @@ In development and demo environments, imported each script from an empty folder 
 
 | Example | Status | Observation |
 | --- | --- | --- |
+| [gemini_3_8_flash_market_brief.py](gemini_3_8_flash_market_brief.py) | PASS | One sync and two concurrent async requests included Search, URL context and the brief schema. The synthetic briefs printed in watchlist order with sources and caveats. The schema rejected an invalid momentum value. |
 | [thinking_agent.py](thinking_agent.py) | PASS | Both output modes sent a 1,280-token budget and requested summaries. The default printed the 32 reasoning tokens in the fixture. |
 | [gemini_3_8_flash.py](gemini_3_8_flash.py) | PASS | All four invocation modes declared the web search tool on Gemini 3.8 Flash. |
 | [search.py](search.py) | PASS | Declared Google Search on the GenerateContent request. |

@@ -11,8 +11,8 @@ The pattern combines three things Gemini 3.8 Flash is well suited for:
 - A Pydantic `output_schema`, so the brief lands as typed data you can store,
   diff between runs, or feed into another agent
 
-Because 3.8 Flash keeps the discounted pricing of 3.7 Flash, a research loop
-like this stays cheap enough to run on every company in a watchlist.
+The script requests one brief, then two more in parallel. Model calls and
+searches can incur charges. Review the sources before using the results.
 
 Run `uv pip install -U google-genai agno` to install dependencies.
 Export `GOOGLE_API_KEY` before running.
