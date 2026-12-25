@@ -1,15 +1,20 @@
 """Find recently edited spreadsheets without reading their contents."""
 
+from pathlib import Path
+
 from agno.agent import Agent
 
 if __name__ == "__main__":
     from agno.tools.google.drive import GoogleDriveTools
 
+    config = Path.home() / ".agno-google"
+    config.mkdir(mode=0o700, exist_ok=True)
     drive = GoogleDriveTools(
         list_files=False,
         read_file=False,
         max_results=5,
-        token_path="drive-token.json",
+        credentials_path=str(config / "credentials.json"),
+        token_path=str(config / "drive-token.json"),
     )
 
     agent = Agent(

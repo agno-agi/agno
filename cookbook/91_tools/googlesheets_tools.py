@@ -1,14 +1,19 @@
 """Count majors in ten rows of the Google Sheets class sample."""
 
+from pathlib import Path
+
 from agno.agent import Agent
 
 if __name__ == "__main__":
     from agno.tools.google.sheets import GoogleSheetsTools
 
+    config = Path.home() / ".agno-google"
+    config.mkdir(mode=0o700, exist_ok=True)
     sheets = GoogleSheetsTools(
         spreadsheet_id="1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms",
         spreadsheet_range="Class Data!E1:E11",
-        token_path="sheets-token.json",
+        credentials_path=str(config / "credentials.json"),
+        token_path=str(config / "sheets-token.json"),
     )
 
     agent = Agent(
