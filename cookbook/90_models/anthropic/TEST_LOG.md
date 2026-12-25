@@ -1,5 +1,15 @@
 # TEST_LOG
 
+### basic.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/90_models/anthropic/basic.py`. Check the model FAQ example in both environments with simulated responses.
+
+**Result:** The explicit Claude model received the question and returned a sample story.
+
+---
+
 ### 2026-12-24 · [Retry limits](retry.py)
 
 **Status:** PASS (offline, development and demo)

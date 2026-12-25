@@ -1,5 +1,15 @@
 # TEST_LOG
 
+### basic.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/90_models/google/gemini/basic.py`. Check the model FAQ example in both environments with simulated responses.
+
+**Result:** The agent used Gemini directly and returned the story without an OpenAI request.
+
+---
+
 ### 2026-12-24 · [Asynchronous File Search](file_search_rag_pipeline.py)
 
 **Status:** PASS (offline, development and demo)

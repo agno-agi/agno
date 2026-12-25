@@ -1,5 +1,15 @@
 # TEST_LOG
 
+### with_retries.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/90_models/openai/chat/with_retries.py`. Check the model FAQ example in both environments with simulated responses.
+
+**Result:** A simulated HTTP 429 triggered one retry. The second request kept the same input and printed the answer.
+
+---
+
 ## 2026-12-24 — Native OpenAI guides
 
 Offline checks used the development and demo environments. Each listed script imported without a key. Runs used temporary storage, real Agno and SDK request construction, and simulated provider transports. No live model, search, price or media service was called. File and media tests used inert placeholders. No media was generated or played.

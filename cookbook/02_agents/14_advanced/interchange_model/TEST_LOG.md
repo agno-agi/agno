@@ -1,5 +1,15 @@
 # Test Log
 
+### openai_gemini.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/02_agents/14_advanced/interchange_model/openai_gemini.py`. Check the model FAQ example in both environments with simulated responses.
+
+**Result:** Seven requests across four turns preserved all three temperatures in the last Gemini request.
+
+---
+
 ## 24 December 2026
 
 Ran all five scripts twice in the demo environment with real tool calls and message formatting, scripted model replies and network access blocked. Verified quiet imports separately in the development environment without boto3. No live provider behavior or credentials were tested.
