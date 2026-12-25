@@ -1,5 +1,13 @@
 # Multi-framework guide test log
 
+### support_tools.py · 2026-12-25
+
+**Status:** PASS offline
+
+**Description:** Intercepted the launcher for `python cookbook/99_docs/agent_os/multi_framework/support_tools.py` and exercised the in-process MCP HTTP app with temporary data in both environments.
+
+**Result:** Initialized a session and discovered three tools. Reads returned the ticket and delivery estimate. Unknown IDs failed without creating the data directory. Two matching writes returned the same receipt. Conflicting text, an unknown ticket and blank inputs failed. Exactly one row remained in SQLite. No native harness, remote service or model calls.
+
 ### codex_support.py · 2026-12-24
 
 **Status:** PASS (offline)
