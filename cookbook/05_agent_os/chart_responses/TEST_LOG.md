@@ -1,5 +1,29 @@
 # Test Log — chart_responses
 
+## Offline checks, 2026-12-25
+
+Development and demo Python both passed. Imports were silent with optional SDKs hidden. Direct launches reached loopback app factories with Uvicorn intercepted. All checks ran in temporary directories with networking blocked. No live services or model calls.
+
+### agentos_chart_responses.py
+
+**Status:** PASS
+
+**Description:** Sent a scripted tool call through the agent run endpoint.
+
+**Result:** The real chart tool returned a line chart. The final response matched the entire chart block.
+
+### agentos_chart_team.py
+
+**Status:** PASS
+
+**Description:** Ran the team endpoint with scripted delegation and the real analyst tools.
+
+**Result:** Data windows clamped to 1–90 days. The leader received both line and pie blocks intact and the API returned both. Browser rendering was not tested.
+
+---
+
+## Earlier checks
+
 Tested 2026-10-15 on branch `as/charts-example` with `.venvs/demo/bin/python`,
 `OPENAI_API_KEY` set, and `gpt-5.6-luna`. Each example was imported to confirm
 the AgentOS wiring, then the agent or team was run directly with a quick prompt

@@ -11,8 +11,8 @@ spend from `get_spend_by_model`. The leader delegates to both and returns a
 single response that keeps every member chart block verbatim, so Agno OS renders
 a multi-chart report from one team run.
 
-The data tools return a fixed sample dataset so the example runs without a
-database. Swap them for your own warehouse or billing queries.
+The tools simulate recent usage and costs with illustrative rates. SQLite
+stores the conversation. No billing account or warehouse is queried.
 
 Prerequisites: export OPENAI_API_KEY=...
 Run: .venvs/demo/bin/python cookbook/05_agent_os/chart_responses/agentos_chart_team.py
@@ -24,17 +24,10 @@ from datetime import date, timedelta
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS
 from agno.os.config import AgentOSConfig, ChatConfig
 from agno.team import Team
-from agno.tools.chart import ChartTools
-
-db = SqliteDb(db_file="tmp/agentos_chart_team.db")
-
-# ---------------------------------------------------------------------------
-# Data tools: fixed sample data standing in for your usage and billing queries
-# ---------------------------------------------------------------------------
+from fastapi import FastAPI
 
 MODELS = {"gpt-5.6-luna": 0.62, "claude-sonnet-5-5": 0.28, "gemini-3-flash": 0.10}
 INPUT_PRICE_PER_1K = 0.0025
@@ -107,83 +100,76 @@ def get_spend_by_model(days: int = 30) -> str:
     )
 
 
-# ---------------------------------------------------------------------------
-# Members: each one owns a view of the data and renders it as a chart
-# ---------------------------------------------------------------------------
+def app() -> FastAPI:
+    from agno.tools.chart import ChartTools
 
-usage_analyst = Agent(
-    id="usage-analyst",
-    name="Usage Analyst",
-    role="Chart activity trends: runs, sessions, and active users over time.",
-    model=OpenAIResponses(id="gpt-5.6-luna"),
-    db=db,
-    tools=[get_daily_usage, ChartTools()],
-    instructions=[
-        "Call get_daily_usage before charting. Never invent numbers.",
-        "Prefer line or area charts for trends over time, keyed by date.",
-        "Use one chart per question and keep the data under 31 rows.",
-    ],
-    markdown=True,
-)
+    db = SqliteDb(db_file="tmp/agentos_chart_team.db")
 
-cost_analyst = Agent(
-    id="cost-analyst",
-    name="Cost Analyst",
-    role="Chart spend: token usage and cost broken down by model or provider.",
-    model=OpenAIResponses(id="gpt-5.6-luna"),
-    db=db,
-    tools=[get_spend_by_model, ChartTools()],
-    instructions=[
-        "Call get_spend_by_model before charting. Never invent numbers.",
-        "Use stacked bars to compare input and output tokens across models.",
-        "Use a pie chart for share of spend by model.",
-    ],
-    markdown=True,
-)
+    usage_analyst = Agent(
+        id="usage-analyst",
+        name="Usage Analyst",
+        role="Chart activity trends: runs, sessions, and active users over time.",
+        model="openai:gpt-6.1-terra",
+        db=db,
+        tools=[get_daily_usage, ChartTools()],
+        instructions="""\
+Call get_daily_usage before charting. Use only the sample data returned.
+Plot one line or area chart keyed by date. For long windows, aggregate
+runs by week to keep the chart under 31 rows.
+""",
+    )
 
-# ---------------------------------------------------------------------------
-# Team: delegates to both members and assembles one multi-chart report
-# ---------------------------------------------------------------------------
+    cost_analyst = Agent(
+        id="cost-analyst",
+        name="Cost Analyst",
+        role="Chart spend: token usage and cost broken down by model or provider.",
+        model="openai:gpt-6.1-terra",
+        db=db,
+        tools=[get_spend_by_model, ChartTools()],
+        instructions="""\
+Call get_spend_by_model before charting. Never invent numbers.
+Use stacked bars to compare input and output tokens across models.
+Use a pie chart for share of spend by model.
+""",
+    )
 
-growth_review_team = Team(
-    id="growth-review-team",
-    name="Growth Review Team",
-    description="Reviews platform usage and cost with one chart per member.",
-    model=OpenAIResponses(id="gpt-5.6-luna"),
-    db=db,
-    members=[usage_analyst, cost_analyst],
-    instructions=[
-        "Delegate activity questions to the Usage Analyst and spend questions to the Cost Analyst.",
-        "Include every fenced chart block returned by a member verbatim. Never rewrite or summarize the JSON.",
-        "Add a short heading above each chart naming the member's view.",
-        "Close with a three-bullet summary that ties usage to cost.",
-    ],
-    delegate_to_all_members=True,
-    show_members_responses=True,
-    markdown=True,
-)
+    growth_review_team = Team(
+        id="growth-review-team",
+        name="Growth Review Team",
+        description="Reviews platform usage and cost with one chart per member.",
+        model="openai:gpt-6.1-terra",
+        db=db,
+        members=[usage_analyst, cost_analyst],
+        instructions="""\
+Ask both analysts to review the same time window.
+Include every returned chart block verbatim under a short heading.
+Close with three bullets relating sample usage to estimated cost.
+""",
+        delegate_to_all_members=True,
+        show_members_responses=True,
+    )
 
-agent_os = AgentOS(
-    id="chart-team-demo",
-    description="AgentOS cookbook for a Team that renders multi-chart reports in Agno OS.",
-    teams=[growth_review_team],
-    config=AgentOSConfig(
-        chat=ChatConfig(
-            quick_prompts={
-                "growth-review-team": [
-                    "Review the last 30 days of usage and cost.",
-                    "Which model is driving most of our token spend this week?",
-                    "Are daily active users growing faster than cost?",
-                ],
-            },
+    agent_os = AgentOS(
+        id="chart-team-demo",
+        description="AgentOS cookbook for a Team that renders multi-chart reports in Agno OS.",
+        teams=[growth_review_team],
+        config=AgentOSConfig(
+            chat=ChatConfig(
+                quick_prompts={
+                    "growth-review-team": [
+                        "Review the last 30 days of usage and cost.",
+                        "Which model is driving most of our token spend this week?",
+                        "Show a two-week trend for active users and a cost breakdown by model.",
+                    ],
+                },
+            ),
         ),
-    ),
-)
-app = agent_os.get_app()
+    )
 
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
+    return agent_os.get_app()
+
 
 if __name__ == "__main__":
-    agent_os.serve(app="agentos_chart_team:app", port=7777, reload=True)
+    import uvicorn
+
+    uvicorn.run(app, factory=True, host="127.0.0.1", port=7777)

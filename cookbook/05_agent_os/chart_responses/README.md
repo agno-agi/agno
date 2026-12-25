@@ -44,8 +44,10 @@ pick a quick prompt, or send one of the prompts listed below.
 
 ### agentos_chart_responses.py
 
-A single data analyst agent. Ask for trends, comparisons, or usage and it
-responds with a chart block plus one sentence of context before and after.
+Supply the values in the prompt. Try “Plot 12 runs on Monday, 18 on Tuesday
+and 14 on Wednesday.” Compare all three values in the returned chart.
+SQLite keeps the conversation in `tmp/agentos_chart_responses.db`.
+
 The revenue quick prompt asks for the total as a headline value, which the
 chart card shows beside the title.
 
@@ -54,9 +56,9 @@ chart card shows beside the title.
 The Growth Review Team delegates to a Usage Analyst and a Cost Analyst. Each
 member calls its own data tool (`get_daily_usage`, `get_spend_by_model`) and
 charts the result. The leader includes every member chart block verbatim and
-closes with a summary that ties usage to cost. The data tools return a fixed
-sample dataset so the example runs without a warehouse; replace them with your
-own queries.
+closes with a summary that ties usage to cost. The tools simulate one to 90
+days ending today. Prices and model shares are illustrative. The team saves
+its conversation in `tmp/agentos_chart_team.db`.
 
 Try: "Review the last 30 days of usage and cost."
 

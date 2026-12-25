@@ -1,63 +1,64 @@
 """
-AgentOS Chart Responses
-=======================
+Chart Data from a Prompt
+========================
 
-Demonstrates an AgentOS agent that renders inline charts using the ChartTools toolkit.
+ChartTools checks the chart data and produces a fenced chart block for Agno OS.
+This agent charts the numbers you provide.
 
-The toolkit owns the chart schema, validation, and formatting: the agent calls the
-`create_chart` tool with structured data, and the tool returns a fenced ```chart block
-that Agno OS renders inline. No chart-schema prompt engineering is needed — the
-toolkit ships its own usage instructions.
+Prerequisites: OPENAI_API_KEY for agent runs
+Run: .venvs/demo/bin/python cookbook/05_agent_os/chart_responses/agentos_chart_responses.py
+Try: Plot 12 runs on Monday, 18 on Tuesday and 14 on Wednesday.
 """
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS
 from agno.os.config import AgentOSConfig, ChatConfig
-from agno.tools.chart import ChartTools
+from fastapi import FastAPI
 
-# ---------------------------------------------------------------------------
-# Create Example
-# ---------------------------------------------------------------------------
 
-db = SqliteDb(db_file="tmp/agentos_chart_responses.db")
+def app() -> FastAPI:
+    from agno.tools.chart import ChartTools
 
-chart_response_agent = Agent(
-    id="chart-response-agent",
-    name="Chart Response Agent",
-    model=OpenAIResponses(id="gpt-5.6-luna"),
-    db=db,
-    tools=[ChartTools()],
-    instructions="You are a data analyst for Agno OS.",
-    markdown=True,
-)
+    db = SqliteDb(db_file="tmp/agentos_chart_responses.db")
 
-agent_os = AgentOS(
-    id="chart-responses-demo",
-    description="AgentOS cookbook for sending chart-ready markdown responses to Agno OS.",
-    agents=[chart_response_agent],
-    config=AgentOSConfig(
-        chat=ChatConfig(
-            quick_prompts={
-                "chart-response-agent": [
-                    "Show a line chart of agent runs for the last 7 days.",
-                    "Compare input and output token usage by day.",
-                    "Create a pie chart of model runs by provider.",
-                    (
-                        "Chart this monthly revenue with the total as the headline value: "
-                        "Jan 18K, Feb 21K, Mar 19K, Apr 24K, May 27K, Jun 30K."
-                    ),
-                ],
-            },
+    chart_response_agent = Agent(
+        id="chart-response-agent",
+        name="Chart Response Agent",
+        model="openai:gpt-6.1-terra",
+        db=db,
+        tools=[ChartTools()],
+        instructions="""\
+Chart only numbers from the user. Ask for missing data before charting.
+Include the chart block returned by create_chart exactly as received.
+""",
+    )
+
+    agent_os = AgentOS(
+        id="chart-responses-demo",
+        description="AgentOS cookbook for sending chart-ready markdown responses to Agno OS.",
+        agents=[chart_response_agent],
+        config=AgentOSConfig(
+            chat=ChatConfig(
+                quick_prompts={
+                    "chart-response-agent": [
+                        "Plot runs for Monday through Friday: 12, 18, 14, 21, 20.",
+                        "Compare tokens: Mon 300 input and 80 output, Tue 400 input and 90 output.",
+                        "Make a pie chart of runs: OpenAI 62, Anthropic 28, Google 10.",
+                        (
+                            "Chart this monthly revenue with the total as the headline value: "
+                            "Jan 18K, Feb 21K, Mar 19K, Apr 24K, May 27K, Jun 30K."
+                        ),
+                    ],
+                },
+            ),
         ),
-    ),
-)
-app = agent_os.get_app()
+    )
 
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
+    return agent_os.get_app()
+
 
 if __name__ == "__main__":
-    agent_os.serve(app="agentos_chart_responses:app", port=7777, reload=True)
+    import uvicorn
+
+    uvicorn.run(app, factory=True, host="127.0.0.1", port=7777)
