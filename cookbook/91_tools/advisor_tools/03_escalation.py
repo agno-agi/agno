@@ -1,54 +1,43 @@
-"""
-Escalation: Small Primary, Large Advisors
-=========================================
-A common pattern: run a small, fast, cheap model as the primary agent and
-let it escalate hard sub-problems to larger models.
-
-Advisors can be defined as model strings ("provider:model-id") instead of
-Model instances. They are resolved via `agno.models.utils.get_model`, so you
-do not need to import each model class.
-
-Benefits:
-- Most turns are handled by the cheap model
-- The agent only pays for the large models when it actually needs them
-- Descriptions steer which advisor gets which kind of question
-"""
+"""Let a smaller model choose a reviewer for an interval-merging algorithm."""
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
 from agno.tools.advisor import AdvisorTools
 
-# ---------------------------------------------------------------------------
-# Create Agent: small primary model, large advisors via model strings
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=OpenAIResponses(id="gpt-5-mini"),
-    tools=[
-        AdvisorTools(
-            advisors=["anthropic:claude-sonnet-4-6", "openai:gpt-5.5"],
-            descriptions={
-                "claude-sonnet-4-6": "Escalate tricky code and correctness questions here",
-                "gpt-5.5": "Escalate open-ended reasoning and planning questions here",
-            },
-        )
-    ],
-    instructions=[
-        "You are a fast assistant. Handle easy questions yourself.",
-        "When a question is hard or high-stakes, escalate it to the most suitable advisor.",
-        "Always give the advisor a self-contained prompt with the relevant context.",
-    ],
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
-    agent.print_response(
-        "Write a Python function that merges overlapping intervals. "
-        "Before finalizing, get your implementation reviewed by an advisor "
-        "and incorporate any corrections.",
-        stream=True,
+    review = AdvisorTools(
+        advisors=["anthropic:claude-sonnet-4-6", "openai:gpt-6.1-terra"],
+        descriptions={
+            "claude-sonnet-4-6": "Check code for correctness and missed edge cases.",
+            "gpt-6.1-terra": "Compare design options and implementation plans.",
+        },
+        ask_all_advisors=False,
     )
+    agent = Agent(
+        model="openai:gpt-5-mini",
+        tools=[review],
+        tool_call_limit=1,
+        instructions="""\
+Draft the solution and choose the advisor best suited to the difficult part.
+Ask that advisor to review the draft with a self-contained prompt.
+Use the corrections you agree with. Explain the edge case you checked.
+""",
+    )
+    result = agent.run(
+        "Write a Python function to merge overlapping closed intervals. "
+        "What happens if two intervals share an endpoint?"
+    )
+    result.raise_for_status()
+    if not result.tools:
+        raise RuntimeError("The agent skipped the review.")
+    call = result.tools[0]
+    if (
+        call.tool_call_error
+        or not call.result
+        or call.result.startswith(("Error asking advisor", "Error: unknown advisor"))
+    ):
+        raise RuntimeError(
+            "No review received. Check the advisor name and credentials."
+        )
+    print("Reviewer:", (call.tool_args or {}).get("advisor"))
+    print("Review:", call.result)
+    print("Final answer:", result.content)
