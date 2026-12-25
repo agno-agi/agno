@@ -23,4 +23,3 @@ Development and demo interpreters ran these examples in isolated directories. Mo
 **Result:** The simulated MCP server offered a read and a write tool. Only list_pull_requests reached the provider model. The parent received the summary. Missing token and failed connection stopped before the model call.
 
 ---
-
