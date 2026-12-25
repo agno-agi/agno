@@ -1,105 +1,64 @@
-"""
-This example demonstrates how to use the ZepTools class to interact with memories stored in Zep.
-
-To get started, please export your Zep API key as an environment variable. You can get your Zep API key from https://app.getzep.com/
-
-export ZEP_API_KEY=<your-zep-api-key>
-"""
+"""Recall workshop preferences from a dedicated Zep thread using sync or async tools."""
 
 import asyncio
-import time
+from argparse import ArgumentParser
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIChat
-from agno.tools.zep import ZepAsyncTools, ZepTools
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
+PREFERENCE = "I prefer hands-on workshops in the morning."
+QUESTION = "What workshop schedule would suit me?"
 
 
-def run_sync() -> None:
-    # Initialize the ZepTools
-    sync_zep_tools = ZepTools(
-        user_id="agno", session_id="agno-session", add_instructions=True
-    )
-
-    # Initialize the Agent
-    sync_agent = Agent(
-        model=OpenAIChat(),
-        tools=[sync_zep_tools],
-        dependencies={"memory": sync_zep_tools.get_zep_memory(memory_type="context")},
+def workshop_agent(messages: str) -> Agent:
+    if messages.startswith("Error"):
+        raise SystemExit(messages)
+    return Agent(
+        model="openai:gpt-6.1-terra",
+        dependencies={"messages": messages},
         add_dependencies_to_context=True,
+        instructions="""\
+Use only the preferences in the saved messages.
+If no preference is recorded, ask for one.
+""",
     )
 
-    # Interact with the Agent so that it can learn about the user
-    sync_agent.print_response("My name is John Billings")
-    sync_agent.print_response("I live in NYC")
-    sync_agent.print_response("I'm going to a concert tomorrow")
 
-    # Allow the memories to sync with Zep database
-    time.sleep(10)
+def run_sync(user: str, thread: str, save: bool) -> None:
+    from agno.tools.zep import ZepTools
 
-    if sync_agent.dependencies:
-        # Refresh the context
-        sync_agent.dependencies["memory"] = sync_zep_tools.get_zep_memory(
-            memory_type="context"
-        )
-
-        # Ask the Agent about the user
-        sync_agent.print_response("What do you know about me?")
+    zep = ZepTools(user_id=user, session_id=thread)
+    if save:
+        result = zep.add_zep_message(role="user", content=PREFERENCE)
+        if result.startswith("Error"):
+            raise SystemExit(result)
+        print(result)
+    agent = workshop_agent(zep.get_zep_memory(memory_type="messages"))
+    agent.print_response(QUESTION, stream=True)
 
 
-# ---------------------------------------------------------------------------
-# Async Variant
-# ---------------------------------------------------------------------------
+async def run_async(user: str, thread: str, save: bool) -> None:
+    from agno.tools.zep import ZepAsyncTools
 
-"""
-This example demonstrates how to use the ZepAsyncTools class to interact with memories stored in Zep.
+    zep = ZepAsyncTools(user_id=user, session_id=thread)
+    if save:
+        result = await zep.add_zep_message(role="user", content=PREFERENCE)
+        if result.startswith("Error"):
+            raise SystemExit(result)
+        print(result)
+    agent = workshop_agent(await zep.get_zep_memory(memory_type="messages"))
+    await agent.aprint_response(QUESTION, stream=True)
 
-To get started, please export your Zep API key as an environment variable. You can get your Zep API key from https://app.getzep.com/
-
-export ZEP_API_KEY=<your-zep-api-key>
-"""
-
-
-async def run_async() -> None:
-    # Initialize the ZepAsyncTools
-    async_zep_tools = ZepAsyncTools(
-        user_id="agno", session_id="agno-async-session", add_instructions=True
-    )
-
-    # Initialize the Agent
-    async_agent = Agent(
-        model=OpenAIChat(),
-        tools=[async_zep_tools],
-        dependencies={
-            "memory": lambda: async_zep_tools.get_zep_memory(memory_type="context"),
-        },
-        add_dependencies_to_context=True,
-    )
-
-    # Interact with the Agent
-    await async_agent.aprint_response("My name is John Billings")
-    await async_agent.aprint_response("I live in NYC")
-    await async_agent.aprint_response("I'm going to a concert tomorrow")
-
-    # Allow the memories to sync with Zep database
-    time.sleep(10)
-
-    # Refresh the context
-    async_agent.dependencies["memory"] = await async_zep_tools.get_zep_memory(
-        memory_type="context"
-    )
-
-    # Ask the Agent about the user
-    await async_agent.aprint_response("What do you know about me?")
-
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    run_sync()
-    asyncio.run(run_async())
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("user", help="Demo user ID, created if missing")
+    parser.add_argument("thread", help="Dedicated demo thread ID, created if missing")
+    parser.add_argument("--save", action="store_true", help="Append one preference")
+    parser.add_argument("--use-async", action="store_true")
+    args = parser.parse_args()
+    if not args.user.strip() or not args.thread.strip():
+        parser.error("Provide nonempty user and thread IDs.")
+    if args.use_async:
+        asyncio.run(run_async(args.user, args.thread, args.save))
+    else:
+        run_sync(args.user, args.thread, args.save)
