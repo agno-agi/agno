@@ -190,3 +190,47 @@ Example command `.venvs/demo/bin/python cookbook/05_agent_os/background_tasks/du
 **Result:** The durable agent and both queue routes were present. The worker allows one attempt by default. Startup tests passed. Actual Postgres job recovery, Redis and provider calls remain untested.
 
 ---
+
+## Local verification, 2026-12-25
+
+Passed in both development and demo Python with network and process launches blocked. In-process servers used real workers with the SDK in-memory queue store and temporary SQLite records, or fakeredis for stream coordination. Model responses were synthetic. PostgreSQL, real Redis and failover were not tested.
+
+### durable_queue_eval_suite.py
+
+**Status:** PASS (offline)
+
+**Description:** Queue an evaluation, deduplicate, cancel by deleting a disposable run and execute a fresh suite.
+
+**Result:** An identical idempotency key returned one ticket. Removing the temporary pending evaluation cancelled its ticket. A new worker run passed the multiply requirement and the synthetic judge check. Worker crashes and persistence were not tested.
+
+---
+
+### edit_queued_run.py
+
+**Status:** PASS (offline)
+
+**Description:** Edit and cancel pending work from one session.
+
+**Result:** The edit preserved the run ID and changed the saved input. The late edit returned HTTP 409. The cancelled run reported PENDING as its cancellation stage and stayed out of model history.
+
+---
+
+### queue_per_session.py
+
+**Status:** PASS (offline)
+
+**Description:** Compare two requests in one session with an independent session.
+
+**Result:** The waiting run identified its predecessor. The independent request finished first. Releasing the held request allowed the waiting one to read the previous answer.
+
+---
+
+### redis_event_stream.py
+
+**Status:** PASS (offline)
+
+**Description:** Resume indexed events and share a cancellation through simulated Redis clients.
+
+**Result:** A real RedisEventStream wrote indexed events to fakeredis. Resuming from index 0 replayed all subsequent events without a second model call. A second cancellation manager signalled the first. No separate replica was launched.
+
+---
