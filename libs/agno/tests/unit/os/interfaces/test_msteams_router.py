@@ -901,14 +901,18 @@ class _ThinkingModel(_ReplyModel):
         return self.invoke(*args, **kwargs)
 
 
-def test_reasoning_cookbook_sends_its_reasoning_steps_before_the_answer(tmp_path):
+def test_reasoning_cookbook_sends_its_reasoning_steps_before_the_answer(tmp_path, monkeypatch):
     cookbook = Path(__file__).resolve().parents[6] / "cookbook/05_agent_os/33_msteams/reasoning_agent.py"
-    with (
-        patch("agno.db.sqlite.SqliteDb", return_value=SqliteDb(db_file=str(tmp_path / "reasoning.db"))),
-        patch("agno.os.AgentOS"),
-    ):
+    monkeypatch.chdir(tmp_path)
+    with patch.dict("os.environ", {}, clear=True), patch("agno.os.AgentOS") as agent_os:
         example = runpy.run_path(str(cookbook))
-    agent = example["reasoning_agent"]
+        agent_os.assert_not_called()
+        assert not (tmp_path / "tmp").exists()
+        os.environ["MICROSOFT_APP_ID"] = "test-bot"
+        example["app"]()
+    interface = agent_os.call_args.kwargs["interfaces"][0]
+    assert interface.show_reasoning
+    agent = interface.agent
     # The agent writes its reasoning with the think tool, which shows on every run, not only when the model sends a
     # summary of its hidden reasoning
     assert [tool.name for tool in agent.tools] == ["reasoning_tools"]
@@ -1827,12 +1831,11 @@ def test_an_interface_requires_an_entity():
         attach_routes(APIRouter())
 
 
-def test_multiple_bots_cookbook_names_a_missing_variable():
+def test_multiple_bots_cookbook_names_a_missing_variable(tmp_path, monkeypatch):
     cookbook = Path(__file__).resolve().parents[6] / "cookbook/05_agent_os/33_msteams/multiple_bots.py"
-    with (
-        patch.dict("os.environ", {}, clear=True),
-        patch("agno.os.AgentOS"),
-        patch("agno.db.sqlite.SqliteDb"),
-        pytest.raises(ValueError, match="^BASIC_MICROSOFT_APP_ID is required for this example$"),
-    ):
-        runpy.run_path(str(cookbook))
+    monkeypatch.chdir(tmp_path)
+    with patch.dict("os.environ", {}, clear=True):
+        example = runpy.run_path(str(cookbook))
+        assert not (tmp_path / "tmp").exists()
+        with pytest.raises(ValueError, match="^BASIC_MICROSOFT_APP_ID is required for this example$"):
+            example["app"]()
