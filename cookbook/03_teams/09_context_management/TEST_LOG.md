@@ -1,5 +1,15 @@
 # Test log
 
+## 25 December 2026 · Offline team checks
+
+Both development and demo interpreters imported each script with no credentials, output or working-directory changes. Network access was blocked. Model responses came from local HTTP fixtures. Live provider behavior and usage remain unverified.
+
+| Script | Status | Observed result |
+| --- | --- | --- |
+| [additional_context.py](additional_context.py) | PASS (offline) | The first leader request contained support lead and EMEA. The role placeholder was resolved. |
+| [custom_system_message.py](custom_system_message.py) | PASS (offline) | The serialized instructions exactly matched the override. The leader called Coach. |
+| [location_context.py](location_context.py) | PASS (offline) | The default included local time without a lookup. With detection enabled, intercepted IP services supplied a fictional location that appeared in the prompt. |
+
 ## 2026-12-24 · Compare examples with earlier tool calls
 
 Each command below identifies an entry point replayed twice in both the development and demo environments. The offline checks used temporary state and local model responses. Imports made no requests or `tmp/` directory. Ruff, scoped mypy and the pattern check passed. Live responses, timing and provider access remain unverified.

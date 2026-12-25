@@ -1,5 +1,13 @@
 # Team hooks
 
+## 25 December 2026 · Offline team checks
+
+Both development and demo interpreters imported each script with no credentials, output or working-directory changes. Network access was blocked. Model responses came from local HTTP fixtures. Live provider behavior and usage remain unverified.
+
+| Script | Status | Observed result |
+| --- | --- | --- |
+| [stream_hook.py](stream_hook.py) | PASS (offline) | Two text fragments produced a single preview addressed to the metadata recipient. The preview contained the complete response. |
+
 ## Offline checks on 24 December 2026
 
 The development and demo interpreters ran each example with simulated OpenAI responses in a temporary directory. Imports made no requests. Ruff, mypy and the cookbook pattern check passed. No live API calls were made.
@@ -78,4 +86,3 @@ DEBUG ------------ OpenAI Async Response Stream Start ------------
 **Result:** Timeout after 30s
 
 ---
-

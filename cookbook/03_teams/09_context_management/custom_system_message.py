@@ -1,50 +1,26 @@
-"""
-Custom Team System Message
-=========================
-
-Demonstrates setting a custom system message, role, and including the team
-name in context.
-"""
+"""Replace the generated team prompt with a coaching brief."""
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
 from agno.team import Team
 
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
-coach = Agent(
-    name="Coaching Agent",
-    model=OpenAIResponses(id="gpt-5-mini"),
-    instructions=[
-        "Offer practical, concise improvements.",
-        "Keep advice actionable and realistic.",
-    ],
-)
-
-
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
-coaching_team = Team(
-    name="Team Coach",
-    model=OpenAIResponses(id="gpt-5-mini"),
-    members=[coach],
-    instructions=["Focus on high-leverage behavior changes."],
-    system_message=(
-        "You are a performance coach for remote teams. "
-        "Every answer must end with one concrete next action."
-    ),
-    system_message_role="system",
-    add_name_to_context=True,
-)
-
-
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    coaching_team.print_response(
-        "How should my team improve meeting quality this week?",
-        stream=True,
+    coach = Agent(
+        id="coach",
+        name="Coach",
+        model="openai:gpt-6.1-terra",
+        role="Suggest a small change to a meeting routine.",
     )
+    team = Team(
+        name="Team Coach",
+        model="openai:gpt-6.1-terra",
+        members=[coach],
+        system_message_role="system",
+        system_message="""\
+You are Team Coach. Help remote teams improve their meetings.
+Use delegate_task_to_member with member_id coach for a practical suggestion.
+End your answer with one concrete next action.
+""",
+    )
+    result = team.run("Our standups often run late. What can we try this week?")
+    result.raise_for_status()
+    print(result.content)

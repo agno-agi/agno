@@ -24,4 +24,10 @@ python cookbook/03_teams/13_hooks/post_hook_output.py --review
 
 The post-hook requires completed responses from both specialists and a plan of at least 100 characters. Look for both names beneath the plan. The `--review` option adds a model check and replaces an accepted plan with a summary and action list. Check the run status before displaying content. Model reviews can miss problems.
 
-See [stream hooks](stream_hook.py) to follow events as they arrive.
+## Preview a notification after a stream
+
+[Preview a Notification After Streaming](stream_hook.py) · The post-hook reads the recipient from run metadata and prints a local preview of the complete report. It runs after generation even when the response streams. No message is sent and the revenue figures are fictional. Change the fictional recipient in `metadata` and check the preview.
+
+```bash
+python cookbook/03_teams/13_hooks/stream_hook.py
+```

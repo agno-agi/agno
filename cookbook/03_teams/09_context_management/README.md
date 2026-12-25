@@ -58,3 +58,20 @@ python cookbook/03_teams/09_context_management/few_shot_learning.py
 ```bash
 python cookbook/03_teams/09_context_management/filter_tool_calls_from_history.py
 ```
+
+## Compare ways to guide the leader
+
+Run from the repository root in an activated virtual environment. Set `OPENAI_API_KEY` privately. Model requests can incur charges, including member calls. Use fictional data.
+
+```bash
+uv pip install -e libs/agno openai
+python cookbook/03_teams/09_context_management/additional_context.py
+python cookbook/03_teams/09_context_management/custom_system_message.py
+python cookbook/03_teams/09_context_management/location_context.py
+```
+
+[Add Context to a Team](additional_context.py) · The leader substitutes `{role}` and `{region}` with the supplied dependencies. Try changing the region to APAC. The leader chooses what to include in a delegated task.
+
+[Write a Team System Message](custom_system_message.py) · A custom `system_message` replaces the generated system message. Put the team name, member ID and coaching goal directly in the prompt. Use ordinary `instructions` when you want Agno to assemble the team context.
+
+[Give a Team Local Time and Location](location_context.py) · The default uses Chicago time and a city in the question. It makes no IP lookup. To opt in, `--detect` uses ipify and sends your public IP to ip-api.com over plain HTTP. The team can include the returned city, region and country in the prompt sent to OpenAI. The timezone stays America/Chicago. The example has no live weather feed.
