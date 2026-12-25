@@ -1,5 +1,54 @@
 # Test Log
 
+## 25 December 2026 · Service toolkits
+
+Development and demo checks ran with isolated temporary state and network
+access blocked. Missing optional dependencies came from the local wheel cache.
+Unflagged commands printed usage without starting a service. Flagged commands
+with missing credentials stopped early. No live service was used.
+
+### [apify_tools.py](apify_tools.py)
+
+**Status:** PASS with simulated Apify responses.
+
+**Description:** Registered sample Actor schemas using `apify-client` 3.6.0.
+Checked web, page, places, trends and the two-Actor trip.
+
+**Result:** The agent used the selected tools. Registration errors, skipped
+calls, empty data and Actor errors stopped the example. Live schemas, billing
+and returned data are unverified.
+
+### [apify_tools_job_search.py](apify_tools_job_search.py)
+
+**Status:** PASS with a simulated jobs Actor.
+
+**Description:** Intercepted the Actor input and inspected the model's next request.
+
+**Result:** Requested job counts of 900, -3 and 2 became 10, 1 and 2. Only the
+selected fields reached the summary. Failed and missing jobs stopped the run.
+
+### [aws_ses_tools.py](aws_ses_tools.py)
+
+**Status:** PASS with simulated headlines and model responses.
+
+**Description:** Captured an SES confirmation for a draft based on three stories.
+
+**Result:** The draft preserved the fixture subject, recipient and link. The
+agent paused before sending. The email method and AWS transport received zero
+calls. Missing headlines, skipped tools and failed requests stopped the script.
+
+### [mem0_tools.py](mem0_tools.py)
+
+**Status:** PASS for isolated writes with intercepted Mem0 Platform responses.
+
+**Description:** Checked Mem0 2.0.7 add requests from two runs, an invalid
+configuration and rejected write.
+
+**Result:** Only addition was exposed, with distinct IDs and inference disabled.
+The service fixture returned a pending event. Filtered SDK reads succeeded
+against fixtures. The toolkit's search and list calls failed locally because
+they passed a top-level `user_id`. Those tools remain disabled in the script.
+
 ## 25 December 2026 · Search and extraction
 
 Both environments used OpenAI response fixtures and intercepted search SDK calls or HTTP responses. The checks used cached packages for missing optional dependencies. Each mode ran twice. A skipped lookup stopped every example, and the four keyed providers stopped before making a request when their key was missing. No live searches ran.

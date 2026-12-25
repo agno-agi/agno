@@ -4,6 +4,64 @@ Examples for using and creating tools in Agno.
 
 To list unread subjects or upcoming meetings, follow the [Google setup](google/README.md#setup) and run `python cookbook/91_tools/google/gmail/basic.py` or `python cookbook/91_tools/googlecalendar_tools.py`. Both print results locally. Adding `--summarize` sends subjects or event titles and start times to OpenAI and can incur charges.
 
+## Preview a tool before using a service
+
+Run these scripts from the repository root in an activated environment. Without
+a flag each prints help. The flagged commands use `OPENAI_API_KEY` and can incur
+charges. See also the [temporary Morph edit](models/README.md#review-a-morph-edit).
+
+### Run an Apify Actor
+
+Install `agno openai requests apify-client` and set `APIFY_API_TOKEN`. Review
+the selected Actor, its current inputs, permissions and pricing before running.
+Only process public data you have permission to share with Apify and OpenAI.
+Registration reads the current Actor schema. Jobs can incur separate charges.
+
+```bash
+python cookbook/91_tools/apify_tools.py --run web
+```
+
+[Choose an Actor](apify_tools.py) with `--run web` for research, `page` for
+a single page, `places` for Prague coffee shops or `trends` for public hashtag
+themes. `trip` combines a web search and a place lookup. Check the row counts
+and sources. Asking for a small result set does not enforce a spending limit.
+
+[Limit a job search](apify_tools_job_search.py) with a hook that clamps
+`maxJobs` to 1–10 and trims each returned job to five fields. This assumes the
+selected Actor still supports that parameter and those fields.
+
+```bash
+python cookbook/91_tools/apify_tools_job_search.py --run
+```
+
+### Preview an SES newsletter
+
+Install `agno openai boto3 httpx`. [Review the proposed email](aws_ses_tools.py)
+before the tool executes. The script fetches up to three public Hacker News
+stories and sends their titles and links to OpenAI. It stops at the Agno
+confirmation step and prints the draft. No SES send permission is needed.
+Use a clean development environment since Boto3 can read local AWS configuration.
+
+```bash
+python cookbook/91_tools/aws_ses_tools.py --preview
+```
+
+### Save one preference in Mem0
+
+Install `agno openai mem0ai` and set `MEM0_API_KEY` for a dedicated project.
+Leave `MEM0_ORG_ID` and `MEM0_PROJECT_ID` unset. [Save the sample](mem0_tools.py)
+to a fresh user ID. The script prints the ID and the service response.
+A pending write may take time to appear and the record remains in the project.
+
+```bash
+python cookbook/91_tools/mem0_tools.py --save
+```
+
+Only `add_memory` is exposed. With `mem0ai` 2.0.7, the toolkit's search and list
+methods still pass a top-level `user_id` that the Platform SDK rejects. For
+those reads use an explicit user filter in the SDK. The toolkit's delete-all
+operation affects every memory for the user.
+
 ## Compare search providers
 
 Choose one script. Use public search terms, set `OPENAI_API_KEY` and the
