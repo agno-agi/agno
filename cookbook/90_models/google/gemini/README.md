@@ -47,7 +47,9 @@ Check the dates and links in the two stories about the French space program. Cha
 python cookbook/90_models/google/gemini/tool_use.py
 ```
 
-### 6. Run Agent that returns structured output
+### 6. Validate an event plan
+
+Review the date, duration, headcount and organizer in the [event plan](structured_output.py). Add `--stream` to follow Agno run events. This mode prints a progress message and reads the typed plan from the completion event. The provider returns one complete JSON response in both modes.
 
 ```shell
 python cookbook/90_models/google/gemini/structured_output.py

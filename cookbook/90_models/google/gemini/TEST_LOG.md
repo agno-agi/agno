@@ -220,3 +220,13 @@ All listed scripts imported without credentials in both the development and demo
 **Result:** The agent received a URI and video MIME type only for an active, matching file. The script requested cleanup for its own named uploads on success and failure. It never uploaded or deleted files in reuse mode. Checked a 30-poll timeout, lookup and model failures, malformed metadata, invalid inputs and import without credentials. No media was read and no provider was contacted.
 
 ---
+
+### structured_output.py
+
+**Status:** PASS (offline, 2026-12-25)
+
+**Description:** Checked `cookbook/90_models/google/gemini/structured_output.py` in development and demo with intercepted SDK requests. Ran the default and `--stream` paths with a nested event plan, a missing field and a simulated provider error.
+
+**Result:** Both modes sent the event schema in one `generateContent` request per run. The streaming path printed progress and read the validated plan from an Agno completion event. Checked local rejection of invalid dates, times, durations, statuses, contact methods, budgets and attendee counts. Invalid responses and provider failures stopped the script. Imports were quiet without credentials. No live requests.
+
+---
