@@ -1,8 +1,6 @@
 # Operations
 
-Operating FileSystem stores from the outside. Point these recipes at a live agent's file store, or one about to go live, and you can inspect it, fix it and seed it. Both are plain Python against the same backend the agent uses, with no Agent, model, server or API keys involved.
-
-There is no `basic.py` here. These are two independent operational recipes and neither one is the simpler starting point.
+Both recipes use a fresh sample SQLite database under `tmp/`. Run them from the repository root with Agno and SQLAlchemy installed. The quota example deletes an expired sample partition. Keep it on the example database.
 
 ## Files
 
@@ -23,3 +21,5 @@ python cookbook/13_filesystem/05_operations/inspect_files.py
 ```
 
 No environment variables required, since neither file uses a model.
+
+Run the quota example with a longer retention window and observe which files it can retire.

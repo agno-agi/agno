@@ -1,8 +1,6 @@
 # Working State
 
-Long-running work that survives across sessions and runs. When a task is bigger than one run, or when observations change between runs, the agent keeps its progress in durable files instead of in the session, and picks up exactly where it left off.
-
-Session state dies with the session, and a scheduled agent gets a fresh session per run. A checkpoint file survives both. Both examples use a fresh per-run SQLite file so demo runs start clean. A real deployment pins one fixed, shared database so the state also outlives the process, which [`01_getting_started/basic.py`](../01_getting_started/basic.py) demonstrates.
+Each example starts two independent sessions against one SQLite file. The first session records a checkpoint or baseline. The second reads the file and uses it to decide what to do next. To reuse that state across processes, use a stable database path as in [Getting Started](../01_getting_started/basic.py).
 
 ## Files
 
@@ -18,9 +16,11 @@ Session state dies with the session, and a scheduled agent gets a fresh session 
 
 ## Run
 
+From the repository root, install `agno`, `openai` and `sqlalchemy` and set `OPENAI_API_KEY`. Agent runs send sample content to OpenAI and can incur charges. The files remain under `tmp/` for inspection.
+
 ```bash
 python cookbook/13_filesystem/03_working_state/basic.py
 python cookbook/13_filesystem/03_working_state/last_seen_monitor.py
 ```
 
-Requires `OPENAI_API_KEY`.
+Try a Tuesday checkout reading of 215 ms and compare the alert with the original example.

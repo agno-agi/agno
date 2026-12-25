@@ -1,13 +1,4 @@
-"""
-FileSystem - Standalone
-=======================
-FileSystem works without an Agent. It is the same object the agent uses,
-driven from plain Python, so you get the whole API with no model and no API
-keys.
-
-This example seeds a record log, checks for exact lines with contains(), and
-prints namespace usage.
-"""
+"""Store notes and check exact lines using plain Python, without a model."""
 
 from uuid import uuid4
 
@@ -15,17 +6,12 @@ from agno.db.sqlite import SqliteDb
 from agno.fs import FileSystem
 from rich.pretty import pprint
 
-# ---------------------------------------------------------------------------
-# Create FileSystem
-# ---------------------------------------------------------------------------
-DB_FILE = f"tmp/agent_fs_standalone_{uuid4().hex}.db"
-
-fs = FileSystem(SqliteDb(db_file=DB_FILE))
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
+    db_file = f"tmp/agent_fs_standalone_{uuid4().hex}.db"
+    print("SQLite file:", db_file)
+
+    fs = FileSystem(SqliteDb(db_file=db_file))
+
     fs.write("notes/config.md", "focus: AI infrastructure\naudience: engineers\n")
     fs.append("seen/2026-07-24.md", "https://example.com/a\nhttps://example.com/b\n")
 

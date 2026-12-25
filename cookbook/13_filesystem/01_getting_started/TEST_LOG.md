@@ -1,5 +1,39 @@
 # Test Log - 01_getting_started
 
+## 25 December 2026 · Local execution
+
+Development and demo interpreters ran these examples in isolated directories. Model and external service responses were simulated. No live provider behavior was tested.
+
+### basic.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/13_filesystem/01_getting_started/basic.py` from the repository root.
+
+**Result:** Three separate processes checked a skipped write, a saved note and a subsequent read. The reader saw the SQLite decision. A skipped write stopped with a retry message.
+
+---
+
+### local_backend.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/13_filesystem/01_getting_started/local_backend.py` from the repository root.
+
+**Result:** The new local directory contained the summary and record files. Both relative paths were printed.
+
+---
+
+### standalone.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/13_filesystem/01_getting_started/standalone.py` from the repository root.
+
+**Result:** The stored URL appeared as found and the new URL as missing. Appending the new URL changed its classification.
+
+---
+
 Tested 2026-07-24 against `gpt-5.5` (OpenAIResponses), agno 2.8.1 (source tree, branch feat/agent-fs at 7df2fad3a).
 Re-run fresh at the final sweep (same date): every file in this folder PASS.
 Entries quote tool calls and printed state. Model prose varies run to run and is paraphrased rather than quoted.

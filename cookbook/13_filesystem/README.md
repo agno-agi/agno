@@ -37,7 +37,7 @@ cookbook/13_filesystem/
 ## Workflows
 
 - [`01_getting_started/`](01_getting_started/): attach FileSystem to an agent, see that the files outlive the process, use FileSystem standalone, and swap the storage backend.
-- [`02_durable_records/`](02_durable_records/): never repeat work, using exact-line dedupe with `check_lines` and `append_file`. Ends with a scheduled news agent that briefs only what is new.
+- [`02_durable_records/`](02_durable_records/): check for prior work with exact-line matching with `check_lines` and `append_file`. Ends with a scheduled news agent that briefs only what is new.
 - [`03_working_state/`](03_working_state/): progress checkpoints and a last-seen monitor, for work that runs longer than one session.
 - [`04_namespaces/`](04_namespaces/): everything else uses the default store. Name a namespace when you need more than one: per-user file stores via `namespace="assistant/{user_id}"`, a callable tool factory for arbitrary policy, and two agents sharing one namespace with a read-only consumer.
 - [`05_operations/`](05_operations/): hitting the storage cap and recovering, then inspecting and seeding a live agent's files programmatically.
@@ -58,7 +58,7 @@ source .venvs/demo/bin/activate
 python cookbook/13_filesystem/01_getting_started/basic.py
 ```
 
-Examples hand `FileSystem` a `SqliteDb`, so everything runs with no services to start. The same code points at Postgres in production by passing a `PostgresDb` instead. Agent examples use `OPENAI_API_KEY` (gpt-5.5); `standalone.py`, `quota_recovery.py`, and `inspect_files.py` run with no keys at all.
+Examples hand `FileSystem` a `SqliteDb`, so everything runs with no services to start. The same code points at Postgres in production by passing a `PostgresDb` instead. Agent examples use `OPENAI_API_KEY` and may incur charges. `standalone.py`, `quota_recovery.py` and `inspect_files.py` run with no keys at all.
 
 ## One file-like toolkit per agent
 

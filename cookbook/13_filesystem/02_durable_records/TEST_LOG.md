@@ -1,5 +1,29 @@
 # Test Log - 02_durable_records
 
+## 25 December 2026 · Local execution
+
+Development and demo interpreters ran these examples in isolated directories. Model and external service responses were simulated. No live provider behavior was tested.
+
+### basic.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/13_filesystem/02_durable_records/basic.py` from the repository root.
+
+**Result:** Two overlapping batches left all three IDs in the log once. The second check reported TICKET-103 as missing.
+
+---
+
+### radar_news_delta.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/13_filesystem/02_durable_records/radar_news_delta.py` from the repository root.
+
+**Result:** The second session saw the three prior IDs before saving two new IDs. The five records spanned two daily files.
+
+---
+
 Tested 2026-07-24 against `gpt-5.5` (OpenAIResponses), agno 2.8.1 (source tree, branch feat/agent-fs at 7df2fad3a).
 Re-run fresh at the final sweep (same date): every file in this folder PASS.
 Entries quote tool calls and printed state. Model prose varies run to run and is paraphrased rather than quoted.

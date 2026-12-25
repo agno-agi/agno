@@ -1,5 +1,29 @@
 # Test Log - 05_operations
 
+## 25 December 2026 · Local execution
+
+Development and demo interpreters ran these examples in isolated directories. Model and external service responses were simulated. No live provider behavior was tested.
+
+### inspect_files.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/13_filesystem/05_operations/inspect_files.py` from the repository root.
+
+**Result:** The seeded record appeared as found. A fresh story ID remained missing.
+
+---
+
+### quota_recovery.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/13_filesystem/05_operations/quota_recovery.py` from the repository root.
+
+**Result:** The sample reached both storage limits. After retiring the expired sample partition the append succeeded.
+
+---
+
 Tested 2026-07-24, agno 2.8.1 (source tree, branch feat/agent-fs at 7df2fad3a). No model and no API keys, since both files are pure Python against the store.
 Entries quote printed state and tool calls. Both files are pure Python against the store, so their output is deterministic.
 Re-run 2026-07-24 after the `FileSystem(db)` change and the quota-message rewording.
