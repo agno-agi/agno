@@ -188,3 +188,13 @@ The development and demo interpreters imported each module in an empty folder. E
 **Result:** Two simulated responses reported 18 tokens each. The run total was 36. Verified with the development and demo interpreters with external connections blocked.
 
 ---
+
+### pdf_file_search.py
+
+**Status:** PASS (offline, 2026-12-25)
+
+**Description:** Tested `python cookbook/90_models/openai/responses/pdf_file_search.py --index-pdf demo.pdf` and `--index-sample` in development and demo. Used temporary state, inert inputs and intercepted SDK requests. Imports, missing options and conflicting inputs made no calls.
+
+**Result:** Each interpreter passed 51 scenarios plus input checks. Both questions used one file and one store. Checked expiry settings, timeouts, lost creation responses, index mismatch, failed and cancelled indexing, rejected requests and unconfirmed deletions. Each known resource received a separate cleanup attempt. Combined failures reported the leftover IDs and preserved the original error. No live file search, downloads or uploads.
+
+---

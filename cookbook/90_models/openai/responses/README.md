@@ -63,6 +63,21 @@ python cookbook/90_models/openai/responses/file_input_direct.py --pdf report.pdf
 
 Only send samples you can share with OpenAI. The [file path](image_agent.py) and [byte input](image_agent_bytes.py) examples use the same JPEG in [the sample folder](../../../11_knowledge/testing_resources/). Compare the items and total. The [local PDF](pdf_input_local.py) example sends a sample résumé and asks a follow-up without attaching the file again.
 
+## Search one indexed recipe PDF
+
+The [file search example](pdf_file_search.py) uploads one PDF to OpenAI and creates a temporary vector store. Both prompts require hosted file search. Uploads, model calls, storage and search can incur charges. Use an OpenAI project with access to the model and tools, and only send a PDF you can share. Install current SDKs with `uv pip install -U openai httpx`.
+
+Choose one command. The first uses your local recipe PDF. The second downloads a public Thai recipe PDF before uploading it.
+
+```bash
+python cookbook/90_models/openai/responses/pdf_file_search.py --index-pdf ./ThaiRecipes.pdf
+python cookbook/90_models/openai/responses/pdf_file_search.py --index-sample
+```
+
+Check the summary and ingredient list against the document. Both questions use the same store. The script requests deletion of the store and file separately, including after an indexing or model error. Keep the printed IDs. If interrupted or a creation response is lost, inspect the project for leftovers before retrying.
+
+The script also requests file expiration after one hour and store expiration after one day of inactivity. `store=False` applies to model responses. The uploaded PDF and its index have their own lifecycles.
+
 ## Store responses without automatic chaining
 
 `stored_responses_without_chaining.py` uses `store=True` to keep responses in
