@@ -175,8 +175,9 @@ def _compute_cache_key(
             kwargs["team"] = entity
 
         result = custom_key_fn(**kwargs)
-        if asyncio.iscoroutine(result):
-            result.close()
+        if inspect.isawaitable(result):
+            if asyncio.iscoroutine(result):
+                result.close()
             raise RuntimeError(
                 f"Cache key function {custom_key_fn!r} returned an awaitable in sync mode. "
                 "Use arun() or aprint_response() instead."
@@ -211,7 +212,7 @@ async def _acompute_cache_key(
             kwargs["team"] = entity
 
         result = custom_key_fn(**kwargs)
-        if asyncio.iscoroutine(result):
+        if inspect.isawaitable(result):
             result = await result
         return result
 
