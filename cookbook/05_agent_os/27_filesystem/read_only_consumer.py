@@ -19,67 +19,59 @@ Try: Connect Agno OS to http://localhost:7777 and open File System, or
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
 from agno.fs import FileSystem
-from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS
+from fastapi import FastAPI
 
-# ---------------------------------------------------------------------------
-# Create FileSystem - one namespace, shared by name
-# ---------------------------------------------------------------------------
-db = SqliteDb(
-    id="filesystem-db",
-    db_file="tmp/filesystem_read_only.db",
-)
 
-decisions = FileSystem(db, namespace="research/decisions")
-# The same store, read-only: same backend and namespace, so the same files.
-decisions_read_only = FileSystem(db, namespace="research/decisions", read_only=True)
+def app() -> FastAPI:
+    db = SqliteDb(
+        id="filesystem-db",
+        db_file="tmp/filesystem_read_only.db",
+    )
 
-# ---------------------------------------------------------------------------
-# Create Agents
-# ---------------------------------------------------------------------------
-# A FileSystem gives the agent the default read-write tools and instructions.
-recorder = Agent(
-    id="recorder",
-    name="Decision Recorder",
-    model=OpenAIResponses(id="gpt-5.6-luna"),
-    db=db,
-    filesystem=decisions,
-    instructions="You record engineering decisions, one per line, in decisions/<year>-<month>.md.",
-    markdown=True,
-)
+    decisions = FileSystem(db, namespace="research/decisions")
+    # The same store, read-only: same backend and namespace, so the same files.
+    decisions_read_only = FileSystem(db, namespace="research/decisions", read_only=True)
 
-# A read-only FileSystem gives the agent only the read tools, with the
-# matching read-only instructions.
-answerer = Agent(
-    id="answerer",
-    name="Decision Answerer",
-    model=OpenAIResponses(id="gpt-5.6-luna"),
-    db=db,
-    filesystem=decisions_read_only,
-    instructions="You answer questions about past engineering decisions. Look them up before answering.",
-    markdown=True,
-)
+    # A FileSystem gives the agent the default read-write tools and instructions.
+    recorder = Agent(
+        id="recorder",
+        name="Decision Recorder",
+        model="openai:gpt-6.1-terra",
+        db=db,
+        filesystem=decisions,
+        instructions="You record engineering decisions, one per line, in decisions/<year>-<month>.md.",
+    )
 
-# ---------------------------------------------------------------------------
-# Create AgentOS
-# ---------------------------------------------------------------------------
-agent_os = AgentOS(
-    id="filesystem-os",
-    description="AgentOS with a writer and a read-only consumer on one filesystem.",
-    db=db,
-    agents=[recorder, answerer],
-)
-app = agent_os.get_app()
+    # A read-only FileSystem gives the agent only the read tools, with the
+    # matching read-only instructions.
+    answerer = Agent(
+        id="answerer",
+        name="Decision Answerer",
+        model="openai:gpt-6.1-terra",
+        db=db,
+        filesystem=decisions_read_only,
+        instructions="You answer questions about past engineering decisions. Look them up before answering.",
+    )
 
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-if __name__ == "__main__":
-    # Seed one record so the browser has something to show before any run.
+    agent_os = AgentOS(
+        id="filesystem-os",
+        description="AgentOS with a writer and a read-only consumer on one filesystem.",
+        db=db,
+        agents=[recorder, answerer],
+    )
+
     if decisions.read("decisions/2026-09.md") is None:
         decisions.write(
-            "decisions/2026-09.md", "vector db: pgvector approved for production\n"
+            "decisions/2026-09.md",
+            "vector db: pgvector approved for production\n",
+            overwrite=False,
         )
 
-    print("answerer tools:", sorted(answerer.filesystem.functions))  # type: ignore[union-attr]
-    agent_os.serve(app="read_only_consumer:app", reload=True)
+    return agent_os.get_app()
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run(app, factory=True, host="127.0.0.1", port=7777)

@@ -167,3 +167,75 @@ Write request, six calls. The agent read from both stores and wrote to `analyst/
 `team/handbook` still holds only `style.md`, unchanged. `analyst/drafts` holds `q3-review.md` with the two sentences and `notes/style-guide.md`. The agent's instructions in this cookbook also name the two stores, so this run does not show what the descriptions do on their own.
 
 ---
+
+## 2026-12-25 · Offline app factory checks
+
+Dev and demo Python 3.12 imported each example without credentials or
+optional provider SDKs, output or filesystem writes. Direct entry points
+were exercised with Uvicorn intercepted to verify the loopback address,
+port 7777 and factory mode. Requests used the actual app in process with
+outbound networking blocked.
+
+Started each in-process app with a disposable working directory. Checked
+`/config`, namespace and entry listings, content readback and refusal of
+an unknown store. After changing a private sample, a second factory preserved
+the changed contents. The 35 selected filesystem router tests passed in
+both environments. No model calls or shared data.
+
+### custom_filesystem.py
+
+**Status:** PASS (offline)
+
+**Example command:** `.venvs/demo/bin/python cookbook/05_agent_os/27_filesystem/custom_filesystem.py`
+
+**Result:** Read the file from agents/research-agent through its API ID.
+
+### local_filesystem.py
+
+**Status:** PASS (offline)
+
+**Example command:** `.venvs/demo/bin/python cookbook/05_agent_os/27_filesystem/local_filesystem.py`
+
+**Result:** Read the local research store through the API after a restart.
+
+### multiple_filesystem.py
+
+**Status:** PASS (offline)
+
+**Example command:** `.venvs/demo/bin/python cookbook/05_agent_os/27_filesystem/multiple_filesystem.py`
+
+**Result:** Three agents saw the same test file. The separate managed store had no file at that path.
+
+### multiple_stores_agent.py
+
+**Status:** PASS (offline)
+
+**Example command:** `.venvs/demo/bin/python cookbook/05_agent_os/27_filesystem/multiple_stores_agent.py`
+
+**Result:** Verified writable drafts, the read-only handbook and both seed records.
+
+### multiple_stores_per_agent.py
+
+**Status:** PASS (offline)
+
+**Example command:** `.venvs/demo/bin/python cookbook/05_agent_os/27_filesystem/multiple_stores_per_agent.py`
+
+**Result:** Verified the three enabled draft writes, the three handbook reads and read-only access reporting.
+
+### os_level_filesystem.py
+
+**Status:** PASS (offline)
+
+**Example command:** `.venvs/demo/bin/python cookbook/05_agent_os/27_filesystem/os_level_filesystem.py`
+
+**Result:** Verified declared handbook with no owners, editor permissions, shared seed and empty tool store list for the plain agent.
+
+### read_only_consumer.py
+
+**Status:** PASS (offline)
+
+**Example command:** `.venvs/demo/bin/python cookbook/05_agent_os/27_filesystem/read_only_consumer.py`
+
+**Result:** Checked the sample decision and the answerer's three read tools and access metadata.
+
+---

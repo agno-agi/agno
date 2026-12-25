@@ -40,99 +40,94 @@ Try: Connect Agno OS to http://localhost:7777 and open File System, or
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
 from agno.fs import FileSystem
-from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS
+from fastapi import FastAPI
 
-# ---------------------------------------------------------------------------
-# Create FileSystems
-# ---------------------------------------------------------------------------
-db = SqliteDb(
-    id="filesystem-db",
-    db_file="tmp/filesystem_os_level.db",
-)
 
-# Declared on the AgentOS only: browsable, held by no agent.
-handbook = FileSystem(db, namespace="handbook")
-# Declared on the AgentOS and held by the writer with full access.
-shared = FileSystem(db, namespace="shared")
-# The same store, read-only: same backend and namespace, so the same files.
-shared_read_only = FileSystem(db, namespace="shared", read_only=True)
-# The editor's own working store. The AgentOS does not declare it.
-drafts = FileSystem(db, namespace="drafts")
+def app() -> FastAPI:
+    db = SqliteDb(
+        id="filesystem-db",
+        db_file="tmp/filesystem_os_level.db",
+    )
 
-# ---------------------------------------------------------------------------
-# Create Agents
-# ---------------------------------------------------------------------------
-# Holds one namespace with full access.
-writer = Agent(
-    id="writer",
-    name="Shared Writer",
-    model=OpenAIResponses(id="gpt-5.6-luna"),
-    db=db,
-    filesystem=shared,
-    instructions="You keep team notes as markdown files, one topic per file.",
-    markdown=True,
-)
+    # Declared on the AgentOS only: browsable, held by no agent.
+    handbook = FileSystem(db, namespace="handbook")
+    # Declared on the AgentOS and held by the writer with full access.
+    shared = FileSystem(db, namespace="shared")
+    # The same store, read-only: same backend and namespace, so the same files.
+    shared_read_only = FileSystem(db, namespace="shared", read_only=True)
+    # The editor's own working store. The AgentOS does not declare it.
+    drafts = FileSystem(db, namespace="drafts")
 
-# Holds two namespaces: a list gives the agent one set of file tools per store,
-# each with its own permissions. Here it writes drafts and only reads shared.
-editor = Agent(
-    id="editor",
-    name="Editor",
-    model=OpenAIResponses(id="gpt-5.6-luna"),
-    db=db,
-    filesystem=[drafts, shared_read_only],
-    instructions="You write drafts in your own files and consult the shared team notes.",
-    markdown=True,
-)
+    # Holds one namespace with full access.
+    writer = Agent(
+        id="writer",
+        name="Shared Writer",
+        model="openai:gpt-6.1-terra",
+        db=db,
+        filesystem=shared,
+        instructions="You keep team notes as markdown files, one topic per file.",
+    )
 
-# Keeps its own namespace, named after the agent id.
-notes_agent = Agent(
-    id="notes-agent",
-    name="Notes Agent",
-    model=OpenAIResponses(id="gpt-5.6-luna"),
-    db=db,
-    filesystem=True,
-    instructions="You keep your own working notes in files.",
-    markdown=True,
-)
+    # Holds two namespaces: a list gives the agent one set of file tools per store,
+    # each with its own permissions. Here it writes drafts and only reads shared.
+    editor = Agent(
+        id="editor",
+        name="Editor",
+        model="openai:gpt-6.1-terra",
+        db=db,
+        filesystem=[drafts, shared_read_only],
+        instructions="You write drafts in your own files and consult the shared team notes.",
+    )
 
-# Holds no file system: the declared ones add no tools to it.
-plain_agent = Agent(
-    id="plain-agent",
-    name="Plain Agent",
-    model=OpenAIResponses(id="gpt-5.6-luna"),
-    db=db,
-    instructions="You answer questions directly.",
-    markdown=True,
-)
+    # Keeps its own namespace, named after the agent id.
+    notes_agent = Agent(
+        id="notes-agent",
+        name="Notes Agent",
+        model="openai:gpt-6.1-terra",
+        db=db,
+        filesystem=True,
+        instructions="You keep your own working notes in files.",
+    )
 
-# ---------------------------------------------------------------------------
-# Create AgentOS
-# ---------------------------------------------------------------------------
-agent_os = AgentOS(
-    id="filesystem-os",
-    description="AgentOS with file systems declared on the AgentOS itself.",
-    db=db,
-    agents=[writer, editor, notes_agent, plain_agent],
-    filesystem=[handbook, shared],
-)
-app = agent_os.get_app()
+    # Holds no file system: the declared ones add no tools to it.
+    plain_agent = Agent(
+        id="plain-agent",
+        name="Plain Agent",
+        model="openai:gpt-6.1-terra",
+        db=db,
+        instructions="You answer questions directly.",
+    )
 
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-if __name__ == "__main__":
-    # Seed the stores so the browser has something to show before any run.
+    agent_os = AgentOS(
+        id="filesystem-os",
+        description="AgentOS with file systems declared on the AgentOS itself.",
+        db=db,
+        agents=[writer, editor, notes_agent, plain_agent],
+        filesystem=[handbook, shared],
+    )
+
     if handbook.read("onboarding/welcome.md") is None:
         handbook.write(
             "onboarding/welcome.md",
             "# Welcome\n\nThis handbook is declared on the AgentOS. No agent holds it.\n",
+            overwrite=False,
         )
     if shared.read("notes/standup.md") is None:
-        shared.write("notes/standup.md", "- filesystem moved to the AgentOS level\n")
-
+        shared.write(
+            "notes/standup.md",
+            "- filesystem moved to the AgentOS level\n",
+            overwrite=False,
+        )
     if drafts.read("posts/launch.md") is None:
-        drafts.write("posts/launch.md", "# Launch post\n\nFirst draft.\n")
+        drafts.write(
+            "posts/launch.md", "# Launch post\n\nFirst draft.\n", overwrite=False
+        )
 
-    agent_os.serve(app="os_level_filesystem:app", reload=True)
+    return agent_os.get_app()
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run(app, factory=True, host="127.0.0.1", port=7777)

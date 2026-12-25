@@ -1,5 +1,44 @@
 # AgentOS File System
 
+## Try a local store
+
+From the repository root, activate the demo environment and start one server.
+
+```bash
+uv pip install -e "libs/agno[os,sqlite]" openai
+python cookbook/05_agent_os/27_filesystem/read_only_consumer.py
+```
+
+In another terminal, inspect the shared store and read the sample record.
+Neither request calls a model.
+
+```bash
+curl -fsS http://127.0.0.1:7777/filesystem/namespaces
+curl -fsS "http://127.0.0.1:7777/filesystem/content?filesystem_id=research/decisions&path=decisions/2026-09.md"
+```
+
+Use the same command with one of these filenames to compare stores.
+
+| File | Check |
+|---|---|
+| `custom_filesystem.py` | The agent has the explicit namespace `agents/research-agent`. |
+| `local_filesystem.py` | The `research` namespace uses a directory under `tmp/agent-files`. |
+| `multiple_filesystem.py` | Three agents share that local store. The fourth has a separate managed store. |
+| `multiple_stores_agent.py` | The analyst reads the handbook and has a separate writable drafts store. |
+| `multiple_stores_per_agent.py` | Hand-picked toolkits route reads to the handbook and writes to drafts. |
+| `os_level_filesystem.py` | The declared handbook appears even though no agent holds it. |
+| `read_only_consumer.py` | Only the recorder has tools to edit decisions. |
+
+These seven demos expose `app()` factories. Sample records are added only
+when missing. SQLite state persists under `tmp/`. The two local directory
+examples share files and the first three examples share `tmp/filesystem.db`.
+Use a private working directory with synthetic data. Keep the demo server
+on loopback. A read-only agent toolset does not protect the API from callers
+who can run a different agent. Set `OPENAI_API_KEY` only for model runs,
+which can incur charges. Stop with Ctrl+C before switching examples.
+
+## Postgres and managed stores
+
 `postgres_filesystem.py` follows `custom_filesystem.py` with a `PostgresDb`
 backend. It uses the local PostgreSQL database started by
 `./cookbook/scripts/run_pgvector.sh` and requires `psycopg` in the cookbook

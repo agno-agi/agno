@@ -13,31 +13,36 @@ Try: Connect Agno OS to http://localhost:7777 and open File System
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
 from agno.fs import FileSystem
-from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS
+from fastapi import FastAPI
 
-db = SqliteDb(
-    id="filesystem-db",
-    db_file="tmp/filesystem.db",
-)
-fs = FileSystem(db, namespace="agents/research-agent")
-filesystem_agent = Agent(
-    id="filesystem-agent",
-    name="File System Agent",
-    model=OpenAIResponses(id="gpt-5.6-luna"),
-    db=db,
-    filesystem=fs,
-    instructions="Keep durable working notes in your filesystem.",
-    markdown=True,
-)
 
-agent_os = AgentOS(
-    id="filesystem-os",
-    description="AgentOS with a durable per-agent filesystem.",
-    db=db,
-    agents=[filesystem_agent],
-)
-app = agent_os.get_app()
+def app() -> FastAPI:
+    db = SqliteDb(
+        id="filesystem-db",
+        db_file="tmp/filesystem.db",
+    )
+    fs = FileSystem(db, namespace="agents/research-agent")
+    filesystem_agent = Agent(
+        id="filesystem-agent",
+        name="File System Agent",
+        model="openai:gpt-6.1-terra",
+        db=db,
+        filesystem=fs,
+        instructions="Keep durable working notes in your filesystem.",
+    )
+
+    agent_os = AgentOS(
+        id="filesystem-os",
+        description="AgentOS with a durable per-agent filesystem.",
+        db=db,
+        agents=[filesystem_agent],
+    )
+
+    return agent_os.get_app()
+
 
 if __name__ == "__main__":
-    agent_os.serve(app="custom_filesystem:app", reload=True)
+    import uvicorn
+
+    uvicorn.run(app, factory=True, host="127.0.0.1", port=7777)
