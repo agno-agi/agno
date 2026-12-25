@@ -1,6 +1,19 @@
 # Data agents
 
-These lessons use two PostgreSQL databases and send sample data and queries to OpenAI. Model and embedding requests can incur charges. Use disposable databases with fictional data.
+## Review a view before creating it
+
+[Approve a fixed query](approve_view.py) uses a temporary SQLite database. Set `OPENAI_API_KEY`. Each run sends a request to OpenAI and continuing the run can incur another charge.
+
+```bash
+uv pip install -e "libs/agno[sqlite,openai]"
+python cookbook/99_docs/tutorials/data_agents/approve_view.py
+```
+
+Read the SQL before deciding. Press Enter to decline and look for `No view was created.` Run again and type `y` to create the view. The database reports two active Pro subscriptions and one Starter. The model can only request this fixed statement. All rows and the view disappear on exit.
+
+## Set up the PostgreSQL examples
+
+The following lessons use two PostgreSQL databases and send sample data and queries to OpenAI. Model and embedding requests can incur charges. Use disposable databases with fictional data.
 
 - Set `AGENT_DB_URL` to a writable application database with [pgvector](https://docs.agno.com/knowledge/vector-stores/pgvector/overview).
 - Set `READONLY_WAREHOUSE_URL` to a different database with a separate role that can read only the sample table. Use `postgresql+psycopg://user:password@host:port/database` for both URLs. The code checks the URL fields. Database permissions must enforce read-only access because SQLTools can execute model-written SQL.

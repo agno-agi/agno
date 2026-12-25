@@ -1,5 +1,15 @@
 # Tutorial checks
 
+### approve_view.py · 25 December 2026
+
+**Status:** PASS offline
+
+**Description:** Ran `python cookbook/99_docs/tutorials/data_agents/approve_view.py` with temporary SQLite files and scripted model requests in both environments. Traced the actual SQL before and after the decision.
+
+**Result:** Enter, `n` and `yes` left the view absent. Only `Y` ran the displayed statement once. It returned Pro 2 and Starter 1. A missing tool request stopped the script. No external database or live model was used.
+
+---
+
 ## 25 December 2026
 
 Both development and demo interpreters ran these checks from temporary working directories with network guards and simulated OpenAI requests. Imports made no data directories or service calls. No external services were contacted.
