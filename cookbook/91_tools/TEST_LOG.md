@@ -1,5 +1,39 @@
 # Test Log
 
+## 25 December 2026 · Guide checks
+
+Both development and demo ran in isolated directories. External requests were blocked and model responses were simulated where needed. Live services remain unverified.
+
+### google_bigquery_tools.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/91_tools/google_bigquery_tools.py`. Use Gemini on Vertex AI to list tables and inspect one table’s column names.
+
+**Result:** Verified metadata-only registration and the fully qualified table name. The BigQuery client closed on success, an empty catalog and a simulated service failure. Google SDK calls used fixtures.
+
+---
+
+### neo4j_tools.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/91_tools/neo4j_tools.py`. Use schema information to explain one relationship in a graph.
+
+**Result:** The driver checked connectivity, ran the schema procedure in the requested database and closed for nonempty, empty and failed lookups. No user-supplied Cypher tool was available.
+
+---
+
+### visualization_tools.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Run `python cookbook/91_tools/visualization_tools.py`. Create a chart from four sample values without a model or API key.
+
+**Result:** Rendered two bar charts and a line chart in separate temporary folders with Matplotlib. Verified four data points and nonblank PNGs. A simulated save error exited with the cause.
+
+---
+
 ### googlecalendar_tools.py
 
 **Status:** PASS (offline, 25 December 2026)

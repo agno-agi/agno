@@ -4,6 +4,38 @@ Examples for using and creating tools in Agno.
 
 To list unread subjects or upcoming meetings, follow the [Google setup](google/README.md#setup) and run `python cookbook/91_tools/google/gmail/basic.py` or `python cookbook/91_tools/googlecalendar_tools.py`. Both print results locally. Adding `--summarize` sends subjects or event titles and start times to OpenAI and can incur charges.
 
+## Inspect a database or plot local data
+
+Run from the repository root with Agno installed. The two database examples send schema metadata to a model and can incur charges. Use small test databases and read-only accounts.
+
+- For BigQuery, install `google-cloud-bigquery google-genai`, configure Application Default Credentials and enable BigQuery and Vertex AI. Set `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION` for Vertex AI and `BIGQUERY_DATASET` to the dataset ID.
+- For Neo4j, install `neo4j openai`. Set `NEO4J_URI`, `NEO4J_USERNAME`, `NEO4J_PASSWORD` and `OPENAI_API_KEY`. Set `NEO4J_DATABASE` if the database name differs from `neo4j`.
+- For the local chart, install `matplotlib`. It writes a PNG without calling a model.
+
+### [Explore BigQuery table metadata](google_bigquery_tools.py)
+
+Use Gemini on Vertex AI to list tables and inspect one table’s column names. Try a small dataset you can share with Vertex AI. The agent can list tables and describe a table. It cannot issue a SQL query through this toolkit.
+
+```bash
+python cookbook/91_tools/google_bigquery_tools.py
+```
+
+### [Inspect a Neo4j graph](neo4j_tools.py)
+
+Use schema information to explain one relationship in a graph. Try a test graph with two connected labels. The agent exposes only get_schema and sends the schema to OpenAI.
+
+```bash
+python cookbook/91_tools/neo4j_tools.py
+```
+
+### [Plot quarterly sales](visualization_tools.py)
+
+Create a chart from four sample values without a model or API key. The command prints an absolute path to sales.png in a new sales- directory under the working directory. Add --line to plot the same values as a trend. Each run keeps a separate folder.
+
+```bash
+python cookbook/91_tools/visualization_tools.py
+```
+
 ## Tool Types
 
 | Type | Description |
