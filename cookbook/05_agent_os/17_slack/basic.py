@@ -2,24 +2,19 @@
 Serve an Agent in Slack
 =======================
 
-Mount one persistent Agent on the Slack interface. Direct messages are always
-answered; reply_to_mentions_only only filters non-mention messages in channels.
+Mount one persistent Agent on the Slack interface. Try a direct message, then
+mention the bot in a channel. It ignores ordinary channel messages.
 
 Prerequisites: SLACK_TOKEN, SLACK_SIGNING_SECRET, OPENAI_API_KEY
 Run: .venvs/demo/bin/python cookbook/05_agent_os/17_slack/basic.py
-Try in Slack: In one thread, say "My project is Cedar", then ask what the project is
+Try in Slack: Say "My project is Cedar." In the same thread, ask for the project name.
 Slack scopes: app_mentions:read, assistant:write, chat:write, im:history
 """
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS
 from agno.os.interfaces.slack import Slack
-
-# ---------------------------------------------------------------------------
-# Create Slack AgentOS
-# ---------------------------------------------------------------------------
 
 db = SqliteDb(
     id="slack-basic-db",
@@ -29,15 +24,14 @@ db = SqliteDb(
 assistant = Agent(
     id="slack-assistant",
     name="Slack Assistant",
-    model=OpenAIResponses(id="gpt-5.5"),
+    model="openai:gpt-6.1-terra",
     db=db,
-    instructions=[
-        "You are a helpful assistant in Slack.",
-        "Keep answers concise and easy to scan.",
-    ],
+    instructions="""\
+Answer questions in the current Slack thread.
+Keep answers concise and easy to scan.
+""",
     add_history_to_context=True,
     num_history_runs=3,
-    markdown=True,
 )
 
 agent_os = AgentOS(
@@ -53,9 +47,5 @@ agent_os = AgentOS(
 )
 app = agent_os.get_app()
 
-# ---------------------------------------------------------------------------
-# Run Slack AgentOS
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
-    agent_os.serve(app=app)
+    agent_os.serve(app=app, host="127.0.0.1", port=7777)

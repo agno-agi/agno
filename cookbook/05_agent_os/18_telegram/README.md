@@ -15,10 +15,10 @@ media, bot commands, quoted replies, and prefix routing for multiple bots.
 
 ## Prerequisites
 
-Install the demo environment:
+For the two text examples, use an active virtual environment and install the dependencies.
 
 ```bash
-./scripts/demo_setup.sh
+uv pip install -U "agno[os,sqlite,telegram]" openai ddgs
 ```
 
 The Telegram interface requires the `agno[telegram]` extra. Its `telebot`
@@ -32,7 +32,13 @@ import is supplied by the `pyTelegramBotAPI` package.
 
 Set a private `TELEGRAM_WEBHOOK_SECRET_TOKEN` and register the same value
 as the webhook's `secret_token`. Keep `APP_ENV` unset or set it to production.
-Development mode skips verification. The media example also needs the
+The two text examples stop at startup if this secret is missing or if
+development mode would skip verification. Each server posts real replies,
+registers commands and may incur model charges. Use sample data. Text
+sessions persist in `tmp/telegram_basic.db` or `tmp/telegram_multiple.db`.
+The research bot can send queries to a web search provider.
+
+The media example also needs the
 `agno[google,elevenlabs]` extras and `openai`. Messages and media can reach
 external providers, incur charges and persist in `tmp/telegram_media.db`.
 Use a dedicated test bot and sample content.
@@ -82,7 +88,11 @@ Start one standalone example at a time:
 .venvs/demo/bin/python cookbook/05_agent_os/18_telegram/multiple_instances.py
 ```
 
-Each file uses port 7777 and the webhook prefixes listed in this README.
+Each file listens on `127.0.0.1:7777`. Share only the webhook paths.
+Send “My project is Cedar” in a direct chat. Ask for the name in a second
+message. Send `/new` and repeat the question to compare sessions.
+When finished, remove the test webhook from each bot, close the HTTPS
+proxy and stop the server with Ctrl+C. Local data remains in `tmp/`.
 
 ## Streaming and Group Chats
 
@@ -160,6 +170,8 @@ The mounted routes are:
 | Assistant | `GET /assistant/status` | `POST /assistant/webhook` |
 | Research | `GET /research/status` | `POST /research/webhook` |
 
-The production webhook secret is global to this AgentOS process. Because it is
-chosen by the operator, both bot registrations can use the same
-`TELEGRAM_WEBHOOK_SECRET_TOKEN`.
+Use distinct bot tokens. Ask each bot the same question to compare the
+concise reply with the research answer. The bots have separate session IDs
+and update histories. Both paths use the same `TELEGRAM_WEBHOOK_SECRET_TOKEN`.
+Anyone with that secret can submit updates to either path. Use separate
+processes and different webhook secrets for different trust boundaries.

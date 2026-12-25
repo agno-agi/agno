@@ -16,13 +16,8 @@ message.channels event (groups:history and message.groups for private channels)
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS
 from agno.os.interfaces.slack import Slack
-
-# ---------------------------------------------------------------------------
-# Create Slack AgentOS
-# ---------------------------------------------------------------------------
 
 db = SqliteDb(
     id="slack-thread-followups-db",
@@ -32,15 +27,14 @@ db = SqliteDb(
 assistant = Agent(
     id="slack-thread-assistant",
     name="Slack Thread Assistant",
-    model=OpenAIResponses(id="gpt-5.6-luna"),
+    model="openai:gpt-6.1-terra",
     db=db,
-    instructions=[
-        "You are a helpful assistant in Slack.",
-        "Keep answers concise and easy to scan.",
-    ],
+    instructions="""\
+Answer questions in the current Slack thread.
+Keep answers concise and easy to scan.
+""",
     add_history_to_context=True,
     num_history_runs=3,
-    markdown=True,
 )
 
 agent_os = AgentOS(
@@ -57,9 +51,5 @@ agent_os = AgentOS(
 )
 app = agent_os.get_app()
 
-# ---------------------------------------------------------------------------
-# Run Slack AgentOS
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
-    agent_os.serve(app=app)
+    agent_os.serve(app=app, host="127.0.0.1", port=7777)

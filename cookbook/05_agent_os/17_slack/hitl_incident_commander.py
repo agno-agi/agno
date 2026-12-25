@@ -4,11 +4,11 @@ Coordinate a Compound Incident in Slack
 
 Combine user feedback, external execution, confirmation, and required user
 input in one persisted incident run. tool_choice="required" keeps each turn
-auditable; conclude_incident provides the explicit terminal tool.
+auditable. Use sample output instead of running a command. conclude_incident ends the drill.
 
 Prerequisites: SLACK_TOKEN, SLACK_SIGNING_SECRET, OPENAI_API_KEY
 Run: .venvs/demo/bin/python cookbook/05_agent_os/17_slack/hitl_incident_commander.py
-Try in Slack: Ask "Production api-gateway returns 500s in eu-west; help me triage."
+Try in Slack: Ask "Simulate triage for api-gateway returning 500s in eu-west."
 Slack scopes: app_mentions:read, assistant:write, chat:write, im:history
 """
 
@@ -18,7 +18,6 @@ from uuid import uuid4
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS
 from agno.os.interfaces.slack import Slack
 from agno.tools import tool
@@ -56,19 +55,19 @@ def lookup_service(service_name: str) -> str:
 
 
 @tool(external_execution=True)
-def run_diagnostic(command: str, note: str = "") -> str:
-    """Represent a production command that the operator executes externally."""
+def run_diagnostic(command: Literal["kubectl get pods -n demo"], note: str = "") -> str:
+    """Collect a simulated diagnostic result from the operator in Slack."""
     return f"{command}\nContext: {note}".strip()
 
 
 @tool(requires_confirmation=True)
 def restart_service(service_name: str, reason: str) -> str:
-    """Restart a production service only after explicit approval."""
+    """Simulate restarting the service after the operator approves."""
     service = services.get(service_name)
     if service is None:
         return f"No service named {service_name}; nothing restarted."
     return (
-        f"Restarted {service.replicas} replicas of {service_name} "
+        f"Simulated restart of {service.replicas} replicas of {service_name} "
         f"in {service.region}. Reason: {reason}"
     )
 
@@ -102,10 +101,6 @@ def conclude_incident(summary: str) -> str:
     return summary
 
 
-# ---------------------------------------------------------------------------
-# Create Incident-command Slack AgentOS
-# ---------------------------------------------------------------------------
-
 db = SqliteDb(
     id="slack-hitl-incident-db",
     db_file="tmp/slack_hitl_incident.db",
@@ -114,7 +109,7 @@ db = SqliteDb(
 incident_commander = Agent(
     id="slack-incident-commander",
     name="Slack Incident Commander",
-    model=OpenAIResponses(id="gpt-5.5"),
+    model="openai:gpt-6.1-terra",
     db=db,
     tools=[
         UserFeedbackTools(),
@@ -125,19 +120,17 @@ incident_commander = Agent(
         conclude_incident,
         WebSearchTools(),
     ],
-    instructions=[
-        "Drive the incident through five phases:",
-        "1. Triage: call ask_user for severity and affected systems.",
-        "2. Context: call lookup_service for the affected service.",
-        "3. Diagnose: call run_diagnostic with the exact operator command in its "
-        "command argument; Slack collects the external result.",
-        "4. Remediate: call restart_service only when the evidence supports a restart.",
-        "5. Retro: call file_incident_retro, then call conclude_incident.",
-        "Do not ask in chat for values enforced by a tool requirement.",
-        "Use web search only when internal service context does not explain the symptom.",
-    ],
+    instructions="""\
+Run an incident drill. Use one tool at a time.
+Ask for severity and affected systems with ask_user.
+Look up the affected service with lookup_service.
+Call run_diagnostic with kubectl get pods -n demo and ask for simulated output.
+Use web search only for public error names missing from the runbook.
+If the evidence supports a restart, propose restart_service. Respect a denial.
+Call file_incident_retro and leave priority and owner to the Slack form.
+Finish with conclude_incident. Identify all actions as simulated.
+""",
     tool_choice="required",
-    markdown=True,
 )
 
 agent_os = AgentOS(
@@ -149,9 +142,5 @@ agent_os = AgentOS(
 )
 app = agent_os.get_app()
 
-# ---------------------------------------------------------------------------
-# Run Incident-command Slack AgentOS
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
-    agent_os.serve(app=app)
+    agent_os.serve(app=app, host="127.0.0.1", port=7777)

@@ -7,20 +7,17 @@ download/upload in one focused SlackTools Agent.
 
 Prerequisites: SLACK_TOKEN, SLACK_SIGNING_SECRET, OPENAI_API_KEY
 Run: .venvs/demo/bin/python cookbook/05_agent_os/17_slack/slack_tools.py
-Try in Slack: Share a file, then ask for related discussions and an uploaded summary
+Try in Slack: Share a sample file, request a summary upload, then review the confirmation
 Slack scopes: app_mentions:read, assistant:write, chat:write, im:history, channels:read, channels:history, groups:read, groups:history, files:read, files:write, search:read.public, search:read.files, search:read.users
 """
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS
 from agno.os.interfaces.slack import Slack
 from agno.tools.slack import SlackTools
 
-# ---------------------------------------------------------------------------
-# Create Slack Tools AgentOS
-# ---------------------------------------------------------------------------
+FILE_LIMIT = 5 * 1024 * 1024
 
 db = SqliteDb(
     id="slack-tools-db",
@@ -28,7 +25,8 @@ db = SqliteDb(
 )
 
 workspace_tools = SlackTools(
-    output_directory="tmp/slack_downloads",
+    requires_confirmation_tools=["upload_file"],
+    max_file_size=FILE_LIMIT,
     enable_send_message=False,
     enable_send_message_thread=False,
     enable_list_channels=True,
@@ -45,33 +43,28 @@ workspace_tools = SlackTools(
 workspace_analyst = Agent(
     id="slack-workspace-analyst",
     name="Slack Workspace Analyst",
-    model=OpenAIResponses(id="gpt-5.5"),
+    model="openai:gpt-6.1-terra",
     db=db,
     tools=[workspace_tools],
-    instructions=[
-        "Use Slack as the source of truth for workspace questions.",
-        "Use search_workspace for topic searches; its action token comes from the Slack event.",
-        "Use get_channel_history for a known channel and get_thread to expand important replies.",
-        "Download shared files when analysis needs their contents.",
-        "Upload a result file only when the user explicitly asks for one.",
-        "Summarize decisions, owners, action items, and unresolved questions.",
-    ],
+    instructions="""\
+Use Slack as the source of truth for workspace questions.
+Use search_workspace to find relevant discussions.
+Use get_channel_history for a known channel and get_thread to expand important replies.
+Download shared files when analysis needs their contents.
+Offer an upload only when asked. Use the current channel and wait for approval.
+Summarize decisions, owners, action items, and unresolved questions.
+""",
     add_history_to_context=True,
     num_history_runs=5,
-    markdown=True,
 )
 
 agent_os = AgentOS(
     id="slack-tools-os",
     description="AgentOS serving a Slack-native workspace and file analyst.",
     agents=[workspace_analyst],
-    interfaces=[Slack(agent=workspace_analyst)],
+    interfaces=[Slack(agent=workspace_analyst, max_file_size=FILE_LIMIT)],
 )
 app = agent_os.get_app()
 
-# ---------------------------------------------------------------------------
-# Run Slack Tools AgentOS
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
-    agent_os.serve(app=app)
+    agent_os.serve(app=app, host="127.0.0.1", port=7777)

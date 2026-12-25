@@ -13,16 +13,11 @@ Slack scopes: app_mentions:read, assistant:write, chat:write, im:history, search
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS
 from agno.os.interfaces.slack import Slack
 from agno.team import Team
 from agno.tools.slack import SlackTools
 from agno.tools.websearch import WebSearchTools
-
-# ---------------------------------------------------------------------------
-# Create Support Team Slack AgentOS
-# ---------------------------------------------------------------------------
 
 db = SqliteDb(
     id="slack-support-team-db",
@@ -33,20 +28,19 @@ technical_specialist = Agent(
     id="slack-technical-specialist",
     name="Technical Specialist",
     role="Diagnose code, API, and infrastructure problems.",
-    model=OpenAIResponses(id="gpt-5.5"),
+    model="openai:gpt-6.1-terra",
     tools=[WebSearchTools()],
-    instructions=[
-        "Diagnose the likely cause before proposing changes.",
-        "Use current primary documentation when external facts matter.",
-    ],
-    markdown=True,
+    instructions="""\
+Diagnose the likely cause before proposing changes.
+Use current primary documentation when external facts matter.
+""",
 )
 
 documentation_specialist = Agent(
     id="slack-documentation-specialist",
     name="Documentation Specialist",
     role="Find relevant workspace discussions and explain existing guidance.",
-    model=OpenAIResponses(id="gpt-5.5"),
+    model="openai:gpt-6.1-terra",
     tools=[
         SlackTools(
             enable_send_message=False,
@@ -58,28 +52,26 @@ documentation_specialist = Agent(
             enable_search_workspace=True,
         )
     ],
-    instructions=[
-        "Search the Slack workspace for prior decisions and related incidents.",
-        "Summarize what was decided and link the evidence returned by the tool.",
-    ],
-    markdown=True,
+    instructions="""\
+Search the Slack workspace for prior decisions and related incidents.
+Summarize what was decided and link the evidence returned by the tool.
+""",
 )
 
 support_team = Team(
     id="slack-support-team",
     name="Slack Support Team",
-    model=OpenAIResponses(id="gpt-5.5"),
+    model="openai:gpt-6.1-terra",
     members=[technical_specialist, documentation_specialist],
     db=db,
-    instructions=[
-        "Delegate debugging to the Technical Specialist.",
-        "Delegate questions about prior team context to the Documentation Specialist.",
-        "Use both members when a request needs diagnosis and workspace history.",
-        "Return one concise, actionable response.",
-    ],
+    instructions="""\
+Delegate debugging to the Technical Specialist.
+Delegate questions about prior team context to the Documentation Specialist.
+Use both members when a request needs diagnosis and workspace history.
+Return one concise, actionable response.
+""",
     add_history_to_context=True,
     num_history_runs=3,
-    markdown=True,
 )
 
 agent_os = AgentOS(
@@ -90,9 +82,5 @@ agent_os = AgentOS(
 )
 app = agent_os.get_app()
 
-# ---------------------------------------------------------------------------
-# Run Support Team Slack AgentOS
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
-    agent_os.serve(app=app)
+    agent_os.serve(app=app, host="127.0.0.1", port=7777)

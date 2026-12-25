@@ -91,3 +91,19 @@ Example command `.venvs/demo/bin/python cookbook/05_agent_os/18_telegram/media.p
 **Result:** The server rejected a missing webhook secret with 403 and ignored a verified empty update. Only image, speech and sound effect tools were enabled. No files, messages or media were sent or generated.
 
 ---
+
+## 2026-12-25 · Offline verification
+
+Both Python environments used this branch, synthetic credentials and temporary SQLite storage. For each file below, imported the app, intercepted its standalone launch at `127.0.0.1:7777` and exercised the webhook in process. No network traffic or real messages. The dispatch fixtures replaced the entity run and outgoing SDK calls. The development interpreter used a cached pyTelegramBotAPI 4.38.0. Invalid webhook secrets returned 403, duplicate updates were ignored, and both scripts refused missing secrets and development mode. The Telegram API, command registration and model output were not tested live.
+
+### basic.py
+
+**Status:** PASS (offline)
+
+**Description:** A private message started the assistant. A plain group message was ignored. A mention and reply reached the same forum topic session.
+
+### multiple_instances.py
+
+**Status:** PASS (offline)
+
+**Description:** The same update ID was accepted once on each prefix. Calls used distinct bot tokens and agent-specific sessions. A mention and reply shared a topic session on each path.

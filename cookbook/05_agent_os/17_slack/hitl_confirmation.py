@@ -3,7 +3,7 @@ Confirm a Destructive Tool in Slack
 ===================================
 
 Look up a subscription, then pause the persisted run with Approve and Deny
-actions before an irreversible cancellation tool executes.
+actions before cancelling a sample subscription in memory.
 
 Prerequisites: SLACK_TOKEN, SLACK_SIGNING_SECRET, OPENAI_API_KEY
 Run: .venvs/demo/bin/python cookbook/05_agent_os/17_slack/hitl_confirmation.py
@@ -15,7 +15,6 @@ from dataclasses import dataclass
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS
 from agno.os.interfaces.slack import Slack
 from agno.tools import tool
@@ -57,10 +56,6 @@ def cancel_subscription(customer_id: str, reason: str) -> str:
     return f"Cancelled {customer_id}. Reason: {reason}"
 
 
-# ---------------------------------------------------------------------------
-# Create Confirmation Slack AgentOS
-# ---------------------------------------------------------------------------
-
 db = SqliteDb(
     id="slack-hitl-confirmation-db",
     db_file="tmp/slack_hitl_confirmation.db",
@@ -69,15 +64,14 @@ db = SqliteDb(
 billing_agent = Agent(
     id="slack-billing-ops-agent",
     name="Slack Billing Operations",
-    model=OpenAIResponses(id="gpt-5.5"),
+    model="openai:gpt-6.1-terra",
     db=db,
     tools=[lookup_subscription, cancel_subscription],
-    instructions=[
-        "Look up the subscription before trying to cancel it.",
-        "Summarize the plan and price, then call cancel_subscription.",
-        "Do not ask for confirmation in chat; the tool requirement creates the Slack card.",
-    ],
-    markdown=True,
+    instructions="""\
+Look up the subscription before trying to cancel it.
+Summarize the plan and price, then call cancel_subscription.
+Let Slack show the confirmation card. Respect a denial and stop.
+""",
 )
 
 agent_os = AgentOS(
@@ -89,9 +83,5 @@ agent_os = AgentOS(
 )
 app = agent_os.get_app()
 
-# ---------------------------------------------------------------------------
-# Run Confirmation Slack AgentOS
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
-    agent_os.serve(app=app)
+    agent_os.serve(app=app, host="127.0.0.1", port=7777)

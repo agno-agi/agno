@@ -9,13 +9,17 @@ per-thread sessions, human-in-the-loop cards, and Super Agent Task results.
 ## Install
 
 ```bash
-pip install -U "agno[slack]"
+uv pip install -U "agno[os,slack,sqlite]" openai ddgs
 ```
 
 The `slack` extra installs `slack_bolt>=1.29` and `slack_sdk>=3.43`. Slack Bolt
 receives the requests: it checks the signature, answers URL verification, and
-hands each event to the interface. For `peer_agents.py` and `streaming_ux.py`,
-install `ddgs` and `openai` in the same environment.
+hands each event to the interface. Use a dedicated test workspace and sample data.
+
+The bot posts real replies. Model calls can cost money, and messages,
+files or search queries can reach external providers. Use only public topics
+with the research tools. The SQLite examples keep sessions and tool results
+under `tmp/`. Start in a clean working directory and protect these files.
 
 ## Files
 
@@ -25,7 +29,7 @@ install `ddgs` and `openai` in the same environment.
 | `thread_followups.py` | Choose which untagged replies to answer after a mention |
 | `thread_followups_decision_model.py` | Super Agent asks a decision model which untagged replies need an answer before it runs |
 | `streaming_ux.py` | Loading messages, suggested prompts, task cards, long replies, and Stop |
-| `slack_tools.py` | Channel history, threads, workspace search, and file transfer |
+| `slack_tools.py` | Channel history, threads, workspace search, and uploads with confirmation |
 | `user_memory.py` | Cross-thread user memory with resolved Slack identity |
 | `team.py` | A specialist support Team with workspace search |
 | `workflow.py` | A sequential research-then-writing Workflow |
@@ -150,18 +154,13 @@ export OPENAI_API_KEY="sk-..."
 `Slack(...)` raises `ValueError` when the token or the signing secret is
 missing, from the arguments or from these variables.
 
-### 7. Tunnel
+### 7. Route Slack requests
 
-Slack needs a public HTTPS URL. For local development:
-
-```bash
-ngrok http 7777
-# or
-cloudflared tunnel --url http://localhost:7777
-```
-
-Copy the public URL into the events and interactions request URLs. If the
-tunnel hostname changes, update both.
+Use a public HTTPS proxy that forwards only `POST /slack/events` and
+`POST /slack/interactions` to `127.0.0.1:7777`. For multiple apps, allow
+only the corresponding event and interaction paths in the table below.
+Keep the rest of AgentOS private. Start one example at a time, then save
+the callback URLs in Slack with the server running so verification can finish.
 
 ### 8. Run an Example
 
@@ -169,9 +168,14 @@ tunnel hostname changes, update both.
 .venvs/demo/bin/python cookbook/05_agent_os/17_slack/basic.py
 ```
 
-Open the app's Messages tab, DM it, or mention it in a channel. After the app
-switches to the agent view, reload Slack if the Messages tab still shows the old
-view.
+Send “My project is Cedar” by direct message and ask for the project name
+in the same thread. In a channel, try mentioning the bot and then sending
+an ordinary reply. To let it consider replies without another mention, try
+`thread_followups.py` with the channel history scope and event subscription.
+Each file's opening comment gives a request to try.
+
+When done, disable the test callbacks, close the proxy and press Ctrl+C.
+Stopping a script leaves its SQLite data on disk.
 
 ## Routes
 
@@ -307,7 +311,7 @@ In Slack, open the person's profile, click the more (⋮) button and choose
 The example reads the token key and both member IDs from the environment:
 
 ```bash
-export JWT_VERIFICATION_KEY="..."
+export JWT_VERIFICATION_KEY="$(openssl rand -hex 32)"
 export SLACK_OPERATOR_ID="U..."
 export SLACK_APPROVER_ID="U..."
 ```
@@ -489,6 +493,15 @@ export ANALYST_SLACK_SIGNING_SECRET="..."
 | Research | `/research/events` | `/research/interactions` |
 | Analyst | `/analyst/events` | `/analyst/interactions` |
 
+```bash
+.venvs/demo/bin/python cookbook/05_agent_os/17_slack/multiple_bots.py
+```
+
+Use different tokens and signing secrets for the two apps. Ask Research
+for sources, then send those notes to Analyst for a brief. The bots share
+`tmp/slack_multiple_bots.db` but use distinct thread sessions. Moving the
+notes between them is an explicit step.
+
 Bot-authored messages are dropped by default. `respond_to_other_apps=True` opts
 one interface into messages from peer apps; its own messages are still dropped.
 `peer_agents.py` uses an asymmetric topology: the coordinator keeps
@@ -527,6 +540,21 @@ through `/slack/interactions`. The `hitl_*.py` files cover confirmation, user
 input, external execution, and a compound incident flow. A second click on a
 card that is already being submitted gets "Already submitted"; a card whose run
 is no longer paused gets "This approval is no longer active".
+
+Use a new sample for each run. The examples keep subscription and ticket
+changes in memory. Restarting resets those samples while SQLite keeps run
+history. In `hitl_user_input.py`, try a profile photo issue to open a new
+ticket, then ask about the existing empty-cart issue to exercise lookup.
+
+For `hitl_external_execution.py` and `hitl_incident_commander.py`, enter
+`api-gateway Running, worker Pending` as simulated output. No cluster is
+needed. Do not execute generated commands. Restarts are simulated.
+
+`slack_tools.py` uses a 5 MiB transfer limit for sample files. It returns
+downloaded content to the agent without a separate download folder.
+Uploads require confirmation. Review the channel and content before
+approving. A request to stay in the current channel is guidance to the
+model, so deny an unexpected destination.
 
 Team-level approval lives in
 [`05_human_in_the_loop/team_approval.py`](../05_human_in_the_loop/team_approval.py);
@@ -718,7 +746,7 @@ list replaces the defaults, so keep `/health` and `/docs` in it.
 
 ## Test Scope
 
-`TEST_LOG.md` records the runs of each example against a real Slack workspace.
+`TEST_LOG.md` separates current offline checks from earlier workspace runs.
 On 2026-11-12 the client actions were also checked by hand, in the agent view
 and the assistant view: streaming with the status line, the thread title, a
 renamed title kept, a channel mention, prompts on the Messages tab and on new

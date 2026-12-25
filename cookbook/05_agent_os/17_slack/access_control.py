@@ -6,9 +6,9 @@ Map Slack users to AgentOS principals with users=, and name the Slack users who
 may approve or stop anyone's run with approvers=.
 
 Prerequisites: SLACK_TOKEN, SLACK_SIGNING_SECRET, OPENAI_API_KEY, JWT_VERIFICATION_KEY, SLACK_OPERATOR_ID, SLACK_APPROVER_ID
-SLACK_OPERATOR_ID and SLACK_APPROVER_ID are Slack member IDs (U...; profile > Copy member ID): the operator is mapped to an AgentOS principal, the approver may approve or stop anyone's run
+Use two different member IDs from Slack profiles. Cancellations affect sample data in memory.
 Run: .venvs/demo/bin/python cookbook/05_agent_os/17_slack/access_control.py
-Try in Slack: As the operator, ask "Cancel C-42 because pricing no longer fits."; approve as the approver, then try the same message from an unmapped account
+Try in Slack: As the operator, ask "Cancel C-42 because pricing no longer fits." Approve as the approver, then try the same message from an unmapped account
 Slack scopes: app_mentions:read, assistant:write, chat:write, im:history
 """
 
@@ -16,7 +16,6 @@ from os import getenv
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS, Authorization
 from agno.os.interfaces.slack import Slack
 from agno.tools import tool
@@ -41,10 +40,6 @@ def cancel_subscription(customer_id: str, reason: str) -> str:
     return f"Cancelled {customer_id}. Reason: {reason}"
 
 
-# ---------------------------------------------------------------------------
-# Create Access-Controlled Slack AgentOS
-# ---------------------------------------------------------------------------
-
 db = SqliteDb(
     id="slack-access-control-db",
     db_file="tmp/slack_access_control.db",
@@ -53,14 +48,13 @@ db = SqliteDb(
 billing_agent = Agent(
     id="slack-access-billing-agent",
     name="Slack Billing Operations",
-    model=OpenAIResponses(id="gpt-5.6-luna"),
+    model="openai:gpt-6.1-terra",
     db=db,
     tools=[cancel_subscription],
-    instructions=[
-        "Call cancel_subscription when asked to cancel a subscription.",
-        "Do not ask for confirmation in chat; the tool requirement creates the Slack card.",
-    ],
-    markdown=True,
+    instructions="""\
+Call cancel_subscription when asked to cancel a subscription.
+Let Slack show the confirmation card. Respect a denial and stop.
+""",
 )
 
 authz = Authorization(
@@ -92,9 +86,5 @@ agent_os = AgentOS(
 )
 app = agent_os.get_app()
 
-# ---------------------------------------------------------------------------
-# Run Access-Controlled Slack AgentOS
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
-    agent_os.serve(app=app)
+    agent_os.serve(app=app, host="127.0.0.1", port=7777)

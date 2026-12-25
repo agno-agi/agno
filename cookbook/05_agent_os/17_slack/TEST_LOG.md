@@ -468,3 +468,79 @@ Both environments imported the module without creating files. The development en
 **Result:** Import and server setup created no sample task. Two explicit preparations created distinct ready Tasks held for a manual start. Checked blank operator rejection, the configured mapping and the local workflow step. Two framework tests covered mapped and unmapped senders. No Slack traffic, live database, model or queue worker.
 
 ---
+
+## 2026-12-25 · Offline verification
+
+Both Python environments used this branch, synthetic credentials and temporary SQLite storage. For each file below, imported the app, intercepted its standalone launch at `127.0.0.1:7777` and exercised the webhook in process. No network traffic or real messages. The dispatch fixtures replaced the entity run and outgoing SDK calls. The demo interpreter used a cached slack-bolt 1.31.2. Invalid event and interaction signatures returned 403. Duplicate events did not start new runs. Separate tool tests used the real agent and database with simulated OpenAI Responses. No live UI, provider, file transfers or searches.
+
+### basic.py
+
+**Status:** PASS (offline)
+
+**Description:** Direct message reached the assistant with the sender and thread IDs. An ordinary channel message was ignored.
+
+### thread_followups.py
+
+**Status:** PASS (offline)
+
+**Description:** A signed mention and its untagged reply used the same session. A direct message was separate.
+
+### access_control.py
+
+**Status:** PASS (offline)
+
+**Description:** The operator ran as billing-operator-1. An unmapped sender was refused. Denying a saved cancellation kept C-42 active.
+
+### hitl_confirmation.py
+
+**Status:** PASS (offline)
+
+**Description:** C-42 stayed active while paused. Reloading the run and confirming the tool changed only the in-memory sample to cancelled.
+
+### hitl_external_execution.py
+
+**Status:** PASS (offline)
+
+**Description:** The tool exposed the demo diagnostic. Resuming with synthetic pod status completed without a subprocess.
+
+### hitl_incident_commander.py
+
+**Status:** PASS (offline)
+
+**Description:** Reloaded the external diagnostic pause and submitted sample output. The final tool ended the required-tool run. The full five-step drill was not simulated.
+
+### hitl_user_input.py
+
+**Status:** PASS (offline)
+
+**Description:** The model schema omitted priority and component. Providing both on the saved requirement created one in-memory ticket.
+
+### multiple_bots.py
+
+**Status:** PASS (offline)
+
+**Description:** Replayed the same event and thread at both prefixes. Each routed to its own bot with distinct credentials and session IDs. Crossed signatures returned 403.
+
+### slack_tools.py
+
+**Status:** PASS (offline)
+
+**Description:** An upload paused before the SDK ran. Reloading and declining the requirement completed the run without any transfer.
+
+### team.py
+
+**Status:** PASS (offline)
+
+**Description:** A signed message reached the team with its team-specific session. Specialist responses and workspace searches were not exercised.
+
+### user_memory.py
+
+**Status:** PASS (offline)
+
+**Description:** Two threads shared a confirmed email identity but used different sessions. An unconfirmed address fell back to the member ID. Memory capture was not exercised.
+
+### workflow.py
+
+**Status:** PASS (offline)
+
+**Description:** A signed message reached the workflow with the expected sender and thread session. No research or writing steps ran.
