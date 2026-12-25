@@ -1,5 +1,49 @@
 # Test Log
 
+## 25 December 2026 · Offline checks
+
+Development and demo used temporary state with external connections blocked. Provider responses, where needed, were simulated. Development used the optional Cartesia, OpenCV and web3 packages from the demo environment.
+
+### cookbook/91_tools/evm_tools.py
+
+**Status:** PASS
+
+**Description:** Compare requiring confirmation with leaving the transfer tool unregistered.
+
+**Result:** The local conversion returned 1000000000000000 wei. The tool required confirmation by default in this example and was absent with --disable. Network and signing guards recorded zero calls.
+
+---
+
+### cookbook/91_tools/opencv_tools.py
+
+**Status:** PASS
+
+**Description:** Choose which camera functions an agent would have without opening a device.
+
+**Result:** All eight combinations of preview and tool selection matched the expected function lists. Neither camera access nor display was attempted.
+
+---
+
+### cookbook/91_tools/cartesia_tools.py
+
+**Status:** PASS
+
+**Description:** Choose a voice in the application and give an agent control of the spoken words.
+
+**Result:** Synthetic English and French requests carried only the transcript in the model tool arguments. Cartesia received the caller’s voice ID. Inert bytes reached a fresh MP3 path. Missing keys, skipped calls and empty responses stopped the example. No audio was generated or played.
+
+---
+
+### cookbook/91_tools/desi_vocal_tools.py
+
+**Status:** PASS
+
+**Description:** Compare the default and fixed-voice configurations without contacting the service.
+
+**Result:** The default list contained get_voices and text_to_speech. The second configuration omitted voice discovery.
+
+---
+
 ## 25 December 2026 · Knowledge, discovery and database metadata
 
 Offline checks in development and demo with temporary working directories, dummy credentials and network access blocked. Each script imported without side effects in both environments. Runtime checks used intercepted OpenAI requests, including skipped tools and failed responses. Development also used demo packages for optional Qdrant and Redshift dependencies. No live service, account permissions or model answers were verified.

@@ -1,50 +1,29 @@
-"""
-EVM Tools Example
+"""Inspect a transfer approval rule and convert ETH to wei without sending funds."""
 
-This example demonstrates how to use Agno's EVM integration to send ETH transactions
-on any EVM-compatible blockchain.
+from argparse import ArgumentParser
 
-1. Set your environment variables:
-    export EVM_PRIVATE_KEY=0x<your-private-key>
-    export EVM_RPC_URL=https://your-rpc-endpoint
-
-2. Or pass them directly to the EvmTools constructor
-3. Install dependencies:
-    uv pip install agno web3
-"""
-
-from agno.agent import Agent
-from agno.tools.evm import EvmTools
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-
-# Option 1: Use environment variables (recommended)
-agent = Agent(
-    tools=[EvmTools()],  # Will use EVM_PRIVATE_KEY and EVM_RPC_URL from env
-)
-
-# Option 2: Pass credentials directly (for testing only)
-# private_key = "0x<private-key>"
-# rpc_url = "https://0xrpc.io/sep"  # Sepolia testnet
-# agent = Agent(
-#     tools=[
-#         EvmTools(
-#             private_key=private_key,
-#             rpc_url=rpc_url,
-#         )
-#     ],
-# )
-
-# Convert 0.001 ETH to wei (1 ETH = 10^18 wei)
-# 0.001 ETH = 1,000,000,000,000,000 wei
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    agent.print_response(
-        "Send 0.001 eth (which is 1000000000000000 wei) to address 0x3Dfc53E3C77bb4e30Ce333Be1a66Ce62558bE395"
+    from agno.tools.evm import EvmTools
+    from eth_account import Account
+    from web3 import Web3
+
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--disable", action="store_true", help="Remove the transfer tool."
     )
+    args = parser.parse_args()
+
+    # Use a new, unfunded account. No wallet or network settings are needed.
+    tools = EvmTools(
+        private_key=Account.create().key.hex(),
+        rpc_url="https://example.invalid",
+        enable_send_transaction=not args.disable,
+        requires_confirmation_tools=[] if args.disable else ["send_transaction"],
+    )
+    print("0.001 ETH in wei:", Web3.to_wei("0.001", "ether"))
+    transfer = tools.get_functions().get("send_transaction")
+    if transfer:
+        print("Agent confirmation required:", transfer.requires_confirmation)
+    else:
+        print("Transfer tool disabled.")
+    print("No transaction was signed or sent.")

@@ -2,6 +2,46 @@
 
 Examples for using and creating tools in Agno.
 
+## Check access before using a tool
+
+Run the first three examples locally without any service credentials. Cartesia makes paid requests.
+
+### [Inspect EVM transfer permissions](evm_tools.py)
+
+The script creates a fresh unfunded account in memory and uses a placeholder endpoint. It converts 0.001 ETH to wei locally. No wallet settings or API keys are needed. Run again with `--disable` to remove the transfer function. The confirmation flag governs calls made through the agent. Direct Python calls would bypass that review.
+
+```bash
+uv pip install agno web3
+python cookbook/91_tools/evm_tools.py
+```
+
+### [Inspect OpenCV camera permissions](opencv_tools.py)
+
+The default lists only `capture_image`. Try `--allow video`, `--allow both` or `--allow none`. Add `--preview` and compare the tool names. Preview controls the display and does not grant or revoke access. No capture function runs.
+
+```bash
+uv pip install agno opencv-python
+python cookbook/91_tools/opencv_tools.py
+```
+
+### [Inspect legacy DesiVocal tools](desi_vocal_tools.py)
+
+The public service is retired. A placeholder key is sufficient to list the functions exposed by each local configuration. Disabling voice discovery leaves only `text_to_speech`. The script prints the configured voice ID and makes no speech request.
+
+```bash
+uv pip install agno requests
+python cookbook/91_tools/desi_vocal_tools.py
+```
+
+### [Save a greeting with an existing Cartesia voice](cartesia_tools.py)
+
+Set `CARTESIA_API_KEY`, `CARTESIA_VOICE_ID` and `OPENAI_API_KEY`. Choose an existing voice you have permission to use. The model supplies only the greeting text. Run with `--french` to request a translation. The script prints the new MP3 path. Remove the temporary file when finished. Both OpenAI and Cartesia requests can incur charges.
+
+```bash
+uv pip install agno openai cartesia
+python cookbook/91_tools/cartesia_tools.py
+```
+
 ## Try a local tool
 
 Use an activated environment from the repository root. Install `agno openai`, set `OPENAI_API_KEY` and choose one example. The tools use sample data locally. The agent sends prompts and tool results to OpenAI and can incur charges.
