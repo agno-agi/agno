@@ -1,5 +1,15 @@
 # Team Checkpointing & Crash Recovery — Test Log
 
+### 01_crash_recovery.py
+
+**Status:** PASS (offline, 25 December 2026)
+
+**Description:** Ran `python cookbook/03_teams/23_checkpointing/01_crash_recovery.py` in the development and demo environments with isolated SQLite state and simulated OpenAI responses. Importing the script required no credentials and created no files.
+
+**Result:** An isolated child stopped after saving the delegation result for parcel 42. A fresh team read the running checkpoint, resumed tracking in place and completed with one model request using the saved result. A skipped delegation, a member error and a simulated timeout prevented continuation. All temporary directories were removed. Live model behavior and costs remain unverified.
+
+---
+
 ### 02_tool_error_persistence.py
 
 **Status:** PASS (offline, 24 December 2026)

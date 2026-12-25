@@ -16,6 +16,19 @@ The three `/continue` capabilities live in sibling folders:
 - [`../25_time_travel/`](../25_time_travel/) — rewind (`continue_from`, `fork`)
 - [`../26_fork_session/`](../26_fork_session/) — copy a whole session
 
+## Resume after a worker stops
+
+Run [the crash example](01_crash_recovery.py) from the repository root with an activated virtual environment and `OPENAI_API_KEY` set privately. OpenAI calls by the leader and member, including the resumed request, may incur charges.
+
+```bash
+uv pip install -e libs/agno openai sqlalchemy
+python cookbook/03_teams/23_checkpointing/01_crash_recovery.py
+```
+
+The script launches one copy of itself in a temporary directory. A member looks up a sample parcel. Once the team’s delegation result reaches SQLite, the worker exits abruptly without running shutdown handlers. Graceful cancellation would leave a cancelled run. The parent waits up to 90 seconds for the worker and checks the checkpoint before resuming.
+
+Look for `tracking` in both the saved `RUNNING` row and the resumed `COMPLETED` result. The parent removes the temporary directory on exit. If the leader skips delegation or the member fails, the example stops. No live parcel service is involved.
+
 ## Recover a question after an outage
 
 Install `openai` and `sqlalchemy` and set `OPENAI_API_KEY` for GPT-6.1 Terra. Run `python cookbook/03_teams/23_checkpointing/02_tool_error_persistence.py` from the repository root. The departure board raises an error on purpose. Look for the saved tool error and the team leader’s advice. The team has no members so you can follow the leader’s own tool call. If the model skips the lookup, the script says so.
@@ -26,7 +39,7 @@ The next question goes to a simulated unavailable model. That call stays local a
 
 | Example | What it shows |
 |---|---|
-| [`01_crash_recovery.py`](./01_crash_recovery.py) | Cancel an in-flight team run to simulate a crash; the DB has the last checkpoint (status `RUNNING`) and `/continue` resumes it in place. |
+| [`01_crash_recovery.py`](./01_crash_recovery.py) | Let a child exit after a delegation, then recover the running checkpoint in the parent. |
 | [`02_tool_error_persistence.py`](./02_tool_error_persistence.py) | Read a failed departure lookup from SQLite and resume a separate run after a simulated model outage. |
 | [`03_checkpoint_endpoints.py`](./03_checkpoint_endpoints.py) | The two GET endpoints — `/checkpoints` (timeline) and `/checkpoints/{message_index}` (snapshot) — and feeding a returned index back into `/continue`. |
 
@@ -38,11 +51,10 @@ The next question goes to a simulated unavailable model. That call stays local a
 
 ## Running
 
-Run one example at a time from the repository root. Model calls require
+Run the two remaining examples from the repository root. Model calls require
 `OPENAI_API_KEY` and can incur charges. The third example starts a server.
 
 ```bash
-.venvs/demo/bin/python cookbook/03_teams/23_checkpointing/01_crash_recovery.py
 .venvs/demo/bin/python cookbook/03_teams/23_checkpointing/02_tool_error_persistence.py
 .venvs/demo/bin/python cookbook/03_teams/23_checkpointing/03_checkpoint_endpoints.py
 ```
