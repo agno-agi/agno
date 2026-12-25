@@ -1,5 +1,39 @@
 # Test Log: Discord Integration
 
+## 25 December 2026 · Local execution
+
+Development and demo interpreters ran these examples in isolated directories. Model and external service responses were simulated. Both used a temporary copy of discord.py 2.7.1 with login and delivery intercepted. Discord permissions, live delivery and model behavior remain unverified.
+
+### basic.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/92_integrations/discord/basic.py` from the repository root.
+
+**Result:** A simulated text channel created a thread. The next request replayed the first conversation in that thread. Another thread started without it. No bot logged in.
+
+---
+
+### agent_with_user_memory.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/92_integrations/discord/agent_with_user_memory.py` from the repository root.
+
+**Result:** The memory tools saved a sample preference and included it in the same reader’s new thread. A different reader received no preference. The client used InMemoryDb.
+
+---
+
+### agent_with_media.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/92_integrations/discord/agent_with_media.py` from the repository root.
+
+**Result:** The adapter passed the first image and audio URLs and the first video bytes to a substitute agent run. No attachment was downloaded and Gemini was not called.
+
+---
+
 ## 2026-12-24 provider configuration
 
 **Status:** PASS for offline checks.

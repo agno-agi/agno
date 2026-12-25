@@ -1,34 +1,42 @@
 # Answer Discord messages
 
-[Run a Discord bot](basic.py) that sends incoming text and attachments to
-an agent and posts replies in the originating thread. Use a test server
-and messages you can share with the model. Model calls can incur charges.
+Run one bot at a time in a private, single-user test server. Restrict it to a dedicated channel with no other bots. The client can answer messages **without a mention** and can also receive direct messages. It sends the message, username, user ID, message URL and supported attachments to the configured model. Messages and URLs can appear in logs. Responses are visible to other people with access to the thread. Use fictional details and media you can share. Requests can incur charges.
 
-## Setup
+## Set up the bot
 
-Use the [demo environment](../../../scripts/demo_setup.sh). Set
-`OPENAI_API_KEY` and `DISCORD_BOT_TOKEN` outside the script.
-Enable the privileged Message Content Intent for the bot. Presence and
-Server Members intents can stay off.
+Enable the privileged Message Content Intent in the Discord Developer Portal. Give the bot View Channels, Send Messages, Read Message History, Create Public Threads and Send Messages in Threads permissions in the test channel. Presence and Server Members intents can stay off.
 
-In the Discord Developer Portal, give the bot View Channels, Send Messages,
-Read Message History, Create Public Threads and Send Messages in Threads
-permissions in the test channels.
+Set `DISCORD_BOT_TOKEN` privately and use the provider key for the script you choose. Run from the repository root in an activated virtual environment. Stop the bot with Ctrl+C. Stopping clears the local session data. Discord messages, provider records and logs can remain.
 
-## Run
+## Continue a workshop plan
 
-From the repository root, install the Discord client and start the bot.
+Set `OPENAI_API_KEY` and start [the workshop assistant](basic.py).
 
 ```bash
-uv pip install --python .venvs/demo/bin/python discord.py
-.venvs/demo/bin/python cookbook/92_integrations/discord/basic.py
+uv pip install -e libs/agno discord.py openai sqlalchemy
+python cookbook/92_integrations/discord/basic.py
 ```
 
-Send the bot a direct message or mention it in a test channel. Try a
-follow-up in the same thread, then start a new thread. The client uses
-the thread ID as its agent session ID. Stop the bot with Ctrl+C.
+Post “Our workshop starts at 10 on Friday” in the test channel. Ask “When do we start?” in the new thread. Then try the question in a new thread. Agno uses the thread ID to load up to three earlier runs from in-memory SQLite. The agent sets `store=False` to replay the local history.
 
-The sample has no database, so a session ID alone does not retain previous
-turns. To keep the last three runs available during this process, import
-`InMemoryDb` from `agno.db.in_memory` and pass `db=InMemoryDb()` to the
-`Agent` inside the main guard. Stop the bot to discard the in-memory data.
+## Describe a picture
+
+Set `GOOGLE_API_KEY` and start [the Gemini example](agent_with_media.py).
+
+```bash
+uv pip install -e libs/agno discord.py google-genai
+python cookbook/92_integrations/discord/agent_with_media.py
+```
+
+Send one small image and ask what it shows. Try a different image in another message. The adapter checks only the first attachment and needs a content type. It passes image and audio URLs and reads video bytes. The provider must support the format and be able to access the media. This script has no chat history.
+
+## Remember a reading preference
+
+Set `OPENAI_API_KEY` and start [the reading assistant](agent_with_user_memory.py).
+
+```bash
+uv pip install -e libs/agno discord.py openai
+python cookbook/92_integrations/discord/agent_with_user_memory.py
+```
+
+Ask “Remember that I like mysteries.” From the same account, start a different thread and ask for a recommendation based on your saved taste. The model chooses when to save information and can make additional paid calls. The in-memory store groups memories by Discord user ID across threads and servers. Restart the bot and try again without sharing the preference.

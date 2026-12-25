@@ -1,28 +1,25 @@
-"""
-Discord Bot
-Run an Agno agent as a Discord bot with DiscordClient.
-
-Prerequisites: OPENAI_API_KEY, DISCORD_BOT_TOKEN, and a Discord bot with
-message-content intent and thread permissions enabled.
-Run: .venvs/demo/bin/python cookbook/92_integrations/discord/basic.py
-Try: Send the bot a direct message or mention it in a server channel.
-"""
+"""Answer workshop questions in a private test server and remember each thread."""
 
 if __name__ == "__main__":
     import discord
     from agno.agent import Agent
+    from agno.db.sqlite import SqliteDb
     from agno.integrations.discord import DiscordClient
+    from agno.models.openai import OpenAIResponses
 
-    discord_assistant = Agent(
-        name="Discord Assistant",
-        model="openai:gpt-6.1-terra",
+    assistant = Agent(
+        model=OpenAIResponses(id="gpt-6.1-terra", store=False),
+        db=SqliteDb(db_url="sqlite:///:memory:"),
         add_history_to_context=True,
         num_history_runs=3,
+        instructions="""\
+Help the user plan a workshop.
+Ask a short follow-up if the schedule is unclear.
+""",
     )
-
-    discord_intents = discord.Intents.default()
-    discord_intents.message_content = True
-    discord_bot = discord.Client(intents=discord_intents)
-    discord_client = DiscordClient(agent=discord_assistant, client=discord_bot)
-
-    discord_client.serve()
+    intents = discord.Intents.default()
+    intents.message_content = True
+    client = discord.Client(
+        intents=intents, allowed_mentions=discord.AllowedMentions.none()
+    )
+    DiscordClient(agent=assistant, client=client).serve()
