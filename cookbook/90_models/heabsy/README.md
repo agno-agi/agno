@@ -20,7 +20,7 @@ Get an API key in the Heabsy console (https://platform.heabsy.com); accounts are
 request at https://heabsy.com/contacts.
 
 ```shell
-export HEABSY_API_KEY=***
+export HEABSY_API_KEY="your-api-key"
 ```
 
 ### 3. Install libraries
@@ -29,13 +29,17 @@ export HEABSY_API_KEY=***
 uv pip install -U openai ddgs agno
 ```
 
-### 4. Run basic Agent
+### 4. Ask a question
+
+Both examples run one prompt. Add `--stream`, `--async` or both to change modes. Check model access and pricing before running.
 
 ```shell
 python cookbook/90_models/heabsy/basic.py
 ```
 
-### 5. Run Agent with Tools
+### 5. Search for recent research
+
+Check the dates and cited sources. Web search can send queries to external providers and trigger additional model requests.
 
 ```shell
 python cookbook/90_models/heabsy/tool_use.py

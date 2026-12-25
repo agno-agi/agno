@@ -20,22 +20,26 @@ source ~/.venvs/aienv/bin/activate
 Get your API key from: https://y-api.bestvirtualgoods.com/app/keys
 
 ```shell
-export YAPI_API_KEY=sk-***
+export YAPI_API_KEY="your-api-key"
 ```
 
 ### 3. Install libraries
 
 ```shell
-uv pip install -U openai agno
+uv pip install -U openai ddgs agno
 ```
 
-### 4. Run basic Agent
+### 4. Ask a question
+
+Both examples run one prompt. Add `--stream`, `--async` or both to change modes. Check model access and pricing before running.
 
 ```shell
 python cookbook/90_models/yapi/basic.py
 ```
 
-### 5. Run Agent with Tools
+### 5. Search for recent research
+
+Check the dates and cited sources. Web search can send queries to external providers and trigger additional model requests.
 
 ```shell
 python cookbook/90_models/yapi/tool_use.py
