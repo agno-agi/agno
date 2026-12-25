@@ -45,3 +45,13 @@ Each script ran twice from a temporary directory with network access blocked. Im
 **Description:** Recall a travel plan across two calls and read its session from Google Cloud Storage.
 
 **Result:** The saved session contained two runs.
+
+### gcs_json_for_agent.py
+
+**Status:** PASS (local, 2026-12-25)
+
+**Description:** Run the agent twice with simulated model replies and separate session IDs.
+
+**Result:** Used an in-process substitute for the service client. Each session retained two runs and the follow-up included the Lisbon conversation or its response ID. Verified with the development and demo interpreters with external connections blocked.
+
+---

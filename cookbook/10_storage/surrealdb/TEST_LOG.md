@@ -61,3 +61,13 @@ Each script ran twice from a temporary directory with network access blocked. Im
 **Description:** Run a two-step content planner and read the workflow session from SurrealDB.
 
 **Result:** The two Python steps produced the newsletter outline and read back one saved run without a model.
+
+### surrealdb_for_agent.py
+
+**Status:** PASS (local, 2026-12-25)
+
+**Description:** Run the agent twice with simulated model replies and separate session IDs.
+
+**Result:** Used embedded SurrealDB with an in-memory database. Each session retained two runs and the follow-up included the Lisbon conversation or its response ID. Verified with the development and demo interpreters with external connections blocked.
+
+---

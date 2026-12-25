@@ -95,3 +95,13 @@ These results describe previous scripts and configurations.
 **Result:** Workflow completed in ~444s and produced a 4-week content plan; workflow session index (`workflow_id:content-creation-workflow`) present in Valkey. Re-tested after learnings/isolation additions: completed in ~223s with a 4-week content plan.
 
 ---
+
+### valkey_for_agent.py
+
+**Status:** PASS (local, 2026-12-25)
+
+**Description:** Run the agent twice with simulated model replies and separate session IDs.
+
+**Result:** Checked the database adapter constructor and used SQLite for persisted sessions. Each session retained two runs and the follow-up included the Lisbon conversation or its response ID. Verified with the development and demo interpreters with external connections blocked.
+
+---

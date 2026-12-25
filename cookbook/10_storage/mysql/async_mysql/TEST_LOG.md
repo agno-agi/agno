@@ -61,3 +61,13 @@ Each script ran twice from a temporary directory with network access blocked. Im
 **Description:** Save the output of an async blog workflow in MySQL.
 
 **Result:** The workflow ran the simulated research and writing steps and read back its saved run.
+
+### async_mysql_for_agent.py
+
+**Status:** PASS (local, 2026-12-25)
+
+**Description:** Run the agent twice with simulated model replies and separate session IDs.
+
+**Result:** Checked the database adapter constructor and used SQLite for persisted sessions. Each session retained two runs and the follow-up included the Lisbon conversation or its response ID. Verified with the development and demo interpreters with external connections blocked.
+
+---

@@ -53,3 +53,13 @@ Each script ran twice from a temporary directory with network access blocked. Im
 **Description:** Save a structured team briefing in DynamoDB and read the session back.
 
 **Result:** The team returned a structured article and read back the saved run. Live delegation was not exercised.
+
+### dynamo_for_agent.py
+
+**Status:** PASS (local, 2026-12-25)
+
+**Description:** Run the agent twice with simulated model replies and separate session IDs.
+
+**Result:** Used an in-process substitute for the service client. Each session retained two runs and the follow-up included the Lisbon conversation or its response ID. Verified with the development and demo interpreters with external connections blocked.
+
+---

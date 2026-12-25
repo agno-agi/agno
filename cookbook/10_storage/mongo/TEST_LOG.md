@@ -53,3 +53,13 @@ Each script ran twice from a temporary directory with network access blocked. Im
 **Description:** Save a structured team briefing in MongoDB and read the session back.
 
 **Result:** The team returned a structured article and read back the saved run. Live delegation was not exercised.
+
+### mongodb_for_agent.py
+
+**Status:** PASS (local, 2026-12-25)
+
+**Description:** Run the agent twice with simulated model replies and separate session IDs.
+
+**Result:** Checked the MongoDB database name and URI, with SQLite standing in for storage. Each session retained two runs and the follow-up included the Lisbon conversation or its response ID. Verified with the development and demo interpreters with external connections blocked.
+
+---
