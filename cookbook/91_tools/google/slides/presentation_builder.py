@@ -1,82 +1,88 @@
-"""
-Slides Presentation Builder
-============================
-Creates a complete multi-slide presentation from a natural language brief.
+"""Plan a five-slide review with sample metrics and an editable table."""
 
-The agent plans slide structure, creates the presentation, adds slides with
-appropriate layouts, inserts tables with data, and adds text annotations.
-
-Key concepts:
-- create_presentation: creates a new blank presentation
-- add_slide: supports TITLE, TITLE_AND_BODY, TITLE_AND_TWO_COLUMNS, BLANK, etc.
-- add_table: pre-populates tables with structured data
-- add_text_box: positions text annotations on slides
-- get_presentation_metadata: returns page size, slide IDs, and element positions in inches
-
-Setup:
-1. Create OAuth credentials at https://console.cloud.google.com (enable Slides API + Drive API)
-2. Export GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_PROJECT_ID env vars
-3. pip install openai google-api-python-client google-auth-httplib2 google-auth-oauthlib
-4. First run opens browser for OAuth consent, saves token.json for reuse
-"""
-
-from typing import List, Optional
-
-from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
-from agno.tools.google.slides import GoogleSlidesTools
-from pydantic import BaseModel, Field
+import json
+from argparse import ArgumentParser
+from tempfile import TemporaryDirectory
 
 
-class SlideSpec(BaseModel):
-    layout: str = Field(
-        ..., description="Slide layout: TITLE, TITLE_AND_BODY, BLANK, etc."
-    )
-    title: Optional[str] = Field(None, description="Slide title text")
-    body: Optional[str] = Field(None, description="Slide body content")
-
-
-class PresentationPlan(BaseModel):
-    title: str = Field(..., description="Presentation title")
-    slides: List[SlideSpec] = Field(..., description="Ordered list of slides to create")
-
-
-agent = Agent(
-    name="Presentation Builder",
-    model=OpenAIResponses(id="gpt-5.5"),
-    tools=[GoogleSlidesTools()],
-    instructions=[
-        "Create well-structured presentations with logical slide flow.",
-        "Use TITLE layout for the cover slide with a subtitle.",
-        "Use TITLE_AND_BODY for content slides with bullet points.",
-        "Use SECTION_HEADER to divide major topics.",
-        "Use BLANK slides for tables and custom layouts.",
-        "Always call get_presentation_metadata to get page dimensions and element positions.",
-        "Use page_width_inches and page_height_inches to position elements correctly.",
-        "Check existing element positions to avoid overlaps when adding text boxes.",
-        "After creating, return the presentation URL.",
-    ],
-    markdown=True,
-)
+def checked(response: str) -> dict:
+    result = json.loads(response)
+    if result.get("error") or result.get("warnings"):
+        raise SystemExit(result.get("error") or result["warnings"])
+    if "slide_id" in result and any(
+        result.get(key) for key in ("title", "subtitle", "body", "body_2")
+    ):
+        raise SystemExit("Some text was not placed. Check the slide layout.")
+    return result
 
 
 if __name__ == "__main__":
-    agent.print_response(
-        "Create a presentation titled 'Engineering Team Q3 Review'. Include: "
-        "1. A title slide with subtitle 'Performance, Goals, and Roadmap'. "
-        "2. An agenda slide listing Revenue, Key Metrics, Product Updates, Q4 Goals. "
-        "3. A two-column slide comparing Q2 vs Q3 metrics. "
-        "4. A blank slide with a 4x3 table of KPIs (MRR, Churn Rate, NPS, DAU with Q2 and Q3 values). "
-        "5. A section header for 'Q4 Goals'.",
-        stream=True,
+    from agno.tools.google.slides import GoogleSlidesTools
+
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--create", action="store_true", help="Ask before creating a new presentation."
     )
 
-    # Smart layout: use metadata to position annotations without overlaps
-    # agent.print_response(
-    #     "Using the presentation you just created, call get_presentation_metadata "
-    #     "to check slide dimensions and element positions. Then add a text box "
-    #     "annotation in the bottom-right corner of the KPI table slide that says "
-    #     "'Source: Finance Dashboard, Sept 2026'. Make sure it does not overlap "
-    #     "with the table.",
-    #     stream=True,
-    # )
+    args = parser.parse_args()
+    title = "Engineering Team Q3 Review"
+    print("New presentation:", title, "Performance, goals and roadmap")
+    plan = [
+        {
+            "layout": "TITLE_AND_BODY",
+            "title": "Agenda",
+            "body": "Revenue\nKey metrics\nProduct updates\nQ4 goals",
+        },
+        {
+            "layout": "TITLE_AND_TWO_COLUMNS",
+            "title": "Revenue comparison",
+            "body": "Q2: $90k MRR",
+            "body_2": "Q3: $105k MRR",
+        },
+        {"layout": "BLANK"},
+        {"layout": "SECTION_HEADER", "title": "Q4 goals"},
+    ]
+    metrics = [
+        ["Metric", "Q2", "Q3"],
+        ["MRR", "$90k", "$105k"],
+        ["Churn", "3%", "2%"],
+        ["NPS", "51", "57"],
+        ["DAU", "420", "490"],
+    ]
+    print(json.dumps([plan, metrics], indent=2))
+    if not args.create:
+        print("Preview only. Pass --create to continue.")
+        raise SystemExit(0)
+    if input("Type CREATE to create this presentation: ") != "CREATE":
+        print("Cancelled.")
+        raise SystemExit(0)
+    with TemporaryDirectory() as folder:
+        slides = GoogleSlidesTools(
+            include_tools=["create_presentation", "add_slide", "add_table"],
+            scopes=["https://www.googleapis.com/auth/presentations"],
+            token_path=f"{folder}/slides.json",
+        )
+        deck = checked(slides.create_presentation(title))
+        print("Created:", deck["url"])
+        deck_id = deck["presentation_id"]
+        cover = checked(
+            slides.add_slide(
+                deck_id,
+                layout="TITLE",
+                title=title,
+                subtitle="Performance, goals and roadmap",
+            )
+        )
+        print("Cover:", cover["slide_id"])
+        for spec in plan:
+            slide = checked(slides.add_slide(deck_id, **spec))
+            if spec["layout"] == "BLANK":
+                checked(
+                    slides.add_table(
+                        deck_id,
+                        slide["slide_id"],
+                        rows=len(metrics),
+                        columns=3,
+                        content=metrics,
+                    )
+                )
