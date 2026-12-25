@@ -10,10 +10,12 @@ repository root after [setting up the demo environment](../../scripts/demo_setup
 | Answer messages | [Discord](discord/) | Replies to direct messages or mentions in a test server |
 
 Start with [manual memory operations](surrealdb/standalone_memory_surreal.py)
-if you have a [disposable local SurrealDB instance](surrealdb/#setup).
-This example adds, deletes and replaces sample records without a model.
+using [embedded SurrealDB](surrealdb/#try-a-manual-update).
+This example adds, deletes and replaces sample records in memory without
+a separate server, credentials or model calls.
 
 ```bash
+uv pip install --python .venvs/demo/bin/python surrealdb==2.0.0
 .venvs/demo/bin/python cookbook/92_integrations/surrealdb/standalone_memory_surreal.py
 ```
 
