@@ -1,42 +1,32 @@
-"""
-LangGraph Agent on AgentOS
-==========================
-A LangGraph chatbot, served through AgentOS.
+"""Serve a one-node LangGraph chatbot on a local AgentOS."""
 
-Requirements:
-    pip install langgraph langchain-openai
-
-Usage:
-    .venvs/demo/bin/python cookbook/93_frameworks/00_quickstart/langgraph_agent.py
-"""
-
-from agno.agents.langgraph import LangGraphAgent
+import uvicorn
 from agno.db.sqlite import SqliteDb
 from agno.os import AgentOS
-from langchain_openai import ChatOpenAI
-from langgraph.graph import MessagesState, StateGraph
+from fastapi import FastAPI
 
 
-def chatbot(state: MessagesState):
-    return {"messages": [ChatOpenAI(model="gpt-5.4").invoke(state["messages"])]}
+def create_app() -> FastAPI:
+    from agno.agents.langgraph import LangGraphAgent
+    from langchain_openai import ChatOpenAI
+    from langgraph.graph import MessagesState, StateGraph
 
+    model = ChatOpenAI(model="gpt-6.1-terra")
 
-graph = StateGraph(MessagesState)
-graph.add_node("chatbot", chatbot)
-graph.set_entry_point("chatbot")
-compiled = graph.compile()
+    def chatbot(state: MessagesState):
+        return {"messages": [model.invoke(state["messages"])]}
 
-agent = LangGraphAgent(
-    name="LangGraph Chatbot",
-    graph=compiled,
-)
+    graph = StateGraph(MessagesState)
+    graph.add_node("chatbot", chatbot)
+    graph.set_entry_point("chatbot")
 
-agent_os = AgentOS(
-    agents=[agent],
-    tracing=True,
-    db=SqliteDb(db_file="tmp/agentos.db"),
-)
-app = agent_os.get_app()
+    agent = LangGraphAgent(name="LangGraph Chatbot", graph=graph.compile())
+    return AgentOS(
+        agents=[agent],
+        tracing=True,
+        db=SqliteDb(db_file="tmp/langgraph_agent.db"),
+    ).get_app()
+
 
 if __name__ == "__main__":
-    agent_os.serve(app="langgraph_agent:app", reload=True)
+    uvicorn.run(create_app(), host="127.0.0.1", port=7777)

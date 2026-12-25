@@ -121,3 +121,32 @@ curl -X POST http://localhost:7777/agents/agno-agent/runs \
 ## Status
 
 Claude Agent SDK, Codex, LangGraph, and DSPy support is in early alpha. Not every feature is wired up yet — please file issues for rough edges.
+
+## Serve a DSPy or LangGraph agent
+
+Set `OPENAI_API_KEY` and choose one server. Both use a local unauthenticated API and can make paid requests. Use sample prompts. Traces and sessions can include request data in `tmp/dspy_agent.db` or `tmp/langgraph_agent.db`.
+
+For [DSPy](dspy_agent.py), run the following from the Agno repository root.
+
+```bash
+uv pip install -e 'libs/agno[os,sqlite]' dspy
+python cookbook/93_frameworks/00_quickstart/dspy_agent.py
+```
+
+For [LangGraph](langgraph_agent.py), stop DSPy with Ctrl+C first.
+
+```bash
+uv pip install -e 'libs/agno[os,sqlite]' langgraph langchain-openai
+python cookbook/93_frameworks/00_quickstart/langgraph_agent.py
+```
+
+In another terminal, use `dspy-assistant` for DSPy or `langgraph-chatbot` for LangGraph. Look for the registered agent, then read the answer in the run's `content` field. Try changing the material in the question.
+
+```bash
+curl -fsS http://127.0.0.1:7777/agents
+agent_id=dspy-assistant
+curl -fsS "http://127.0.0.1:7777/agents/$agent_id/runs" \
+  -F 'message=Why does a metal spoon feel cold?' -F 'stream=false'
+```
+
+Stop the server with Ctrl+C before starting another example.

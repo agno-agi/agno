@@ -1,33 +1,26 @@
-"""
-DSPy Agent on AgentOS
-=====================
-A DSPy chain-of-thought program, served through AgentOS.
+"""Serve a DSPy question-answering program on a local AgentOS."""
 
-Requirements:
-    pip install dspy
-
-Usage:
-    .venvs/demo/bin/python cookbook/93_frameworks/00_quickstart/dspy_agent.py
-"""
-
-import dspy
-from agno.agents.dspy import DSPyAgent
+import uvicorn
 from agno.db.sqlite import SqliteDb
 from agno.os import AgentOS
+from fastapi import FastAPI
 
-dspy.configure(lm=dspy.LM("openai/gpt-5.4"))
 
-agent = DSPyAgent(
-    name="DSPy Assistant",
-    program=dspy.ChainOfThought("question -> answer"),
-)
+def create_app() -> FastAPI:
+    import dspy
+    from agno.agents.dspy import DSPyAgent
 
-agent_os = AgentOS(
-    agents=[agent],
-    tracing=True,
-    db=SqliteDb(db_file="tmp/agentos.db"),
-)
-app = agent_os.get_app()
+    agent = DSPyAgent(
+        name="DSPy Assistant",
+        program=dspy.ChainOfThought("question -> answer"),
+        lm=dspy.LM("openai/gpt-6.1-terra"),
+    )
+    return AgentOS(
+        agents=[agent],
+        tracing=True,
+        db=SqliteDb(db_file="tmp/dspy_agent.db"),
+    ).get_app()
+
 
 if __name__ == "__main__":
-    agent_os.serve(app="dspy_agent:app", reload=True)
+    uvicorn.run(create_app(), host="127.0.0.1", port=7777)
