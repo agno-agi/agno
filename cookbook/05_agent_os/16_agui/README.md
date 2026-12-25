@@ -35,7 +35,7 @@ export OPENAI_API_KEY=...
 export GOOGLE_API_KEY=...  # agent_with_media.py only
 ```
 
-For just the tools, confirmation, shared state, research and OpenUI servers,
+For the OpenAI examples,
 you can install the local SDK in an active virtual environment instead.
 
 ```bash
@@ -71,18 +71,18 @@ endpoint:
 
 | Running file | POST event stream | Status |
 |---|---|---|
-| `basic.py` | `http://localhost:7777/agui` | `http://localhost:7777/status` |
+| `basic.py` | `http://127.0.0.1:7777/agui` | `http://127.0.0.1:7777/status` |
 | `agent_with_tools.py` | `http://localhost:7777/tools/agui` | `http://localhost:7777/tools/status` |
-| `structured_output.py` | `http://localhost:7777/structured-output/agui` | `http://localhost:7777/structured-output/status` |
+| `structured_output.py` | `http://127.0.0.1:7777/structured-output/agui` | `http://127.0.0.1:7777/structured-output/status` |
 | `reasoning_agent.py` | `http://localhost:7777/reasoning/agui` | `http://localhost:7777/reasoning/status` |
 | `agent_with_media.py` | `http://localhost:7777/media/agui` | `http://localhost:7777/media/status` |
 | `shared_state.py` | `http://localhost:7777/shared-state/agui` | `http://localhost:7777/shared-state/status` |
 | `human_in_the_loop.py` | `http://localhost:7777/human-in-the-loop/agui` | `http://localhost:7777/human-in-the-loop/status` |
 | `research_team.py` | `http://localhost:7777/research-team/agui` | `http://localhost:7777/research-team/status` |
-| `multiple_instances.py` | `http://localhost:7777/chat/agui` and `http://localhost:7777/analyst/agui` | `/chat/status` and `/analyst/status` |
-| `openui/server.py` | `http://localhost:7777/agui` | `http://localhost:7777/status` |
+| `multiple_instances.py` | `http://127.0.0.1:7777/chat/agui` and `http://127.0.0.1:7777/analyst/agui` | `/chat/status` and `/analyst/status` |
+| `openui/server.py` | `http://127.0.0.1:7777/agui` | `http://127.0.0.1:7777/status` |
 
-The tools, confirmation, OpenUI, research and shared state examples expose an
+The basic, multiple, structured, tools, confirmation, OpenUI, research and shared state examples expose an
 `app()` factory. Running the file starts it at `127.0.0.1:7777`. If you use
 Uvicorn directly, select the module's `app` with `--factory`. The demos are
 unauthenticated. Keep the server private and send sample data only. Agent
@@ -94,7 +94,7 @@ Use a fresh thread ID for an independent conversation. Stop with Ctrl+C.
 A minimal request against `basic.py` is:
 
 ```bash
-curl -N http://localhost:7777/agui \
+curl -N http://127.0.0.1:7777/agui \
   -H 'Content-Type: application/json' \
   -d '{
     "threadId": "agui-readme-thread",
@@ -114,6 +114,10 @@ events, and ends with `RUN_FINISHED`. Tool calls use `TOOL_CALL_*`; reasoning
 uses `REASONING_*`; shared state uses `STATE_SNAPSHOT` and `STATE_DELTA`.
 `threadId` becomes the Agno session ID, so later requests can continue the same
 conversation.
+
+Try the same format with `multiple_instances.py`. Ask “How does a greenhouse work?” once at `/chat/agui` and once at `/analyst/agui`. Change the thread and run IDs between requests. Compare the conversational answer with three labeled points.
+
+For `structured_output.py`, ask “Pitch a lunar mystery” at `/structured-output/agui`. Collect the `TEXT_MESSAGE_CONTENT` deltas for one message in order. Handle `RUN_ERROR` and validate the complete text with `MoviePitch.model_validate_json(text)` before using the fields. A `RUN_FINISHED` event alone says nothing about schema validity.
 
 For `reasoning_agent.py`, first check `http://127.0.0.1:7777/reasoning/status`.
 Use `/reasoning/agui` in the request above and try “Mira arrives before Bo.

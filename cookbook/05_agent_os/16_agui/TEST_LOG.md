@@ -290,3 +290,37 @@ passed all 28 HITL cases in both environments.
 **Result:** The real state tool updated the recipe and emitted a delta between snapshots. The final snapshot contained the updated recipe.
 
 ---
+
+## AgentOS offline checks, 2026-12-25
+
+Both development and demo Python ran the real in-process ASGI apps with temporary SQLite files. Network and process launches were blocked. Model responses were simulated. No live model or listening server was tested.
+
+### basic.py
+
+**Status:** PASS (offline)
+
+**Description:** Inspect the default status and AG-UI stream.
+
+**Result:** A valid request yielded start, text and finish events. A malformed request returned HTTP 422.
+
+---
+
+### multiple_instances.py
+
+**Status:** PASS (offline)
+
+**Description:** Compare two independent AG-UI prefixes.
+
+**Result:** Each status route responded. Chat and analyst streams used distinct instructions and returned complete event sequences. Both rejected malformed requests.
+
+---
+
+### structured_output.py
+
+**Status:** PASS (offline)
+
+**Description:** Validate a complete AG-UI pitch.
+
+**Result:** The streamed deltas reconstructed a valid MoviePitch matching the fixture. A malformed request returned HTTP 422.
+
+---

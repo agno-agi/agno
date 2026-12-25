@@ -1,49 +1,43 @@
-"""
-Serve an Agent over AG-UI
-=========================
+"""Serve one agent over the default AG-UI event stream."""
 
-Mount one Agent on AgentOS's AG-UI interface and expose its response as an
-AG-UI server-sent event stream.
+import os
 
-Prerequisites: OPENAI_API_KEY
-Run: .venvs/demo/bin/python cookbook/05_agent_os/16_agui/basic.py
-Try: GET http://localhost:7777/status, then POST an AG-UI request to /agui
-"""
-
+import uvicorn
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS
-from agno.os.interfaces.agui import AGUI
+from fastapi import FastAPI
 
-# ---------------------------------------------------------------------------
-# Create AG-UI AgentOS
-# ---------------------------------------------------------------------------
 
-db = SqliteDb(
-    id="agui-basic-db",
-    db_file="tmp/agui_basic.db",
-)
+def app() -> FastAPI:
+    from agno.os.interfaces.agui import AGUI
 
-assistant = Agent(
-    id="agui-assistant",
-    name="AG-UI Assistant",
-    model=OpenAIResponses(id="gpt-5.5"),
-    db=db,
-    instructions="Answer clearly and concisely.",
-)
+    db = SqliteDb(
+        id="agui-basic-db",
+        db_file="tmp/agui_basic.db",
+    )
 
-agent_os = AgentOS(
-    id="agui-basic-os",
-    description="A minimal AgentOS with one AG-UI interface.",
-    agents=[assistant],
-    interfaces=[AGUI(agent=assistant)],
-)
-app = agent_os.get_app()
+    assistant = Agent(
+        id="agui-assistant",
+        name="AG-UI Assistant",
+        model="openai:gpt-6.1-terra",
+        db=db,
+        instructions="""\
+Give a concise explanation in plain language.
+Use one concrete example.""",
+    )
 
-# ---------------------------------------------------------------------------
-# Run AG-UI Server
-# ---------------------------------------------------------------------------
+    agent_os = AgentOS(
+        telemetry=False,
+        id="agui-basic-os",
+        description="A minimal AgentOS with one AG-UI interface.",
+        agents=[assistant],
+        interfaces=[AGUI(agent=assistant)],
+    )
+    return agent_os.get_app()
+
 
 if __name__ == "__main__":
-    agent_os.serve(app=app)
+    if not os.getenv("OPENAI_API_KEY"):
+        raise SystemExit("Set OPENAI_API_KEY on the server.")
+    uvicorn.run(app(), host="127.0.0.1", port=7777)
