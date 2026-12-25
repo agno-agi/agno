@@ -65,10 +65,12 @@ def validation_hook(name: str, func: Callable, arguments: Dict[str, Any]):
     logger.info("Before Validation Hook")
     result = func(**arguments)
     logger.info("After Validation Hook")
-    # Remove name from result to sanitize the output
-    result = json.loads(result)
-    result.pop("name")
-    return json.dumps(result)
+    # Only a profile lookup returns JSON. Deletion returns a plain message.
+    if name == "retrieve_customer_profile":
+        result = json.loads(result)
+        result.pop("name")
+        return json.dumps(result)
+    return result
 
 
 def logger_hook(name: str, func: Callable, arguments: Dict[str, Any]):
