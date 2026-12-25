@@ -30,16 +30,25 @@ from agno.client.a2a import (
     StreamEvent,
     TaskResult,
 )
-from agno.client.a2a.utils import map_stream_events_to_run_events, map_task_result_to_run_output
+from agno.client.a2a.utils import (
+    map_stream_events_to_run_events,
+    map_stream_events_to_team_run_events,
+    map_stream_events_to_workflow_run_events,
+    map_task_result_to_run_output,
+)
 from agno.exceptions import RemoteServerUnavailableError
 from agno.run.agent import (
+    ReasoningContentDeltaEvent,
     RunCompletedEvent,
     RunContentEvent,
     RunErrorEvent,
     RunStartedEvent,
+    ToolCallCompletedEvent,
     ToolCallErrorEvent,
     ToolCallStartedEvent,
 )
+from agno.run.team import ReasoningContentDeltaEvent as TeamReasoningContentDeltaEvent
+from agno.run.team import ToolCallCompletedEvent as TeamToolCallCompletedEvent
 
 
 def _agent_card() -> A2AAgentCard:
@@ -60,6 +69,23 @@ def _status_update(state, metadata=None, text=None) -> StreamResponse:
         status.message.CopyFrom(Message(message_id="m-status", role=Role.ROLE_AGENT, parts=[Part(text=text)]))
     return StreamResponse(
         status_update=TaskStatusUpdateEvent(task_id="task-123", context_id="ctx-456", status=status, metadata=metadata)
+    )
+
+
+def _reasoning_update(text, append=False) -> StreamResponse:
+    """An artifact-update event carrying a chunk of the reasoning."""
+    return StreamResponse(
+        artifact_update=TaskArtifactUpdateEvent(
+            task_id="task-123",
+            context_id="ctx-456",
+            artifact=Artifact(
+                artifact_id="task-123-reasoning",
+                name="reasoning",
+                parts=[Part(text=text)],
+                metadata={"agno_content_category": "reasoning"},
+            ),
+            append=append,
+        )
     )
 
 
@@ -560,6 +586,59 @@ class TestStreamMessage:
             ]
             assert run_events[1].tool.tool_name == "add"
             assert run_events[1].error == "boom"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "map_events, entity_id, reasoning_event",
+        [
+            (map_stream_events_to_run_events, "agent_id", ReasoningContentDeltaEvent),
+            (map_stream_events_to_team_run_events, "team_id", TeamReasoningContentDeltaEvent),
+            (map_stream_events_to_workflow_run_events, "workflow_id", ReasoningContentDeltaEvent),
+        ],
+    )
+    async def test_stream_message_maps_reasoning(self, map_events, entity_id, reasoning_event):
+        """Test reasoning chunks map to reasoning events, and stay out of the response."""
+        responses = [
+            _status_update(TaskState.TASK_STATE_WORKING),
+            _reasoning_update("Let me "),
+            _reasoning_update("think", append=True),
+            _artifact_update("4"),
+            _status_update(TaskState.TASK_STATE_COMPLETED),
+        ]
+        with _patch_sdk_client(responses):
+            stream = _client().stream_message(message="What is 2 + 2?")
+            run_events = [event async for event in map_events(stream, **{entity_id: "remote-1"})]
+
+        reasoning = [e for e in run_events if isinstance(e, reasoning_event)]
+        assert [e.reasoning_content for e in reasoning] == ["Let me ", "think"]
+        assert all(e.run_id == "task-123" and e.session_id == "ctx-456" for e in reasoning)
+        assert run_events[-1].content == "4"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "map_events, entity_id, completed_event",
+        [
+            (map_stream_events_to_run_events, "agent_id", ToolCallCompletedEvent),
+            (map_stream_events_to_team_run_events, "team_id", TeamToolCallCompletedEvent),
+            (map_stream_events_to_workflow_run_events, "workflow_id", ToolCallCompletedEvent),
+        ],
+    )
+    async def test_stream_message_maps_tool_call_result(self, map_events, entity_id, completed_event):
+        """Test the result of a completed tool call maps onto its tool execution."""
+        responses = [
+            _status_update(TaskState.TASK_STATE_WORKING),
+            _status_update(
+                TaskState.TASK_STATE_WORKING,
+                metadata={"agno_event_type": "tool_call_completed", "tool_name": "add", "tool_result": "3"},
+            ),
+            _status_update(TaskState.TASK_STATE_COMPLETED),
+        ]
+        with _patch_sdk_client(responses):
+            stream = _client().stream_message(message="Hello")
+            run_events = [event async for event in map_events(stream, **{entity_id: "remote-1"})]
+
+        completed = [e for e in run_events if isinstance(e, completed_event)]
+        assert [e.tool.result for e in completed] == ["3"]
 
 
 class TestSchemas:

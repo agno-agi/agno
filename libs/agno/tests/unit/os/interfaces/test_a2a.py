@@ -21,6 +21,7 @@ from a2a.types import (
     Message,
     Part,
     Role,
+    StreamResponse,
     Task,
     TaskArtifactUpdateEvent,
     TaskState,
@@ -30,6 +31,9 @@ from a2a.types import (
 from google.protobuf.json_format import MessageToDict
 
 from agno.agent import Agent
+from agno.client.a2a import A2AClient
+from agno.client.a2a.utils import map_stream_events_to_run_events
+from agno.models.response import ToolExecution
 from agno.os.interfaces.a2a.agent_card import build_agent_card
 from agno.os.interfaces.a2a.context import A2AUser
 from agno.os.interfaces.a2a.executor import A2AExecutor
@@ -37,7 +41,16 @@ from agno.os.interfaces.a2a.streaming import stream_run_events_to_task
 from agno.os.interfaces.a2a.task_store import A2ATaskStore
 from agno.os.interfaces.a2a.utils import map_run_output_to_a2a_task
 from agno.os.utils import format_sse_event_with_index
-from agno.run.agent import RunCompletedEvent, RunContentEvent, RunErrorEvent, RunOutput, RunStartedEvent
+from agno.run.agent import (
+    ReasoningContentDeltaEvent,
+    ReasoningStepEvent,
+    RunCompletedEvent,
+    RunContentEvent,
+    RunErrorEvent,
+    RunOutput,
+    RunStartedEvent,
+    ToolCallCompletedEvent,
+)
 from agno.run.base import RunStatus
 from agno.run.team import RunCompletedEvent as TeamRunCompletedEvent
 from agno.run.team import RunStartedEvent as TeamRunStartedEvent
@@ -181,6 +194,41 @@ class TestStreamRunEventsToTask:
         final = _final_status_update(event_queue.events)
         assert final.status.state == TaskState.TASK_STATE_FAILED
         assert final.status.message.parts[0].text == "model unavailable"
+
+    @pytest.mark.asyncio
+    async def test_reasoning_and_tool_result_reach_the_client(self):
+        """Reasoning and tool results survive the trip from the server's run events to the client's run events."""
+        ids = {"run_id": "run-1", "session_id": "ctx-1"}
+        tool = ToolExecution(tool_call_id="call-1", tool_name="add", tool_args={"a": 1, "b": 2}, result="3")
+        stream = _agent_stream(
+            RunStartedEvent(**ids),
+            ReasoningContentDeltaEvent(reasoning_content="I should ", **ids),
+            # A reasoning step repeats the reasoning sent so far
+            ReasoningStepEvent(reasoning_content="I should add", **ids),
+            ToolCallCompletedEvent(tool=tool, **ids),
+            RunContentEvent(content="It is 3", **ids),
+            RunCompletedEvent(content="It is 3", **ids),
+        )
+        event_queue = _RecordingEventQueue()
+        await stream_run_events_to_task(stream, TaskUpdater(event_queue, "run-1", "ctx-1"))
+
+        client = A2AClient("http://localhost:7777")
+
+        async def client_stream():
+            for event in event_queue.events:
+                field = "status_update" if isinstance(event, TaskStatusUpdateEvent) else "artifact_update"
+                # The closing copy of the response is not a new chunk
+                if field == "artifact_update" and event.last_chunk:
+                    continue
+                yield client._parse_stream_event(StreamResponse(**{field: event}))
+
+        run_events = [event async for event in map_stream_events_to_run_events(client_stream(), agent_id="agent-1")]
+
+        reasoning = [e.reasoning_content for e in run_events if isinstance(e, ReasoningContentDeltaEvent)]
+        assert reasoning == ["I should ", "add"]
+        completed_tools = [e.tool for e in run_events if isinstance(e, ToolCallCompletedEvent)]
+        assert [(t.tool_call_id, t.tool_args, t.result) for t in completed_tools] == [("call-1", {"a": 1, "b": 2}, "3")]
+        assert run_events[-1].content == "It is 3"
 
 
 class TestBuildAgentCard:

@@ -143,7 +143,10 @@ def _get_progress_metadata(event: Any) -> Optional[Dict[str, Any]]:
     if isinstance(event, (ToolCallStartedEvent, TeamToolCallStartedEvent)):
         return _get_tool_metadata(event, "tool_call_started")
     if isinstance(event, (ToolCallCompletedEvent, TeamToolCallCompletedEvent)):
-        return _get_tool_metadata(event, "tool_call_completed")
+        completed_metadata = _get_tool_metadata(event, "tool_call_completed")
+        if event.tool and event.tool.result is not None:
+            completed_metadata["tool_result"] = str(event.tool.result)
+        return completed_metadata
     if isinstance(event, (ToolCallErrorEvent, TeamToolCallErrorEvent)):
         error_metadata = _get_tool_metadata(event, "tool_call_error")
         if event.error:

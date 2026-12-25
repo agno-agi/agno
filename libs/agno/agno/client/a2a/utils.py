@@ -13,6 +13,7 @@ from agno.media import Audio, File, Image, Video
 from agno.metrics import RunMetrics
 from agno.models.response import ToolExecution
 from agno.run.agent import (
+    ReasoningContentDeltaEvent,
     RunCancelledEvent,
     RunCompletedEvent,
     RunContentEvent,
@@ -27,6 +28,9 @@ from agno.run.agent import (
 )
 from agno.run.base import RunStatus
 from agno.run.requirement import RunRequirement
+from agno.run.team import (
+    ReasoningContentDeltaEvent as TeamReasoningContentDeltaEvent,
+)
 from agno.run.team import (
     RunCancelledEvent as TeamRunCancelledEvent,
 )
@@ -177,6 +181,7 @@ def _map_tool_execution(metadata: Optional[Dict[str, Any]]) -> ToolExecution:
         tool_call_id=metadata.get("tool_call_id"),
         tool_name=metadata.get("tool_name"),
         tool_args=tool_args if isinstance(tool_args, dict) else None,
+        result=metadata.get("tool_result"),
     )
 
 
@@ -275,6 +280,15 @@ async def map_stream_events_to_run_events(
             yield ToolCallErrorEvent(
                 tool=_map_tool_execution(event.metadata),
                 error=(event.metadata or {}).get("error"),
+                run_id=run_id,
+                session_id=session_id,
+                agent_id=agent_id,
+            )
+
+        elif event.event_type == "reasoning" and event.content:
+            # Each chunk holds only new reasoning, and is kept out of the response content
+            yield ReasoningContentDeltaEvent(
+                reasoning_content=event.content,
                 run_id=run_id,
                 session_id=session_id,
                 agent_id=agent_id,
@@ -484,6 +498,15 @@ async def map_stream_events_to_team_run_events(
                 team_id=team_id,
             )
 
+        elif event.event_type == "reasoning" and event.content:
+            # Each chunk holds only new reasoning, and is kept out of the response content
+            yield TeamReasoningContentDeltaEvent(
+                reasoning_content=event.content,
+                run_id=run_id,
+                session_id=session_id,
+                team_id=team_id,
+            )
+
         elif event.event_type == "artifact" or (event.event_type == "content" and not event.content):
             # The complete response, sent once the agent is done writing it. Structured
             # content has no text chunks, and is given as its JSON string.
@@ -683,6 +706,15 @@ async def map_stream_events_to_workflow_run_events(
             yield ToolCallErrorEvent(
                 tool=_map_tool_execution(event.metadata),
                 error=(event.metadata or {}).get("error"),
+                run_id=run_id,
+                session_id=session_id,
+                agent_id=workflow_id,
+            )
+
+        elif event.event_type == "reasoning" and event.content:
+            # Each chunk holds only new reasoning, and is kept out of the response content
+            yield ReasoningContentDeltaEvent(
+                reasoning_content=event.content,
                 run_id=run_id,
                 session_id=session_id,
                 agent_id=workflow_id,
