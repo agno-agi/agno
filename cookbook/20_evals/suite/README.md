@@ -99,3 +99,20 @@ Use `scorers=[...]` for multiple checks. Shared checks run first, followed by
 case checks and then the single `scorer` when supplied. Use distinct names for
 checks on the same case. `select()` returns the original case definitions.
 Use `suite.run(tag="smoke")` for a sample that keeps the target and defaults.
+
+## Measure a streamed answer
+
+[Add metrics](suite_metrics.py) to the same calculator cases from [suite_basic.py](suite_basic.py). Keep both files together. From the repository root, list the cases without calling a model.
+
+```bash
+uv pip install -e 'libs/agno[openai]'
+python cookbook/20_evals/suite/suite_metrics.py --list
+```
+
+Set `OPENAI_API_KEY` to run a case. Both the tutor and judge can make paid requests. Use a new report path to keep earlier measurements.
+
+```bash
+python cookbook/20_evals/suite/suite_metrics.py --tag smoke --json-output tmp/math-smoke.json
+```
+
+Check the factorial answer and the three-call limit. The report shows time to first text, tool usage and cost where pricing is available. Remove `--tag smoke` to include the interest question. A single sample has the same median and 95th percentile.

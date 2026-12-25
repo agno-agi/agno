@@ -138,3 +138,13 @@ Re-run with `?background=true` on `POST /eval-suites/math-tutor-quality/runs`: i
 **Result:** The smoke and complete suite passed. An omitted tool, negative grade, failed answer and missing grade each returned a failure code. Verified with the development and demo interpreters with external connections blocked.
 
 ---
+
+## 25 December 2026 · Tutorial checks
+
+### suite_metrics.py
+
+**Status:** PASS (offline)
+
+**Description:** Listed both cases without requests. Selected the smoke case in development and demo Python with a real calculator and simulated OpenAI responses for the tutor and judge.
+
+**Result:** The tool returned 3628800. The temporary JSON report contained one case, two FirstText percentiles, tool usage and the cost measurement. The timing and cost of live requests were not tested.
