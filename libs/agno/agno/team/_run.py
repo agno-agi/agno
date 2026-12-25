@@ -6326,6 +6326,26 @@ def _apply_requirements_payload(
         run_response.tools = _merge_tools_preserving_approval(run_response.tools, updated_tools_map)
     elif updated_tools:
         run_response.tools = updated_tools
+    # The run goes on when all calls of the team and its members are answered. Until then the open call of a
+    # member keeps its requirement, and so does a call whose answer came with an earlier payload
+    kept = run_response.requirements or []
+    read_by_model = {message.tool_call_id for message in run_response.messages or [] if message.role == "tool"}
+    for req in old_requirements or []:
+        tool = req.tool_execution
+        if tool is None or any(req is entry for entry in kept):
+            continue
+        if tool.external_execution_required:
+            # The answer is the result itself. The team's own call is done once its messages hold that result.
+            unfinished = (
+                tool.result is None or req.member_agent_id is not None or tool.tool_call_id not in read_by_model
+            )
+        else:
+            unfinished = tool.result is None and (
+                not req.is_resolved() or bool(tool.requires_confirmation or tool.requires_user_input)
+            )
+        if unfinished:
+            kept = [*kept, req]
+    run_response.requirements = kept
     return old_requirements, old_tools, decisions
 
 
@@ -6668,16 +6688,17 @@ def _replace_member_response(
 def _apply_member_requirements(member_run_output: Any, reqs: List[Any]) -> None:
     """Set the routed requirements on a member's paused run and swap in their tool executions.
 
-    A member call paused mid-call (an MCP tool asking its user) is applied as the member's own
-    continue applies it: the call keeps its stored tool and takes only an answer to its current round.
+    A member's own calls are applied as the member's own continue applies them: a call that already ran keeps
+    its stored tool, and a call paused mid-call (an MCP tool asking its user) takes only an answer to its
+    current question.
     """
     # A sub-team's own call, not one its requirements route on to its members
     own_call = isinstance(member_run_output, RunOutput) or all(
         getattr(req, "member_run_id", None) == member_run_output.run_id for req in reqs
     )
-    if own_call and any(tool.is_paused_mid_call for tool in member_run_output.tools or []):
-        from agno.agent._run import _apply_requirement_tools
+    from agno.agent._run import _apply_requirement_tools
 
+    if own_call:
         _apply_requirement_tools(member_run_output, reqs)
         return
     member_run_output.requirements = reqs

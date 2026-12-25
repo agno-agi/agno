@@ -46,7 +46,7 @@ from agno.metrics import RunMetrics, merge_background_metrics
 from agno.models.base import Model
 from agno.models.fallback import acall_model_with_fallback, call_model_with_fallback
 from agno.models.message import Message
-from agno.models.response import ModelResponse, merge_tool_executions
+from agno.models.response import ModelResponse, ToolExecution, merge_tool_executions
 from agno.run import CancellationStage, RunContext, RunStatus
 from agno.run._context import ContextError, ContextResolution
 from agno.run.agent import (
@@ -3404,6 +3404,7 @@ def _apply_requirement_tools(run_response: RunOutput, requirements: List[Any]) -
     """
     # A call paused mid-call keeps its stored tool even when no other tool comes with the continue
     kept_mid_call = any(tool.is_paused_mid_call for tool in run_response.tools or [])
+    stored_requirements = run_response.requirements
     run_requirements, requirements = _merge_mid_call_answers(run_response, requirements)
     run_response.requirements = run_requirements
     updated_tools = [req.tool_execution for req in requirements if req.tool_execution is not None]
@@ -3415,18 +3416,60 @@ def _apply_requirement_tools(run_response: RunOutput, requirements: List[Any]) -
         # The toolkit and a pause's resume record and marker are the run's own, not a client decision
         for tool in run_response.tools:
             if tool.result is None and tool.is_paused and tool.tool_call_id in updated_tools_map:
-                updated_tools_map[tool.tool_call_id].toolkit = tool.toolkit
-                updated_tools_map[tool.tool_call_id].resume_state = tool.resume_state
-                updated_tools_map[tool.tool_call_id].pause_source = tool.pause_source
+                sent = updated_tools_map[tool.tool_call_id]
+                if not _field_values(sent) and not sent.answered:
+                    sent.user_input_schema = tool.user_input_schema
+                    sent.user_feedback_schema = tool.user_feedback_schema
+                # A client may send the values of the fields without the flag `answered`
+                elif _field_values(sent) != _field_values(tool):
+                    sent.answered = True
+                sent.toolkit = tool.toolkit
+                sent.resume_state = tool.resume_state
+                sent.pause_source = tool.pause_source
         run_response.tools = [
             updated_tools_map.get(tool.tool_call_id, tool) if tool.result is None and tool.is_paused else tool
             for tool in run_response.tools
         ]
-    elif not kept_mid_call:
+    elif updated_tools and not kept_mid_call:
         for tool in updated_tools:
             tool.resume_state = None
             tool.pause_source = None
         run_response.tools = updated_tools
+    _keep_open_requirements(run_response, stored_requirements)
+
+
+def _field_values(tool: ToolExecution) -> List[Any]:
+    fields = [field.value for field in tool.user_input_schema or []]
+    return fields + [question.selected_options for question in tool.user_feedback_schema or []]
+
+
+def _keep_open_requirements(run_response: RunOutput, stored_requirements: Optional[List[Any]]) -> None:
+    """Keep one requirement for each open call, and none that asks again for a call that already ran.
+
+    The client can answer one call of several, or send an earlier call a second time, with its answer or without.
+    """
+    open_tools = {
+        tool.tool_call_id: tool for tool in run_response.tools or [] if tool.result is None and tool.is_paused
+    }
+    finished = {tool.tool_call_id for tool in run_response.tools or []} - open_tools.keys()
+    requirements = []
+    for req in run_response.requirements or []:
+        tool = req.tool_execution
+        if tool and tool.tool_call_id in finished and tool.result is None and not req.is_resolved():
+            fields = tool.user_input_schema or []
+            if all(field.value in (None, (tool.tool_args or {}).get(field.name)) for field in fields):
+                continue
+            # The copy holds the values of the user without the flag `answered`
+            tool.answered = True
+        requirements.append(req)
+        if tool and open_tools.pop(tool.tool_call_id, None):
+            req.user_input_schema = req.user_input_schema or tool.user_input_schema
+            req.user_feedback_schema = req.user_feedback_schema or tool.user_feedback_schema
+    for req in stored_requirements or []:
+        if req.tool_execution and req.tool_execution.tool_call_id in open_tools and not req.is_resolved():
+            req.tool_execution = open_tools[req.tool_execution.tool_call_id]
+            requirements.append(req)
+    run_response.requirements = requirements
 
 
 def _merge_mid_call_answers(run_response: RunOutput, requirements: List[Any]) -> Tuple[List[Any], List[Any]]:
@@ -3966,6 +4009,13 @@ def _continue_run(
                 # Check for cancellation before model call
                 raise_if_cancelled(run_response.run_id)  # type: ignore
 
+                # A call is still open: pause before the model sees the run
+                if any(tool_call.is_paused for tool_call in run_response.tools or []):
+                    run_response.messages = [m for m in run_messages.messages if m.add_to_agent_memory]
+                    return handle_agent_run_paused(
+                        agent, run_response=run_response, session=session, run_context=run_context, user_id=user_id
+                    )
+
                 # 2. Generate a response from the Model (includes running function calls)
                 agent.model = cast(Model, agent.model)
                 model_response: ModelResponse = call_model_with_fallback(
@@ -4234,6 +4284,22 @@ def _continue_run_stream(
                         raise_if_cancelled(run_response.run_id)  # type: ignore
                     yield event
                 checkpoint_resolved_tools(agent, run_response, session, run_messages, messages_before, run_context)
+
+                # Check for cancellation before model call
+                raise_if_cancelled(run_response.run_id)  # type: ignore
+
+                # A call is still open: pause before the model sees the run
+                if any(tool_call.is_paused for tool_call in run_response.tools or []):
+                    run_response.messages = [m for m in run_messages.messages if m.add_to_agent_memory]
+                    yield from handle_agent_run_paused_stream(
+                        agent,
+                        run_response=run_response,
+                        session=session,
+                        run_context=run_context,
+                        user_id=user_id,
+                        yield_run_output=yield_run_output or False,
+                    )
+                    return
 
                 # 3. Process model response
                 for event in handle_model_response_stream(
@@ -5283,7 +5349,10 @@ async def _acontinue_run(
                     agent, run_response, agent_session, run_messages, messages_before, run_context
                 )
 
-                # A resumed tool asked again: pause before the model sees the run
+                # Check for cancellation before model call
+                await araise_if_cancelled(run_response.run_id)  # type: ignore
+
+                # A call is still open, or a resumed tool asked again: pause before the model sees the run
                 if any(tool_call.is_paused for tool_call in run_response.tools or []):
                     run_response.messages = [m for m in run_messages.messages if m.add_to_agent_memory]
                     return await ahandle_agent_run_paused(
@@ -5865,7 +5934,10 @@ async def _acontinue_run_stream(
                     agent, run_response, agent_session, run_messages, messages_before, run_context
                 )
 
-                # A resumed tool asked again: pause before the model sees the run
+                # Check for cancellation before model call
+                await araise_if_cancelled(run_response.run_id)  # type: ignore
+
+                # A call is still open, or a resumed tool asked again: pause before the model sees the run
                 if any(tool_call.is_paused for tool_call in run_response.tools or []):
                     run_response.messages = [m for m in run_messages.messages if m.add_to_agent_memory]
                     async for item in ahandle_agent_run_paused_stream(

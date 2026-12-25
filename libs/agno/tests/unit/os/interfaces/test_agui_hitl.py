@@ -338,8 +338,8 @@ class TestStreamWrappers:
 
 
 class TestUnresolvedGuard:
-    """A multi-tool pause answered only partially must NOT reach dispatch half-paused
-    (where unanswered confirmation tools are silently rejected). The resume guard raises instead."""
+    """A multi-tool pause answered only partially must NOT reach dispatch half-paused,
+    where an unanswered confirmation pauses the run again. The resume guard raises instead."""
 
     def _two_confirmations(self):
         return (

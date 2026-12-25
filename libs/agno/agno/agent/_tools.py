@@ -1266,6 +1266,32 @@ def _refuse_mid_call_pause(run_response: RunOutput) -> None:
             raise ValueError(f"Tool {_t.tool_name} paused mid-call; continue the run with acontinue_run")
 
 
+def _calls_to_update(run_response: RunOutput) -> List[ToolExecution]:
+    """Return the calls to run or to reject.
+
+    While a confirmation is open, the calls without an answer stay open. An external call without a result
+    also stays open when the client sent the answer to another call, for the first time or again.
+    """
+    from agno.run.requirement import RunRequirement
+
+    def is_answered(tool: ToolExecution) -> bool:
+        if tool.result is not None or RunRequirement(tool_execution=tool).is_resolved():
+            return True
+        # A client may set a field of the run without the flag `answered`. The model's own values are in tool_args
+        fields = [] if tool.pause_source else tool.user_input_schema or []
+        return any(field.value is not None and field.name not in (tool.tool_args or {}) for field in fields)
+
+    tools = run_response.tools or []
+    answered = [tool for tool in tools if is_answered(tool)]
+    open_tools = [tool for tool in tools if not is_answered(tool)]
+    requirements = run_response.requirements or []
+    answer_sent = any(tool.is_paused for tool in answered) or any(req.is_resolved() for req in requirements)
+    if any(t.requires_confirmation or (t.external_execution_required and answer_sent) for t in open_tools):
+        return answered
+    # An external call without a result fails the request. No other call may run before that
+    return [tool for tool in open_tools if tool.external_execution_required] or tools
+
+
 def handle_tool_call_updates(
     agent: Agent, run_response: RunOutput, run_messages: RunMessages, tools: List[Union[Function, dict]]
 ):
@@ -1273,7 +1299,7 @@ def handle_tool_call_updates(
     _functions = {tool.name: tool for tool in tools if isinstance(tool, Function)}
 
     _refuse_mid_call_pause(run_response)
-    for _t in run_response.tools or []:
+    for _t in _calls_to_update(run_response):
         # Case 1: Handle confirmed tools and execute them
         if _t.requires_confirmation is not None and _t.requires_confirmation is True and _functions:
             # Tool is confirmed and hasn't been run before
@@ -1330,7 +1356,7 @@ def handle_tool_call_updates_stream(
     _functions = {tool.name: tool for tool in tools if isinstance(tool, Function)}
 
     _refuse_mid_call_pause(run_response)
-    for _t in run_response.tools or []:
+    for _t in _calls_to_update(run_response):
         # Case 1: Handle confirmed tools and execute them
         if _t.requires_confirmation is not None and _t.requires_confirmation is True and _functions:
             # Tool is confirmed and hasn't been run before
@@ -1384,7 +1410,7 @@ async def ahandle_tool_call_updates(
     agent.model = cast(Model, agent.model)
     _functions = {tool.name: tool for tool in tools if isinstance(tool, Function)}
 
-    for _t in run_response.tools or []:
+    for _t in _calls_to_update(run_response):
         # Case 1: Handle confirmed tools and execute them
         if _t.requires_confirmation is not None and _t.requires_confirmation is True and _functions:
             # Tool is confirmed and hasn't been run before
@@ -1452,7 +1478,7 @@ async def ahandle_tool_call_updates_stream(
     agent.model = cast(Model, agent.model)
     _functions = {tool.name: tool for tool in tools if isinstance(tool, Function)}
 
-    for _t in run_response.tools or []:
+    for _t in _calls_to_update(run_response):
         # Case 1: Handle confirmed tools and execute them
         if _t.requires_confirmation is not None and _t.requires_confirmation is True and _functions:
             # Tool is confirmed and hasn't been run before

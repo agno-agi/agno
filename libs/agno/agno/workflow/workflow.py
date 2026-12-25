@@ -376,16 +376,6 @@ def _find_paused_executor_run(
     )
 
 
-def _has_mid_call_pause(run_response: Any) -> bool:
-    """True when an agent's or a team's own call is paused after asking its user mid-call."""
-    from agno.run.agent import RunOutput
-    from agno.run.team import TeamRunOutput
-
-    return isinstance(run_response, (RunOutput, TeamRunOutput)) and any(
-        tool.is_paused_mid_call for tool in run_response.tools or []
-    )
-
-
 def _refuse_mid_call_pauses(run_response: Any) -> None:
     """Refuse a sync continue when the executor's run, or a team member's run in it, is paused mid-call."""
     from agno.agent._tools import _refuse_mid_call_pause
@@ -417,28 +407,21 @@ def _apply_requirements_to_run_response(run_response: Any, requirements: list) -
         # A team binds the reply to its stored requirements, its members' included, as its own continue does:
         # a client may send only the field values, and the stored call then reads as answered
         _apply_requirements_payload(run_response, requirements)
-        sent = {getattr(req, "id", None) for req in requirements}
-        return [req.to_dict() for req in run_response.requirements or [] if req.id in sent]
-
-    if _has_mid_call_pause(run_response):
+    else:
         from agno.agent._run import _apply_requirement_tools
 
-        # An agent's call paused mid-call (an MCP tool asking its user) keeps its stored tool and takes only
-        # an answer to its current round, as the agent's own continue applies it
+        # As the agent's own continue applies them, so a call that already ran keeps its stored tool
         _apply_requirement_tools(run_response, requirements)
-        # The step requirement records the run's requirements, answered as applied: a client may send only
-        # the field values, and its copy would still read as open
-        sent = {getattr(req, "id", None) for req in requirements}
-        return [req.to_dict() for req in run_response.requirements or [] if req.id in sent]
-
-    run_response.requirements = requirements
-    updated_tools = [req.tool_execution for req in requirements if req.tool_execution is not None]
-    if updated_tools and run_response.tools:
-        updated_tools_map = {tool.tool_call_id: tool for tool in updated_tools}
-        run_response.tools = [updated_tools_map.get(tool.tool_call_id, tool) for tool in run_response.tools]
-    elif updated_tools:
-        run_response.tools = updated_tools
-    return None
+    # The step requirement records the run's requirements, answered as applied: a client may send only the field
+    # values, and its copy would still read as open. A call that stays open belongs to the next pause.
+    applied = run_response.requirements or []
+    pauses_again = any(req.needs_confirmation or req.needs_external_execution for req in applied)
+    sent = {getattr(req, "id", None) for req in requirements}
+    kept = [req for req in applied if req.id in sent and (req.is_resolved() or not pauses_again)]
+    if isinstance(run_response, TeamRunOutput) or any(req.tool_execution.pause_source for req in kept):
+        return [req.to_dict() for req in kept]
+    # The agent runs these calls after this, and the record shows them as they end
+    return kept
 
 
 def _create_skipped_step_output(

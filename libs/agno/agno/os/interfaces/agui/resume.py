@@ -93,7 +93,7 @@ def ensure_requirements_resolved(requirements: List[RunRequirement]) -> None:
     """Guard: raise if any requirement is still unresolved after merging tool messages.
 
     A partial resume (some tools answered, some not) must fail loud here rather than
-    reach dispatch where unanswered confirmation tools are silently rejected.
+    reach dispatch, where an unanswered confirmation pauses the run again.
     """
     unresolved = [r for r in requirements if not r.is_resolved()]
     if unresolved:

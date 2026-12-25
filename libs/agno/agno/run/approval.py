@@ -497,7 +497,7 @@ def _apply_approval_to_tools(tools: List[Any], approval_status: str, resolution_
     """Apply approval resolution status to tools that require approval.
 
     For 'approved': sets confirmed=True, applies resolution_data to user_input/external_execution fields.
-    For 'rejected': sets confirmed=False.
+    For any other resolved status ('rejected', 'expired', 'cancelled'): sets confirmed=False.
     """
     for tool in tools:
         if getattr(tool, "approval_type", None) != "required":
@@ -528,7 +528,7 @@ def _apply_approval_to_tools(tools: List[Any], approval_status: str, resolution_
                 if "result" in resolution_data:
                     tool.result = resolution_data["result"]
 
-        elif approval_status == "rejected":
+        elif approval_status != "pending":
             if getattr(tool, "requires_confirmation", False):
                 tool.confirmed = False
             if getattr(tool, "requires_user_input", False):
@@ -802,7 +802,7 @@ def _sync_requirements_after_approval(run_response: Any, approval_status: str, o
                     te.answered = True
             if getattr(te, "external_execution_required", False) and te.result is not None:
                 req.external_execution_result = te.result
-        elif approval_status == "rejected":
+        elif approval_status != "pending":
             if getattr(te, "requires_user_input", False) or getattr(te, "external_execution_required", False):
                 # A rejected tool is routed through the reject lane the
                 # dispatchers already handle: nothing left to answer,
