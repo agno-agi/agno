@@ -1,5 +1,19 @@
 # Memory integration checks
 
+## 25 December 2026 · Local execution
+
+Development and demo interpreters ran these examples in isolated directories. Model and external service responses were simulated. No live provider behavior was tested.
+
+### memori_integration.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/14_memory/integrations/memori_integration.py` from the repository root.
+
+**Result:** Cached Memori 3.3.6 registered the same OpenAI client used by Agno, created SQLite tables and supplied the first exchange to the second request. Both model replies, fact search and background augmentation were controlled. No live processing or cross-session recall was verified.
+
+---
+
 ## 2026-12-24
 
 Use `.venvs/demo/bin/python cookbook/14_memory/integrations/<file>` after reviewing the [setup and write behavior](README.md). The checks used the demo interpreter, synthetic inputs and local substitutes for service operations and agent output. No provider account, model request or live feedback was used. All six files imported without their optional clients starting.

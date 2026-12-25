@@ -8,6 +8,7 @@ repository root after [setting up the demo environment](../../scripts/demo_setup
 | Research a question | [Parallel](parallel/) | Searches the web, extracts pages and builds a cited report |
 | Store memories | [SurrealDB](surrealdb/) | Writes and retrieves sample user memories in a local database |
 | Answer messages | [Discord](discord/) | Replies in threads or direct messages, even without a mention |
+| Preview a run audit | [AgentSystems Notary](agentsystems_notary/) | Shows the destinations before optional permanent publication |
 | Test a conversation | [Scenario](testing/) | Simulates a diner and checks the chef’s vegetarian recipe across turns |
 
 Start with [manual memory operations](surrealdb/standalone_memory_surreal.py)

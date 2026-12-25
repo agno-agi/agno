@@ -26,11 +26,12 @@ if __name__ == "__main__":
         model=model,
         instructions="Use saved programming and scheduling preferences when relevant.",
     )
+    print("Conversation database:", path)
     for message in (
-        "I build web applications with Python.",
-        "What do you remember about my programming background?",
-        "I prefer focused work from 8 to 11 in the morning.",
-        "When do you suggest scheduling my next coding session?",
+        "I build web apps with Python and prefer focused work from 8 to 11 am.",
+        "When should I schedule my next coding session and which language do I use?",
     ):
         print(message)
-        agent.print_response(message, stream=True)
+        reply = agent.run(message)
+        reply.raise_for_status()
+        print(reply.content)

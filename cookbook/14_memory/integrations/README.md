@@ -9,7 +9,7 @@ Use the [demo environment](../../../scripts/demo_setup.sh) and install the SDK f
 | [Membase](membase_integration.py) | `unibaseio-membase`, `MEMBASE_API_KEY` scoped to one test Memory | Writes two notes with `--seed`. Search can include other facts accessible to the key |
 | [Mnemoverse](mnemoverse_integration.py) | `mnemoverse`, `MNEMOVERSE_API_KEY` | Writes three notes with `--seed`. Reads the ten newest notes under `agno-cookbook`. Selecting helpful notes changes their ranking |
 | [Zep](zep_integration.py) | `zep-cloud`, `ZEP_API_KEY` | Initializing the toolkit can create a user and thread. `--seed` adds two messages. The agent can read context and search |
-| [Memori](memori_integration.py) | `memori`, `sqlalchemy`, `OPENAI_API_KEY` | Makes four model requests and stores conversation data in `tmp/memori_agno.db` or `DATABASE_PATH`. Background processing can delay recall |
+| [Memori](memori_integration.py) | `memori`, `sqlalchemy`, `OPENAI_API_KEY` | Makes two model requests and stores conversation data in `tmp/memori_agno.db` or `DATABASE_PATH`. Background processing can delay recall |
 
 ## Try Mem0
 
@@ -26,6 +26,17 @@ Wait for the service to process the sample. Set `OPENAI_API_KEY`, then run the s
 ```
 
 Membase, Mnemoverse and Zep use the same two commands with their own filenames. In the Mnemoverse prompt, leave the selection blank to skip feedback.
+
+## Try Memori
+
+Set `OPENAI_API_KEY` and choose an unused SQLite file with `DATABASE_PATH` to isolate the sample. From the repository root, run the following commands. Model calls may incur charges and background processing may send additional requests.
+
+```bash
+uv pip install --python .venvs/demo/bin/python memori openai sqlalchemy
+.venvs/demo/bin/python cookbook/14_memory/integrations/memori_integration.py
+```
+
+The same OpenAI client handles both calls. Check that the second reply mentions Python and the morning. Change the sample schedule, then try a new database. Local conversation history can supply the answer before background fact extraction finishes. The database persists after exit.
 
 ## Historical example
 
