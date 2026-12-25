@@ -272,3 +272,137 @@ the agent produced a grounded one-sentence answer about the repository.
 **Result:** The agent calls `add_memory`, `get_episodes`, `search_nodes` and `search_memory_facts` and answers.
 
 ---
+
+## Read-only MCP clients, 25 December 2026
+
+Both development and demo interpreters ran the scripts with a temporary home directory, in-memory FastMCP servers and scripted model replies. Imports used no credentials. Network access and subprocess creation were blocked. These checks exclude live model responses, remote tool names, authentication, package startup and protocol negotiation.
+
+### bgpt.py
+
+**Status:** PASS (offline)
+
+**Description:** Ran `python cookbook/91_tools/mcp/bgpt.py` with fixtures. Find three papers and compare the strength of their evidence.
+
+**Result:** Only search_papers reached Claude. Checked anonymous and authenticated connections.
+
+---
+
+### brave.py
+
+**Status:** PASS (offline)
+
+**Description:** Ran `python cookbook/91_tools/mcp/brave.py` with fixtures. Ask Claude to find the official Tokyo weather forecast using Brave Search.
+
+**Result:** Inspected the offline package arguments and Brave key handoff. Only web search was available.
+
+---
+
+### cli.py
+
+**Status:** PASS (offline)
+
+**Description:** Ran `python cookbook/91_tools/mcp/cli.py` with fixtures. Start a read-only GitHub session and inspect a repository README.
+
+**Result:** An initial question and a terminal follow-up both used get_file_contents. Verified the read-only URL and bearer header.
+
+---
+
+### emem.py
+
+**Status:** PASS (offline)
+
+**Description:** Ran `python cookbook/91_tools/mcp/emem.py` with fixtures. Discover emem tools and choose a place lookup for a historical question.
+
+**Result:** Discovery used no model or tool invocation. The selected lookup reached the agent alone. An absent tool was rejected.
+
+---
+
+### filesystem.py
+
+**Status:** PASS (offline)
+
+**Description:** Ran `python cookbook/91_tools/mcp/filesystem.py` with fixtures. Ask an agent to identify a project and its license in a temporary directory.
+
+**Result:** The allowed root contained only a synthetic README. The model discovered the root and read the file.
+
+---
+
+### groq_mcp.py
+
+**Status:** PASS (offline)
+
+**Description:** Ran `python cookbook/91_tools/mcp/groq_mcp.py` with fixtures. Let Groq read a sample README through a caller-owned FastMCP client.
+
+**Result:** The supplied FastMCP client handled discovery and reading. It closed with the caller’s context.
+
+---
+
+### include_exclude_tools.py
+
+**Status:** PASS (offline)
+
+**Description:** Ran `python cookbook/91_tools/mcp/include_exclude_tools.py` with fixtures. Find stays and restaurants with two separately filtered MCP servers.
+
+**Result:** Both searches completed in one run. The maps detail and unrelated mutation functions stayed unavailable.
+
+---
+
+### include_tools.py
+
+**Status:** PASS (offline)
+
+**Description:** Ran `python cookbook/91_tools/mcp/include_tools.py` with fixtures. Discover the allowed root, list files and read the license with only three tools.
+
+**Result:** Only three allowed tools were offered. The agent discovered the directory, listed its contents and read the license.
+
+---
+
+### notion_mcp_agent.py
+
+**Status:** PASS (offline)
+
+**Description:** Ran `python cookbook/91_tools/mcp/notion_mcp_agent.py` with fixtures. Use a Notion integration to find shared pages by title.
+
+**Result:** The terminal loop searched by title and exited. No page editing tools reached the model.
+
+---
+
+### oxylabs.py
+
+**Status:** PASS (offline)
+
+**Description:** Ran `python cookbook/91_tools/mcp/oxylabs.py` with fixtures. Discover a local Oxylabs MCP server and select a page reader for Gemini.
+
+**Result:** Discovery used no model or tool invocation. The selected lookup reached the agent alone. An absent tool was rejected.
+
+---
+
+### parallel.py
+
+**Status:** PASS (offline)
+
+**Description:** Ran `python cookbook/91_tools/mcp/parallel.py` with fixtures. Choose a web search or retrieve a specific page through Parallel MCP.
+
+**Result:** Verified distinct search and fetch registrations, the optional bearer header and HTTP timeout values.
+
+---
+
+### protocol_mode.py
+
+**Status:** PASS (offline)
+
+**Description:** Ran `python cookbook/91_tools/mcp/protocol_mode.py` with fixtures. Inspect Agno’s documentation tools under legacy or automatic protocol negotiation.
+
+**Result:** Exercised discovery and one selected search under both protocol requests, then observed closed clients.
+
+---
+
+### structured_content.py
+
+**Status:** PASS (offline)
+
+**Description:** Ran `python cookbook/91_tools/mcp/structured_content.py` with fixtures. Use a tool hook to inspect a DeepWiki result alongside the agent’s answer.
+
+**Result:** A structured response reached the hook and the model. Text-only results took the fallback path.
+
+---

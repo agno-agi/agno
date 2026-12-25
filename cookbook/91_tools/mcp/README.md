@@ -19,74 +19,71 @@ Look for Friday rain in Lisbon and a temperature of 18 degrees Celsius. The weat
 | [Dynamic headers](dynamic_headers/) | Run the greeting server and AgentOS to see how two requests carry different user and tenant IDs. Stop the calendar server first to free port 8000. |
 | [Agno documentation](agno_mcp.py) | Run `python cookbook/91_tools/mcp/agno_mcp.py` to ask the hosted documentation service how session IDs work. |
 
+## Practice read-only tool selection
+
+Install `uv pip install "agno[mcp]" fastmcp openai` and replace `openai` with the package in the table when needed. Set the listed model key for agent calls. For Node.js examples, use `npm install` with the listed packages in your working directory. The scripts use `npx` with offline package resolution. Run `python cookbook/91_tools/mcp/filesystem.py` from the repository root or substitute a filename below.
+
+Choose trusted servers, test data and read-only permissions. Verify the available operations before running an agent. Tools can contact external services and return content to the model. Service and model charges may apply.
+
+| Example | Model package and key | Setup and what to check |
+| --- | --- | --- |
+| [bgpt.py](bgpt.py) | `anthropic` · `ANTHROPIC_API_KEY` | Set `BGPT_API_KEY` if required by your plan. Compare the evidence and publication details in the response. |
+| [brave.py](brave.py) | `anthropic` · `ANTHROPIC_API_KEY` | Use a local installation of `@modelcontextprotocol/server-brave-search` with `BRAVE_API_KEY`. The example exposes only `brave_web_search`. |
+| [cli.py](cli.py) | `openai` · `OPENAI_API_KEY` | Set `GITHUB_TOKEN` to a read-only token for public repositories. After the first answer, try `Read LICENSE in agno-agi/agno` or type `exit`. Requests use GitHub’s hosted read-only endpoint. |
+| [emem.py](emem.py) | `openai` · `OPENAI_API_KEY` | Inspect the emem catalog before selecting a public historical lookup. Verify dates, coverage and sources before relying on the result. The default run lists names and descriptions without a model call. Review the tool and permissions, then pass `--read-tool NAME` to expose just that operation. Only select a trusted read-only tool. |
+| [filesystem.py](filesystem.py) | `openai` · `OPENAI_API_KEY` | Install `@modelcontextprotocol/server-filesystem` locally. The filesystem server gets a new directory containing only a sample README. Look for the project purpose and license. The model receives temporary paths and sample text. |
+| [groq_mcp.py](groq_mcp.py) | `groq` · `GROQ_API_KEY` | Install `@modelcontextprotocol/server-filesystem` locally. The caller owns the client context. Pass the connected session to `MCPTools` and initialize it before the agent runs. The caller closes the client at the end. The model receives temporary paths and sample text. |
+| [include_exclude_tools.py](include_exclude_tools.py) | `openai` · `OPENAI_API_KEY` | Install `@openbnb/mcp-server-airbnb` and `@modelcontextprotocol/server-google-maps` locally. Set `GOOGLE_MAPS_API_KEY`. The printed registry should show one search from each server. `maps_place_details` is explicitly excluded. |
+| [include_tools.py](include_tools.py) | `groq` · `GROQ_API_KEY` | Install `@modelcontextprotocol/server-filesystem` locally. Inspect the printed names before Groq reads a sample license. Try removing a tool and observe which lookup is missing. The model receives temporary paths and sample text. |
+| [notion_mcp_agent.py](notion_mcp_agent.py) | `openai` · `OPENAI_API_KEY` | Install `@notionhq/notion-mcp-server` locally. Set `NOTION_TOKEN` for a read-only integration shared only with test pages. Enter a page title, then `exit`. This client requires the `API-post-search` tool. |
+| [oxylabs.py](oxylabs.py) | `google-genai` · `GEMINI_API_KEY` | Install `oxylabs-mcp` on your PATH and set `OXYLABS_USERNAME` and `OXYLABS_PASSWORD` for a test account. Choose a page-reading operation. Scraping requests can incur charges. The default run lists names and descriptions without a model call. Review the tool and permissions, then pass `--read-tool NAME` to expose just that operation. Only select a trusted read-only tool. |
+| [parallel.py](parallel.py) | `anthropic` · `ANTHROPIC_API_KEY` | Set `PARALLEL_API_KEY` for authenticated requests if available. Compare the search result with `--fetch`, which asks Claude to retrieve the Agno overview. Only one operation is exposed per run. |
+| [protocol_mode.py](protocol_mode.py) | `openai` · `OPENAI_API_KEY` | Compare the default `legacy` mode with `--mode auto`. Both list tools without calling a model. Liveness can be true without a ping on sessionless connections. Add `--tool NAME` for a reviewed documentation search operation. |
+| [structured_content.py](structured_content.py) | `anthropic` · `ANTHROPIC_API_KEY` | Look for the structured payload before Claude’s answer. The hook also handles a text-only response and returns the original tool result. |
+
 ## Other servers
 
-1. Filesystem Agent (`filesystem.py`)
-
-This example demonstrates how to create an agent that can explore, analyze, and provide insights about files and directories on your computer.
-
-2. GitHub Agent (`github.py`)
+### GitHub Agent (`github.py`)
 
 [List up to three open issues](github.py) with the hosted GitHub MCP server.
 
-3. BGPT Agent (`bgpt.py`)
-
-This example connects to the hosted BGPT MCP server for evidence-grounded scientific paper search. No local server required; free tier works without an API key.
-
-4. Groq with Llama using MCP (`groq_mcp.py`)
-
-This example uses the file system MCP agent with Groq running the Llama 3.3-70b-versatile model.
-
-5. Include/Exclude Tools (`include_exclude_tools.py`)
-
-This example shows how to include and exclude tools from the MCP agent. This is useful for reducing the number of tools available to the agent, or for focusing on a specific set of tools.
-
-6. Multiple MCP Servers (`multiple_servers.py`)
+### Multiple MCP Servers (`multiple_servers.py`)
 
 The agent uses two local servers with different transports.
 
-7. Sequential Thinking (`sequential_thinking.py`)
+### Sequential Thinking (`sequential_thinking.py`)
 
 This example shows how to use the MCP agent to perform sequential thinking.
 
-8. Airbnb Agent (`airbnb.py`)
+### Airbnb Agent (`airbnb.py`)
 
 [Search Barcelona](airbnb.py) for two adults on a future weekend. See the local package setup below.
 
-9. Structured Content Agent (`structured_content.py`)
-
-This example connects to the hosted DeepWiki MCP server (public, no API key) to answer questions about GitHub repositories. It shows how a tool's `structuredContent` is preserved on `ToolResult.metadata["structured_content"]` and read back through a tool hook.
-
-10. emem Agent (`emem.py`)
-
-This example connects to the hosted emem MCP server (public, no API key) for shared, signed memory of the physical world. It shows an agent answering a plain-language question about a place by calling emem's MCP tools directly.
-
-11. Peer Cash Agent (`peer_cash.py`)
+### Peer Cash Agent (`peer_cash.py`)
 
 This example connects to the published Peer Cash MCP server to discover fiat payout rails, read market-rate estimates, prepare unsigned Base USDC cash-outs, and track their order state. Wallet custody stays outside the agent: the server never accepts private keys, signs transactions, or broadcasts them.
 
-
-12. Protocol Mode (`protocol_mode.py`)
+### Protocol Mode (`protocol_mode.py`)
 
 This example shows how to choose which MCP protocol era `MCPTools` negotiates. The default `"legacy"` keeps the session-based era, where the connection is long-lived and `is_alive()` pings it. `"auto"` negotiates the newest era both sides support; the 2026-07-28 era is sessionless, so requests are self-contained and there is no connection to keep alive. Keep `"legacy"` for a server that gates access on initialize, holds per-session state, or pushes `elicitation/create` during an open call. Elicitation through `InputRequiredResult` works on `"auto"`.
 
-13. Magic Hour Agent (`magic_hour.py`)
+### Magic Hour Agent (`magic_hour.py`)
 
 This example connects to Magic Hour's hosted MCP server to create images and videos. It shows bearer authentication, long-running render handling, reuse of project IDs after timeouts, and exact output URL retrieval.
 
-14. GetYouTubeTranscript Agent (`getyoutubetranscript.py`)
+### GetYouTubeTranscript Agent (`getyoutubetranscript.py`)
 
 This example connects to GetYouTubeTranscript's hosted MCP server to read and research YouTube videos: transcripts in any caption language a video has, YouTube search, and channel and playlist data. It shows bearer authentication and quoting with timestamps.
 
-15. Importly Agent (`importly.py`)
+### Importly Agent (`importly.py`)
 
 This example connects to Importly's hosted MCP server to turn any video or audio link - YouTube, TikTok, X, podcasts and 1000+ other sites - into a downloadable file, a timestamped transcript, or full metadata. It shows bearer authentication, async jobs the agent polls, and paging through a playlist, channel or podcast feed.
 
-16. Elicitation (`elicitation/`)
+### Elicitation (`elicitation/`)
 
 This example shows how to answer an MCP server's request for user input mid tool call. A local server's `book_table` tool asks for a party size and time, and the `elicitation_handler` passed to `MCPTools` answers on the console, or declines.
 
-17. Tasks (`tasks/`)
+### Tasks (`tasks/`)
 
 This example shows how to wait for a slow MCP tool that the server runs as a task. With `enable_tasks=True`, `MCPTools` polls the task for up to `task_timeout_seconds` and cancels it on the server if the wait runs out or the run is cancelled. `task_with_input.py` shows a task that stops to ask the user a question through `elicitation_handler`, then carries on. Requires `pip install 'agno[mcp-tasks]'` and `protocol_mode="auto"`.
 
@@ -133,11 +130,7 @@ See [dynamic headers](dynamic_headers/README.md) to try a local MCP server with 
 From this directory, run
 
 ```bash
-python filesystem.py
 python github.py
-python bgpt.py
-python structured_content.py
-python emem.py
 python peer_cash.py
 python magic_hour.py
 python getyoutubetranscript.py
