@@ -163,3 +163,12 @@ Each example ran twice in development and demo with scripted provider responses.
 **Result:** Imports made no calls. Each run preserved the input, saved a distinct file with audio, and changed the bottom of the frame during the cue. Simulated OpenAI responses and SRT transcription with real local audio extraction. Missing files, silent inputs, transcription errors and untimed text produced no output. No live OpenAI requests.
 
 ---
+
+## OpenAI audio adapter checks, 2026-12-25
+
+Both interpreters used inert input and intercepted SDK requests. The same input passed through Responses logged an unsupported-audio warning and omitted the recording. Chat Completions preserved the audio fields. No live calls, audio processing or playback.
+
+| Command | Status | Result |
+| --- | --- | --- |
+| `python cookbook/02_agents/12_multimodal/audio_input_output.py test.wav` | PASS offline | Two runs sent WAV input and requested Sage WAV output. Speech arrived in `response_audio`. Missing input, provider failure and missing or malformed reply bytes stopped the run. |
+| `python cookbook/02_agents/12_multimodal/audio_streaming.py` | PASS offline | Two runs requested Alloy PCM16, printed the transcript and passed chunks in order to a simulated WAV writer. The failure cases produced no final file. |
