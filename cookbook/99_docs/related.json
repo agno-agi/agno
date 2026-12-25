@@ -159,7 +159,13 @@
     "cookbook/99_docs/agent_os/shared_client.py"
   ],
   "agent-os/mcp/mcp": [
+    "cookbook/05_agent_os/14_mcp/elicitation.py",
+    "cookbook/05_agent_os/14_mcp/elicitation_client.py",
     "cookbook/05_agent_os/14_mcp/inspect_tools.py",
+    "cookbook/05_agent_os/14_mcp/oauth_agno.py",
+    "cookbook/05_agent_os/14_mcp/tasks.py",
+    "cookbook/05_agent_os/14_mcp/tasks_client.py",
+    "cookbook/05_agent_os/14_mcp/tasks_durable.py",
     "cookbook/99_docs/agent_os/mcp_server.py"
   ],
   "agent-os/mcp/tools": [
@@ -577,7 +583,8 @@
   ],
   "agents/usage/agent-with-followup-suggestions": [
     "cookbook/02_agents/02_input_output/followup_suggestions.py",
-    "cookbook/02_agents/02_input_output/followup_suggestions_streaming.py"
+    "cookbook/02_agents/02_input_output/followup_suggestions_streaming.py",
+    "cookbook/02_agents/14_advanced/followup_instructions.py"
   ],
   "agents/usage/agent-with-knowledge": [
     "cookbook/02_agents/07_knowledge/agentic_rag.py"

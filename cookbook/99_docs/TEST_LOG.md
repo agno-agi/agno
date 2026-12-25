@@ -1,5 +1,15 @@
 # Documentation guide runs
 
+### Agent follow-ups and AgentOS MCP · 25 December 2026
+
+**Status:** PASS offline
+
+**Description:** Regenerated `cookbook/99_docs/INDEX.md` and ran `python cookbook/scripts/generate_docs_index.py --docs-repo ../agno-docs --check`, all 62 index tests and a local link check.
+
+**Result:** All tests passed and 6,711 local links resolved. The two guides gained seven related scripts for domain-specific suggestions, MCP approvals, authentication and tasks. All earlier associations remain. The check covers paths and associations. It does not exercise live services.
+
+---
+
 ### Team sessions, tool approvals and runtime guides · 25 December 2026
 
 **Status:** PASS offline
