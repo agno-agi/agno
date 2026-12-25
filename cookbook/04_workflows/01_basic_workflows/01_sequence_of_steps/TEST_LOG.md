@@ -1,5 +1,17 @@
 # Test Log: 04_workflows/01_basic_workflows/01_sequence_of_steps
 
+## 25 December 2026 · CSV file input
+
+### [workflow_with_file_input.py](./workflow_with_file_input.py)
+
+**Status:** PASS
+
+**Description:** Read the file attachment in the first step and aggregate the parsed rows in the second.
+
+**Result:** In development and demo Python, two isolated runs returned 24 books across three branches. A different fixture returned 15 across two branches with a repeated branch name. Missing, empty, header-only and malformed inputs failed as expected. No provider calls or downloads were made.
+
+---
+
 ## 25 December 2026 · Session and history checks
 
 The development and demo environments both used isolated temporary directories and local imports without credentials. OpenAI responses were simulated with network access blocked. Token counts are fixture values.
@@ -87,14 +99,6 @@ The development and demo environments used isolated directories with network acc
 **Status:** PENDING
 
 **Description:** Runs workflow_using_steps_nested.py and validates expected behavior.
-
----
-
-### workflow_with_file_input.py
-
-**Status:** PENDING
-
-**Description:** Runs workflow_with_file_input.py and validates expected behavior.
 
 ---
 

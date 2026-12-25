@@ -56,3 +56,14 @@ Run from the repository root in the demo environment with `OPENAI_API_KEY` set. 
 ```bash
 python cookbook/04_workflows/01_basic_workflows/01_sequence_of_steps/workflow_with_session_metrics.py
 ```
+
+## Summarize an attached CSV
+
+[workflow_with_file_input.py](./workflow_with_file_input.py) creates an in-memory CSV with one donation per library branch. The first step reads the attachment from `step_input.files`. The next step totals the parsed rows from `previous_step_content`. No download, model key or external database is needed.
+
+```bash
+uv pip install -U agno
+python cookbook/04_workflows/01_basic_workflows/01_sequence_of_steps/workflow_with_file_input.py
+```
+
+Look for 24 books across three branches. Add another row for North to change the total while keeping the same branch count.

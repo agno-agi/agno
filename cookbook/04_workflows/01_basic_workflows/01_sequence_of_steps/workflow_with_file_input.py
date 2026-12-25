@@ -1,69 +1,46 @@
-"""
-Workflow With File Input
-========================
+"""Pass a small CSV file to a workflow and summarize a book donation drive."""
 
-Demonstrates passing file inputs through workflow steps for reading and summarization.
-"""
+from csv import DictReader
+from io import StringIO
 
-from agno.agent import Agent
-from agno.db.sqlite import SqliteDb
 from agno.media import File
-from agno.models.anthropic import Claude
-from agno.models.openai import OpenAIChat
-from agno.workflow.step import Step
-from agno.workflow.workflow import Workflow
+from agno.workflow import Step, StepInput, StepOutput, Workflow
 
-# ---------------------------------------------------------------------------
-# Create Agents
-# ---------------------------------------------------------------------------
-read_agent = Agent(
-    name="Agent",
-    model=Claude(id="claude-sonnet-4-20250514"),
-    role="Read the contents of the attached file.",
-)
 
-summarize_agent = Agent(
-    name="Summarize Agent",
-    model=OpenAIChat(id="gpt-5.6-luna"),
-    instructions=[
-        "Summarize the contents of the attached file.",
-    ],
-)
+def read_donations(step_input: StepInput) -> StepOutput:
+    if not step_input.files:
+        raise ValueError("Attach the donation CSV.")
+    attachment = step_input.files[0]
+    data = attachment.get_content_bytes()
+    if not data:
+        raise ValueError("The donation CSV is empty.")
+    rows = list(DictReader(StringIO(data.decode("utf-8"))))
+    print("Read", len(rows), "rows from", attachment.filename)
+    return StepOutput(content=rows)
 
-# ---------------------------------------------------------------------------
-# Define Steps
-# ---------------------------------------------------------------------------
-read_step = Step(
-    name="Read Step",
-    agent=read_agent,
-)
 
-summarize_step = Step(
-    name="Summarize Step",
-    agent=summarize_agent,
-)
+def summarize(step_input: StepInput) -> StepOutput:
+    rows = step_input.previous_step_content
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("Expected at least one donation.")
+    total = sum(int(row["books"]) for row in rows)
+    branches = {row["branch"] for row in rows}
+    return StepOutput(content=f"{total} books donated across {len(branches)} branches.")
 
-# ---------------------------------------------------------------------------
-# Create Workflow
-# ---------------------------------------------------------------------------
-content_creation_workflow = Workflow(
-    name="Content Creation Workflow",
-    description="Automated content creation from blog posts to social media",
-    db=SqliteDb(
-        session_table="workflow",
-        db_file="tmp/workflow.db",
-    ),
-    steps=[read_step, summarize_step],
-)
 
-# ---------------------------------------------------------------------------
-# Run Workflow
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    content_creation_workflow.print_response(
-        input="Summarize the contents of the attached file.",
-        files=[
-            File(url="https://agno-public.s3.amazonaws.com/recipes/ThaiRecipes.pdf")
-        ],
-        markdown=True,
+    donations = File(
+        filename="donations.csv",
+        mime_type="text/csv",
+        content=b"branch,books\nNorth,12\nSouth,7\nWest,5\n",
     )
+    workflow = Workflow(
+        name="Book donations",
+        steps=[
+            Step(name="Read", executor=read_donations, max_retries=0),
+            Step(name="Summarize", executor=summarize, max_retries=0),
+        ],
+    )
+    result = workflow.run("Count donated books.", files=[donations])
+    result.raise_for_status()
+    print(result.content)
