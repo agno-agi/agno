@@ -1,62 +1,51 @@
-"""
-Basic Agent Events
-=============================
-
-Basic Agent Events.
-"""
+"""Watch a tool call and the answer it produces as the agent streams."""
 
 import asyncio
 
-from agno.agent import RunEvent
-from agno.agent.agent import Agent
-from agno.models.openai import OpenAIResponses
-from agno.tools.yfinance import YFinanceTools
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-finance_agent = Agent(
-    id="finance-agent",
-    name="Finance Agent",
-    model=OpenAIResponses(id="gpt-5.2"),
-    tools=[YFinanceTools()],
+from agno.agent import Agent
+from agno.run.agent import (
+    RunCancelledEvent,
+    RunCompletedEvent,
+    RunContentEvent,
+    RunErrorEvent,
+    RunStartedEvent,
+    ToolCallCompletedEvent,
+    ToolCallErrorEvent,
+    ToolCallStartedEvent,
 )
 
 
-async def run_agent_with_events(prompt: str):
-    content_started = False
-    async for run_output_event in finance_agent.arun(
-        prompt,
-        stream=True,
-        stream_events=True,
-    ):
-        if run_output_event.event in [RunEvent.run_started, RunEvent.run_completed]:
-            print(f"\nEVENT: {run_output_event.event}")
-
-        if run_output_event.event in [RunEvent.tool_call_started]:
-            print(f"\nEVENT: {run_output_event.event}")
-            print(f"TOOL CALL: {run_output_event.tool.tool_name}")  # type: ignore
-            print(f"TOOL CALL ARGS: {run_output_event.tool.tool_args}")  # type: ignore
-
-        if run_output_event.event in [RunEvent.tool_call_completed]:
-            print(f"\nEVENT: {run_output_event.event}")
-            print(f"TOOL CALL: {run_output_event.tool.tool_name}")  # type: ignore
-            print(f"TOOL CALL RESULT: {run_output_event.tool.result}")  # type: ignore
-
-        if run_output_event.event in [RunEvent.run_content]:
-            if not content_started:
-                print("\nCONTENT:")
-                content_started = True
-            else:
-                print(run_output_event.content, end="")
+def sample_price(symbol: str) -> str:
+    """Return a fictional price for the sample ticker."""
+    return "$42.00" if symbol == "DEMO" else "Unknown symbol"
 
 
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
-if __name__ == "__main__":
-    asyncio.run(
-        run_agent_with_events(
-            "What is the price of Apple stock?",
-        )
+async def main() -> None:
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        tools=[sample_price],
+        instructions="Look up the price with sample_price before answering.",
     )
+    async for event in agent.arun(
+        "What is the sample price of DEMO?", stream=True, stream_events=True
+    ):
+        if isinstance(event, RunStartedEvent):
+            print(event.event, event.run_id)
+        elif isinstance(event, ToolCallStartedEvent) and event.tool:
+            print(event.event, event.tool.tool_name, event.tool.tool_args)
+        elif isinstance(event, ToolCallCompletedEvent) and event.tool:
+            print(event.event, event.tool.result)
+        elif isinstance(event, ToolCallErrorEvent):
+            raise RuntimeError(event.error)
+        elif isinstance(event, RunContentEvent) and event.content:
+            print(event.content, end="", flush=True)
+        elif isinstance(event, RunCancelledEvent):
+            raise RuntimeError(event.reason or "Run cancelled.")
+        elif isinstance(event, RunErrorEvent):
+            raise RuntimeError(event.content)
+        elif isinstance(event, RunCompletedEvent):
+            print("\n" + event.event)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

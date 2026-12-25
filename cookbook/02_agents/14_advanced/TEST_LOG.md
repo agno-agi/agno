@@ -1,5 +1,79 @@
 # Test Log -- 14_advanced
 
+## 25 December 2026 · Offline replay in development and demo environments
+
+Provider responses were simulated. External connections were blocked.
+
+### cookbook/02_agents/14_advanced/agent_serialization.py
+
+**Status:** PASS
+
+**Description:** Recreate a release editor from a dictionary and reload a saved version from SQLite.
+
+**Result:** Both copies retained the editor ID, model and instructions. A missing version raised an error.
+
+---
+
+### cookbook/02_agents/14_advanced/background_execution_concurrency.py
+
+**Status:** PASS
+
+**Description:** Queue five capital city questions and run up to two at a time.
+
+**Result:** Two requests ran at once. All five completed. Separate cancellation and timeout cases raised errors.
+
+---
+
+### cookbook/02_agents/14_advanced/basic_agent_events.py
+
+**Status:** PASS
+
+**Description:** Stream the tool call, sample price and response for a fictional ticker.
+
+**Result:** Both single and multiple text chunks printed in full. The stream also handled a response without tools and surfaced failures.
+
+---
+
+### cookbook/02_agents/14_advanced/concurrent_execution.py
+
+**Status:** PASS
+
+**Description:** Reuse one editor to summarize three release notes in separate sessions.
+
+**Result:** Three requests overlapped. The replies finished in reverse order and printed in the original feature order.
+
+---
+
+### cookbook/02_agents/14_advanced/custom_cancellation_manager.py
+
+**Status:** PASS
+
+**Description:** Register a run, cancel it at startup and inspect the file after cleanup.
+
+**Result:** The requested run was cancelled before any model request. The mapping cleared and the original manager was restored. Both sync and async paths preserved a cancellation sent before registration.
+
+---
+
+### cookbook/02_agents/14_advanced/debug.py
+
+**Status:** PASS
+
+**Description:** Compare agent-wide logging with debug output for a single run.
+
+**Result:** Both calls printed a debug trace and returned a sample book club name.
+
+---
+
+### cookbook/02_agents/14_advanced/followup_instructions.py
+
+**Status:** PASS
+
+**Description:** Keep suggested questions within a documentation assistant’s scope.
+
+**Result:** Four suggestions were capped at three. Empty suggestions produced the fallback message.
+
+---
+
 ### custom_logging.py · 2026-12-25
 
 **Status:** PASS offline

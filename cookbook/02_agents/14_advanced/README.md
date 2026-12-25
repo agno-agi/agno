@@ -6,19 +6,21 @@ Advanced examples covering caching, compression, concurrency, events, retries, d
 - [Switch models](interchange_model/) and keep tool results in the same conversation.
 - `advanced_compression.py` - Advanced context compression strategies.
 - `agent_run_cancel_persistence.py` - Cancel a running agent and verify partial content is persisted.
-- `agent_serialization.py` - Serialize and deserialize agents.
+- [Save and reload a release editor](agent_serialization.py) with a dictionary and SQLite.
+- [Limit background concurrency](background_execution_concurrency.py) to two active runs across five sessions.
 - [Poll and cancel background runs](background_execution.py) using the saved run ID and session ID.
 - [Collect structured results](background_execution_structured.py) from three independent conversations.
 - [Resume a stream in memory](background_streaming_resume.py) after a disconnect.
 - [Resume through Redis](redis_event_stream_resume.py) using a second connection.
-- `basic_agent_events.py` - Listen to agent lifecycle events.
+- [Watch a sample price lookup](basic_agent_events.py) and stream the answer.
 - `cache_model_response.py` - Cache model responses.
 - [Cancel a streaming story](cancel_run.py) using a timer.
 - `compression_events.py` - Events during context compression.
-- `concurrent_execution.py` - Run multiple agents concurrently.
-- `custom_cancellation_manager.py` - Custom cancellation logic.
+- [Summarize three notes concurrently](concurrent_execution.py) with one editor.
+- [Track a cancellation](custom_cancellation_manager.py) in a temporary JSON file.
 - [Route logs to a file and the console](custom_logging.py). Run `python cookbook/02_agents/14_advanced/custom_logging.py` with Agno installed. No credentials are needed. Look for the warning on the console and both messages appended to `tmp/agent.log`.
-- `debug.py` - Enable debug mode for verbose output.
+- [Compare debug settings](debug.py) for an agent and a single request.
+- [Keep suggestions on topic](followup_instructions.py) with separate follow-up instructions.
 - `metrics.py` - Access agent run metrics.
 - [Stream reasoning events](reasoning_agent_events.py) and print the entire answer. With `openai` and `OPENAI_API_KEY` set up, run `.venvs/demo/bin/python cookbook/02_agents/14_advanced/reasoning_agent_events.py`. This uses two models and can incur charges. Look for a start time of 2:30 pm.
 - `retries.py` - Retry configuration with exponential backoff.
@@ -31,6 +33,29 @@ Advanced examples covering caching, compression, concurrency, events, retries, d
 
 ## Run
 - `.venvs/demo/bin/python cookbook/02_agents/14_advanced/<file>.py`
+
+### Try serialization and cancellation locally
+
+Install `"agno[sqlite]"` and `openai`. Run these scripts separately. Neither needs a key. Compare the restored instructions and version number in the first. Watch the cancellation flag switch to true and the final mapping clear in the second. Its file lock works within one manager in a single process.
+
+```bash
+python cookbook/02_agents/14_advanced/agent_serialization.py
+python cookbook/02_agents/14_advanced/custom_cancellation_manager.py
+```
+
+### Watch requests run
+
+Set `OPENAI_API_KEY` for these examples. Each makes model calls that can incur charges. Use sample prompts for debugging because logs can include the full conversation.
+
+```bash
+python cookbook/02_agents/14_advanced/basic_agent_events.py
+python cookbook/02_agents/14_advanced/concurrent_execution.py
+python cookbook/02_agents/14_advanced/background_execution_concurrency.py
+python cookbook/02_agents/14_advanced/debug.py
+python cookbook/02_agents/14_advanced/followup_instructions.py
+```
+
+Look for the sample DEMO price of $42.00 and the full streamed answer. The editor prints results in input order. The background example limits active runs on the event loop, prints status changes and waits for up to 120 polls. Fast runs can finish between polls.
 
 ### Compress tool results
 
@@ -125,7 +150,7 @@ buffer of events alone cannot restart the work.
 ### Domain-aware follow-ups
 
 `followup_instructions.py` uses `FollowupConfig` with an agent that answers only
-Python documentation questions. The same configuration works on `Team`.
+Python documentation questions. Look for a short refusal of a poetry request and up to three relevant questions. The same configuration works on `Team`.
 
 `followups` takes `False`, `True` for the defaults, or a `FollowupConfig` that enables
 follow-ups and carries the count, custom instructions and an optional separate model.

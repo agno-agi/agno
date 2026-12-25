@@ -1,38 +1,26 @@
-"""
-Agent Serialization
-=============================
-
-Agent Serialization.
-"""
+"""Recreate an agent from a dictionary and load the same version from SQLite."""
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
 
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-agent_db = SqliteDb(db_file="tmp/agents.db")
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-agent = Agent(
-    id="serialization-demo-agent",
-    name="Serialization Demo Agent",
-    model=OpenAIResponses(id="gpt-5.2"),
-    db=agent_db,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    config = agent.to_dict()
-    recreated = Agent.from_dict(config)
+    agent = Agent(
+        id="release-editor",
+        name="Release editor",
+        model="openai:gpt-6.1-terra",
+        instructions="""Rewrite the supplied release note as one sentence.
+Keep every version number and date.""",
+    )
+    recreated = Agent.from_dict(agent.to_dict())
+    print("From a dictionary:", recreated.name, recreated.instructions)
 
-    version = agent.save()
-    loaded = Agent.load(id=agent.id, db=agent_db, version=version)
+    db = SqliteDb(db_url="sqlite:///:memory:")
+    version = agent.save(db=db)
+    if version is None:
+        raise RuntimeError("Could not save the release editor.")
 
-    recreated.print_response("Say hello from a recreated agent.", stream=True)
-    loaded.print_response("Say hello from a loaded agent.", stream=True)
+    loaded = Agent.load(id="release-editor", db=db, version=version)
+    if loaded is None:
+        raise RuntimeError("Could not load the saved version.")
+    print("From SQLite, version", version)
+    print(loaded.name, loaded.instructions)

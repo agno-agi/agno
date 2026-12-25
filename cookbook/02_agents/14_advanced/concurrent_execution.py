@@ -1,55 +1,28 @@
-"""
-Concurrent Execution
-=============================
-
-Concurrent Agent Execution with asyncio.gather.
-"""
+"""Summarize three release notes concurrently and print the results in input order."""
 
 import asyncio
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
-from agno.tools.duckduckgo import DuckDuckGoTools
-from rich.pretty import pprint
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-providers = ["openai", "anthropic", "ollama", "cohere", "google"]
-instructions = """
-Your task is to write a well researched report on AI providers.
-The report should be unbiased and factual.
-"""
-
-# Create the agent ONCE outside the loop - this is the correct pattern
-agent = Agent(
-    model=OpenAIResponses(id="gpt-5-mini"),
-    instructions=instructions,
-    tools=[DuckDuckGoTools()],
-)
 
 
-async def get_reports():
-    """Run multiple research tasks concurrently using the same agent instance."""
-    tasks = [
-        agent.arun(f"Write a report on the following AI provider: {provider}")
-        for provider in providers
-    ]
+async def main() -> None:
+    editor = Agent(
+        model="openai:gpt-6.1-terra",
+        instructions="""Write a one-line summary of the change for a customer.
+Keep the version number and avoid technical jargon.""",
+    )
+    notes = {
+        "Search": "1.4 reduces indexing time for large folders.",
+        "Export": "2.3 adds CSV export for filtered results.",
+        "Editor": "3.1 restores unsaved drafts after a restart.",
+    }
+
+    tasks = [editor.arun(note, session_id=feature) for feature, note in notes.items()]
     results = await asyncio.gather(*tasks)
-    return results
+    for feature, result in zip(notes, results):
+        result.raise_for_status()
+        print(feature, result.content)
 
 
-async def main():
-    results = await get_reports()
-    for result in results:
-        print("************")
-        pprint(result.content)
-        print("************")
-        print("\n")
-
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
     asyncio.run(main())
