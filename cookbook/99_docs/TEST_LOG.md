@@ -1,5 +1,15 @@
 # Documentation guide runs
 
+### Agents, context, learning and vector stores · 25 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Compared the links at documentation revision `d523a641af` with a temporary export containing the proposed updates. Checked primary examples and internal references across the 71 changed pages, including search toolkit guides.
+
+**Result:** Added 34 guides and 51 links. Both indexes mapped 3,030 pages to 2,061 distinct paths. The new guide pages linked directly to their examples. All 1,788 primary blocks matched the local scripts, and the comparison found no additional unresolved links to internal pages or headings. The full site build remains unverified.
+
+---
+
 ### Observability, vector stores, tutorials and multimodal input · 25 December 2026
 
 **Status:** PASS (offline)

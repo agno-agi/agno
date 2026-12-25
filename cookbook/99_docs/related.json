@@ -420,6 +420,38 @@
     "cookbook/99_docs/agent_os/release_editor.py",
     "cookbook/99_docs/agent_os/release_revision.py"
   ],
+  "agents/building-agents": [
+    "cookbook/99_docs/agents/hacker_news.py",
+    "cookbook/99_docs/agents/news_events.py",
+    "cookbook/99_docs/agents/tools_by_role.py"
+  ],
+  "agents/debugging-agents": [
+    "cookbook/99_docs/agents/hacker_news.py",
+    "cookbook/99_docs/agents/news_cli.py"
+  ],
+  "agents/running-agents": [
+    "cookbook/99_docs/agents/news_events.py",
+    "cookbook/99_docs/agents/per_run_schema.py"
+  ],
+  "agents/usage/agent-with-followup-suggestions": [
+    "cookbook/02_agents/02_input_output/followup_suggestions.py",
+    "cookbook/02_agents/02_input_output/followup_suggestions_streaming.py"
+  ],
+  "agents/usage/agent-with-knowledge": [
+    "cookbook/02_agents/07_knowledge/agentic_rag.py"
+  ],
+  "agents/usage/agent-with-memory": [
+    "cookbook/02_agents/06_memory_and_learning/memory_manager.py"
+  ],
+  "agents/usage/agent-with-storage": [
+    "cookbook/02_agents/05_state_and_session/persistent_session.py"
+  ],
+  "agents/usage/agent-with-structured-output": [
+    "cookbook/99_docs/agents/stock_quote.py"
+  ],
+  "agents/usage/agent-with-tools": [
+    "cookbook/99_docs/agents/hacker_news.py"
+  ],
   "background-execution/overview": [
     "cookbook/02_agents/14_advanced/background_execution.py",
     "cookbook/02_agents/14_advanced/background_execution_structured.py",
@@ -429,16 +461,31 @@
   "context/agent/datetime-instructions": [
     "cookbook/02_agents/03_context_management/instructions.py"
   ],
+  "context/agent/dynamic-instructions": [
+    "cookbook/02_agents/03_context_management/instructions_with_state.py"
+  ],
   "context/agent/few-shot-learning": [
     "cookbook/02_agents/03_context_management/few_shot_learning.py"
   ],
   "context/agent/filter-tool-calls-from-history": [
     "cookbook/02_agents/03_context_management/filter_tool_calls_from_history.py"
   ],
+  "context/agent/instructions": [
+    "cookbook/02_agents/01_quickstart/agent_with_instructions.py"
+  ],
+  "context/agent/instructions-via-function": [
+    "cookbook/02_agents/03_context_management/instructions_via_function.py"
+  ],
+  "context/agent/location-instructions": [
+    "cookbook/02_agents/03_context_management/location_instructions.py"
+  ],
   "context/agent/overview": [
     "cookbook/02_agents/03_context_management/few_shot_learning.py",
     "cookbook/02_agents/03_context_management/filter_tool_calls_from_history.py",
     "cookbook/02_agents/15_dependencies/dependencies_on_run.py"
+  ],
+  "context/overview": [
+    "cookbook/02_agents/03_context_management/support_context.py"
   ],
   "context/team/filter-tool-calls-from-history": [
     "cookbook/03_teams/09_context_management/filter_tool_calls_from_history.py"
@@ -626,6 +673,15 @@
   ],
   "dependencies/agent/add-dependencies-to-context": [
     "cookbook/02_agents/15_dependencies/dependencies_in_context.py"
+  ],
+  "dependencies/agent/overview": [
+    "cookbook/02_agents/15_dependencies/dependencies.py",
+    "cookbook/02_agents/15_dependencies/dependencies_in_tools.py",
+    "cookbook/02_agents/15_dependencies/dependencies_on_run.py",
+    "cookbook/02_agents/15_dependencies/runtime_dependencies.py"
+  ],
+  "dependencies/overview": [
+    "cookbook/02_agents/15_dependencies/dependencies.py"
   ],
   "dependencies/team/access-dependencies-in-tool": [
     "cookbook/03_teams/17_dependencies/dependencies_in_tools.py"
@@ -953,10 +1009,25 @@
   "hooks/usage/team/output-validation-post-hook": [
     "cookbook/03_teams/13_hooks/post_hook_output.py"
   ],
+  "input-output/output-model": [
+    "cookbook/02_agents/02_input_output/output_model.py",
+    "cookbook/02_agents/02_input_output/parser_model.py"
+  ],
+  "input-output/overview": [
+    "cookbook/99_docs/agents/review.py"
+  ],
+  "input-output/structured-input/agent": [
+    "cookbook/02_agents/02_input_output/input_schema.py"
+  ],
   "input-output/structured-input/team": [
     "cookbook/03_teams/04_structured_input_output/input_formats.py",
     "cookbook/03_teams/04_structured_input_output/input_schema.py",
     "cookbook/03_teams/04_structured_input_output/pydantic_input.py"
+  ],
+  "input-output/structured-output/agent": [
+    "cookbook/02_agents/02_input_output/output_schema.py",
+    "cookbook/99_docs/agents/per_run_schema.py",
+    "cookbook/99_docs/agents/stock_quote.py"
   ],
   "input-output/structured-output/team": [
     "cookbook/03_teams/04_structured_input_output/json_schema_output.py",
@@ -1019,6 +1090,15 @@
     "cookbook/11_knowledge/06_docs_knowledge/10_page_context.py",
     "cookbook/11_knowledge/06_docs_knowledge/11_shared_tools.py"
   ],
+  "knowledge/vector-stores/cassandra/overview": [
+    "cookbook/11_knowledge/05_integrations/vector_dbs/23_cassandra.py"
+  ],
+  "knowledge/vector-stores/cassandra/usage/async-cassandra-db": [
+    "cookbook/11_knowledge/05_integrations/vector_dbs/23_cassandra.py"
+  ],
+  "knowledge/vector-stores/cassandra/usage/cassandra-db": [
+    "cookbook/11_knowledge/05_integrations/vector_dbs/23_cassandra.py"
+  ],
   "knowledge/vector-stores/chroma/overview": [
     "cookbook/11_knowledge/05_integrations/vector_dbs/06_local_agent.py"
   ],
@@ -1040,6 +1120,15 @@
   ],
   "knowledge/vector-stores/clickhouse/usage/clickhouse-db": [
     "cookbook/11_knowledge/05_integrations/vector_dbs/18_clickhouse.py"
+  ],
+  "knowledge/vector-stores/couchbase/overview": [
+    "cookbook/11_knowledge/05_integrations/vector_dbs/24_couchbase.py"
+  ],
+  "knowledge/vector-stores/couchbase/usage/async-couchbase-db": [
+    "cookbook/11_knowledge/05_integrations/vector_dbs/24_couchbase.py"
+  ],
+  "knowledge/vector-stores/couchbase/usage/couchbase-db": [
+    "cookbook/11_knowledge/05_integrations/vector_dbs/24_couchbase.py"
   ],
   "knowledge/vector-stores/elasticsearch/overview": [
     "cookbook/11_knowledge/05_integrations/vector_dbs/elasticsearch/01_vector_search.py",
@@ -1213,6 +1302,36 @@
   ],
   "knowledge/vector-stores/weaviate/usage/weaviate-db-hybrid-search": [
     "cookbook/11_knowledge/05_integrations/vector_dbs/20_weaviate.py"
+  ],
+  "learning/custom-schemas": [
+    "cookbook/15_learning/02_user_profile/03_custom_schema.py"
+  ],
+  "learning/learning-modes": [
+    "cookbook/15_learning/01_basics/1a_user_profile_always.py",
+    "cookbook/15_learning/01_basics/1b_user_profile_agentic.py",
+    "cookbook/15_learning/05_learned_knowledge/02_propose_mode.py"
+  ],
+  "learning/stores/decision-log": [
+    "cookbook/15_learning/09_decision_logs/02_record_outcomes.py"
+  ],
+  "learning/stores/entity-memory": [
+    "cookbook/15_learning/01_basics/5_entity_memory.py"
+  ],
+  "learning/stores/learned-knowledge": [
+    "cookbook/15_learning/01_basics/4_learned_knowledge.py",
+    "cookbook/15_learning/05_learned_knowledge/02_propose_mode.py"
+  ],
+  "learning/stores/session-context": [
+    "cookbook/15_learning/01_basics/3a_session_context_summary.py",
+    "cookbook/15_learning/01_basics/3b_session_context_planning.py"
+  ],
+  "learning/stores/user-memory": [
+    "cookbook/15_learning/01_basics/2a_user_memory_always.py",
+    "cookbook/15_learning/01_basics/2b_user_memory_agentic.py"
+  ],
+  "learning/stores/user-profile": [
+    "cookbook/15_learning/01_basics/1a_user_profile_always.py",
+    "cookbook/15_learning/01_basics/1b_user_profile_agentic.py"
   ],
   "memory/agent/agent-with-memory": [
     "cookbook/14_memory/01_agent_with_memory.py"
