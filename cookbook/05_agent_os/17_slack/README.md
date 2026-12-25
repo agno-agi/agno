@@ -316,6 +316,25 @@ export SLACK_OPERATOR_ID="U..."
 export SLACK_APPROVER_ID="U..."
 ```
 
+Use different members for the operator and approver. Set the Slack and model
+credentials from step 6. From the repository root run one server.
+
+```bash
+.venvs/demo/bin/python cookbook/05_agent_os/17_slack/access_control.py
+```
+
+The module exposes an app factory. Importing it leaves the role store
+untouched. Starting the server calls `app()`, configures the billing role
+and opens `tmp/slack_access_control.db`. If you use Uvicorn directly, pass
+`--factory` and bind to loopback.
+
+In a test channel shared with the approver, mention the bot as the operator
+and ask to cancel C-42. Deny the request from the approver account.
+The sample subscription should stay active. Then message
+the app from an unmapped account and look for a private refusal. SQLite
+retains roles and runs after shutdown. The sample subscriptions reset when
+the app is created again.
+
 - **`approvers=`**: Slack member IDs (not emails) that may approve, deny, or stop
   any run. Without it, only the person who started the run can.
 - **`users=`**: maps Slack member IDs to AgentOS principals. Each message runs

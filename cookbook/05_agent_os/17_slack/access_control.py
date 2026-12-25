@@ -17,8 +17,8 @@ from os import getenv
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
 from agno.os import AgentOS, Authorization
-from agno.os.interfaces.slack import Slack
 from agno.tools import tool
+from fastapi import FastAPI
 
 
 def required_env(name: str) -> str:
@@ -28,63 +28,76 @@ def required_env(name: str) -> str:
     return value
 
 
-subscriptions = {"C-42": "active", "C-77": "active"}
+def app() -> FastAPI:
+    """Create the Slack app and seed its billing role at server startup."""
+    from agno.os.interfaces.slack import Slack
 
+    key = required_env("JWT_VERIFICATION_KEY")
+    operator_id = required_env("SLACK_OPERATOR_ID")
+    approver_id = required_env("SLACK_APPROVER_ID")
+    token = required_env("SLACK_TOKEN")
+    signing_secret = required_env("SLACK_SIGNING_SECRET")
 
-@tool(requires_confirmation=True)
-def cancel_subscription(customer_id: str, reason: str) -> str:
-    """Cancel a subscription after an allowed Slack user approves the tool call."""
-    if customer_id not in subscriptions:
-        return f"No subscription found for {customer_id}."
-    subscriptions[customer_id] = "cancelled"
-    return f"Cancelled {customer_id}. Reason: {reason}"
+    subscriptions = {"C-42": "active", "C-77": "active"}
 
+    @tool(requires_confirmation=True)
+    def cancel_subscription(customer_id: str, reason: str) -> str:
+        """Cancel a subscription after an allowed Slack user approves the tool call."""
+        if customer_id not in subscriptions:
+            return f"No subscription found for {customer_id}."
+        subscriptions[customer_id] = "cancelled"
+        return f"Cancelled {customer_id}. Reason: {reason}"
 
-db = SqliteDb(
-    id="slack-access-control-db",
-    db_file="tmp/slack_access_control.db",
-)
+    db = SqliteDb(
+        id="slack-access-control-db",
+        db_file="tmp/slack_access_control.db",
+    )
 
-billing_agent = Agent(
-    id="slack-access-billing-agent",
-    name="Slack Billing Operations",
-    model="openai:gpt-6.1-terra",
-    db=db,
-    tools=[cancel_subscription],
-    instructions="""\
+    billing_agent = Agent(
+        id="slack-access-billing-agent",
+        name="Slack Billing Operations",
+        model="openai:gpt-6.1-terra",
+        db=db,
+        tools=[cancel_subscription],
+        instructions="""\
 Call cancel_subscription when asked to cancel a subscription.
 Let Slack show the confirmation card. Respect a denial and stop.
 """,
-)
+    )
 
-authz = Authorization(
-    verification_keys=[required_env("JWT_VERIFICATION_KEY")],
-    algorithm="HS256",
-)
-authz.define_role(
-    "billing-operator",
-    [
-        "agents:slack-access-billing-agent:run",
-        "agents:slack-access-billing-agent:read",
-    ],
-)
-authz.assign("billing-operator-1", "billing-operator")
+    authz = Authorization(
+        verification_keys=[key],
+        algorithm="HS256",
+    )
+    authz.define_role(
+        "billing-operator",
+        [
+            "agents:slack-access-billing-agent:run",
+            "agents:slack-access-billing-agent:read",
+        ],
+    )
+    authz.assign("billing-operator-1", "billing-operator")
 
-agent_os = AgentOS(
-    id="slack-access-control-os",
-    description="AgentOS mapping Slack users to principals and naming Slack approvers.",
-    db=db,
-    agents=[billing_agent],
-    authorization=authz,
-    interfaces=[
-        Slack(
-            agent=billing_agent,
-            users={required_env("SLACK_OPERATOR_ID"): "billing-operator-1"},
-            approvers=[required_env("SLACK_APPROVER_ID")],
-        )
-    ],
-)
-app = agent_os.get_app()
+    agent_os = AgentOS(
+        id="slack-access-control-os",
+        description="AgentOS mapping Slack users to principals and naming Slack approvers.",
+        db=db,
+        agents=[billing_agent],
+        authorization=authz,
+        interfaces=[
+            Slack(
+                agent=billing_agent,
+                token=token,
+                signing_secret=signing_secret,
+                users={operator_id: "billing-operator-1"},
+                approvers=[approver_id],
+            )
+        ],
+    )
+    return agent_os.get_app()
+
 
 if __name__ == "__main__":
-    agent_os.serve(app=app, host="127.0.0.1", port=7777)
+    import uvicorn
+
+    uvicorn.run(app, factory=True, host="127.0.0.1", port=7777)

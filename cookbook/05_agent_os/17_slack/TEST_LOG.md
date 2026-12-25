@@ -491,6 +491,8 @@ Both Python environments used this branch, synthetic credentials and temporary S
 
 **Description:** The operator ran as billing-operator-1. An unmapped sender was refused. Denying a saved cancellation kept C-42 active.
 
+**Factory follow-up:** Both interpreters imported the file without credentials, Slack SDKs, file creation or output. Each of five missing settings prevented database creation. The standalone launcher passed the callable to Uvicorn with `factory=True` on `127.0.0.1:7777`. Two app constructions kept one billing role with only agent read and run permissions, verified by reopening the temporary SQLite database. Signed fixture messages dispatched the mapped operator and returned a private refusal for the unmapped sender. The approval check accepted the owner and named approver and rejected an unrelated user. No live clicks or network access.
+
 ### hitl_confirmation.py
 
 **Status:** PASS (offline)
