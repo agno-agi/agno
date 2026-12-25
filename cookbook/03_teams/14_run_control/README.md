@@ -97,3 +97,21 @@ python cookbook/03_teams/14_run_control/model_inheritance.py --run
 ```bash
 python cookbook/03_teams/14_run_control/background_execution_metrics.py
 ```
+
+## Run a team over HTTP
+
+[remote_team.py](remote_team.py) includes both sides of the example. Use a fresh terminal with `OPENAI_API_KEY` set and no other service on port 7778. Keep this unauthenticated server on loopback. Each question can trigger several paid model calls.
+
+```bash
+uv pip install -e 'libs/agno[os]' openai
+python cookbook/03_teams/14_run_control/remote_team.py --serve
+```
+
+In a second terminal with the same environment, ask why a metal spoon feels cold. The client needs no model key.
+
+```bash
+python cookbook/03_teams/14_run_control/remote_team.py
+python cookbook/03_teams/14_run_control/remote_team.py --stream
+```
+
+The first command prints a complete explanation. The second makes a new request and prints only the coordinator's text as it arrives. Change the question in the client to try another material. Stop the server with Ctrl+C.

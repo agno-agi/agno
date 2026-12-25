@@ -1,72 +1,81 @@
-"""
-Remote Team
-=============================
-
-Demonstrates calling and streaming a team hosted on a remote AgentOS instance.
-"""
+"""Serve a research team with --serve, then ask it a question from a second terminal."""
 
 import asyncio
-import socket
+from argparse import ArgumentParser
 
+from agno.agent import Agent
 from agno.exceptions import RemoteServerUnavailableError
-from agno.team import RemoteTeam
+from agno.os import AgentOS
+from agno.run.team import RunCompletedEvent, RunContentEvent, RunErrorEvent
+from agno.team import RemoteTeam, Team
 
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
-remote_team = RemoteTeam(
-    base_url="http://localhost:7778",
-    team_id="research-team",
-)
+TEAM_ID = "research-team"
 
 
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
-async def remote_team_example() -> None:
-    response = await remote_team.arun(
-        "What is the capital of France?",
-        user_id="user-123",
-        session_id="session-456",
+def create_app():
+    researcher = Agent(
+        name="Researcher",
+        role="Explain a scientific concept with an everyday example.",
+        model="openai:gpt-6.1-terra",
     )
-    print(response.content)
+    team = Team(
+        id=TEAM_ID,
+        name="Research Team",
+        members=[researcher],
+        model="openai:gpt-6.1-terra",
+        instructions="""\
+Ask the researcher for an example.
+In two sentences, explain how it illustrates the concept.
+""",
+    )
+    return AgentOS(teams=[team]).get_app()
 
 
-async def remote_streaming_example() -> None:
-    async for chunk in remote_team.arun(
-        "Tell me a 2 sentence horror story",
-        session_id="session-456",
-        user_id="user-123",
-        stream=True,
-    ):
-        if hasattr(chunk, "content") and chunk.content:
-            print(chunk.content, end="", flush=True)
+async def ask(stream: bool) -> None:
+    team = RemoteTeam(base_url="http://127.0.0.1:7778", team_id=TEAM_ID)
+    question = "Why does a metal spoon feel colder than a wooden one?"
+    if not stream:
+        result = await team.arun(question)
+        result.raise_for_status()
+        print(result.content)
+        return
 
-
-async def main() -> None:
-    print("=" * 60)
-    print("RemoteTeam Examples")
-    print("=" * 60)
-
-    print("\n1. Remote Team Example:")
-    await remote_team_example()
-
-    print("\n2. Remote Streaming Example:")
-    await remote_streaming_example()
+    # Print only the coordinator's text, not the member's intermediate answer.
+    completed = False
+    error = None
+    async for event in team.arun(question, stream=True, stream_events=True):
+        if isinstance(event, RunContentEvent) and event.content:
+            print(event.content, end="", flush=True)
+        elif isinstance(event, RunErrorEvent):
+            error = event.content or "Remote team failed."
+        elif isinstance(event, RunCompletedEvent):
+            completed = True
+    print()
+    if error:
+        raise RuntimeError(error)
+    if not completed:
+        raise RuntimeError("The stream ended before the team finished.")
 
 
 if __name__ == "__main__":
-    try:
-        asyncio.run(main())
-    except (
-        ConnectionError,
-        TimeoutError,
-        OSError,
-        socket.gaierror,
-        RemoteServerUnavailableError,
-    ) as exc:
-        print(
-            "\nRemoteTeam server is not available. Start a remote AgentOS instance at "
-            "http://localhost:7778 and rerun this cookbook."
-        )
-        print(f"Original error: {exc}")
+    parser = ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--serve", action="store_true", help="Start the local AgentOS server."
+    )
+    mode.add_argument(
+        "--stream", action="store_true", help="Print the answer as it arrives."
+    )
+    args = parser.parse_args()
+
+    if args.serve:
+        import uvicorn
+
+        uvicorn.run(create_app(), host="127.0.0.1", port=7778)
+    else:
+        try:
+            asyncio.run(ask(args.stream))
+        except RemoteServerUnavailableError as exc:
+            raise SystemExit(
+                "Start remote_team.py --serve in a second terminal."
+            ) from exc

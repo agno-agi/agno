@@ -207,3 +207,19 @@ DEBUG *
 **Result:** Completed successfully. Two runs persisted (member + team), both Status=CANCELLED with partial content preserved (178 + 171 chars).
 
 ---
+
+## 25 December 2026 · Local service checks
+
+### remote_team.py
+
+**Status:** PASS (local HTTP)
+
+**Description:** Started the `--serve` app on an isolated loopback port and called it with the default client and `--stream` in the development and demo environments.
+
+**Result:** Both clients printed the coordinator's answer once after a simulated delegation. The member's draft was absent. Both surfaced simulated model errors. Conflicting options failed and an unavailable service produced a startup hint. Each interpreter used eight simulated model requests. This supersedes an earlier connection failure recorded as a pass.
+
+### background_execution.py
+
+**Status:** PASS (offline)
+
+**Result:** Both environments polled a real background team run with an in-memory database and printed the completed answer from a simulated model.
