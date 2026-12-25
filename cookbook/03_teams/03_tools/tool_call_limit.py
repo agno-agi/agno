@@ -1,12 +1,6 @@
-"""
-Tool Call Limit
-===============
-
-Demonstrates constraining how many tool calls a Team can make in a single run.
-"""
+"""Give the leader a single tool call for a two-part order question."""
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
 from agno.team import Team
 from agno.tools import tool
 
@@ -33,41 +27,23 @@ def lookup_shipping_time(country: str) -> str:
     return shipping_times.get(country.lower(), "Unknown shipping zone")
 
 
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
-order_agent = Agent(
-    name="Order Planner",
-    model=OpenAIResponses(id="gpt-5-mini"),
-    instructions=[
-        "Create accurate order summaries for the requested products.",
-        "If info is missing, ask for clarification.",
-    ],
-)
-
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
-orders_team = Team(
-    name="Order Team",
-    model=OpenAIResponses(id="gpt-5-mini"),
-    members=[order_agent],
-    tools=[lookup_product_price, lookup_shipping_time],
-    tool_call_limit=1,
-    instructions=[
-        "You are a retail assistant.",
-        "Use tools only when needed and keep responses concise.",
-        "Remember that only one tool call is allowed in this run.",
-    ],
-    markdown=True,
-)
-
-
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    orders_team.print_response(
-        "For the camera sale, tell me the price and shipping time to EU.",
-        stream=True,
+    planner = Agent(
+        name="Order planner",
+        model="openai:gpt-6.1-terra",
+        role="Summarize the order using only confirmed details.",
     )
+    team = Team(
+        model="openai:gpt-6.1-terra",
+        members=[planner],
+        tools=[lookup_product_price, lookup_shipping_time],
+        tool_call_limit=1,
+        instructions="""\
+Use your one call to check the price first.
+Explain which information is still missing. Do not guess.
+""",
+    )
+    result = team.run("How much is the camera and when will it ship to the EU?")
+    result.raise_for_status()
+    print("Leader calls:", [call.tool_name for call in result.tools or []])
+    print(result.content)

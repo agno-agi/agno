@@ -1,63 +1,34 @@
-"""
-Tool Choice
-===========
-
-Demonstrates using `tool_choice` to force the Team to execute a specific tool.
-"""
+"""Require a specific team tool and return its result directly."""
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
 from agno.team import Team
 from agno.tools import tool
 
 
-@tool()
+@tool(stop_after_tool_call=True)
 def get_city_timezone(city: str) -> str:
-    """Return a known timezone identifier for a supported city."""
-    city_to_timezone = {
+    """Look up a timezone identifier for a supported city."""
+    zones = {
         "new york": "America/New_York",
         "london": "Europe/London",
         "tokyo": "Asia/Tokyo",
         "sydney": "Australia/Sydney",
     }
-    return city_to_timezone.get(city.lower(), "Unsupported city for this example")
+    return zones.get(city.lower(), "Unsupported city for this example")
 
 
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
-agent = Agent(
-    name="Operations Analyst",
-    model=OpenAIResponses(id="gpt-5-mini"),
-    instructions=[
-        "Use the tool output to answer timezone questions.",
-        "Do not invent values that are not in the tool output.",
-    ],
-)
-
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
-teams_timezone = Team(
-    name="Tool Choice Team",
-    model=OpenAIResponses(id="gpt-5-mini"),
-    members=[agent],
-    tools=[get_city_timezone],
-    tool_choice={
-        "type": "function",
-        "function": {"name": "get_city_timezone"},
-    },
-    instructions=[
-        "You are a logistics assistant.",
-        "For every request, resolve the city timezone using the available tool.",
-        "Return the timezone identifier only in one sentence.",
-    ],
-    markdown=True,
-)
-
-
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    teams_timezone.print_response("What is the timezone for London?", stream=True)
+    analyst = Agent(
+        name="Operations analyst",
+        model="openai:gpt-6.1-terra",
+        role="Help schedule meetings across time zones.",
+    )
+    team = Team(
+        model="openai:gpt-6.1-terra",
+        members=[analyst],
+        tools=[get_city_timezone],
+        tool_choice={"type": "function", "name": "get_city_timezone"},
+    )
+    result = team.run("What is the time zone for London?")
+    result.raise_for_status()
+    print(result.content)

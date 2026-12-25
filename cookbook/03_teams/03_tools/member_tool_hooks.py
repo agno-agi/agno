@@ -1,162 +1,81 @@
-"""
-Member Tool Hooks
-=================
-
-Demonstrates permission-aware tool hooks that gate member delegation.
-"""
+"""Check who may change a sample preference before delegation and at the tool."""
 
 from typing import Any, Callable
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
 from agno.run import RunContext
 from agno.team import Team, TeamMode
 
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
-CUSTOMER_PERMISSIONS = {
-    "cust_1001": ["view", "edit"],
-    "cust_1002": ["view"],
-}
-
-CUSTOMER_MEDICAL_DATA = {
-    "cust_1001": {
-        "name": "John Doe",
-        "age": 30,
-        "medical_history": "Asthma diagnosed at age 12. Appendectomy at age 22.",
-        "medications": "Albuterol inhaler as needed",
-        "allergies": "Penicillin",
-        "family_history": "Father: hypertension; Mother: type 2 diabetes",
-        "current_medications": "Albuterol inhaler",
-    },
-    "cust_1002": {
-        "name": "Jane Doe",
-        "age": 25,
-        "medical_history": "Seasonal allergies. Fractured left wrist at age 16.",
-        "medications": "Cetirizine during spring",
-        "allergies": "Peanuts, latex",
-        "family_history": "Mother: breast cancer; Sibling: asthma",
-        "current_medications": "Cetirizine",
-    },
-}
+# A local demonstration only. The application supplies the signed-in user's ID.
+permissions = {"editor": {"reader", "writer"}, "viewer": {"reader"}}
+preferences = {"editor": "weekly", "viewer": "monthly"}
 
 
-def get_medical_data(customer_id: str) -> dict[str, Any]:
-    """Get medical data for a customer."""
-    return CUSTOMER_MEDICAL_DATA[customer_id]
+def require_access(run_context: RunContext, member_id: str) -> str:
+    user = run_context.user_id
+    if not user or member_id not in permissions.get(user, set()):
+        raise PermissionError("This account cannot perform that action.")
+    return user
 
 
-def set_current_medications(customer_id: str, medications: str) -> dict[str, Any]:
-    """Set the current medications for a customer."""
-    CUSTOMER_MEDICAL_DATA[customer_id]["current_medications"] = medications
-    return CUSTOMER_MEDICAL_DATA[customer_id]
-
-
-def set_family_history(customer_id: str, family_history: str) -> dict[str, Any]:
-    """Set the family history for a customer."""
-    CUSTOMER_MEDICAL_DATA[customer_id]["family_history"] = family_history
-    return CUSTOMER_MEDICAL_DATA[customer_id]
-
-
-def member_input_hook(
+def check_delegation(
     function_name: str,
     function_call: Callable,
     arguments: dict[str, Any],
     run_context: RunContext,
 ):
-    """Verify user permissions before delegating to member agents."""
-    if run_context.session_state is None:
-        run_context.session_state = {}
-
+    """Gate the delegation before the selected member runs."""
     if function_name == "delegate_task_to_member":
-        member_id = arguments.get("member_id")
-        customer_id = run_context.session_state.get("current_user_id")
-
-        if customer_id not in CUSTOMER_PERMISSIONS:
-            raise Exception("Customer not found")
-
-        if (
-            member_id == "medical-writer-agent"
-            and "edit" not in CUSTOMER_PERMISSIONS[customer_id]
-        ):
-            raise Exception("Customer does not have edit permissions")
-
-        if (
-            member_id == "medical-reader-agent"
-            and "view" not in CUSTOMER_PERMISSIONS[customer_id]
-        ):
-            raise Exception("Customer does not have view permissions")
-
-    result = function_call(**arguments)
-    return result
+        try:
+            require_access(run_context, arguments["member_id"])
+        except PermissionError:
+            return "Access denied. The requested member was not called."
+    return function_call(**arguments)
 
 
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
-medical_reader_agent = Agent(
-    name="Medical Reader Agent",
-    id="medical-reader-agent",
-    role="Read medical data",
-    model=OpenAIResponses(id="gpt-5.2"),
-    tools=[get_medical_data],
-    instructions=[
-        "Read medical data",
-    ],
-)
+def read_schedule(run_context: RunContext) -> str:
+    """Read the signed-in user's digest schedule."""
+    return preferences[require_access(run_context, "reader")]
 
-medical_writer_agent = Agent(
-    name="Medical Writer Agent",
-    id="medical-writer-agent",
-    role="Write medical data",
-    model=OpenAIResponses(id="gpt-5.2"),
-    tools=[set_current_medications, set_family_history],
-    instructions=[
-        "Write medical data",
-    ],
-)
 
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
-medical_team = Team(
-    name="Company Info Team",
-    model=OpenAIResponses(id="gpt-5.2"),
-    members=[medical_reader_agent, medical_writer_agent],
-    markdown=True,
-    instructions=[
-        "You are a team that has access to medical data.",
-        "Answer user questions about the medical data.",
-        "Current user ID is {current_user_id}",
-    ],
-    show_members_responses=True,
-    mode=TeamMode.route,
-    tool_hooks=[member_input_hook],
-)
+def switch_to_daily(run_context: RunContext) -> str:
+    """Set the signed-in user's digest schedule to daily."""
+    user = require_access(run_context, "writer")
+    preferences[user] = "daily"
+    return preferences[user]
 
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
+
 if __name__ == "__main__":
-    medical_team.print_response(
-        "What are my current medications?",
-        user_id="cust_1001",
-        stream=True,
+    reader = Agent(
+        name="Reader",
+        id="reader",
+        model="openai:gpt-6.1-terra",
+        role="Read the schedule with read_schedule.",
+        tools=[read_schedule],
     )
-    medical_team.print_response(
-        "Update my current medications to 'Cetirizine'",
-        user_id="cust_1001",
-        stream=True,
+    writer = Agent(
+        name="Writer",
+        id="writer",
+        model="openai:gpt-6.1-terra",
+        role="Change the schedule with switch_to_daily.",
+        tools=[switch_to_daily],
     )
-
-    medical_team.print_response(
-        "What are my family history?",
-        user_id="cust_1002",
-        stream=True,
+    team = Team(
+        model="openai:gpt-6.1-terra",
+        members=[reader, writer],
+        mode=TeamMode.route,
+        tool_hooks=[check_delegation],
+        instructions="""\
+Route questions to Reader and changes to Writer.
+If a request is denied, report the denial without retrying.
+""",
     )
-    medical_team.print_response(
-        "Update my family history to 'Father: hypertension'",
-        user_id="cust_1002",
-        stream=True,
-    )
+    for user_id in ("editor", "viewer"):
+        print(user_id, "before:", preferences[user_id])
+        team.print_response(
+            "What is my digest schedule?", user_id=user_id, session_id=user_id
+        )
+        team.print_response(
+            "Switch my digest to daily.", user_id=user_id, session_id=user_id
+        )
+        print(user_id, "after:", preferences[user_id])

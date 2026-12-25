@@ -1,5 +1,18 @@
 # Test log
 
+## 25 December 2026 · Team guide checks
+
+Development and demo interpreters imported each listed script in a fresh process without credentials, stdout or working-directory changes. Offline runs used isolated data and scripted replies with network access blocked. Live service behavior, model decisions and token usage remain unverified.
+
+| Script | Status | Offline result |
+| --- | --- | --- |
+| [custom_tools.py](custom_tools.py) | PASS (offline) | France hit the FAQ. Japan triggered a second delegation path with a simulated search result. |
+| [member_information.py](member_information.py) | PASS (offline) | The leader called the roster tool. The next model request contained both member descriptions. |
+| [member_tool_hooks.py](member_tool_hooks.py) | PASS (offline) | The editor changed only its schedule. The viewer kept the monthly schedule after a denied delegation. Direct viewer, unknown and anonymous writes also raised permission errors. |
+| [message_history_in_tool_hooks.py](message_history_in_tool_hooks.py) | PASS (offline) | The pre-hook and wrapper saw the member's message history. A single tool response supplied the fixed Tokyo forecast. |
+| [tool_call_limit.py](tool_call_limit.py) | PASS (offline) | One price lookup succeeded. When the fixture requested shipping too, the framework reported that the lookup was skipped. |
+| [tool_choice.py](tool_choice.py) | PASS (offline) | Checked the flat function choice. The script returned Europe/London after one request without another model turn. |
+
 ## 25 December 2026 · Guide checks
 
 Both development and demo ran in isolated directories. External requests were blocked and model responses were simulated where needed. Live services remain unverified.
@@ -138,4 +151,3 @@ ImportError: `agentql` not installed. Please install using `pip install agentql`
 **Result:** FAIL. Timeout after 120s
 
 ---
-

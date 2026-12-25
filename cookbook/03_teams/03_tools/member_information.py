@@ -1,59 +1,31 @@
-"""
-Member Information
-=================
-
-Demonstrates enabling the `get_member_information_tool` capability on a Team.
-"""
+"""Ask the team leader to inspect member roles before routing an issue."""
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
 from agno.team import Team
 
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
-technical_agent = Agent(
-    name="Technical Analyst",
-    role="Technical investigations",
-    model=OpenAIResponses(id="gpt-5-mini"),
-    instructions=[
-        "Handle technical implementation questions.",
-        "Keep responses grounded and testable.",
-    ],
-)
-
-billing_agent = Agent(
-    name="Billing Specialist",
-    role="Billing and invoicing",
-    model=OpenAIResponses(id="gpt-5-mini"),
-    instructions=[
-        "Handle billing disputes and payment-related questions.",
-        "Return clear next steps for account resolution.",
-    ],
-)
-
-
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
-support_team = Team(
-    name="Support Coordination Team",
-    model=OpenAIResponses(id="gpt-5-mini"),
-    members=[technical_agent, billing_agent],
-    get_member_information_tool=True,
-    instructions=[
-        "Use team members as the source of truth for routing questions.",
-        "Choose the most relevant member for each request.",
-    ],
-    show_members_responses=True,
-)
-
-
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    support_team.print_response(
-        "I have a payment chargeback and also a bug in the mobile app. Which member is relevant for this?",
-        stream=True,
+    technical = Agent(
+        name="Technical analyst",
+        id="technical",
+        role="Investigate mobile app bugs and help reproduce them.",
+        model="openai:gpt-6.1-terra",
     )
+    billing = Agent(
+        name="Billing specialist",
+        id="billing",
+        role="Handle questions about invoices and payment disputes.",
+        model="openai:gpt-6.1-terra",
+    )
+    team = Team(
+        model="openai:gpt-6.1-terra",
+        members=[technical, billing],
+        get_member_information_tool=True,
+        instructions="""\
+Use get_member_information to check the team's roles.
+For each issue, name the right specialist and explain why.
+""",
+    )
+    result = team.run("Who handles a disputed payment and a bug in the mobile app?")
+    result.raise_for_status()
+    print("Tools called:", [call.tool_name for call in result.tools or []])
+    print(result.content)

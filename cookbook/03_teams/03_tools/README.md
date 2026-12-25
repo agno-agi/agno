@@ -31,15 +31,30 @@ python cookbook/03_teams/03_tools/async_toolkit_context.py
 
 The second roster lists `search_notes` and `summarize_notes` because both functions are async. Change `add_member_tools_to_context` to `False` and compare the two rosters again.
 
-## Run a team with tools
+## Inspect team tools
 
-The other examples can make paid model calls. Set `OPENAI_API_KEY` and review the tool imports and service requirements in the example before running it.
+These examples use OpenAI and local sample data. Each leader can make several requests. With the same environment and key, run the examples from the repository root.
 
-- [Async tools](async_tools.py) compares two weeks of support tickets.
-- [Custom tools](custom_tools.py) checks an FAQ before using web search.
-- [Member information](member_information.py) lets a leader look up its members.
-- [Member tool hooks](member_tool_hooks.py) controls delegation by permission.
-- [Message history in hooks](message_history_in_tool_hooks.py) reads the current run's messages.
-- [Tool call limit](tool_call_limit.py) caps how often the team can use tools.
-- [Tool choice](tool_choice.py) asks for a specific tool.
-- [Tool hooks](tool_hooks.py) runs hooks around tool calls.
+```bash
+python cookbook/03_teams/03_tools/member_information.py
+python cookbook/03_teams/03_tools/member_tool_hooks.py
+python cookbook/03_teams/03_tools/message_history_in_tool_hooks.py
+python cookbook/03_teams/03_tools/tool_call_limit.py
+python cookbook/03_teams/03_tools/tool_choice.py
+```
+
+- [Inspect the member roster](member_information.py). Look for `get_member_information` in the printed tools and compare the proposed roles.
+- [Gate delegation and data access](member_tool_hooks.py). The editor can switch to daily updates. The viewer should see a denial and keep the monthly schedule. Both accounts are fictional. Changes last for the current process.
+- [Count messages in hooks](message_history_in_tool_hooks.py). Look for two message counts before the member returns a simulated weather report.
+- [Limit the leader to one call](tool_call_limit.py). Check which lookup ran. The other detail should remain unknown.
+- [Require one named tool](tool_choice.py). The script returns the time zone directly. Change the city to Tokyo and compare the result.
+
+## Try the FAQ first
+
+[Use a custom FAQ](custom_tools.py). The first question has a local answer. The second should trigger the web researcher. Compare the printed calls. Use public queries only. OpenAI receives the question and tool results. The researcher can send queries to external search services.
+
+```bash
+uv pip install ddgs
+python cookbook/03_teams/03_tools/custom_tools.py
+python cookbook/03_teams/03_tools/custom_tools.py Japan
+```
