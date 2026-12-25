@@ -1,46 +1,30 @@
-"""
-Router Basic
-============
-
-Cookbook example for `ramp/basic.py`.
-"""
+"""Write a two-sentence story through Ramp Router’s Responses API."""
 
 import asyncio
+from argparse import ArgumentParser
 
 from agno.agent import Agent
-from agno.models.ramp import RampRouter
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=RampRouter(id="gpt-5.6-luna"),
-    markdown=True,
-)
-
-# The same model can be selected with a model string
-agent_from_string = Agent(
-    model="ramp:gpt-5.6-luna",
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Sync ---
-    agent.print_response("write a two sentence horror story")
-
-    # --- Sync + Streaming ---
-    agent.print_response("write a two sentence horror story", stream=True)
-
-    # --- Async ---
-    asyncio.run(agent_from_string.aprint_response("write a two sentence horror story"))
-
-    # --- Async + Streaming ---
-    asyncio.run(
-        agent_from_string.aprint_response(
-            "write a two sentence horror story", stream=True
-        )
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--shorthand", action="store_true", help="Select Router using a model string."
     )
+    parser.add_argument(
+        "--stream", action="store_true", help="Print the answer as it arrives."
+    )
+    parser.add_argument(
+        "--async", dest="use_async", action="store_true", help="Use the async client."
+    )
+    args = parser.parse_args()
+
+    from agno.models.ramp import RampRouter
+
+    agent = Agent(
+        model="ramp:gpt-5.6-luna" if args.shorthand else RampRouter(id="gpt-5.6-luna")
+    )
+    prompt = "Write a two-sentence horror story set in a library."
+    if args.use_async:
+        asyncio.run(agent.aprint_response(prompt, stream=args.stream))
+    else:
+        agent.print_response(prompt, stream=args.stream)

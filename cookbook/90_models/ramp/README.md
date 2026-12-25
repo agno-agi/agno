@@ -1,18 +1,24 @@
-# Router
+# Ramp Router
 
-Cookbook examples for `cookbook/90_models/ramp`.
-
-[Ramp Router](https://router.com) puts one OpenAI Responses endpoint in front of several
-providers. Set your API key first:
+[Ramp Router](https://router.com) routes Responses API requests to upstream models. Use an API key with access to the chosen models. Requests can incur charges. Run these commands from the repository root.
 
 ```bash
-export RAMP_ROUTER_API_KEY=***
+uv pip install agno openai ddgs
+export RAMP_ROUTER_API_KEY="your-api-key"
+python cookbook/90_models/ramp/basic.py
 ```
 
-Run examples with:
+Run one prompt at a time. Add `--stream` to see the answer arrive, `--async` for the asynchronous client or both for async streaming. [Basic](basic.py) also accepts `--shorthand` to select the provider with a model string.
+
+## Try a fallback or search
+
+[Fallback](fallback.py) streams a haiku using an ordered list of three candidates. The request carries a 30-second upstream timeout and attributes usage to the platform team. Check your account’s catalog IDs and metadata before running. A successful response alone cannot show which candidates the service tried.
+
+[Tool use](tool_use.py) supports the same streaming and async flags as the story. Web search can send queries to third parties and lead to additional model requests. Verify the dates and links for the stories from France.
 
 ```bash
-.venvs/demo/bin/python cookbook/90_models/ramp/<example>.py
+python cookbook/90_models/ramp/fallback.py
+python cookbook/90_models/ramp/tool_use.py --stream
 ```
 
 ## Router specifics
