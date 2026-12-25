@@ -719,6 +719,15 @@
   "dependencies/team/reference-dependencies": [
     "cookbook/03_teams/17_dependencies/dependencies_in_context.py"
   ],
+  "evals/accuracy/overview": [
+    "cookbook/20_evals/accuracy/accuracy_9_11_bigger_or_9_99.py",
+    "cookbook/20_evals/accuracy/accuracy_basic.py",
+    "cookbook/20_evals/accuracy/accuracy_team.py",
+    "cookbook/20_evals/accuracy/accuracy_with_given_answer.py",
+    "cookbook/20_evals/accuracy/accuracy_with_tools.py",
+    "cookbook/20_evals/accuracy/evaluator_agent.py",
+    "cookbook/20_evals/accuracy/serve_accuracy.py"
+  ],
   "evals/accuracy/usage/accuracy-async": [
     "cookbook/20_evals/accuracy/accuracy_basic.py"
   ],
@@ -770,6 +779,10 @@
   ],
   "evals/agent-as-judge/usage/agent-as-judge-with-guidelines": [
     "cookbook/20_evals/agent_as_judge/agent_as_judge_with_guidelines.py"
+  ],
+  "evals/overview": [
+    "cookbook/20_evals/accuracy/accuracy_with_tools.py",
+    "cookbook/20_evals/suite/suite_basic.py"
   ],
   "evals/performance/overview": [
     "cookbook/20_evals/performance/async_function.py",
@@ -833,6 +846,10 @@
   ],
   "evals/reliability/usage/reliability-with-teams": [
     "cookbook/20_evals/reliability/team/ai_news.py"
+  ],
+  "evals/search": [
+    "cookbook/20_evals/knowledge/check_search.py",
+    "cookbook/20_evals/knowledge/questions.py"
   ],
   "evals/suite/overview": [
     "cookbook/20_evals/knowledge/history.py",
@@ -1094,6 +1111,24 @@
     "cookbook/03_teams/04_structured_input_output/output_schema_override.py",
     "cookbook/03_teams/04_structured_input_output/pydantic_output.py",
     "cookbook/03_teams/04_structured_input_output/structured_output_streaming.py"
+  ],
+  "integrations/discord/overview": [
+    "cookbook/92_integrations/discord/basic.py"
+  ],
+  "integrations/discord/usage/agent-with-media": [
+    "cookbook/92_integrations/discord/agent_with_media.py"
+  ],
+  "integrations/discord/usage/agent-with-user-memory": [
+    "cookbook/92_integrations/discord/agent_with_user_memory.py"
+  ],
+  "integrations/discord/usage/basic": [
+    "cookbook/92_integrations/discord/basic.py"
+  ],
+  "integrations/testing/overview": [
+    "cookbook/92_integrations/testing/vegetarian_recipe.py"
+  ],
+  "integrations/testing/usage/basic": [
+    "cookbook/92_integrations/testing/vegetarian_recipe.py"
   ],
   "knowledge/agents/agentic-rag-lancedb": [
     "cookbook/11_knowledge/05_integrations/rag/recipe_search.py"
@@ -3098,6 +3133,24 @@
   ],
   "reasoning/usage/tools/reasoning-tools": [
     "cookbook/16_reasoning/tools/reasoning_tools.py"
+  ],
+  "reference-api/schema/a2a/run-message-agent": [
+    "cookbook/99_docs/agent_os/reference_api/run_api.py"
+  ],
+  "reference-api/schema/agents/create-agent-run": [
+    "cookbook/99_docs/agent_os/reference_api/run_api.py"
+  ],
+  "reference-api/schema/components/create-component": [
+    "cookbook/99_docs/agent_os/reference_api/catalog_api.py"
+  ],
+  "reference-api/schema/schedules/create-schedule": [
+    "cookbook/99_docs/agent_os/reference_api/workflow_api.py"
+  ],
+  "reference-api/schema/teams/create-team-run": [
+    "cookbook/99_docs/agent_os/reference_api/run_api.py"
+  ],
+  "reference-api/schema/workflows/execute-workflow": [
+    "cookbook/99_docs/agent_os/reference_api/workflow_api.py"
   ],
   "reference/models/n1n": [
     "cookbook/90_models/n1n/basic.py",

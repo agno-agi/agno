@@ -1,5 +1,15 @@
 # Documentation guide runs
 
+### Agent examples, Discord, evaluations and AgentOS reference · 25 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Compared the index at documentation revision `d523a641af` with the index from a temporary copy including the proposed changes. Checked 57 revised pages for new unresolved links.
+
+**Result:** Added 15 guides and 23 links. Both indexes resolved 3,104 pages to 2,112 distinct paths. All 1,788 primary examples matched their sources. The proposals supplied all new links directly and introduced no unresolved internal references. The full site build remains unverified.
+
+---
+
 ### Tutorials, context, files, compression and run control · 25 December 2026
 
 **Status:** PASS (offline)
