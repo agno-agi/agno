@@ -2,11 +2,56 @@
 
 Start with [the market analyst](#one-agent-two-protocols) to call the same agent over A2A and AG-UI. You can also [draft a support reply with Codex](multi_framework/), connect a bot to a test chat or serve a docs assistant alongside a research team.
 
-Run the commands from the Agno repository root in an activated virtual environment. Server examples listen on `127.0.0.1:7777`. Leave `AGENT_OS_HOST` and `AGENT_OS_PORT` unset. Run one at a time. Press Ctrl+C to stop it before switching examples. Keep the API local and check [its health](http://127.0.0.1:7777/health) from another terminal.
+Run the commands from the Agno repository root in an activated virtual environment. Unless noted, server examples listen on `127.0.0.1:7777`. Leave `AGENT_OS_HOST` and `AGENT_OS_PORT` unset. Run one at a time. Press Ctrl+C to stop it before switching examples. Keep the API local and check [its health](http://127.0.0.1:7777/health) from another terminal.
 
 Use sample data. Model, embedding, search and image requests can reach external providers and incur charges. Chat bots send real messages, may download attachments and store sessions in SQLite files under `tmp/`. Use dedicated test accounts and a fresh working directory for demo data.
 
 The [API reference examples](reference_api/) show how to submit a workflow, save a draft, schedule an echo and call the same agent over HTTP or A2A.
+
+## Set a goal and review a proposal
+
+[Your first goal](first_goal.py) starts Super Agent, CompanyOS and the scheduler. Use a private local environment with `OPENAI_API_KEY` set. Chat and scheduled checks can incur charges. The example uses `company.db` in the current directory. Use a fresh database for this walkthrough. Restarting with the same file resumes any active schedules.
+
+```bash
+uv pip install -e "libs/agno[os,openai,sqlite]"
+python cookbook/99_docs/agent_os/first_goal.py
+```
+
+Open [the teams list](http://127.0.0.1:7777/teams) and look for Super Agent. Follow [Your first goal](https://docs.agno.com/guide/first-goal) to connect locally. Start with “Create a goal called Improve setup instructions. Leave it without a routine.” Check the goal under Company. Add a source and a routine only when ready to read external data. Review proposals before accepting them. Turn off any routine you created before stopping the server.
+
+## Resume a stream on a second replica
+
+[Two replicas](replica.py) share jobs and sessions in PostgreSQL. Redis carries live events and cancellation requests. Use dedicated local services and the same settings in both terminals. PostgreSQL needs permission to create tables. The defaults use the [local PostgreSQL container](../../scripts/run_pgvector.sh) on port 5532 and a standalone Redis on port 6379. Set `REPLICA_DB_URL` and `REPLICA_REDIS_URL` privately to use different endpoints. Keep the database and the Redis prefix separate from other deployments.
+
+Set `OPENAI_API_KEY` in both terminals. A run makes a paid model request and can keep running after the client disconnects.
+
+```bash
+uv pip install -e "libs/agno[os,openai]" "psycopg[binary]" sqlalchemy redis
+python cookbook/99_docs/agent_os/replica.py --port 7777
+```
+
+Use the same environment in the second terminal.
+
+```bash
+python cookbook/99_docs/agent_os/replica.py --port 7778
+```
+
+Start a request from a third terminal.
+
+```bash
+curl -fsSN http://127.0.0.1:7777/agents/resumable-stream-agent/runs \
+  -F 'message=Write a detailed guide to PostgreSQL transaction isolation.' \
+  -F 'stream=true' -F 'background=true'
+```
+
+Stop curl with Ctrl+C while the run is active. Set `RUN_ID`, `SESSION_ID` and `LAST_EVENT_INDEX` from the last event you read. Leave both servers running.
+
+```bash
+curl -fsSN http://127.0.0.1:7778/agents/resumable-stream-agent/runs/$RUN_ID/resume \
+  -F "session_id=$SESSION_ID" -F "last_event_index=$LAST_EVENT_INDEX"
+```
+
+Look for the same run ID and higher event indexes. To try cancellation, stop curl and follow [the cancellation steps](https://docs.agno.com/agent-os/background-execution/multi-replica) before the run finishes. Both workers can claim jobs. Stop both servers after the run finishes. Saved sessions remain in PostgreSQL.
 
 ## Try a local app
 

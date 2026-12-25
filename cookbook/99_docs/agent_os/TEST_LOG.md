@@ -1,5 +1,29 @@
 # AgentOS guide checks
 
+### first_goal.py · 2026-12-25
+
+**Status:** PASS offline
+
+**Description:** Checked `python cookbook/99_docs/agent_os/first_goal.py` with the server launcher intercepted in both environments.
+
+**Result:** Super Agent appeared under `/teams`. Created a local goal without routines and read it after rebuilding the app on the same temporary SQLite file. No Control Plane, scheduled checks or live model requests.
+
+### replica.py · 2026-12-25
+
+**Status:** PASS offline
+
+**Description:** Exercised `python cookbook/99_docs/agent_os/replica.py --port 7777` and `--port 7778` in both environments. Checked both app factories with a local database substitute and two Redis client pairs sharing an in-memory server.
+
+**Result:** Each app used the same database for its agent and durable queue. Events after index 0 replayed on the second transport at indexes 1 and 2. The first manager saw a cancellation from the second. The PostgreSQL adapter and custom URLs loaded with connections blocked. No real PostgreSQL, Redis, job execution or live provider.
+
+### support_server.py · 2026-12-25
+
+**Status:** PASS offline
+
+**Description:** Replayed `python cookbook/99_docs/agent_os/support_server.py` with the local app and scripted model responses in both environments.
+
+**Result:** The follow-up after restarting the app used the first turn's context. Two runs persisted in the same temporary SQLite session. No live provider.
+
 ## 25 December 2026 · Local HTTP checks
 
 Ran in the demo and development environments with fresh temporary state. Invoked each script with Uvicorn startup intercepted, then exercised the FastAPI app in process. Outbound connections were blocked. Provider replies and external clients used fixtures.
