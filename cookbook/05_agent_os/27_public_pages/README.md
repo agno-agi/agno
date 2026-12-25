@@ -1,5 +1,23 @@
 # Public documentation pages
 
+## Try the local servers
+
+From the Agno repository root, activate the demo environment. Run one server
+at a time and stop it with Ctrl+C. The five servers listed below bind to loopback.
+For a module launch with Uvicorn, select the module's `app` with `--factory`.
+Start each lesson from a fresh shell to avoid carrying authentication settings
+from the Control Plane demo into the other lessons.
+These examples accept anonymous input, so use sample data only. Even a local
+server can send data to a provider or accept requests from other local clients.
+
+Set `PAGE_DEMO_DB_URL` explicitly to a dedicated PostgreSQL database for
+`public_control_plane.py`, `public_team.py`, `public_feedback.py` and
+`browser_origins.py`. The first also needs the Control Plane verification key.
+Use `--check` on any of these four or `mcp_domain.py` to build its app without
+serving or calling a model. It checks configuration, leaving database reachability
+and token verification to the running service. Set `OPENAI_API_KEY` for model
+requests, which can incur charges.
+
 ## Public chat with Control Plane access
 
 `public_control_plane.py` combines `authorization=True` with `PublicSurface` on
@@ -9,6 +27,14 @@ one runtime URL. Configure the Control Plane's RS256 public key in
 ```sh
 .venvs/demo/bin/python cookbook/05_agent_os/27_public_pages/public_control_plane.py --check
 .venvs/demo/bin/python cookbook/05_agent_os/27_public_pages/public_control_plane.py
+```
+
+Check discovery and a protected route in a second terminal. Without a token,
+expect Support in the roster and HTTP 401 for the configuration.
+
+```sh
+curl -fsS http://127.0.0.1:7777/agents
+curl -i http://127.0.0.1:7777/config
 ```
 
 Anonymous clients retain the selected chat routes, compact roster and public
@@ -39,8 +65,9 @@ routes and WebSockets.
 
 [public_feedback.py](public_feedback.py) gives an Agent and a native MCP server
 the same `submit_feedback` tool. It validates the message, charges one unit of
-`feedback`, then appends one line to `feedback.jsonl` in the current directory.
-The file is local to the demo. Replicas that use the same PostgreSQL database
+`feedback`, then appends one line to a new `feedback-<id>.jsonl` file in the current directory.
+Startup prints the filename for that process.
+Use sample messages only. The file persists after shutdown. Replicas that use the same PostgreSQL database
 and `PublicSurface.namespace` share counters. Choose a different namespace to
 isolate another application.
 
@@ -83,7 +110,7 @@ Each call consumes the specified cost once, even when several tools run in a
 single chat. Use a configured bucket and an integer cost from 1 to 100.
 The default `feedback` limits are 3 per client and 30 globally per minute,
 10 per client and 500 globally per day. This demo overrides them with minute
-limits only.
+limits of 2 per client and 30 globally, with no daily limits.
 
 Both helpers reuse the identity resolved at admission from the peer address or
 your trusted `PublicSurface.client_id` callback. Unresolved clients share the
@@ -335,7 +362,13 @@ Use the same database prerequisites and `OPENAI_API_KEY`, then run:
 .venvs/demo/bin/python cookbook/05_agent_os/27_public_pages/public_team.py
 ```
 
-Add `--check` to validate the configuration without starting the server.
+From another terminal, compare the selected roster with the private member
+route. Expect `support` in the first response and HTTP 404 in the second.
+
+```sh
+curl -fsS http://127.0.0.1:7777/teams
+curl -i http://127.0.0.1:7777/agents/researcher
+```
 
 Successful public Team runs retain native member tool results, including member
 failure details when the leader recovers. Failed top-level runs use the same
@@ -346,10 +379,15 @@ sanitized errors and output bounds as public Agents.
 `PageFileSystem(knowledge=knowledge)` provides explicit `run_command` and
 `arun_command` methods for `ls`, `tree`, `find`, `cat`, `head`, `tail`, `wc`,
 `rg` and `grep`. Install `agno[pages]`; regex is optional outside this adapter.
-After publishing the demo corpus:
+Use the same `PAGE_DEMO_DB_URL` used by `public_pages.py sync` and keep the
+two files together. Storage setup can prepare database tables. The first two
+commands use no language model. Choose an actual path from the listing for
+`cat`. The last command sends page content to the model and can incur charges.
 
 ```sh
+.venvs/demo/bin/python cookbook/05_agent_os/27_public_pages/page_filesystem.py 'ls /'
 .venvs/demo/bin/python cookbook/05_agent_os/27_public_pages/page_filesystem.py 'cat /introduction'
+.venvs/demo/bin/python cookbook/05_agent_os/27_public_pages/page_filesystem.py --ask 'How do I create an agent with tools?'
 ```
 
 Commands cannot execute processes, expand shell expressions or write files.
@@ -587,6 +625,26 @@ transport keepalives remain separate from page milestones.
 
 ## Dedicated MCP hostname
 
+Run this example without PostgreSQL or model credentials.
+
+```sh
+.venvs/demo/bin/python cookbook/05_agent_os/27_public_pages/mcp_domain.py
+```
+
+In another terminal, inspect the redirect and compare the two server cards.
+The requests stay on loopback even when you supply a different Host header.
+Look for the single `documentation_home` tool in the final response.
+
+```sh
+curl -i -H 'Host: mcp.example.com' http://127.0.0.1:8000/
+curl -fsS -H 'Host: mcp.example.com' http://127.0.0.1:8000/server-card
+curl -fsS http://127.0.0.1:8000/mcp/server-card
+curl -fsS http://127.0.0.1:8000/ -H 'Host: mcp.example.com' \
+  -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  -H 'MCP-Protocol-Version: 2025-03-26' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
+```
+
 `mcp_domain.py` configures `MCPConfig(root_host="mcp.example.com", server_card_url=
 "https://mcp.example.com")`. On that exact Host, `/` and `/server-card` reach the
 same MCP server as `/mcp` and `/mcp/server-card`. The configured hostname joins
@@ -709,6 +767,22 @@ visible. No tool is exposed automatically.
 
 
 ## Browser origins and previews
+
+Start with a dedicated PostgreSQL database and `OPENAI_API_KEY`.
+
+```sh
+.venvs/demo/bin/python cookbook/05_agent_os/27_public_pages/browser_origins.py
+```
+
+Send these from a second terminal. The preview origin can start a paid run.
+The other request should return HTTP 403 before a model call.
+
+```sh
+curl -i http://127.0.0.1:8000/agents/docs/runs \
+  -H 'Origin: https://docs-qa.example.com' -F message=Hello -F stream=false
+curl -i http://127.0.0.1:8000/agents/docs/runs \
+  -H 'Origin: https://other.example.com' -F message=Hello -F stream=false
+```
 
 `browser_origins.py` passes `AgentOS(cors=CORSConfig(...))` with exact browser
 origins plus `origin_regex`, matched against the whole Origin value. In

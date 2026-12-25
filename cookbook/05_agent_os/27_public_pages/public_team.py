@@ -1,49 +1,50 @@
-"""Serve a selected Team publicly; member routes remain private.
-
-Run: .venvs/demo/bin/python cookbook/05_agent_os/27_public_pages/public_team.py
-Requires PAGE_DEMO_DB_URL and OPENAI_API_KEY. Add --check to validate wiring only.
-"""
+"""Publish the support team while keeping its researcher private."""
 
 import argparse
 from os import getenv
 
+import uvicorn
 from agno.agent import Agent
 from agno.db.postgres import PostgresDb
-from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS
 from agno.os.public import PublicSurface
 from agno.team import Team
+from fastapi import FastAPI
 
-# Reuse the member across runs; selecting the Team does not select its members.
-db = PostgresDb(
-    db_url=getenv(
-        "PAGE_DEMO_DB_URL", "postgresql+psycopg://ai:ai@localhost:5532/page_demo"
+
+def app() -> FastAPI:
+    db_url = getenv("PAGE_DEMO_DB_URL")
+    if not db_url:
+        raise SystemExit("Set PAGE_DEMO_DB_URL to a dedicated PostgreSQL database.")
+    db = PostgresDb(db_url=db_url)
+    member = Agent(id="researcher", name="Researcher", model="openai:gpt-6.1-terra")
+    team = Team(
+        id="support",
+        name="Support",
+        members=[member],
+        model="openai:gpt-6.1-terra",
+        db=db,
     )
-)
-member = Agent(
-    id="researcher", name="Researcher", model=OpenAIResponses(id="gpt-5.6-luna")
-)
-team = Team(
-    id="support",
-    name="Support",
-    members=[member],
-    model=OpenAIResponses(id="gpt-5.6-luna"),
-    db=db,
-)
-agent_os = AgentOS(
-    id="public-support", db=db, teams=[team], public=PublicSurface(teams=[team])
-)
-app = agent_os.get_app()
+    agent_os = AgentOS(
+        telemetry=False,
+        id="public-support",
+        db=db,
+        teams=[team],
+        public=PublicSurface(teams=[team]),
+    )
+    return agent_os.get_app()
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--check",
         action="store_true",
-        help="Validate configuration without serving or calling a model",
+        help="Build the app without starting the server.",
     )
     args = parser.parse_args()
+    application = app()
     if args.check:
-        print("Selected Team configuration is valid.")
+        print("Public team: support. Private member: researcher.")
     else:
-        agent_os.serve(app=app)
+        uvicorn.run(application, host="127.0.0.1", port=7777)

@@ -616,3 +616,67 @@ Example command `.venvs/demo/bin/python cookbook/05_agent_os/27_public_pages/pub
 **Result:** A partial sync exited before follow-up reads. A complete sync listed pages. The 12 focused tests passed, including progress delivery and cancellation. No pages were fetched, embedded or pruned.
 
 ---
+
+## Local verification, 2026-12-25
+
+Passed in both development and demo Python with network and process launches blocked. In-process ASGI requests used temporary SQLite sessions, a generated test JWT key, simulated quota decisions and synthetic model responses. No PostgreSQL admission, hosted Control Plane, external page storage or live model was exercised.
+
+### browser_origins.py
+
+**Status:** PASS (offline)
+
+**Description:** Restrict public runs to exact and matching preview browser origins.
+
+**Result:** Two exact origins and one matching preview returned HTTP 200 with the expected CORS header. An unlisted suffix returned HTTP 403 before model invocation.
+
+---
+
+### mcp_domain.py
+
+**Status:** PASS (offline)
+
+**Description:** Check dedicated hostname and native MCP routes.
+
+**Result:** The dedicated root redirected a browser request to the server card. Both cards matched, both tool catalogs exposed only documentation_home and both tool calls returned the sample URL.
+
+---
+
+### page_filesystem.py
+
+**Status:** PASS (offline)
+
+**Description:** Use the real PageFileSystem adapter with a synthetic published page.
+
+**Result:** The default listing and cat read the fixture without a model. The --ask path invoked query_pages and returned an answer with the page path. Missing model credentials were rejected.
+
+---
+
+### public_control_plane.py
+
+**Status:** PASS (offline)
+
+**Description:** Separate public chat and MCP discovery from authenticated workflow execution.
+
+**Result:** The public roster listed Support, MCP listed only service_description, and missing or invalid credentials returned 401 on configuration. A limited token received 403 and a local admin token received 200. Scoped workflow access reported the missing title.
+
+---
+
+### public_feedback.py
+
+**Status:** PASS (offline)
+
+**Description:** Share the feedback limit between MCP and chat.
+
+**Result:** An invalid sample consumed no feedback quota. One admitted MCP call and one chat tool call wrote two lines to a temporary file. A third valid submission received a retry time. Checked both configured thresholds with simulated admission.
+
+---
+
+### public_team.py
+
+**Status:** PASS (offline)
+
+**Description:** Keep team members out of the public roster and run routes.
+
+**Result:** The support team accepted a simulated run. The agent roster was empty and direct researcher detail and run requests returned HTTP 404.
+
+---
