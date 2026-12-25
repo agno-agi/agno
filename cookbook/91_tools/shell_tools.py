@@ -1,51 +1,57 @@
-"""
-Shell Tools
-=============================
+"""Approve or decline a fixed directory listing in a temporary folder."""
 
-Demonstrates shell tools.
-
-``run_shell_command`` executes an arbitrary command on the host OS. Under prompt
-injection that makes the agent an RCE sink, so this example gates the tool behind
-human-in-the-loop confirmation using the toolkit's ``requires_confirmation_tools``.
-"""
+from os import getenv
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
+from agno.db.sqlite import SqliteDb
+from agno.tools import tool
 from agno.tools.shell import ShellTools
 
-# ---------------------------------------------------------------------------
-# Create Agent
-#
-# requires_confirmation_tools marks run_shell_command as needing human approval,
-# so the run pauses before any command reaches the host.
-# ---------------------------------------------------------------------------
-agent = Agent(
-    model=OpenAIResponses(id="gpt-5.5"),
-    tools=[ShellTools(requires_confirmation_tools=["run_shell_command"])],
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    run_response = agent.run("List the files in the current directory")
+    if not getenv("OPENAI_API_KEY"):
+        raise SystemExit("Set OPENAI_API_KEY to run the approval example.")
+    with TemporaryDirectory() as folder:
+        Path(folder, "report.txt").write_text("Sample report", encoding="utf-8")
+        shell = ShellTools(base_dir=folder)
 
-    # run_shell_command is gated, so the run pauses for confirmation.
-    if run_response.active_requirements:
-        for requirement in run_response.active_requirements:
-            if requirement.needs_confirmation:
-                tool = requirement.tool_execution
-                print(
-                    f"Confirmation required for '{tool.tool_name}' with args: {tool.tool_args}"
-                )
-                answer = input("Approve? [y/N]: ").strip().lower()
-                if answer == "y":
-                    requirement.confirm()
-                else:
-                    requirement.reject()
+        @tool(requires_confirmation=True)
+        def list_sample_files() -> str:
+            """List file names in the example folder."""
+            listing = shell.run_shell_command(["/bin/ls", "-1"])
+            if listing.startswith("Error:"):
+                raise RuntimeError("The sample directory listing failed.")
+            return listing
 
-        run_response = agent.continue_run(
-            run_response, requirements=run_response.requirements
+        agent = Agent(
+            model="openai:gpt-6.1-terra",
+            db=SqliteDb(db_url="sqlite:///:memory:"),
+            tools=[list_sample_files],
+            tool_call_limit=1,
+            instructions="""\
+Ask to list the sample files once. Report only the returned names.
+If the reader declines, explain that the folder was not listed.
+""",
         )
-
-    print(run_response.content)
+        run = agent.run("What files are in the sample folder?")
+        if not run.is_paused:
+            run.raise_for_status()
+            raise RuntimeError("The agent skipped the approval request.")
+        approved = False
+        for request in run.active_requirements:
+            answer = input("Run /bin/ls -1 in the sample folder? [y/N] ")
+            if answer.strip().lower() == "y":
+                request.confirm()
+                approved = True
+            else:
+                request.reject("The user declined. Do not retry.")
+        run = agent.continue_run(
+            run_id=run.run_id, session_id=run.session_id, requirements=run.requirements
+        )
+        run.raise_for_status()
+        if run.is_paused:
+            raise RuntimeError("Stopped after one approval round.")
+        if approved and (not run.tools or any(t.tool_call_error for t in run.tools)):
+            raise RuntimeError("Could not list the sample files.")
+        print(run.content)

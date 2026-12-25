@@ -1,5 +1,25 @@
 # Antigravity tool checks
 
+### cookbook/91_tools/antigravity/antigravity_agents_crud_tools.py
+
+**Status:** PASS (offline, 2026-12-25)
+
+**Description:** Checked one GET for names, pagination hints, an empty page and failed access with HTTP fixtures. No remote definition was created, changed, run or deleted.
+
+**Result:** Passed in development and demo using temporary state with outgoing connections blocked.
+
+---
+
+### cookbook/91_tools/antigravity/antigravity_tools.py
+
+**Status:** PASS (offline, 2026-12-25)
+
+**Description:** Verified preview mode, missing credentials, the exact delegated task and returned environment ID using HTTP fixtures. An empty reply or failed request stopped the script. No hosted task ran.
+
+**Result:** Passed in development and demo using temporary state with outgoing connections blocked.
+
+---
+
 ### antigravity_snapshot_tools.py
 
 **Status:** PASS (offline, 2026-12-24)

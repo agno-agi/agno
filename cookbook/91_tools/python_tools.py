@@ -1,61 +1,28 @@
-"""
-Python Tools
-=============================
+"""Preview a fixed Fibonacci loop and optionally retrieve its result with PythonTools."""
 
-Demonstrates python tools.
-"""
+from argparse import ArgumentParser
 
-from pathlib import Path
-
-from agno.agent import Agent
 from agno.tools.python import PythonTools
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-
-# Example 1: All functions available (default behavior)
-agent_all = Agent(
-    name="Python Agent - All Functions",
-    tools=[PythonTools(base_dir=Path("tmp/python"))],
-    instructions=["You have access to all Python execution capabilities."],
-    markdown=True,
-)
-
-# Example 2: Include specific functions only
-agent_specific = Agent(
-    name="Python Agent - Specific Functions",
-    tools=[
-        PythonTools(
-            base_dir=Path("tmp/python"),
-            include_tools=["save_to_file_and_run", "run_python_code"],
-        )
-    ],
-    instructions=["You can only save and run Python code, no package installation."],
-    markdown=True,
-)
-
-# Example 3: Exclude dangerous functions
-agent_safe = Agent(
-    name="Python Agent - Safe Mode",
-    tools=[
-        PythonTools(
-            base_dir=Path("tmp/python"),
-            exclude_tools=["pip_install_package", "uv_pip_install_package"],
-        )
-    ],
-    instructions=["You can run Python code but cannot install packages."],
-    markdown=True,
-)
-
-# Use the default agent for examples
-agent = agent_all
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    agent.print_response(
-        "Write a python script for fibonacci series and display the result till the 10th number"
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--run", action="store_true", help="Run this source in the current process"
     )
+    args = parser.parse_args()
+
+    code = """\
+numbers = [0, 1]
+while len(numbers) < 10:
+    numbers.append(numbers[-2] + numbers[-1])
+"""
+    print(code)
+    if args.run:
+        # Only run trusted source. PythonTools has the permissions of this process.
+        runner = PythonTools(include_tools=["run_python_code"])
+        result = runner.run_python_code(code, variable_to_return="numbers")
+        if not result.startswith("["):
+            raise RuntimeError("The loop did not return the numbers list.")
+        print(result)
+    else:
+        print("Preview only. Review the code before adding --run.")

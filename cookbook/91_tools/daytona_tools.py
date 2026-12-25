@@ -1,50 +1,39 @@
-"""
-‍ Agent with Daytona tools
+"""Preview a numeric JavaScript sort before running it in a new Daytona sandbox."""
 
-This example shows how to use Agno's Daytona integration to run Agent-generated code in a remote, secure sandbox.
+from argparse import ArgumentParser
 
-1. Get your Daytona API key and API URL: https://app.daytona.io/dashboard/keys
-2. Set the API key and API URL as environment variables:
-    export DAYTONA_API_KEY=<your_api_key>
-    export DAYTONA_API_URL=<your_api_url> (optional)
-3. Install the dependencies:
-    uv pip install agno anthropic 'daytona<1'
-"""
-
-from agno.agent import Agent
-from agno.tools.daytona import DaytonaTools
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-
-agent = Agent(
-    name="Coding Agent with Daytona tools",
-    tools=[DaytonaTools()],
-    markdown=True,
-    instructions=[
-        "You are an expert at writing and executing code. You have access to a remote, secure Daytona sandbox.",
-        "Your primary purpose is to:",
-        "1. Write clear, efficient code based on user requests",
-        "2. ALWAYS execute the code in the Daytona sandbox using run_code",
-        "3. Show the actual execution results to the user",
-        "4. Provide explanations of how the code works and what the output means",
-        "Guidelines:",
-        "- NEVER just provide code without executing it",
-        "- Execute all code using the run_code tool to show real results",
-        "- Support Python, JavaScript, and TypeScript execution",
-        "- Use file operations (create_file, read_file) when working with scripts",
-        "- Install missing packages when needed using run_shell_command",
-        "- Always show both the code AND the execution output",
-        "- Handle errors gracefully and explain any issues encountered",
-    ],
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    agent.print_response(
-        "Write JavaScript code to generate 10 random numbers between 1 and 100, sort them in ascending order, and print each number"
-    )
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("--run", action="store_true", help="Create a billable sandbox")
+    args = parser.parse_args()
+    code = """\
+const numbers = [17, 4, 82, 2, 16, 7, 42, 10, 30, 9];
+console.log(numbers.sort((a, b) => a - b).join(", "));
+"""
+    print(code)
+    if args.run:
+        from agno.agent import Agent
+        from agno.tools.daytona import DaytonaTools
+        from daytona import CodeLanguage
+
+        runner = DaytonaTools(
+            sandbox_language=CodeLanguage.JAVASCRIPT,
+            sandbox_public=False,
+            verify_ssl=True,
+            auto_stop_interval=5,
+            auto_create_sandbox=False,
+            include_tools=["run_code"],
+        )
+        agent = Agent(session_state={})
+        output = runner.run_code(agent=agent, code=code)
+        if agent.session_state:
+            print(
+                "Review this sandbox in Daytona:", agent.session_state.get("sandbox_id")
+            )
+        if not output or output.strip() != "2, 4, 7, 9, 10, 16, 17, 30, 42, 82":
+            raise RuntimeError("Daytona did not return the sorted numbers.")
+        print(output)
+    else:
+        print(
+            "Preview only. Add --run to create a sandbox. It can remain after stopping."
+        )
