@@ -69,3 +69,67 @@
 **Result:** "The task asks: Which quarter should the sales report cover?"; with `Q2` the workflow returned the Q2 summary: revenue $4.2M, up 8% quarter over quarter, top region EMEA.
 
 ---
+
+## Background tasks, 25 December 2026
+
+Checked in the development and demo interpreters with isolated temporary state, scripted model responses and the real local server over an in-memory FastMCP transport. All imports and missing-key paths passed. No network access, subprocess startup or live model calls. Both runs used FastMCP and FastMCP Tasks 4.2.11, supplied to demo from a temporary dependency directory. Separate direct tool probes observed server cancellation on timeout and on caller cancellation.
+
+### agent.py
+
+**Status:** PASS (offline)
+
+**Description:** Ran `python cookbook/91_tools/mcp/tasks/agent.py` through an agent with task polling.
+
+**Result:** The 20-second report completed across multiple polls with a 10-second request limit. Skipped calls and tool errors stopped the example.
+
+---
+
+### task_with_input.py
+
+**Status:** PASS (offline)
+
+**Description:** Ran `python cookbook/91_tools/mcp/tasks/task_with_input.py` through an agent with task polling.
+
+**Result:** The handler retried invalid input, accepted Q3 and resumed through tasks/update for the full 15-second report. Declining returned no report. Skipped calls and tool errors stopped the example.
+
+---
+
+### team_agent.py
+
+**Status:** PASS (offline)
+
+**Description:** Ran `python cookbook/91_tools/mcp/tasks/team_agent.py` through a delegated team member with task polling.
+
+**Result:** The 20-second report completed across multiple polls with a 10-second request limit. Skipped calls and tool errors stopped the example.
+
+---
+
+### team_task_with_input.py
+
+**Status:** PASS (offline)
+
+**Description:** Ran `python cookbook/91_tools/mcp/tasks/team_task_with_input.py` through a delegated team member with task polling.
+
+**Result:** The handler retried invalid input, accepted Q3 and resumed through tasks/update for the full 15-second report. Declining returned no report. Skipped calls and tool errors stopped the example.
+
+---
+
+### workflow_agent.py
+
+**Status:** PASS (offline)
+
+**Description:** Ran `python cookbook/91_tools/mcp/tasks/workflow_agent.py` through a workflow step with task polling.
+
+**Result:** The 20-second report completed across multiple polls with a 10-second request limit. Skipped calls and tool errors stopped the example.
+
+---
+
+### workflow_task_with_input.py
+
+**Status:** PASS (offline)
+
+**Description:** Ran `python cookbook/91_tools/mcp/tasks/workflow_task_with_input.py` through a workflow step with task polling.
+
+**Result:** The handler retried invalid input, accepted Q3 and resumed through tasks/update for the full 15-second report. Declining returned no report. Skipped calls and tool errors stopped the example.
+
+---

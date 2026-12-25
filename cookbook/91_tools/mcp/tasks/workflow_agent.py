@@ -1,65 +1,56 @@
-"""
-MCP Tasks in a Workflow
-=============================
-
-Wait for a slow MCP tool that the server runs as a task, when the tool belongs
-to the agent of a workflow step.
-
-The step's agent calls generate_report, which runs as a task. With
-enable_tasks=True the call is awaited for up to task_timeout_seconds, while
-timeout_seconds still bounds ordinary requests. Cancelling the workflow's run
-cancels the task on the server too.
-
-Tasks exist only on the 2026-07-28 protocol: enable_tasks=True uses protocol_mode="auto" for you.
-
-Requires: pip install 'agno[mcp-tasks]'
-"""
+"""Run a report in a workflow step using a background MCP task."""
 
 import asyncio
+import os
 import sys
 from pathlib import Path
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
+from agno.run.agent import RunOutput
 from agno.tools.mcp import MCPTools
 from agno.workflow import Step, Workflow
-
-SERVER = Path(__file__).parent / "server.py"
-
-# ---------------------------------------------------------------------------
-# Create Workflow
-# ---------------------------------------------------------------------------
+from mcp import StdioServerParameters
 
 
-async def run_workflow(message: str) -> None:
+async def main() -> None:
+    server = StdioServerParameters(
+        command=sys.executable,
+        args=[str(Path(__file__).with_name("server.py").resolve())],
+    )
     async with MCPTools(
-        command=f"{sys.executable} {SERVER}",
+        transport="stdio",
+        server_params=server,
         enable_tasks=True,
-        # Only this example's tool: quarterly_report asks for input, which needs an elicitation_handler
         include_tools=["generate_report"],
-        # The report takes about 20s: longer than a request, shorter than the task limit
         timeout_seconds=10,
         task_timeout_seconds=120,
-    ) as report_tools:
+    ) as reports:
+        if not reports.functions:
+            raise SystemExit("Report tool unavailable. Check the MCP task server.")
         analyst = Agent(
             name="Report Analyst",
-            role="Generates reports with the generate_report tool",
-            model=OpenAIResponses(id="gpt-5.6-luna"),
-            instructions="Generate the report with generate_report, then summarize it.",
-            markdown=True,
-            tools=[report_tools],
+            model="openai:gpt-6.1-terra",
+            tools=[reports],
+            tool_call_limit=1,
+            instructions="""\
+Call generate_report once. Summarize the sample data in one sentence.
+Include the reported change in demand and its main driver.""",
         )
         workflow = Workflow(
             name="Report Workflow", steps=[Step(name="Report", agent=analyst)]
         )
-        await workflow.aprint_response(message, stream=True)
+        result = await workflow.arun("Generate a report on cloud storage demand.")
+        result.raise_for_status(expected_steps=["Report"])
+        runs = result.step_executor_runs
+        if not runs or not isinstance(runs[0], RunOutput):
+            raise SystemExit("Missing analyst run.")
+        report = runs[0]
+        if not report.tools or any(call.tool_call_error for call in report.tools):
+            raise SystemExit("The report task failed or was skipped.")
+        print(result.content)
 
-
-# ---------------------------------------------------------------------------
-# Run Workflow
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    asyncio.run(
-        run_workflow("Generate a report on cloud storage demand and summarize it.")
-    )
+    if not os.getenv("OPENAI_API_KEY"):
+        raise SystemExit("Set OPENAI_API_KEY first.")
+    asyncio.run(main())

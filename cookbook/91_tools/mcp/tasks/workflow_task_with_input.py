@@ -1,89 +1,73 @@
-"""
-MCP Task With User Input in a Workflow
-=============================
-
-A workflow step's task stops to ask the user a question, then carries on.
-
-The step's agent calls quarterly_report, which runs as a task. Before it starts,
-the task asks which quarter to cover. MCPTools passes the question to
-elicitation_handler, sends the answer back to the task, and keeps waiting until
-the report is ready. Nothing pauses: the step's call waits for the answer.
-
-Requires: pip install 'agno[mcp-tasks]'
-"""
+"""Run a report in a workflow step and answer the task’s question in the terminal."""
 
 import asyncio
+import os
 import sys
 from pathlib import Path
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
+from agno.run.agent import RunOutput
 from agno.tools.mcp import MCPTools
 from agno.workflow import Step, Workflow
 from fastmcp.client.elicitation import ElicitResult
+from mcp import StdioServerParameters
 from mcp_types import ElicitRequestFormParams
-
-SERVER = Path(__file__).parent / "server.py"
-
-# ---------------------------------------------------------------------------
-# Elicitation Handler
-# ---------------------------------------------------------------------------
 
 
 def ask_user(message, response_type, params, context):
-    """Ask on the console for each field the task requested."""
-    # A URL elicitation sends the user to a page and has no form to fill in
+    """Accept a quarter or decline the request."""
     if not isinstance(params, ElicitRequestFormParams):
         return ElicitResult(action="decline")
-    print(f"\nThe task asks: {message}")
-    answers = {}
-    for field, spec in params.requested_schema.get("properties", {}).items():
-        choices = spec.get("enum")
-        hint = f" ({'/'.join(choices)})" if choices else ""
-        while True:
-            value = input(f"  {field}{hint}, leave empty to decline: ").strip()
-            if not value:
-                return ElicitResult(action="decline")
-            if choices and value not in choices:
-                print(f"  Please choose one of {', '.join(choices)}.")
-                continue
-            answers[field] = value
-            break
-    return answers
+    print(message)
+    while True:
+        quarter = input("Q1, Q2, Q3 or Q4 (Enter to decline): ").strip().upper()
+        if not quarter:
+            return ElicitResult(action="decline")
+        if quarter in {"Q1", "Q2", "Q3", "Q4"}:
+            return {"quarter": quarter}
+        print("Choose a quarter from Q1 to Q4.")
 
 
-# ---------------------------------------------------------------------------
-# Create Workflow
-# ---------------------------------------------------------------------------
-
-
-async def run_workflow(message: str) -> None:
+async def main() -> None:
+    server = StdioServerParameters(
+        command=sys.executable,
+        args=[str(Path(__file__).with_name("server.py").resolve())],
+    )
     async with MCPTools(
-        command=f"{sys.executable} {SERVER}",
+        transport="stdio",
+        server_params=server,
         enable_tasks=True,
-        # Only this example's tool, so the model cannot skip the question by picking generate_report
         include_tools=["quarterly_report"],
         elicitation_handler=ask_user,
+        timeout_seconds=10,
         task_timeout_seconds=300,
-    ) as report_tools:
+    ) as reports:
+        if not reports.functions:
+            raise SystemExit("Report tool unavailable. Check the MCP task server.")
         analyst = Agent(
             name="Sales Analyst",
-            role="Fetches sales reports with the quarterly_report tool",
-            model=OpenAIResponses(id="gpt-5.6-luna"),
-            instructions="Fetch the report with quarterly_report, then summarize it.",
-            tools=[report_tools],
+            model="openai:gpt-6.1-terra",
+            tools=[reports],
+            tool_call_limit=1,
+            instructions="""\
+Call quarterly_report once. Summarize the sample data in one sentence.
+If the user declines, say no report was generated.""",
         )
         workflow = Workflow(
-            name="Sales Workflow", steps=[Step(name="Report", agent=analyst)]
+            name="Report Workflow", steps=[Step(name="Report", agent=analyst)]
         )
-        # aprint_response's live display redraws over the input() prompt
-        response = await workflow.arun(message)
-        print(response.content)
+        result = await workflow.arun("Get the quarterly sales report.")
+        result.raise_for_status(expected_steps=["Report"])
+        runs = result.step_executor_runs
+        if not runs or not isinstance(runs[0], RunOutput):
+            raise SystemExit("Missing analyst run.")
+        report = runs[0]
+        if not report.tools or any(call.tool_call_error for call in report.tools):
+            raise SystemExit("The report task failed or was skipped.")
+        print(result.content)
 
-
-# ---------------------------------------------------------------------------
-# Run Workflow
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    asyncio.run(run_workflow("Get me the quarterly sales report and summarize it."))
+    if not os.getenv("OPENAI_API_KEY"):
+        raise SystemExit("Set OPENAI_API_KEY first.")
+    asyncio.run(main())

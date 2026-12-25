@@ -30,16 +30,30 @@ Notes:
 - Not supported with a caller-supplied `session`.
 - Importing `fastmcp-tasks` makes every plain fastmcp `Client` in the process advertise tasks. `MCPTools` without `enable_tasks` is not affected.
 
-## Run
+## Run a report
+
+Install the task extension and the OpenAI client. Use compatible FastMCP and FastMCP Tasks versions in the same environment. The examples were checked with both at 4.2.11. Set `OPENAI_API_KEY` for the model. These run local tools with sample data and can incur model charges.
 
 ```bash
-pip install 'agno[mcp-tasks]'
+uv pip install "agno[mcp-tasks]" openai
 python cookbook/91_tools/mcp/tasks/agent.py
-python cookbook/91_tools/mcp/tasks/task_with_input.py
-python cookbook/91_tools/mcp/tasks/team_agent.py
-python cookbook/91_tools/mcp/tasks/team_task_with_input.py
-python cookbook/91_tools/mcp/tasks/workflow_agent.py
-python cookbook/91_tools/mcp/tasks/workflow_task_with_input.py
 ```
 
-Requires `OPENAI_API_KEY`. The server is started by `agent.py`; do not run it separately.
+Each client starts its own copy of [server.py](server.py) over stdio. Keep it next to the client. The report takes about 20 seconds, longer than the 10-second limit on a single poll. Look for the sample 12% increase in demand and the customer segment behind it.
+
+Use the following commands from the repository root to try the same tool as a team member or a workflow step.
+
+```bash
+python cookbook/91_tools/mcp/tasks/team_agent.py
+python cookbook/91_tools/mcp/tasks/workflow_agent.py
+```
+
+## Answer a task in the terminal
+
+Choose one client. When prompted, type `Q3` and wait about 15 seconds for the sales figures. Try pressing Enter at the prompt to decline. The tool should return without producing a report. The input handler answers the running task directly. For forms that pause a run until the user returns, see [elicitation](../elicitation/README.md).
+
+```bash
+python cookbook/91_tools/mcp/tasks/task_with_input.py
+python cookbook/91_tools/mcp/tasks/team_task_with_input.py
+python cookbook/91_tools/mcp/tasks/workflow_task_with_input.py
+```
