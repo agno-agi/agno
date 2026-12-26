@@ -1,0 +1,106 @@
+# Build a Knowledge Agent from a website
+
+Give Agno a URL and describe what your agent should know.
+
+```python
+report = knowledge.ingest(
+    url="https://docs.agno.com",
+    max_pages=25,
+    instructions="Focus on building agents, tools and knowledge bases.",
+    model="openai:gpt-6.1-terra",
+)
+```
+
+On a live run, Agno discovered 4,163 documentation pages, chose 25 and indexed all 25. Your agent can search those pages immediately. Give it a new topic later and it will add pages without removing the ones you already loaded.
+
+The examples store the page catalog in SQLite and searchable chunks in LanceDB under `tmp/`. Run all commands from this directory so each process opens the same files.
+
+## Try the three-file example
+
+Use Python 3.12 and an OpenAI API key. These examples make paid requests.
+
+```bash
+uv venv --python 3.12
+source .venv/bin/activate
+uv pip install -U "agno[os,openai,mcp,lancedb,website]"
+export OPENAI_API_KEY=your_api_key
+
+python knowledge.py
+python knowledge_agent.py
+uvicorn server:app --port 7777
+```
+
+When testing a source checkout before publication, replace the install command with `uv pip install -e ../../../libs/agnoctl -e "../../../libs/agno[os,openai,mcp,lancedb,website]"`.
+
+1. [knowledge.py](knowledge.py) creates the collection. It discovers pages, selects up to 25 about agents, tools and knowledge, then chunks and embeds them.
+2. [knowledge_agent.py](knowledge_agent.py) searches the saved pages and cites them. Try asking how to build your first agent.
+3. [server.py](server.py) runs both agents. Only Super Agent receives the management toolkit. Keep this unauthenticated example on localhost. Configure authentication and restrict management access before deploying.
+
+Open [the local API](http://localhost:7777/docs) or ask Super Agent to fill a gap from a second terminal.
+
+```bash
+curl -s http://localhost:7777/teams/superagent/runs \
+  -F 'message=Load up to 5 pages from https://docs.agno.com about human approval. Tell me which pages failed.' \
+  -F 'stream=false'
+```
+
+Then try “Which documentation pages are indexed?” or “Refresh the page about human approval.” Super Agent can use `list_content` to see each page's `refresh_url` and `last_error`, then call `ingest_url` with that URL and `max_pages=1`.
+
+## Try one example at a time
+
+Each script imports the collection from `knowledge.py`. Importing it never starts an ingestion.
+
+| Run | What to look for |
+| --- | --- |
+| `python 01_documentation.py` | Discover documentation and rank it locally with the default 25-page budget. |
+| `python 02_product.py` | Add five pages from the product site. |
+| `python 03_representative.py` | Ask a model to choose ten useful pages from a large index. |
+| `python 04_by_topic.py` | Add team and workflow examples without removing existing pages. |
+| `python 05_single_page.py` | Read one Markdown URL directly. |
+| `python 06_refresh.py` | Run asynchronous ingestion twice and inspect unchanged pages. |
+
+## Selection and cost
+
+`knowledge.ingest()` and `await knowledge.aingest()` return an `IngestionReport`. Inspect `sources`, `discovered`, `selection`, `selected`, `indexed`, `updated`, `skipped`, `failed`, `warnings` and `seconds`. Pass `on_progress=print` for interactive progress.
+
+- The default budget is 25 pages. Set `max_pages` from 1 to 100. A budget of 1 skips discovery and reads one page. Existing `insert()` calls with a configured reader still work. In a notebook with in-memory SQLite, use `await knowledge.aingest(...)` to stay on the same connection.
+- A section URL like `https://docs.agno.com/teams` selects from that section. If the index lists only child pages, Agno skips the unlisted landing page. Start at the site root for site-wide discovery. An explicit sitemap or Markdown index selects from its entries.
+- Agno reads up to 16 indexes, follows nested indexes up to three levels and considers up to 10,000 candidates. If the indexes list only the starting page or no pages, Agno checks that page for navigation links within the requested section. Local ranking favors setup, concepts, examples and a mix of sections. Instructions without a model add keyword matches.
+- With a model, Agno asks for a selection when the site exceeds the budget or you supply a goal. The model sees instructions and metadata for up to 160 candidates. A focused selection can return fewer pages than the budget. If the model finds no matches, you get a warning and no pages are embedded. Check `warnings` for invalid selections and ranking fallbacks.
+- The default OpenAI client retries a transient error once. If you set `max_embedding_retries` on Knowledge, that policy handles retries instead. An exhausted rate limit or authentication failure stops further embedding. The report includes remaining pages without creating failed catalog entries for pages that never reached the embedder.
+- The configured embedder receives selected new or changed chunks. The default uses OpenAI. A page can produce multiple chunks. Pages over 64,000 characters or 32 chunks fail individually.
+- `KnowledgeManagementTools(knowledge=knowledge, intelligent=True)` enables local selection. Passing `model` opts into model selection. In either case the toolkit's `max_pages` caps each request. Without either option the existing sitemap tool keeps its original behavior and can reconcile removed pages.
+
+### Using an OpenAI-compatible gateway
+
+For ingestion and search, configure `OpenAIEmbedder` with your gateway’s `base_url` and `api_key`, or supply its synchronous `openai_client`. If you supply both clients, `ingest()` uses the sync client and `aingest()` uses the async client.
+
+With only an `async_client`, use `await knowledge.aingest(...)` on the same event loop as the client. LanceDB, PgVector, Chroma and Qdrant support this for ingestion. Search can still use a synchronous client, even through `asearch()`. Without a sync gateway configuration, queries may go to the default provider or return no results.
+
+## Sources and refreshes
+
+The default fetcher connects directly to public HTTP(S) sites on standard ports. It accepts uncompressed responses up to 2 MiB, rejects embedded credentials and query strings and keeps redirects on the same origin. A redirect to an unrelated page or a password form in the main HTML content fails the refresh and preserves the previous copy. When an index advertises a Markdown version of a rendered page, Agno prefers Markdown and cites the rendered page. Once an index links the two URLs, refreshing either one updates the same page. During discovery, a missing Markdown export (HTTP 404 or 410) falls back to the rendered page. With `max_pages=1`, the URL in the report reuses the saved source, so refreshing a Markdown page won’t switch it to HTML. An explicit `.md`, trailing slash or `/index.html` URL is fetched as written. A standalone Markdown URL keeps its own identity. Only the starting hostname is allowed by default. To follow links to a documentation subdomain, pass both hosts in `allowed_hosts=["www.example.com", "docs.example.com"]` or start at the docs URL.
+
+External extraction is optional. An explicit `page_fetcher=ParallelPageFetcher()` from `agno.knowledge.reader.page_fetcher` can send selected URLs to Parallel through its API or keyless MCP service. A custom fetcher controls its own requests, redirects and fallback behavior.
+
+To retry a failed import, pass the URL from `report.failed` with `max_pages=1`. Agno keeps the original download URL and citation even if the first download failed.
+
+Repeat the call to refresh the selected pages. A new selection may differ from the last one. To refresh a particular page, pass its URL from the report with `max_pages=1`. Each page has a stable identity scoped to the knowledge name and owner. Omit `user_id` for shared content. Use `scope="user"` on the toolkit for per-user writes. Keep the collection name and storage configuration stable.
+
+SQLite with LanceDB and PostgreSQL with PgVector support replacing a page's vectors in one commit. A failed download or embedding leaves the prior version available. The catalog is saved separately. With these two storage combinations, rerun ingestion after an interrupted write.
+
+Other stores can add and skip unchanged pages. Agno refuses to replace a changed page, including a change to its citation URL alone, unless the store supports safe replacement. LightRAG does not support this API.
+
+You can also use the AgentOS `POST /knowledge/content/{content_id}/refresh` endpoint. It fetches the recorded page directly from its original host and preserves its owner. HTTP 202 acknowledges the request. During refresh the last published version stays available. Check the status endpoint’s `status_message` for the most recent error. Pages loaded with a custom fetcher require that fetcher on refresh. AgentOS leaves them intact and asks you to call `ingest()` again with `page_fetcher`. Refreshing a page preserves its edited name, description and metadata.
+
+Ingestion never prunes other pages. For a complete synchronized Markdown site with managed PostgreSQL storage, see [DocsKnowledge](../06_docs_knowledge/README.md).
+
+## Recover an interrupted first insert in Chroma
+
+If Chroma saved the vectors before the catalog write failed, the page may still appear in search even though its catalog status is `failed`. A retry can report `cannot safely replace an existing page`.
+
+1. Confirm you can still fetch the source. Removing the page deletes its searchable copy.
+2. Find the failed row in `knowledge.get_content()` and verify its source URL and owner.
+3. Call `knowledge.remove_content_by_id(row.id)` for that row only. If it returns `True`, run `knowledge.ingest(url=url, max_pages=1)` with the original URL and fetcher.
+
+For a user-owned page, pass the same `user_id` to all three calls. Keep the rest of the collection intact.

@@ -6,6 +6,7 @@ name retain the original hostname, as in the documentation page fetcher.
 
 import asyncio
 import ipaddress
+import re
 import socket
 from concurrent.futures import ThreadPoolExecutor
 from typing import Tuple
@@ -14,6 +15,14 @@ from urllib.parse import urljoin, urlsplit
 import httpx
 
 _DNS_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="public-page-dns")
+
+
+class PublicFetchError(ValueError):
+    """A transport diagnostic safe to show to the caller."""
+
+
+class PublicRedirectError(PublicFetchError):
+    """The destination is outside the configured origin."""
 
 
 async def _resolve(host: str, port: int):
@@ -35,13 +44,13 @@ def public_url(url: str):
         raise ValueError("Website Sources require a public HTTP(S) URL on a standard port")
     host = parts.hostname.rstrip(".").lower()
     if host == "localhost" or host.endswith((".localhost", ".local", ".internal")):
-        raise ValueError("Website Sources cannot read private network addresses")
+        raise PublicFetchError("Website Sources cannot read private network addresses")
     try:
         address = ipaddress.ip_address(host)
     except ValueError:
         return parts
     if not address.is_global:
-        raise ValueError("Website Sources cannot read private network addresses")
+        raise PublicFetchError("Website Sources cannot read private network addresses")
     return parts
 
 
@@ -52,11 +61,16 @@ async def _fetch(url: str, max_bytes: int) -> Tuple[str, bytes]:
         for _ in range(4):
             parts = public_url(current)
             if (parts.scheme, parts.hostname, parts.port) != (origin.scheme, origin.hostname, origin.port):
-                raise ValueError("Website Source redirects must stay on the configured origin")
+                # Never expose redirect credentials, paths, query strings or fragments.
+                host = parts.hostname or ""
+                destination = (
+                    f"{parts.scheme}://{host}" if re.fullmatch(r"[a-z0-9.-]{1,253}", host) else "another origin"
+                )
+                raise PublicRedirectError(f"This site redirects to {destination}. Use the final public URL directly.")
             addresses = await _resolve(parts.hostname, parts.port or (443 if parts.scheme == "https" else 80))
             ips = [str(item[4][0]) for item in addresses]
             if not ips or any(not ipaddress.ip_address(ip).is_global for ip in ips):
-                raise ValueError("Website Sources cannot read private network addresses")
+                raise PublicFetchError("Website Sources cannot read private network addresses")
             # Never resolve the hostname a second time when establishing the connection.
             address = ips[0]
             authority = "[" + address + "]" if ":" in address else address
@@ -64,7 +78,11 @@ async def _fetch(url: str, max_bytes: int) -> Tuple[str, bytes]:
             async with client.stream(
                 "GET",
                 pinned,
-                headers={"Host": parts.netloc, "Accept-Encoding": "identity"},
+                headers={
+                    "Host": parts.netloc,
+                    "Accept-Encoding": "identity",
+                    "User-Agent": "Agno/website-ingestion (+https://github.com/agno-agi/agno)",
+                },
                 extensions={"sni_hostname": parts.hostname},
             ) as response:
                 if response.is_redirect:
@@ -72,17 +90,17 @@ async def _fetch(url: str, max_bytes: int) -> Tuple[str, bytes]:
                     continue
                 response.raise_for_status()
                 if response.headers.get("content-encoding", "identity").lower() != "identity":
-                    raise ValueError("Website Source must provide uncompressed content")
+                    raise PublicFetchError("Website Source must provide uncompressed content")
                 length = response.headers.get("content-length")
                 if length is not None and int(length) > max_bytes:
-                    raise ValueError("Website Source exceeds the download limit")
+                    raise PublicFetchError("Website Source exceeds the download limit")
                 body = bytearray()
                 async for chunk in response.aiter_raw():
                     if len(body) + len(chunk) > max_bytes:
-                        raise ValueError("Website Source exceeds the download limit")
+                        raise PublicFetchError("Website Source exceeds the download limit")
                     body.extend(chunk)
                 return current, bytes(body)
-    raise ValueError("Website Source has too many redirects")
+    raise PublicFetchError("Website Source has too many redirects")
 
 
 async def afetch_public_page(url: str, max_bytes: int = 4 * 1024 * 1024, deadline: float = 30) -> Tuple[str, bytes]:

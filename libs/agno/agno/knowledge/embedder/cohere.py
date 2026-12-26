@@ -26,6 +26,7 @@ class CohereEmbedder(Embedder):
     api_key: Optional[str] = None
     request_params: Optional[Dict[str, Any]] = None
     client_params: Optional[Dict[str, Any]] = None
+    _client_fields = ("cohere_client", "async_client")
     cohere_client: Optional[CohereClient] = None
     async_client: Optional[AsyncCohereClient] = None
     exponential_backoff: bool = False  # Enable exponential backoff on rate limits
@@ -40,6 +41,7 @@ class CohereEmbedder(Embedder):
         if self.client_params:
             client_params.update(self.client_params)
         self.cohere_client = CohereClient(**client_params)
+        self._default_client = self.cohere_client
         return self.cohere_client
 
     @property
@@ -53,6 +55,7 @@ class CohereEmbedder(Embedder):
         if self.client_params:
             params.update(self.client_params)
         self.async_client = AsyncCohereClient(**params)
+        self._default_async_client = self.async_client
         return self.async_client
 
     def response(self, text: str) -> Union[EmbeddingsFloatsEmbedResponse, EmbeddingsByTypeEmbedResponse]:

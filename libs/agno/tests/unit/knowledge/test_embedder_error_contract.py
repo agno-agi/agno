@@ -9,7 +9,7 @@ one that returns a well-formed but empty response.
 import asyncio
 import importlib
 import inspect
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -164,10 +164,11 @@ class TestEmptyResponseIsNotAnError:
 class TestBatchFallbackKeepsGoodChunks:
     """One bad text must not discard the chunks that embedded successfully."""
 
-    def _embedder(self, bad_marker="OVERSIZED"):
+    def _embedder(self, azure=False, bad_marker="OVERSIZED"):
+        from agno.knowledge.embedder.azure_openai import AzureOpenAIEmbedder
         from agno.knowledge.embedder.openai import OpenAIEmbedder
 
-        embedder = OpenAIEmbedder(id="text-embedding-3-small", api_key="test", enable_batch=True, batch_size=10)
+        embedder = (AzureOpenAIEmbedder if azure else OpenAIEmbedder)(api_key="test", enable_batch=True, batch_size=10)
 
         async def one_at_a_time(text):
             if bad_marker in text:
@@ -186,8 +187,9 @@ class TestBatchFallbackKeepsGoodChunks:
         return embedder
 
     @pytest.mark.asyncio
-    async def test_one_oversized_chunk_does_not_discard_the_batch(self):
-        embedder = self._embedder()
+    @pytest.mark.parametrize("azure", [False, True])
+    async def test_one_oversized_chunk_does_not_discard_the_batch(self, azure):
+        embedder = self._embedder(azure)
         texts = ["fine one", "fine two", "OVERSIZED", "fine three"]
 
         embeddings, _ = await embedder.async_get_embeddings_batch_and_usage(texts)
@@ -205,6 +207,35 @@ class TestBatchFallbackKeepsGoodChunks:
             await embedder.async_get_embeddings_batch_and_usage(["a", "b"])
 
         assert "All 2 chunks failed" in str(excinfo.value)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("azure", [False, True])
+    async def test_short_response_preserves_positions_across_batches(self, azure):
+        embedder = self._embedder(azure)
+        embedder.batch_size = 2
+
+        def response(value):
+            return MagicMock(data=[MagicMock(embedding=[value])], usage=None)
+
+        embedder.async_client.embeddings.create = AsyncMock(side_effect=[response(1.0), response(3.0)])
+        vectors, usage = await embedder.async_get_embeddings_batch_and_usage(["a", "b", "c"])
+        assert vectors == [[1.0], [], [3.0]]
+        assert usage == [None, None, None]
+
+
+def _batch_source(module_path):
+    try:
+        module = importlib.import_module(module_path)
+    except ImportError as e:
+        pytest.skip(f"{module_path} unavailable: {e}")
+
+    source = inspect.getsource(module)
+    if "batch_and_usage" not in source:
+        pytest.skip(f"{module_path} has no batch path")
+    # OpenAI and Azure delegate to the same batch implementation.
+    if hasattr(module, "_aembed_batches"):
+        return inspect.getsource(module._aembed_batches)
+    return source
 
 
 class TestEveryBatchingEmbedderKeepsGoodChunks:
@@ -227,14 +258,7 @@ class TestEveryBatchingEmbedderKeepsGoodChunks:
     @pytest.mark.parametrize("module_path", BATCHING, ids=[m.rsplit(".", 1)[-1] for m in BATCHING])
     def test_batch_fallback_uses_the_shared_helper(self, module_path):
         """The per-text fallback must collect failures rather than abort on the first."""
-        try:
-            module = importlib.import_module(module_path)
-        except ImportError as e:
-            pytest.skip(f"{module_path} unavailable: {e}")
-
-        source = inspect.getsource(module)
-        if "batch_and_usage" not in source:
-            pytest.skip(f"{module_path} has no batch path")
+        source = _batch_source(module_path)
 
         assert "aembed_texts_individually" in source, (
             f"{module_path} falls back per text without the shared helper, so the first "
@@ -264,14 +288,7 @@ class TestShortBatchKeepsPositions:
         ids=lambda m: m.rsplit(".", 1)[-1],
     )
     def test_batch_extraction_is_padded(self, module_path):
-        try:
-            module = importlib.import_module(module_path)
-        except ImportError as e:
-            pytest.skip(f"{module_path} unavailable: {e}")
-
-        source = inspect.getsource(module)
-        if "batch_and_usage" not in source:
-            pytest.skip(f"{module_path} has no batch path")
+        source = _batch_source(module_path)
 
         assert "pad_batch_embeddings" in source, (
             f"{module_path} builds batch embeddings without padding, so a short response "

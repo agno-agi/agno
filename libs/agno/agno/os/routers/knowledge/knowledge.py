@@ -860,6 +860,24 @@ def attach_routes(router: APIRouter, knowledge_instances: List[Union[Knowledge, 
         if not isinstance(source_url, str) or not source_url:
             raise HTTPException(status_code=400, detail="Content has no source URL to refresh from")
 
+        if get_agno_metadata(existing.metadata, "source_type") == "website_ingest":
+            from agno.knowledge._ingest_storage import PageStorageError, page_id, refresh_url
+
+            if page_id(knowledge, source_url, existing.user_id) != content_id:
+                raise HTTPException(status_code=404, detail="Page not found in this knowledge base")
+            try:
+                fetch_url = refresh_url(existing)
+            except PageStorageError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            background_tasks.add_task(
+                knowledge.aingest,
+                url=fetch_url,
+                max_pages=1,
+                user_id=existing.user_id,
+                allowed_hosts=[urlparse(source_url).hostname or ""],
+            )
+            return ContentResponseSchema(id=content_id, name=existing.name, status=ContentStatus.PROCESSING)
+
         # Rebuild the exact Content the original insert built, so the refresh lands on the
         # same row. The name is part of the row hash, so try the stored name and the
         # auto-derived (None) form and keep whichever reproduces this id.
