@@ -6,7 +6,7 @@ import math
 import time
 from contextlib import asynccontextmanager
 from copy import copy
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, AsyncIterator, List, Literal, Optional, Tuple
 from urllib.parse import urlsplit
 
@@ -17,42 +17,78 @@ from agno.knowledge.embedder import Embedder
 from agno.knowledge.reader.utils.urls import canonical_page_name, canonical_page_url
 from agno.knowledge.utils import get_agno_metadata, merge_user_metadata, set_agno_metadata, strip_agno_metadata
 from agno.utils.knowledge import strict_user_id_kwarg
-from agno.vectordb.base import aembed_before_replace
+from agno.vectordb.base import aembed_before_replace, embed_before_replace
 
 if TYPE_CHECKING:
+    from agno.knowledge.ingestion import Candidate
     from agno.knowledge.knowledge import Knowledge
-    from agno.knowledge.reader._website_ingest import Candidate
 
 
 class PageStorageError(ValueError):
     """A storage failure that is safe to include in an ingestion report."""
 
 
+@dataclass
+class _PageEmbedder:
+    """How to embed one page, chosen once before any writes."""
+
+    embedder: Optional[Embedder]
+    sync: bool
+    async_gateway: bool = False
+
+    async def embed(self, chunks: List[Document]) -> None:
+        if self.embedder is None:
+            raise PageStorageError("This vector database requires an embedder")
+        if self.sync:
+            await asyncio.to_thread(embed_before_replace, chunks, self.embedder)
+            return
+        batch = len(chunks) if getattr(self.embedder, "enable_batch", False) else 4
+        for start in range(0, len(chunks), batch):
+            await aembed_before_replace(chunks[start : start + batch], self.embedder)
+
+
 @asynccontextmanager
-async def page_embedder(knowledge: "Knowledge") -> AsyncIterator[Optional[Embedder]]:
-    """Keep caller-owned clients and scope SDK-created async clients to this run."""
+async def page_embedder(knowledge: "Knowledge", *, sync: bool) -> AsyncIterator[_PageEmbedder]:
+    """A sync call owns a temporary loop. Never reuse a caller's async connection on it."""
+    import httpx
+
     embedder = getattr(knowledge.vector_db, "embedder", None)
+    if isinstance(embedder, Embedder):
+        client, async_client = embedder._configured_clients()
+        transport = (getattr(embedder, "client_params", None) or {}).get("http_client")
+        has_sync = client is not None or isinstance(transport, httpx.Client)
+        has_async = async_client is not None or isinstance(transport, httpx.AsyncClient)
+        if has_sync or has_async:
+            if sync and not has_sync:
+                raise ValueError("Use await knowledge.aingest() with an async-only embedding client")
+            use_async = not sync and has_async
+            yield _PageEmbedder(embedder, sync=not use_async, async_gateway=use_async)
+            return
+
     try:
         from agno.knowledge.embedder.azure_openai import AzureOpenAIEmbedder
-        from agno.knowledge.embedder.openai import OpenAIEmbedder, _configured_clients
+        from agno.knowledge.embedder.openai import OpenAIEmbedder
     except ImportError:
-        yield None
-        return
-    if not isinstance(embedder, (OpenAIEmbedder, AzureOpenAIEmbedder)):
-        yield None
+        openai = False
+    else:
+        openai = isinstance(embedder, (OpenAIEmbedder, AzureOpenAIEmbedder))
+
+    if embedder is None or not openai:
+        # Native sync methods can reuse connections across calls. Custom
+        # embedders may implement just the async interface.
+        method = getattr(type(embedder), "get_embedding_and_usage", None)
+        yield _PageEmbedder(embedder, sync=sync and method not in (None, Embedder.get_embedding_and_usage))
         return
 
+    # The default OpenAI batch API is async. Only this run may use or close
+    # the SDK client it creates, including when a previous search warmed a cache.
     local = copy(embedder)
-    local.openai_client, local.async_client = _configured_clients(embedder)
-    if local.openai_client or local.async_client or (local.client_params or {}).get("http_client"):
-        yield local
-        return
+    local.async_client = None
     local.enable_batch = True
-    # Let the SDK handle one transient failure unless Knowledge already owns retries.
     retries = 0 if knowledge.max_embedding_retries else 1
     local.client_params = {"timeout": 30, "max_retries": retries, **(local.client_params or {})}
     try:
-        yield local
+        yield _PageEmbedder(local, sync=False)
     finally:
         if local.async_client:
             await local.async_client.close()
@@ -171,7 +207,7 @@ async def resolve_page(
             break
     if use_stored:
         existing = await knowledge.aget_content_by_id(page_id(knowledge, page.url, user_id), user_id=user_id)
-        if existing and existing.status == ContentStatus.COMPLETED:
+        if existing:
             page.fetch_url = refresh_url(existing)
 
 
@@ -202,28 +238,47 @@ async def _page_row(
     return page, previous
 
 
+def _set_page_source(
+    page: Content,
+    previous: Optional[Content],
+    source: "Candidate",
+    custom_fetcher: bool,
+) -> str:
+    """Keep the exact source and rendered link even when the first download fails."""
+    fetch_url = source.fetch_url or source.url
+    alternate_url = source.alternate_url
+    citation_url = source.fallback_url if alternate_url else None
+    if previous:
+        alternate_url = alternate_url or _alternate_url(previous)
+        if not citation_url and fetch_url.endswith(".md"):
+            citation_url = get_agno_metadata(previous.metadata, "citation_url") or source.url
+    if alternate_url:
+        page.metadata = set_agno_metadata(page.metadata, "alternate_url", alternate_url)
+    if custom_fetcher or (previous and get_agno_metadata(previous.metadata, "custom_fetcher")):
+        page.metadata = set_agno_metadata(page.metadata, "custom_fetcher", True)
+    citation_url = citation_url or fetch_url
+    page.metadata = set_agno_metadata(page.metadata, "fetch_url", fetch_url)
+    page.metadata = set_agno_metadata(page.metadata, "citation_url", citation_url)
+    return citation_url
+
+
 async def record_failure(
     knowledge: "Knowledge",
     *,
-    url: str,
+    source: "Candidate",
     error: str,
-    fetch_url: Optional[str] = None,
     user_id: Optional[str] = None,
     custom_fetcher: bool = False,
 ) -> None:
     """Keep the last searchable revision and its digest after an unsuccessful refresh."""
-    page, previous = await _page_row(
-        knowledge, Document(content="", meta_data={"url": canonical_page_url(url)}), user_id
-    )
+    page, previous = await _page_row(knowledge, Document(content="", meta_data={"url": source.url}), user_id)
     if previous and previous.status == ContentStatus.COMPLETED:
         page = previous
         page.updated_at = int(time.time())
     else:
-        if custom_fetcher or (previous and get_agno_metadata(previous.metadata, "custom_fetcher")):
-            page.metadata = set_agno_metadata(page.metadata, "custom_fetcher", True)
+        _set_page_source(page, previous, source, custom_fetcher)
         page.status = ContentStatus.FAILED
         page.status_message = error
-        page.metadata = set_agno_metadata(page.metadata, "fetch_url", fetch_url or url)
     page.metadata = set_agno_metadata(page.metadata, "last_error", error)
     await knowledge._ainsert_contents_db(page)
 
@@ -231,21 +286,18 @@ async def record_failure(
 async def store_page(
     knowledge: "Knowledge",
     *,
-    url: str,
+    source: "Candidate",
     title: str,
     text: str,
     extractor: str,
-    fetch_url: Optional[str] = None,
     user_id: Optional[str] = None,
-    alternate_url: Optional[str] = None,
-    citation_url: Optional[str] = None,
     custom_fetcher: bool = False,
-    embedder: Optional[Embedder] = None,
+    embeddings: _PageEmbedder,
 ) -> Literal["indexed", "updated", "skipped"]:
     """Publish one complete page. Failed writes never earn a new catalog digest."""
     vectors = knowledge.vector_db
     assert vectors is not None
-    url = canonical_page_url(url)
+    url = source.url
     parts = urlsplit(url)
     doc = Document(
         name=canonical_page_name(url),
@@ -253,26 +305,14 @@ async def store_page(
         meta_data={"url": url, "title": title, "path": parts.path, "host": parts.hostname, "extractor": extractor},
     )
     page, previous = await _page_row(knowledge, doc, user_id)
-    if previous:
-        if not custom_fetcher:
-            _check_direct_refresh(previous)
-        alternate_url = alternate_url or _alternate_url(previous)
-    if alternate_url:
-        page.metadata = set_agno_metadata(page.metadata, "alternate_url", alternate_url)
-    if custom_fetcher:
-        page.metadata = set_agno_metadata(page.metadata, "custom_fetcher", True)
+    if previous and not custom_fetcher:
+        _check_direct_refresh(previous)
+    citation_url = _set_page_source(page, previous, source, custom_fetcher)
     if not title:
         # A single-page refresh has no index or navigation link to supply a title.
         title = (get_agno_metadata(previous.metadata, "title") if previous else None) or url
         doc.meta_data["title"] = title
         page.metadata = set_agno_metadata(page.metadata, "title", title)
-    # Keep the canonical ID for storage. Direct Markdown refreshes reuse the last rendered link.
-    fetch_url = fetch_url or url
-    if not citation_url and fetch_url.endswith(".md") and previous:
-        citation_url = get_agno_metadata(previous.metadata, "citation_url") or url
-    citation_url = citation_url or fetch_url
-    page.metadata = set_agno_metadata(page.metadata, "fetch_url", fetch_url)
-    page.metadata = set_agno_metadata(page.metadata, "citation_url", citation_url)
     assert page.id and page.content_hash
     digest = get_agno_metadata(page.metadata, "content_digest")
     published = previous is not None and previous.status == ContentStatus.COMPLETED
@@ -311,26 +351,16 @@ async def store_page(
     # Insert-only stores normally embed synchronously. An async gateway must
     # supply the vectors itself, without a second request through a default client.
     write = vectors.insert
-    async_only = (
-        getattr(embedder, "async_client", None) is not None and getattr(embedder, "openai_client", None) is None
-    )
-    if publish is None and async_only:
+    if publish is None and embeddings.async_gateway:
         write = getattr(vectors, "_insert_preembedded", None)
         if write is None:
             raise PageStorageError("This vector database requires a synchronous embedding client")
 
-    if publish is not None or async_only:
-        active = embedder or vectors.embedder
-
-        async def embed() -> None:
-            batch = len(chunks) if getattr(active, "enable_batch", False) else 4
-            for start in range(0, len(chunks), batch):
-                await aembed_before_replace(chunks[start : start + batch], active)
-
-        error, _ = await knowledge._aretry_vector_write(embed, page, idempotent=True)
+    if publish is not None or embeddings.async_gateway:
+        error, _ = await knowledge._aretry_vector_write(lambda: embeddings.embed(chunks), page, idempotent=True)
         if error:
             raise error
-        dimensions = getattr(vectors, "dimensions", None) or active.dimensions
+        dimensions = getattr(vectors, "dimensions", None) or getattr(embeddings.embedder, "dimensions", None)
         for chunk in chunks:
             if (
                 not chunk.embedding

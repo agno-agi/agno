@@ -7,6 +7,7 @@ import json
 import re
 from collections import Counter
 from copy import copy
+from dataclasses import dataclass
 from time import monotonic
 from typing import TYPE_CHECKING, Callable, Literal, Optional, Union
 from urllib.parse import urlsplit
@@ -15,7 +16,6 @@ from pydantic import BaseModel, Field, StrictInt
 
 if TYPE_CHECKING:
     from agno.knowledge.knowledge import Knowledge
-    from agno.knowledge.reader._website_ingest import Candidate
     from agno.knowledge.reader.page_fetcher import PageFetcher
     from agno.models.base import Model
 
@@ -33,6 +33,21 @@ class IngestionReport(BaseModel):
     failed: dict[str, str] = Field(default_factory=dict)
     warnings: list[str] = Field(default_factory=list)
     seconds: float = 0
+
+
+@dataclass
+class Candidate:
+    url: str
+    title: str = ""
+    section: str = ""
+    description: str = ""
+    fetch_url: Optional[str] = None
+    alternate_url: Optional[str] = None
+    fallback_url: Optional[str] = None
+
+    @property
+    def markdown_url(self) -> Optional[str]:
+        return self.fetch_url if self.fetch_url and urlsplit(self.fetch_url).path.endswith(".md") else None
 
 
 class _Selection(BaseModel):
@@ -161,6 +176,7 @@ async def _ingest(
     allowed_hosts: Optional[list[str]],
     page_fetcher: Optional[PageFetcher],
     on_progress: Optional[Callable[[str], None]],
+    sync: bool = False,
 ) -> IngestionReport:
     if knowledge.page_store is not None:
         raise ValueError("Managed pages must be changed through sync_pages or DocsKnowledge.refresh")
@@ -214,7 +230,7 @@ async def _ingest(
     selected = [page for page in unique.values() if page.url not in report.failed]
     progress(f"Selected {len(report.selected)} pages ({report.selection})")
     fetched = await _extract(selected, allowed_hosts=allowed_hosts, page_fetcher=page_fetcher)
-    async with page_embedder(knowledge) as embedder:
+    async with page_embedder(knowledge, sync=sync) as embeddings:
         provider_error = None
         for position, (page, result) in enumerate(zip(selected, fetched), 1):
             title = result.title or page.title
@@ -225,16 +241,13 @@ async def _ingest(
                 try:
                     status = await store_page(
                         knowledge,
-                        url=page.url,
-                        fetch_url=page.fetch_url,
-                        alternate_url=page.alternate_url,
-                        citation_url=page.fallback_url if page.alternate_url else None,
+                        source=page,
                         custom_fetcher=page_fetcher is not None,
                         title=title,
                         text=result.content,
                         extractor=result.extractor,
                         user_id=user_id,
-                        embedder=embedder,
+                        embeddings=embeddings,
                     )
                     getattr(report, status).append(page.url)
                     progress(f"[{position}/{len(selected)}] {status.capitalize()} {title or page.url}")
@@ -255,8 +268,7 @@ async def _ingest(
             try:
                 await record_failure(
                     knowledge,
-                    url=page.url,
-                    fetch_url=page.fetch_url,
+                    source=page,
                     error=error,
                     user_id=user_id,
                     custom_fetcher=page_fetcher is not None,

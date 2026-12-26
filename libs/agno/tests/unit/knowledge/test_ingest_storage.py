@@ -12,6 +12,7 @@ from agno.knowledge import Knowledge
 from agno.knowledge._ingest_storage import PageStorageError, page_embedder, record_failure, store_page
 from agno.knowledge.content import ContentStatus
 from agno.knowledge.embedder import Embedder
+from agno.knowledge.ingestion import Candidate
 from agno.knowledge.utils import get_agno_metadata
 
 URL = "https://docs.example.com/agents"
@@ -19,7 +20,10 @@ TEXT = "# Agents\n\nAn agent has tools.\n\n## Code\n\n```python\nif ready:\n    
 
 
 async def _write(kb, text=TEXT, **kwargs):
-    return await store_page(kb, url=URL, title="Agents", text=text, extractor="httpx", **kwargs)
+    async with page_embedder(kb, sync=False) as embeddings:
+        return await store_page(
+            kb, source=Candidate(URL), title="Agents", text=text, extractor="httpx", embeddings=embeddings, **kwargs
+        )
 
 
 @pytest.mark.asyncio
@@ -29,7 +33,7 @@ async def test_page_identity_and_metadata(tmp_path, vector_db):
     second = Knowledge(name="second", vector_db=vector_db, content_db=db)
     vector_db.upsert_supported = True
 
-    await record_failure(first, url=URL, error="HTTP 429", user_id="a")
+    await record_failure(first, source=Candidate(URL), error="HTTP 429", user_id="a")
     rows, count = first.get_content(user_id="a")
     assert count == 1 and rows[0].status == ContentStatus.FAILED
     assert get_agno_metadata(rows[0].metadata, "content_digest") is None
@@ -49,7 +53,7 @@ async def test_page_identity_and_metadata(tmp_path, vector_db):
     row = db.get_knowledge_content(rows[0].id, user_id="a")
     row.metadata["project"] = "tools"
     db.upsert_knowledge_content(row)
-    await record_failure(first, url=URL, error="timeout", user_id="a")
+    await record_failure(first, source=Candidate(URL), error="timeout", user_id="a")
     stale = first.get_content_by_id(row.id, user_id="a")
     assert stale.status == ContentStatus.COMPLETED
     assert get_agno_metadata(stale.metadata, "content_digest") == get_agno_metadata(row.metadata, "content_digest")
@@ -154,9 +158,10 @@ def test_sync_calls_do_not_share_loop_bound_clients(vector_db, provider):
     kb = Knowledge(vector_db=vector_db)
 
     async def use_client():
-        async with page_embedder(kb) as embedder:
-            assert embedder.enable_batch
-            return embedder.aclient
+        async with page_embedder(kb, sync=True) as embeddings:
+            assert not embeddings.sync
+            assert embeddings.embedder.enable_batch
+            return embeddings.embedder.aclient
 
     with patch("agno.knowledge.embedder." + factory, side_effect=lambda **kwargs: SimpleNamespace(close=AsyncMock())):
         first = asyncio.run(use_client())

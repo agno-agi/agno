@@ -68,14 +68,22 @@ Each script imports the collection from `knowledge.py`. Importing it never start
 - Agno reads up to 16 indexes, follows nested indexes up to three levels and considers up to 10,000 candidates. If the indexes list only the starting page or no pages, Agno checks that page for navigation links within the requested section. Local ranking favors setup, concepts, examples and a mix of sections. Instructions without a model add keyword matches.
 - With a model, Agno asks for a selection when the site exceeds the budget or you supply a goal. The model sees instructions and metadata for up to 160 candidates. A focused selection can return fewer pages than the budget. If the model finds no matches, you get a warning and no pages are embedded. Check `warnings` for invalid selections and ranking fallbacks.
 - The default OpenAI client retries a transient error once. If you set `max_embedding_retries` on Knowledge, that policy handles retries instead. An exhausted rate limit or authentication failure stops further embedding. The report includes remaining pages without creating failed catalog entries for pages that never reached the embedder.
-- The configured embedder receives selected new or changed chunks. The default uses OpenAI. For a custom OpenAI gateway, ingestion uses the client you supply. If you supply only an async client, use LanceDB, PgVector, Chroma or Qdrant. A page can produce multiple chunks. Pages over 64,000 characters or 32 chunks fail individually.
+- The configured embedder receives selected new or changed chunks. The default uses OpenAI. A page can produce multiple chunks. Pages over 64,000 characters or 32 chunks fail individually.
 - `KnowledgeManagementTools(knowledge=knowledge, intelligent=True)` enables local selection. Passing `model` opts into model selection. In either case the toolkit's `max_pages` caps each request. Without either option the existing sitemap tool keeps its original behavior and can reconcile removed pages.
+
+### Using an OpenAI-compatible gateway
+
+For ingestion and search, configure `OpenAIEmbedder` with your gateway’s `base_url` and `api_key`, or supply its synchronous `openai_client`. If you supply both clients, `ingest()` uses the sync client and `aingest()` uses the async client.
+
+With only an `async_client`, use `await knowledge.aingest(...)` on the same event loop as the client. LanceDB, PgVector, Chroma and Qdrant support this for ingestion. Search can still use a synchronous client, even through `asearch()`. Without a sync gateway configuration, queries may go to the default provider or return no results.
 
 ## Sources and refreshes
 
 The default fetcher connects directly to public HTTP(S) sites on standard ports. It accepts uncompressed responses up to 2 MiB, rejects embedded credentials and query strings and keeps redirects on the same origin. A redirect to an unrelated page or a password form in the main HTML content fails the refresh and preserves the previous copy. When an index advertises a Markdown version of a rendered page, Agno prefers Markdown and cites the rendered page. Once an index links the two URLs, refreshing either one updates the same page. During discovery, a missing Markdown export (HTTP 404 or 410) falls back to the rendered page. With `max_pages=1`, the URL in the report reuses the saved source, so refreshing a Markdown page won’t switch it to HTML. An explicit `.md`, trailing slash or `/index.html` URL is fetched as written. A standalone Markdown URL keeps its own identity. Only the starting hostname is allowed by default. To follow links to a documentation subdomain, pass both hosts in `allowed_hosts=["www.example.com", "docs.example.com"]` or start at the docs URL.
 
 External extraction is optional. An explicit `page_fetcher=ParallelPageFetcher()` from `agno.knowledge.reader.page_fetcher` can send selected URLs to Parallel through its API or keyless MCP service. A custom fetcher controls its own requests, redirects and fallback behavior.
+
+To retry a failed import, pass the URL from `report.failed` with `max_pages=1`. Agno keeps the original download URL and citation even if the first download failed.
 
 Repeat the call to refresh the selected pages. A new selection may differ from the last one. To refresh a particular page, pass its URL from the report with `max_pages=1`. Each page has a stable identity scoped to the knowledge name and owner. Omit `user_id` for shared content. Use `scope="user"` on the toolkit for per-user writes. Keep the collection name and storage configuration stable.
 

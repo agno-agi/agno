@@ -804,6 +804,7 @@ class Knowledge(RemoteKnowledge):
 
         Requires content_db, vector_db and the website extra. Managed page collections
         use sync_pages instead. Returns per-page outcomes and discovery warnings.
+        For an async-only gateway client use await knowledge.aingest() on its own event loop.
 
         Args:
             url: Public HTTP(S) site, section or documentation index. A section path limits selection to that subtree.
@@ -819,6 +820,7 @@ class Knowledge(RemoteKnowledge):
             on_progress: Optional synchronous observer of progress messages, e.g. print.
         """
         from agno.agents.base import run_coroutine_sync
+        from agno.knowledge.ingestion import _ingest
 
         # Inside a running loop the sync bridge switches threads. SQLite's
         # thread-local in-memory pool would silently write a different catalog.
@@ -835,7 +837,9 @@ class Knowledge(RemoteKnowledge):
                     raise ValueError("Use await knowledge.aingest() with in-memory SQLite inside an event loop")
 
         return run_coroutine_sync(
-            self.aingest(
+            _ingest(
+                self,
+                sync=True,
                 url=url,
                 max_pages=max_pages,
                 instructions=instructions,

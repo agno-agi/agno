@@ -26,22 +26,11 @@ if TYPE_CHECKING:
     from agno.knowledge.embedder.azure_openai import AzureOpenAIEmbedder
 
 
-def _configured_clients(
-    embedder: Union["OpenAIEmbedder", "AzureOpenAIEmbedder"],
-) -> Tuple[Optional[OpenAIClient], Optional[AsyncOpenAI]]:
-    """Return only caller-supplied clients, ignoring clients cached by earlier requests."""
-    sync_client, async_client = embedder.openai_client, embedder.async_client
-    return (
-        sync_client if sync_client is not getattr(embedder, "_default_client", None) else None,
-        async_client if async_client is not getattr(embedder, "_default_async_client", None) else None,
-    )
-
-
 async def _acreate_embedding(
     embedder: Union["OpenAIEmbedder", "AzureOpenAIEmbedder"], params: Dict[str, Any]
 ) -> CreateEmbeddingResponse:
     # A supplied gateway can carry its own credentials, URL and transport.
-    sync_client, async_client = _configured_clients(embedder)
+    sync_client, async_client = embedder._configured_clients()
     if sync_client is not None and async_client is None:
         return await asyncio.to_thread(sync_client.embeddings.create, **params)
     return await embedder.aclient.embeddings.create(**params)
@@ -58,6 +47,7 @@ class OpenAIEmbedder(Embedder):
     base_url: Optional[str] = None
     request_params: Optional[Dict[str, Any]] = None
     client_params: Optional[Dict[str, Any]] = None
+    _client_fields = ("openai_client", "async_client")
     openai_client: Optional[OpenAIClient] = None
     async_client: Optional[AsyncOpenAI] = None
 
@@ -181,53 +171,40 @@ class OpenAIEmbedder(Embedder):
     async def async_get_embeddings_batch_and_usage(
         self, texts: List[str]
     ) -> Tuple[List[List[float]], List[Optional[Dict]]]:
-        """
-        Get embeddings and usage for multiple texts in batches (async version).
+        dimensions = self.dimensions if self.id.startswith("text-embedding-3") or self.base_url is not None else None
+        return await _aembed_batches(self, texts, "OpenAI", dimensions)
 
-        Args:
-            texts: List of text strings to embed
 
-        Returns:
-            Tuple of (List of embedding vectors, List of usage dictionaries)
-        """
-        all_embeddings = []
-        all_usage = []
-        log_debug(f"Getting embeddings and usage for {len(texts)} texts in batches of {self.batch_size} (async)")
-
-        for i in range(0, len(texts), self.batch_size):
-            batch_texts = texts[i : i + self.batch_size]
-
-            req: Dict[str, Any] = {
-                "input": batch_texts,
-                "model": self.id,
-                "encoding_format": self.encoding_format,
-            }
-            if self.user is not None:
-                req["user"] = self.user
-            # Pass dimensions for text-embedding-3 models or when using custom base_url (third-party APIs)
-            if self.id.startswith("text-embedding-3") or self.base_url is not None:
-                req["dimensions"] = self.dimensions
-            if self.request_params:
-                req.update(self.request_params)
-
-            try:
-                response: CreateEmbeddingResponse = await _acreate_embedding(self, req)
-                batch_embeddings = pad_batch_embeddings(
-                    [data.embedding for data in response.data], batch_texts, "OpenAI"
-                )
-                all_embeddings.extend(batch_embeddings)
-
-                # For each embedding in the batch, add the same usage information
-                usage_dict = response.usage.model_dump() if response.usage else None
-                all_usage.extend([usage_dict] * len(batch_embeddings))
-            except Exception as e:
-                # A provider-wide failure cannot be fixed by sending each chunk separately.
-                error = _embedding_error(e, self.id, "OpenAI")
-                if error.reason in ("authentication", "rate_limit"):
-                    raise error from e
-                log_warning(f"Batch embedding failed, trying individual chunks: {error.safe_message}")
-                batch_embeddings, batch_usage = await aembed_texts_individually(self, batch_texts)
-                all_embeddings.extend(batch_embeddings)
-                all_usage.extend(batch_usage)
-
-        return all_embeddings, all_usage
+async def _aembed_batches(
+    embedder: Union[OpenAIEmbedder, "AzureOpenAIEmbedder"],
+    texts: List[str],
+    provider: str,
+    dimensions: Optional[int],
+) -> Tuple[List[List[float]], List[Optional[Dict]]]:
+    """Keep one output slot per input. Only retry individual texts for input-specific failures."""
+    all_embeddings: List[List[float]] = []
+    all_usage: List[Optional[Dict]] = []
+    log_debug(f"Getting {provider} embeddings for {len(texts)} texts in batches of {embedder.batch_size}")
+    for i in range(0, len(texts), embedder.batch_size):
+        batch = texts[i : i + embedder.batch_size]
+        params: Dict[str, Any] = {"input": batch, "model": embedder.id, "encoding_format": embedder.encoding_format}
+        if embedder.user is not None:
+            params["user"] = embedder.user
+        if dimensions is not None:
+            params["dimensions"] = dimensions
+        if embedder.request_params:
+            params.update(embedder.request_params)
+        try:
+            response = await _acreate_embedding(embedder, params)
+            vectors = pad_batch_embeddings([item.embedding for item in response.data], batch, provider)
+            usage = response.usage.model_dump() if response.usage else None
+            usages = [usage] * len(vectors)
+        except Exception as exc:
+            error = _embedding_error(exc, embedder.id, provider)
+            if error.reason in ("authentication", "rate_limit"):
+                raise error from exc
+            log_warning(f"Batch embedding failed, trying individual chunks: {error.safe_message}")
+            vectors, usages = await aembed_texts_individually(embedder, batch)
+        all_embeddings.extend(vectors)
+        all_usage.extend(usages)
+    return all_embeddings, all_usage

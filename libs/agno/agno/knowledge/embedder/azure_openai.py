@@ -6,13 +6,10 @@ from typing_extensions import Literal
 
 from agno.knowledge.embedder.base import (
     Embedder,
-    aembed_texts_individually,
     first_embedding,
-    pad_batch_embeddings,
     raise_embedding_error,
 )
-from agno.knowledge.embedder.openai import _acreate_embedding
-from agno.utils.log import log_warning, logger
+from agno.knowledge.embedder.openai import _acreate_embedding, _aembed_batches
 
 try:
     from openai import AsyncAzureOpenAI as AsyncAzureOpenAIClient
@@ -38,6 +35,7 @@ class AzureOpenAIEmbedder(Embedder):
     organization: Optional[str] = None
     request_params: Optional[Dict[str, Any]] = None
     client_params: Optional[Dict[str, Any]] = None
+    _client_fields = ("openai_client", "async_client")
     openai_client: Optional[AzureOpenAIClient] = None
     async_client: Optional[AsyncAzureOpenAIClient] = None
 
@@ -177,51 +175,4 @@ class AzureOpenAIEmbedder(Embedder):
     async def async_get_embeddings_batch_and_usage(
         self, texts: List[str]
     ) -> Tuple[List[List[float]], List[Optional[Dict]]]:
-        """
-        Get embeddings and usage for multiple texts in batches.
-
-        Args:
-            texts: List of text strings to embed
-
-        Returns:
-            Tuple of (List of embedding vectors, List of usage dictionaries)
-        """
-        all_embeddings = []
-        all_usage = []
-        logger.info(f"Getting embeddings and usage for {len(texts)} texts in batches of {self.batch_size}")
-
-        for i in range(0, len(texts), self.batch_size):
-            batch_texts = texts[i : i + self.batch_size]
-
-            req: Dict[str, Any] = {
-                "input": batch_texts,
-                "model": self.id,
-                "encoding_format": self.encoding_format,
-            }
-            if self.user is not None:
-                req["user"] = self.user
-            if self.dimensions is not None:
-                req["dimensions"] = self.dimensions
-            if self.request_params:
-                req.update(self.request_params)
-
-            try:
-                response: CreateEmbeddingResponse = await _acreate_embedding(self, req)
-                batch_embeddings = pad_batch_embeddings(
-                    [data.embedding for data in response.data], batch_texts, "AzureOpenAI"
-                )
-                all_embeddings.extend(batch_embeddings)
-
-                # For each embedding in the batch, add the same usage information
-                usage_dict = response.usage.model_dump() if response.usage else None
-                all_usage.extend([usage_dict] * len(batch_embeddings))
-            except Exception as e:
-                log_warning(f"Error in async batch embedding: {str(e)}")
-                # Fall back to individual calls: a whole-batch failure is often transient
-                # (or caused by a single bad text). Successes are kept so one bad chunk
-                # does not discard the rest of the batch.
-                batch_embeddings, batch_usage = await aembed_texts_individually(self, batch_texts)
-                all_embeddings.extend(batch_embeddings)
-                all_usage.extend(batch_usage)
-
-        return all_embeddings, all_usage
+        return await _aembed_batches(self, texts, "AzureOpenAI", self.dimensions)

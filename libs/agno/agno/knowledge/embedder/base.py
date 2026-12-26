@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from typing import Any, Dict, List, NoReturn, Optional, Tuple
+from typing import Any, ClassVar, Dict, List, NoReturn, Optional, Tuple
 
 from agno.exceptions import EmbeddingError
 from agno.utils.log import log_warning
@@ -117,6 +117,19 @@ class Embedder:
     dimensions: Optional[int] = 1536
     enable_batch: bool = False
     batch_size: int = 100  # Number of texts to process in each API call
+
+    # Some providers accept separate sync and async SDK clients. A lazy cache
+    # populated by search or insert must never override a caller's gateway.
+    _client_fields: ClassVar[Optional[Tuple[str, str]]] = None
+
+    def _configured_clients(self) -> Tuple[Any, Any]:
+        if not self._client_fields:
+            return None, None
+        sync, asynchronous = (getattr(self, field) for field in self._client_fields)
+        return (
+            sync if sync is not getattr(self, "_default_client", None) else None,
+            asynchronous if asynchronous is not getattr(self, "_default_async_client", None) else None,
+        )
 
     def get_embedding(self, text: str) -> List[float]:
         raise NotImplementedError

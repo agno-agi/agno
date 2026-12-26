@@ -10,12 +10,11 @@ import pytest
 from agno.db.sqlite import SqliteDb
 from agno.knowledge import IngestionReport, Knowledge
 from agno.knowledge._ingest_storage import refresh_url
-from agno.knowledge.ingestion import _rank, _select
+from agno.knowledge.ingestion import Candidate, _rank, _select
 from agno.run import RunContext
 from agno.tools.knowledge import KnowledgeManagementTools
 
 pytest.importorskip("bs4")
-from agno.knowledge.reader._website_ingest import Candidate
 
 SITE = "https://docs.example.com"
 
@@ -283,19 +282,23 @@ def test_focused_selection_can_be_smaller_than_the_budget(kb, site):
 
 
 @pytest.mark.parametrize("status", [401, 403, 429])
-def test_provider_failure_stops_the_run_without_per_chunk_calls(kb, site, vector_db, status):
+@pytest.mark.parametrize("azure", [False, True])
+def test_provider_failure_stops_the_run_without_per_chunk_calls(kb, site, vector_db, status, azure):
     pytest.importorskip("openai")
     from agno.knowledge.embedder.openai import OpenAIEmbedder
 
     for url in site:
         if url.endswith(".md"):
             site[url] = "# Guide\n\nIntro\n\n## Tools\n\nUse a tool."
-    vector_db.embedder = OpenAIEmbedder(api_key="unused", dimensions=2)
+    from agno.knowledge.embedder.azure_openai import AzureOpenAIEmbedder
+
+    vector_db.embedder = (AzureOpenAIEmbedder if azure else OpenAIEmbedder)(api_key="unused", dimensions=2)
     error = RuntimeError("provider failure")
     error.status_code = status
     create = AsyncMock(side_effect=error)
     client = SimpleNamespace(embeddings=SimpleNamespace(create=create), close=AsyncMock())
-    with patch("agno.knowledge.embedder.openai.AsyncOpenAI", return_value=client):
+    factory = "azure_openai.AsyncAzureOpenAIClient" if azure else "openai.AsyncOpenAI"
+    with patch("agno.knowledge.embedder." + factory, return_value=client):
         report = kb.ingest(url=SITE, max_pages=3, instructions="teams")
     assert len(report.failed) == 3 and report.warnings
     assert kb.get_content()[1] == 1  # Don't create rows for unattempted pages.

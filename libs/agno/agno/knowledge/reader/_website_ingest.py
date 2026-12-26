@@ -16,6 +16,7 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 
+from agno.knowledge.ingestion import Candidate
 from agno.knowledge.page._source import is_non_page_file
 from agno.knowledge.reader.llms_txt_reader import LLMsTxtReader
 from agno.knowledge.reader.page_fetcher import FetchedPage, PageFetcher
@@ -37,21 +38,6 @@ _MAX_BYTES = 2 * 1024 * 1024
 _MAX_CHARS = 64_000
 _PASSWORD_FIELD = 'form input[type="password" i]'
 _MARKDOWN = DocumentationMarkdown(profile="fumadocs", strip_esm=False)
-
-
-@dataclass
-class Candidate:
-    url: str
-    title: str = ""
-    section: str = ""
-    description: str = ""
-    fetch_url: Optional[str] = None
-    alternate_url: Optional[str] = None
-    fallback_url: Optional[str] = None
-
-    @property
-    def markdown_url(self) -> Optional[str]:
-        return self.fetch_url if self.fetch_url and urlsplit(self.fetch_url).path.endswith(".md") else None
 
 
 @dataclass
