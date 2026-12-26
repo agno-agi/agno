@@ -279,8 +279,8 @@ def _search_snapshot(data: dict[str, Any]) -> dict[str, Any]:
                 "retrieval": {
                     "ranked": row["ranked"],
                     "state": "observed",
-                    "first_rank": rank,
-                    "sources": row["expected"],
+                    "first_rank": None if row["expect_empty"] else rank,
+                    "sources": [] if row["expect_empty"] else row["expected"],
                 },
                 "timing": {"complete": True, "retrieval_ms": row["latency_ms"]},
             }

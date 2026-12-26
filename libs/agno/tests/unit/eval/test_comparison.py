@@ -140,6 +140,28 @@ def test_saved_reports_of_different_evaluation_types_do_not_compare():
     assert compare_saved(search.run().to_dict(), run_evals([search]).to_dict()).summary.counts == {"unchanged": 1}
 
 
+@pytest.mark.parametrize(
+    "before, after, outcome",
+    [
+        ([], [], "unchanged"),
+        ([], ["b"], "regressed"),
+        (["b"], [], "improved"),
+    ],
+)
+def test_empty_controls_excluded_from_paired_ranking(before, after, outcome):
+    def run(ids):
+        return SearchEval(
+            cases=[SearchCase("positive", "a"), SearchCase("negative", "b", expect_empty=True)],
+            search=lambda q: [{"id": "a"}] if q == "positive" else [{"id": key} for key in ids],
+        ).run()
+
+    report = run(after).compare(run(before))
+    negative = next(case for case in report.cases if case.name == "negative")
+    assert negative.outcome == outcome
+    for key in ("reciprocal_rank", "source_found"):
+        assert report.summary.paired[key] == {"count": 1, "baseline": 1, "candidate": 1, "delta": 0}
+
+
 def test_followups_require_distinct_nonblank_questions():
     check = OutputScorer(min_followups=3)
     output = RunOutput(content="answer", followups=[" ", "", " Straße ", "STRASSE", "More?", " more? "])
