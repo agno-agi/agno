@@ -1,4 +1,6 @@
+import re
 from dataclasses import dataclass, field
+from enum import Enum
 from typing import Any, Dict, List, Optional
 
 from agno.utils.dttm import now_epoch_s, to_epoch_s
@@ -8,6 +10,17 @@ from agno.utils.dttm import now_epoch_s, to_epoch_s
 # account principals in a reserved namespace guarantees they can never collide
 # with a human JWT sub.
 SERVICE_ACCOUNT_PRINCIPAL_PREFIX = "sa:"
+
+# Lowercase slug: no colons (cannot spoof the sa: principal namespace), no leading
+# underscore (cannot collide with internal identities like __scheduler__), no @ or dots
+# (cannot mimic email-shaped human subs). \Z (not $) so a trailing newline is rejected.
+SERVICE_ACCOUNT_NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}\Z")
+
+
+def is_valid_service_account_name(name: str) -> bool:
+    """Check a service account name against the allowed slug format."""
+    return bool(SERVICE_ACCOUNT_NAME_PATTERN.match(name))
+
 
 # Columns a service-account listing may be sorted by. Shared by every DB backend's
 # get_service_accounts so the whitelist cannot drift between them, and so an arbitrary
@@ -28,6 +41,11 @@ def resolve_service_account_sort_column(sort_by: str) -> str:
 SERVICE_ACCOUNT_MUTABLE_COLUMNS = frozenset({"last_used_at", "revoked_at"})
 
 
+# Tokenless scheduler accounts use this prefix until their initial role has been written.
+# Only the one-way setup operation can change it. The general account update keeps credentials immutable.
+PENDING_SCHEDULER_PREFIX = "internal:pending"
+
+
 def validate_service_account_update(updates: Dict[str, Any]) -> None:
     """Reject an update payload that is empty, touches an immutable column, or un-revokes.
 
@@ -45,6 +63,19 @@ def validate_service_account_update(updates: Dict[str, Any]) -> None:
         )
     if updates.get("revoked_at", ...) is None:
         raise ValueError("revocation is one-way: revoked_at cannot be reset to None")
+
+
+class ServiceAccountType(str, Enum):
+    """How a service account is managed, independent of its lifecycle state."""
+
+    API = "api"
+    DECLARED = "declared"
+    SCHEDULER = "scheduler"
+
+    @property
+    def managed_by(self) -> str:
+        """Keep the existing managed_by spelling for declared accounts."""
+        return "deployment" if self is ServiceAccountType.DECLARED else self.value
 
 
 @dataclass

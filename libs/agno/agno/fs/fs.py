@@ -1,4 +1,4 @@
-"""FileSystem: a durable, private filesystem for agents.
+"""A durable filesystem for agents, with shared or per-user storage.
 
 To the agent it looks exactly like a normal filesystem toolkit; underneath it is
 a pluggable ``BaseFS`` backend, database by default. Use it for the agent's own
@@ -19,6 +19,7 @@ Attach the tools, and compose its instructions into your own:
 """
 
 from typing import TYPE_CHECKING, Any, List, Optional, Sequence, Tuple, Union
+from weakref import WeakKeyDictionary
 
 from agno.fs._paths import (
     build_chunk,
@@ -48,19 +49,17 @@ backend with no namespace share this one store, which is the intended behavior
 but is rarely what a multi-tenant app wants (see the templated namespaces above).
 """
 
-_DEFAULT_INSTRUCTIONS = """You have your own private, durable filesystem for notes that persist across \
-sessions and runs. Use it to write, maintain and re-read prose that matters later: decisions with their \
-reasoning, running documents on a topic, notes to your future self.
+_DEFAULT_INSTRUCTIONS = """Use this filesystem to keep notes across sessions and runs. You can save \
+decisions and their reasoning, maintain a document or look up what was recorded.
 
 Conventions:
   - Paths are relative, like notes/decisions.md. Group related files in directories.
-  - One topic, one file. Add dated entries as things develop; a note is a living document you maintain, not \
-a log you only append to.
-  - To correct or update part of a file, read it, then call replace_lines with the line numbers you saw. \
-Never append a contradiction of what a note already says: fix the wording in place, in the same turn you \
-learn it was wrong.
-  - To find something, use search_content first: it reports the file and first-match line, which you can \
-pass to read_file as start_line. Then answer from what the note says, not from memory.
+  - Save a new note under the requested title or path. Two notes can cover the same topic. When someone \
+asks you to update a note, use the existing file.
+  - To correct part of an existing file, read it, then call replace_lines with the line numbers you saw. \
+Update the incorrect passage in place so the note gives one current answer.
+  - To find a passage in the notes, use search_content. It reports the file and first-match line, which \
+you can pass to read_file as start_line.
   - To retire a note that is no longer current, move_file it into an archive/ directory. Do not blank it and \
 do not overwrite it: its history may still be needed.
   - Store distilled content, not raw fetched payloads.
@@ -110,7 +109,7 @@ def _as_backend(source: Any) -> BaseFS:
 
 
 class FileSystem:
-    """A durable, private filesystem scoped to one namespace.
+    """A durable filesystem scoped to one namespace.
 
     ``backend`` is a storage backend, or any storage handle FileSystem recognises
     (an agno ``SqliteDb``/``PostgresDb``, wrapped for you); ``namespace`` names this agent's file
@@ -196,6 +195,9 @@ class FileSystem:
         # shared partition: the user is in the key already, and data written
         # before partitions exist under exactly that key.
         self._namespace_carries_user = "user_id" in self._placeholders
+        # The write locks of the toolkits made from this object, by event loop then by file. They are
+        # kept here so those toolkits share them.
+        self._write_locks: Any = WeakKeyDictionary()
         # Agent tool options: they shape the toolkit, not this object's methods.
         self.read_only = read_only
         self.allow_delete = allow_delete

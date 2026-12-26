@@ -13,12 +13,16 @@ Persistent stores may provide an optional ``ensure_jobs_table()`` hook (sync or
 async, matching their other methods). Workers call it before polling when
 auto-provisioning is enabled; failures are reported and lazy enqueue remains
 available. Third-party stores without the hook keep read-only startup priming.
+
+``edit_job(job_id, input)`` is optional too: a store without it cannot edit a
+queued run, and the edit routes answer 501.
 """
 
 import asyncio
 import time
 from typing import Any, Dict, List, Optional, Tuple, Union
 
+from agno.db.schemas.jobs import job_is_editable
 from agno.job_queue.session import is_serialized, next_session_seq, session_blocked, session_blocker, with_session_seq
 
 
@@ -358,7 +362,9 @@ class InMemoryQueueStore:
             )
             return True
 
-    async def continue_job(self, job_id: str, continue_payload: Dict[str, Any]) -> Dict[str, Any]:
+    async def continue_job(
+        self, job_id: str, continue_payload: Dict[str, Any], from_failed: bool = False
+    ) -> Dict[str, Any]:
         """Continuation CAS: flip the EXISTING paused ticket back to queued,
         mirroring requeue_job's transition. No new rows, ever - id == run_id
         is load-bearing. The ticket's submit-time payload fields are kept and
@@ -367,6 +373,10 @@ class InMemoryQueueStore:
         more execution (max_attempts = attempt + 1), regardless of the
         configured retry budget - a continuation is user-triggered and must
         never silently re-run.
+
+        With from_failed, a failed ticket is flipped the same way: the continue
+        of a run whose worker was lost. Like a requeue, it rejoins its session
+        behind every live turn.
 
         Returns {"outcome": "queued" | "attach" | "conflict", "job": row}:
         - queued: the CAS won; the merged row is returned.
@@ -377,13 +387,18 @@ class InMemoryQueueStore:
         """
         async with self._lock:
             job = self._jobs.get(job_id)
-            if job is None or job["status"] in ("completed", "failed", "cancelled"):
+            flips_failed = from_failed and job is not None and job["status"] == "failed"
+            if job is None or (job["status"] in ("completed", "failed", "cancelled") and not flips_failed):
                 return {"outcome": "conflict", "job": dict(job) if job is not None else None}
             if job["status"] in ("queued", "running"):
                 return {"outcome": "attach", "job": dict(job)}
             now = int(time.time())
             payload = dict(job.get("payload") or {})
-            payload["continue"] = dict(continue_payload)
+            if flips_failed and is_serialized(job):
+                payload = dict(with_session_seq(job, next_session_seq(job, self._jobs.values()))["payload"])
+            payload["continue"] = (
+                {**continue_payload, "leg_attempt": job["attempt"] + 1} if flips_failed else dict(continue_payload)
+            )
             job.update(
                 status="queued",
                 payload=payload,
@@ -395,6 +410,17 @@ class InMemoryQueueStore:
                 updated_at=now,
             )
             return {"outcome": "queued", "job": dict(job)}
+
+    async def edit_job(self, job_id: str, input: Any) -> Optional[Dict[str, Any]]:
+        """Replace the input of a ticket no worker has claimed. Returns the
+        updated row, or None when the ticket is missing or no longer editable.
+        Optional capability: the ticket keeps its place in its session."""
+        async with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None or not job_is_editable(job):
+                return None
+            job.update(payload={**(job.get("payload") or {}), "input": input}, updated_at=int(time.time()))
+            return dict(job)
 
     async def queue_stats(self) -> Dict[str, Any]:
         async with self._lock:

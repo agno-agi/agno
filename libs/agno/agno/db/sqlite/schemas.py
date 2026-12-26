@@ -3,6 +3,7 @@
 from typing import Any
 
 from agno.db.schemas.authz import AUTHZ_TABLE_SCHEMAS
+from agno.db.schemas.service_account_tokens import DECLARED_ACCOUNT_COLUMNS
 from agno.db.schemas.mcp_oauth import MCP_OAUTH_TABLE_SCHEMAS
 
 try:
@@ -360,6 +361,31 @@ LEARNINGS_TABLE_SCHEMA = {
 }
 
 
+FINDINGS_TABLE_SCHEMA = {
+    "id": {"type": String, "primary_key": True},
+    # Goal cards count unacknowledged Findings, including those already delivered to Slack.
+    "goal_id": {"type": String, "nullable": True, "index": True, "index_where": "acknowledged_at IS NULL"},
+    "routine_id": {"type": String, "nullable": True},
+    "schedule_run_id": {"type": String, "nullable": True, "index": True},
+    "agent_id": {"type": String, "nullable": True},
+    "team_id": {"type": String, "nullable": True},
+    "run_id": {"type": String, "nullable": True, "index": True},
+    "key": {"type": String, "nullable": True},
+    "title": {"type": Text, "nullable": True},
+    "finding": {"type": Text, "nullable": False},
+    "why_it_matters": {"type": Text, "nullable": True},
+    "uncertainty": {"type": Text, "nullable": True},
+    "recommendation": {"type": Text, "nullable": True},
+    "evidence": {"type": JSON, "nullable": True},
+    "created_at": {"type": BigInteger, "nullable": False},
+    "acknowledged_at": {"type": BigInteger, "nullable": True, "index": True},
+    "acknowledged_by": {"type": String, "nullable": True},
+    "delivery": {"type": JSON, "nullable": True},
+    "_unique_constraints": [{"name": "uq_finding", "columns": ["goal_id", "key"]}],
+    # A composite unique constraint allows repeated keys when goal_id is NULL.
+    "_partial_unique_indexes": [{"name": "uq_company_key", "columns": ["key"], "where": "goal_id IS NULL"}],
+}
+
 SOURCES_TABLE_SCHEMA = {
     "id": {"type": String, "primary_key": True},
     "goal_id": {"type": String, "nullable": False, "index": True},
@@ -524,6 +550,7 @@ AUTH_TOKEN_TABLE_SCHEMA = {
 }
 
 SERVICE_ACCOUNT_TABLE_SCHEMA = {
+    **DECLARED_ACCOUNT_COLUMNS,
     "id": {"type": String, "primary_key": True, "nullable": False},
     "name": {"type": String, "nullable": False},
     # Ownership: the user this account belongs to (created_by is audit: who minted it).
@@ -621,6 +648,9 @@ COMPACTIONS_TABLE_SCHEMA = {
     # The run that produced this fold. A record is an immutable fact about one
     # run, so resuming that run resolves the fold it actually saw.
     "run_id": {"type": String, "nullable": True},
+    # The agent or team whose conversation was folded. A Team and its members run in
+    # one session, so each reads the session's records that carry its own id.
+    "owner_id": {"type": String, "nullable": True},
     "user_id": {"type": String, "nullable": True},
     # Anchors are message ids, never indexes: history is rebuilt from stored runs
     # each run, so a position means something different every time.
@@ -685,7 +715,12 @@ def get_table_schema_definition(
         "learnings": LEARNINGS_TABLE_SCHEMA,
         "schedules": SCHEDULE_TABLE_SCHEMA,
         "company": COMPANY_TABLE_SCHEMA,
+        "goal_declarations": {
+            "goal_id": {"type": String, "primary_key": True},
+            "baseline": {"type": JSON, "nullable": False},
+        },
         "goals": GOALS_TABLE_SCHEMA,
+        "findings": FINDINGS_TABLE_SCHEMA,
         "sources": SOURCES_TABLE_SCHEMA,
         "projects": PROJECTS_TABLE_SCHEMA,
         "tasks": TASKS_TABLE_SCHEMA,

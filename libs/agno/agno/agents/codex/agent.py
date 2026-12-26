@@ -23,6 +23,7 @@ from agno.agents._media import (
     uploads_root,
 )
 from agno.agents.base import (
+    COMPACTION_CLAIM_PREFIX,
     BaseExternalAgent,
     ExternalRunMetricsEvent,
     ExternalRunResult,
@@ -43,6 +44,9 @@ from agno.utils.log import log_debug, log_warning
 
 if TYPE_CHECKING:
     from openai_codex import CodexConfig
+
+    from agno.compaction.types import CompactionResult
+    from agno.session.agent import AgentSession
 
 
 def _sdk() -> Any:
@@ -91,6 +95,13 @@ _PERMANENT_TURN_ERRORS = {
 }
 # JSON-RPC codes for requests the app-server rejects as malformed.
 _PERMANENT_RPC_CODES = {-32700, -32600, -32601, -32602}
+# Thread items a turn holds without producing output: the person's message, a hook's prompt, reasoning
+# and the compaction Codex runs on its own.
+_NOT_OUTPUT_ITEMS = {"userMessage", "hookPrompt", "reasoning", "contextCompaction"}
+
+
+class CodexCompactionBusyError(SessionBusyError, RuntimeError):
+    """A run is writing to the thread that a caller wants to compact."""
 
 
 class CodexTurnError(RuntimeError):
@@ -154,6 +165,8 @@ class _StreamState:
     # The turn's answer by the SDK's final_response rule, for output_schema parsing.
     final_answer: Optional[str] = None
     final_answer_phased: bool = False
+    # The turn produced an item that is neither text nor a tool call, such as an image.
+    other_output: bool = False
 
 
 @dataclass
@@ -286,6 +299,7 @@ class CodexAgent(BaseExternalAgent):
     turn_kwargs: Dict[str, Any] = field(default_factory=dict)
 
     _supports_output_schema: ClassVar[bool] = True
+    _reports_all_output: ClassVar[bool] = True
     _sdk_name: ClassVar[str] = "codex"
     _sandbox_runtime: ClassVar[Optional[str]] = "codex"
     _storable: ClassVar[bool] = True
@@ -509,6 +523,10 @@ class CodexAgent(BaseExternalAgent):
         async with one_at_a_time(self, wait=wait, run_id=run_id):
             yield
 
+    @property
+    def supports_on_demand_compaction(self) -> bool:
+        return self.sandbox is None and self.db is not None
+
     def _refuse_host_operation(self, operation: str) -> None:
         if self.sandbox is not None:
             raise ValueError(
@@ -555,41 +573,96 @@ class CodexAgent(BaseExternalAgent):
 
         Compaction opens its own app-server on the thread, so it must not overlap a run on the
         same session: two processes would append to one rollout. A run recorded as pending or
-        running for the session raises RuntimeError.
+        running for the session, a turn in flight in this process, or another compaction of the
+        session raises RuntimeError. While it runs, a turn started on the session is refused with
+        SessionBusyError.
         """
+        compacted, _ = await self._acompact_thread(session_id, user_id, timeout)
+        return compacted
+
+    def compact_session(self, session_id: str, user_id: Optional[str] = None) -> "CompactionResult":
+        """Sync version of acompact_session."""
+        if not self.supports_on_demand_compaction:
+            return super().compact_session(session_id, user_id=user_id)
+        return run_coroutine_sync(self.acompact_session(session_id, user_id=user_id))
+
+    async def acompact_session(self, session_id: str, user_id: Optional[str] = None) -> "CompactionResult":
+        """Compact the session's Codex thread and report the outcome as a CompactionResult.
+
+        A fold is stored as a compaction record, so it is listed with the session's compactions.
+        Codex reports neither token counts nor the summary, so the record carries neither.
+        """
+        from agno.compaction.archive import CompactionArchive
+        from agno.compaction.types import CompactionRecord, CompactionResult, CompactionStatus
+
+        if not self.supports_on_demand_compaction:
+            return await super().acompact_session(session_id, user_id=user_id)
+        compacted, session = await self._acompact_thread(session_id, user_id)
+        if not compacted:
+            return CompactionResult(
+                status=CompactionStatus.NO_HISTORY,
+                message="This session has no Codex conversation that can be resumed and compacted.",
+            )
+        record = CompactionRecord(messages_compacted=0, summary="", id=uuid4().hex, owner_id=self.get_id())
+        owner_user_id = session.user_id if session is not None else user_id
+        CompactionArchive(self.db, session_id, user_id=owner_user_id, owner_id=self.get_id()).write(record, [])
+        return CompactionResult(
+            status=CompactionStatus.COMPACTED, message="Compacted the Codex conversation.", record=record
+        )
+
+    async def _acompact_thread(
+        self, session_id: str, user_id: Optional[str], timeout: float = 120.0
+    ) -> Tuple[bool, Optional["AgentSession"]]:
+        """Compact the session's thread. Returns whether it was compacted, and the session read for it."""
         self._refuse_host_operation("acompact")
         sdk = _sdk()
         session = await self.aget_session(session_id, user_id)
         thread_id = self._get_thread_id(session, session_id)
         if not thread_id:
-            return False
+            return False, session
         self._check_no_run_in_flight(session, session_id)
-        async with self._asubscription_slot(), self._new_client() as codex:
-            # Resume through the high-level client: it translates the adapter's options
-            # (sandbox names, approval mode, instructions) into the wire parameters that the
-            # low-level thread_resume would otherwise send verbatim.
-            try:
-                thread = await codex.thread_resume(thread_id, **self._thread_kwargs(sdk, resume=True))
-            except Exception as e:
-                if self.require_native_resume or not self._is_missing_thread(e):
-                    raise
-                log_warning(f"Codex: cannot compact thread {thread_id} for session {session_id}: {e}. Forgetting it.")
-                self._forget_thread(session, session_id)
-                if session is not None and self.db is not None:
-                    await self.aupsert_session(session)
-                return False
-            await thread.compact()
-            await self._await_thread_idle(self._app_server_client(codex), thread_id, timeout)
+        claim = f"{COMPACTION_CLAIM_PREFIX}{uuid4().hex}"
+        self._sessions_in_flight[session_id] = claim
+        try:
+            async with self._asubscription_slot(), self._new_client() as codex:
+                # Resume through the high-level client: it translates the adapter's options
+                # (sandbox names, approval mode, instructions) into the wire parameters that the
+                # low-level thread_resume would otherwise send verbatim.
+                try:
+                    thread = await codex.thread_resume(thread_id, **self._thread_kwargs(sdk, resume=True))
+                except Exception as e:
+                    if self.require_native_resume or not self._is_missing_thread(e):
+                        raise
+                    log_warning(
+                        f"Codex: cannot compact thread {thread_id} for session {session_id}: {e}. Forgetting it."
+                    )
+                    self._forget_thread(session, session_id)
+                    if session is not None and self.db is not None:
+                        await self.aupsert_session(session)
+                    return False, session
+                await thread.compact()
+                await self._await_thread_idle(self._app_server_client(codex), thread_id, timeout)
+        finally:
+            self._release_session(session_id, claim)
         log_debug(f"Codex: compacted thread {thread_id} for session {session_id}")
-        return True
+        return True, session
 
-    @classmethod
-    def _check_no_run_in_flight(cls, session: Any, session_id: str) -> None:
-        run = cls._run_in_flight(session)
+    def _check_no_run_in_flight(self, session: Any, session_id: str) -> None:
+        claimed = self._sessions_in_flight.get(session_id)
+        if claimed is not None:
+            compacting = claimed.startswith(COMPACTION_CLAIM_PREFIX)
+            what = "is already being compacted" if compacting else f"has run {claimed} in flight"
+            raise CodexCompactionBusyError(
+                f"Cannot compact session {session_id}: it {what}. Wait for it to finish.",
+                session_id=session_id,
+            )
+        run = self._run_in_flight(session)
         if run is not None:
             status = getattr(run.status, "value", run.status)
-            raise RuntimeError(
-                f"Cannot compact session {session_id}: run {run.run_id} is {status}. Wait for it to finish."
+            raise CodexCompactionBusyError(
+                f"Cannot compact session {session_id}: run {run.run_id} is {status}. Wait for it to finish.",
+                run_id=run.run_id,
+                session_id=session_id,
             )
 
     @staticmethod
@@ -722,9 +795,36 @@ class CodexAgent(BaseExternalAgent):
                     raise RuntimeError("Codex API-key authentication failed: " + message) from cause
             yield codex
 
+    @classmethod
+    def _effective_sandbox_mode(cls, config: Dict[str, Any]) -> Optional[str]:
+        """Resolve sandbox access from a live or published configuration using native turn and thread precedence.
+
+        None when nothing sets it: Codex then uses the policy configured where it runs.
+        """
+        mode = config.get("sandbox_mode")
+        thread: Dict[str, Any] = {}
+        for level in ("turn", "thread"):
+            options = config.get(f"{level}_options")
+            if options is None:
+                options = config.get(f"{level}_kwargs")
+            if level == "thread":
+                thread = options or {}
+            if mode is None:
+                mode = (options or {}).get("sandbox")
+        if mode is None:
+            # The native config's sandbox_mode applies only when no sandbox is passed explicitly.
+            native = config.get("config") if config.get("config") is not None else thread.get("config")
+            mode = (native or {}).get("sandbox_mode") if isinstance(native, dict) else None
+        mode = getattr(mode, "value", mode)
+        return cls._sandbox_mode_name(mode) if isinstance(mode, str) else None
+
+    @staticmethod
+    def _sandbox_mode_name(value: str) -> str:
+        return _SANDBOX_ALIASES.get(value.lower(), value.lower())
+
     @staticmethod
     def _to_sandbox(sdk: Any, value: str) -> Any:
-        normalized = _SANDBOX_ALIASES.get(value.lower(), value.lower())
+        normalized = CodexAgent._sandbox_mode_name(value)
         try:
             return sdk.Sandbox(normalized)
         except ValueError as e:
@@ -1066,6 +1166,8 @@ class CodexAgent(BaseExternalAgent):
                     if tool is not None:
                         self._finish_tool(tool, _item_root(item))
                         run_state.setdefault("tools", {})[tool.tool_call_id or str(uuid4())] = tool
+                    elif self._is_other_output(_item_root(item)):
+                        run_state["other_output"] = True
             elif method == "turn/completed":
                 turn = getattr(payload, "turn", None)
                 status = getattr(turn, "status", None)
@@ -1151,6 +1253,8 @@ class CodexAgent(BaseExternalAgent):
                         yield event
             finally:
                 self._clear_run_handle(run_id)
+            if state.other_output and kwargs.get("run_state") is not None:
+                kwargs["run_state"]["other_output"] = True
             # While Codex is still running: it is asked which usage limit was reached and when it resets.
             failure = await self._aturn_failure(codex, state.error, state.error_info) if state.error else None
 
@@ -1291,6 +1395,7 @@ class CodexAgent(BaseExternalAgent):
                 return
             tool = self._tool_from_item(item)
             if tool is None:
+                state.other_output = state.other_output or self._is_other_output(item)
                 return
             if (tool.tool_call_id or "") not in state.tool_info:
                 # No item/started arrived for this tool; emit it so args are visible
@@ -1325,6 +1430,13 @@ class CodexAgent(BaseExternalAgent):
             else:
                 state.error = message
                 state.error_info = _error_info(error) or state.error_info
+
+    @staticmethod
+    def _is_other_output(item: Any) -> bool:
+        """Whether a completed thread item is output that is neither text nor a tool call, such as an
+        image Codex made or a plan it wrote."""
+        item_type = getattr(item, "type", None)
+        return item_type is not None and item_type != "agentMessage" and item_type not in _NOT_OUTPUT_ITEMS
 
     @staticmethod
     def _tool_from_item(item: Any) -> Optional[ToolExecution]:

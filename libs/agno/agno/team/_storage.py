@@ -31,7 +31,7 @@ from agno.agent._storage import (
 from agno.agent.followup import FollowupConfig, model_identity
 from agno.db.base import AsyncBaseDb, BaseDb, ComponentType, SessionType
 from agno.db.schemas.scheduler import strip_reserved_run_metadata
-from agno.db.utils import resolve_db_from_config
+from agno.db.utils import component_config_without_credentials, db_reference, resolve_db_from_config
 from agno.exceptions import ComponentPinError, ComponentRehydrationError
 from agno.models.base import Model
 from agno.models.message import Message
@@ -565,6 +565,8 @@ def to_dict(team: "Team") -> Dict[str, Any]:
         config["num_past_session_runs_in_search"] = team.num_past_session_runs_in_search
     if team.read_chat_history:
         config["read_chat_history"] = team.read_chat_history
+    if team.search_chat_history:
+        config["search_chat_history"] = team.search_chat_history
 
     # --- System message settings ---
     if team.system_message is not None and isinstance(team.system_message, str):
@@ -577,6 +579,8 @@ def to_dict(team: "Team") -> Dict[str, Any]:
         config["instructions"] = team.instructions
     if team.expected_output is not None:
         config["expected_output"] = team.expected_output
+    if isinstance(team.context, str):
+        config["context"] = team.context
     if team.additional_context is not None:
         config["additional_context"] = team.additional_context
 
@@ -600,7 +604,7 @@ def to_dict(team: "Team") -> Dict[str, Any]:
 
     # --- Database settings ---
     if team.db is not None and hasattr(team.db, "to_dict"):
-        config["db"] = team.db.to_dict()
+        config["db"] = db_reference(team.db.to_dict())
 
     # --- Dependencies ---
     if team.dependencies is not None:
@@ -846,7 +850,7 @@ def to_dict(team: "Team") -> Dict[str, Any]:
     if not team.telemetry:  # default is True
         config["telemetry"] = team.telemetry
 
-    return config
+    return component_config_without_credentials(config)
 
 
 def _deserialize_learning(value: Any) -> Any:
@@ -1210,7 +1214,7 @@ def from_dict(
 
     # --- Handle DB reconstruction ---
     if "db" in config and isinstance(config["db"], dict):
-        resolved = resolve_db_from_config(config["db"], registry=registry)
+        resolved = resolve_db_from_config(config["db"], registry=registry, catalog_db=db, strict=strict)
         if resolved is not None:
             config["db"] = resolved
         else:
@@ -1330,12 +1334,14 @@ def from_dict(
             num_past_sessions_to_search=config.get("num_past_sessions_to_search"),
             num_past_session_runs_in_search=config.get("num_past_session_runs_in_search"),
             read_chat_history=config.get("read_chat_history", False),
+            search_chat_history=config.get("search_chat_history", False),
             # --- System message settings ---
             system_message=config.get("system_message"),
             system_message_role=config.get("system_message_role", "system"),
             introduction=config.get("introduction"),
             instructions=config.get("instructions"),
             expected_output=config.get("expected_output"),
+            context=config.get("context") if isinstance(config.get("context"), str) else None,
             additional_context=config.get("additional_context"),
             markdown=config.get("markdown", False),
             add_datetime_to_context=config.get("add_datetime_to_context", False),
@@ -1564,7 +1570,7 @@ def _hydrate_from_graph(
                 # from_dict above already resolved a stored external agent at its pinned version,
                 # and applied the host opt-in. It is not an Agent, so it is not rebuilt as one here.
                 continue
-            agent = Agent.from_dict(child_config, registry=registry, strict=strict)
+            agent = Agent.from_dict(child_config, registry=registry, strict=strict, db=db)
             agent.id = child_graph["component"]["component_id"]
             if agent.db is None:
                 if strict:

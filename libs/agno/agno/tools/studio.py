@@ -78,6 +78,7 @@ import json
 import threading
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Literal, Optional, Set, Union, cast
 
+from agno.db.utils import component_config_without_credentials
 from agno.exceptions import SchemaMismatchError
 from agno.run import RunContext
 from agno.run.authorization import arequire_permission, require_permission, requires_permission
@@ -98,7 +99,7 @@ from agno.utils.string import generate_component_id_from_name, validate_componen
 
 if TYPE_CHECKING:
     from agno.agent.agent import Agent
-    from agno.db.base import BaseDb
+    from agno.db.base import AsyncBaseDb, BaseDb
     from agno.models.base import Model
     from agno.registry.registry import Registry
     from agno.scheduler.manager import ScheduleManager
@@ -300,6 +301,7 @@ class StudioTools(Toolkit):
             keeping discovery. Bounds depth, not fan-out. The cycle guard --
             no component runs again while it is already running in the same
             dispatch tree -- is always on regardless.
+        user_isolation: Keep another user's schedules private in the schedule tools.
         self_dispatch: "never" (default) refuses a component dispatching
             itself outright. "once" allows a self-run one nested level deep
             (a clean-context self-consult on its own derived session); the
@@ -328,6 +330,7 @@ class StudioTools(Toolkit):
         denied_tools: Optional[List[str]] = None,
         max_dispatch_depth: int = 2,
         self_dispatch: Literal["never", "once"] = "never",
+        user_isolation: Union[bool, Callable[[], bool]] = True,
         **kwargs: Any,
     ):
         self.registry = registry
@@ -416,6 +419,7 @@ class StudioTools(Toolkit):
                 # as atomic but rebinds methods through its memo, so a
                 # deep-copied toolkit's scheduler resolves through the COPY.
                 db_resolver=self._registry_db,
+                user_isolation=user_isolation,
                 # Live views, not the raw lists: the embedded toolkit's own
                 # refusals build a code-defined probe from these, and that
                 # probe must see the same set the run tools resolve from
@@ -666,7 +670,7 @@ class StudioTools(Toolkit):
                 return model
         return None
 
-    def _find_db(self, db_id: Optional[str]) -> Optional["BaseDb"]:
+    def _find_db(self, db_id: Optional[str]) -> Optional[Union["BaseDb", "AsyncBaseDb"]]:
         if db_id is None:
             return self.db
         return self.registry.get_db(db_id)
@@ -1876,7 +1880,8 @@ class StudioTools(Toolkit):
         metadata = config.get("metadata")
         if isinstance(metadata, dict):
             view["metadata"] = {k: v for k, v in metadata.items() if k != "studio"}
-        return {k: v for k, v in view.items() if v is not None}
+        # Older versions can contain connections in metadata or nested steps.
+        return component_config_without_credentials({k: v for k, v in view.items() if v is not None}, public=True)
 
     # ------------------------------------------------------------------
     # Discovery
@@ -2143,7 +2148,9 @@ class StudioTools(Toolkit):
     @staticmethod
     def _external_agent_view(external: Any) -> Dict[str, Any]:
         """What a builder is shown of a code-defined external agent."""
-        repository = getattr(external, "repository", None)
+        from agno.sandbox.repository import ready_repositories
+
+        ready = ready_repositories(getattr(external, "repository", None), getattr(external, "repositories", None))
         return {
             "id": external.get_id(),
             "name": getattr(external, "name", None),
@@ -2153,7 +2160,8 @@ class StudioTools(Toolkit):
             "sdk": external.sdk,
             "model_id": getattr(external, "model", None) if isinstance(getattr(external, "model", None), str) else None,
             "sandboxed": getattr(external, "sandbox", None) is not None,
-            "repository": getattr(repository, "url", None),
+            "repository": ready[0].url if ready else None,
+            "repositories": [item.url for item in ready],
             "use": _EXTERNAL_AGENT_USE,
         }
 
@@ -3165,7 +3173,8 @@ class StudioTools(Toolkit):
                 log_debug(f"StudioTools: edit base deep_copy failed ({copy_error}); editing the rebuilt object.")
             if getattr(component, "id", None) is None:
                 component.id = identifier
-            component.db = self.db
+            if component.db is None:
+                component.db = self.db
             replaced_keys: Set[str] = set()
             pinned_children: Optional[Dict[str, int]] = None
             mutate_err, pinned_children = mutate(component, replaced_keys)
@@ -4863,7 +4872,7 @@ class StudioTools(Toolkit):
                 "created",
                 id=schedule.id,
                 name=schedule.name,
-                cron=schedule.cron_expr,
+                cron=schedule.cron,
                 target_type=target_type,
                 target_id=component_id,
                 endpoint=schedule.endpoint,
@@ -4952,7 +4961,7 @@ class StudioTools(Toolkit):
             if cron is not None or timezone is not None:
                 from agno.scheduler.cron import next_run_for, validate_cron_expr, validate_timezone
 
-                new_cron = cron if cron is not None else existing.cron_expr
+                new_cron = cron if cron is not None else existing.cron
                 new_tz = timezone if timezone is not None else (existing.timezone or "UTC")
                 if not validate_cron_expr(new_cron):
                     return error_result(
@@ -5001,7 +5010,7 @@ class StudioTools(Toolkit):
                 warnings=warnings,
                 id=schedule.id,
                 name=schedule.name,
-                cron=schedule.cron_expr,
+                cron=schedule.cron,
                 timezone=schedule.timezone,
                 enabled=schedule.enabled,
                 next_run_at=schedule.next_run_at,

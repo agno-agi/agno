@@ -57,6 +57,12 @@ def _error(files, code="invalid_command"):
     files.status["errors"].append(code)
 
 
+def _file_error(files, exc):
+    _error(files, exc.code)
+    _partial(files, "file_error")
+    files.status.setdefault("first_file_error", str(exc))
+
+
 def _partial(files, reason):
     files.status.update(partial=True, stop_reason=reason)
     if reason == "output_limit":
@@ -292,8 +298,7 @@ def _read_files(paths: list[str], files: Mapping[str, str], render: Callable[[st
         try:
             resolved = _resolve_file(p, files)
         except CommandError as exc:
-            _error(files, exc.code)
-            _partial(files, "file_error")
+            _file_error(files, exc)
             parts.append(str(exc))
             continue
         rendered, first_source_line = render(resolved, files[resolved])
@@ -352,8 +357,7 @@ def _cmd_wc(args: list[str], files: Mapping[str, str]) -> str:
         try:
             resolved = _resolve_file(p, files)
         except CommandError as exc:
-            _error(files, exc.code)
-            _partial(files, "file_error")
+            _file_error(files, exc)
             lines.append(str(exc))
             continue
         content = files[resolved]
@@ -682,7 +686,7 @@ def _replay_on_root(command: str, exc: "CommandError", files: Mapping[str, str])
     return tuple(errors), output
 
 
-def _execute_command(command: str, files: Mapping[str, str]) -> str:
+def _execute_command(command: str, files: _CommandCorpus) -> str:
     """Parse and execute one emulated command against the corpus. Never raises."""
     try:
         argv = shlex.split(command or "")
@@ -711,6 +715,7 @@ def _execute_command(command: str, files: Mapping[str, str]) -> str:
         if replayed is not None:
             codes, text = replayed
             if not codes:
+                files.status["empty_index"] = True
                 return EMPTY_INDEX
             # Report the operand the command would fail on once pages exist, not the
             # root it happened to stop at first. MCP surfaces this text verbatim.
@@ -722,6 +727,8 @@ def _execute_command(command: str, files: Mapping[str, str]) -> str:
     except (ValueError, RecursionError, OverflowError, MemoryError, TimeoutError) as exc:
         _error(files, "command_failed")
         return f"{argv[0]}: could not run this command ({exc.__class__.__name__}: {exc})\n\n{USAGE}"
+    if empty and not files.status["errors"]:
+        files.status["empty_index"] = True
     return output if output else EMPTY_INDEX if empty else "(no output)"
 
 
@@ -747,9 +754,12 @@ def run_command_result(command: str, files: Mapping[str, str]):
             files.status["continuation"] = f"tail -n +{next_source_line} {shlex.quote(page_read.path)}"
             advice += f", or continue with {files.status['continuation']}"
         output = f"{kept}\n... [output truncated: {shown} of {total} lines shown — {advice}]"
-    return PageCommandResult(
+    first_file_error = files.status.pop("first_file_error", None)
+    result = PageCommandResult(
         text=str(output) if output else "(no output)", is_error=bool(files.status["errors"]), **files.status
     )
+    result._first_file_error = first_file_error  # type: ignore[assignment]
+    return result
 
 
 def run_command(command: str, files: Mapping[str, str]) -> str:

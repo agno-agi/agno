@@ -3,11 +3,12 @@
 import asyncio
 import json
 from contextvars import ContextVar
+from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Tuple
 from uuid import uuid4
 
 from agno.db.base import AsyncBaseDb
-from agno.db.schemas.tasks import task_run_id
+from agno.db.schemas.tasks import NEEDS_INPUT_KEY, task_run_id, task_worker
 from agno.exceptions import ComponentRehydrationError, InputCheckError
 from agno.registry._reserved import MINI_AGENT_ID, RESERVED_MANAGER_IDS
 from agno.run.authorization import RunAuthorization
@@ -43,6 +44,10 @@ class _TaskRunUnavailable(ValueError):
     """The original execution store or component is unavailable for recovery."""
 
 
+class _TaskRunEnded(ValueError):
+    """The run has already ended, so there is nothing to cancel."""
+
+
 class _TaskRunRefused(InputCheckError):
     """A claimed Company run (a Task or a routine) may no longer start; the queue fails it without retrying."""
 
@@ -66,18 +71,102 @@ def _registered_component(registry: Any, executor_type: str, executor_id: Option
         raise ValueError(str(exc)) from exc
 
 
-def _executor(registry: Any, executor_type: Optional[str], executor_id: Optional[str], accepting: bool = False) -> Any:
+def _served_routine_endpoints(agent_os: Any) -> Dict[str, List[str]]:
+    """Refresh the worker's routes each poll, including published Studio components."""
+    from agno.db.schemas.scheduler import build_run_endpoint
+
+    endpoints = ["/company/attention"]
+    registry = agent_os.registry
+    kinds = ("agent", "team", "workflow")
+
+    def add(kind: str, executor_id: str) -> None:
+        endpoint = build_run_endpoint(kind, executor_id)
+        endpoints.extend((endpoint, endpoint + "/"))
+
+    for kind in kinds:
+        for component in getattr(agent_os, kind + "s") or []:
+            executor_id = getattr(component, "id", None)
+            if not executor_id:
+                continue
+            registered = getattr(registry, "get_" + kind)(executor_id)
+            if registered is None or component is registered:
+                add(kind, executor_id)
+
+    catalog = registry.component_db
+    if catalog is not None:
+        offset = 0
+        while True:
+            try:
+                rows, total = catalog.list_components(limit=500, offset=offset)
+            except Exception as exc:
+                # Leave unknown Studio work for another poll without stopping ordinary schedules.
+                from agno.utils.log import log_warning
+
+                log_warning(f"Could not list published Routine executors: {exc}")
+                break
+            for row in rows:
+                kind, executor_id = row["component_type"], row["component_id"]
+                if (
+                    kind in kinds
+                    and row.get("current_version") is not None
+                    and getattr(registry, "get_" + kind)(executor_id) is None
+                ):
+                    add(kind, executor_id)
+            offset += len(rows)
+            if not rows or offset >= total:
+                break
+    return {"company": endpoints}
+
+
+def _unserved_executor_reason(agent_os: Any, kind: Optional[str], executor_id: Optional[str]) -> Optional[str]:
+    """Only implicit Goals leave code-defined registry entries off the run routes.
+
+    Check the owning OS, since several deployments can share a registry. Published
+    Studio components are loaded by the run routes separately from code entries.
+    """
+    if not getattr(agent_os, "_implicit_goals", False) or not executor_id or kind not in ("agent", "team", "workflow"):
+        return None
+    component = getattr(agent_os.registry, "get_" + kind)(executor_id)
+    if component is None:
+        if any(getattr(served, "id", None) == executor_id for served in getattr(agent_os, kind + "s") or []):
+            return None
+        from agno.db.base import ComponentType
+
+        catalog = agent_os.registry.component_db
+        row = catalog.get_component(executor_id, component_type=ComponentType(kind)) if catalog is not None else None
+        if row and row.get("current_version") is not None:
+            return None
+        return f"The {kind} '{executor_id}' is not served by this AgentOS."
+    if any(component is served for served in getattr(agent_os, kind + "s") or []):
+        return None
+    return (
+        f"The {kind} '{executor_id}' is registered but not served by this AgentOS. "
+        f"Include it in AgentOS({kind}s=[...]) or select a served executor."
+    )
+
+
+def _executor(
+    registry: Any,
+    executor_type: Optional[str],
+    executor_id: Optional[str],
+    accepting: bool = False,
+    *,
+    agent_os: Any = None,
+) -> Any:
     if (executor_type, executor_id) == ("agent", MINI_AGENT_ID):
         # Among framework IDs only Mini Agent executes Tasks. It is served for Company runs, outside the registry lists.
         component = getattr(registry, "_mini_agent", None)
         if component is None:
-            raise ValueError("Mini Agent is unavailable: configure CompanyConfig(model=...) or name another executor")
+            raise ValueError("Mini Agent is unavailable: configure GoalsConfig(model=...) or name another executor")
         return component
     if executor_type not in {"agent", "team", "workflow"} or executor_id in RESERVED_MANAGER_IDS:
         raise ValueError("Select a registered agent, team or workflow executor")
     component = _registered_component(registry, executor_type, executor_id)
     if component is None:
         raise ValueError("Task executor is missing from the registry")
+    reason = _unserved_executor_reason(agent_os, executor_type, executor_id)
+    if reason:
+        raise ValueError(reason)
     if not accepting:
         from agno.agent import RemoteAgent
         from agno.team import RemoteTeam
@@ -135,6 +224,7 @@ async def _reserve_task(db: Any, job: Dict[str, Any]) -> Optional[Dict[str, Any]
             user_id=payload.get("company_started_by", job.get("user_id")),
             run_db_id=payload["company_run_db_id"],
             session_user_id=job.get("user_id"),
+            automatic_dispatch=payload.get("company_automatic_dispatch"),
             **({"requested_from": payload["company_requested_from"]} if payload.get("company_requested_from") else {}),
             **({"context_sent": payload["company_context_sent"]} if payload.get("company_context_sent") else {}),
         )
@@ -175,6 +265,19 @@ def _task_run_database(os: Any, task: Dict[str, Any]) -> Any:
             return stores[0]
         raise _TaskRunUnavailable("Task session database is unavailable or ambiguous")
     return getattr(_executor(os.registry, task["executor_type"], task["executor_id"]), "db", None)
+
+
+def _check_run_database(
+    task: Dict[str, Any], executor_type: Optional[str], executor_id: Optional[str], component: Any
+) -> None:
+    """Check that a change of executor keeps the Task's runs in the database of its first run."""
+    if task_worker(task) in (None, (executor_type, executor_id)):
+        return
+    store_ids = [entry.get("run_db_id") for entry in task.get("transitions") or [] if entry.get("attempt")]
+    # The stored history names the database by id only.
+    run_db = getattr(component, "db", None)
+    if store_ids and store_ids[0] and (run_db is None or run_db.id != store_ids[0]):
+        raise ValueError("A Task's runs must stay in the database of its first run")
 
 
 def _reservation_owner(task: Dict[str, Any], run: Dict[str, Any]) -> Optional[str]:
@@ -374,21 +477,9 @@ async def _reconcile_task_run(
     invoked = _invoked_components(data)
     if invoked:
         result["invoked"] = invoked
-    checkout = None
-    if run["status"] == "COMPLETED":
-        from agno.company.sandbox import _is_sandboxed, _project_checkout
-
-        kind = run["run_type"]
-        component = (
-            await worker._aresolve_job_component({"component_type": kind, "component_id": run.get(kind + "_id")})
-            if worker is not None
-            else None
-        )
-        if not _is_sandboxed(component) and (
-            (data.get("metadata") or {}).get("sandbox") or (task.get("metadata") or {}).get("checkout")
-        ):
-            raise _TaskRunUnavailable("Sandboxed Task executor is unavailable while recovering its checkout")
-        checkout, result = await _project_checkout(db, task, component, data, result)
+    question = _needs_input(task, data, invoked) if run["status"] == "COMPLETED" else None
+    if question:
+        result[NEEDS_INPUT_KEY] = question
     updated = await _call(
         db,
         "complete_task_run",
@@ -396,17 +487,16 @@ async def _reconcile_task_run(
         run["run_id"],
         result,
         expected_transitions=task["transitions"],
-        **({"checkout": checkout} if checkout is not None else {}),
     )
     return updated is not None
 
 
 async def _another_executor_ran(run_db: Any, task: Dict[str, Any]) -> bool:
-    """Whether the Task's session holds an attempt by a component other than its current executor.
+    """Whether the Task's current session holds an attempt by a component other than its current executor.
 
-    Every attempt of a Task runs in the Task's one session, and an agent or team reads the session's
-    earlier runs as its own conversation. After a change of executor those runs are another
-    component's answers.
+    An agent or team reads the earlier runs of its session as its own conversation. A new executor
+    gets a session of its own on the Task. A session still holds another component's runs when the
+    Task changed executor while its attempts did not yet record who ran them.
     """
     kind, key = task["executor_type"], task["executor_type"] + "_id"
     page = 1
@@ -452,6 +542,7 @@ async def _enqueue_ticket(worker: Any, job: Dict[str, Any]) -> Dict[str, Any]:
             "company_task_attempt": submission["attempt"],
             "company_run_db_id": submission["run_db_id"],
             "company_started_by": submission.get("started_by"),
+            "company_automatic_dispatch": submission["automatic_dispatch"],
             **({"company_requested_from": submission["requested_from"]} if submission.get("requested_from") else {}),
             **({"company_context_sent": submission["context_sent"]} if submission.get("context_sent") else {}),
         },
@@ -546,6 +637,116 @@ async def _check_task(worker: Any, job: Dict[str, Any]) -> None:
         raise _TaskRunRefused(str(exc)) from exc
 
 
+async def _apply_decided_approvals(db: Any, paused: Any) -> Optional[int]:
+    """Apply each decided approval to the requirement of a paused run that waits on it, and count them.
+
+    None when a requirement still waits: on an approval not yet decided, or on a person's own answer.
+    """
+    from agno.run.approval import apply_approval_record
+
+    applied = 0
+    # The stored run is read, not the approval record: the record leaves out the audit tools of its pause.
+    for requirement in getattr(paused, "requirements", None) or []:
+        if requirement.is_resolved():
+            continue
+        tool = requirement.tool_execution
+        approval_id = getattr(tool, "approval_id", None)
+        if getattr(tool, "approval_type", None) != "required" or approval_id is None:
+            return None
+        record = await _call(db, "get_approval", approval_id)
+        if record is None or record.get("status") == "pending":
+            return None
+        # An approval can be given without the input or the result its tool waits on.
+        apply_approval_record(paused, tool, record)
+        if not requirement.is_resolved():
+            return None
+        applied += 1
+    return applied
+
+
+async def _decided_step_requirements(db: Any, run: Any) -> Optional[List[Dict[str, Any]]]:
+    """A paused workflow run's step requirements with each decided approval applied, as its continue takes them.
+
+    None when the run is left as it is: a step waits on a person, or no approval was decided.
+    """
+    from agno.run.requirement import RunRequirement
+
+    if getattr(run, "active_error_requirements", None):
+        return None
+    decided: List[Dict[str, Any]] = []
+    applied = 0
+    for step in getattr(run, "step_requirements", None) or []:
+        if step.needs_confirmation or step.needs_output_review or step.needs_user_input or step.needs_route_selection:
+            return None
+        sent = step.to_dict()
+        if step.requires_executor_input:
+            # A step holds what its agent or team waits on as plain data: the stored run is left as it is.
+            waits = sent.get("executor_requirements") or []
+            if not all(isinstance(entry, dict) for entry in waits):
+                return None
+            paused = SimpleNamespace(requirements=[RunRequirement.from_dict(entry) for entry in waits])
+            count = await _apply_decided_approvals(db, paused)
+            if count is None:
+                return None
+            sent["executor_requirements"] = [requirement.to_dict() for requirement in paused.requirements]
+            applied += count
+        decided.append(sent)
+    return decided if applied else None
+
+
+async def continue_decided_task_run(worker: Any, run_id: Optional[str], task_id: Optional[str] = None) -> bool:
+    """Put a Task's paused run back on its ticket once every approval it waits on is decided.
+
+    A Task run is unattended: nobody is in a chat to continue it after the decision. This is called when
+    an approval is resolved and again when the ticket parks, so a decision that came first is not lost.
+    The run continues as it was started and applies each decision itself, approved or rejected. A
+    workflow applies none, so its ticket carries its step requirements with each decision applied. False
+    when the run is left as it is: not a Task's run, an approval still pending, or a tool or a step that
+    waits on a person's own answer.
+
+    task_id is the Task an approval names. Its current run is the one continued: an approval a team's
+    member or a workflow's step raised carries that run, and the ticket is the team's or the workflow's.
+    """
+    if worker is None or not (run_id or task_id):
+        return False
+    from agno.os.job_queue import acontinue_via_queue, payload_is_queueable
+    from agno.run.base import RunStatus
+    from agno.utils.log import log_warning
+
+    try:
+        if task_id and getattr(worker, "_company_db", None) is not None:
+            task = await _call(worker._company_db, "get_task", task_id)
+            run_id = (task or {}).get("job_id") or run_id
+        job = await worker.store.get_job(run_id) if run_id else None
+        if job is None or not (job.get("payload") or {}).get("company_task_id"):
+            return False
+        run_id = job["id"]
+        component, run = await worker._aread_job_run(job)
+        status = getattr(run, "status", None)
+        if run is None or str(getattr(status, "value", status)).upper() != RunStatus.paused.value:
+            return False
+        payload: Dict[str, Any] = {"continue_from": "end", "kwargs": {}}
+        if job["component_type"] == "workflow":
+            steps = await _decided_step_requirements(component.db, run)
+            if steps is None or not payload_is_queueable(steps):
+                return False
+            payload = {"step_requirements": steps}
+        elif not await _apply_decided_approvals(component.db, run):
+            return False
+        accepted = await acontinue_via_queue(
+            worker,
+            run_id,
+            payload,
+            component_type=job["component_type"],
+            component_id=job["component_id"],
+            as_submitted=True,
+        )
+    except Exception as exc:
+        log_warning(f"Could not continue Task run {run_id} after its approvals were decided: {exc}")
+        return False
+    return (accepted or {}).get("outcome") in ("queued", "attach")
+
+
 async def _project_run(worker: Any, job: Dict[str, Any], status: str, error: Optional[str] = None) -> None:
     task_id = (job.get("payload") or {}).get("company_task_id")
     if not task_id or status not in {"completed", "failed", "cancelled"}:
@@ -561,7 +762,6 @@ async def _project_run(worker: Any, job: Dict[str, Any], status: str, error: Opt
         "status": "CANCELLED" if status == "cancelled" else "ERROR",
         "content": error or ("Run cancelled" if status == "cancelled" else None),
     }
-    checkout = None
     if status != "completed":
         # A run that failed or was cancelled may already have started components.
         invoked = _invoked_components(await _unfinished_run(worker, job))
@@ -579,9 +779,9 @@ async def _project_run(worker: Any, job: Dict[str, Any], status: str, error: Opt
         invoked = _invoked_components(data)
         if invoked:
             result["invoked"] = invoked
-        from agno.company.sandbox import _project_checkout
-
-        checkout, result = await _project_checkout(db, task, component, data, result)
+        question = _needs_input(task, data, invoked)
+        if question:
+            result[NEEDS_INPUT_KEY] = question
     await _call(
         db,
         "complete_task_run",
@@ -589,7 +789,6 @@ async def _project_run(worker: Any, job: Dict[str, Any], status: str, error: Opt
         job["id"],
         result,
         expected_transitions=task["transitions"],
-        **({"checkout": checkout} if checkout is not None else {}),
     )
 
 
@@ -646,7 +845,9 @@ async def _reservation_recorded(worker: Any, job: Dict[str, Any]) -> bool:
     return task is not None and task.get("job_id") == job["id"]
 
 
-async def _task_input(manager: Any, task: Dict[str, Any], *, accepted_execution: bool = False) -> str:
+async def _task_input(
+    manager: Any, task: Dict[str, Any], *, accepted_execution: bool = False, approved_pr_repo: Optional[str] = None
+) -> str:
     from agno.company.context import _task_context
 
     # Every executor starts with the brief and the evidence. No wiki page, Goal page, Source credential or
@@ -671,16 +872,35 @@ async def _task_input(manager: Any, task: Dict[str, Any], *, accepted_execution:
                 "status": previous.get("status"),
                 "content": content[:4000] if isinstance(content, str) else content,
             }
+            if previous.get(NEEDS_INPUT_KEY):
+                payload["previous_result"][NEEDS_INPUT_KEY] = previous[NEEDS_INPUT_KEY]
+        answered = [entry for entry in _review_replies(task) if entry.get("answers")]
+        if answered:
+            # The question an earlier attempt asked, with the answer a person gave to that attempt.
+            payload["answered_question"] = {
+                "question": answered[-1]["answers"]["question"],
+                "answer": answered[-1]["reason"],
+            }
     # Only the authorized execution route supplies this flag; a Task dictionary
     # or its brief alone does not establish acceptance.
     if accepted_execution:
+        scope = "Preserve the brief's scope and restrictions; acceptance grants no additional permissions."
+        if approved_pr_repo:
+            scope = (
+                f"The person approved delivering this change as a PR in {approved_pr_repo} only. "
+                "Respect any narrower limits in the brief and company rules. Verify the target, investigate, "
+                "implement, test and review the change. Push a dedicated branch and open or update its PR "
+                "without asking again. Address in-scope CI failures and review feedback available during this run. "
+                "Return the verified PR URL, summary and test results. Never merge or deploy."
+            )
         payload["execution_context"] = {
             "stage": "accepted_task_execution",
             "task_id": task["id"],
             "instructions": (
                 "Execute this accepted Task and return its deliverable with verification evidence. "
                 "This is execution, not a request to acknowledge or propose the Task. "
-                "Preserve the brief's scope and restrictions; acceptance grants no additional permissions. "
+                "This Task has been started: any line about waiting until someone starts the Task is met. "
+                f"{scope} "
                 "If instructions conflict or the work cannot be completed within those bounds, "
                 "report the precise blocker and what remains undone. "
                 "State what you checked and how. If a person must decide before you can continue, "
@@ -688,6 +908,11 @@ async def _task_input(manager: Any, task: Dict[str, Any], *, accepted_execution:
                 + (
                     " This continues the same Task: act on review_feedback, a person's reply to "
                     + ("previous_result." if "previous_result" in payload else "its last attempt.")
+                    + (
+                        " answered_question holds the question an earlier attempt asked and the person's answer."
+                        if "answered_question" in payload
+                        else ""
+                    )
                     if feedback
                     else ""
                 )
@@ -703,19 +928,31 @@ def _review_feedback(task: Dict[str, Any]) -> Optional[str]:
     A return from review answers a result. A return from In progress is a reply only when it
     answered a run that failed or was cancelled, which its entry records as ended_run: the same move
     withdraws a queued attempt, and the reason of that is a note. A return to Backlog withdraws the
-    acceptance, and the work that is accepted next starts without the earlier replies. A run that failed
+    acceptance, and the work that is accepted next still starts with the earlier replies. A run that failed
     or was cancelled also moves the Task to review, with ended_run on that entry: it acted on no reply,
     so the replies are kept for the next attempt.
+
+    A change of executor starts the work again from the brief. The replies before it answered
+    another executor's results, and the reason recorded with the change says why the work changed
+    hands: it is a note for people who read the Task's history, never an instruction to the new
+    executor.
     """
-    replies: List[str] = []
+    return "\n\n".join(entry["reason"] for entry in _review_replies(task)) or None
+
+
+def _review_replies(task: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The history entries whose reasons are the review feedback of the Task's next attempt, oldest first."""
+    replies: List[Dict[str, Any]] = []
     for entry in task.get("transitions") or []:
         origin, target = entry.get("from"), entry.get("target")
-        if target == "backlog" or (target == "in_review" and not entry.get("ended_run")):
+        # Returning Ready work to review on the board leaves its reply for the next attempt.
+        finished_attempt = origin == "in_progress" and target == "in_review" and not entry.get("ended_run")
+        if entry.get("worker_changed") or finished_attempt:
             replies = []
         elif target == "ready" and (origin == "in_review" or (origin == "in_progress" and entry.get("ended_run"))):
             if entry.get("reason"):
-                replies.append(entry["reason"])
-    return "\n\n".join(replies) or None
+                replies.append(entry)
+    return replies
 
 
 _RUN_TOOLS = {"run_agent": "agent", "run_team": "team", "run_workflow": "workflow"}
@@ -757,6 +994,34 @@ def _invoked_components(run: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
             entry["status"] = result.get("status")
         invoked.append(entry)
     return invoked
+
+
+# The tool Mini Agent calls in a Task run to ask a person a question and end the attempt.
+ASK_A_PERSON_TOOL = "ask_a_person"
+_QUESTION_LENGTH = 1000
+
+
+def _needs_input(task: Dict[str, Any], run: Optional[Dict[str, Any]], invoked: List[Dict[str, Any]]) -> Optional[str]:
+    """The question a completed Mini Agent Task run left for a person, or None when it left none.
+
+    It is the question the run asked with its tool. A run that asked none and started a component that
+    paused is waiting on a person too, and says so. Runs of every other executor are not read.
+    """
+    if (task.get("executor_type"), task.get("executor_id")) != ("agent", MINI_AGENT_ID):
+        return None
+    for call in reversed((run or {}).get("tools") or []):
+        # A call that failed, such as one with an argument missing, ended the run too: its question is kept.
+        if call.get("tool_name") == ASK_A_PERSON_TOOL:
+            question = str((call.get("tool_args") or {}).get("question") or "").strip()
+            if question:
+                return question[:_QUESTION_LENGTH]
+    paused = [entry for entry in invoked if entry.get("status") == "PAUSED"]
+    if paused:
+        return (
+            f"The {paused[-1]['type']} {paused[-1]['id']} paused for a person's confirmation, which it cannot "
+            "get inside a Task run. How should this work go on?"
+        )
+    return None
 
 
 def _validate_executor_tools(component: Any) -> None:

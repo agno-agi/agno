@@ -16,6 +16,7 @@ from agno.models.openai.types import ReasoningEffort, ServiceTier, Verbosity
 from agno.models.response import ModelResponse
 from agno.run.agent import RunOutput
 from agno.run.team import TeamRunOutput
+from agno.tools.function import Function
 from agno.utils.log import log_debug, log_error, log_warning
 from agno.utils.openai import _format_file_for_message, audio_to_message, images_to_message
 from agno.utils.reasoning import extract_thinking_content
@@ -93,6 +94,7 @@ class OpenAIChat(Model):
     # The role to map the message role to.
     default_role_map = {
         "system": "developer",
+        "developer": "developer",
         "user": "user",
         "assistant": "assistant",
         "tool": "tool",
@@ -184,6 +186,10 @@ class OpenAIChat(Model):
         # Create and cache the client
         self.async_client = AsyncOpenAIClient(**client_params)
         return self.async_client
+
+    def _format_function(self, function: Function) -> Dict[str, Any]:
+        # Strict mode requires every parameter; without a null option the model must invent a value for an optional one.
+        return {**super()._format_function(function), "parameters": function.parameters_with_nullable_optionals()}
 
     def get_request_params(
         self,
@@ -311,6 +317,10 @@ class OpenAIChat(Model):
         """
         return cls(**data)
 
+    def _get_request_role(self, role: str) -> str:
+        # A role that the map does not name is sent as written
+        return (self.role_map or self.default_role_map).get(role, role)
+
     def _format_message(self, message: Message, compress_tool_results: bool = False) -> Dict[str, Any]:
         """
         Format a message into the format expected by OpenAI.
@@ -325,7 +335,7 @@ class OpenAIChat(Model):
         tool_result = message.get_content(use_compressed_content=compress_tool_results)
 
         message_dict: Dict[str, Any] = {
-            "role": self.role_map[message.role] if self.role_map else self.default_role_map[message.role],
+            "role": self._get_request_role(message.role),
             "content": tool_result,
             "name": message.name,
             "tool_call_id": message.tool_call_id,

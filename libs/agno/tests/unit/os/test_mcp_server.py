@@ -2740,3 +2740,29 @@ def test_server_path_may_not_collide_with_a_transport_path():
     """One alias may not sit on another's ``/server`` subtree, which would shadow the runner."""
     with pytest.raises(ValueError, match="must not overlap"):
         MCPConfig(default_tools=True, path="/a", path_aliases=["/a/server"])
+
+
+async def test_http_explicit_tool_results():
+    from pydantic import BaseModel
+
+    from agno.tools import ToolResult
+
+    class Item(BaseModel):
+        value: int
+
+    @tool(output_schema=Item)
+    def lookup(value: int) -> ToolResult:
+        if value < 0:
+            return ToolResult(content="No match", is_error=True)
+        return ToolResult(content="Found", structured_content=Item(value=value))
+
+    app = get_mcp_server(AgentOS(agents=[_agent()], mcp=MCPConfig(tools=[lookup], allowed_hosts=["example.com"])))
+    async with _mcp_client(app) as client:
+        for value in [-1, 1]:
+            response = await client.post("/mcp/server/tools/lookup/run", json={"arguments": {"value": value}})
+            assert response.status_code == 200
+            body = response.json()
+            assert body["isError"] is (value < 0)
+            assert body.get("error") == ("tool_error" if value < 0 else None)
+            assert body["content"][0]["text"] == ("No match" if value < 0 else "Found")
+            assert body.get("structuredContent") == (None if value < 0 else {"value": value})

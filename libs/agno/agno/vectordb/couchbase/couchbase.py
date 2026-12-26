@@ -15,6 +15,7 @@ from agno.vectordb.base import (
     embed_before_replace,
     is_rate_limit_error,
     raise_embedding_failures,
+    raise_search_errors,
 )
 
 try:
@@ -553,6 +554,8 @@ class CouchbaseSearch(VectorDb):
             filters = None
         query_embedding = self.embedder.get_embedding(query)
         if query_embedding is None:
+            if raise_search_errors.get():
+                raise RuntimeError("Missing query embedding")
             log_error(f"Failed to generate embedding for query: {query}")
             return []
 
@@ -1299,6 +1302,8 @@ class CouchbaseSearch(VectorDb):
             filters = None
         query_embedding = self.embedder.get_embedding(query)
         if query_embedding is None:
+            if raise_search_errors.get():
+                raise RuntimeError("Missing query embedding")
             log_error(f"[async] Failed to generate embedding for query: {query}")
             return []
         try:

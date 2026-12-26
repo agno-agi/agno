@@ -7,7 +7,7 @@ ScheduleManager, including safe cron updates, paging, and validation errors.
 
 Prerequisites: ./cookbook/scripts/run_pgvector.sh
 Run: .venvs/demo/bin/python cookbook/05_agent_os/12_scheduler/03_manage_with_python.py
-Try: Change page, cron_expr, timezone, retry, and timeout values
+Try: Change page, cron, timezone, retry, and timeout values
 """
 
 import asyncio
@@ -83,11 +83,11 @@ def run_sync_manager() -> None:
     previous_next_run = agent_schedule.next_run_at
     updated = sync_manager.update(
         agent_schedule.id,
-        cron_expr="0 8 * * 1-5",
+        cron="0 8 * * 1-5",
         description="Updated weekday research digest.",
     )
-    if updated is None or updated.cron_expr != "0 8 * * 1-5":
-        raise RuntimeError("ScheduleManager update requires cron_expr")
+    if updated is None or updated.cron != "0 8 * * 1-5":
+        raise RuntimeError("ScheduleManager update did not store the cron")
     enabled = sync_manager.enable(agent_schedule.id)
     if enabled is None or not enabled.enabled:
         raise RuntimeError("ScheduleManager did not re-enable the schedule")
@@ -118,7 +118,7 @@ def run_sync_manager() -> None:
         raise RuntimeError("Expected cron, timezone, and duplicate-name errors")
 
     print(f"Sync schedule: {enabled.id}")
-    print(f"Cron: {enabled.cron_expr}")
+    print(f"Cron: {enabled.cron}")
     print(f"Timezone: {enabled.timezone}")
     print(
         "Retry/timeout: "
@@ -155,20 +155,20 @@ async def run_async_manager() -> None:
         await async_manager.adisable(schedule.id)
         updated = await async_manager.aupdate(
             schedule.id,
-            cron_expr="0 10 * * *",
+            cron="0 10 * * *",
         )
         enabled = await async_manager.aenable(schedule.id)
         runs = await async_manager.aget_runs(schedule.id, limit=1, page=1)
 
         if len(listed) != 1 or fetched is None:
             raise RuntimeError("Async schedule list/get failed")
-        if updated is None or updated.cron_expr != "0 10 * * *":
-            raise RuntimeError("Async cron_expr update failed")
+        if updated is None or updated.cron != "0 10 * * *":
+            raise RuntimeError("Async cron update failed")
         if enabled is None or not enabled.enabled or runs:
             raise RuntimeError("Async enable/history result was unexpected")
 
         print(f"Async schedule: {enabled.id}")
-        print(f"Async cron: {enabled.cron_expr}")
+        print(f"Async cron: {enabled.cron}")
         print(f"Async page 1: {len(listed)}")
         print(f"Async history page 1: {len(runs)}")
     finally:

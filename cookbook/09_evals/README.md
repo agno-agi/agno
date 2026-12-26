@@ -12,7 +12,8 @@ This directory contains runnable examples for Agno evaluation patterns.
 - `reliability/single_tool_calls/` - Reliability examples for single expected tool calls.
 - `reliability/multiple_tool_calls/` - Reliability examples for multi-tool workflows.
 - `reliability/team/` - Reliability examples for team tool-call flows.
-- `suite/` - Suite runner examples: many cases, tag selection, JSON report, CI exit codes.
+- [scorers/](scorers/README.md) - Check typed tool results, JSON replay, citations and grounded answers.
+- `suite/` - Suite runner examples: many cases, tag selection, JSON report, CI exit codes, comparisons.
 
 ## Root Files
 

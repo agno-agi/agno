@@ -11,6 +11,7 @@ from typing import Any, Dict, Literal, Optional, Union
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 
+from agno.company.findings import _afilter_finding_counts
 from agno.company.manager import AsyncCompanyManager, CompanyManager
 from agno.db.base import AsyncBaseDb, BaseDb
 from agno.os.auth import get_authentication_dependency
@@ -18,10 +19,16 @@ from agno.os.middleware.user_scope import get_scoped_user_id, resolve_run_user_i
 from agno.os.routers.company.schema import MIGRATION_REQUIRED_RESPONSE, GoalCreate, GoalResponse, GoalUpdate
 from agno.os.schema import PaginatedResponse, PaginationInfo
 from agno.os.settings import AgnoAPISettings
+from agno.run.authorization import current_authorization
 
 
-def get_goals_router(db: Optional[Union[BaseDb, AsyncBaseDb]], settings: AgnoAPISettings) -> APIRouter:
-    """Build Goal routes using native async storage or off-thread sync calls."""
+def get_goals_router(
+    db: Optional[Union[BaseDb, AsyncBaseDb]], settings: AgnoAPISettings, schedule_db: Any = None
+) -> APIRouter:
+    """Build Goal routes using native async storage or off-thread sync calls.
+
+    Deleting a Goal archives its Routines in schedule_db, which defaults to db. Restoring it restores them.
+    """
     router = APIRouter(
         prefix="/company",
         responses=MIGRATION_REQUIRED_RESPONSE,
@@ -29,7 +36,13 @@ def get_goals_router(db: Optional[Union[BaseDb, AsyncBaseDb]], settings: AgnoAPI
         dependencies=[Depends(get_scoped_user_id)],
     )
     auth_dependency = get_authentication_dependency(settings)
-    manager = AsyncCompanyManager(db) if isinstance(db, AsyncBaseDb) else CompanyManager(db) if db is not None else None
+    manager = (
+        AsyncCompanyManager(db, schedule_db=schedule_db)
+        if isinstance(db, AsyncBaseDb)
+        else CompanyManager(db, schedule_db=schedule_db)
+        if db is not None
+        else None
+    )
 
     async def _call(
         method: Literal["create", "get", "list", "update", "delete", "restore"], *args: Any, **kwargs: Any
@@ -42,7 +55,11 @@ def get_goals_router(db: Optional[Union[BaseDb, AsyncBaseDb]], settings: AgnoAPI
                 result = await fn(*args, **kwargs)
             else:
                 result = await asyncio.to_thread(fn, *args, **kwargs)
-            if result is not None and method in {"create", "update", "restore"}:
+            if method == "list":
+                await _afilter_finding_counts(result[0], current_authorization())
+            elif method == "get" and result is not None:
+                await _afilter_finding_counts([result], current_authorization())
+            elif result is not None and method in {"create", "update", "restore"}:
                 result = await _call("get", result["id"], include_deleted=True)
             return result
         except NotImplementedError:

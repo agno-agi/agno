@@ -34,6 +34,7 @@ from agno.agent import (
     _utils,
 )
 from agno.agent.followup import FollowupConfig, resolve_followup_settings
+from agno.compaction._setup import disable_compaction_without_records
 from agno.compaction.compaction import Compaction
 from agno.compression.manager import CompressionManager
 from agno.db.base import AsyncBaseDb, BaseDb, ComponentType, UserMemory
@@ -54,6 +55,7 @@ from agno.media.storage.base import AsyncMediaStorage, MediaStorage
 from agno.memory import MemoryManager
 from agno.metrics import SessionMetrics
 from agno.models.base import Model
+from agno.models.decision.base import DecisionModel
 from agno.models.fallback import FallbackConfig
 from agno.models.message import Message
 
@@ -82,7 +84,7 @@ from agno.utils.safe_formatter import SafeFormatter
 class Agent:
     # --- Agent settings ---
     # Model for this Agent
-    model: Optional[Model] = None
+    model: Optional[Union[Model, DecisionModel]] = None
     # Fallback models tried when the primary model fails
     fallback_models: Optional[List[Union[Model, str]]] = None
     # Fallback configuration for model failures (advanced: error-specific routing)
@@ -153,9 +155,9 @@ class Agent:
 
     # --- Checkpointing ---
     # When to persist run state to the database.
-    #   "runs"  — default, write only at terminal states (today's behavior)
-    #   "tool-batch" — write after each model turn (post-gather barrier)
-    #   "tools" — reserved for 3.0; raises NotImplementedError in 2.x
+    #   "runs" - default, write only at terminal states
+    #   "tool-batch" - also write the run and session state after each tool batch. A run that dies is not resumed.
+    #   "tools" - reserved for 3.0; raises NotImplementedError in 2.x
     # None during construction means "fall back to OS-level setting, else 'runs'".
     checkpoint: Optional[Literal["runs", "tool-batch", "tools"]] = None
 
@@ -224,6 +226,8 @@ class Agent:
     # --- Default tools ---
     # Add a tool that allows the Model to read the chat history.
     read_chat_history: bool = False
+    # Add a tool that allows the Model to search the chat history for literal text.
+    search_chat_history: bool = False
     # Add a tool that allows the Model to search the knowledge base (aka Agentic RAG)
     # Added only if knowledge is provided.
     search_knowledge: bool = True
@@ -294,6 +298,9 @@ class Agent:
     add_learnings_to_context: bool = True
 
     # --- Extra Messages ---
+    # Application data sent before the current user message, excluded from conversation history.
+    # A callable may request run_input, run_context, session, session_state and the agent or team.
+    context: Optional[Union[str, Callable]] = None
     # A list of extra messages added after the system message and before the user message.
     # Use these for few-shot learning or to provide additional context to the Model.
     # Note: these are not retained in memory, they are added directly to the messages sent to the model.
@@ -416,7 +423,7 @@ class Agent:
     def __init__(
         self,
         *,
-        model: Optional[Union[Model, str]] = None,
+        model: Optional[Union[Model, DecisionModel, str]] = None,
         fallback_config: Optional[FallbackConfig] = None,
         fallback_models: Optional[List[Union[Model, str]]] = None,
         name: Optional[str] = None,
@@ -472,6 +479,7 @@ class Agent:
         reasoning_model: Optional[Union[Model, str]] = None,
         reasoning_agent: Optional[Agent] = None,
         read_chat_history: bool = False,
+        search_chat_history: bool = False,
         search_knowledge: bool = True,
         add_search_knowledge_instructions: bool = True,
         update_knowledge: bool = False,
@@ -495,6 +503,7 @@ class Agent:
         resolve_in_context: bool = True,
         learning: Optional[Union[bool, LearningMachine]] = None,
         add_learnings_to_context: bool = True,
+        context: Optional[Union[str, Callable]] = None,
         additional_input: Optional[List[Union[str, Dict, BaseModel, Message]]] = None,
         user_message_role: str = "user",
         build_user_context: bool = True,
@@ -624,7 +633,8 @@ class Agent:
 
         self.metadata = metadata
 
-        # Component metadata (set by get_agents during DB loading)
+        # Component metadata: the stored version and stage, set when loaded from the db.
+        # None on an agent defined in code.
         self._version: Optional[int] = None
         self._stage: Optional[str] = None
 
@@ -654,6 +664,7 @@ class Agent:
         self.reasoning_agent = reasoning_agent
 
         self.read_chat_history = read_chat_history
+        self.search_chat_history = search_chat_history
         self.search_knowledge = search_knowledge
         self.add_search_knowledge_instructions = add_search_knowledge_instructions
         self.update_knowledge = update_knowledge
@@ -676,6 +687,7 @@ class Agent:
         self.resolve_in_context = resolve_in_context
         self.learning = learning
         self.add_learnings_to_context = add_learnings_to_context
+        self.context = context
         self.additional_input = additional_input
         self.user_message_role = user_message_role
         self.build_user_context = build_user_context
@@ -750,7 +762,7 @@ class Agent:
         self._callable_knowledge_cache: Dict[str, Any] = {}
 
         _init.get_models(self)
-        _init.disable_compaction_without_records(self)
+        disable_compaction_without_records(self)
 
     # ---------------------------------------------------------------
     # Properties
@@ -1051,8 +1063,15 @@ class Agent:
         return _storage.to_dict(self)
 
     @classmethod
-    def from_dict(cls, data: Dict[str, Any], registry: Optional[Registry] = None, strict: bool = False) -> "Agent":
-        return _storage.from_dict(cls, data=data, registry=registry, strict=strict)
+    def from_dict(
+        cls,
+        data: Dict[str, Any],
+        registry: Optional[Registry] = None,
+        strict: bool = False,
+        *,
+        db: Optional["BaseDb"] = None,
+    ) -> "Agent":
+        return _storage.from_dict(cls, data=data, registry=registry, strict=strict, db=db)
 
     def save(
         self,
@@ -1931,10 +1950,15 @@ def get_agent_by_id(
         from agno.agents._storage import external_agent_from_config, is_external_agent_config
 
         if is_external_agent_config(cfg):
-            return external_agent_from_config(cfg, id=id, db=db, registry=registry, strict=strict)
+            external_agent = external_agent_from_config(cfg, id=id, db=db, registry=registry, strict=strict)
+            external_agent._version = row.get("version")
+            external_agent._stage = row.get("stage")
+            return external_agent
 
-        agent = Agent.from_dict(cfg, registry=registry, strict=strict)
+        agent = Agent.from_dict(cfg, registry=registry, strict=strict, db=db)
         agent.id = id
+        agent._version = row.get("version")
+        agent._stage = row.get("stage")
         # Only fall back to the caller-provided db if the config didn't
         # reconstruct one, matching Agent.load.
         if agent.db is None:
@@ -1964,35 +1988,22 @@ _COMPONENT_LIST_PAGE = 100
 _COMPONENT_LIST_CAP = 1000
 
 
-def get_agents(
+def list_agent_components(
     db: "BaseDb",
-    registry: Optional["Registry"] = None,
     exclude_component_ids: Optional[Set[str]] = None,
     user_id: Optional[str] = None,
-) -> List[Union["Agent", "BaseExternalAgent"]]:
+) -> List[Dict[str, Any]]:
     """
-    Get all agents from the database.
-
-    Sets _version and _stage on each agent from the component metadata. A
-    config stored by an external adapter rebuilds that adapter (see
-    ``get_agent_by_id``).
+    List the component rows of the stored agents, without reading their configs.
 
     Args:
-        db: Database to load agents from
-        registry: Optional registry for rehydrating tools
+        db: Database to list agents from
         exclude_component_ids: Component IDs to exclude from results.
-        user_id: If set, only load agents owned by this user, unowned (shared), or published.
+        user_id: If set, only list agents owned by this user, unowned (shared), or published.
     """
-    from agno.agents._storage import (
-        external_agent_from_config,
-        is_external_agent_config,
-        unavailable_external_agent,
-    )
-    from agno.exceptions import ComponentRehydrationError
     from agno.utils.log import log_error
 
     exclude_component_ids = set(exclude_component_ids or ()) | RESERVED_MANAGER_IDS
-    agents: List[Union[Agent, BaseExternalAgent]] = []
     try:
         # The DB default page is one small page and the catalog can exceed it
         # (other users' published components compete for the same slots), so
@@ -2028,39 +2039,91 @@ def get_agents(
             if scanned >= _COMPONENT_LIST_CAP:
                 log_warning(f"Agent listing truncated by safety cap: returning {len(components)} of {total} components")
                 break
-        for component in components:
-            try:
-                config = db.get_config(component_id=component["component_id"])
-                if config is not None:
-                    agent_config = config.get("config")
-                    if agent_config is not None:
-                        component_id = component["component_id"]
-                        if "id" not in agent_config:
-                            agent_config["id"] = component_id
-                        # Lenient on purpose: listings must show degraded
-                        # components so they stay visible and fixable.
-                        agent: Union[Agent, BaseExternalAgent]
-                        if is_external_agent_config(agent_config):
-                            try:
-                                agent = external_agent_from_config(
-                                    agent_config, id=component_id, db=db, registry=registry, strict=False
-                                )
-                            except ComponentRehydrationError as e:
-                                # Still listed, as a stand-in that reports why it cannot run.
-                                log_error(f"Agent {component_id} cannot be rebuilt from its config: {e}")
-                                agent = unavailable_external_agent(agent_config, component_id, db, str(e))
-                        else:
-                            agent = Agent.from_dict(agent_config, registry=registry, strict=False)
-                            agent.id = component_id
-                        agent._version = component.get("current_version")
-                        agent._stage = config.get("stage")
-                        agents.append(agent)
-            except Exception as e:
-                component_id = component.get("component_id", "unknown")
-                log_error(f"Error loading Agent {component_id} from database: {str(e)}")
-                continue
-        return agents
-
+        return components
     except Exception as e:
         log_error(f"Error loading Agents from database: {str(e)}")
         return []
+
+
+def get_agents_from_components(
+    db: "BaseDb",
+    components: List[Dict[str, Any]],
+    registry: Optional["Registry"] = None,
+) -> List[Union["Agent", "BaseExternalAgent"]]:
+    """
+    Rebuild agents from the rows ``list_agent_components`` returned. Each row costs a
+    config read and a rehydration, and a row that cannot be rebuilt is skipped.
+
+    Args:
+        db: Database to load agents from
+        components: Component rows to rebuild
+        registry: Optional registry for rehydrating tools
+    """
+    from agno.agents._storage import (
+        external_agent_from_config,
+        is_external_agent_config,
+        unavailable_external_agent,
+    )
+    from agno.exceptions import ComponentRehydrationError
+    from agno.utils.log import log_error
+
+    agents: List[Union[Agent, BaseExternalAgent]] = []
+    for component in components:
+        try:
+            config = db.get_config(component_id=component["component_id"])
+            if config is not None:
+                agent_config = config.get("config")
+                if agent_config is not None:
+                    component_id = component["component_id"]
+                    if "id" not in agent_config:
+                        agent_config["id"] = component_id
+                    # Lenient on purpose: listings must show degraded
+                    # components so they stay visible and fixable.
+                    agent: Union[Agent, BaseExternalAgent]
+                    if is_external_agent_config(agent_config):
+                        try:
+                            agent = external_agent_from_config(
+                                agent_config, id=component_id, db=db, registry=registry, strict=False
+                            )
+                        except ComponentRehydrationError as e:
+                            # Still listed, as a stand-in that reports why it cannot run.
+                            log_error(f"Agent {component_id} cannot be rebuilt from its config: {e}")
+                            agent = unavailable_external_agent(agent_config, component_id, db, str(e))
+                    else:
+                        # Listing does not bind a fallback. Resolve the catalog only for its own id
+                        # so an unavailable runtime store can still be listed with db=None.
+                        reference = agent_config.get("db")
+                        catalog = db if isinstance(reference, dict) and reference.get("id") == db.id else None
+                        agent = Agent.from_dict(agent_config, registry=registry, strict=False, db=catalog)
+                        agent.id = component_id
+                    agent._version = component.get("current_version")
+                    agent._stage = config.get("stage")
+                    agents.append(agent)
+        except Exception as e:
+            component_id = component.get("component_id", "unknown")
+            log_error(f"Error loading Agent {component_id} from database: {str(e)}")
+            continue
+    return agents
+
+
+def get_agents(
+    db: "BaseDb",
+    registry: Optional["Registry"] = None,
+    exclude_component_ids: Optional[Set[str]] = None,
+    user_id: Optional[str] = None,
+) -> List[Union["Agent", "BaseExternalAgent"]]:
+    """
+    Get all agents from the database.
+
+    Sets _version and _stage on each agent from the component metadata. A
+    config stored by an external adapter rebuilds that adapter (see
+    ``get_agent_by_id``).
+
+    Args:
+        db: Database to load agents from
+        registry: Optional registry for rehydrating tools
+        exclude_component_ids: Component IDs to exclude from results.
+        user_id: If set, only load agents owned by this user, unowned (shared), or published.
+    """
+    components = list_agent_components(db=db, exclude_component_ids=exclude_component_ids, user_id=user_id)
+    return get_agents_from_components(db=db, components=components, registry=registry)

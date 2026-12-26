@@ -13,7 +13,7 @@ import time
 from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import closing, contextmanager, nullcontext
-from threading import BoundedSemaphore
+from threading import BoundedSemaphore, Lock
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple, cast
 from uuid import uuid4
 
@@ -44,7 +44,7 @@ from agno.fs.db import DbFileSystem
 from agno.fs.errors import QuotaExceededError
 from agno.knowledge.chunking.page import PageMarkdownChunking
 from agno.knowledge.document import Document
-from agno.knowledge.page._source import PageSource, SourcePage, page_path, page_prefix, source_url
+from agno.knowledge.page._source import PageSource, SourcePage, page_path, page_prefix, same_source, source_url
 from agno.knowledge.page.types import (
     GrepMatch,
     GrepResult,
@@ -72,6 +72,7 @@ from agno.utils.log import log_debug, log_info, log_warning
 from agno.vectordb.pgvector import PgVector
 from agno.vectordb.pgvector.index import HNSW
 
+_ENGINE_LOCK = Lock()
 READ_WORKERS = BoundedWorkers(8, "knowledge-read")
 SYNC_WORKERS = BoundedWorkers(2, "knowledge-sync")
 MAX_JSON_BYTES = 24_000
@@ -120,6 +121,7 @@ def _is_openai_embedder(embedder: Any) -> TypeGuard[OpenAIEmbedder]:
 class PageCoordinator:
     def __init__(self, knowledge: Any):
         self.knowledge = knowledge
+        self.index_url = getattr(knowledge, "_page_index_url", None)
         self.db = knowledge.contents_db
         self.fs = knowledge.page_store
         self.vector = knowledge.vector_db
@@ -128,11 +130,18 @@ class PageCoordinator:
         self.search_config = knowledge.page_search or PageSearchConfig()
         if not isinstance(self.db, PostgresDb) or not isinstance(self.fs, FileSystem):
             raise ValueError("page_store requires FileSystem and synchronous PostgresDb contents_db")
+        # Setup can write before the first refresh. Validate the source of the
+        # bounded pool here, before any entry point can initialize storage.
+        if self.db.db_engine.get_execution_options().get("agno_pooler_mode") in ("transaction", "statement"):
+            raise ValueError(
+                "Page sync requires a direct or session-pooled PostgreSQL connection for its advisory lock. "
+                "Pass a separate PostgresDb using a direct or session-pooled endpoint for page storage."
+            )
         if not isinstance(self.fs.backend, DbFileSystem) or self.fs.backend.dialect != "postgresql":
             raise ValueError("page_store requires PostgreSQL DbFileSystem")
         if not isinstance(self.vector, PgVector):
             raise ValueError("page_store requires PgVector")
-        if self.fs.is_templated:
+        if self.fs.is_templated or self.fs.user_scoped or self.fs.user_id is not None:
             raise ValueError("page_store requires a resolved shared namespace")
         self.backend = self.fs.backend
         self.namespace = self.fs.namespace
@@ -144,11 +153,13 @@ class PageCoordinator:
                 raise ValueError("page storage adapters must use PostgreSQL")
             if engine.url.database != self.engine.url.database:
                 raise ValueError("page storage adapters must share a logical database")
+        binding_name = self.backend.table_name + "_knowledge"
         for identifier in (
             self.db.db_schema,
             self.db.knowledge_table_name,
             self.backend.db_schema,
             self.backend.table_name,
+            binding_name,
             self.vector.schema,
             self.vector.table_name,
         ):
@@ -156,9 +167,10 @@ class PageCoordinator:
         identities = {
             (self.db.db_schema, self.db.knowledge_table_name),
             (self.backend.db_schema, self.backend.table_name),
+            (self.backend.db_schema, binding_name),
             (self.vector.schema, self.vector.table_name),
         }
-        if len(identities) != 3:
+        if len(identities) != 4:
             raise ValueError("page storage tables must be distinct")
         if self.vector.dimensions is None or not 1 <= self.vector.dimensions <= 2000:
             raise ValueError("page storage requires 1-2000 embedding dimensions for HNSW")
@@ -170,7 +182,7 @@ class PageCoordinator:
                 "Page storage requires OpenAIEmbedder or an embedder accepting a transport timeout keyword"
             )
         self.binding = Table(
-            self.backend.table_name + "_knowledge",
+            binding_name,
             MetaData(schema=self.backend.db_schema),
             Column("namespace", String, primary_key=True),
             Column("catalog", String, nullable=False),
@@ -183,6 +195,7 @@ class PageCoordinator:
             "big",
             signed=True,
         )
+        self.source_id = _digest(self.backend.table.fullname + ":" + self.namespace + ":source")
         self.catalog: Any = getattr(knowledge, "_page_catalog", None)
         self._pending_publication: Optional[Dict[str, Any]] = None
 
@@ -190,24 +203,34 @@ class PageCoordinator:
         budget = budget or WorkBudget(60)
         from agno.db.postgres._bounded import bounded_engine
 
-        if not hasattr(self.knowledge, "_page_engine"):
-            self.knowledge._page_engine = bounded_engine(self.db.db_engine, capacity=8)
+        with _ENGINE_LOCK:
+            if not hasattr(self.knowledge, "_page_engine"):
+                self.knowledge._page_engine = bounded_engine(self.db.db_engine, capacity=8)
         self.engine = self.knowledge._page_engine
-        identities = []
-        for source_engine in (self.db.db_engine, self.backend.db_engine, self.vector.db_engine):
-            engine = bounded_engine(source_engine, capacity=1)
-            budget.remaining()
-            with engine.connect() as conn:
-                identities.append(
-                    tuple(
-                        conn.execute(
-                            text("SELECT current_database(), inet_server_addr()::text, inet_server_port()")
-                        ).one()
-                    )
+        # Borrowed adapters already share the same engine. Probe other pools
+        # only when the caller supplied independently configured adapters.
+        engines = {self.db.db_engine, self.backend.db_engine, self.vector.db_engine}
+        if len(engines) > 1:
+            identities = set()
+            for source_engine in engines:
+                engine = (
+                    self.engine if source_engine is self.db.db_engine else bounded_engine(source_engine, capacity=1)
                 )
-            engine.dispose()
-        if len(set(identities)) != 1:
-            raise ValueError("page storage adapters must share a logical database")
+                try:
+                    budget.remaining()
+                    with engine.connect() as conn:
+                        identities.add(
+                            tuple(
+                                conn.execute(
+                                    text("SELECT current_database(), inet_server_addr()::text, inet_server_port()")
+                                ).one()
+                            )
+                        )
+                finally:
+                    if engine is not self.engine:
+                        engine.dispose()
+            if len(identities) != 1:
+                raise ValueError("page storage adapters must share a logical database")
         from copy import copy
 
         from sqlalchemy.orm import sessionmaker
@@ -229,6 +252,7 @@ class PageCoordinator:
                 if not self._setup_complete(conn):
                     conn.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": self.lock_key})
                     self.catalog = setup_db._get_table(table_type="knowledge", create_table_if_not_found=True)
+                    self._check_catalog_owner(conn)
                     budget.remaining()
                     setup_fs._ensure_table()
                     budget.remaining()
@@ -256,7 +280,22 @@ class PageCoordinator:
         self.knowledge._page_catalog = self.catalog
         self.knowledge._page_ready = True
 
-    def _check_binding(self, conn: Any) -> bool:
+    def _check_catalog_owner(self, conn: Any) -> None:
+        # Bindings live beside each files table, but page lookups share the
+        # catalog namespace. The existing source row identifies its files table.
+        conflict = (
+            select(self.catalog.c.id)
+            .where(
+                self.catalog.c.type == "source",
+                self.catalog.c.metadata["_agno"]["namespace"].as_string() == self.namespace,
+                self.catalog.c.id != self.source_id,
+            )
+            .limit(1)
+        )
+        if conn.execute(conflict).first() is not None:
+            raise ValueError("knowledge catalog namespace is bound to another filesystem table")
+
+    def _check_binding(self, conn: Any, *, setup: bool = False) -> bool:
         binding = (
             conn.execute(select(self.binding).where(self.binding.c.namespace == self.namespace))
             .mappings()
@@ -266,7 +305,15 @@ class PageCoordinator:
             return False
         if binding["catalog"] != self.catalog.fullname or binding["vectors"] != self.vector.table.fullname:
             raise ValueError("filesystem namespace is bound to another knowledge catalog or vector table")
+        self._check_source(binding["source"])
+        # A second files table may have started before the first publication.
+        if setup or binding["source"] is None:
+            self._check_catalog_owner(conn)
         return True
+
+    def _check_source(self, bound: Optional[str]) -> None:
+        if self.index_url is not None and bound is not None and not same_source(self.index_url, bound):
+            raise ValueError("filesystem namespace is bound to another documentation source")
 
     @staticmethod
     def _normalized_definition(value: str) -> str:
@@ -310,8 +357,23 @@ class PageCoordinator:
             name = _identifier(table.schema) + "." + _identifier(table.name)
             if conn.execute(text("SELECT to_regclass(:name)"), {"name": name}).scalar_one() is None:
                 return False
-        if not self._check_binding(conn):
+        # Even the read-only startup path must validate the key used by
+        # filesystem upserts. create_all(checkfirst=True) cannot upgrade it.
+        self.backend._require_current_schema(conn)
+        if not self._check_binding(conn, setup=True):
             return False
+        dimensions = conn.execute(
+            text(
+                "SELECT atttypmod FROM pg_attribute WHERE attrelid=to_regclass(:table) "
+                "AND attname='embedding' AND NOT attisdropped"
+            ),
+            {"table": self._vector_name},
+        ).scalar_one_or_none()
+        if dimensions != self.vector.dimensions:
+            raise ValueError(
+                f"Incompatible embedding dimensions for {self._vector_name} (stored {dimensions}, "
+                f"configured {self.vector.dimensions}). Restore the original embedder or index into a new collection."
+            )
         column = (
             conn.execute(
                 text(
@@ -375,6 +437,12 @@ class PageCoordinator:
         if not getattr(self.knowledge, "_page_ready", False) or self.catalog is None:
             raise ValueError("call Knowledge.setup() before serving or synchronizing pages")
 
+    def _catalog_scope(self, conn: Any) -> str:
+        """Check the binding in the same snapshot that will return the rows."""
+        if not self._check_binding(conn):
+            raise ValueError("page namespace is not initialized")
+        return self.namespace
+
     def _settings(self, conn: Any, budget: WorkBudget) -> None:
         timeout = max(1, int(min(budget.remaining(), 30) * 1000))
         conn.execute(
@@ -401,6 +469,8 @@ class PageCoordinator:
                 quoted = literal(snapshot).compile(dialect=self.engine.dialect, compile_kwargs={"literal_binds": True})
                 conn.execute(text("SET TRANSACTION SNAPSHOT " + str(quoted)))
             self._settings(conn, budget or WorkBudget(2))
+            if self.index_url is not None and snapshot is None:
+                self._catalog_scope(conn)
             yield conn
 
     def _source_binding(self, conn: Any, *, lock: bool = False) -> PageSourceBinding:
@@ -494,6 +564,7 @@ class PageCoordinator:
                     f,
                     and_(
                         f.c.namespace == self.namespace,
+                        f.c.user_id == "",
                         f.c.path == func.substr(path, 2),
                     ),
                 )
@@ -546,6 +617,19 @@ class PageCoordinator:
         if not rows or rows[0].metadata["_agno"]["page"]["path"] != path:
             raise PageNotFound()
         return self._checked(rows[0])
+
+    def _prune_failed_attempts(self, conn: Any) -> None:
+        # After a complete, successful sync, every live page has a publication.
+        catalog = self.catalog
+        metadata = catalog.c.metadata["_agno"]
+        conn.execute(
+            delete(catalog).where(
+                catalog.c.type == "page",
+                catalog.c.status == "failed",
+                metadata["namespace"].as_string() == self.namespace,
+                metadata["page"].is_(None),
+            )
+        )
 
     def _page_id(self, path: str) -> str:
         return _digest(self.backend.table.fullname + ":" + self.namespace + ":" + path)
@@ -635,17 +719,19 @@ class PageCoordinator:
                 description="Documentation page",
                 type="page",
                 linked_to=self.knowledge.name,
-                metadata={"_agno": {"source_url": source.url}},
                 created_at=int(time.time()),
             )
         )
+        metadata = row.metadata or {}
+        metadata["_agno"] = {**metadata.get("_agno", {}), "namespace": self.namespace, "source_url": source.url}
+        row.metadata = metadata
         row.status = status
         row.status_message = "page_sync_failed" if status == "failed" else None
         row.updated_at = int(time.time())
         self.db._upsert_knowledge_content_on(conn, self.catalog, row)
 
     def _source_attempt(self, conn: Any, source: PageSource, status: str, report: Optional[SyncReport] = None) -> None:
-        ident = _digest(self.backend.table.fullname + ":" + self.namespace + ":source")
+        ident = self.source_id
         old = conn.execute(select(self.catalog).where(self.catalog.c.id == ident)).mappings().first()
         row = (
             KnowledgeRow.model_validate(dict(old))
@@ -869,7 +955,7 @@ class PageCoordinator:
             f = self.backend.table
             used = conn.execute(
                 select(func.coalesce(func.sum(f.c.size_bytes), 0)).where(
-                    f.c.namespace == self.namespace, f.c.path != source.path[1:]
+                    f.c.namespace == self.namespace, f.c.user_id == "", f.c.path != source.path[1:]
                 )
             ).scalar_one()
             size = len(content.encode("utf-8"))
@@ -955,7 +1041,9 @@ class PageCoordinator:
                     ).first()
                     file = fresh.execute(
                         select(self.backend.table.c.path).where(
-                            self.backend.table.c.namespace == self.namespace, self.backend.table.c.path == path[1:]
+                            self.backend.table.c.namespace == self.namespace,
+                            self.backend.table.c.user_id == "",
+                            self.backend.table.c.path == path[1:],
                         )
                     ).first()
                     vectors = fresh.execute(
@@ -1157,6 +1245,7 @@ class PageCoordinator:
             raise ValueError("invalid_search_alternatives")
         if type(max_output_bytes) is not int or not MAX_JSON_BYTES <= max_output_bytes <= MAX_SEARCH_JSON_BYTES:
             raise ValueError("invalid_search_output_budget")
+        self._ready()
         budget = budget or WorkBudget(2)
         queries = [query.strip()]
         for alternative in alternatives or []:
@@ -1398,7 +1487,7 @@ class PageCoordinator:
             AND c.metadata->'_agno'->'page'->>'revision'=v.meta_data->>'revision'
         ORDER BY score DESC, v.id LIMIT 20)
         SELECT ranked.*, f.version AS file_version FROM ranked
-        LEFT JOIN {files} f ON f.namespace=:namespace AND f.path=substr(ranked.page->>'path', 2)
+        LEFT JOIN {files} f ON f.namespace=:namespace AND f.user_id='' AND f.path=substr(ranked.page->>'path', 2)
         ORDER BY score DESC, ranked.id"""
 
     def sync(
@@ -1445,7 +1534,7 @@ class PageCoordinator:
             raise ValueError("validate_discovery must be a synchronous callable")
         self._ready()
         budget = budget or WorkBudget(3900)
-        source = PageSource(url, public_url, budget)
+        source: Optional[PageSource] = None
         updated = deleted = failed = unknown = processed = discovered = 0
         log_debug(f"Starting page sync: namespace={self.namespace}; waiting for the sync lock")
         progress("waiting")
@@ -1459,9 +1548,15 @@ class PageCoordinator:
                 while not acquired:
                     with conn.begin():
                         self._settings(conn, budget)
-                        acquired = conn.execute(
-                            text("SELECT pg_try_advisory_lock(:key)"), {"key": self.lock_key}
-                        ).scalar_one()
+                        try:
+                            acquired = conn.execute(
+                                text("SELECT pg_try_advisory_lock(:key)"), {"key": self.lock_key}
+                            ).scalar_one()
+                        except BaseException:
+                            # The server may have granted the session lock even if
+                            # we lost the reply. A rollback alone cannot release it.
+                            conn.invalidate()
+                            raise
                     if not acquired:
                         if time.monotonic() >= lock_deadline:
                             raise SyncFailed()
@@ -1473,12 +1568,35 @@ class PageCoordinator:
                         .mappings()
                         .one()
                     )
-                    if binding["source"] not in (None, source.url):
+                    bound = binding["source"]
+                    # Keep the bound URL verbatim when adopting an index with an explicit default port.
+                    if bound is not None and url == self.index_url:
+                        url = bound
+                    candidate = PageSource(
+                        url, public_url, budget, local_origin=getattr(self.knowledge, "_local_origin", None)
+                    )
+                    self._check_source(candidate.url)
+                    if bound not in (None, candidate.url):
                         raise ValueError("filesystem namespace is bound to another documentation source")
+                    # Different files tables hold different session locks. Serialize
+                    # the first claim until its source row commits, before fetching.
+                    if bound is None:
+                        self._settings(conn, budget)
+                        key = "agno.page.claim:" + self.catalog.fullname + ":" + self.namespace
+                        conn.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"), {"key": key})
+                        self._check_catalog_owner(conn)
+                    source = candidate
                     self._source_attempt(conn, source, "processing")
                 log_debug(f"Discovering documentation pages: namespace={self.namespace}")
                 pages = source.discover()
                 discovered = len(pages)
+                if not source.complete:
+                    shown = len(source.issues)
+                    count = f"showing {shown} of {source.issue_count}" if source.issue_count > shown else str(shown)
+                    log_warning(
+                        f"Discovery incomplete ({count} issues), so obsolete pages will not be pruned: "
+                        + "; ".join(source.issues)
+                    )
                 log_debug(f"Discovered {discovered} pages; downloading, embedding, and publishing")
                 progress("discovered")
                 if validate_discovery is not None:
@@ -1609,6 +1727,8 @@ class PageCoordinator:
                 if not conn.invalidated and not conn.closed:
                     with conn.begin():
                         self._settings(conn, budget)
+                        if source.complete and not errors and not failed and not unknown:
+                            self._prune_failed_attempts(conn)
                         self._source_attempt(conn, source, "partial" if errors else "completed", report)
                 log_debug(
                     f"Page sync {report.status}: namespace={self.namespace}; "
@@ -1616,7 +1736,7 @@ class PageCoordinator:
                 )
                 return report
             except Exception as exc:
-                if acquired and not conn.invalidated and not conn.closed:
+                if source is not None and not conn.invalidated and not conn.closed:
                     try:
                         conn.rollback()
                         with conn.begin():

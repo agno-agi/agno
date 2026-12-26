@@ -10,16 +10,20 @@ from agno.os.interfaces.slack.helpers import (
     download_event_files_async,
     extract_event_context,
     member_name,
+    post_ephemeral,
     resolve_session_id,
     resolve_slack_user,
     run_error_reply,
     send_slack_message_async,
     should_respond,
+    stop_streams,
     strip_bot_mention,
     task_id,
     upload_response_media_async,
 )
 from agno.os.interfaces.slack.state import StreamState
+
+from .conftest import slack_error
 
 
 class TestTaskId:
@@ -201,6 +205,32 @@ class TestSendSlackMessageAsync:
             assert call.kwargs["mrkdwn"] is False
             assert call.kwargs["parse"] == "none"
             assert call.kwargs["link_names"] is False
+
+
+class TestStopStreams:
+    @pytest.mark.asyncio
+    async def test_refused_chunks_fall_back_to_a_bare_stop(self):
+        client = AsyncMock()
+        client.chat_stopStream = AsyncMock(side_effect=[RuntimeError("invalid_chunks"), {"ok": True}])
+        card = {"type": "task_card", "task_id": "tc1", "title": "lookup", "status": "in_progress"}
+        await stop_streams(client, "C123", [{"ts": "100.2", "blocks": [card]}], "continued below")
+        assert [call.kwargs["chunks"] for call in client.chat_stopStream.call_args_list] == [
+            [{"type": "task_update", "id": "tc1", "title": "lookup: continued below", "status": "complete"}],
+            None,
+        ]
+
+    @pytest.mark.asyncio
+    async def test_open_tasks_of_a_plan_close_as_complete(self):
+        client = AsyncMock()
+        # In plan mode the cards are the tasks of one plan block
+        tasks = [
+            {"task_id": "tc1", "title": "lookup", "status": "in_progress"},
+            {"task_id": "tc2", "title": "search", "status": "complete"},
+        ]
+        await stop_streams(client, "C123", [{"ts": "100.2", "blocks": [{"type": "plan", "tasks": tasks}]}], "stopped")
+        assert client.chat_stopStream.call_args.kwargs["chunks"] == [
+            {"type": "task_update", "id": "tc1", "title": "lookup: stopped", "status": "complete"}
+        ]
 
 
 class TestUploadResponseMediaAsync:
@@ -448,17 +478,35 @@ class TestStripBotMention:
         result = strip_bot_mention("hey <@U0APCSS3MDH> what's up", "U0APCSS3MDH")
         assert result == "hey what's up"
 
-    def test_replaces_with_bot_name(self):
-        result = strip_bot_mention("<@U0APCSS3MDH> hello world", "U0APCSS3MDH", "Scout")
-        assert result == "Scout hello world"
+    def test_strips_opening_or_closing_mention_with_bot_name(self):
+        result = strip_bot_mention("<@U0APCSS3MDH> create a project", "U0APCSS3MDH", "Scout")
+        assert result == "create a project"
+        result = strip_bot_mention("create a project for the invoice export <@U0APCSS3MDH>", "U0APCSS3MDH", "Scout")
+        assert result == "create a project for the invoice export"
+        result = strip_bot_mention("create a project for the invoice export <@U0APCSS3MDH>.", "U0APCSS3MDH", "Scout")
+        assert result == "create a project for the invoice export."
+        result = strip_bot_mention("<@U0APCSS3MDH>, create a project", "U0APCSS3MDH", "Scout")
+        assert result == "create a project"
+        result = strip_bot_mention("create a project, <@U0APCSS3MDH>", "U0APCSS3MDH", "Scout")
+        assert result == "create a project"
+
+    def test_backslash_in_bot_name_is_kept_as_written(self):
+        result = strip_bot_mention("hey <@U0APCSS3MDH> add a task", "U0APCSS3MDH", r"Scout \1 \g<0>")
+        assert result == r"hey Scout \1 \g<0> add a task"
 
     def test_replaces_mention_in_middle_with_bot_name(self):
         result = strip_bot_mention("hey <@U0APCSS3MDH> what's up", "U0APCSS3MDH", "Scout")
         assert result == "hey Scout what's up"
 
     def test_preserves_other_mentions_when_replacing_with_name(self):
-        result = strip_bot_mention("<@U0APCSS3MDH> hey <@U999OTHER>", "U0APCSS3MDH", "Scout")
-        assert result == "Scout hey <@U999OTHER>"
+        result = strip_bot_mention("hey <@U0APCSS3MDH> ask <@U999OTHER>", "U0APCSS3MDH", "Scout")
+        assert result == "hey Scout ask <@U999OTHER>"
+
+    def test_repeated_mention_only_with_bot_name(self):
+        result = strip_bot_mention("<@U0APCSS3MDH> <@U0APCSS3MDH>", "U0APCSS3MDH", "Scout")
+        assert result == "Scout"
+        result = strip_bot_mention("<@U0APCSS3MDH>?", "U0APCSS3MDH", "Scout")
+        assert result == "Scout?"
 
     def test_mention_only_with_bot_name(self):
         result = strip_bot_mention("<@U0APCSS3MDH>", "U0APCSS3MDH", "Scout")
@@ -663,3 +711,23 @@ def test_run_error_reply_maps_input_errors():
     assert run_error_reply(UnsupportedMediaError("x"), "fallback", "files") == "files"
     assert run_error_reply(InputCheckError("say less"), "fallback", "files") == "say less"
     assert run_error_reply(RuntimeError("boom"), "fallback", "files") == "fallback"
+
+
+@pytest.mark.asyncio
+async def test_post_ephemeral_shows_the_text_only_when_slack_refuses_the_layout():
+    for failure, posted in [(slack_error("invalid_blocks"), True), (slack_error("channel_not_found"), False)]:
+        client = AsyncMock()
+        client.chat_postEphemeral.side_effect = [failure, {"ok": True}]
+        assert await post_ephemeral(client, "C1", "U1", "Already submitted.") is posted
+        calls = client.chat_postEphemeral.await_args_list
+        assert "blocks" in calls[0].kwargs
+        # Only a refused layout is posted again, as the plain text
+        assert [("blocks" in call.kwargs) for call in calls[1:]] == ([False] if posted else [])
+
+
+@pytest.mark.asyncio
+async def test_post_ephemeral_shows_a_labelled_mention_as_the_user():
+    client = AsyncMock()
+    await post_ephemeral(client, "C1", "U2", "Only <@U1|alice> can stop this.")
+    section = client.chat_postEphemeral.await_args.kwargs["blocks"][0]["elements"][0]
+    assert {"type": "user", "user_id": "U1"} in section["elements"]

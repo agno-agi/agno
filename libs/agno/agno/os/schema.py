@@ -1,7 +1,8 @@
 import json
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Dict, Generic, List, Literal, Optional, TypeVar, Union
+from typing import Any, Dict, Generic, List, Literal, Optional, Tuple, TypeVar, Union
 
 from pydantic import (
     BaseModel,
@@ -18,7 +19,7 @@ from agno.agent.factory import AgentFactory
 from agno.agent.protocol import AgentProtocol
 from agno.agent.remote import RemoteAgent
 from agno.db.base import SessionType
-from agno.db.utils import detect_session_type
+from agno.db.utils import component_config_without_credentials, detect_session_type
 from agno.os.config import (
     ChatConfig,
     CompanySectionConfig,
@@ -392,6 +393,19 @@ class TeamSummaryResponse(BaseModel):
         )
 
 
+def stored_component_fields(entity: Any, is_component: Optional[bool] = None) -> Dict[str, Any]:
+    """The is_component, current_version and stage fields of an agent, team or workflow response."""
+    version = getattr(entity, "_version", None)
+    # Not told: an entity loaded from the db carries its stored version, one defined in code does not.
+    if is_component is None:
+        is_component = version is not None
+    return {
+        "is_component": is_component,
+        "current_version": version if is_component else None,
+        "stage": getattr(entity, "_stage", None) if is_component else None,
+    }
+
+
 class WorkflowSummaryResponse(BaseModel):
     id: Optional[str] = Field(None, description="Unique identifier for the workflow")
     name: Optional[str] = Field(None, description="Name of the workflow")
@@ -431,9 +445,7 @@ class WorkflowSummaryResponse(BaseModel):
             name=workflow.name,
             description=workflow.description,
             db_id=db_id,
-            is_component=is_component,
-            current_version=getattr(workflow, "_version", None),
-            stage=getattr(workflow, "_stage", None),
+            **stored_component_fields(workflow, is_component),
         )
 
 
@@ -951,6 +963,11 @@ CANCELLATION_STAGE_DESCRIPTION = (
     + ", ".join(member.value for member in CancellationStage)
     + ". Absent means unknown."
 )
+ERROR_CAUSE_DESCRIPTION = (
+    "For ERROR runs that AgentOS failed, why. worker_lost: the run was a durable queue job whose worker "
+    "stopped renewing its lease and no attempt was left to run it again. worker_shutdown: its worker was "
+    "shut down before the run finished and no attempt was left. Absent means no cause was recorded."
+)
 
 
 class CompactionSchema(BaseModel):
@@ -958,7 +975,18 @@ class CompactionSchema(BaseModel):
 
     id: Optional[str] = Field(None, description="Unique identifier for the compaction record")
     run_id: Optional[str] = Field(
-        None, description="Run that compacted its own context. Not set for a manual compaction, which no run made"
+        None,
+        description=(
+            "Run the compaction was made in. For a team member's history it is the team run that delegated "
+            "to the member. Not set for a manual compaction, which no run made"
+        ),
+    )
+    owner_id: Optional[str] = Field(
+        None,
+        description=(
+            "ID of the agent or team whose conversation was compacted. A team and its members share one "
+            "session, so a team session can hold the leader's compactions and its members'"
+        ),
     )
     messages_compacted: int = Field(0, description="Number of history messages the compaction replaced")
     tokens_before: Optional[int] = Field(None, description="Context size before the compaction, in tokens")
@@ -971,6 +999,7 @@ class CompactionSchema(BaseModel):
         return cls(
             id=record.get("compaction_id"),
             run_id=record.get("run_id"),
+            owner_id=record.get("owner_id"),
             messages_compacted=record.get("messages_compacted") or 0,
             tokens_before=record.get("tokens_before"),
             tokens_after=record.get("tokens_after"),
@@ -987,6 +1016,7 @@ class RunSchema(BaseModel):
     user_id: Optional[str] = Field(None, description="User ID associated with the run")
     status: Optional[str] = Field(None, description="Run status (PENDING, RUNNING, COMPLETED, ERROR, etc.)")
     cancellation_stage: Optional[str] = Field(None, description=CANCELLATION_STAGE_DESCRIPTION)
+    error_cause: Optional[str] = Field(None, description=ERROR_CAUSE_DESCRIPTION)
     run_input: Optional[str] = Field(None, description="Input provided to the run")
     content: Optional[Union[str, dict]] = Field(None, description="Output content from the run")
     run_response_format: Optional[str] = Field(None, description="Format of the response (text/json)")
@@ -1034,6 +1064,9 @@ class RunSchema(BaseModel):
 
     @classmethod
     def from_dict(cls, run_dict: Dict[str, Any], *, session: Optional[Dict[str, Any]] = None) -> "RunSchema":
+        from agno.os.utils import public_payload
+
+        run_dict = public_payload(run_dict)
         run_input = get_run_input(run_dict)
         run_response_format = "text" if run_dict.get("content_type", "str") == "str" else "json"
         agent_data = None
@@ -1052,6 +1085,7 @@ class RunSchema(BaseModel):
             user_id=run_dict.get("user_id", ""),
             status=run_dict.get("status"),
             cancellation_stage=run_dict.get("cancellation_stage"),
+            error_cause=run_dict.get("error_cause"),
             run_input=run_input,
             content=run_dict.get("content", ""),
             run_response_format=run_response_format,
@@ -1089,7 +1123,8 @@ class SessionRunPreviewSchema(BaseModel):
     """Lightweight session-run listing entry: the shape a queue tray or
     session sidebar polls for. Deliberately excludes messages, events, media,
     metrics and step results - the full shapes stay on the default listing
-    and the single-run endpoint. Previews are truncated to 280 characters."""
+    and the single-run endpoint. The input is whole, so a client can show and
+    edit it; the output preview is truncated to 280 characters."""
 
     run_id: str = Field(..., description="Unique identifier for the run")
     run_index: Optional[int] = Field(None, description="0-based position of the run in its session")
@@ -1101,7 +1136,7 @@ class SessionRunPreviewSchema(BaseModel):
     status: Optional[str] = Field(
         None, description="Run status (PENDING, RUNNING, PAUSED, COMPLETED, CANCELLED, ERROR, REGENERATED)"
     )
-    run_input: Optional[str] = Field(None, description="Input preview, truncated")
+    run_input: Optional[str] = Field(None, description="Input provided to the run, in full")
     content_preview: Optional[str] = Field(None, description="Output content preview, truncated")
     created_at: Optional[datetime] = Field(None, description="Run creation timestamp")
 
@@ -1124,7 +1159,7 @@ class SessionRunPreviewSchema(BaseModel):
             workflow_id=getattr(run, "workflow_id", None),
             user_id=getattr(run, "user_id", None),
             status=getattr(run, "status", None),
-            run_input=cls._preview(getattr(run, "run_input", None)),
+            run_input=getattr(run, "run_input", None),
             content_preview=cls._preview(getattr(run, "content", None)),
             created_at=getattr(run, "created_at", None),
         )
@@ -1138,6 +1173,7 @@ class TeamRunSchema(BaseModel):
     user_id: Optional[str] = Field(None, description="User ID associated with the run")
     status: Optional[str] = Field(None, description="Run status (PENDING, RUNNING, COMPLETED, ERROR, etc.)")
     cancellation_stage: Optional[str] = Field(None, description=CANCELLATION_STAGE_DESCRIPTION)
+    error_cause: Optional[str] = Field(None, description=ERROR_CAUSE_DESCRIPTION)
     content: Optional[Union[str, dict]] = Field(None, description="Output content from the team run")
     reasoning_content: Optional[str] = Field(None, description="Reasoning content if reasoning was enabled")
     reasoning_steps: Optional[List[dict]] = Field(None, description="List of reasoning steps")
@@ -1161,6 +1197,10 @@ class TeamRunSchema(BaseModel):
     files: Optional[List[dict]] = Field(None, description="Files included in the run")
     response_audio: Optional[dict] = Field(None, description="Audio response if generated")
     followups: Optional[List[str]] = Field(None, description="Followup suggestions generated after the run")
+    metadata: Optional[dict] = Field(
+        None,
+        description="Run metadata. A run AgentOS started to report finished work carries agno_finished_work_report",
+    )
     # set when the team run was created via /continue (fork /
     # regenerate / time-travel) or via /sessions/{id}/branch. Client consumes
     # these to render parent → child relationships in the run timeline.
@@ -1184,6 +1224,10 @@ class TeamRunSchema(BaseModel):
 
     @classmethod
     def from_dict(cls, run_dict: Dict[str, Any]) -> "TeamRunSchema":
+        from agno.os.utils import public_payload
+
+        # A team's paused call carries server-only fields, as an agent's does
+        run_dict = public_payload(run_dict)
         run_input = get_run_input(run_dict)
         run_response_format = "text" if run_dict.get("content_type", "str") == "str" else "json"
         return cls(
@@ -1193,6 +1237,7 @@ class TeamRunSchema(BaseModel):
             user_id=run_dict.get("user_id"),
             status=run_dict.get("status"),
             cancellation_stage=run_dict.get("cancellation_stage"),
+            error_cause=run_dict.get("error_cause"),
             run_input=run_input,
             content=run_dict.get("content", ""),
             run_response_format=run_response_format,
@@ -1214,6 +1259,8 @@ class TeamRunSchema(BaseModel):
             response_audio=run_dict.get("response_audio", None),
             input_media=extract_input_media(run_dict),
             followups=run_dict.get("followups", None),
+            # Copied, so a caller changing the response does not change the stored run
+            metadata=dict(run_dict["metadata"]) if isinstance(run_dict.get("metadata"), dict) else None,
             forked_from_run_id=run_dict.get("forked_from_run_id"),
             forked_from_message_index=run_dict.get("forked_from_message_index"),
             forked_from_session_id=run_dict.get("forked_from_session_id"),
@@ -1233,6 +1280,7 @@ class WorkflowRunSchema(BaseModel):
     content_type: Optional[str] = Field(None, description="Type of content returned")
     status: Optional[str] = Field(None, description="Status of the workflow run")
     cancellation_stage: Optional[str] = Field(None, description=CANCELLATION_STAGE_DESCRIPTION)
+    error_cause: Optional[str] = Field(None, description=ERROR_CAUSE_DESCRIPTION)
     step_results: Optional[list[dict]] = Field(None, description="Results from each workflow step")
     step_executor_runs: Optional[list[dict]] = Field(None, description="Executor runs for each step")
     step_requirements: Optional[list[dict]] = Field(
@@ -1258,6 +1306,10 @@ class WorkflowRunSchema(BaseModel):
 
     @classmethod
     def from_dict(cls, run_response: Dict[str, Any]) -> "WorkflowRunSchema":
+        from agno.os.utils import public_payload
+
+        # A step's paused executor carries server-only fields, as an agent's run does
+        run_response = public_payload(run_response)
         run_input = get_run_input(run_response, is_workflow_run=True)
         return cls(
             run_id=run_response.get("run_id", ""),
@@ -1269,6 +1321,7 @@ class WorkflowRunSchema(BaseModel):
             content_type=run_response.get("content_type", ""),
             status=run_response.get("status", ""),
             cancellation_stage=run_response.get("cancellation_stage"),
+            error_cause=run_response.get("error_cause"),
             metrics=run_response.get("metrics", {}),
             step_results=run_response.get("step_results", []),
             step_executor_runs=run_response.get("step_executor_runs", []),
@@ -1311,6 +1364,40 @@ class PaginatedResponse(BaseModel, Generic[T]):
 
     data: List[T] = Field(..., description="List of items for the current page")
     meta: PaginationInfo = Field(..., description="Pagination metadata")
+
+
+ListSource = Literal["code", "studio", "all"]
+
+
+@dataclass
+class StoredComponentRef:
+    """A stored component a list route may show, before it is rebuilt from its config."""
+
+    id: str
+    row: Dict[str, Any]
+
+
+def paginate_list(
+    items: List[T], page: Optional[int], limit: Optional[int]
+) -> Tuple[List[T], Optional[PaginationInfo]]:
+    """Opt-in pagination for list routes that historically returned a bare array.
+
+    With neither ``page`` nor ``limit`` set, every item comes back with no meta, so
+    existing clients keep the old response. Otherwise returns one page (1-indexed,
+    20 per page by default) and the metadata for a ``PaginatedResponse``.
+    """
+    if page is None and limit is None:
+        return items, None
+    page = page or 1
+    limit = limit or 20
+    total_count = len(items)
+    start = (page - 1) * limit
+    return items[start : start + limit], PaginationInfo(
+        page=page,
+        limit=limit,
+        total_count=total_count,
+        total_pages=(total_count + limit - 1) // limit,
+    )
 
 
 class RunsPageInfo(BaseModel):
@@ -1391,6 +1478,12 @@ class ComponentResponse(BaseModel):
     # Set only on archived (soft-deleted) rows, so a mixed list can label them.
     deleted_at: Optional[int] = None
 
+    @field_validator("metadata", mode="before")
+    @classmethod
+    def _hide_database_connections(cls, value: Any) -> Any:
+        """Legacy catalog rows can still carry connection details."""
+        return component_config_without_credentials(value, public=True)
+
 
 class ConfigCreate(BaseModel):
     config: Dict[str, Any] = Field(..., description="The configuration data")
@@ -1412,6 +1505,12 @@ class ComponentConfigResponse(BaseModel):
     notes: Optional[str] = None
     created_at: int
     updated_at: Optional[int] = None
+
+    @field_validator("config", mode="before")
+    @classmethod
+    def _hide_database_connections(cls, value: Any) -> Any:
+        """Legacy catalog rows can still carry connection details."""
+        return component_config_without_credentials(value, public=True)
 
 
 class ComponentUpdate(BaseModel):

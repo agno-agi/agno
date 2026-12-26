@@ -140,7 +140,7 @@ if __name__ == "__main__":
                             "template": "intake",
                             "executor_type": "workflow",
                             "executor_id": "draft",
-                            "cron_expr": "0 0 1 1 *",
+                            "cron": "0 0 1 1 *",
                             "auto_accept": {
                                 "executor_type": "workflow",
                                 "executor_id": "draft",
@@ -213,7 +213,7 @@ if __name__ == "__main__":
                             "template": "refresh",
                             "executor_type": "workflow",
                             "executor_id": "draft",
-                            "cron_expr": "0 0 1 1 *",
+                            "cron": "0 0 1 1 *",
                             "auto_accept": {
                                 "executor_type": "workflow",
                                 "executor_id": "draft",

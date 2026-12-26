@@ -228,8 +228,6 @@ def coordinator(agent: "BaseExternalAgent") -> "SandboxCoordinator":
 def env(agent: "BaseExternalAgent") -> Dict[str, str]:
     runtime = agent._sandbox_runtime or ""
     configured = dict(_sandbox(agent).env or {})
-    if agent.repository is not None and "GITHUB_TOKEN" in configured:
-        raise ValueError("Sandbox repository access requires GITHUB_READ_TOKEN; remove GITHUB_TOKEN")
     # Claude Code on Bedrock or Vertex authenticates with cloud credentials, so a host key
     # would go unused while agent code inside the sandbox could still read it.
     subscription = agent._subscription_env()
@@ -270,12 +268,8 @@ def _config(agent: "BaseExternalAgent", output_schema: Any) -> Dict[str, Any]:
         if _host_paths(item.name, value):
             host_only.append(item.name)
             continue
-        if item.name == "repository":
-            from agno.sandbox.repository import Repository
-
-            if not isinstance(value, Repository):
-                raise TypeError("agent.repository must be a Repository")
-            value = asdict(value)
+        if item.name in ("repository", "repositories"):
+            continue
         try:
             config[item.name] = json.loads(json.dumps(value, allow_nan=False))
         except (TypeError, ValueError) as error:
@@ -286,6 +280,14 @@ def _config(agent: "BaseExternalAgent", output_schema: Any) -> Dict[str, Any]:
             + ", ".join(sorted(host_only))
             + ". The sandbox owns the workspace, process and local files; configure retries on QueueConfig."
         )
+    from agno.sandbox.repository import ready_repositories
+
+    ready = [asdict(item) for item in ready_repositories(agent.repository, agent.repositories)]
+    # One repository travels under the key the runtime has always read; several travel as a list.
+    if len(ready) == 1:
+        config["repository"] = ready[0]
+    elif ready:
+        config["repositories"] = ready
     if output_schema is not None:
         config["output_schema"] = output_schema
     if agent._uses_native_hitl:
@@ -525,7 +527,14 @@ async def acancel_unowned_row(agent: "BaseExternalAgent", run_id: str) -> None:
 
 
 async def apersist_queue_terminal(
-    agent: "BaseExternalAgent", job: Dict[str, Any], error: str, status: str, cancellation_stage: Any
+    agent: "BaseExternalAgent",
+    job: Dict[str, Any],
+    error: str,
+    status: str,
+    cancellation_stage: Any,
+    *,
+    error_cause: Optional[str] = None,
+    content: Optional[str] = None,
 ) -> Any:
     runner = coordinator(agent)
     try:
@@ -540,6 +549,8 @@ async def apersist_queue_terminal(
         stage = getattr(cancellation_stage, "value", cancellation_stage)
         if fields["status"] == "CANCELLED" and stage is not None:
             fields["cancellation_stage"] = stage
+        if fields["status"] == "ERROR" and error_cause is not None:
+            fields["error_cause"] = error_cause
         return await apersist_run_status(
             agent,
             "agent",
@@ -548,7 +559,7 @@ async def apersist_queue_terminal(
             fields=fields,
             user_id=job.get("user_id"),
             expected_attempt=job.get("attempt"),
-            content_if_absent=error[:8192],
+            content_if_absent=(content or error)[:8192],
         )
     return await runner._aterminate(
         job["session_id"],
@@ -559,6 +570,8 @@ async def apersist_queue_terminal(
         status="CANCELLED" if status == "cancelled" else "ERROR",
         reason=error[:8192],
         cancellation_stage=getattr(cancellation_stage, "value", cancellation_stage),
+        error_cause=error_cause,
+        content=content,
         env=env(agent),
     )
 

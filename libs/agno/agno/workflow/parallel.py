@@ -1,6 +1,6 @@
 import asyncio
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from contextvars import copy_context
+from contextvars import ContextVar, copy_context
 from copy import copy, deepcopy
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Awaitable, Callable, Dict, Iterator, List, Optional, Union
@@ -41,6 +41,15 @@ WorkflowSteps = List[
         "Workflow",  # type: ignore # noqa: F821 - Nested workflow support
     ]
 ]
+
+
+# Set in each branch's own context: a step inside a Parallel cannot pause its agent's run
+_in_parallel: ContextVar[bool] = ContextVar("agno_workflow_in_parallel", default=False)
+
+
+def running_in_parallel() -> bool:
+    """True while a step runs inside a Parallel, whose branches a workflow's continue cannot resume."""
+    return _in_parallel.get()
 
 
 @dataclass
@@ -345,6 +354,7 @@ class Parallel:
 
         def execute_step_with_index(step_with_index):
             """Execute a single step and preserve its original index"""
+            _in_parallel.set(True)
             idx, step = step_with_index
             # Use the individual session_state copy for this step
             step_session_state = session_state_copies[idx]
@@ -520,6 +530,7 @@ class Parallel:
 
         def execute_step_stream_with_index(step_with_index):
             """Execute a single step with streaming and put events in queue immediately"""
+            _in_parallel.set(True)
             idx, step = step_with_index
             # Use the individual session_state copy for this step
             step_session_state = session_state_copies[idx]
@@ -714,6 +725,7 @@ class Parallel:
 
         async def execute_step_async_with_index(step_with_index):
             """Execute a single step asynchronously and preserve its original index"""
+            _in_parallel.set(True)
             idx, step = step_with_index
             # Use the individual session_state copy for this step
             step_session_state = session_state_copies[idx]
@@ -886,6 +898,7 @@ class Parallel:
 
         async def execute_step_stream_async_with_index(step_with_index):
             """Execute a single step with async streaming and yield events immediately"""
+            _in_parallel.set(True)
             idx, step = step_with_index
             # Use the individual session_state copy for this step
             step_session_state = session_state_copies[idx]
