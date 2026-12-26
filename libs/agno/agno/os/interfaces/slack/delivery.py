@@ -7,15 +7,22 @@ from typing import Any, Dict, List, Optional, Tuple
 from agno.os.interfaces.slack.context import EventContext, SlackContext
 from agno.os.interfaces.slack.durable import REPLY_EVENT, SLACK_KEY, reply_mark
 from agno.os.interfaces.slack.executor import post_response
-from agno.os.interfaces.slack.helpers import clear_status, slack_error_code, slack_run_id
-from agno.os.job_queue import get_active_queue_worker
+from agno.os.interfaces.slack.followups import skipped_reply
+from agno.os.interfaces.slack.helpers import (
+    clear_status,
+    slack_error_code,
+    slack_run_id,
+    stop_streams,
+    streaming_messages,
+)
+from agno.os.job_queue import get_active_queue_worker, store_serializes_sessions
 from agno.run.base import RunStatus
 from agno.utils.log import log_error, log_warning
 
 _SWEEP_SECONDS = 5.0
 _RETRY_MIN = 5.0
 _RETRY_MAX = 300.0
-# Failed posts retried per outcome before it is given up, so one outcome never holds the mark for good
+# Failed deliveries retried per outcome before it is given up, so one outcome never holds the mark for good
 _RETRY_LIMIT = 10
 # Slack error codes that fail the same way on every attempt: the thread is gone or closed to this app
 _PERMANENT_SLACK_ERRORS = frozenset({"channel_not_found", "is_archived", "not_in_channel", "thread_not_found"})
@@ -37,6 +44,31 @@ _STORED_OUTCOMES = (RunStatus.completed, RunStatus.paused, RunStatus.error, RunS
 
 # What a sweep posts once: the id of the work, and which attempt of it
 Key = Tuple[str, int]
+
+
+async def _marked_message(
+    client: Any, channel: str, thread_ts: str, event_type: str, mark: Dict[str, Any], since: Any
+) -> Optional[Dict[str, Any]]:
+    """Find the message carrying this marker, including its Slack timestamp."""
+    cursor: Optional[str] = None
+    while True:
+        kwargs: Dict[str, Any] = {"channel": channel, "ts": thread_ts, "include_all_metadata": True}
+        # Only replies after the work started can hold its marker
+        if since:
+            kwargs["oldest"] = str(since)
+        if cursor:
+            kwargs["cursor"] = cursor
+        response = await client.conversations_replies(**kwargs)
+        for message in response.get("messages") or []:
+            metadata = message.get("metadata") or {}
+            payload = metadata.get("event_payload") or {}
+            if metadata.get("event_type") == event_type and all(
+                payload.get(name) == value for name, value in mark.items()
+            ):
+                return message
+        cursor = (response.get("response_metadata") or {}).get("next_cursor")
+        if not cursor:
+            return None
 
 
 class ThreadDelivery:
@@ -140,12 +172,12 @@ class ThreadDelivery:
             if code != _RATE_LIMITED_ERROR:
                 failures += 1
             if code in _PERMANENT_SLACK_ERRORS or failures > _RETRY_LIMIT:
-                log_warning(f"Could not post {self._label(key)} to Slack, not retrying: {exc}")
+                log_warning(f"Could not deliver {self._label(key)} to Slack, not retrying: {exc}")
                 self._finish(key, updated)
                 return True
             delay = min(retry[1] * 2, _RETRY_MAX) if retry is not None else _RETRY_MIN
             self._retry[key] = (time.monotonic() + delay, delay, failures)
-            log_warning(f"Could not post {self._label(key)} to Slack, retrying in {delay:.0f}s: {exc}")
+            log_warning(f"Could not deliver {self._label(key)} to Slack, retrying in {delay:.0f}s: {exc}")
             return False
         self._finish(key, updated)
         return True
@@ -156,25 +188,7 @@ class ThreadDelivery:
 
     async def _marked(self, client: Any, channel: str, thread_ts: str, mark: Dict[str, Any], since: Any) -> bool:
         """Whether a message in the thread since the work started already carries this outcome's marker."""
-        cursor: Optional[str] = None
-        while True:
-            kwargs: Dict[str, Any] = {"channel": channel, "ts": thread_ts, "include_all_metadata": True}
-            # Only replies after the work started can hold its marker
-            if since:
-                kwargs["oldest"] = str(since)
-            if cursor:
-                kwargs["cursor"] = cursor
-            response = await client.conversations_replies(**kwargs)
-            for message in response.get("messages") or []:
-                metadata = message.get("metadata") or {}
-                payload = metadata.get("event_payload") or {}
-                if metadata.get("event_type") == self.event_type and all(
-                    payload.get(name) == value for name, value in mark.items()
-                ):
-                    return True
-            cursor = (response.get("response_metadata") or {}).get("next_cursor")
-            if not cursor:
-                return False
+        return await _marked_message(client, channel, thread_ts, self.event_type, mark, since) is not None
 
     async def _rows(self, limit: int) -> Optional[List[Dict[str, Any]]]:
         """The ``limit`` most recently updated rows, newest first; None when there is nothing to read from."""
@@ -197,7 +211,8 @@ class ReplyDelivery(ThreadDelivery):
 
     The process that accepts a turn follows its ticket and posts the reply. When that process shuts down
     or dies first, the ticket still runs, on this replica or another, and its outcome is read here from
-    the stored run: the answer, the error, or the approval card of a pause.
+    the stored run: the answer, the error, or the approval card of a pause. A message that process left
+    streaming is ended first.
     """
 
     title = "reply delivery"
@@ -219,7 +234,7 @@ class ReplyDelivery(ThreadDelivery):
             return None
         team_id, channel, message_ts = (str(slack.get(name) or "") for name in ("team_id", "channel", "message_ts"))
         # Only this interface gives a ticket the id of a Slack message, so no other door can name a thread to post in
-        if row.get("id") != slack_run_id(team_id, self.ctx.entity_id, channel, message_ts):
+        if row.get("id") != slack_run_id(team_id, self.ctx.entity_id, channel, message_ts, slack.get("choice")):
             return None
         return row["id"], int(row.get("attempt") or 0)
 
@@ -243,8 +258,36 @@ class ReplyDelivery(ThreadDelivery):
         run = await self.ctx.entity.aget_run_output(run_id=run_id, session_id=row["session_id"])
         if run is None:
             return True
+        if slack.get("followup") and skipped_reply(run):
+            return True
         if run.status not in _STORED_OUTCOMES:
             raise RuntimeError(f"run {run_id} ended on the queue but its stored run is {run.status}")
+        # A process that died mid-reply left its message streaming; it ends as at a shutdown, with the outcome below
+        worker = get_active_queue_worker()
+        # Only a queue that runs one turn of a session at a time tells a left message from another turn's live one
+        if (
+            worker is not None
+            and row["payload"].get("serialize_session") is True
+            and store_serializes_sessions(worker.store)
+        ):
+            followed = {
+                ts
+                for event_context in self.ctx.runs.find(channel, thread_ts)
+                for ts in event_context.streaming_message_ts
+            }
+            # Closing a left message is cleanup, so a failure here does not hold the outcome
+            try:
+                left = await streaming_messages(client, channel, thread_ts, slack["message_ts"])
+                # A later turn of the session streams only after this one ended
+                await stop_streams(
+                    client,
+                    channel,
+                    [message for message in left if float(message["ts"]) < updated and message["ts"] not in followed],
+                    # Only an answer or an approval card below goes on from it; any other outcome ended it
+                    "continued below" if run.status in (RunStatus.completed, RunStatus.paused) else "stopped",
+                )
+            except Exception as exc:
+                log_warning(f"Could not close the messages left streaming before {self._label(key)}: {exc}")
         event_context = EventContext(
             run_id=run_id,
             session_id=row["session_id"],

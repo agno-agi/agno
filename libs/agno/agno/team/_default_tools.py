@@ -71,6 +71,7 @@ from agno.session import TeamSession
 from agno.team._members import member_knowledge_filters, member_storage
 from agno.tools.function import Function
 from agno.utils.agent import get_chat_history_json, search_chat_history_text
+from agno.utils.callables import _run_bound
 from agno.utils.knowledge import (
     get_agentic_or_user_search_filters,
     get_run_response_kwarg,
@@ -105,17 +106,15 @@ _MEMBER_TERMINAL_EVENT_TYPES = (
 )
 
 
-def _member_run_kwargs(team: "Team", member: Any) -> Dict[str, Any]:
-    """Run options that tell a harness member (Claude Code, Codex) it runs for this team.
-
-    Membership is passed on every call instead of being stored on the member, because the same
-    harness agent instance can also run on its own, for example when AgentOS serves it directly.
-    A native Agent or sub-team gets nothing extra.
-    """
+def _member_run_kwargs(team: "Team", member: Any, parent_run_id: Optional[str]) -> Dict[str, Any]:
+    """Identify this delegation before the member runs its hooks or stores its result."""
     from agno.agents.base import BaseExternalAgent
+    from agno.team.team import Team
 
     if isinstance(member, BaseExternalAgent):
         return {"_team_id": team.id}
+    if isinstance(member, (Agent, Team)):
+        return {"_parent_run_id": parent_run_id}
     return {}
 
 
@@ -139,6 +138,7 @@ async def _acascading_cancel_run(run_id: str) -> bool:
 def _get_update_user_memory_function(
     team: "Team", user_id: Optional[str] = None, run_response: Optional[TeamRunOutput] = None, async_mode: bool = False
 ) -> Function:
+    @_run_bound
     def update_user_memory(task: str) -> str:
         """
         Use this function to submit a task to modify the Agent's memory.
@@ -157,6 +157,7 @@ def _get_update_user_memory_function(
         )
         return response
 
+    @_run_bound
     async def aupdate_user_memory(task: str) -> str:
         """
         Use this function to submit a task to modify the Agent's memory.
@@ -184,6 +185,7 @@ def _get_update_user_memory_function(
 
 
 def _get_chat_history_function(team: "Team", session: TeamSession, async_mode: bool = False):
+    @_run_bound
     def get_chat_history(num_chats: Optional[int] = None) -> str:
         """
         Use this function to get the team chat history, oldest first.
@@ -203,6 +205,7 @@ def _get_chat_history_function(team: "Team", session: TeamSession, async_mode: b
         """
         return get_chat_history_json(session, num_chats=num_chats, team_id=team.id)
 
+    @_run_bound
     async def aget_chat_history(num_chats: Optional[int] = None) -> str:
         """
         Use this function to get the team chat history, oldest first.
@@ -230,6 +233,7 @@ def _get_chat_history_function(team: "Team", session: TeamSession, async_mode: b
 
 
 def _search_chat_history_function(team: "Team", session: TeamSession, async_mode: bool = False):
+    @_run_bound
     def search_chat_history(pattern: str, context_lines: int = 2) -> str:
         """Search the earlier turns of this conversation, including turns that are no longer in context.
 
@@ -246,6 +250,7 @@ def _search_chat_history_function(team: "Team", session: TeamSession, async_mode
         """
         return search_chat_history_text(session, pattern, context_lines, team_id=team.id)
 
+    @_run_bound
     async def asearch_chat_history(pattern: str, context_lines: int = 2) -> str:
         """Search the earlier turns of this conversation, including turns that are no longer in context.
 
@@ -301,6 +306,7 @@ def _search_past_sessions_function(
     _limit = num_past_sessions_to_search if num_past_sessions_to_search is not None else 20
     _num_runs = num_past_session_runs_in_search if num_past_session_runs_in_search is not None else 3
 
+    @_run_bound
     def search_past_sessions() -> str:
         """List previous chat sessions with short previews.
         Use read_past_session to read the full conversation for a specific session.
@@ -330,6 +336,7 @@ def _search_past_sessions_function(
 
         return json.dumps(results, ensure_ascii=False)
 
+    @_run_bound
     async def asearch_past_sessions() -> str:
         """List previous chat sessions with short previews.
         Use read_past_session to read the full conversation for a specific session.
@@ -382,6 +389,7 @@ def _read_past_session_function(
     from agno.agent._default_tools import _get_message_text
     from agno.team._init import _has_async_db
 
+    @_run_bound
     def read_past_session(session_id: str, num_runs: Optional[int] = None) -> str:
         """Read the full conversation from a previous session.
         Use search_past_sessions first to find relevant sessions.
@@ -425,6 +433,7 @@ def _read_past_session_function(
 
         return "\n".join(lines) if lines else "No messages found in session."
 
+    @_run_bound
     async def aread_past_session(session_id: str, num_runs: Optional[int] = None) -> str:
         """Read the full conversation from a previous session.
         Use search_past_sessions first to find relevant sessions.
@@ -726,6 +735,7 @@ def _get_delegate_task_function(
         if member_agent_run_response is not None:
             _update_team_media(team, member_agent_run_response)  # type: ignore
 
+    @_run_bound
     def delegate_task_to_member(member_id: str, task: str) -> Iterator[Union[RunOutputEvent, TeamRunOutputEvent, str]]:
         """Use this function to delegate a task to the selected team member.
 
@@ -778,7 +788,7 @@ def _get_delegate_task_function(
                     knowledge_filters=member_knowledge_filters(member_agent, run_context),
                     run_id=member_run_id,
                     yield_run_output=True,
-                    **_member_run_kwargs(team, member_agent),
+                    **_member_run_kwargs(team, member_agent, run_response.run_id),
                 )
                 draining_after_cancel = False
                 for member_agent_run_output_event in member_agent_run_response_stream:
@@ -836,7 +846,7 @@ def _get_delegate_task_function(
                     metadata=run_context.metadata,
                     knowledge_filters=member_knowledge_filters(member_agent, run_context),
                     run_id=member_run_id,
-                    **_member_run_kwargs(team, member_agent),
+                    **_member_run_kwargs(team, member_agent, run_response.run_id),
                 )
 
                 check_if_run_cancelled(member_agent_run_response)  # type: ignore
@@ -904,6 +914,7 @@ def _get_delegate_task_function(
             member_session_state_copy,  # type: ignore
         )
 
+    @_run_bound
     async def adelegate_task_to_member(
         member_id: str, task: str
     ) -> AsyncIterator[Union[RunOutputEvent, TeamRunOutputEvent, str]]:
@@ -964,7 +975,7 @@ def _get_delegate_task_function(
                     knowledge_filters=member_knowledge_filters(member_agent, run_context),
                     run_id=member_run_id,
                     yield_run_output=True,
-                    **_member_run_kwargs(team, member_agent),
+                    **_member_run_kwargs(team, member_agent, run_response.run_id),
                 )
                 draining_after_cancel = False
                 async for member_agent_run_response_event in member_agent_run_response_stream:
@@ -1022,7 +1033,7 @@ def _get_delegate_task_function(
                     metadata=run_context.metadata,
                     knowledge_filters=member_knowledge_filters(member_agent, run_context),
                     run_id=member_run_id,
-                    **_member_run_kwargs(team, member_agent),
+                    **_member_run_kwargs(team, member_agent, run_response.run_id),
                 )
                 check_if_run_cancelled(member_agent_run_response)  # type: ignore
                 # Also check if the parent team's run was cancelled while the member was executing
@@ -1087,6 +1098,7 @@ def _get_delegate_task_function(
         )
 
     # When the task should be delegated to all members
+    @_run_bound
     def delegate_task_to_members(task: str) -> Iterator[Union[RunOutputEvent, TeamRunOutputEvent, str]]:
         """
         Use this function to send one task to every member agent and return their responses.
@@ -1134,7 +1146,7 @@ def _get_delegate_task_function(
                         metadata=run_context.metadata,
                         run_id=member_run_id,
                         yield_run_output=True,
-                        **_member_run_kwargs(team, member_agent),
+                        **_member_run_kwargs(team, member_agent, run_response.run_id),
                     )
                     draining_after_cancel = False
                     for member_agent_run_response_chunk in member_agent_run_response_stream:
@@ -1195,7 +1207,7 @@ def _get_delegate_task_function(
                         add_session_state_to_context=add_session_state_to_context,
                         metadata=run_context.metadata,
                         run_id=member_run_id,
-                        **_member_run_kwargs(team, member_agent),
+                        **_member_run_kwargs(team, member_agent, run_response.run_id),
                     )
 
                     check_if_run_cancelled(member_agent_run_response)  # type: ignore
@@ -1256,6 +1268,7 @@ def _get_delegate_task_function(
         use_team_logger()
 
     # When the task should be delegated to all members
+    @_run_bound
     async def adelegate_task_to_members(task: str) -> AsyncIterator[Union[RunOutputEvent, TeamRunOutputEvent, str]]:
         """Use this function to send one task to every member agent and return their responses.
         One call reaches all members; do not call it once per member.
@@ -1308,7 +1321,7 @@ def _get_delegate_task_function(
                     metadata=run_context.metadata,
                     run_id=member_run_id,
                     yield_run_output=True,
-                    **_member_run_kwargs(team, agent),
+                    **_member_run_kwargs(team, agent, run_response.run_id),
                 )
                 member_agent_run_response = None
                 try:
@@ -1443,7 +1456,7 @@ def _get_delegate_task_function(
                             add_session_state_to_context=add_session_state_to_context,
                             metadata=run_context.metadata,
                             run_id=member_run_id,
-                            **_member_run_kwargs(team, member_agent),
+                            **_member_run_kwargs(team, member_agent, run_response.run_id),
                         )
                         check_if_run_cancelled(member_agent_run_response)
                         if run_response.run_id is not None:
@@ -1601,6 +1614,7 @@ def add_to_knowledge(team: "Team", query: str, result: str, user_id: Optional[st
 def create_add_to_knowledge_tool(team: "Team", run_context: Optional[RunContext] = None) -> Function:
     """Create a closure that binds the run's owner to the add_to_knowledge tool."""
 
+    @_run_bound
     def add_to_knowledge_base(query: str, result: str) -> str:
         """Use this function to add information to the knowledge base for future use.
 
@@ -1672,6 +1686,7 @@ def create_knowledge_search_tool(
 
     if enable_agentic_filters:
 
+        @_run_bound
         def search_knowledge_base_with_filters(query: str, filters: Optional[List[KnowledgeFilter]] = None) -> str:
             """Use this function to search the knowledge base for information about a query.
 
@@ -1701,6 +1716,7 @@ def create_knowledge_search_tool(
             log_debug(f"Time to get references: {retrieval_timer.elapsed:.4f}s")
             return _format_results(docs)
 
+        @_run_bound
         async def asearch_knowledge_base_with_filters(
             query: str, filters: Optional[List[KnowledgeFilter]] = None
         ) -> str:
@@ -1738,6 +1754,7 @@ def create_knowledge_search_tool(
 
     else:
 
+        @_run_bound
         def search_knowledge_base(query: str) -> str:
             """Use this function to search the knowledge base for information about a query.
 
@@ -1765,6 +1782,7 @@ def create_knowledge_search_tool(
             log_debug(f"Time to get references: {retrieval_timer.elapsed:.4f}s")
             return _format_results(docs)
 
+        @_run_bound
         async def asearch_knowledge_base(query: str) -> str:
             """Use this function to search the knowledge base for information about a query.
 

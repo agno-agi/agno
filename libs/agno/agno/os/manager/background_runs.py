@@ -19,9 +19,9 @@ import os
 import shutil
 import subprocess
 import tempfile
+from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Lock
-from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib.parse import quote
 from weakref import ReferenceType, ref
@@ -619,15 +619,19 @@ def _workspace_changes(
         return result
 
 
-def _requested_from(run_context: Any, team: Any) -> Dict[str, str]:
-    """The conversation a background run reports to: the chat's session, run, team and user ids."""
+def _requested_from(run_context: Any, team: Any) -> Dict[str, Any]:
+    """The conversation a background run reports to: the chat's session, run, team and user ids, and
+    whether its client shows a finished-work report."""
+    from agno.run.background import turn_from_run_route
+
     conversation = {
         "session_id": getattr(run_context, "session_id", None),
         "run_id": getattr(run_context, "run_id", None),
         "team_id": getattr(team, "id", None),
         "user_id": getattr(run_context, "user_id", None),
     }
-    return {key: item for key, item in conversation.items() if isinstance(item, str)}
+    ids: Dict[str, Any] = {key: item for key, item in conversation.items() if isinstance(item, str)}
+    return {**ids, "reports_shown": turn_from_run_route.get()}
 
 
 class BackgroundRunTools(StudioRunnerTools):
@@ -1115,6 +1119,9 @@ class BackgroundRunTools(StudioRunnerTools):
             run_output = deserialize_run(row.get("run_type"), row["run_data"])
             payload = json.loads(self._run_payload(f"{kind}_id", component_id, run_output))
             payload["status"] = status
+            if status == "COMPLETED" and entry.get("slack_thread_ts"):
+                # A late stop also records the status, but only a check returns the completed result.
+                entry["result_read_in"] = run_context.run_id
         payload["meaning"] = RUN_STATUS_MEANING.get(status, status.lower())
         if status == "CANCELLED" and entry.get("stopped"):
             # The person asked for this here. It is not a failure.

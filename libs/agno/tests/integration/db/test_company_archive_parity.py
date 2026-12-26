@@ -439,6 +439,9 @@ async def test_response_counts_match_filtered_lists_and_exclude_archives(db):
     await call(m.transition_project, project_id=archived_project["id"], target="active", reason="Approved")
     await call(m.create_task, goal_id=goal["id"], title="Hidden by Project", project_id=archived_project["id"])
     await call(m.delete_project, archived_project["id"])
+    for name in ("one", "two", "archived"):
+        source = await call(m.create_source, goal_id=goal["id"], type="markdown", reference="/notes/" + name)
+    await call(m.delete_source, source["id"])
     statuses = ["backlog", "ready", "in_progress", "in_review", "done", "cancelled"]
     archived_active = []
     for status in statuses:
@@ -487,6 +490,7 @@ async def test_response_counts_match_filtered_lists_and_exclude_archives(db):
                 assert detail["counts"]["tasks"][status] == filtered.json()["meta"]["total_count"] == expected
             if resource == "goals":
                 assert detail["counts"]["projects"] == 2
+                assert detail["counts"]["sources"] == 2
         archived = (
             await client.get("/company/projects/" + archived_project["id"], params={"include_deleted": True})
         ).json()
@@ -505,10 +509,49 @@ async def test_response_counts_match_filtered_lists_and_exclude_archives(db):
         await call(m.delete_task, archived["id"])
     await call(m.delete, goal["id"])
     archived_counts = (await call(m.get, goal["id"], include_deleted=True))["counts"]
-    assert archived_counts == {"projects": 0, "tasks": dict.fromkeys(statuses, 0)}
+    assert archived_counts == {
+        "projects": 0,
+        "routines": 0,
+        "sources": 0,
+        "findings": 0,
+        "tasks": dict.fromkeys(statuses, 0),
+    }
     await call(m.restore, goal["id"])
     assert (await call(m.get, goal["id"]))["counts"]["projects"] == 2
+    assert (await call(m.get, goal["id"]))["counts"]["sources"] == 2
     assert (await call(m.get, goal["id"]))["counts"]["tasks"]["cancelled"] == 8
+
+
+@pytest.mark.asyncio
+async def test_first_source_counts_at_once_after_a_goal_page_without_sources(db):
+    m = manager(db)
+    goal = await call(m.create, name="Docs")
+    # No Sources table yet: the Goal counts none, and the next page skips the lookup.
+    assert (await call(m.get, goal["id"]))["counts"]["sources"] == 0
+    await call(m.create_source, goal_id=goal["id"], type="markdown", reference="/notes/one")
+    assert (await call(m.get, goal["id"]))["counts"]["sources"] == 1
+
+
+@pytest.mark.asyncio
+async def test_goal_counts_its_outstanding_findings(db):
+    m = manager(db)
+    goal = await call(m.create, name="Docs")
+    # A read must not create storage for a company that has never reported a Finding.
+    assert (await call(m.get, goal["id"]))["counts"]["findings"] == 0
+    assert not await call(db.table_exists, db.findings_table_name)
+    source = await call(m.create_source, goal_id=goal["id"], type="markdown", reference="/notes/one")
+    evidence = [dict(source_id=source["id"], link=None, content_hash="abc")]
+    for key in ("one", "two"):
+        finding = dict(
+            id=key, key=key, goal_id=goal["id"], finding="Two notes disagree", created_at=1, evidence=evidence
+        )
+        await call(db.create_finding, finding)
+    assert (await call(m.get, goal["id"]))["counts"]["findings"] == 2
+    # Acknowledged Findings stay in the history but no longer count.
+    await call(db.acknowledge_goal_findings, goal["id"], "sam", finding_id="one")
+    assert (await call(m.get, goal["id"]))["counts"]["findings"] == 1
+    await call(m.delete, goal["id"])
+    assert (await call(m.get, goal["id"], include_deleted=True))["counts"]["findings"] == 0
 
 
 @pytest.mark.asyncio
@@ -536,15 +579,30 @@ async def test_counts_page_query_bound_and_5000_task_performance(db):
         }
         for i in range(5000)
     ]
+    findings = await call(db._get_table, table_type="findings", create_table_if_not_found=True)
+    # Each Goal has 200 historical Findings, two of which still count.
+    finding_rows = [
+        {
+            "id": str(i),
+            "goal_id": goals[i % 25]["id"],
+            "finding": "Pilot update",
+            "created_at": i,
+            "acknowledged_at": None if i < 50 else i + 1,
+        }
+        for i in range(5000)
+    ]
     if isinstance(db, AsyncBaseDb):
         async with db.async_session_factory() as sess, sess.begin():
             await sess.execute(table.insert(), task_rows)
+            await sess.execute(findings.insert(), finding_rows)
         engine = db.db_engine.sync_engine
     else:
         with db.Session() as sess, sess.begin():
             sess.execute(table.insert(), task_rows)
+            sess.execute(findings.insert(), finding_rows)
         engine = db.db_engine
-    # Table resolution and SQL compilation are warmed before measuring page cost.
+    # Table resolution and SQL compilation are warmed before measuring page cost; a missing Sources
+    # table is not looked up again on the next page.
     await call(m.list, limit=25)
     await call(m.list_projects, limit=25)
     await call(m.list_tasks, limit=25)
@@ -561,6 +619,9 @@ async def test_counts_page_query_bound_and_5000_task_performance(db):
             row["counts"]
             == {
                 "projects": 1,
+                "routines": 0,
+                "sources": 0,
+                "findings": 2,
                 "tasks": {
                     "backlog": 200,
                     "ready": 0,
@@ -587,6 +648,7 @@ async def test_counts_page_query_bound_and_5000_task_performance(db):
             statements.clear()
             response = await client.get("/company/goals", params={"limit": 25})
             assert response.status_code == 200 and len(response.json()["data"]) == 25
+            assert all(row["counts"]["findings"] == 2 for row in response.json()["data"])
             assert len(statements) == 3, statements
     finally:
         event.remove(engine, "before_cursor_execute", capture)
@@ -676,7 +738,7 @@ async def test_attention_excludes_archived_ancestors_with_execution_results(db, 
             response = await client.get("/company/attention", params=params)
             assert response.status_code == 200, response.text
             # A Task in review whose run failed counts as failed too.
-            assert response.json() == {"proposals": 1, "in_review": 1, "failed": 2}
+            assert response.json() == {"proposals": 1, "in_review": 1, "failed": 2, "needs_input": 0}
         # Reproduce parents archived by older releases, with live children left behind.
         monkeypatch.setattr(archive, "_archive_children", lambda *args: None)
         monkeypatch.setattr(archive, "_refuse_open_tasks", lambda *args: None)
@@ -684,7 +746,7 @@ async def test_attention_excludes_archived_ancestors_with_execution_results(db, 
         assert await call(method, parent["id"])
         for params in [{}, {"goal_id": goal["id"]}]:
             response = await client.get("/company/attention", params=params)
-            assert response.json() == {"proposals": 0, "in_review": 0, "failed": 0}
+            assert response.json() == {"proposals": 0, "in_review": 0, "failed": 0, "needs_input": 0}
         for include_deleted in [False, True]:
             response = await client.get("/company/tasks", params={"failed": True, "include_deleted": include_deleted})
             assert response.json()["data"] == []

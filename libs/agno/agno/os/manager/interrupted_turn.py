@@ -2,8 +2,8 @@
 
 A turn running on the durable queue whose worker is lost or shut down is failed by the queue, which
 stamps the stored run with the cause. The next turn of the conversation reads those runs and tells Super Agent
-what was asked and which work the turn is recorded to have touched. Nothing is written here, and the
-turn is never run again: it may have started work.
+what was asked, which work the turn is recorded to have touched and which of its tools returned before it was
+cut. Nothing is written here, and the turn is never run again: it may have started work.
 
 A cut turn is named until a later turn of the person ends with a reply. A turn that was told and then
 failed, was cancelled or paused did not answer the person, so the next turn is told again, and so is
@@ -98,6 +98,21 @@ def _touched(run: Any) -> List[str]:
     return named
 
 
+def _saved_tools(run: Any) -> List[str]:
+    """The tools of that turn with a call that returned before it was cut, each named once in the order called.
+    A call still running when it was cut has no saved result, and a call that failed saved only its error:
+    neither names its tool."""
+    named = []
+    for tool in getattr(run, "tools", None) or []:
+        if getattr(tool, "tool_call_error", None) or getattr(tool, "result", None) is None:
+            continue
+        name = getattr(tool, "tool_name", None)
+        if not isinstance(name, str) or name in named:
+            continue
+        named.append(name)
+    return named
+
+
 def _note(runs: List[Any]) -> Optional[str]:
     lines = []
     for run in runs[:_NAMED]:
@@ -117,7 +132,15 @@ def _note(runs: List[Any]) -> Optional[str]:
             if touched
             else "No Task or background run is recorded as added, started, acted on or read by it."
         )
-        lines.append(f"- Sent{when}: {said}\n  {work}")
+        tools = _saved_tools(run)
+        saved = (
+            "Tools with a call that returned before it was cut, whose results are not in this conversation: "
+            + ", ".join(tools)
+            + ".\n  "
+            if tools
+            else ""
+        )
+        lines.append(f"- Sent{when}: {said}\n  {saved}{work}")
     if not lines:
         return None
     one = len(lines) == 1

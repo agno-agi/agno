@@ -3,18 +3,29 @@ from typing import Any, Dict, Optional
 
 from pydantic import BaseModel
 
+from agno.run.status_persist import RunPersistOutcome
+
 
 class EvalType(str, Enum):
     ACCURACY = "accuracy"
     AGENT_AS_JUDGE = "agent_as_judge"
     PERFORMANCE = "performance"
     RELIABILITY = "reliability"
+    SUITE = "suite"
 
 
 class EvalFilterType(str, Enum):
     AGENT = "agent"
     TEAM = "team"
     WORKFLOW = "workflow"
+
+
+class EvalRunStatus(str, Enum):
+    PASS = "PASS"
+    FAIL = "FAIL"
+    RUNNING = "RUNNING"
+    ERROR = "ERROR"
+    CANCELLED = "CANCELLED"
 
 
 class EvalRunRecord(BaseModel):
@@ -32,3 +43,16 @@ class EvalRunRecord(BaseModel):
     eval_type: EvalType
     eval_data: Dict[str, Any]
     eval_input: Optional[Dict[str, Any]] = None
+
+
+def _eval_write_conflict(saved: Dict[str, Any], incoming: Dict[str, Any], attempt: int) -> Optional[RunPersistOutcome]:
+    """Check a suite snapshot against the current row, under the row lock when available."""
+    generation = saved.get("queue_attempt") or 0
+    if generation > attempt:
+        return RunPersistOutcome.STALE_ATTEMPT
+    status = (saved.get("summary") or {}).get("status")
+    if status == "ERROR" and attempt > generation and incoming.get("summary", {}).get("status") == "RUNNING":
+        return None  # An operator requeued this failure.
+    if status in ("PASS", "FAIL", "CANCELLED", "ERROR"):
+        return RunPersistOutcome.TERMINAL_REFUSED
+    return None

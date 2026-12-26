@@ -12,7 +12,7 @@ from agno.company.execution import _automatic_task, _ExecutorAuthorization
 from agno.company.manager import AsyncCompanyManager, CompanyManager
 from agno.company.routines import _RoutineAuthorization
 from agno.db.schemas.projects import DEFAULT_PROJECT_ID
-from agno.db.schemas.scheduler import SCHEDULED_RUN_METADATA_KEY, Schedule
+from agno.db.schemas.scheduler import SCHEDULE_ID_HEADER, SCHEDULED_RUN_METADATA_KEY, Schedule
 from agno.db.schemas.tasks import TASK_MOVE_REFUSAL, task_run_id
 from agno.db.sqlite import AsyncSqliteDb, SqliteDb
 from agno.os.manager import company_tasks
@@ -411,7 +411,9 @@ async def test_the_scheduler_marks_a_run_that_has_no_authority_to_carry_it():
     snapshot = {"context": {"principal_id": "alice", "scopes": []}, "service_account": False}
     sent = await forwarded({"message": "hi", AUTHORIZATION_KEY: snapshot})
     assert "metadata" not in sent["form"]
-    assert json.loads(sent["headers"][AUTHORIZATION_HEADER])["scheduled"] is True
+    authority = json.loads(sent["headers"][AUTHORIZATION_HEADER])
+    assert authority["scheduled"] is True
+    assert sent["headers"][SCHEDULE_ID_HEADER] == "sched-1"
 
 
 @pytest.mark.parametrize("authorization", [False, True], ids=["authorization-off", "authorization-on"])
@@ -780,11 +782,15 @@ def test_super_agent_is_told_to_file_work_under_the_goal_it_serves():
     from agno.os.manager.prompts import COMPANY_INSTRUCTIONS
 
     said = " ".join(COMPANY_INSTRUCTIONS.split())
-    assert "Before adding a Task, list the Goals and the Projects and put it in the Project it serves." in said
-    assert "Work that serves a Goal and none of its Projects goes in the Default Project under that Goal" in said
-    assert "leave its Project out and pass the Goal, so its executor can read the Goal's Sources" in said
-    assert "fits no Goal and no Project goes in the Default Project with no Goal" in said
-    assert "file that Task under the Goal with move_company_task" in said
+    assert "Put a Task in the Project it serves." in said
+    assert (
+        "If it serves a Goal but none of that Goal’s Projects, put it in the Default Project and name the Goal" in said
+    )
+    assert "so the executor can read the Goal’s Sources" in said
+    assert "If it serves neither, put it in the Default Project with no Goal." in said
+    # The move tool says when it is called, so the instructions do not name it.
+    moved = " ".join(CompanyTaskTools.amove_company_task.__doc__.split())
+    assert "Call this only when the person asked to move this Task or to put it under a Goal." in moved
     doc = " ".join(CompanyTaskTools.aadd_company_task.__doc__.split())
     assert "goal_id: The Goal this Task serves: check list_company_goals." in doc
     # Work Super Agent suggests itself is recorded with the proposal tool, which says the same.

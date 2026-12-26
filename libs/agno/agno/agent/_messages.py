@@ -25,6 +25,7 @@ from pydantic import BaseModel
 if TYPE_CHECKING:
     from agno.agent.agent import Agent
 
+from agno.agent._init import chat_model
 from agno.agent._utils import convert_dependencies_to_string, convert_documents_to_string
 from agno.compaction import _conversation
 from agno.compaction.types import CompactionResult, CompactionStatus
@@ -34,6 +35,7 @@ from agno.metrics import RunMetrics
 from agno.models.message import Message, MessageReferences
 from agno.models.response import ModelResponse
 from agno.run import RunContext
+from agno.run._context import ContextResolution, continued_input_index, input_index
 from agno.run.agent import RunOutput
 from agno.run.messages import RunMessages
 from agno.session import AgentSession, TeamSession
@@ -48,7 +50,13 @@ from agno.utils.agent import (
 from agno.utils.common import is_typed_dict
 from agno.utils.knowledge import get_run_response_kwarg, get_user_id_kwarg
 from agno.utils.log import log_debug, log_warning
-from agno.utils.message import copy_history_message, filter_tool_calls, get_text_from_message, render_instructions
+from agno.utils.message import (
+    copy_history_message,
+    filter_tool_calls,
+    get_text_from_message,
+    message_from_dict,
+    render_instructions,
+)
 from agno.utils.prompts import get_json_output_prompt, get_response_model_format_prompt
 from agno.utils.timer import Timer
 
@@ -456,7 +464,7 @@ def get_system_message(
             instructions.extend(_instructions)
 
     # 3.1.1 Add instructions from the Model
-    _model_instructions = agent.model.get_instructions_for_model(tools)
+    _model_instructions = chat_model(agent).get_instructions_for_model(tools)
     if _model_instructions is not None:
         instructions.extend(_model_instructions)
 
@@ -648,7 +656,7 @@ def get_system_message(
                 system_message_content += knowledge_context + "\n"
 
     # 3.3.14 Add the system message from the Model
-    system_message_from_model = agent.model.get_system_message_for_model(tools)
+    system_message_from_model = chat_model(agent).get_system_message_for_model(tools)
     if system_message_from_model is not None:
         system_message_content += system_message_from_model
 
@@ -658,7 +666,7 @@ def get_system_message(
         output_schema is not None
         and agent.parser_model is None
         and not (
-            (agent.model.supports_native_structured_outputs or agent.model.supports_json_schema_outputs)
+            (chat_model(agent).supports_native_structured_outputs or chat_model(agent).supports_json_schema_outputs)
             and (not agent.use_json_mode or agent.structured_outputs is True)
         )
     ):
@@ -753,7 +761,7 @@ async def aget_system_message(
             instructions.extend(_instructions)
 
     # 3.1.1 Add instructions from the Model
-    _model_instructions = agent.model.get_instructions_for_model(tools)
+    _model_instructions = chat_model(agent).get_instructions_for_model(tools)
     if _model_instructions is not None:
         instructions.extend(_model_instructions)
 
@@ -951,7 +959,7 @@ async def aget_system_message(
                 system_message_content += knowledge_context + "\n"
 
     # 3.3.14 Add the system message from the Model
-    system_message_from_model = agent.model.get_system_message_for_model(tools)
+    system_message_from_model = chat_model(agent).get_system_message_for_model(tools)
     if system_message_from_model is not None:
         system_message_content += system_message_from_model
 
@@ -961,7 +969,7 @@ async def aget_system_message(
         output_schema is not None
         and agent.parser_model is None
         and not (
-            (agent.model.supports_native_structured_outputs or agent.model.supports_json_schema_outputs)
+            (chat_model(agent).supports_native_structured_outputs or chat_model(agent).supports_json_schema_outputs)
             and (not agent.use_json_mode or agent.structured_outputs is True)
         )
     ):
@@ -1362,6 +1370,7 @@ def get_run_messages(
     add_dependencies_to_context: Optional[bool] = None,
     add_session_state_to_context: Optional[bool] = None,
     tools: Optional[List[Union[Function, dict]]] = None,
+    context_resolution: Optional[ContextResolution] = None,
     **kwargs: Any,
 ) -> RunMessages:
     """This function returns a RunMessages object with the following attributes:
@@ -1468,6 +1477,7 @@ def get_run_messages(
             run_messages.messages += history_copy
 
     # 4. Add user message to run_messages
+    input_start = len(run_messages.messages)
     user_message: Optional[Message] = None
 
     # 4.1 Build user message if input is None, str or list and not a list of Message/dict objects
@@ -1499,7 +1509,7 @@ def get_run_messages(
     elif isinstance(input, Message):
         user_message = input
 
-    # 4.3 If input is provided as a dict, try to validate it as a Message
+    # 4.3 If input is provided as a dict, use it as a Message or send it as JSON
     elif isinstance(input, dict):
         try:
             if agent.input_schema and is_typed_dict(agent.input_schema):
@@ -1508,7 +1518,7 @@ def get_run_messages(
                 content = json.dumps(input, indent=2, ensure_ascii=False)
                 user_message = Message(role=agent.user_message_role, content=content)
             else:
-                user_message = Message.model_validate(input)
+                user_message = message_from_dict(input, role=agent.user_message_role)
         except Exception as e:
             log_warning(f"Failed to validate message: {str(e)}")
 
@@ -1555,6 +1565,16 @@ def get_run_messages(
 
         refresh_messages_media(run_messages.messages, media_storage)
 
+    if agent.context is not None:
+        (context_resolution or ContextResolution()).insert(
+            run_messages,
+            input_index(run_messages.messages, input_start),
+            agent,
+            run_context,
+            run_response.input,
+            session,
+        )
+
     # Set messages on run_context so tool hooks can access the current message history
     run_context.messages = run_messages.messages
 
@@ -1577,6 +1597,7 @@ async def aget_run_messages(
     add_dependencies_to_context: Optional[bool] = None,
     add_session_state_to_context: Optional[bool] = None,
     tools: Optional[List[Union[Function, dict]]] = None,
+    context_resolution: Optional[ContextResolution] = None,
     **kwargs: Any,
 ) -> RunMessages:
     """This function returns a RunMessages object with the following attributes:
@@ -1683,6 +1704,7 @@ async def aget_run_messages(
             run_messages.messages += history_copy
 
     # 4. Add user message to run_messages
+    input_start = len(run_messages.messages)
     user_message: Optional[Message] = None
 
     # 4.1 Build user message if input is None, str or list and not a list of Message/dict objects
@@ -1714,7 +1736,7 @@ async def aget_run_messages(
     elif isinstance(input, Message):
         user_message = input
 
-    # 4.3 If input is provided as a dict, try to validate it as a Message
+    # 4.3 If input is provided as a dict, use it as a Message or send it as JSON
     elif isinstance(input, dict):
         try:
             if agent.input_schema and is_typed_dict(agent.input_schema):
@@ -1723,7 +1745,7 @@ async def aget_run_messages(
                 content = json.dumps(input, indent=2, ensure_ascii=False)
                 user_message = Message(role=agent.user_message_role, content=content)
             else:
-                user_message = Message.model_validate(input)
+                user_message = message_from_dict(input, role=agent.user_message_role)
         except Exception as e:
             log_warning(f"Failed to validate message: {str(e)}")
 
@@ -1769,6 +1791,16 @@ async def aget_run_messages(
         from agno.utils.media_offload import arefresh_messages_media
 
         await arefresh_messages_media(run_messages.messages, media_storage)
+
+    if agent.context is not None:
+        await (context_resolution or ContextResolution()).ainsert(
+            run_messages,
+            input_index(run_messages.messages, input_start),
+            agent,
+            run_context,
+            run_response.input,
+            session,
+        )
 
     # Set messages on run_context so tool hooks can access the current message history
     run_context.messages = run_messages.messages
@@ -1872,6 +1904,7 @@ def get_continue_run_messages(
     add_history_to_context: Optional[bool] = None,
     run_context: Optional[RunContext] = None,
     run_response: Optional[RunOutput] = None,
+    context_resolution: Optional[ContextResolution] = None,
 ) -> RunMessages:
     """Build the messages that resume a paused run, reading offloaded media back first.
 
@@ -1885,6 +1918,18 @@ def get_continue_run_messages(
         from agno.utils.media_offload import refresh_messages_media
 
         refresh_messages_media(run_messages.messages, media_storage)
+    # The stored run holds no context message, so a paused run looks it up again when it resumes.
+    if agent.context is not None and run_context is not None and run_response is not None:
+        resolution = context_resolution or ContextResolution()
+        if resolution.continues(run_response):
+            resolution.insert(
+                run_messages,
+                continued_input_index(run_messages.messages),
+                agent,
+                run_context,
+                run_response.input,
+                session,
+            )
     return run_messages
 
 
@@ -1895,6 +1940,7 @@ async def aget_continue_run_messages(
     add_history_to_context: Optional[bool] = None,
     run_context: Optional[RunContext] = None,
     run_response: Optional[RunOutput] = None,
+    context_resolution: Optional[ContextResolution] = None,
 ) -> RunMessages:
     """Async variant of :func:`get_continue_run_messages`."""
     run_messages = _build_continue_run_messages(
@@ -1905,6 +1951,17 @@ async def aget_continue_run_messages(
         from agno.utils.media_offload import arefresh_messages_media
 
         await arefresh_messages_media(run_messages.messages, media_storage)
+    if agent.context is not None and run_context is not None and run_response is not None:
+        resolution = context_resolution or ContextResolution()
+        if resolution.continues(run_response):
+            await resolution.ainsert(
+                run_messages,
+                continued_input_index(run_messages.messages),
+                agent,
+                run_context,
+                run_response.input,
+                session,
+            )
     return run_messages
 
 

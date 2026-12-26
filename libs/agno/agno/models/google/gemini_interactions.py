@@ -25,6 +25,7 @@ from agno.models.google.utils import media_to_content_item
 from agno.models.message import Citations, Message, UrlCitation
 from agno.models.response import ModelResponse, ModelResponseEvent, ToolExecution
 from agno.run.agent import RunOutput
+from agno.tools._mocks import active_mocks
 from agno.utils.gemini import inject_agno_client_header
 from agno.utils.log import log_debug, log_error, log_info, log_warning
 
@@ -367,7 +368,7 @@ class GeminiInteractions(Model):
         steps: List[Dict[str, Any]] = []
 
         for message in messages:
-            if message.role == "system":
+            if message.role in ["system", "developer"]:
                 # System messages are passed via system_instruction param, skip here
                 continue
 
@@ -469,19 +470,16 @@ class GeminiInteractions(Model):
         else:
             kwargs["model"] = self.id
 
-        # System instruction from the last system message (consistent with gemini.py)
-        system_message = None
-        for msg in messages:
-            if msg.role == "system":
-                if isinstance(msg.content, str):
-                    system_message = msg.content
-
-        if system_message and not use_agent_path:
-            # Agent path (Deep Research, etc.) rejects `system_instruction` and
-            # treats anything in `input` as the research request. Agno's
-            # auto-injected formatting boilerplate is not user research intent,
-            # so it is dropped on the agent path rather than folded in.
-            kwargs["system_instruction"] = system_message
+        # Agent path (Deep Research, etc.) rejects `system_instruction` and
+        # treats anything in `input` as the research request. Agno's
+        # auto-injected formatting boilerplate is not user research intent,
+        # so it is dropped on the agent path rather than folded in.
+        if not use_agent_path:
+            # The API takes one system instruction, so every system and developer message is joined into it in order
+            texts = [msg.get_content_string() for msg in messages if msg.role in ["system", "developer"]]
+            system_message = "\n\n".join(text for text in texts if isinstance(text, str) and text)
+            if system_message:
+                kwargs["system_instruction"] = system_message
 
         # When store=False on the model path, the user has opted out of
         # server-side state - send the full message history and don't chain
@@ -563,6 +561,18 @@ class GeminiInteractions(Model):
         # Tools - already formatted by _format_tools() via the base class before invoke() is called
         # Add built-in tools that are model-specific (not from the agent's tool list)
         all_tools = list(tools) if tools else []
+        # Built-in tools, and the tools of a Google agent such as Deep Research, are run by Google, not the Agent
+        if (
+            use_agent_path
+            or self.search
+            or self.url_context
+            or self.code_execution
+            or self.mcp_servers
+            or self.file_search_store_names
+        ):
+            mocks = active_mocks.get()
+            if mocks is not None:
+                mocks.reject("Provider-hosted tools cannot be intercepted in mocked evaluations")
         if self.search:
             all_tools.append({"type": "google_search"})
         if self.url_context:

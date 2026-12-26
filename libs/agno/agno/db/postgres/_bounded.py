@@ -1,7 +1,8 @@
 """Dedicated bounded pools retaining configured PostgreSQL connection behavior."""
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from contextvars import ContextVar
+from math import ceil
 from threading import Lock
 from time import monotonic
 from weakref import WeakSet
@@ -12,9 +13,10 @@ from sqlalchemy.exc import TimeoutError as PoolTimeout
 from sqlalchemy.pool import QueuePool
 from sqlalchemy.util.queue import Queue
 
+from agno.db.postgres.engine import _CONNECT_TIMEOUT
 from agno.utils.bounded import WorkBudget
 
-_connecting: ContextVar[bool] = ContextVar("agno_bounded_connect", default=False)
+_connecting: ContextVar = ContextVar("agno_bounded_connect", default=None)
 _configured: WeakSet = WeakSet()
 _configuration_lock = Lock()
 _checkout_budget: ContextVar = ContextVar("agno_checkout_budget", default=None)
@@ -82,15 +84,27 @@ def bounded_engine(source: Engine, *, capacity: int) -> Engine:
     creator = source.pool._creator
     if getattr(creator, "__module__", None) != "sqlalchemy.engine.create":
         raise ValueError("Bounded PostgreSQL pools require connect_args or do_connect hooks, not custom creators")
+    mode = source.get_execution_options().get("agno_pooler_mode", "direct")
     with _configuration_lock:
         if source not in _configured:
 
             def connect(dialect, connection_record, args, params):
-                if _connecting.get():
+                active_mode = _connecting.get()
+                if active_mode is not None:
                     bounded = dict(params)
-                    bounded["connect_timeout"] = 3
-                    options = bounded.get("options", "")
-                    bounded["options"] = options + " -c statement_timeout=30000 -c lock_timeout=30000"
+                    # A nonpositive libpq timeout disables the limit. Keep shorter
+                    # application limits without letting a stalled dial hold a worker.
+                    # Round up so a subsecond limit does not become zero.
+                    try:
+                        timeout = ceil(float(bounded.get("connect_timeout") or 0))
+                    except (TypeError, ValueError, OverflowError):
+                        raise ValueError("Invalid PostgreSQL connect_timeout") from None
+                    bounded["connect_timeout"] = timeout if 0 < timeout < _CONNECT_TIMEOUT else _CONNECT_TIMEOUT
+                    # Transaction poolers can reject startup options and cannot
+                    # retain session settings. The limiter sets local limits instead.
+                    if active_mode == "direct":
+                        options = bounded.get("options", "")
+                        bounded["options"] = options + " -c statement_timeout=30000 -c lock_timeout=30000"
                     return dialect.connect(*args, **bounded)
                 return None
 
@@ -101,10 +115,24 @@ def bounded_engine(source: Engine, *, capacity: int) -> Engine:
     def create(connection_record):
         if _optional_checkout.get() is not None:
             raise ConnectionUnavailable("optional_connection_unavailable")
-        token = _connecting.set(True)
+        token = _connecting.set(mode)
         try:
             # The original creator includes connect_args and credential listeners.
-            return original_pool._invoke_creator(connection_record)
+            connection = original_pool._invoke_creator(connection_record)
+            if mode == "session":
+                # PgBouncer may reject or discard startup options. A session
+                # pool keeps these settings for this connection's lifetime.
+                try:
+                    with closing(connection.cursor()) as cursor:
+                        cursor.execute(
+                            "SELECT set_config('statement_timeout', '30000', false), "
+                            "set_config('lock_timeout', '30000', false)"
+                        )
+                    connection.commit()
+                except BaseException:
+                    connection.close()
+                    raise
+            return connection
         finally:
             _connecting.reset(token)
 
@@ -119,4 +147,13 @@ def bounded_engine(source: Engine, *, capacity: int) -> Engine:
         _dispatch=source.pool.dispatch,
         dialect=source.dialect,
     )
+
+    @event.listens_for(pool, "checkout")
+    def require_transactions(connection, record, proxy):
+        # SQLAlchemy applies the source isolation level after the driver connects.
+        # A page publication or quota update must roll back as a unit, even when
+        # the application uses autocommit on its own connections.
+        if connection.autocommit:
+            connection.autocommit = False
+
     return create_engine(source.url, pool=pool)

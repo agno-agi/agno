@@ -1,6 +1,12 @@
 # Test Log: 26_authorization
 
-Last updated: 2026-11-25 (added `17_built_ins_need_their_own_scope.py`: a wildcard or type-wide
+Last updated: 2026-12-04 (the `PLATFORM` list now holds `filesystem:read`, so a platform user
+reads files through Super Agent. Ran 16 and 17 with the branch's `libs/agno` and with `main`'s,
+each from a clean `tmp/` database: both exit 0 with no traceback and print the same ALLOWED and
+BLOCKED lines on both. 16 keeps its database between runs, so a second run finds dana already on
+`platform` and prints ALLOWED for her first `GET /config`.)
+
+Earlier (2026-11-25): (added `17_built_ins_need_their_own_scope.py`: a wildcard or type-wide
 scope no longer reaches Super Agent, Platform Builder or Mini Agent. Ran 16 and 17 with the
 branch's `.venv`: both exit 0.)
 

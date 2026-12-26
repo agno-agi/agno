@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 class RunAuthorization:
     provider: AuthorizationProvider
     context: AuthorizationContext
-    # PATs use their own ACL even when the application uses managed roles.
+    # Machine identities stay distinct from people regardless of their permission source.
     service_account: bool = False
     # Requests carry identity without changing existing tools' permission contract.
     # Manager tool execution activates checks for its nested work. Explicit
@@ -93,10 +93,14 @@ class RunAuthorization:
     def snapshot(self) -> Dict[str, Any]:
         from dataclasses import asdict
 
+        context = asdict(self.context)
+        credential_id = context.pop("_credential_id", None)
+        if context.get("roles") is None:
+            context.pop("roles", None)
         return {
-            # Roles an application grants a run are kept only when set, so every other snapshot stays unchanged
-            "context": {k: v for k, v in asdict(self.context).items() if k != "roles" or v is not None},
+            "context": context,
             "service_account": self.service_account,
+            **({"service_account_credential": credential_id} if credential_id else {}),
             "enforce_tools": self.enforce_tools,
             **({"scheduled": True} if self.scheduled else {}),
             # A saved authority stays saved when its run goes through the job queue or an internal hop
@@ -107,6 +111,20 @@ class RunAuthorization:
 _AUTHORITY: ContextVar[Optional[Callable[[], Optional[RunAuthorization]]]] = ContextVar(
     "agno_run_authorization", default=None
 )
+
+
+# A transport may verify a different person for a specific confirmation. The conversation
+# retains its owner. Only the confirmed operation may use this separate authority.
+_confirmation: ContextVar[Optional[Dict[str, Any]]] = ContextVar("agno_confirmation", default=None)
+
+
+@contextmanager
+def _confirmation_scope(decision: Optional[Dict[str, Any]]) -> Iterator[None]:
+    token = _confirmation.set(decision)
+    try:
+        yield
+    finally:
+        _confirmation.reset(token)
 
 
 def current_authorization() -> Optional[RunAuthorization]:

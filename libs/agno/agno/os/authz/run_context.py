@@ -2,12 +2,16 @@
 
 import json
 from typing import Any, Dict, Optional
+from urllib.parse import unquote
 
 from starlette.requests import HTTPConnection
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from agno.db.schemas.scheduler import SCHEDULE_ID_HEADER
+from agno.os._public_context import _public_request
 from agno.os.authz.provider import AuthorizationContext
 from agno.run.authorization import AUTHORIZATION_HEADER, RunAuthorization, authorization_scope
+from agno.run.schedule import schedule_dispatch
 
 
 def _snapshot_goal_id(snapshot: Dict[str, Any]) -> Optional[str]:
@@ -36,9 +40,35 @@ def restore_authorization(
     provider = (
         _default_authorization_provider() if snapshot.get("service_account") else resolve_authorization_provider(app)
     )
+    credential_id = snapshot.get("service_account_credential")
+    name = snapshot.get("routine_service_account")
+    context = AuthorizationContext(**snapshot["context"])
+    if credential_id:
+        # The worker rechecks this credential before executing. Never use the static PAT
+        # provider or a default user role for a managed service account.
+        provider = resolve_authorization_provider(app)
+        if not context.roles or not snapshot.get("service_account") or name:
+            raise PermissionError("Missing service account binding")
+        context._credential_id = credential_id
+    if name:
+        from agno.os.service_accounts import get_principal
+
+        store = getattr(app.state, "role_store", None)
+        account = getattr(store, "service_accounts", {}).get(name)
+        if (
+            store is None
+            or not account
+            or not snapshot.get("company_routine")
+            or context.principal_id != get_principal(name)
+        ):
+            raise PermissionError("Routine service account is unavailable")
+        # Only the deployment names the role. The managed provider evaluates its current grants
+        # and denials on both the route and the tools; a bearer token's scopes are never used.
+        context = AuthorizationContext(principal_id=get_principal(name), roles=[account.role.id])
+        provider = store.provider
     authority = RunAuthorization(
         provider,
-        AuthorizationContext(**snapshot["context"]),
+        context,
         bool(snapshot.get("service_account")),
         enforce_tools=snapshot.get("enforce_tools", True),
         scheduled=bool(snapshot.get("scheduled")),
@@ -53,6 +83,9 @@ def restore_authorization(
             routine_id=snapshot.get("company_routine_id"),
             goal_id=_snapshot_goal_id(snapshot),
         )
+        routine_authority.finding_run_id = snapshot.get("company_finding_run_id")
+        routine_authority.findings_only = snapshot.get("company_findings_only", False)
+        routine_authority.service_account_name = name
         routine_authority.context = authority.context
         return routine_authority
     if snapshot.get("company_executor"):
@@ -67,10 +100,43 @@ def restore_authorization(
     return authority
 
 
+async def _refresh_credential_role(app: Any, context: AuthorizationContext) -> bool:
+    """Keep the original credential and principal, but use the account's live role."""
+    checked = await app.state.service_account_verifier._verify_managed(token_id=context._credential_id)
+    if (
+        not checked.ok
+        or not checked.account
+        or not checked.role_id
+        or checked.account.principal != context.principal_id
+    ):
+        return False
+    context.roles = [checked.role_id]
+    return True
+
+
+async def _check_job_credential(app: Any, authority: Optional[RunAuthorization], job: Dict[str, Any]) -> None:
+    """Recheck the original credential and current role at execution time, including delegated jobs."""
+    from dataclasses import replace
+
+    from agno.exceptions import InputCheckError
+
+    if authority is None or not authority.context._credential_id:
+        return
+    context = authority.context
+    if not await _refresh_credential_role(app, context) or not await authority.provider.acheck(
+        replace(context, resource_type=job["component_type"] + "s", resource_id=job["component_id"], action="run")
+    ):
+        raise InputCheckError("Service account no longer authorized to execute this job")
+
+
 def request_authorization(request: Any) -> Optional[RunAuthorization]:
     from agno.os.auth import _authorization_context, _provider_for
 
     if getattr(request.state, "is_internal_service", False):
+        # Nested tools must use the same role the scheduler gate just verified.
+        verified = getattr(request.state, "_agno_schedule_authority", None)
+        if verified is not None:
+            return verified
         raw = request.headers.get(AUTHORIZATION_HEADER)
         # Only the authenticated executor may supply a persisted authority snapshot.
         if raw:
@@ -86,12 +152,14 @@ def request_authorization(request: Any) -> Optional[RunAuthorization]:
     is_service_account = getattr(request.state, "service_account_name", None) is not None
     if not is_service_account and not getattr(request.state, "authorization_enabled", False):
         return None
-    return RunAuthorization(
+    authority = RunAuthorization(
         _provider_for(request),
         _authorization_context(request),
         is_service_account,
         enforce_tools=False,
     )
+    authority.context._credential_id = getattr(request.state, "_agno_credential_id", None)
+    return authority
 
 
 class RunAuthorizationMiddleware:
@@ -113,5 +181,18 @@ class RunAuthorizationMiddleware:
         # the authenticating AgentOS while sharing the live verified state.
         scope.setdefault("state", {})
         request = HTTPConnection({**scope, "app": self.authorization_app})
-        with authorization_scope(lambda: request_authorization(request)):
-            await self.app(scope, receive, send)
+
+        def dispatched_by() -> Optional[str]:
+            if getattr(request.state, "is_internal_service", False):
+                value = request.headers.get(SCHEDULE_ID_HEADER)
+                if value:
+                    return unquote(value)
+            return None
+
+        # A nested AgentOS request may bypass public admission or have no public surface.
+        token = _public_request.set(None)
+        try:
+            with schedule_dispatch(dispatched_by), authorization_scope(lambda: request_authorization(request)):
+                await self.app(scope, receive, send)
+        finally:
+            _public_request.reset(token)

@@ -499,14 +499,16 @@ def test_task_can_read_status_and_recover_from_a_concurrent_update(system, use_a
             result = entrypoint(**arguments, _agno_run_context=context)
             return json.loads(asyncio.run(result) if use_async else result)
 
+    # No status has been written for the Goal: the read is an answer, and its version creates the page.
     first = call("read_company_file", path=status)
+    assert first == {"path": status, "exists": False, "version": 0}
     manager.write_wiki(
         goal_id=goal_id,
         path="status.md",
         content="Another person's update",
         expected_version=first["version"],
     )
-    with pytest.raises(VersionConflictError, match="version conflict"):
+    with pytest.raises(VersionConflictError, match="file already exists: status.md"):
         call("write_company_file", path=status, content="stale update", expected_version=first["version"])
     latest = call("read_company_file", path=status)
     combined = latest["content"] + "\nTask completed."
@@ -516,7 +518,7 @@ def test_task_can_read_status_and_recover_from_a_concurrent_update(system, use_a
 
 STATUS_CALLS = [
     ("read_company_file", {"path": "goals/{goal}/status.md"}),
-    ("write_company_file", {"path": "goals/{goal}/status.md", "content": "Done.", "expected_version": 1}),
+    ("write_company_file", {"path": "goals/{goal}/status.md", "content": "Done.", "expected_version": 0}),
     ("list_company_tasks", {"goal_id": "{goal}"}),
 ]
 
@@ -554,7 +556,7 @@ def test_only_a_task_run_with_no_caller_authority_is_let_past_the_identity_check
 
         def update(authority):
             functions = toolkit.get_async_functions() if use_async else toolkit.get_functions()
-            arguments = {"path": f"goals/{goal_id}/status.md", "content": "Done.", "expected_version": 1}
+            arguments = {"path": f"goals/{goal_id}/status.md", "content": "Done.", "expected_version": 0}
             with authorization_scope(lambda: authority):
                 result = functions["write_company_file"].entrypoint(**arguments, _agno_run_context=nobody)
                 return json.loads(asyncio.run(result) if use_async else result)
@@ -570,7 +572,7 @@ def test_only_a_task_run_with_no_caller_authority_is_let_past_the_identity_check
         for authority in refused.values():
             with pytest.raises(PermissionError, match="Caller identity is required"):
                 update(authority)
-        assert update(task_authority(goal_id=goal_id))["version"] == 2
+        assert update(task_authority(goal_id=goal_id))["version"] == 1
     finally:
         system.db.close()
 
@@ -596,6 +598,8 @@ def test_a_task_run_reads_and_reports_on_its_own_goal_only(system, tmp_path):
     proposal = system.proposal()
     other, source = another_goal(system, tmp_path)
     manager = CompanyManager(system.db, system.os.registry)
+    for goal_id in (other["id"], proposal["goal_id"]):
+        manager.write_wiki(goal_id=goal_id, path="status.md", content="On track.", expected_version=0)
     before = manager.read_wiki(other["id"], "status.md")
     own = manager.read_wiki(proposal["goal_id"], "status.md")
     system.accept(proposal["id"])

@@ -877,6 +877,12 @@ def _normalize_eval_run(record: Dict[str, Any]) -> Dict[str, Any]:
         if not isinstance(run_times, dict):
             run_times = eval_data  # older rows stored the numbers at the top level
         normalized["avg_run_time"] = run_times.get("avg_run_time")
+    elif eval_type == "suite":
+        summary = eval_data.get("summary") or {}
+        normalized["status"] = summary.get("status")
+        # A background run has no pass rate until it finishes.
+        if summary.get("total") and summary.get("status") in ("PASS", "FAIL"):
+            normalized["pass_rate"] = summary.get("passed", 0) / summary["total"] * 100
     else:
         normalized["status"] = "UNKNOWN"
 
@@ -937,9 +943,12 @@ def _format_schedule_run(run: Dict[str, Any]) -> Dict[str, Any]:
 
 def _schedule_manager(schedule: Dict[str, Any]) -> Dict[str, Any]:
     """Who manages a schedule, who owns it, and what an administrator can do to it."""
-    from agno.db.schemas.scheduler import COMPANY_AUTOMATION_SCHEDULE_ID
+    from agno.db.schemas.scheduler import COMPANY_AUTOMATION_SCHEDULE_ID, PROACTIVE_SCHEDULE_ID
 
     owner = schedule.get("user_id")
+    if schedule.get("id") == PROACTIVE_SCHEDULE_ID:
+        # Super Agent's proactive check. AgentOS creates it again at startup while it is configured.
+        return {"managed_by": "proactive_check", "owner": owner, "an_administrator_can": ["pause", "resume"]}
     if schedule.get("id") == COMPANY_AUTOMATION_SCHEDULE_ID:
         # The built-in hourly schedule of Company. It is never deleted.
         return {"managed_by": "company_automation", "owner": owner, "an_administrator_can": ["pause", "resume"]}
@@ -969,7 +978,7 @@ def _format_schedules(
                 "id": schedule.get("id"),
                 "name": schedule.get("name"),
                 "description": schedule.get("description"),
-                "cron_expr": schedule.get("cron_expr"),
+                "cron": schedule.get("cron_expr"),
                 "timezone": schedule.get("timezone"),
                 "enabled": schedule.get("enabled"),
                 "disabled_reason": schedule.get("disabled_reason"),

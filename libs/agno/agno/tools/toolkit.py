@@ -1,10 +1,12 @@
+import asyncio
 from collections import OrderedDict
+from functools import partial
 from inspect import iscoroutinefunction
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple, Union, cast, get_type_hints
 
-from agno.exceptions import PathSecurityError
-from agno.tools.function import Function
+from agno.exceptions import AgnoError, PathSecurityError
+from agno.tools.function import Function, _async_callable
 from agno.utils.log import log_debug, log_warning
 from agno.utils.path_safety import safe_join_relative_path
 from agno.utils.string import generate_id_from_name
@@ -105,6 +107,20 @@ def _emits_toolkit_instructions(
         )
         return False
     return True
+
+
+def _is_connectable(tool: Any) -> bool:
+    """Whether the toolkit needs a runtime to manage its connection.
+
+    MCPTools is recognised by class name across the MRO, the way agno
+    recognises it everywhere else: it never sets ``_requires_connect``, and
+    importing it here would pull the mcp package into ordinary tool imports.
+    """
+    if not hasattr(tool, "connect"):
+        return False
+    if getattr(tool, "requires_connect", False):
+        return True
+    return hasattr(type(tool), "__mro__") and any(cls.__name__ == "MCPTools" for cls in type(tool).__mro__)
 
 
 class Toolkit:
@@ -402,7 +418,7 @@ class Toolkit:
             # point at the decorator module, so unwrap to the underlying method first;
             # otherwise the raw string annotations stay unresolvable and injection is skipped.
             try:
-                resolved_annotations = get_type_hints(inspect.unwrap(original_func))
+                resolved_annotations = get_type_hints(inspect.unwrap(original_func), include_extras=True)
             except Exception:
                 resolved_annotations = getattr(original_func, "__annotations__", {})
             bound_method.__annotations__ = {k: v for k, v in resolved_annotations.items() if k != "self"}
@@ -422,6 +438,7 @@ class Toolkit:
             description=function.description,
             title=function.title,
             annotations=function.annotations,
+            output_schema=function.output_schema,
             parameters=function.parameters,
             strict=function.strict,
             instructions=function.instructions,
@@ -451,6 +468,32 @@ class Toolkit:
         else:
             self.functions[f.name] = f
             log_debug(f"Function: {f.name} registered with {self.name} (from @tool decorator)")
+
+    def _select_function(self, name: Optional[str], *, async_mode: bool) -> Function:
+        if _is_connectable(self):
+            raise AgnoError(f"Toolkit '{self.name}' requires a managed connection. Use an Agent or Team.")
+        # Count registered names across both modes before choosing an implementation.
+        available = self.get_async_functions()
+        if name is None:
+            if not available:
+                raise ValueError(f"Toolkit '{self.name}' has no available tools")
+            if len(available) != 1:
+                raise ValueError(f"Select a tool by name from '{self.name}': {', '.join(available)}")
+            name = next(iter(available))
+        functions = available if async_mode else self.get_functions()
+        if name not in functions:
+            if not async_mode and name in available:
+                raise AgnoError(f"Tool '{name}' is async only. Use await toolkit.ainvoke(...).")
+            raise ValueError(f"Unknown or unavailable tool '{name}' in '{self.name}'")
+        return functions[name]
+
+    def invoke(self, name: Optional[str] = None, /, **kwargs: Any) -> Any:
+        """Invoke the only tool, or pass its registered name as the first positional argument."""
+        return self._select_function(name, async_mode=False).invoke(**kwargs)
+
+    async def ainvoke(self, name: Optional[str] = None, /, **kwargs: Any) -> Any:
+        """Prefer the async implementation of a tool, falling back to sync in a worker."""
+        return await self._select_function(name, async_mode=True).ainvoke(**kwargs)
 
     def get_functions(self) -> Dict[str, Function]:
         """Get sync functions dict.
@@ -521,3 +564,25 @@ class Toolkit:
 
     def __str__(self):
         return self.__repr__()
+
+
+def prepare_invocation(
+    tool: Union[Function, Toolkit], name: Optional[str], arguments: Dict[str, Any], *, timeout: float
+) -> Callable[[], Any]:
+    """Bind a standalone call for an async scheduler that owns its worker pool.
+
+    Resolve the function under the current caller's authority on every invocation.
+    The scheduler awaits coroutine functions and runs blocking calls in its pool.
+    """
+    function = tool._select_function(name, async_mode=True) if isinstance(tool, Toolkit) else tool
+    if not function._requires_async():
+        return partial(function.invoke, **arguments)
+    if _async_callable(function.entrypoint) is not None:
+        return partial(function.ainvoke, **arguments)
+
+    # A blocking entrypoint must keep its worker until it returns. Run its async
+    # hooks on the same worker, with a deadline for hooks that suspend.
+    def run_with_hooks() -> Any:
+        return asyncio.run(asyncio.wait_for(function._ainvoke(arguments, in_worker=True), timeout))
+
+    return run_with_hooks
