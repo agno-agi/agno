@@ -1,3 +1,4 @@
+from collections.abc import Sized
 from dataclasses import asdict
 from typing import Any, List, Optional, Set, Type, Union, get_type_hints
 
@@ -12,8 +13,10 @@ def isinstanceany(obj: Any, class_list: List[Type]) -> bool:
 
 def is_empty(val: Any) -> bool:
     """Returns True if val is None or empty"""
-    if val is None or len(val) == 0 or val == "":
+    if val is None:
         return True
+    if isinstance(val, Sized):
+        return len(val) == 0
     return False
 
 
