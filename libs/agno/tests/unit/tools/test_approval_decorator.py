@@ -299,19 +299,77 @@ def test_toolkit_register_bare_approval_callable():
     assert func.requires_confirmation is True
 
 
-def test_toolkit_register_bare_approval_callable_with_existing_hitl_flag():
-    """When a HITL flag is already set, @approval(type='required') must not be
-    overwritten, and the existing flag is preserved (same as Agent path)."""
+def test_toolkit_register_bare_approval_callable_with_external_execution():
+    """When the Toolkit already marks the tool for external execution, @approval
+    must not also set requires_confirmation -- the other paths
+    (@tool, Agent(tools=[...]), decorator) only default the flag when no other
+    HITL flag is set, and Function forbids two at once."""
 
     @approval
-    @tool(requires_user_input=True, user_input_fields=["reason"])
-    def delete_record(record_id: str, reason: str) -> str:
-        """Delete a record with a reason."""
-        return f"deleted {record_id}: {reason}"
+    def delete_record(record_id: str) -> str:
+        """Delete a record from the database."""
+        return f"deleted {record_id}"
 
-    toolkit = Toolkit(name="records", tools=[delete_record])
+    toolkit = Toolkit(
+        name="records",
+        tools=[delete_record],
+        external_execution_required_tools=["delete_record"],
+    )
     func = toolkit.functions["delete_record"]
 
     assert isinstance(func, Function)
     assert func.approval_type == "required"
-    assert func.requires_user_input is True
+    assert func.external_execution is True
+    assert not func.requires_confirmation
+
+
+def test_toolkit_register_bare_audit_callable_requires_hitl_flag():
+    """@approval(type='audit') on a bare callable without any HITL flag must fail
+    the same way it does through @tool() and Agent(tools=[...])."""
+
+    @approval(type="audit")
+    def read_record(record_id: str) -> str:
+        """Read a record from the database."""
+        return f"read {record_id}"
+
+    with pytest.raises(ValueError, match="requires at least one HITL flag"):
+        Toolkit(name="records", tools=[read_record])
+
+
+def test_toolkit_register_bare_audit_callable_with_external_execution():
+    """The audit error is only about the missing HITL flag: an external-execution
+    tool satisfies it and keeps approval_type='audit' without an extra flag."""
+
+    @approval(type="audit")
+    def read_record(record_id: str) -> str:
+        """Read a record from the database."""
+        return f"read {record_id}"
+
+    toolkit = Toolkit(
+        name="records",
+        tools=[read_record],
+        external_execution_required_tools=["read_record"],
+    )
+    func = toolkit.functions["read_record"]
+
+    assert isinstance(func, Function)
+    assert func.approval_type == "audit"
+    assert func.external_execution is True
+    assert not func.requires_confirmation
+
+
+def test_toolkit_register_async_bare_approval_callable():
+    """Async bare callables take the same branch and land in async_functions
+    with the approval metadata intact."""
+
+    @approval
+    async def delete_record(record_id: str) -> str:
+        """Delete a record from the database."""
+        return f"deleted {record_id}"
+
+    toolkit = Toolkit(name="records", tools=[delete_record])
+    func = toolkit.async_functions["delete_record"]
+
+    assert isinstance(func, Function)
+    assert func.approval_type == "required"
+    assert func.requires_confirmation is True
