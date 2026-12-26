@@ -93,7 +93,7 @@ class CSVReader(Reader):
                 log_debug(f"Reading: {file_path}")
                 csv_name = name or file_path.stem
                 file_content: Union[io.TextIOWrapper, io.StringIO] = file_path.open(
-                    newline="", mode="r", encoding=self.encoding or "utf-8"
+                    newline="", mode="r", encoding=self.encoding or "utf-8-sig"
                 )
             else:
                 log_debug(f"Reading retrieved file: {getattr(file, 'name', 'BytesIO')}")
@@ -101,7 +101,7 @@ class CSVReader(Reader):
                 file.seek(0)
                 file_contents = file.read()
                 if isinstance(file_contents, bytes):
-                    file_contents = file_contents.decode(self.encoding or "utf-8")
+                    file_contents = file_contents.decode(self.encoding or "utf-8-sig")
                 file_content = io.StringIO(file_contents, newline="")
 
             csv_lines: List[str] = []
@@ -169,7 +169,7 @@ class CSVReader(Reader):
                     raise FileNotFoundError(f"Could not find file: {file_path}")
                 log_debug(f"Reading async: {file_path}")
                 async with aiofiles.open(
-                    file_path, mode="r", encoding=self.encoding or "utf-8", newline=""
+                    file_path, mode="r", encoding=self.encoding or "utf-8-sig", newline=""
                 ) as file_content:
                     content = await file_content.read()
                     file_content_io = io.StringIO(content, newline="")
@@ -179,7 +179,7 @@ class CSVReader(Reader):
                 file.seek(0)
                 file_contents = file.read()
                 if isinstance(file_contents, bytes):
-                    file_contents = file_contents.decode(self.encoding or "utf-8")
+                    file_contents = file_contents.decode(self.encoding or "utf-8-sig")
                 file_content_io = io.StringIO(file_contents, newline="")
                 csv_name = name or self._get_stream_name(file)
 
