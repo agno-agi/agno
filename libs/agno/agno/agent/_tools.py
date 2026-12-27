@@ -774,6 +774,27 @@ def _offload_continue_result(agent: Any, run_response: Optional[RunOutput], tool
     )
 
 
+def _add_tool_results(run_messages: RunMessages, results: List[Message]) -> None:
+    """Add the results of a continued run's tools to the turn that called them.
+
+    Another tool of the turn can have added a media message before the run paused. Providers such as Anthropic
+    reject a turn whose tool results are split by another message, so a result goes directly after the results
+    its turn already has. Any other message, or a result whose call is not in the conversation, goes last.
+    """
+    messages = run_messages.messages
+    for result in results:
+        position = len(messages)
+        if result.tool_call_id is not None:
+            # Searched from the end, since some providers repeat tool call ids across turns
+            for index in range(len(messages) - 1, -1, -1):
+                if any(tool_call.get("id") == result.tool_call_id for tool_call in messages[index].tool_calls or []):
+                    position = index + 1
+                    while position < len(messages) and messages[position].role == result.role:
+                        position += 1
+                    break
+        messages.insert(position, result)
+
+
 def handle_external_execution_update(
     agent: Agent,
     run_messages: RunMessages,
@@ -793,16 +814,19 @@ def handle_external_execution_update(
             # envelope too, so the persisted session row stays small.
             if isinstance(tool.result, str):
                 tool.result = _offload_continue_result(agent, run_response, tool, tool.result)
-            run_messages.messages.append(
-                Message(
-                    role=agent.model.tool_message_role,
-                    content=tool.result,
-                    tool_call_id=tool.tool_call_id,
-                    tool_name=tool.tool_name,
-                    tool_args=tool.tool_args,
-                    tool_call_error=tool.tool_call_error,
-                    stop_after_tool_call=tool.stop_after_tool_call,
-                )
+            _add_tool_results(
+                run_messages,
+                [
+                    Message(
+                        role=agent.model.tool_message_role,
+                        content=tool.result,
+                        tool_call_id=tool.tool_call_id,
+                        tool_name=tool.tool_name,
+                        tool_args=tool.tool_args,
+                        tool_call_error=tool.tool_call_error,
+                        stop_after_tool_call=tool.stop_after_tool_call,
+                    )
+                ],
             )
         tool.external_execution_required = False
     else:
@@ -876,15 +900,18 @@ def handle_get_user_input_tool_update(
     ]
     content = f"User inputs retrieved: {json.dumps(user_input_result, ensure_ascii=False)}"
     # Add the tool call result to the run_messages
-    run_messages.messages.append(
-        Message(
-            role=agent.model.tool_message_role,
-            content=_offload_continue_result(agent, run_response, tool, content),
-            tool_call_id=tool.tool_call_id,
-            tool_name=tool.tool_name,
-            tool_args=tool.tool_args,
-            metrics=MessageMetrics(duration=0),
-        )
+    _add_tool_results(
+        run_messages,
+        [
+            Message(
+                role=agent.model.tool_message_role,
+                content=_offload_continue_result(agent, run_response, tool, content),
+                tool_call_id=tool.tool_call_id,
+                tool_name=tool.tool_name,
+                tool_args=tool.tool_args,
+                metrics=MessageMetrics(duration=0),
+            )
+        ],
     )
 
 
@@ -900,15 +927,18 @@ def handle_ask_user_tool_update(
         {"question": q.question, "selected": q.selected_options or []} for q in tool.user_feedback_schema
     ]
     content = f"User feedback received: {json.dumps(feedback_result, ensure_ascii=False)}"
-    run_messages.messages.append(
-        Message(
-            role=agent.model.tool_message_role,
-            content=_offload_continue_result(agent, run_response, tool, content),
-            tool_call_id=tool.tool_call_id,
-            tool_name=tool.tool_name,
-            tool_args=tool.tool_args,
-            metrics=MessageMetrics(duration=0),
-        )
+    _add_tool_results(
+        run_messages,
+        [
+            Message(
+                role=agent.model.tool_message_role,
+                content=_offload_continue_result(agent, run_response, tool, content),
+                tool_call_id=tool.tool_call_id,
+                tool_name=tool.tool_name,
+                tool_args=tool.tool_args,
+                metrics=MessageMetrics(duration=0),
+            )
+        ],
     )
 
 
@@ -1046,7 +1076,7 @@ def run_tool(
                 yield call_result  # type: ignore
 
     if len(function_call_results) > 0:
-        run_messages.messages.extend(function_call_results)
+        _add_tool_results(run_messages, function_call_results)
 
 
 def reject_tool_call(
@@ -1059,7 +1089,7 @@ def reject_tool_call(
         function_call=function_call,
         success=False,
     )
-    run_messages.messages.append(function_call_result)
+    _add_tool_results(run_messages, [function_call_result])
 
 
 async def arun_tool(
@@ -1176,7 +1206,7 @@ async def arun_tool(
                 yield call_result  # type: ignore
 
     if len(function_call_results) > 0:
-        run_messages.messages.extend(function_call_results)
+        _add_tool_results(run_messages, function_call_results)
 
 
 async def aresume_paused_tool(
