@@ -1,3 +1,4 @@
+import math
 from datetime import datetime, timezone
 from typing import Any, Union
 
@@ -46,9 +47,22 @@ def now_epoch_s() -> int:
 
 
 def to_epoch_s(value: Union[int, float, str, datetime]) -> int:
-    """Normalize various datetime representations to epoch seconds (UTC)."""
+    """Normalize various datetime representations to epoch seconds (UTC).
+
+    Fractional seconds are truncated toward zero.
+
+    Raises:
+        TypeError: If *value* is a bool or any other unsupported type.
+        ValueError: If a float is NaN or infinite, or a string cannot be parsed as ISO 8601.
+    """
+
+    # bool is a subclass of int, so it must be rejected before the numeric check
+    if isinstance(value, bool):
+        raise TypeError(f"Unsupported datetime value: {type(value)}")
 
     if isinstance(value, (int, float)):
+        if isinstance(value, float) and not math.isfinite(value):
+            raise ValueError(f"Unsupported non-finite timestamp: {value!r}")
         # assume value is already in seconds
         return int(value)
 
