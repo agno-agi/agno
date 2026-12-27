@@ -1,5 +1,5 @@
 from dataclasses import dataclass, field
-from typing import Annotated, Any, Dict, List, Literal, Optional, Union
+from typing import Annotated, Any, ClassVar, Dict, List, Literal, Optional, Union
 
 from pydantic import BaseModel, Field
 
@@ -481,3 +481,53 @@ def test_get_json_schema_dataclass_annotated_fields():
     schema = get_json_schema({"p": Point})
     assert schema["properties"]["p"]["properties"]["x"] == {"type": "integer"}
     assert schema["properties"]["p"]["properties"]["y"] == {"type": "integer"}
+
+
+def test_get_json_schema_dataclass_excludes_classvar_and_init_false():
+    """Dataclass ClassVar and init=False fields must not appear in the generated schema (#12678)."""
+
+    @dataclass
+    class SearchRequest:
+        query: str
+        index: ClassVar[str] = "docs"
+        token_count: int = field(init=False)
+
+        def __post_init__(self):
+            self.token_count = len(self.query.split())
+
+    arg_schema = get_json_schema_for_arg(SearchRequest)
+    assert list(arg_schema["properties"].keys()) == ["query"]
+    assert arg_schema["required"] == ["query"]
+
+    for strict in (False, True):
+        schema = get_json_schema({"request": SearchRequest}, strict=strict)
+        request_schema = schema["properties"]["request"]
+        assert list(request_schema["properties"].keys()) == ["query"]
+        assert request_schema["required"] == ["query"]
+
+
+def test_function_from_callable_dataclass_excludes_classvar_and_init_false():
+    """Function.from_callable schema must accept constructor args without ClassVar/init=False (#12678)."""
+    from jsonschema import Draft202012Validator
+
+    from agno.tools.function import Function
+
+    @dataclass
+    class SearchRequest:
+        query: str
+        index: ClassVar[str] = "docs"
+        token_count: int = field(init=False)
+
+        def __post_init__(self):
+            self.token_count = len(self.query.split())
+
+    def search(request: SearchRequest) -> str:
+        return request.query
+
+    for strict in (False, True):
+        tool = Function.from_callable(search, strict=strict)
+        request_schema = tool.parameters["properties"]["request"]
+        assert list(request_schema["properties"].keys()) == ["query"]
+        assert request_schema["required"] == ["query"]
+        errors = list(Draft202012Validator(tool.parameters).iter_errors({"request": {"query": "tool calling"}}))
+        assert errors == []

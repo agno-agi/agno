@@ -1,3 +1,4 @@
+from dataclasses import fields
 from enum import Enum
 from typing import Annotated, Any, Dict, Literal, Optional, Union, get_args, get_origin
 
@@ -159,7 +160,10 @@ def get_json_schema_for_arg(type_hint: Any) -> Optional[Dict[str, Any]]:
         properties = {}
         required = []
 
-        for field_name, field in type_hint.__dataclass_fields__.items():
+        for field in fields(type_hint):
+            if not field.init:
+                continue
+            field_name = field.name
             field_type = field.type
             field_schema = get_json_schema_for_arg(field_type)
 
