@@ -218,7 +218,9 @@ class Agent:
     post_hooks: Optional[List[Union[Callable[..., Any], BaseGuardrail, BaseEval]]] = None
     # Told how the run ended, once per run, after the run is stored: a Notifier, a function, or a list of them.
     # Functions are called when a run completes, fails or pauses; a Notifier picks its outcomes with `on`.
-    notify: Optional[Union[Notifier, Callable[..., Any], List[Union[Notifier, Callable[..., Any]]]]] = None
+    # run() waits for them, and arun() for up to 10 seconds, or not at all when AgentOS runs hooks in the background.
+    # A run on AgentOS's durable queue is told about per attempt, and not when the queue itself times it out.
+    notify: Optional[Union[Notifier, Callable[..., Any], Sequence[Union[Notifier, Callable[..., Any]]]]] = None
     # If True, run hooks as FastAPI background tasks (non-blocking). Set by AgentOS.
     _run_hooks_in_background: Optional[bool] = None
 
@@ -477,7 +479,7 @@ class Agent:
         tool_hooks: Optional[List[Callable]] = None,
         pre_hooks: Optional[List[Union[Callable[..., Any], BaseGuardrail, BaseEval]]] = None,
         post_hooks: Optional[List[Union[Callable[..., Any], BaseGuardrail, BaseEval]]] = None,
-        notify: Optional[Union[Notifier, Callable[..., Any], List[Union[Notifier, Callable[..., Any]]]]] = None,
+        notify: Optional[Union[Notifier, Callable[..., Any], Sequence[Union[Notifier, Callable[..., Any]]]]] = None,
         reasoning_model: Optional[Union[Model, str]] = None,
         reasoning_agent: Optional[Agent] = None,
         read_chat_history: bool = False,

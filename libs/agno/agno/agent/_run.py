@@ -30,7 +30,16 @@ if TYPE_CHECKING:
     from agno.agent.agent import Agent
 
 from agno.agent._init import _initialize_session_state
-from agno.agent._notify import anotify_run_end, notify_run_end, record_run_end
+from agno.agent._notify import (
+    afinish_run_end,
+    anotify_background_failure,
+    anotify_detached_end,
+    atell_run_end,
+    finish_run_end,
+    record_run_end,
+    run_end_told,
+    tell_run_end,
+)
 from agno.agent._run_options import resolve_run_options
 from agno.agent._session import initialize_session, update_session_metrics
 from agno.agent._tools import result_store_kwargs
@@ -780,7 +789,7 @@ def _run(
         # Always clean up the run tracking
         cleanup_run(run_response.run_id)  # type: ignore
         # Tell whoever asked to know how the run ended
-        notify_run_end(agent, run_context, run_response, agent_session, user_id)
+        finish_run_end(agent, run_context, run_response, agent_session, user_id)
 
     return run_response
 
@@ -1331,7 +1340,7 @@ def _run_stream(
         # Always clean up the run tracking
         cleanup_run(run_response.run_id)  # type: ignore
         # Tell whoever asked to know how the run ended
-        notify_run_end(agent, run_context, run_response, agent_session, user_id)
+        finish_run_end(agent, run_context, run_response, agent_session, user_id)
 
 
 def run_dispatch(
@@ -2017,7 +2026,7 @@ async def _arun(
         # Always clean up the run tracking
         await acleanup_run(run_response.run_id)  # type: ignore
         # Tell whoever asked to know how the run ended
-        await anotify_run_end(agent, run_context, run_response, agent_session, user_id)
+        await afinish_run_end(agent, run_context, run_response, agent_session, user_id)
 
     return run_response
 
@@ -2086,7 +2095,12 @@ async def _arun_background(
         storage_run = await abuild_full_run_storage_copy(agent, run_response, session_id) if full_run else run_response
         await apersist_run_transition(agent, "agent", session_id, storage_run, user_id=user_id, full_run=full_run)
 
-    _spawn_background(_execute_background(run_response, execute, transition, slot_factory=background_run_slot))
+    async def on_failure() -> None:
+        anotify_background_failure(agent, run_context, run_response, agent_session, user_id)
+
+    _spawn_background(
+        _execute_background(run_response, execute, transition, on_failure=on_failure, slot_factory=background_run_slot)
+    )
     return run_response
 
 
@@ -2170,11 +2184,15 @@ async def _arun_background_stream(
         storage_run = await abuild_full_run_storage_copy(agent, run_response, session_id) if full_run else run_response
         await apersist_run_transition(agent, "agent", session_id, storage_run, user_id=user_id, full_run=full_run)
 
+    async def on_failure() -> None:
+        anotify_background_failure(agent, run_context, run_response, agent_session, user_id)
+
     _spawn_background(
         _execute_background(
             run_response,
             execute,
             transition,
+            on_failure=on_failure,
             on_running=transport.running,
             on_terminal=transport.complete,
             slot_factory=background_run_slot,
@@ -2778,7 +2796,7 @@ async def _arun_stream(
         # Always clean up the run tracking
         await acleanup_run(run_response.run_id)  # type: ignore
         # Tell whoever asked to know how the run ended
-        await anotify_run_end(agent, run_context, run_response, agent_session, user_id)
+        await afinish_run_end(agent, run_context, run_response, agent_session, user_id)
 
 
 def arun_dispatch(  # type: ignore
@@ -4149,7 +4167,7 @@ def _continue_run(
         # Always clean up the run tracking
         cleanup_run(run_response.run_id)  # type: ignore
         # Tell whoever asked to know how the run ended
-        notify_run_end(agent, run_context, run_response, session, user_id)
+        finish_run_end(agent, run_context, run_response, session, user_id)
     return run_response
 
 
@@ -4488,7 +4506,7 @@ def _continue_run_stream(
         # Always clean up the run tracking
         cleanup_run(run_response.run_id)  # type: ignore
         # Tell whoever asked to know how the run ended
-        notify_run_end(agent, run_context, run_response, session, user_id)
+        finish_run_end(agent, run_context, run_response, session, user_id)
 
 
 def acontinue_run_dispatch(  # type: ignore
@@ -4907,6 +4925,7 @@ async def _acontinue_run_background_stream(
                     # the status it held, not "never started"
                     cancelled_run.cancellation_stage = CancellationStage.paused
                     await apersist_run_transition(agent, "agent", session_id, cancelled_run, user_id=user_id)
+                    anotify_background_failure(agent, run_context, cancelled_run, agent_session, user_id)
             except Exception:
                 log_error(
                     f"Failed to persist cancelled state for background continue-run stream {_run_id}", exc_info=True
@@ -4926,6 +4945,7 @@ async def _acontinue_run_background_stream(
                 if errored_run is not None:
                     errored_run.status = RunStatus.error
                     await apersist_run_transition(agent, "agent", session_id, errored_run, user_id=user_id)
+                    anotify_background_failure(agent, run_context, errored_run, agent_session, user_id)
             except Exception:
                 log_error(f"Failed to persist error state for background continue-run stream {_run_id}", exc_info=True)
 
@@ -5549,7 +5569,7 @@ async def _acontinue_run(
         if run_response is not None and run_response.run_id:
             await acleanup_run(run_response.run_id)
         # Tell whoever asked to know how the run ended
-        await anotify_run_end(agent, run_context, run_response, agent_session, user_id)
+        await afinish_run_end(agent, run_context, run_response, agent_session, user_id)
     return run_response  # type: ignore
 
 
@@ -6239,7 +6259,7 @@ async def _acontinue_run_stream(
         if cleanup_run_id is not None:
             await acleanup_run(cleanup_run_id)
         # Tell whoever asked to know how the run ended
-        await anotify_run_end(agent, run_context, run_response, agent_session, user_id)
+        await afinish_run_end(agent, run_context, run_response, agent_session, user_id)
 
 
 # ---------------------------------------------------------------------------
@@ -6554,6 +6574,8 @@ def cleanup_and_store(
     if run_response.status is not None and run_response.run_id is not None:
         update_approval_run_status(agent.db, run_response.run_id, run_response.status)
 
+    tell_run_end(agent, run_context, run_response, session, user_id)
+
 
 def flush_in_flight_messages_on_error(
     run_response: RunOutput,
@@ -6609,10 +6631,12 @@ async def acleanup_and_store(
     session: AgentSession,
     run_context: Optional[RunContext] = None,
     user_id: Optional[str] = None,
+    notify: bool = True,
 ) -> None:
     from agno.run.approval import aupdate_approval_run_status
 
-    record_run_end(agent, run_response, run_context)
+    if notify:
+        record_run_end(agent, run_response, run_context)
 
     # Stop the timer for the Run duration (terminal only), before the storage copy is taken.
     if run_response.metrics:
@@ -6635,6 +6659,9 @@ async def acleanup_and_store(
 
     if run_response.status is not None and run_response.run_id is not None:
         await aupdate_approval_run_status(agent.db, run_response.run_id, run_response.status)
+
+    if notify:
+        atell_run_end(agent, run_context, run_response, session, user_id)
 
 
 def _persist_cancelled_run_in_background(
@@ -6662,8 +6689,8 @@ def _persist_cancelled_run_in_background(
         # splits the run row from the ticket. User cancels persist elsewhere.
         return
 
-    # Recorded here because the run function returns before the detached write starts
-    record_run_end(agent, run_response, run_context)
+    # Read here because the run function returns before the detached write starts
+    already_told = run_end_told(run_context, run_response)
 
     # A workflow marks its step's agent only while the step runs it, and this task outlives the step.
     # It carries the mark with it, so the run is not saved as the agent's own in the workflow's session.
@@ -6682,7 +6709,10 @@ def _persist_cancelled_run_in_background(
                     session=session,
                     run_context=run_context,
                     user_id=user_id,
+                    notify=False,
                 )
+            if run_context is not None and not already_told:
+                anotify_detached_end(agent, run_context, run_response, session, user_id)
             # The _arun finally also cleans up, but on a disconnect that await can be
             # re-cancelled; clean up here too so the run is never left tracked.
             if run_response.run_id:

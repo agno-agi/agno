@@ -1,7 +1,7 @@
 """Post to Slack when a run ends."""
 
 from os import getenv
-from typing import TYPE_CHECKING, Optional, Sequence
+from typing import TYPE_CHECKING, Iterable, List, Optional, Union
 
 from agno.notifiers.base import Notifier, NotifyOn
 from agno.run.agent import RunOutput
@@ -28,14 +28,27 @@ def _escape(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
+def _content(run_output: RunOutput) -> str:
+    if run_output.content is None:
+        return ""
+    try:
+        return run_output.get_content_as_string().strip()
+    except TypeError:
+        # Content that is not JSON, such as bytes
+        return str(run_output.content).strip()
+
+
 class SlackNotifier(Notifier):
     """Posts a message to a Slack channel when a run ends.
+
+    A failed run posts no detail: its error can hold credentials, and its output can be what a guardrail blocked.
+    Override `build_message` to post more.
 
     Args:
         channel: Channel ID or name. The bot needs the `chat:write` scope and must be in the channel.
         on: The outcomes to notify for. Defaults to completed, error and paused.
         token: Slack bot token. Defaults to the SLACK_TOKEN environment variable.
-        include_content: Include the run's output, or its error, in the message.
+        include_content: Include the output of a run that did not fail in the message.
         max_content_length: Characters of the output to include before it is cut.
         timeout: Seconds to wait for Slack.
     """
@@ -43,7 +56,7 @@ class SlackNotifier(Notifier):
     def __init__(
         self,
         channel: str,
-        on: Optional[Sequence[NotifyOn]] = None,
+        on: Optional[Union[NotifyOn, Iterable[NotifyOn]]] = None,
         token: Optional[str] = None,
         include_content: bool = True,
         max_content_length: int = 500,
@@ -63,14 +76,24 @@ class SlackNotifier(Notifier):
         name = agent.name or agent.id or "Agent"
         outcome = _OUTCOMES[RunStatus(run_output.status)]
         lines = [f"*{_escape(name)}* {outcome}"]
-        if self.include_content and run_output.content is not None:
-            content = run_output.get_content_as_string().strip()
+        if self.include_content and run_output.status != RunStatus.error:
+            content = _content(run_output)
             if len(content) > self.max_content_length:
                 content = content[: self.max_content_length].rstrip() + "..."
             if content:
                 lines.append(_escape(content))
+        if run_output.status == RunStatus.paused:
+            waiting: List[str] = [
+                tool.tool_name for tool in run_output.tools or [] if tool.is_paused and tool.tool_name
+            ]
+            if waiting:
+                lines.append(f"Waiting on: {_escape(', '.join(waiting))}")
+            lines.append(f"Session: `{_escape(str(run_output.session_id))}`")
         lines.append(f"Run: `{run_output.run_id}`")
         return "\n".join(lines)
 
     def notify(self, run_output: RunOutput, agent: "Agent") -> None:
-        self.client.chat_postMessage(channel=self.channel, text=self.build_message(run_output, agent))
+        # Slack fetches the links it previews, so a link in the output could send data out before anyone clicks it
+        self.client.chat_postMessage(
+            channel=self.channel, text=self.build_message(run_output, agent), unfurl_links=False, unfurl_media=False
+        )

@@ -1,6 +1,8 @@
 """`Agent(notify=...)`: one notification per run, after it is stored, saying how it ended."""
 
 import asyncio
+import threading
+import time
 from typing import Any, List
 
 import pytest
@@ -241,14 +243,34 @@ def test_functions_get_the_arguments_they_name():
     assert seen == {"content": "done", "agent": "Bot", "user_id": "u", "metadata": {"email": "a@b.c"}}
 
 
-def test_async_function_is_skipped_in_a_sync_run():
-    seen = []
+class AsyncNotifier(Notifier):
+    def __init__(self):
+        super().__init__()
+        self.seen = []
+
+    async def notify(self, run_output, agent):
+        self.seen.append(run_output.status)
+
+
+def test_async_notifiers_are_skipped_with_a_warning_in_a_sync_run(monkeypatch):
+    warnings, seen = [], []
+    monkeypatch.setattr("agno.agent._notify.log_warning", warnings.append)
 
     async def notify(run_output):
         seen.append(run_output)
 
-    assert make_agent("done", notify=notify).run("hi").status == RunStatus.completed
-    assert seen == []
+    async_notifier = AsyncNotifier()
+    agent = make_agent("done", notify=[notify, lambda run_output: notify(run_output), async_notifier])
+    assert agent.run("hi").status == RunStatus.completed
+    assert seen == async_notifier.seen == []
+    assert len(warnings) == 3 and all("Use arun()" in warning for warning in warnings)
+
+
+@pytest.mark.parametrize("mode", ["async", "async_stream"])
+def test_notifier_may_define_notify_as_async(mode):
+    notifier = AsyncNotifier()
+    run(make_agent("done", notify=notifier), mode)
+    assert notifier.seen == [RunStatus.completed]
 
 
 async def test_notification_survives_a_disconnect_while_it_is_sent():
@@ -285,7 +307,33 @@ async def test_interrupted_run_notifies_cancelled_unless_a_worker_owns_its_end(w
     with pytest.raises(asyncio.CancelledError):
         await task
     await asyncio.sleep(0.05)
-    assert [status for status, _ in recorder.seen] == ([] if worker_managed else [RunStatus.cancelled])
+    assert recorder.seen == ([] if worker_managed else [(RunStatus.cancelled, RunStatus.cancelled)])
+
+
+async def test_interrupted_run_notifies_after_a_slow_store(monkeypatch):
+    from agno.agent import _run
+
+    persist = _run.apersist_run_in_session
+
+    async def slow_persist(*args, **kwargs):
+        await asyncio.sleep(0.05)
+        return await persist(*args, **kwargs)
+
+    monkeypatch.setattr(_run, "apersist_run_in_session", slow_persist)
+    started = asyncio.Event()
+
+    async def hang(run_input):
+        started.set()
+        await asyncio.sleep(10)
+
+    recorder = Recorder(on=ALL)
+    task = asyncio.create_task(make_agent("done", pre_hooks=[hang], notify=recorder).arun("hi", session_id="s"))
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await asyncio.sleep(0.2)
+    assert recorder.seen == [(RunStatus.cancelled, RunStatus.cancelled)]
 
 
 async def test_background_run_notifies_once():
@@ -328,3 +376,225 @@ def test_decision_models_notify_too(mode, error, status):
 def test_copies_share_the_notifier():
     recorder = Recorder()
     assert make_agent("done", notify=recorder).deep_copy().notify is recorder
+
+
+def test_a_copy_can_change_its_own_list_of_notifiers():
+    recorder = Recorder()
+    agent = make_agent("done", notify=[recorder])
+    agent.deep_copy().notify.append(print)
+    assert agent.notify == [recorder]
+
+
+@pytest.mark.parametrize("on, wanted", [(None, True), ("completed", True), (["error"], False)])
+@pytest.mark.parametrize("mode", MODES)
+def test_outcomes_set_on_a_notifier_directly(mode, on, wanted):
+    class Direct(Recorder):
+        def __init__(self):
+            self.on = on
+            self.seen = []
+
+    direct = Direct()
+    agent = make_agent("done", notify=direct)
+    run(agent, mode)
+    assert [status for status, _ in direct.seen] == ([RunStatus.completed] if wanted else [])
+
+
+def test_outcomes_set_on_a_notifier_class():
+    class Errors(Recorder):
+        on = ["error"]
+
+    assert Errors().on == {"error"} and Errors(on=["paused"]).on == {"paused"}
+
+
+def test_functions_do_not_hear_about_cancelled_runs():
+    seen = []
+    run(make_agent(RunCancelledException("stop"), notify=lambda run_output: seen.append(run_output)), "sync")
+    assert seen == []
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_a_cancelled_error_from_a_notifier_stays_with_the_notifier(mode):
+    def broken(run_output):
+        raise asyncio.CancelledError()
+
+    recorder = Recorder()
+    agent = make_agent("done", notify=[broken, recorder])
+    run(agent, mode)
+    assert recorder.seen == [(RunStatus.completed, RunStatus.completed)]
+
+
+async def test_sync_notifiers_do_not_run_on_the_event_loop():
+    threads = []
+
+    class Where(Notifier):
+        def notify(self, run_output, agent):
+            threads.append(threading.get_ident())
+
+    await make_agent("done", notify=[Where(), lambda run_output: threads.append(threading.get_ident())]).arun("hi")
+    assert len(threads) == 2 and threading.get_ident() not in threads
+
+
+@pytest.mark.parametrize("end", ["reject", "cancel"])
+@pytest.mark.parametrize("mode", MODES)
+def test_resume_that_is_rejected_or_cancelled_notifies(mode, end):
+    def reject(run_output):
+        raise OutputCheckError("no", check_trigger=CheckTrigger.OUTPUT_NOT_ALLOWED)
+
+    recorder = Recorder(on=ALL)
+    step = RunCancelledException("stop") if end == "cancel" else "done"
+    agent = make_agent(DEPLOY_CALL, step, tools=[deploy], notify=recorder)
+    run(agent, mode)
+    agent.post_hooks = [reject]
+    resume(agent, mode)
+    status = RunStatus.cancelled if end == "cancel" else RunStatus.error
+    assert recorder.seen == [(RunStatus.paused, RunStatus.paused), (status, status)]
+
+
+def test_pause_is_told_before_a_stream_shows_it():
+    recorder = Recorder()
+    agent = make_agent(DEPLOY_CALL, "done", tools=[deploy], notify=recorder)
+    for event in agent.run("hi", session_id="s", stream=True, stream_events=True):
+        if event.is_paused:
+            assert recorder.seen == [(RunStatus.paused, RunStatus.paused)]
+            resume(agent, "sync")
+    assert [status for status, _ in recorder.seen] == [RunStatus.paused, RunStatus.completed]
+
+
+async def test_pause_is_told_while_an_async_stream_shows_it():
+    recorder = Recorder()
+    agent = make_agent(DEPLOY_CALL, "done", tools=[deploy], notify=recorder)
+    async for event in agent.arun("hi", session_id="s", stream=True, stream_events=True):
+        if event.is_paused:
+            await asyncio.sleep(0.05)
+            assert recorder.seen == [(RunStatus.paused, RunStatus.paused)]
+            for requirement in event.requirements:
+                requirement.confirm()
+            await agent.acontinue_run(run_id=event.run_id, requirements=event.requirements, session_id="s")
+    assert [status for status, _ in recorder.seen] == [RunStatus.paused, RunStatus.completed]
+
+
+@pytest.mark.parametrize("last", ["RunPaused", "RunCompleted"])
+@pytest.mark.parametrize("mode", ["sync", "async"])
+async def test_leaving_a_stream_at_its_last_event_notifies_once(mode, last):
+    recorder = Recorder(on=ALL)
+    steps = ["done"] if last == "RunCompleted" else [DEPLOY_CALL]
+    agent = make_agent(*steps, tools=[deploy], notify=recorder)
+    if mode == "sync":
+        stream = agent.run("hi", session_id="s", stream=True, stream_events=True)
+        next(event for event in stream if event.event == last)
+        stream.close()
+    else:
+        stream = agent.arun("hi", session_id="s", stream=True, stream_events=True)
+        async for event in stream:
+            if event.event == last:
+                break
+        await stream.aclose()
+        await asyncio.sleep(0.05)
+    assert [status for status, _ in recorder.seen] == [RunStatus[last[3:].lower()]]
+
+
+async def test_agents_given_the_same_run_context_keep_their_notifications_apart(monkeypatch):
+    from agno.agent import _run
+    from agno.run import RunContext
+
+    cleanup = _run.acleanup_run
+
+    async def slow_cleanup(run_id):
+        await asyncio.sleep(0.02)
+        await cleanup(run_id)
+
+    monkeypatch.setattr(_run, "acleanup_run", slow_cleanup)
+    seen = []
+    context = RunContext(run_id="r", session_id="s")
+    agents = [
+        make_agent(name, notify=lambda run_output, name=name: seen.append((name, run_output.content)))
+        for name in ("a", "b")
+    ]
+    await asyncio.gather(*(agent.arun("hi", run_context=context) for agent in agents))
+    assert sorted(seen) == [("a", "a"), ("b", "b")]
+
+
+@pytest.mark.parametrize("not_waiting", ["slow", "worker", "hooks_in_background"])
+async def test_async_run_does_not_wait_forever(not_waiting, monkeypatch):
+    sent = asyncio.Event()
+
+    async def notify(run_output):
+        await asyncio.sleep(0.2)
+        sent.set()
+
+    agent = make_agent("done", notify=notify)
+    if not_waiting == "slow":
+        monkeypatch.setattr("agno.agent._notify.NOTIFY_WAIT_SECONDS", 0.01)
+    elif not_waiting == "worker":
+        monkeypatch.setattr("agno.agent._notify.is_worker_managed", lambda run_id: True)
+    else:
+        agent._run_hooks_in_background = True
+    started = time.monotonic()
+    assert (await agent.arun("hi", session_id="s")).status == RunStatus.completed
+    assert time.monotonic() - started < 0.15 and not sent.is_set()
+    await asyncio.wait_for(sent.wait(), 2)
+
+
+def test_interrupting_a_notification_leaves_the_stored_run_alone():
+    def interrupt(run_output):
+        raise KeyboardInterrupt()
+
+    agent = make_agent("done", notify=interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        agent.run("hi", session_id="s")
+    assert agent.get_last_run_output(session_id="s").status == RunStatus.completed
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_failure_that_cannot_be_stored_is_still_told(mode, monkeypatch):
+    def fail(*args, **kwargs):
+        raise RuntimeError("db down")
+
+    async def afail(*args, **kwargs):
+        fail()
+
+    monkeypatch.setattr("agno.agent._run.persist_run_in_session", fail)
+    monkeypatch.setattr("agno.agent._run.apersist_run_in_session", afail)
+    seen = []
+    with pytest.raises(RuntimeError):
+        run(make_agent("done", notify=lambda run_output: seen.append(run_output.status)), mode)
+    assert seen == [RunStatus.error]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_background_run_that_never_starts_notifies(stream, monkeypatch):
+    from agno.agent import _run
+
+    persist, calls = _run.apersist_run_transition, []
+
+    async def fail_once(*args, **kwargs):
+        calls.append(args)
+        if len(calls) == 1:
+            raise RuntimeError("db down")
+        return await persist(*args, **kwargs)
+
+    monkeypatch.setattr(_run, "apersist_run_transition", fail_once)
+    recorder = Recorder()
+    agent = make_agent("done", notify=recorder)
+    result = agent.arun("hi", session_id="s", background=True, stream=stream)
+    if stream:
+        async for _ in result:
+            pass
+    else:
+        await result
+    await asyncio.sleep(0.1)
+    assert recorder.seen == [(RunStatus.error, RunStatus.error)]
+
+
+async def test_streamed_background_resume_that_fails_validation_notifies():
+    recorder = Recorder()
+    agent = make_agent(DEPLOY_CALL, ValueError("bad"), tools=[deploy], notify=recorder)
+    paused = await agent.arun("hi", session_id="s")
+    for requirement in paused.requirements:
+        requirement.confirm()
+    async for _ in agent.acontinue_run(
+        run_id=paused.run_id, requirements=paused.requirements, session_id="s", background=True, stream=True
+    ):
+        pass
+    await asyncio.sleep(0.1)
+    assert recorder.seen == [(RunStatus.paused, RunStatus.paused), (RunStatus.error, RunStatus.error)]
