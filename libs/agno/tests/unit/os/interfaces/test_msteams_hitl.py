@@ -1,10 +1,12 @@
 import importlib.util
+import json
 import math
 import os
 import sys
+from contextlib import contextmanager
 from enum import Enum
-from typing import List, Literal, Optional
-from unittest.mock import AsyncMock, patch
+from typing import Any, List, Literal, Optional
+from unittest.mock import AsyncMock, PropertyMock, patch
 
 import pytest
 
@@ -14,27 +16,41 @@ pytest.importorskip("microsoft_teams.apps", reason="microsoft-teams-apps not ins
 os.environ.pop("PYTHON_DOTENV_DISABLED")
 
 import httpx2
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from microsoft_teams.cards import AdaptiveCard, RichTextBlock, TextRun
 
-from agno.agent import Agent
-from agno.models.response import ToolExecution
-from agno.os.interfaces.msteams import helpers
+from agno.agent import Agent, RemoteAgent
+from agno.db.sqlite import SqliteDb
+from agno.models.base import Model
+from agno.models.response import ModelResponse, ToolExecution
+from agno.os.interfaces.msteams import MSTeams, helpers
 from agno.os.interfaces.msteams.stream import MSTeamsStream
-from agno.run.agent import RunContentEvent, RunOutput
+from agno.run.agent import RunContentEvent, RunOutput, ToolCallStartedEvent
 from agno.run.base import RunStatus
 from agno.run.requirement import RunRequirement
+from agno.run.team import TeamRunOutput
+from agno.run.workflow import WorkflowRunOutput
+from agno.team import Team
+from agno.tools import tool
 from agno.tools.function import UserFeedbackOption, UserFeedbackQuestion, UserInputField
+from agno.workflow import Step, Workflow
 
 from .test_msteams_helpers import _make_config, debug_logs, teams_http
+from .test_msteams_helpers import streaming as streaming_http
 from .test_msteams_router import (
     _ACCOUNT,
+    _APPROVAL,
     _ERROR,
+    _TYPING,
+    _activity,
     _checked,
     _entity,
     _posts,
     _roster,
     _run_streamed,
     _teams_activity,
+    _webhook,
 )
 
 _BOT = {"id": "28:bot", "name": "Bot"}
@@ -928,3 +944,298 @@ def test_a_stream_close_error_after_the_reply_is_logged_and_the_reply_stands(cap
     assert "MSTeams: stream close failed: RuntimeError at test_msteams_hitl.py:" in caplog.text
     assert "error processing activity" not in caplog.text
     assert "private-error" not in caplog.text
+
+
+# === Paused runs in a chat ===
+
+_BOT_IDENTITY = {"id": "28:bot", "name": "Bot"}
+
+
+class _ScriptedModel(Model):
+    """Answers a message starting "do" with its script, one turn of tool calls per model call, then "all done"; any
+    other message gets "re <text>". Records the tool results each answer is given."""
+
+    def __init__(self, *script, text=None):
+        super().__init__(id="scripted", name="scripted", provider="test")
+        self.script = script
+        self.text = text
+        self.step = 0
+        self.made = 0
+        self.tool_results_seen: List[Any] = []
+
+    def _next(self, messages):
+        last = messages[-1]
+        if last.role == "user":
+            if not str(last.content).startswith("do"):
+                return f"re {last.content}", None
+            self.step = 0
+        else:
+            self.step += 1
+        if self.step >= len(self.script):
+            results = []
+            for message in reversed(messages):
+                if message.role != "tool":
+                    break
+                results.insert(0, message.content)
+            self.tool_results_seen.extend(results)
+            return "all done", None
+        calls = []
+        for name, arguments in self.script[self.step]:
+            self.made += 1
+            function = {"name": name, "arguments": json.dumps(arguments)}
+            calls.append({"id": f"call_{self.made}", "type": "function", "function": function})
+        return (self.text if self.step == 0 else None), calls
+
+    def invoke(self, messages=None, *args, **kwargs):
+        content, calls = self._next(messages or [])
+        return ModelResponse(role="assistant", content=content, tool_calls=calls or [])
+
+    async def ainvoke(self, messages=None, *args, **kwargs):
+        return self.invoke(messages)
+
+    def invoke_stream(self, messages=None, *args, **kwargs):
+        content, calls = self._next(messages or [])
+        if content:
+            yield ModelResponse(role="assistant", content=content)
+        if calls:
+            yield ModelResponse(role="assistant", tool_calls=calls)
+
+    async def ainvoke_stream(self, messages=None, *args, **kwargs):
+        for delta in self.invoke_stream(messages):
+            yield delta
+
+    def _parse_provider_response(self, response, **kwargs):
+        return response
+
+    def _parse_provider_response_delta(self, response):
+        return response
+
+
+def _tools(ran):
+    """Tools that record each call in `ran`."""
+
+    @tool(requires_confirmation=True)
+    def delete_file(path: str) -> str:
+        """Delete a file."""
+        ran.append(("delete_file", path))
+        return f"deleted {path}"
+
+    @tool(requires_confirmation=True)
+    def archive(path: str) -> str:
+        """Archive a file."""
+        ran.append(("archive", path))
+        return f"archived {path}"
+
+    @tool(requires_user_input=True, user_input_fields=["to"])
+    def send_email(to: str, subject: str) -> str:
+        """Send an email."""
+        ran.append(("send_email", to, subject))
+        return f"sent to {to}"
+
+    def look_up(query: str) -> str:
+        """Look something up."""
+        ran.append(("look_up", query))
+        return "found it"
+
+    return [delete_file, archive, send_email, look_up]
+
+
+def _agent(tmp_path, *script, ran=None, text=None, **options):
+    return Agent(
+        id="agent",
+        model=_ScriptedModel(*script, text=text),
+        tools=_tools([] if ran is None else ran),
+        db=SqliteDb(db_file=str(tmp_path / "hitl.db")),
+        telemetry=False,
+        **options,
+    )
+
+
+def _card_lines(card: dict) -> List[str]:
+    return [run["text"] for block in card["body"] if block["type"] == "RichTextBlock" for run in block["inlines"]]
+
+
+def _seen(http) -> List[tuple]:
+    """What the chat got, in order: (kind, text) per message or stream update, ("card", None) per posted card and
+    ("edit", first line) per card edit; the typing indicator is left out."""
+    shown: List[tuple] = []
+    for request in http.requests:
+        body = json.loads(request.content or b"{}")
+        info = next((e for e in body.get("entities") or [] if e["type"] == "streaminfo"), None)
+        if request.method == "GET" or (body.get("type") == "typing" and info is None):
+            continue
+        if body.get("attachments"):
+            card = body["attachments"][0]["content"]
+            shown.append(("edit", _card_lines(card)[0]) if request.method == "PUT" else ("card", None))
+            continue
+        shown.append((info["streamType"] if info else "message", body.get("text")))
+    return shown
+
+
+def _card_posts(http) -> List[dict]:
+    return [
+        json.loads(request.content)
+        for request in http.requests
+        if request.method == "POST" and json.loads(request.content or b"{}").get("attachments")
+    ]
+
+
+@contextmanager
+def _chat_with(agent, *replies, fallback=201, **options):
+    """A client for `agent` in the credential-free mode, with typing quiet and Teams' requests recorded."""
+    with (
+        _webhook(agent=agent, **options) as client,
+        patch(_TYPING, new_callable=AsyncMock),
+        streaming_http(*replies, fallback=fallback) as (_, http),
+    ):
+        yield client, http
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        # Core's own paused text is not the run's answer
+        (None, [("message", "Awaiting approval of delete_file"), ("card", None)]),
+        (
+            "I will delete it.",
+            [("message", "I will delete it."), ("message", "Awaiting approval of delete_file"), ("card", None)],
+        ),
+    ],
+    ids=["default-text", "model-text"],
+)
+def test_a_paused_run_sent_whole_shows_its_text_then_its_waiting_line_then_one_card(tmp_path, text, expected):
+    ran: list = []
+    agent = _agent(tmp_path, [("delete_file", {"path": "a.txt"})], ran=ran, text=text)
+    with _chat_with(agent, streaming=False) as (client, http):
+        assert client.post("/messages", json=_activity(text="do it")).status_code == 200
+    assert _seen(http) == expected
+    (post,) = _card_posts(http)
+    # A reply to the person's message, from the bot
+    assert (post["replyToId"], post["from"]) == ("request", _BOT_IDENTITY)
+    data = post["attachments"][0]["content"]["actions"][0]["data"]
+    run = agent.get_run_output(run_id=data["run_id"], session_id=data["session_id"])
+    assert run.status == RunStatus.paused
+    assert data["requirement_ids"] == [r.id for r in run.active_requirements]
+    assert ran == []
+
+
+def test_a_streamed_pause_after_a_status_ends_on_one_line_per_requirement(tmp_path):
+    agent = Agent(id="agent", db=SqliteDb(db_file=str(tmp_path / "hitl.db")), telemetry=False)
+    paused = RunOutput(
+        run_id="run-1",
+        session_id="msteams:agent:c",
+        status=RunStatus.paused,
+        requirements=[_confirmation(), _confirmation(tool_call_id="call-2", tool_name="archive")],
+    )
+    events = [ToolCallStartedEvent(tool=ToolExecution(tool_name="look_up")), paused]
+    lines = "Awaiting approval of delete_file\n\nAwaiting approval of archive"
+    # Each line is its own paragraph, and the status is not the answer; the card follows
+    assert _run_streamed(agent, events) == [
+        ("informative", "Running look_up"),
+        ("streaming", lines),
+        ("final", lines),
+        ("message", None),
+    ]
+
+
+def test_a_streamed_pause_after_text_keeps_the_text_and_the_lines_follow(tmp_path):
+    agent = _agent(tmp_path, [("delete_file", {"path": "a"})], text="Let me check")
+    with _chat_with(agent) as (client, http):
+        assert client.post("/messages", json=_activity(text="do it")).status_code == 200
+    assert _seen(http) == [
+        ("streaming", "Let me check"),
+        ("final", "Let me check"),
+        ("message", "Awaiting approval of delete_file"),
+        ("card", None),
+    ]
+
+
+def test_a_card_teams_refuses_is_followed_by_the_approval_notice(tmp_path):
+    def route(request):
+        if json.loads(request.content or b"{}").get("attachments"):
+            return httpx2.Response(400, json={})
+        return httpx2.Response(201, json={"id": "sent"})
+
+    agent = _agent(tmp_path, [("delete_file", {"path": "a"})])
+    with _chat_with(agent, fallback=route, streaming=False) as (client, http):
+        assert client.post("/messages", json=_activity(text="do it")).status_code == 200
+    assert _seen(http) == [
+        ("message", "Awaiting approval of delete_file"),
+        ("card", None),
+        ("message", _APPROVAL),
+    ]
+
+
+def _confirmation(**tool) -> RunRequirement:
+    fields = {"tool_call_id": "call-1", "tool_name": "delete_file", "tool_args": {"path": "a"}, **tool}
+    return RunRequirement(tool_execution=ToolExecution(requires_confirmation=True, **fields))
+
+
+def _notice_case(case, tmp_path):
+    """The entity, its paused output and the interface options of a pause that keeps today's notice."""
+    db = SqliteDb(db_file=str(tmp_path / "notice.db"))
+    requirement = _confirmation()
+    options: dict = {}
+    if case == "approval-required":
+        requirement = _confirmation(approval_type="required")
+    elif case == "approval-audit":
+        requirement = _confirmation(approval_type="audit")
+    elif case == "resume-state":
+        requirement = _confirmation(resume_state={"round": 1})
+    elif case == "url-action":
+        tool_execution = ToolExecution(
+            tool_name="sign_in", requires_url_action=True, url_requests=[{"url": "https://e", "message": "m"}]
+        )
+        requirement = RunRequirement(tool_execution=tool_execution)
+    elif case == "empty-form":
+        requirement = RunRequirement(
+            tool_execution=ToolExecution(tool_name="send_email", requires_user_input=True, user_input_schema=[])
+        )
+    elif case == "cards-off":
+        options["hitl_cards"] = False
+    paused = {"run_id": "run-1", "session_id": "msteams:agent:c", "status": RunStatus.paused}
+    if case == "team":
+        member = Agent(id="member", telemetry=False)
+        entity = Team(id="agent", members=[member], db=db, telemetry=False)
+        return {"team": entity}, TeamRunOutput(**paused, requirements=[requirement]), options
+    if case == "workflow":
+        entity = Workflow(id="agent", db=db, steps=[Step(name="s", agent=Agent(telemetry=False))], telemetry=False)
+        return {"workflow": entity}, WorkflowRunOutput(**paused), options
+    if case == "remote":
+        entity = RemoteAgent(base_url="https://remote.example", agent_id="agent")
+    else:
+        entity = Agent(id="agent", db=None if case == "no-db" else db, telemetry=False)
+    return {"agent": entity}, RunOutput(**paused, requirements=[requirement]), options
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "approval-required",
+        "approval-audit",
+        "resume-state",
+        "url-action",
+        "empty-form",
+        "team",
+        "workflow",
+        "remote",
+        "no-db",
+        "cards-off",
+    ],
+)
+def test_a_pause_a_card_cannot_answer_keeps_the_approval_notice(case, tmp_path):
+    mount, output, options = _notice_case(case, tmp_path)
+    (entity,) = mount.values()
+    app = FastAPI()
+    with (
+        # A remote agent would read its name and db from its server
+        patch.object(RemoteAgent, "name", new_callable=PropertyMock, return_value="Remote"),
+        patch.object(RemoteAgent, "db", new_callable=PropertyMock, return_value=None),
+        patch.dict("os.environ", {"MICROSOFT_APP_SKIP_JWT_VALIDATION": "true"}, clear=True),
+        patch.object(entity, "arun", new_callable=AsyncMock, return_value=output),
+        patch(_TYPING, new_callable=AsyncMock),
+        teams_http() as http,
+    ):
+        app.include_router(MSTeams(**mount, streaming=False, **options).get_router())
+        assert TestClient(app).post("/msteams/messages", json=_activity(text="do it")).status_code == 200
+    assert _seen(http) == [("message", _APPROVAL)]

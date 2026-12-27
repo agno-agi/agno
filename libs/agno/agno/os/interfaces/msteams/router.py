@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 
 from agno.agent.agent import Agent
 from agno.agent.remote import RemoteAgent
+from agno.os.interfaces.msteams import hitl
 from agno.os.interfaces.msteams.formatting import format_reasoning
 from agno.os.interfaces.msteams.helpers import (
     MSTeamsConfig,
@@ -18,6 +19,7 @@ from agno.os.interfaces.msteams.helpers import (
     get_member,
     maybe_delivered,
     plain_code,
+    send_card_async,
     send_teams_message_async,
     typing_indicator_async,
 )
@@ -48,6 +50,7 @@ from agno.run.workflow import WorkflowRunEvent, WorkflowRunOutput
 from agno.team.remote import RemoteTeam
 from agno.team.team import Team
 from agno.utils.log import log_debug, log_error, log_warning
+from agno.utils.response import get_paused_content
 from agno.workflow import RemoteWorkflow, Workflow
 
 _ERROR_MESSAGE = "Sorry, there was an error processing your message. Please try again later."
@@ -268,6 +271,7 @@ def attach_routes(
     authorize_senders: bool = True,
     resolve_user_identity: bool = False,
     state: Optional[MSTeamsState] = None,
+    hitl_cards: bool = True,
 ) -> APIRouter:
     if agent is None and team is None and workflow is None:
         raise ValueError("Either agent, team, or workflow must be provided.")
@@ -410,8 +414,36 @@ def attach_routes(
             return
 
         if getattr(response, "is_paused", False):
-            log_warning(f"MSTeams: run needs approval: run_id={response.run_id}")
-            await _end_with_notice(reply, stream, _APPROVAL_MESSAGE)
+            # A card is answered by continuing the run, which only a local Agent with a db can do here
+            card = (
+                hitl.pause_card(response, response.session_id)
+                if hitl_cards and isinstance(entity, Agent) and session_config.has_db
+                else None
+            )
+            if card is None:
+                log_warning(f"MSTeams: run needs approval: run_id={response.run_id}")
+                await _end_with_notice(reply, stream, _APPROVAL_MESSAGE)
+                return
+            log_debug(f"MSTeams: run paused for a card: run_id={response.run_id}")
+            content = content_to_text(response.content)
+            # A streamed reply already shows the text; core's own paused text is not the run's answer
+            if stream is None and content and content.strip() and content != get_paused_content(response):
+                await reply.send(content, mention_ids=mention_ids)
+            await _end_with_notice(reply, stream, "\n\n".join(hitl.waiting_lines(response)))
+            try:
+                await send_card_async(
+                    reply.service_url,
+                    reply.conversation_id,
+                    card,
+                    config,
+                    reply_to_activity_id=reply.activity_id,
+                    bot_identity=reply.bot_identity,
+                )
+            except Exception as e:
+                log_error(f"MSTeams: card post failed: {format_exception(e)}")
+                if not maybe_delivered(e):
+                    # The stream is closed by now, so the notice is a new message
+                    await _end_with_notice(reply, None, _APPROVAL_MESSAGE)
             return
 
         if show_reasoning and hasattr(response, "reasoning_content") and response.reasoning_content:
