@@ -2,7 +2,9 @@ import json
 import math
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Callable, Dict, List, Literal, Optional, get_args, get_origin
+from typing import Any, Callable, Dict, List, Literal, NamedTuple, Optional, Tuple, get_args, get_origin
+
+from pydantic import TypeAdapter
 
 from agno.os.interfaces.msteams.formatting import MESSAGE_LIMIT_BYTES
 from agno.os.interfaces.msteams.helpers import (
@@ -43,7 +45,7 @@ def waiting_lines(run: RunOutput) -> List[str]:
 
 
 def _inert(text: Optional[str]) -> RichTextBlock:
-    # A TextRun, unlike a TextBlock, shows its text as written: no markdown and no links
+    # Model text goes in a TextRun, never in a TextBlock, whose text Teams reads as markdown
     return RichTextBlock(inlines=[TextRun(text=(text or "")[:_MAX_DISPLAY_CHARS])])
 
 
@@ -246,3 +248,147 @@ def result_card(requirements: List[RunRequirement], answers: Answers, answered_b
 
 def note_card(text: str) -> AdaptiveCard:
     return AdaptiveCard(version="1.5", body=[_inert(text)])
+
+
+class SubmitData(NamedTuple):
+    run_id: str
+    session_id: str
+    requirement_ids: List[str]
+    card_id: str
+    values: Dict[str, Any]
+
+
+_DATA_KEYS = {"agno_hitl", "run_id", "session_id", "requirement_ids"}
+
+
+def parse_submit(activity: dict) -> Optional[SubmitData]:
+    """A person's Submit of an Agno card; None for any other invoke. Only its values are trusted, once checked."""
+    value = activity.get("value")
+    if activity.get("type") != "invoke" or activity.get("name") != "adaptiveCard/action" or not isinstance(value, dict):
+        return None
+    action = value.get("action")
+    if value.get("trigger") not in (None, "manual") or not isinstance(action, dict) or action.get("verb") != "submit":
+        return None
+    data = action.get("data")
+    if not isinstance(data, dict) or data.get("agno_hitl") != 1:
+        return None
+    run_id, session_id, requirement_ids = data.get("run_id"), data.get("session_id"), data.get("requirement_ids")
+    # The card is edited through the id of the message it is in
+    card_id = activity.get("replyToId")
+    if not (
+        isinstance(run_id, str)
+        and isinstance(session_id, str)
+        and isinstance(requirement_ids, list)
+        and all(isinstance(i, str) for i in requirement_ids)
+        and isinstance(card_id, str)
+        and card_id
+    ):
+        return None
+    values = {k: v for k, v in data.items() if k not in _DATA_KEYS}
+    return SubmitData(run_id, session_id, requirement_ids, card_id, values)
+
+
+_EXPECTED = {
+    int: "a whole number",
+    float: "a number",
+    bool: "true or false",
+    list: "a JSON list",
+    dict: "a JSON object",
+}
+
+
+def _is_blank(value: Any) -> bool:
+    return value is None or (isinstance(value, str) and not value.strip())
+
+
+def _convert(field_type: Any, raw: Any) -> Any:
+    # Dropdown picks are checked as text and sent as text, as in Slack; Teams enforces the choices
+    if _is_choice(field_type):
+        field_type = str
+    if field_type is bool:
+        if raw not in ("true", "false"):
+            raise ValueError("not a toggle value")
+        return raw == "true"
+    if field_type in (list, dict):
+        if not isinstance(raw, str):
+            raise ValueError("not JSON text")
+        return TypeAdapter(field_type).validate_json(raw)
+    value = TypeAdapter(field_type).validate_python(raw)
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError("not a finite number")
+    return value
+
+
+def _picks(raw: Any, labels: List[str]) -> Optional[List[str]]:
+    """The labels of a question's picked option indices, sent as a list or as comma-separated text."""
+    parts = raw.split(",") if isinstance(raw, str) else raw
+    if not isinstance(parts, list) or not parts:
+        return None
+    try:
+        indices = [int(part) for part in parts]
+    except (TypeError, ValueError):
+        return None
+    if not all(0 <= i < len(labels) for i in indices):
+        return None
+    return [labels[i] for i in indices]
+
+
+def collect_answers(requirements: List[RunRequirement], values: Dict[str, Any]) -> Tuple[Optional[Answers], List[str]]:
+    """A Submit's values checked against the stored requirements: the answers, or every problem."""
+    answers = Answers()
+    problems: List[str] = []
+    for req in requirements:
+        rid, name = req.id, _tool_name(req)
+        if req.pause_type == "confirmation":
+            decision = values.get(f"{rid}.decision")
+            if decision not in ("approve", "reject"):
+                problems.append(f"{name}: choose Approve or Reject")
+                continue
+            answers.decisions[rid] = decision == "approve"
+            reason = values.get(f"{rid}.reason")
+            if decision == "reject" and isinstance(reason, str) and not _is_blank(reason):
+                answers.reasons[rid] = reason
+        elif req.pause_type == "user_input":
+            inputs = answers.inputs[rid] = {}
+            for input_field in req.user_input_schema or []:
+                raw = values.get(f"{rid}.field.{input_field.name}")
+                # Every box is required, as in Slack, so no field is ever sent blank
+                if _is_blank(raw):
+                    problems.append(f"{name}: fill in {input_field.name}")
+                    continue
+                field_type = _field_type(input_field)
+                try:
+                    inputs[input_field.name] = _convert(field_type, raw)
+                except ValueError:
+                    problems.append(f"{name}: {input_field.name} must be {_EXPECTED.get(field_type, 'text')}")
+        elif req.pause_type == "external_execution":
+            result = values.get(f"{rid}.result")
+            if not isinstance(result, str) or _is_blank(result):
+                problems.append(f"{name}: fill in Result")
+                continue
+            answers.results[rid] = result
+        elif req.pause_type == "user_feedback":
+            picks = answers.picks[rid] = {}
+            for q, question in enumerate(req.user_feedback_schema or []):
+                labels = [option.label for option in question.options or []]
+                picked = _picks(values.get(f"{rid}.feedback.{q}"), labels) if labels else []
+                if picked is None:
+                    problems.append(f"{name}: choose an option for question {q + 1}")
+                    continue
+                picks[question.question] = picked
+    return (None, problems) if problems else (answers, [])
+
+
+def apply_answers(requirements: List[RunRequirement], answers: Answers) -> None:
+    for req in requirements:
+        if req.pause_type == "confirmation":
+            if answers.decisions[req.id]:
+                req.confirm()
+            else:
+                req.reject(answers.reasons.get(req.id))
+        elif req.pause_type == "user_input":
+            req.provide_user_input(answers.inputs[req.id])
+        elif req.pause_type == "external_execution":
+            req.set_external_execution_result(answers.results[req.id])
+        elif req.pause_type == "user_feedback":
+            req.provide_user_feedback(answers.picks[req.id])

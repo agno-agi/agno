@@ -4,6 +4,7 @@ import os
 import sys
 from enum import Enum
 from typing import List, Literal, Optional
+from unittest.mock import patch
 
 import pytest
 
@@ -519,3 +520,365 @@ def test_a_note_card_is_one_line():
         "version": "1.5",
         "body": [_text_block("This request is no longer waiting.")],
     }
+
+
+class _Level(Enum):
+    LOW = 1
+    HIGH = 2
+
+
+def _submit(**data) -> dict:
+    return {
+        "type": "invoke",
+        "name": "adaptiveCard/action",
+        "replyToId": "card-1",
+        "value": {
+            "trigger": "manual",
+            "action": {
+                "type": "Action.Execute",
+                "verb": "submit",
+                "data": {
+                    "agno_hitl": 1,
+                    "run_id": "run-1",
+                    "session_id": "session-1",
+                    "requirement_ids": ["r1"],
+                    **data,
+                },
+            },
+        },
+    }
+
+
+def _without(path: str):
+    def change(activity: dict) -> None:
+        *parents, key = path.split(".")
+        node = activity
+        for parent in parents:
+            node = node[parent]
+        del node[key]
+
+    return change
+
+
+def _set(path: str, value):
+    def change(activity: dict) -> None:
+        *parents, key = path.split(".")
+        node = activity
+        for parent in parents:
+            node = node[parent]
+        node[key] = value
+
+    return change
+
+
+def test_a_submit_of_an_agno_card_gives_its_ids_and_values():
+    from agno.os.interfaces.msteams.hitl import SubmitData, parse_submit
+
+    expected = SubmitData(
+        run_id="run-1",
+        session_id="session-1",
+        requirement_ids=["r1"],
+        card_id="card-1",
+        values={"r1.decision": "approve", "r1.reason": ""},
+    )
+    activity = _submit(**{"r1.decision": "approve", "r1.reason": ""})
+    assert parse_submit(activity) == expected
+    _without("value.trigger")(activity)
+    assert parse_submit(activity) == expected
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        _set("type", "message"),
+        _set("name", "adaptiveCard/fetch"),
+        _set("value.trigger", "automatic"),
+        _set("value.action.verb", "refresh"),
+        _without("value.action.data.agno_hitl"),
+        _set("value.action.data.agno_hitl", 2),
+        _set("value.action.data.run_id", 7),
+        _set("value.action.data.session_id", None),
+        _set("value.action.data.requirement_ids", "r1"),
+        _set("value.action.data.requirement_ids", ["r1", 2]),
+        _without("replyToId"),
+        _set("replyToId", ""),
+        _set("value", "x"),
+        _set("value.action", None),
+    ],
+    ids=[
+        "not-invoke",
+        "other-invoke",
+        "automatic",
+        "other-verb",
+        "no-marker",
+        "other-marker",
+        "run-id-not-text",
+        "no-session-id",
+        "ids-not-list",
+        "id-not-text",
+        "no-reply-to",
+        "empty-reply-to",
+        "value-not-dict",
+        "no-action",
+    ],
+)
+def test_anything_but_a_manual_agno_submit_is_not_parsed(change):
+    from agno.os.interfaces.msteams.hitl import parse_submit
+
+    activity = _submit()
+    change(activity)
+    assert parse_submit(activity) is None
+
+
+def _form(*fields: UserInputField) -> RunRequirement:
+    return _requirement("send_email", requires_user_input=True, user_input_schema=list(fields))
+
+
+def _sizes() -> RunRequirement:
+    return _requirement(
+        "ask_user",
+        requires_user_input=True,
+        user_feedback_schema=[
+            UserFeedbackQuestion(
+                question="Which sizes?",
+                multi_select=True,
+                options=[
+                    UserFeedbackOption(label="Small, cheap"),
+                    UserFeedbackOption(label="Medium"),
+                    UserFeedbackOption(label="Large"),
+                ],
+            ),
+            UserFeedbackQuestion(question="Anything else to add?"),
+        ],
+    )
+
+
+@pytest.mark.parametrize("blank", ["missing", "", "   "])
+def test_a_missing_or_blank_value_is_a_problem_for_every_field(blank):
+    from agno.os.interfaces.msteams.hitl import collect_answers
+
+    confirm = _requirement("delete_file", requires_confirmation=True)
+    form = _form(
+        UserInputField("to", str),
+        UserInputField("count", int),
+        UserInputField("urgent", bool),
+        UserInputField("tags", list),
+    )
+    external = _requirement("run_query", external_execution_required=True)
+    feedback = _sizes()
+    ids = [
+        f"{confirm.id}.decision",
+        f"{form.id}.field.to",
+        f"{form.id}.field.count",
+        f"{form.id}.field.urgent",
+        f"{form.id}.field.tags",
+        f"{external.id}.result",
+        f"{feedback.id}.feedback.0",
+    ]
+    values = {} if blank == "missing" else dict.fromkeys(ids, blank)
+    answers, problems = collect_answers([confirm, form, external, feedback], values)
+    assert answers is None
+    assert problems == [
+        "delete_file: choose Approve or Reject",
+        "send_email: fill in to",
+        "send_email: fill in count",
+        "send_email: fill in urgent",
+        "send_email: fill in tags",
+        "run_query: fill in Result",
+        "ask_user: choose an option for question 1",
+    ]
+
+
+def test_answers_convert_to_each_field_type():
+    from agno.os.interfaces.msteams.hitl import collect_answers
+
+    form = _form(
+        UserInputField("to", str),
+        UserInputField("count", int),
+        UserInputField("total", int),
+        UserInputField("ratio", float),
+        UserInputField("urgent", bool),
+        UserInputField("quiet", bool),
+        UserInputField("tags", list),
+        UserInputField("meta", dict),
+        UserInputField("mode", Literal["fast", "slow"]),
+        UserInputField("level", _Level),
+        # A live typed list, as a cached session keeps it: text, as after a reload
+        UserInputField("ids", List[int]),
+    )
+    raw = {
+        "to": " a@example.com ",
+        "count": "3",
+        "total": 3,
+        "ratio": "2.5",
+        "urgent": "true",
+        "quiet": "false",
+        "tags": '["a", "b"]',
+        "meta": '{"k": 1}',
+        "mode": "slow",
+        "level": "1",
+        "ids": "[1, 2]",
+    }
+    answers, problems = collect_answers([form], {f"{form.id}.field.{k}": v for k, v in raw.items()})
+    assert problems == []
+    assert answers.inputs == {
+        form.id: {
+            "to": " a@example.com ",
+            "count": 3,
+            "total": 3,
+            "ratio": 2.5,
+            "urgent": True,
+            "quiet": False,
+            "tags": ["a", "b"],
+            "meta": {"k": 1},
+            "mode": "slow",
+            # A number-valued choice reaches the tool as text, as in Slack
+            "level": "1",
+            "ids": "[1, 2]",
+        }
+    }
+
+
+@pytest.mark.parametrize(
+    "field,value,problem",
+    [
+        (UserInputField("count", int), "nan", "count must be a whole number"),
+        (UserInputField("count", int), "3.5", "count must be a whole number"),
+        (UserInputField("ratio", float), "nan", "ratio must be a number"),
+        (UserInputField("ratio", float), math.inf, "ratio must be a number"),
+        (UserInputField("ratio", float), "five", "ratio must be a number"),
+        (UserInputField("urgent", bool), "yes", "urgent must be true or false"),
+        (UserInputField("tags", list), "[1, 2", "tags must be a JSON list"),
+        (UserInputField("tags", list), '{"a": 1}', "tags must be a JSON list"),
+        (UserInputField("meta", dict), "[]", "meta must be a JSON object"),
+        (UserInputField("to", str), 5, "to must be text"),
+    ],
+    ids=[
+        "int-nan",
+        "int-fraction",
+        "float-nan",
+        "float-inf",
+        "float-word",
+        "bool",
+        "bad-json",
+        "list-object",
+        "dict-list",
+        "text",
+    ],
+)
+def test_a_value_that_does_not_convert_is_a_problem_naming_the_tool(field, value, problem):
+    from agno.os.interfaces.msteams.hitl import collect_answers
+
+    form = _form(field)
+    answers, problems = collect_answers([form], {f"{form.id}.field.{field.name}": value})
+    assert (answers, problems) == (None, [f"send_email: {problem}"])
+
+
+@pytest.mark.parametrize("picked", [["0", "2"], "0,2"], ids=["list", "comma-text"])
+def test_feedback_picks_map_back_to_their_labels_by_question(picked):
+    from agno.os.interfaces.msteams.hitl import collect_answers
+
+    feedback = _sizes()
+    answers, problems = collect_answers([feedback], {f"{feedback.id}.feedback.0": picked})
+    assert problems == []
+    # A question without options is answered with no picks
+    assert answers.picks == {feedback.id: {"Which sizes?": ["Small, cheap", "Large"], "Anything else to add?": []}}
+
+
+@pytest.mark.parametrize("picked", ["3", "-1", "one", ["0", None]])
+def test_a_feedback_pick_that_is_not_an_option_is_a_problem(picked):
+    from agno.os.interfaces.msteams.hitl import collect_answers
+
+    feedback = _sizes()
+    answers, problems = collect_answers([feedback], {f"{feedback.id}.feedback.0": picked})
+    assert (answers, problems) == (None, ["ask_user: choose an option for question 1"])
+
+
+def test_a_reason_is_kept_only_on_reject():
+    from agno.os.interfaces.msteams.hitl import collect_answers
+
+    approved = _requirement("delete_file", requires_confirmation=True)
+    rejected = _requirement("archive", requires_confirmation=True)
+    no_reason = _requirement("move", requires_confirmation=True)
+    answers, problems = collect_answers(
+        [approved, rejected, no_reason],
+        {
+            f"{approved.id}.decision": "approve",
+            f"{approved.id}.reason": "not used",
+            f"{rejected.id}.decision": "reject",
+            f"{rejected.id}.reason": "Wrong folder",
+            f"{no_reason.id}.decision": "reject",
+            f"{no_reason.id}.reason": "  ",
+        },
+    )
+    assert problems == []
+    assert answers.decisions == {approved.id: True, rejected.id: False, no_reason.id: False}
+    assert answers.reasons == {rejected.id: "Wrong folder"}
+
+
+def test_an_unknown_decision_is_a_problem():
+    from agno.os.interfaces.msteams.hitl import collect_answers
+
+    confirm = _requirement("delete_file", requires_confirmation=True)
+    assert collect_answers([confirm], {f"{confirm.id}.decision": "maybe"}) == (
+        None,
+        ["delete_file: choose Approve or Reject"],
+    )
+
+
+def _spy(requirement: RunRequirement, method: str):
+    return patch.object(requirement, method, wraps=getattr(requirement, method))
+
+
+def test_an_approval_confirms_and_a_rejection_rejects_with_its_reason():
+    from agno.os.interfaces.msteams.hitl import Answers, apply_answers
+
+    approved = _requirement("delete_file", requires_confirmation=True)
+    rejected = _requirement("archive", requires_confirmation=True)
+    no_reason = _requirement("move", requires_confirmation=True)
+    answers = Answers(
+        decisions={approved.id: True, rejected.id: False, no_reason.id: False}, reasons={rejected.id: "Wrong folder"}
+    )
+    with _spy(approved, "confirm") as confirm, _spy(rejected, "reject") as reject, _spy(no_reason, "reject") as plain:
+        apply_answers([approved, rejected, no_reason], answers)
+    confirm.assert_called_once_with()
+    reject.assert_called_once_with("Wrong folder")
+    plain.assert_called_once_with(None)
+    assert (approved.tool_execution.confirmed, rejected.tool_execution.confirmed) == (True, False)
+    assert rejected.tool_execution.confirmation_note == "Wrong folder"
+    assert all(r.is_resolved() for r in (approved, rejected, no_reason))
+
+
+def test_inputs_are_provided_by_field_name():
+    from agno.os.interfaces.msteams.hitl import Answers, apply_answers
+
+    form = _form(UserInputField("to", str), UserInputField("count", int))
+    with _spy(form, "provide_user_input") as provide:
+        apply_answers([form], Answers(inputs={form.id: {"to": "a@example.com", "count": 3}}))
+    provide.assert_called_once_with({"to": "a@example.com", "count": 3})
+    assert [(f.name, f.value) for f in form.tool_execution.user_input_schema] == [("to", "a@example.com"), ("count", 3)]
+    assert form.is_resolved()
+
+
+def test_an_external_result_is_set():
+    from agno.os.interfaces.msteams.hitl import Answers, apply_answers
+
+    external = _requirement("run_query", external_execution_required=True)
+    with _spy(external, "set_external_execution_result") as set_result:
+        apply_answers([external], Answers(results={external.id: "rows: 3"}))
+    set_result.assert_called_once_with("rows: 3")
+    assert external.tool_execution.result == "rows: 3"
+    assert external.is_resolved()
+
+
+def test_an_ask_user_row_is_answered_as_feedback():
+    from agno.os.interfaces.msteams.hitl import Answers, apply_answers
+
+    feedback = _sizes()
+    picks = {"Which sizes?": ["Medium"], "Anything else to add?": []}
+    with _spy(feedback, "provide_user_feedback") as provide, _spy(feedback, "provide_user_input") as user_input:
+        apply_answers([feedback], Answers(picks={feedback.id: picks}))
+    provide.assert_called_once_with(picks)
+    user_input.assert_not_called()
+    assert [q.selected_options for q in feedback.tool_execution.user_feedback_schema] == [["Medium"], []]
+    assert feedback.is_resolved()
