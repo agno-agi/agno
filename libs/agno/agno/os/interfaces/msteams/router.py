@@ -1,5 +1,6 @@
 import asyncio
 from contextlib import nullcontext
+from copy import deepcopy
 from dataclasses import replace
 from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Literal, Optional, Tuple, Union, cast
 
@@ -16,6 +17,7 @@ from agno.os.interfaces.msteams.helpers import (
     MSTeamsConfig,
     content_to_text,
     download_attachments_async,
+    edit_card_async,
     extract_activity_content,
     format_exception,
     get_member,
@@ -111,6 +113,10 @@ _NO_LONGER_HERE_MESSAGE = "This request can no longer be answered here."
 _NOT_RECORDED_MESSAGE = "Could not record your answer. Please try again."
 _CONTINUING_MESSAGE = "Got it, continuing."
 _WAITING_TURN_MESSAGE = "Got it, I'll continue after the current reply."
+# What becomes of a Submit after its answer: a card edit everyone sees, or a reply to the card
+_NO_LONGER_ALLOWED_MESSAGE = "You can no longer answer this request."
+_CHECK_UNAVAILABLE_MESSAGE = "Your access could not be checked. Please try again."
+_CONTINUE_FAILED_MESSAGE = "Could not continue this request."
 
 
 class _Reply:
@@ -837,10 +843,102 @@ def attach_routes(
         authority: Optional[RunAuthorization],
     ) -> None:
         """Continue the run after an accepted Submit, as a reply to the card; owns the run's claim from the hand-off."""
+        turn: Optional[asyncio.Lock] = None
+        typing: Optional[_Typing] = None
+        # Opened before the first await, so every way out releases the claim, a cancelled wait for the turn too
         try:
-            pass
+            service_url = activity["serviceUrl"]
+            conversation = activity["conversation"]
+            conversation_id = conversation["id"]
+            conversation_type = conversation.get("conversationType")
+            sender = activity["from"]
+            recipient = activity.get("recipient")
+            bot_identity: Optional[dict] = recipient if isinstance(recipient, dict) else None
+            # The continued reply, its typing and the card's edits all go to the card
+            reply = _Reply(service_url, conversation_id, config, submit.card_id, bot_identity)
+            typing = _Typing(
+                lambda: typing_indicator_async(
+                    service_url, conversation_id, config, submit.card_id, bot_identity=bot_identity
+                )
+            )
+
+            async def edit(card: Any) -> None:
+                await edit_card_async(
+                    service_url, conversation_id, submit.card_id, card, config, bot_identity=bot_identity
+                )
+
+            personal = conversation_type == "personal" or (conversation_type is None and not config.app_id)
+            if personal:
+                # In line with the chat's messages; the card is edited only once the turn is taken
+                turn = await _take_turn(f"msteams:{entity_id}:{conversation_id}")
+                if turn is None:
+                    log_warning(
+                        f"MSTeams: card submit not run: the chat is still busy: run_id={plain_code(submit.run_id)}"
+                    )
+                    await _end_with_notice(reply, None, _BUSY_MESSAGE)
+                    return
+                if check_senders:
+                    # Checked again with the settings in effect now: access can change during the wait
+                    try:
+                        checked = await _authorize_sender(app, sender, service_url, conversation_id)
+                    except Exception as e:
+                        log_warning(f"MSTeams: sender check failed: {format_exception(e)}")
+                        checked = _ROSTER_UNAVAILABLE
+                    if checked in (_ROSTER_UNAVAILABLE, _DIRECTORY_UNAVAILABLE):
+                        # Not a refusal: nothing ran, and the card is still a form to submit again
+                        await _end_with_notice(reply, None, _CHECK_UNAVAILABLE_MESSAGE)
+                        return
+                    if not isinstance(checked, tuple) or checked[0] != principal:
+                        await edit(hitl.note_card(_NO_LONGER_ALLOWED_MESSAGE))
+                        return
+                    authority = checked[1]
+
+            # Until the run's first result nothing is in the chat for it, so a failure shows on the card
+            try:
+                current = await _waiting_run(submit)
+                if current is None:
+                    await edit(hitl.note_card(_NO_LONGER_WAITING_MESSAGE))
+                    return
+                name = sender.get("name")
+                answered_by = name if isinstance(name, str) and name.strip() else None
+                await edit(hitl.result_card(current.active_requirements, answers, answered_by))
+                # The run's own copy: a cached session hands out the stored requirements themselves
+                requirements = deepcopy(current.active_requirements)
+                hitl.apply_answers(requirements, answers)
+                owner = current.user_id
+
+                def start(stream: Optional[MSTeamsStream]) -> Any:
+                    # Built here, key by key; nothing from the Submit but its checked answers reaches the run
+                    return cast(Agent, entity).acontinue_run(  # type: ignore[call-overload]
+                        run_id=submit.run_id,
+                        requirements=requirements,
+                        session_id=submit.session_id,
+                        user_id=owner,
+                        stream=stream is not None,
+                        stream_events=True,
+                        yield_run_output=True,
+                    )
+
+                typing.start()
+                await _run_and_reply(reply, typing, authority, {}, start, raise_before_reply=True)
+            except Exception as e:
+                log_error(
+                    f"MSTeams: card submit could not continue: run_id={plain_code(submit.run_id)}, "
+                    f"{format_exception(e)}"
+                )
+                await edit(hitl.note_card(_CONTINUE_FAILED_MESSAGE))
+                try:
+                    await reply.send(_ERROR_MESSAGE)
+                except Exception as send_error:
+                    log_error(f"MSTeams: error notice failed: {format_exception(send_error)}")
+        except Exception as e:
+            log_error(f"MSTeams: card submit failed: {format_exception(e)}")
         finally:
+            if typing is not None:
+                typing.stop()
             claims.discard(submit.run_id)
+            if turn is not None:
+                turn.release()
 
     async def _authorize_sender(
         app: FastAPI, sender: dict, service_url: str, conversation_id: str

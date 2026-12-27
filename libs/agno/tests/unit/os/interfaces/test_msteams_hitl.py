@@ -25,11 +25,13 @@ from microsoft_teams.cards import AdaptiveCard, RichTextBlock, TextRun
 from agno.agent import Agent, RemoteAgent
 from agno.db.base import SessionType
 from agno.db.sqlite import SqliteDb
+from agno.exceptions import RunNotFoundError
 from agno.models.base import Model
 from agno.models.response import ModelResponse, ToolExecution
 from agno.os.interfaces.msteams import MSTeams, helpers
+from agno.os.interfaces.msteams import router as router_module
 from agno.os.interfaces.msteams.stream import MSTeamsStream
-from agno.run.agent import RunContentEvent, RunOutput, ToolCallStartedEvent
+from agno.run.agent import RunContentEvent, RunErrorEvent, RunOutput, ToolCallStartedEvent
 from agno.run.base import RunStatus
 from agno.run.requirement import RunRequirement
 from agno.run.team import TeamRunOutput
@@ -956,7 +958,7 @@ def test_a_stream_close_error_after_the_reply_is_logged_and_the_reply_stands(cap
 
 class _ScriptedModel(Model):
     """Answers a message starting "do" with its script, one turn of tool calls per model call, then "all done"; any
-    other message gets "re <text>". Records the tool results each answer is given."""
+    other message gets "re <its first line>". Records the tool results each answer is given."""
 
     def __init__(self, *script, text=None):
         super().__init__(id="scripted", name="scripted", provider="test")
@@ -970,7 +972,7 @@ class _ScriptedModel(Model):
         last = messages[-1]
         if last.role == "user":
             if not str(last.content).startswith("do"):
-                return f"re {last.content}", None
+                return f"re {str(last.content).splitlines()[0]}", None
             self.step = 0
         else:
             self.step += 1
@@ -1058,11 +1060,11 @@ def _card_lines(card: dict) -> List[str]:
     return [run["text"] for block in card["body"] if block["type"] == "RichTextBlock" for run in block["inlines"]]
 
 
-def _seen(http) -> List[tuple]:
-    """What the chat got, in order: (kind, text) per message or stream update, ("card", None) per posted card and
-    ("edit", first line) per card edit; the typing indicator is left out."""
+def _seen(http, start: int = 0) -> List[tuple]:
+    """What the chat got from request `start` on, in order: (kind, text) per message or stream update, ("card", None)
+    per posted card and ("edit", first line) per card edit; the typing indicator is left out."""
     shown: List[tuple] = []
-    for request in http.requests:
+    for request in http.requests[start:]:
         body = json.loads(request.content or b"{}")
         info = next((e for e in body.get("entities") or [] if e["type"] == "streaminfo"), None)
         if request.method == "GET" or (body.get("type") == "typing" and info is None):
@@ -1470,7 +1472,8 @@ def test_without_sender_checks_the_clicker_is_identified_as_a_sender_is(clicker,
 
 @pytest.mark.parametrize("failure", ["refused", "raised"])
 def test_a_claim_is_released_when_the_reread_refuses_or_raises(failure, tmp_path, caplog):
-    agent = _agent(tmp_path, [("delete_file", {"path": "a"})])
+    ran: list = []
+    agent = _agent(tmp_path, [("delete_file", {"path": "a"})], ran=ran)
     real_read = agent.aget_run_output
     reads: list = []
 
@@ -1491,6 +1494,8 @@ def test_a_claim_is_released_when_the_reread_refuses_or_raises(failure, tmp_path
             assert _answer(first) == (_NOT_RECORDED if failure == "raised" else _NO_LONGER_WAITING)
             again = client.post("/messages", json=_click(data, _approve(data), "click-2"))
             assert _answer(again) == _CONTINUING
+    assert ran == [("delete_file", "a")]
+    assert [run.status for run in _stored_runs(agent)] == [RunStatus.completed]
     # Read without the user, as Slack does: the owner is checked against the stored run
     assert reads[0] == {"run_id": data["run_id"], "session_id": data["session_id"]}
     if failure == "raised":
@@ -1499,9 +1504,9 @@ def test_a_claim_is_released_when_the_reread_refuses_or_raises(failure, tmp_path
 
 
 @asynccontextmanager
-async def _concurrent_routes(agent, count=1, **options):
-    """`count` apps built from one MSTeams interface with credentials, with typing quiet and Teams' requests recorded,
-    and a client for each that can post with the others at once."""
+async def _concurrent_routes(agent, count=1, roster=None, **options):
+    """`count` apps built from one MSTeams interface with credentials, typing quiet and Teams' requests recorded
+    (the roster answered by `roster`), and a client for each that can post with the others at once."""
     import httpx
 
     from agno.os.interfaces.msteams.security import _VerifiedToken
@@ -1514,7 +1519,7 @@ async def _concurrent_routes(agent, count=1, **options):
             return_value=_VerifiedToken({}, None),
         ),
         patch(_TYPING, new_callable=AsyncMock),
-        teams_http(fallback=_roster(_ACCOUNT)) as http,
+        teams_http(fallback=roster or _roster(_ACCOUNT)) as http,
     ):
         interface = MSTeams(agent=agent, **options)
         apps = [FastAPI() for _ in range(count)]
@@ -1527,12 +1532,13 @@ async def _concurrent_routes(agent, count=1, **options):
                 )
                 for app in apps
             ]
-            yield clients, http
+            yield SimpleNamespace(clients=clients, http=http, interface=interface, apps=apps)
 
 
 @pytest.mark.parametrize("rebuilt", [False, True], ids=["same-routes", "routes-built-again"])
 async def test_a_second_submit_while_the_first_is_handled_is_already_submitted(rebuilt, tmp_path):
-    agent = _agent(tmp_path, [("delete_file", {"path": "a"})])
+    ran: list = []
+    agent = _agent(tmp_path, [("delete_file", {"path": "a"})], ran=ran)
     release = asyncio.Event()
     real_read = agent.aget_run_output
     reads: list = []
@@ -1544,8 +1550,9 @@ async def test_a_second_submit_while_the_first_is_handled_is_already_submitted(r
             await release.wait()
         return await real_read(**kwargs)
 
-    async with _concurrent_routes(agent, 2 if rebuilt else 1) as (clients, http):
-        first_client, second_client = clients[0], clients[-1]
+    async with _concurrent_routes(agent, 2 if rebuilt else 1) as teams:
+        http = teams.http
+        first_client, second_client = teams.clients[0], teams.clients[-1]
         await first_client.post("/msteams/messages", json=_teams_activity("m1", "do it"))
         data = _card_data(http)
         with patch.object(agent, "aget_run_output", side_effect=read):
@@ -1559,24 +1566,7 @@ async def test_a_second_submit_while_the_first_is_handled_is_already_submitted(r
             assert _answer(second) == _ALREADY_SUBMITTED
             release.set()
             assert _answer(await asyncio.wait_for(first, 5)) == _CONTINUING
-
-
-async def test_a_submit_while_the_personal_chats_turn_is_taken_says_it_continues_after_the_reply(tmp_path):
-    agent = _agent(tmp_path, [("delete_file", {"path": "a"})])
-    release = asyncio.Event()
-    # Sent whole, so the held message's run is awaited, not streamed
-    async with _concurrent_routes(agent, streaming=False) as ((teams,), http):
-        await teams.post("/msteams/messages", json=_teams_activity("m1", "do it"))
-        data = _card_data(http)
-        events: list = []
-        with patch.object(agent, "arun", _held_until(release, events)):
-            held = asyncio.create_task(teams.post("/msteams/messages", json=_teams_activity("m2", "long")))
-            await _until(lambda: len(events) > 0)
-            submit = _click(data, _approve(data))
-            answer = _answer(await asyncio.wait_for(teams.post("/msteams/messages", json=submit), 2))
-            assert answer == _AFTER_THE_TURN
-            release.set()
-            await asyncio.wait_for(held, 5)
+    assert ran == [("delete_file", "a")]
 
 
 @pytest.mark.parametrize("kind", ["groupChat", "channel"])
@@ -1590,3 +1580,548 @@ def test_a_submit_in_a_group_chat_or_channel_says_it_continues(kind, tmp_path):
         assert _answer(client.post("/messages", json=_click(data, _approve(data), conversation=conversation))) == (
             _CONTINUING
         )
+
+
+# === The run continued after an accepted Submit ===
+
+_NO_LONGER_ALLOWED = "You can no longer answer this request."
+_CHECK_UNAVAILABLE = "Your access could not be checked. Please try again."
+_CONTINUE_FAILED = "Could not continue this request."
+_BUSY = "Still working on an earlier message in this chat. Send yours again when I reply."
+_NO_ACCESS = "You don't have access to run this on AgentOS. Ask your admin for access."
+_PRIYA = {"id": "u", "name": "Priya"}
+
+
+def _dev_click(data: dict, values: dict, invoke_id: str = "click-1", **overrides) -> dict:
+    """A Submit from Priya in the credential-free mode's personal chat."""
+    return _click(data, values, invoke_id, base=_activity(id=invoke_id, **{"from": _PRIYA}), **overrides)
+
+
+def _edits(http, start: int = 0) -> List[List[str]]:
+    """The lines of each card edit from request `start` on."""
+    return [
+        _card_lines(json.loads(request.content)["attachments"][0]["content"])
+        for request in http.requests[start:]
+        if request.method == "PUT"
+    ]
+
+
+def _replies(http, start: int = 0) -> List[dict]:
+    """The bodies of the messages, stream updates and cards posted from request `start` on."""
+    bodies = [json.loads(request.content or b"{}") for request in http.requests[start:] if request.method == "POST"]
+    return [body for body in bodies if body.get("type") != "typing" or body.get("entities")]
+
+
+@pytest.mark.parametrize("streamed", [False, True], ids=["whole", "streamed"])
+def test_an_approved_card_runs_the_tool_once_and_the_reply_goes_to_the_card(streamed, tmp_path):
+    ran: list = []
+    agent = _agent(tmp_path, [("delete_file", {"path": "a"})], ran=ran)
+    with (
+        _chat_with(agent, streaming=streamed) as (client, http),
+        patch(_TYPING, new_callable=AsyncMock) as typing,
+        patch.object(agent, "acontinue_run", wraps=agent.acontinue_run) as continue_run,
+    ):
+        assert client.post("/messages", json=_activity(text="do it", **{"from": _PRIYA})).status_code == 200
+        data = _card_data(http)
+        typing.reset_mock()
+        before = len(http.requests)
+        assert _answer(client.post("/messages", json=_dev_click(data, _approve(data)))) == _CONTINUING
+    assert ran == [("delete_file", "a")]
+    assert _edits(http, before) == [["Answered by Priya", 'Approved: delete_file(path="a")']]
+    assert [request.url.path for request in http.requests[before:] if request.method == "PUT"] == [
+        "/v3/conversations/c/activities/card-1"
+    ]
+    assert _seen(http, before)[-1] == ("final" if streamed else "message", "all done")
+    # The continued reply and its typing are replies to the card
+    assert {body["replyToId"] for body in _replies(http, before)} == {"card-1"}
+    assert typing.await_count > 0
+    assert {call.args[3] for call in typing.await_args_list} == {"card-1"}
+    # Built here, key by key: the stored owner, and nothing the Submit carried
+    (call,) = continue_run.call_args_list
+    assert call.args == ()
+    assert call.kwargs.keys() == {
+        "run_id",
+        "requirements",
+        "session_id",
+        "user_id",
+        "stream",
+        "stream_events",
+        "yield_run_output",
+    }
+    assert (call.kwargs["run_id"], call.kwargs["session_id"], call.kwargs["user_id"]) == (
+        data["run_id"],
+        data["session_id"],
+        "u",
+    )
+    assert (call.kwargs["stream"], call.kwargs["stream_events"], call.kwargs["yield_run_output"]) == (
+        streamed,
+        True,
+        True,
+    )
+    assert [r.id for r in call.kwargs["requirements"]] == data["requirement_ids"]
+    assert [run.status for run in _stored_runs(agent)] == [RunStatus.completed]
+
+
+def test_a_rejected_card_never_runs_the_tool_and_the_model_gets_the_reason(tmp_path):
+    ran: list = []
+    agent = _agent(tmp_path, [("delete_file", {"path": "a"})], ran=ran)
+    with _chat_with(agent, streaming=False) as (client, http):
+        assert client.post("/messages", json=_activity(text="do it", **{"from": _PRIYA})).status_code == 200
+        data = _card_data(http)
+        (rid,) = data["requirement_ids"]
+        values = {f"{rid}.decision": "reject", f"{rid}.reason": "Wrong folder"}
+        before = len(http.requests)
+        assert _answer(client.post("/messages", json=_dev_click(data, values))) == _CONTINUING
+    assert ran == []
+    assert any("Wrong folder" in str(result) for result in agent.model.tool_results_seen)
+    # The reason is the model's, not the chat's
+    assert _edits(http, before) == [["Answered by Priya", 'Rejected: delete_file(path="a")']]
+    assert _seen(http, before)[-1] == ("message", "all done")
+
+
+def test_an_edited_prefilled_input_is_the_value_the_tool_gets(tmp_path):
+    ran: list = []
+    agent = _agent(tmp_path, [("send_email", {"to": "model@example.com", "subject": "Hi"})], ran=ran)
+    with _chat_with(agent, streaming=False) as (client, http):
+        assert client.post("/messages", json=_activity(text="do it", **{"from": _PRIYA})).status_code == 200
+        card = _card_posts(http)[-1]["attachments"][0]["content"]
+        data = card["actions"][0]["data"]
+        (rid,) = data["requirement_ids"]
+        prefilled = {item["id"]: item["value"] for item in card["body"] if item.get("id", "").startswith(rid)}
+        assert prefilled == {f"{rid}.field.to": "model@example.com", f"{rid}.field.subject": "Hi"}
+        # Teams sends every box, the edited one and the one left as prefilled
+        values = {f"{rid}.field.to": "edited@example.com", f"{rid}.field.subject": "Hi"}
+        assert _answer(client.post("/messages", json=_dev_click(data, values))) == _CONTINUING
+    assert ran == [("send_email", "edited@example.com", "Hi")]
+
+
+@pytest.mark.parametrize("streamed", [False, True], ids=["whole", "streamed"])
+def test_the_continued_run_carries_its_owners_authority(streamed, tmp_path):
+    from agno.run.authorization import current_authorization
+
+    agent = _agent(tmp_path, [("delete_file", {"path": "a"})])
+    seen: list = []
+
+    def principal():
+        authority = current_authorization()
+        return authority.context.principal_id if authority else None
+
+    def continue_run(**kwargs):
+        async def events():
+            seen.append(principal())
+            yield RunContentEvent(content="answer")
+            seen.append(principal())
+            yield RunOutput(run_id=kwargs["run_id"], content="answer")
+
+        async def respond():
+            seen.append(principal())
+            return RunOutput(run_id=kwargs["run_id"], content="answer")
+
+        return events() if kwargs["stream"] else respond()
+
+    with _checked_chat(agent, streaming=streamed) as (app, client, http):
+        app.state.authorization_enabled = True
+        app.state.authorization_provider = SimpleNamespace(aauthorize_route=AsyncMock(return_value=True))
+        assert client.post("/messages", json=_teams_activity("m1", "do it")).status_code == 200
+        data = _card_data(http)
+        with patch.object(agent, "acontinue_run", side_effect=continue_run):
+            assert _answer(client.post("/messages", json=_click(data, _approve(data)))) == _CONTINUING
+    assert seen == ["tenant:sentinel-oid"] * (2 if streamed else 1)
+    assert "answer" in json.dumps(_posts(http, "message") + _posts(http, "typing"))
+    assert current_authorization() is None
+
+
+def _live_roster(accounts: dict):
+    """Bot Connector answers from `accounts`, which a test may change between requests."""
+
+    def route(request):
+        return _roster(*accounts.values())(request)
+
+    return route
+
+
+async def test_in_a_personal_chat_the_card_waits_for_the_turn_then_is_answered(tmp_path):
+    ran: list = []
+    agent = _agent(tmp_path, [("delete_file", {"path": "a"})], ran=ran)
+    release = asyncio.Event()
+    events: list = []
+    # Sent whole, so the held message's run is awaited, not streamed
+    async with _concurrent_routes(agent, streaming=False) as teams:
+        (client,) = teams.clients
+        await client.post("/msteams/messages", json=_teams_activity("m1", "do it"))
+        data = _card_data(teams.http)
+        with patch.object(agent, "arun", _held_until(release, events)):
+            held = asyncio.create_task(client.post("/msteams/messages", json=_teams_activity("m2", "long")))
+            await _until(lambda: len(events) > 0)
+            before = len(teams.http.requests)
+            # Its answer reaches this client only once its continuation ends
+            submit = asyncio.create_task(client.post("/msteams/messages", json=_click(data, _approve(data))))
+            await _until(lambda: data["run_id"] in teams.interface._state.claims)
+            await asyncio.sleep(0.1)
+            assert (_edits(teams.http, before), ran) == ([], [])
+            release.set()
+            await asyncio.wait_for(held, 5)
+            assert _answer(await asyncio.wait_for(submit, 5)) == _AFTER_THE_TURN
+    assert ran == [("delete_file", "a")]
+    assert _seen(teams.http, before) == [
+        ("message", "re long"),
+        ("edit", "Answered by Sentinel Name"),
+        ("message", "all done"),
+    ]
+    assert teams.interface._state.claims == set()
+
+
+def _during_the_wait(case, teams, accounts):
+    """Change what the sender check finds while the Submit waits for the chat's turn; returns patches to hold."""
+    if case == "continued-elsewhere":
+        return []
+    app = teams.apps[0]
+    # The roster account cached at the click is read again
+    teams.interface._state.member_cache._entries.clear()
+    if case == "access-removed":
+        app.state.authorization_provider.aauthorize_route = AsyncMock(return_value=False)
+    elif case == "principal-changed":
+        accounts[_ACCOUNT["id"]] = {**_ACCOUNT, "userPrincipalName": "renamed@example.com"}
+    elif case == "roster-unavailable":
+        accounts.clear()
+    elif case == "directory-unavailable":
+        app.state.user_store = SimpleNamespace(aget=AsyncMock(side_effect=RuntimeError("private-error")))
+        app.state.user_auto_provision = True
+        app.state.user_directory_fail_closed = True
+    elif case == "check-raises":
+        return [
+            patch(
+                "agno.os.interfaces.msteams.router.resolve_principal_authorization",
+                new_callable=AsyncMock,
+                side_effect=RuntimeError("private-error"),
+            )
+        ]
+    return []
+
+
+_WAIT_OUTCOMES = {
+    "continued-elsewhere": ("edit", _NO_LONGER_WAITING),
+    "access-removed": ("edit", _NO_LONGER_ALLOWED),
+    "principal-changed": ("edit", _NO_LONGER_ALLOWED),
+    "roster-unavailable": ("message", _CHECK_UNAVAILABLE),
+    "directory-unavailable": ("message", _CHECK_UNAVAILABLE),
+    "check-raises": ("message", _CHECK_UNAVAILABLE),
+}
+
+
+@pytest.mark.parametrize("case", list(_WAIT_OUTCOMES))
+async def test_what_changes_during_the_wait_for_the_turn_is_checked_before_the_run_continues(case, tmp_path, caplog):
+    ran: list = []
+    agent = _agent(tmp_path, [("delete_file", {"path": "a"})], ran=ran)
+    release = asyncio.Event()
+    events: list = []
+    accounts = {_ACCOUNT["id"]: dict(_ACCOUNT)}
+    options = {"resolve_user_identity": True} if case == "principal-changed" else {}
+    async with _concurrent_routes(agent, roster=_live_roster(accounts), streaming=False, **options) as teams:
+        (client,) = teams.clients
+        teams.apps[0].state.authorization_enabled = True
+        teams.apps[0].state.authorization_provider = SimpleNamespace(aauthorize_route=AsyncMock(return_value=True))
+        await client.post("/msteams/messages", json=_teams_activity("m1", "do it"))
+        data = _card_data(teams.http)
+        with debug_logs(caplog), patch.object(agent, "arun", _held_until(release, events)):
+            held = asyncio.create_task(client.post("/msteams/messages", json=_teams_activity("m2", "long")))
+            await _until(lambda: len(events) > 0)
+            submit = asyncio.create_task(client.post("/msteams/messages", json=_click(data, _approve(data))))
+            await _until(lambda: data["run_id"] in teams.interface._state.claims)
+            if case == "continued-elsewhere":
+                (run,) = _stored_runs(agent)
+                for requirement in run.active_requirements:
+                    requirement.confirm()
+                await agent.acontinue_run(
+                    run_id=run.run_id,
+                    requirements=run.active_requirements,
+                    session_id=run.session_id,
+                    user_id=run.user_id,
+                )
+            ran_before = list(ran)
+            held_patches = _during_the_wait(case, teams, accounts)
+            for held_patch in held_patches:
+                held_patch.start()
+            before = len(teams.http.requests)
+            try:
+                release.set()
+                await asyncio.wait_for(held, 5)
+                assert _answer(await asyncio.wait_for(submit, 5)) == _AFTER_THE_TURN
+            finally:
+                for held_patch in held_patches:
+                    held_patch.stop()
+        kind, text = _WAIT_OUTCOMES[case]
+        assert [shown for shown in _seen(teams.http, before) if shown != ("message", "re long")] == [(kind, text)]
+        # Nothing ran for the Submit, and no forked run was stored
+        assert ran == ran_before
+        assert len(_stored_runs(agent)) == 1
+        assert teams.interface._state.claims == set()
+        if kind == "message":
+            # The card is still a form: a later Submit, once the check works again, continues the run
+            accounts[_ACCOUNT["id"]] = dict(_ACCOUNT)
+            teams.apps[0].state.user_store = None
+            again = await client.post("/msteams/messages", json=_click(data, _approve(data), "click-2"))
+            assert _answer(again) == _CONTINUING
+            assert ran == [("delete_file", "a")]
+    assert "private-error" not in caplog.text
+
+
+async def test_a_submit_that_waits_too_long_for_the_turn_is_not_run_and_the_card_stays(tmp_path):
+    ran: list = []
+    agent = _agent(tmp_path, [("delete_file", {"path": "a"})], ran=ran)
+    release = asyncio.Event()
+    events: list = []
+    with patch.object(router_module, "_TURN_WAIT_SECONDS", 0.1):
+        async with _concurrent_routes(agent, streaming=False) as teams:
+            (client,) = teams.clients
+            await client.post("/msteams/messages", json=_teams_activity("m1", "do it"))
+            data = _card_data(teams.http)
+            with patch.object(agent, "arun", _held_until(release, events)):
+                held = asyncio.create_task(client.post("/msteams/messages", json=_teams_activity("m2", "long")))
+                await _until(lambda: len(events) > 0)
+                before = len(teams.http.requests)
+                submit = client.post("/msteams/messages", json=_click(data, _approve(data)))
+                assert _answer(await asyncio.wait_for(submit, 2)) == _AFTER_THE_TURN
+                assert _seen(teams.http, before) == [("message", _BUSY)]
+                release.set()
+                await asyncio.wait_for(held, 5)
+            assert ran == []
+            assert teams.interface._state.claims == set()
+            (run,) = _stored_runs(agent)
+            assert run.status == RunStatus.paused
+
+
+async def test_a_submit_cancelled_while_it_waits_for_the_turn_releases_its_claim(tmp_path):
+    ran: list = []
+    agent = _agent(tmp_path, [("delete_file", {"path": "a"})], ran=ran)
+    release = asyncio.Event()
+    events: list = []
+    async with _concurrent_routes(agent, streaming=False) as teams:
+        (client,) = teams.clients
+        await client.post("/msteams/messages", json=_teams_activity("m1", "do it"))
+        data = _card_data(teams.http)
+        with patch.object(agent, "arun", _held_until(release, events)):
+            held = asyncio.create_task(client.post("/msteams/messages", json=_teams_activity("m2", "long")))
+            await _until(lambda: len(events) > 0)
+            submit = asyncio.create_task(client.post("/msteams/messages", json=_click(data, _approve(data))))
+            await _until(lambda: data["run_id"] in teams.interface._state.claims)
+            submit.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await submit
+            assert teams.interface._state.claims == set()
+            release.set()
+            await asyncio.wait_for(held, 5)
+        again = await client.post("/msteams/messages", json=_click(data, _approve(data), "click-2"))
+        assert _answer(again) == _CONTINUING
+    assert ran == [("delete_file", "a")]
+
+
+async def test_in_a_group_chat_the_run_continues_at_once_without_a_second_check(tmp_path):
+    ran: list = []
+    agent = _agent(tmp_path, [("delete_file", {"path": "a"})], ran=ran)
+    release = asyncio.Event()
+    events: list = []
+    group = {"id": "19:group@thread.v2", "conversationType": "groupChat"}
+    async with _concurrent_routes(agent, streaming=False) as teams:
+        (client,) = teams.clients
+        await client.post("/msteams/messages", json=_teams_activity("m1", "do it", conversation=group))
+        data = _card_data(teams.http)
+        checks = AsyncMock(wraps=router_module.resolve_principal_authorization)
+        with (
+            patch.object(agent, "arun", _held_until(release, events)),
+            patch("agno.os.interfaces.msteams.router.resolve_principal_authorization", checks),
+        ):
+            held = asyncio.create_task(
+                client.post("/msteams/messages", json=_teams_activity("m2", "long", conversation=group))
+            )
+            await _until(lambda: len(events) > 0)
+            checks.reset_mock()
+            before = len(teams.http.requests)
+            # Answered while the other message still runs: group chats take no turns
+            submit = client.post("/msteams/messages", json=_click(data, _approve(data), conversation=group))
+            assert _answer(await asyncio.wait_for(submit, 5)) == _CONTINUING
+            assert checks.await_count == 1
+            assert ran == [("delete_file", "a")]
+            assert _seen(teams.http, before) == [("edit", "Answered by Sentinel Name"), ("message", "all done")]
+            release.set()
+            await asyncio.wait_for(held, 5)
+
+
+async def _not_found(**kwargs):
+    raise RunNotFoundError("No runs found for run ID private-run")
+
+
+async def _not_found_stream(**kwargs):
+    raise RunNotFoundError("No runs found for run ID private-run")
+    yield  # makes this an async generator, which raises on its first read
+
+
+@pytest.mark.parametrize(
+    "failure,streamed",
+    [
+        ("reread-raises", False),
+        ("apply-raises", False),
+        ("run-not-found", False),
+        ("run-not-found", True),
+    ],
+    ids=["reread-raises", "apply-raises", "run-not-found-whole", "run-not-found-streamed"],
+)
+def test_a_continuation_that_fails_before_its_reply_shows_the_failure_card_and_one_error_notice(
+    failure, streamed, tmp_path, caplog
+):
+    ran: list = []
+    agent = _agent(tmp_path, [("delete_file", {"path": "a"})], ran=ran)
+    real_read = agent.aget_run_output
+    reads: list = []
+
+    async def read(**kwargs):
+        reads.append(kwargs)
+        # The third read is the continuation's own
+        if len(reads) == 3:
+            raise RuntimeError("private-error")
+        return await real_read(**kwargs)
+
+    with _chat_with(agent, streaming=streamed) as (client, http):
+        assert client.post("/messages", json=_activity(text="do it", **{"from": _PRIYA})).status_code == 200
+        data = _card_data(http)
+        before = len(http.requests)
+        if failure == "reread-raises":
+            failing = patch.object(agent, "aget_run_output", side_effect=read)
+        elif failure == "apply-raises":
+            failing = patch("agno.os.interfaces.msteams.hitl.apply_answers", side_effect=RuntimeError("private-error"))
+        else:
+            failing = patch.object(agent, "acontinue_run", side_effect=_not_found_stream if streamed else _not_found)
+        with debug_logs(caplog), failing:
+            assert _answer(client.post("/messages", json=_dev_click(data, _approve(data)))) == _CONTINUING
+    answered = [] if failure == "reread-raises" else [("edit", "Answered by Priya")]
+    assert _seen(http, before) == [*answered, ("edit", _CONTINUE_FAILED), ("message", _ERROR)]
+    assert ran == []
+    error = "RunNotFoundError" if failure == "run-not-found" else "RuntimeError"
+    assert f"MSTeams: card submit could not continue: run_id={data['run_id']}, {error} at " in caplog.text
+    assert "private" not in caplog.text
+
+
+def _after_the_reply_started(ending):
+    """A continue whose run ends badly once its reply has started."""
+
+    def continue_run(**kwargs):
+        async def events():
+            if ending == "raises-after-text":
+                yield RunContentEvent(content="partial")
+                raise RuntimeError("private-error")
+            yield RunErrorEvent(run_id=kwargs["run_id"], content="private-error")
+
+        async def respond():
+            if ending == "empty":
+                return RunOutput(run_id=kwargs["run_id"], content="")
+            status = RunStatus.error if ending == "error" else RunStatus.cancelled
+            return RunOutput(run_id=kwargs["run_id"], status=status, content="private-error")
+
+        return events() if kwargs["stream"] else respond()
+
+    return continue_run
+
+
+@pytest.mark.parametrize(
+    "ending,streamed",
+    [("error", False), ("cancelled", False), ("empty", False), ("error-event", True), ("raises-after-text", True)],
+)
+def test_a_continuation_that_fails_after_its_reply_started_keeps_the_answered_card(ending, streamed, tmp_path, caplog):
+    agent = _agent(tmp_path, [("delete_file", {"path": "a"})])
+    with _chat_with(agent, streaming=streamed) as (client, http):
+        assert client.post("/messages", json=_activity(text="do it", **{"from": _PRIYA})).status_code == 200
+        data = _card_data(http)
+        before = len(http.requests)
+        with debug_logs(caplog), patch.object(agent, "acontinue_run", side_effect=_after_the_reply_started(ending)):
+            assert _answer(client.post("/messages", json=_dev_click(data, _approve(data)))) == _CONTINUING
+    # The message path's ending: one error notice, and the card stays answered
+    assert _edits(http, before) == [["Answered by Priya", 'Approved: delete_file(path="a")']]
+    texts = [text for _, text in _seen(http, before)]
+    assert texts.count(_ERROR) == 1
+    assert "could not continue" not in caplog.text
+    assert "private-error" not in caplog.text
+
+
+def test_a_second_persons_run_in_a_shared_chat_cannot_continue(tmp_path):
+    ran: list = []
+    agent = _agent(tmp_path, [("delete_file", {"path": "a"})], ran=ran)
+    group = {"id": "19:group@thread.v2", "conversationType": "groupChat"}
+    other = {"id": _OTHER_ACCOUNT["id"], "aadObjectId": "other-oid", "name": "Other Name"}
+    with _checked_chat(agent, fallback=_roster(_ACCOUNT, _OTHER_ACCOUNT)) as (_, client, http):
+        # The chat's session is the first sender's
+        assert client.post("/messages", json=_teams_activity("m1", "hello", conversation=group)).status_code == 200
+        message = _teams_activity("m2", "do it", conversation=group, **{"from": other})
+        assert client.post("/messages", json=message).status_code == 200
+        data = _card_data(http)
+        before = len(http.requests)
+        submit = _click(data, _approve(data), conversation=group, **{"from": other})
+        assert _answer(client.post("/messages", json=submit)) == _CONTINUING
+    assert _seen(http, before) == [
+        ("edit", "Answered by Other Name"),
+        ("edit", _CONTINUE_FAILED),
+        ("message", _ERROR),
+    ]
+    assert ran == []
+
+
+def test_a_submit_after_a_restart_continues_from_the_stored_run(tmp_path):
+    ran: list = []
+    with _chat_with(_agent(tmp_path, [("delete_file", {"path": "a"})], ran=ran), streaming=False) as (client, http):
+        assert client.post("/messages", json=_activity(text="do it", **{"from": _PRIYA})).status_code == 200
+        data = _card_data(http)
+    # A new process: a new agent and db on the same file, a new interface and state; only the disk links them
+    agent = _agent(tmp_path, [("delete_file", {"path": "a"})], ran=ran)
+    app = FastAPI()
+    with (
+        patch.dict("os.environ", {"MICROSOFT_APP_SKIP_JWT_VALIDATION": "true"}, clear=True),
+        patch(_TYPING, new_callable=AsyncMock),
+        teams_http() as http,
+    ):
+        app.include_router(MSTeams(agent=agent, streaming=False).get_router())
+        response = TestClient(app).post("/msteams/messages", json=_dev_click(data, _approve(data)))
+        assert _answer(response) == _CONTINUING
+    assert ran == [("delete_file", "a")]
+    assert _seen(http) == [("edit", "Answered by Priya"), ("message", "all done")]
+
+
+def test_a_run_that_pauses_again_gets_a_new_card_and_both_are_answered_twice_over(tmp_path):
+    ran: list = []
+    agent = _agent(tmp_path, [("delete_file", {"path": "a"})], [("archive", {"path": "b"})], ran=ran)
+    with _chat_with(agent, streaming=False) as (client, http):
+        for round_ in range(2):
+            message = _activity(id=f"m{round_}", text="do it", **{"from": _PRIYA})
+            assert client.post("/messages", json=message).status_code == 200
+            first = _card_data(http)
+            before = len(http.requests)
+            click = _dev_click(first, _approve(first), f"click-{round_}-1")
+            assert _answer(client.post("/messages", json=click)) == _CONTINUING
+            # The run paused again: a new card, as a reply to the answered one
+            assert _seen(http, before) == [
+                ("edit", "Answered by Priya"),
+                ("message", "Awaiting approval of archive"),
+                ("card", None),
+            ]
+            assert _card_posts(http)[-1]["replyToId"] == "card-1"
+            second = _card_data(http)
+            assert second["run_id"] == first["run_id"] and second["requirement_ids"] != first["requirement_ids"]
+            before = len(http.requests)
+            click = _dev_click(second, _approve(second), f"click-{round_}-2", replyToId="card-2")
+            assert _answer(client.post("/messages", json=click)) == _CONTINUING
+            assert _seen(http, before) == [("edit", "Answered by Priya"), ("message", "all done")]
+    assert ran == [("delete_file", "a"), ("archive", "b")] * 2
+    assert [run.status for run in _stored_runs(agent)] == [RunStatus.completed] * 2
+
+
+def test_a_new_message_while_a_card_waits_runs_and_the_card_still_works(tmp_path):
+    ran: list = []
+    agent = _agent(tmp_path, [("delete_file", {"path": "a"})], ran=ran)
+    with _chat_with(agent, streaming=False) as (client, http):
+        assert client.post("/messages", json=_activity(text="do it", **{"from": _PRIYA})).status_code == 200
+        data = _card_data(http)
+        before = len(http.requests)
+        assert client.post("/messages", json=_activity(id="m2", text="hello", **{"from": _PRIYA})).status_code == 200
+        assert _seen(http, before) == [("message", "re hello")]
+        before = len(http.requests)
+        assert _answer(client.post("/messages", json=_dev_click(data, _approve(data)))) == _CONTINUING
+    assert ran == [("delete_file", "a")]
+    assert _seen(http, before) == [("edit", "Answered by Priya"), ("message", "all done")]
