@@ -2,6 +2,19 @@
 
 Give the reader one useful thing to try. They should be able to run the file, see what happened and change one thing to explore the feature.
 
+## Name chapters, sections and files
+
+Use lowercase snake_case. Numbers show the order of chapters and learning sections on GitHub. The section README gives the order for running individual scripts.
+
+- **Chapters** use two digits and a name, such as `02_agents/`. Keep `scripts/` for cookbook tooling.
+- **Learning sections** start with `00_quickstart/`, then `01_basics/`, `02_input_output/` and so on. Use each number once among siblings. Use `01_basics/` instead of `_01_basics/`. Give each chapter with sections a home for every example inside a section.
+- **Catalogs** use descriptive, alphabetical folders for independent applications, providers, tools, integrations, frameworks and guide topics. For example, use `90_models/openai/responses/` and `99_docs/get_started/`. A sequence within a catalog can still use numbered learning sections.
+- **Python scripts** use descriptive, unnumbered names such as `agent_with_tools.py` so they can be imported normally. Reserve a leading underscore for internal helpers like `_db.py`.
+
+Aim for at most three directory levels below `cookbook/`. Put shared inputs in `data/` or `assets/`. Create a section when it has a working example. Keep historical material outside the learning sequence. Include a README and a test log in each chapter and example section.
+
+Keep one canonical Python source for each documentation example. Link to an existing topic example when it covers the lesson. Use `99_docs/` for guide-specific code. When a path changes, update imports, commands, tests and the [documentation index](99_docs/README.md#update-the-index) together.
+
 ## Start with a working example
 
 | Example | What to look for |
