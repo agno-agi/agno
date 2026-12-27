@@ -631,7 +631,7 @@ def test_function_cache_key_generation():
     cache_key = func._get_cache_key(entrypoint_args, call_args)
     assert isinstance(cache_key, str)
     # Hash updated to use json.dumps with sort_keys=True for consistent ordering
-    assert cache_key == "d76d42a06e815b6402e24486f1f61805"
+    assert cache_key == "868885d81586f13175e3406f9c4dfa06"
 
 
 def test_function_cache_key_dict_order_independence():
@@ -649,6 +649,16 @@ def test_function_cache_key_dict_order_independence():
 
     # Should generate identical cache keys
     assert cache_key1 == cache_key2 == cache_key3
+
+
+def test_function_cache_key_call_args_dict_order_independence():
+    """Cache keys ignore nested dict key order in the call arguments."""
+    func = Function(name="test_func", cache_results=True, cache_dir="/tmp")
+
+    args1 = {"filters": {"a": 1, "b": 2}, "tags": ["x", "y"]}
+    args2 = {"tags": ["x", "y"], "filters": {"b": 2, "a": 1}}
+
+    assert func._get_cache_key({}, args1) == func._get_cache_key({}, args2)
 
 
 def test_function_cache_file_path(tmp_path):

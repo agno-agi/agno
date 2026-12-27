@@ -2245,7 +2245,7 @@ class Function(BaseModel):
         # Use json.dumps with sort_keys=True to ensure consistent ordering regardless of dict key order
         args_str = json.dumps(copy_entrypoint_args, sort_keys=True, default=str)
 
-        kwargs_str = str(sorted((call_args or {}).items()))
+        kwargs_str = json.dumps(call_args or {}, sort_keys=True, default=str)
         if identity is not None:
             # A run context contributes the caller's identity instead of being
             # dropped: results cached for one user or session must never be
