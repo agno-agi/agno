@@ -3,7 +3,7 @@ import inspect
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
-from typing import Any, AsyncGenerator, Dict, List, NamedTuple, Optional, Tuple, Type, cast
+from typing import Any, AsyncGenerator, Dict, List, NamedTuple, Optional, Set, Tuple, Type, cast
 from uuid import uuid4
 from weakref import WeakValueDictionary
 
@@ -85,6 +85,8 @@ class MSTeamsState:
     member_cache: MemberCache = field(default_factory=MemberCache)
     # One turn at a time per personal chat in this process; an entry goes once no turn holds or waits on it
     turns: "WeakValueDictionary[str, asyncio.Lock]" = field(default_factory=WeakValueDictionary)
+    # Runs whose Submit is being handled in this process; one continuation each
+    claims: Set[str] = field(default_factory=set)
 
 
 class _SessionConfig(NamedTuple):
