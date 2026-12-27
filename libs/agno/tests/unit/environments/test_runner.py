@@ -1109,6 +1109,7 @@ async def test_hermetic_real_agent_full_override_set(tmp_path):
         compression_manager=compression_manager,
         skills=skills,
         reasoning_agent=Agent(model=sub_model, db=reasoning_db, telemetry=False),
+        notify=lambda run_output: None,
         save_response_to_file=str(save_path),
         telemetry=False,
     )
@@ -1151,6 +1152,7 @@ async def test_hermetic_real_agent_full_override_set(tmp_path):
         assert attempt_agent.reasoning_agent.model is not sub_model
         assert attempt_agent.reasoning_agent.model.cache_response is False
         assert attempt_agent.save_response_to_file is None
+        assert attempt_agent.notify is None
         assert attempt_agent.skills is skills  # read-only definitions stay shared
     # The caller is untouched, in objects and in side effects.
     assert caller.db is caller_db

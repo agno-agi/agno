@@ -49,3 +49,13 @@
 **Result:** Completed successfully in 6s.
 
 ---
+
+---
+
+### notify_when_done.py
+
+**Status:** NOT RUN LIVE
+**Description:** Posts to Slack and calls a function when a run ends. No OpenAI or Slack credentials were available, so the file was loaded with a scripted model and the Slack client pointed at a local stub server.
+**Result:** One message was posted for a completed run and one for a failed run. Needs a run with real credentials.
+
+---

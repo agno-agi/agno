@@ -3,6 +3,7 @@
 Examples for pre-hooks, post-hooks, tool hooks, and stream lifecycle hooks.
 
 ## Files
+- `notify_when_done.py` - Post to Slack when a run completes, fails or pauses.
 - `post_hook_output.py` - Run a hook after the agent responds.
 - `pre_hook_input.py` - Run a hook before the agent processes input.
 - `session_state_hooks.py` - Hooks that read and modify session state.

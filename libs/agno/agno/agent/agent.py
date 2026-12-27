@@ -58,6 +58,7 @@ from agno.models.base import Model
 from agno.models.decision.base import DecisionModel
 from agno.models.fallback import FallbackConfig
 from agno.models.message import Message
+from agno.notifiers.base import Notifier
 
 if TYPE_CHECKING:
     from agno.agents.base import BaseExternalAgent
@@ -215,6 +216,9 @@ class Agent:
     pre_hooks: Optional[List[Union[Callable[..., Any], BaseGuardrail, BaseEval]]] = None
     # Functions called after output is generated but before the response is returned
     post_hooks: Optional[List[Union[Callable[..., Any], BaseGuardrail, BaseEval]]] = None
+    # Told how the run ended, once per run, after the run is stored: a Notifier, a function, or a list of them.
+    # Functions are called when a run completes, fails or pauses; a Notifier picks its outcomes with `on`.
+    notify: Optional[Union[Notifier, Callable[..., Any], List[Union[Notifier, Callable[..., Any]]]]] = None
     # If True, run hooks as FastAPI background tasks (non-blocking). Set by AgentOS.
     _run_hooks_in_background: Optional[bool] = None
 
@@ -473,6 +477,7 @@ class Agent:
         tool_hooks: Optional[List[Callable]] = None,
         pre_hooks: Optional[List[Union[Callable[..., Any], BaseGuardrail, BaseEval]]] = None,
         post_hooks: Optional[List[Union[Callable[..., Any], BaseGuardrail, BaseEval]]] = None,
+        notify: Optional[Union[Notifier, Callable[..., Any], List[Union[Notifier, Callable[..., Any]]]]] = None,
         reasoning_model: Optional[Union[Model, str]] = None,
         reasoning_agent: Optional[Agent] = None,
         read_chat_history: bool = False,
@@ -655,6 +660,7 @@ class Agent:
 
         self.pre_hooks = pre_hooks
         self.post_hooks = post_hooks
+        self.notify = notify
 
         self.reasoning_model = reasoning_model  # type: ignore[assignment]
         self.reasoning_agent = reasoning_agent

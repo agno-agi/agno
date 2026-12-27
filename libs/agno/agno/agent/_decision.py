@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, AsyncGenerator, AsyncIterator, Iterator, 
 
 from pydantic import BaseModel
 
+from agno.agent._notify import anotify_run_end, notify_run_end
 from agno.exceptions import InputCheckError, OutputCheckError, RunCancelledException
 from agno.metrics import MessageMetrics, ModelType, accumulate_model_metrics
 from agno.models.decision.base import DecisionModel
@@ -349,6 +350,8 @@ def _decision_events(
                 return
     finally:
         cleanup_run(run_response.run_id)  # type: ignore
+        # Tell whoever asked to know how the run ended
+        notify_run_end(agent, run_context, run_response, agent_session, user_id)
 
 
 async def _adecision_events(
@@ -535,6 +538,8 @@ async def _adecision_events(
                 return
     finally:
         await acleanup_run(run_response.run_id)  # type: ignore
+        # Tell whoever asked to know how the run ended
+        await anotify_run_end(agent, run_context, run_response, agent_session, user_id)
 
 
 # ---------------------------------------------------------------------------

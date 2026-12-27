@@ -127,6 +127,7 @@ SHARED_BY_REFERENCE_FIELDS = (
     "learning",
     "filesystem",
     "skills",
+    "notify",
 )
 
 

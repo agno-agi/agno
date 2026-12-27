@@ -502,6 +502,7 @@ _ISOLATE_FIELD_ACTIONS: Dict[str, str] = {
     "followups": "cache-off-copy",  # a FollowupConfig: deep_copy copies the dataclass, its .model stays the caller's
     "reasoning_agent": "recursive-isolate",
     "save_response_to_file": "nulled",
+    "notify": "nulled",  # rollout attempts must not message people
 }
 
 
@@ -922,6 +923,7 @@ def _isolate_attempt(agent: Any, model_override: Optional[Model] = None, _seen: 
     agent.update_knowledge = False  # the knowledge write tool: agent.knowledge stays shared
     agent.enable_session_summaries = False  # the post-run summary write, an extra LLM call
     agent.save_response_to_file = None  # K attempts would race-write the caller's file
+    agent.notify = None  # K attempts would each message whoever is notified
 
     reasoning_agent = getattr(agent, "reasoning_agent", None)
     if reasoning_agent is not None:
