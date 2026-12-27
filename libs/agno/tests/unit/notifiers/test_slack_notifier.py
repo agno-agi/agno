@@ -19,9 +19,9 @@ def post(output: RunOutput, **kwargs) -> dict:
 
 
 def test_message_says_who_and_how_it_ended():
-    sent = post(RunOutput(run_id="r1", content="All good", status=RunStatus.completed))
+    sent = post(RunOutput(run_id="r1", session_id="s1", content="All good", status=RunStatus.completed))
     assert sent["channel"] == "#runs"
-    assert sent["text"] == "*Bot* completed\nAll good\nRun: `r1`"
+    assert sent["text"] == "*Bot* completed\nAll good\nSession: `s1`\nRun: `r1`"
 
 
 def test_slack_does_not_fetch_links_in_the_output():
@@ -29,9 +29,10 @@ def test_slack_does_not_fetch_links_in_the_output():
     assert sent["unfurl_links"] is False and sent["unfurl_media"] is False
 
 
-def test_failed_run_posts_no_output_or_error():
-    text = post(RunOutput(run_id="r1", content="postgresql://admin:pw@db", status=RunStatus.error))["text"]
-    assert text == "*Bot* failed\nRun: `r1`"
+@pytest.mark.parametrize("status, words", [(RunStatus.error, "failed"), (RunStatus.cancelled, "was cancelled")])
+def test_unfinished_run_posts_no_output_or_error(status, words):
+    text = post(RunOutput(run_id="r1", session_id="s1", content="postgresql://admin:pw@db", status=status))["text"]
+    assert text == f"*Bot* {words}\nSession: `s1`\nRun: `r1`"
 
 
 def test_paused_run_says_what_it_waits_on():
@@ -44,9 +45,10 @@ def test_paused_run_says_what_it_waits_on():
     assert text == "*Bot* is paused and needs your input\nOn it\nWaiting on: deploy\nSession: `s1`\nRun: `r1`"
 
 
-def test_agent_name_cannot_mention_the_channel():
-    output = RunOutput(run_id="r1", status=RunStatus.completed)
-    assert "<!channel>" not in SlackNotifier(channel="#runs", token="t").build_message(output, Agent(name="<!channel>"))
+def test_names_and_ids_cannot_mention_the_channel():
+    output = RunOutput(run_id="<!here>", session_id="<!here>", status=RunStatus.completed)
+    text = SlackNotifier(channel="#runs", token="t").build_message(output, Agent(name="A & B <!channel>"))
+    assert "<!" not in text and "A &amp; B" in text
 
 
 def test_content_that_is_not_json_is_still_posted():

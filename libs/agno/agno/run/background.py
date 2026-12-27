@@ -135,10 +135,11 @@ async def anotify_continued_run_requester(component: Any, run_id: str, session_i
         log_error(f"Could not tell a conversation that continued run {run_id} ended", exc_info=True)
 
 
-def _spawn_background(coro: Awaitable[None]) -> None:
+def _spawn_background(coro: Awaitable[None]) -> "asyncio.Task[None]":
     task = asyncio.ensure_future(coro)
     _background_tasks.add(task)
     task.add_done_callback(_background_tasks.discard)
+    return task  # type: ignore[return-value]
 
 
 async def await_background_runs(timeout: Optional[float] = None) -> None:

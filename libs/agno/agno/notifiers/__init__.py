@@ -1,3 +1,3 @@
-from agno.notifiers.base import DEFAULT_NOTIFY_ON, Notifier, NotifyOn
+from agno.notifiers.base import Notifier, NotifyOn
 
-__all__ = ["DEFAULT_NOTIFY_ON", "Notifier", "NotifyOn"]
+__all__ = ["Notifier", "NotifyOn"]

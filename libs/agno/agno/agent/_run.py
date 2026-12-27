@@ -33,11 +33,10 @@ from agno.agent._init import _initialize_session_state
 from agno.agent._notify import (
     afinish_run_end,
     anotify_background_failure,
-    anotify_detached_end,
     atell_run_end,
     finish_run_end,
+    hand_over_run_end,
     record_run_end,
-    run_end_told,
     tell_run_end,
 )
 from agno.agent._run_options import resolve_run_options
@@ -6631,12 +6630,10 @@ async def acleanup_and_store(
     session: AgentSession,
     run_context: Optional[RunContext] = None,
     user_id: Optional[str] = None,
-    notify: bool = True,
 ) -> None:
     from agno.run.approval import aupdate_approval_run_status
 
-    if notify:
-        record_run_end(agent, run_response, run_context)
+    record_run_end(agent, run_response, run_context)
 
     # Stop the timer for the Run duration (terminal only), before the storage copy is taken.
     if run_response.metrics:
@@ -6660,8 +6657,7 @@ async def acleanup_and_store(
     if run_response.status is not None and run_response.run_id is not None:
         await aupdate_approval_run_status(agent.db, run_response.run_id, run_response.status)
 
-    if notify:
-        atell_run_end(agent, run_context, run_response, session, user_id)
+    atell_run_end(agent, run_context, run_response, session, user_id)
 
 
 def _persist_cancelled_run_in_background(
@@ -6680,6 +6676,9 @@ def _persist_cancelled_run_in_background(
     """
     from agno.run.concurrency import is_worker_managed
 
+    # The run function returns before the detached write starts, and only what is stored may be told
+    hand_over_run_end(agent, run_context, run_response)
+
     if run_response.run_id and is_worker_managed(run_response.run_id):
         # Worker-claimed durable run: every caller reaches this helper via a
         # task-cancellation branch, and for a claimed job that cancellation is
@@ -6688,9 +6687,6 @@ def _persist_cancelled_run_in_background(
         # with the true cause); an unfenced CANCELLED here lands first and
         # splits the run row from the ticket. User cancels persist elsewhere.
         return
-
-    # Read here because the run function returns before the detached write starts
-    already_told = run_end_told(run_context, run_response)
 
     # A workflow marks its step's agent only while the step runs it, and this task outlives the step.
     # It carries the mark with it, so the run is not saved as the agent's own in the workflow's session.
@@ -6709,10 +6705,7 @@ def _persist_cancelled_run_in_background(
                     session=session,
                     run_context=run_context,
                     user_id=user_id,
-                    notify=False,
                 )
-            if run_context is not None and not already_told:
-                anotify_detached_end(agent, run_context, run_response, session, user_id)
             # The _arun finally also cleans up, but on a disconnect that await can be
             # re-cancelled; clean up here too so the run is never left tracked.
             if run_response.run_id:
