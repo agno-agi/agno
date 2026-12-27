@@ -2,6 +2,17 @@
 
 Examples for instructions, system messages, introduction messages, and context shaping.
 
+## Compare fixed and per-user context
+
+Activate the [demo environment](../../../scripts/demo_setup.sh), set `OPENAI_API_KEY` and run from the repository root. Model requests can incur charges.
+
+```bash
+python cookbook/02_agents/02_context_management/static_context.py
+python cookbook/02_agents/02_context_management/user_profile.py
+```
+
+[Fixed context](static_context.py) names a disposable SQLite database. The question about dropping a table only asks for an explanation. [Per-user context](user_profile.py) switches the greeting between Spanish and English. Change the second user ID to one with no profile.
+
 ## Choose what changes between runs
 
 Set `OPENAI_API_KEY` in an activated environment and use sample data. Each
@@ -152,37 +163,6 @@ Azure OpenAI and caching on other providers were not measured.
 ## Shorten a long conversation
 
 [Run the compaction examples](compaction/) to compare manual and automatic summaries, find archived details, change token limits and inspect stored tool exchanges.
-
-## Files
-- [static_context.py](static_context.py) - Describe the environment with a string.
-- [user_profile.py](user_profile.py) - Look up each user's preferred language.
-- [prefetch_knowledge.py](prefetch_knowledge.py) - Search Knowledge asynchronously before the first model call.
-- `compaction/compaction.py` - Summarize a trip plan and check the saved budget.
-- `compaction/compaction_thresholds.py` - Tune when compaction fires and how much it keeps.
-- `compaction/compaction_manual.py` - Fold now with `agent.compact()`, and read the status when it declines.
-- `compaction/compaction_token_counter.py` - Choose how tokens are counted: the local default, the model's own count with `use_model_token_count=True`, or any tokenizer such as Hugging Face.
-- `compaction/compaction_async_token_counter.py` - Count tokens on the async path: an async `token_counter` awaited in `arun`, here the model's count plus a safety margin.
-- `compaction/compaction_tail_budget.py` - Bound the kept tail by size with `uncompacted_tokens`, for agents whose turns vary in length.
-- `compaction/compaction_threshold_room.py` - Size `compact_at_tokens` so a fold leaves room: too small folds every run (and warns), sized well folds every few runs.
-- `compaction/compaction_searchable_archive.py` - Let the agent search history that was compacted away.
-- `compaction/compaction_events.py` - Stream `CompactionStarted` / `CompactionCompleted` and show what was reclaimed.
-- `compaction/compaction_async.py` - Compaction on the async path.
-- `compaction/compaction_with_tools.py` - Folding a transcript that contains tool calls, without splitting a call from its result.
-- `compaction/compaction_anthropic.py` - The same folding on Claude, which carries history in the request rather than by id.
-- `compaction/compaction_anthropic_thinking.py` - Extended thinking plus tool calls, the hardest shape for a cut to respect.
-- `few_shot_learning.py` - Demonstrates few-shot learning with example messages.
-- `filter_tool_calls_from_history.py` - Filter tool calls from conversation history.
-- `instructions.py` - Add the current UTC time to the agent context.
-- `instructions_with_state.py` - Dynamic instructions using session state.
-- `datetime_format.py` - Customize the datetime format injected into agent context.
-
-## Prerequisites
-- Load environment variables with `direnv allow` (including `OPENAI_API_KEY`).
-- Create the demo environment with `./scripts/demo_setup.sh`, then run cookbooks with `.venvs/demo/bin/python`.
-- Some examples require optional local services (for example pgvector) or provider-specific API keys.
-
-## Run
-- `.venvs/demo/bin/python cookbook/02_agents/02_context_management/<file>.py`
 
 ## Compare history with examples
 

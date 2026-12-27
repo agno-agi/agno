@@ -1,5 +1,19 @@
 # Test Log -- 07_guardrails
 
+## 27 December 2026 · Local checks
+
+Temporary data and scripted model responses. No live provider calls.
+
+### output_guardrail.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/02_agents/07_guardrails/output_guardrail.py` from the repository root.
+
+**Result:** The post-hook accepted a longer answer and returned an error status for a five-character response.
+
+---
+
 ## 27 December 2026 · Offline verification
 
 Tests used temporary storage, scripted model replies and local fixtures. Live providers were not exercised.

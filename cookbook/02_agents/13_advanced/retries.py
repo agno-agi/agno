@@ -1,30 +1,15 @@
-"""
-Retries
-=============================
-
-Example demonstrating how to set up retries with an Agent.
-"""
+"""Retry a workshop announcement if the model service is temporarily unavailable."""
 
 from agno.agent import Agent
-from agno.tools.websearch import WebSearchTools
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
 agent = Agent(
-    name="Web Search Agent",
-    role="Search the web for information",
-    tools=[WebSearchTools()],
-    retries=3,  # The Agent run will be retried 3 times in case of error.
-    delay_between_retries=1,  # Delay between retries in seconds.
-    exponential_backoff=True,  # If True, the delay between retries is doubled each time.
+    model="openai:gpt-6.1-terra",
+    retries=3,
+    delay_between_retries=1,
+    exponential_backoff=True,
 )
 
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    agent.print_response(
-        "What exactly is an AI Agent?",
-        stream=True,
-    )
+    response = agent.run("Write a reminder for a 10 AM workshop in Room 8.")
+    response.raise_for_status()
+    print(response.content)

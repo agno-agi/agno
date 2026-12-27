@@ -1,5 +1,29 @@
 # Test Log -- 13_advanced
 
+## 27 December 2026 · Local checks
+
+Temporary data and scripted model responses. No live provider calls.
+
+### cache_model_response.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/02_agents/13_advanced/cache_model_response.py` from the repository root.
+
+**Result:** Two runs produced the same reply with one model invocation and one local cache entry.
+
+---
+
+### retries.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/02_agents/13_advanced/retries.py` from the repository root.
+
+**Result:** A scripted 503 triggered one retry, followed by a successful reminder.
+
+---
+
 ## 25 December 2026 · Offline replay in development and demo environments
 
 Provider responses were simulated. External connections were blocked.

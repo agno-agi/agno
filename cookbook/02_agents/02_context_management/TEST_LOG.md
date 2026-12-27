@@ -1,5 +1,29 @@
 # Test Log -- 02_context_management
 
+## 27 December 2026 · Local checks
+
+Temporary data and scripted model responses. No live provider calls.
+
+### static_context.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/02_agents/02_context_management/static_context.py` from the repository root.
+
+**Result:** The fixed SQLite environment reached the model with the question.
+
+---
+
+### user_profile.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/02_agents/02_context_management/user_profile.py` from the repository root.
+
+**Result:** The first request included Spanish and the second included English without the first user's preference.
+
+---
+
 ## 25 December 2026 · Local execution
 
 Development and demo interpreters ran these examples in isolated directories. Model and external service responses were simulated. No live provider behavior was tested.

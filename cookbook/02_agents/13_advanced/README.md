@@ -13,7 +13,7 @@ Advanced examples covering caching, compression, concurrency, events, retries, d
 - [Resume a stream in memory](background_streaming_resume.py) after a disconnect.
 - [Resume through Redis](redis_event_stream_resume.py) using a second connection.
 - [Watch a sample price lookup](basic_agent_events.py) and stream the answer.
-- `cache_model_response.py` - Cache model responses.
+- [cache_model_response.py](cache_model_response.py) - Cache model responses.
 - [Cancel a streaming story](cancel_run.py) using a timer.
 - `compression_events.py` - Events during context compression.
 - [Summarize three notes concurrently](concurrent_execution.py) with one editor.
@@ -23,16 +23,21 @@ Advanced examples covering caching, compression, concurrency, events, retries, d
 - [Keep suggestions on topic](followup_instructions.py) with separate follow-up instructions.
 - `metrics.py` - Access agent run metrics.
 - [Stream reasoning events](reasoning_agent_events.py) and print the entire answer. With `openai` and `OPENAI_API_KEY` set up, run `.venvs/demo/bin/python cookbook/02_agents/13_advanced/reasoning_agent_events.py`. This uses two models and can incur charges. Look for a start time of 2:30 pm.
-- `retries.py` - Retry configuration with exponential backoff.
+- [retries.py](retries.py) - Retry configuration with exponential backoff.
 - `tool_call_compression.py` - Compress tool call results in context.
 
-## Prerequisites
-- Load environment variables with `direnv allow` (including `OPENAI_API_KEY`).
-- Create the demo environment with `./scripts/demo_setup.sh`, then run cookbooks with `.venvs/demo/bin/python`.
-- Some examples require optional local services (for example pgvector) or provider-specific API keys.
+## Compare repeated requests
 
-## Run
-- `.venvs/demo/bin/python cookbook/02_agents/13_advanced/<file>.py`
+Activate the [demo environment](../../../scripts/demo_setup.sh) and set `OPENAI_API_KEY`. Each script can make paid requests. Run from the repository root.
+
+```bash
+python cookbook/02_agents/13_advanced/cache_model_response.py
+python cookbook/02_agents/13_advanced/retries.py
+```
+
+The cache example sends the same prompt twice. Look for one cache entry and matching answers. A temporary directory keeps each invocation independent. Try changing the second prompt and check the entry count again.
+
+The retry example allows three retries with an increasing delay for transient errors. If the first request succeeds, it prints one reminder and exits.
 
 ### Try serialization and cancellation locally
 

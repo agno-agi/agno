@@ -1,5 +1,13 @@
 # Agent example checks
 
+## 27 December 2026 · Import and behavior checks
+
+**Status:** PASS (offline)
+
+**Description:** Imported the 194 scripts in separate processes with isolated home directories and outbound requests blocked. The first run found an eager Fal dependency. After deferring that import, all 194 passed.
+
+**Result:** Eight additional checks covered fixed and per-user context, two history searches, a short output rejection, a missing Fal key, a cache hit and a retry after a temporary failure. The Fal check ended before any provider call.
+
 ## 27 December 2026
 
 **Status:** PASS for the offline subset

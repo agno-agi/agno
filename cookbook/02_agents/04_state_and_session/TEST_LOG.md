@@ -1,5 +1,29 @@
 # Test Log -- 04_state_and_session
 
+## 27 December 2026 · Local checks
+
+Temporary data and scripted model responses. No live provider calls.
+
+### search_chat_history.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/02_agents/04_state_and_session/search_chat_history.py` from the repository root.
+
+**Result:** The last two turns omitted the database name. The history tool recovered it from turn one.
+
+---
+
+### search_chat_history_corrections.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/02_agents/04_state_and_session/search_chat_history_corrections.py` from the repository root.
+
+**Result:** Both budgets fell outside the two-turn window. A search for budget returned 4,200 before the later correction to 6,000.
+
+---
+
 ## 27 December 2026 · Offline verification
 
 Tests used temporary storage, scripted model replies and local fixtures. Live providers were not exercised.

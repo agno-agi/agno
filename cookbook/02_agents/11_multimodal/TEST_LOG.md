@@ -1,5 +1,19 @@
 # Test Log -- 11_multimodal
 
+## 27 December 2026 · Local checks
+
+Temporary data and scripted model responses. No live provider calls.
+
+### image_to_image.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/02_agents/11_multimodal/image_to_image.py` from the repository root.
+
+**Result:** An import without the optional Fal client succeeded. Running without FAL_KEY stopped before the client import. No image request was made.
+
+---
+
 ## 2026-12-25 · Image and speech inputs
 
 Both the development and demo interpreters imported these scripts without credentials, output or working-directory changes. Runs used temporary state and intercepted HTTP requests with synthetic replies. No requests reached OpenAI or Hacker News. No media was generated, edited or played. Live availability, model decisions, reading accuracy and transcription quality remain unverified.

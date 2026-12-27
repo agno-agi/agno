@@ -1,38 +1,25 @@
-"""
-Cache Model Response
-=============================
+"""Send the same request twice and inspect the local response cache."""
 
-Example showing how to cache model responses to avoid redundant API calls.
-"""
-
-import time
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import perf_counter
 
 from agno.agent import Agent
 from agno.models.openai import OpenAIResponses
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-agent = Agent(model=OpenAIResponses(id="gpt-5.6-luna", cache_response=True))
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # Run the same query twice to demonstrate caching
-    for i in range(1, 3):
-        print(f"\n{'=' * 60}")
-        print(
-            f"Run {i}: {'Cache Miss (First Request)' if i == 1 else 'Cache Hit (Cached Response)'}"
+    with TemporaryDirectory() as directory:
+        model = OpenAIResponses(
+            id="gpt-6.1-terra", cache_response=True, cache_dir=directory
         )
-        print(f"{'=' * 60}\n")
+        agent = Agent(model=model)
+        question = "Write a two-sentence mystery about a cat who solves problems."
 
-        response = agent.run(
-            "Write me a short story about a cat that can talk and solve problems."
-        )
-        print(response.content)
-        print(f"\n Elapsed time: {response.metrics.duration:.3f}s")
-
-        # Small delay between iterations for clarity
-        if i == 1:
-            time.sleep(0.5)
+        for attempt in (1, 2):
+            start = perf_counter()
+            response = agent.run(question)
+            response.raise_for_status()
+            elapsed = perf_counter() - start
+            entries = len(list(Path(directory).glob("*.json")))
+            print(f"Run {attempt} took {elapsed:.3f}s. Cache entries: {entries}")
+            print(response.content)

@@ -43,17 +43,23 @@ Set `OPENAI_API_KEY` and use the [demo environment](../../../scripts/demo_setup.
 
 [Limit search](last_n_session_messages.py) sets the number of previous sessions to search. Look for two session previews from three travel notes. Change `num_past_sessions_to_search` to 1. Sessions saved in the same second can tie, so compare the number of previews rather than the city order.
 
-## More examples
-- [Session metadata](metadata_resolution.py) compares agent defaults, saved settings and a request override. With `agno`, `openai` and `OPENAI_API_KEY` configured, run `python cookbook/02_agents/04_state_and_session/metadata_resolution.py`. Look for free, premium and enterprise in that order. The three model calls can incur charges.
-- `search_chat_history_corrections.py` - A value corrected mid-session: the search shows both turns and the agent uses the later one.
+## Search within one session
 
-## Prerequisites
-- Load environment variables with `direnv allow` (including `OPENAI_API_KEY`).
-- Create the demo environment with `./scripts/demo_setup.sh`, then run cookbooks with `.venvs/demo/bin/python`.
-- Some examples require PostgreSQL: `./cookbook/scripts/run_pgvector.sh`
+Both agents see the last two turns and can search older messages by literal text.
+SQLite keeps this conversation in memory until the script exits. The model receives
+each message and any search results. These examples make several paid requests.
 
-## Run
-- `.venvs/demo/bin/python cookbook/02_agents/04_state_and_session/<file>.py`
+```bash
+python cookbook/02_agents/04_state_and_session/search_chat_history.py
+python cookbook/02_agents/04_state_and_session/search_chat_history_corrections.py
+```
+
+- [Find a database name](search_chat_history.py). Look for the staging name from turn one in the search result. Try changing the name.
+- [Find the latest budget](search_chat_history_corrections.py). Look for both values in turn order. The correction to 6,000 dollars should take precedence over 4,200.
+
+## Override session metadata
+
+[Session metadata](metadata_resolution.py) compares agent defaults, saved settings and a request override. Run `python cookbook/02_agents/04_state_and_session/metadata_resolution.py`. Look for free, premium and enterprise in that order.
 
 ## Read and reopen a conversation
 

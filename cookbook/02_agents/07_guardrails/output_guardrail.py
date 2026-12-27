@@ -1,13 +1,7 @@
-"""
-Output Guardrail
-=============================
-
-Output Guardrail.
-"""
+"""Reject an answer shorter than twenty characters before showing it."""
 
 from agno.agent import Agent
 from agno.exceptions import CheckTrigger, OutputCheckError
-from agno.models.openai import OpenAIResponses
 from agno.run.agent import RunOutput
 
 
@@ -21,17 +15,13 @@ def enforce_non_empty_output(run_output: RunOutput) -> None:
         )
 
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
 agent = Agent(
     name="Output-Checked Agent",
-    model=OpenAIResponses(id="gpt-5.2"),
+    model="openai:gpt-6.1-terra",
     post_hooks=[enforce_non_empty_output],
 )
 
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    agent.print_response("Summarize the key ideas in clean architecture.", stream=True)
+    result = agent.run("Summarize the key ideas in clean architecture.")
+    result.raise_for_status()
+    print(result.content)
