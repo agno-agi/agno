@@ -1,5 +1,29 @@
 # Second Brain checks
 
+## 27 December 2026 · Local checks
+
+Temporary data and scripted model responses. No live provider calls.
+
+### run.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/01_examples/second_brain/run.py` from the repository root.
+
+**Result:** A missing note stopped the first attempt. Two subsequent runs wrote and read the Quill note through file tools in separate sessions.
+
+---
+
+### second_brain.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/01_examples/second_brain/second_brain.py` from the repository root.
+
+**Result:** Health and config returned successfully and listed second-brain.
+
+---
+
 ## 24 December 2026
 
 Temporary local data with external connections blocked. No live model calls.

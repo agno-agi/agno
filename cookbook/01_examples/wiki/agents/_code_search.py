@@ -1,13 +1,4 @@
-"""
-CodeSearch Agent
-================
-
-Answers questions about the agno repository.
-
-Uses ``WorkspaceContextProvider``, which exposes a read-only ``Workspace`` toolkit (list / search / read) behind a sub-agent.
-
-The parent agent sees a single ``query_codebase(question)`` tool.
-"""
+"""Answer questions about this checkout through a read-only workspace provider."""
 
 from pathlib import Path
 

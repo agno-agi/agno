@@ -1,5 +1,29 @@
 # Team Brain checks
 
+## 27 December 2026 · Local checks
+
+Temporary data and scripted model responses. No live provider calls.
+
+### run.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/01_examples/team_brain/run.py` from the repository root.
+
+**Result:** Two runs recorded one attributed decision. The librarian read the decision file. An authorless write was refused.
+
+---
+
+### team_brain.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/01_examples/team_brain/team_brain.py` from the repository root.
+
+**Result:** An administrator could see the librarian. A fresh application rejected the old token after replacement and accepted the new one. A failed recall produced a generic message and a successful recall returned the answer.
+
+---
+
 ## 24 December 2026
 
 Temporary local data with external connections blocked. No live model calls.

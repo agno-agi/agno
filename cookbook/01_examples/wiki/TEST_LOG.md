@@ -1,5 +1,19 @@
 # Wiki checks
 
+## 27 December 2026 · Local checks
+
+Temporary data and scripted model responses. No live provider calls.
+
+### run.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/01_examples/wiki/run.py` from the repository root.
+
+**Result:** The server registered local-wiki and code-search with one shared database. Code search resolved the copied repository root. All four provider callbacks ran when a simulated close failed. Both evaluation help commands worked.
+
+---
+
 ## 24 December 2026
 
 Temporary local data with external connections blocked. No live model calls.

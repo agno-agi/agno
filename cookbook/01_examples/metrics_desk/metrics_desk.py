@@ -1,7 +1,7 @@
 """Serve an analyst over HTTP and MCP with a read-only sample orders database."""
 
 import sqlite3
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 from pathlib import Path
 
 from agno.agent import Agent
@@ -9,32 +9,32 @@ from agno.db.sqlite import SqliteDb
 from agno.os import AgentOS, MCPConfig
 from agno.run import RunStatus
 from agno.tools.sql import SQLTools
-from sqlalchemy import create_engine, event, text
+from sqlalchemy import create_engine, event
 
 WAREHOUSE = Path("tmp/metrics_desk/orders.db")
 
 
 def prepare_orders() -> None:
-    """Populate the local sample database on the first run."""
+    """Seed an empty orders table once, even when two processes start together."""
     WAREHOUSE.parent.mkdir(parents=True, exist_ok=True)
 
-    if not WAREHOUSE.exists():
-        seed = create_engine(f"sqlite:///{WAREHOUSE}")
-        with seed.begin() as conn:
-            conn.execute(
-                text("CREATE TABLE orders (day TEXT, region TEXT, amount REAL)")
-            )
-            conn.execute(
-                text(
-                    "INSERT INTO orders VALUES"
-                    " ('2026-07-20', 'emea', 120.0),"
-                    " ('2026-07-20', 'us', 340.5),"
-                    " ('2026-07-21', 'emea', 96.25),"
-                    " ('2026-07-21', 'us', 512.0),"
-                    " ('2026-07-21', 'apac', 78.4)"
-                )
-            )
-        seed.dispose()
+    with closing(sqlite3.connect(WAREHOUSE)) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS orders (day TEXT, region TEXT, amount REAL)"
+        )
+        if conn.execute("SELECT 1 FROM orders LIMIT 1").fetchone():
+            return
+        conn.executemany(
+            "INSERT INTO orders (day, region, amount) VALUES (?, ?, ?)",
+            [
+                ("2026-07-20", "emea", 120.00),
+                ("2026-07-20", "us", 340.50),
+                ("2026-07-21", "emea", 96.25),
+                ("2026-07-21", "us", 512.00),
+                ("2026-07-21", "apac", 78.40),
+            ],
+        )
 
 
 @asynccontextmanager
@@ -108,4 +108,4 @@ agent_os = AgentOS(
 app = agent_os.get_app()
 
 if __name__ == "__main__":
-    agent_os.serve(app=app)
+    agent_os.serve(app=app, host="127.0.0.1")

@@ -1,6 +1,6 @@
 """Serve a local wiki and code search, with optional Git and Notion backends."""
 
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from os import getenv
 from pathlib import Path
 
@@ -10,42 +10,30 @@ from agents._git_wiki import git_wiki, git_wiki_provider
 from agents._local_wiki import local_wiki, local_wiki_provider
 from agents._notion_wiki import notion_wiki, notion_wiki_provider
 from agno.os import AgentOS
-from agno.utils.log import log_info
 
 
-# ---------------------------------------------------------------------------
-# Lifespan — close ContextProvider sessions on shutdown.
-#
-# `asetup()` is lazy on first query, so we don't pre-warm. `aclose()`
-# on shutdown releases the underlying MCP sessions.
-# ---------------------------------------------------------------------------
+# Providers start lazily. Close every active session on shutdown.
 @asynccontextmanager
-async def lifespan(app):  # type: ignore[no-untyped-def]
-    log_info("AgentOS lifespan: startup")
-    try:
+async def lifespan(app):
+    async with AsyncExitStack() as stack:
+        for provider in (
+            local_wiki_provider,
+            code_search_provider,
+            git_wiki_provider,
+            notion_wiki_provider,
+        ):
+            if provider is not None:
+                stack.push_async_callback(provider.aclose)
         yield
-    finally:
-        log_info("AgentOS lifespan: shutdown — closing context providers")
-        await local_wiki_provider.aclose()
-        await code_search_provider.aclose()
-        if git_wiki_provider is not None:
-            await git_wiki_provider.aclose()
-        if notion_wiki_provider is not None:
-            await notion_wiki_provider.aclose()
-
-
-# LocalWiki + CodeSearch are always on.
-# GitWiki and NotionWiki are available when their backend credentials are set
-_agents = [local_wiki, code_search]
-if git_wiki is not None:
-    _agents.append(git_wiki)
-if notion_wiki is not None:
-    _agents.append(notion_wiki)
 
 
 agent_os = AgentOS(
     name="Demo AgentOS",
-    agents=_agents,
+    agents=[
+        agent
+        for agent in (local_wiki, code_search, git_wiki, notion_wiki)
+        if agent is not None
+    ],
     db=get_db(),
     config=str(Path(__file__).parent / "config.yaml"),
     tracing=True,

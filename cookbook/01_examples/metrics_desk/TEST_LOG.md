@@ -1,5 +1,29 @@
 # Metrics Desk checks
 
+## 27 December 2026 · Local checks
+
+Temporary data and scripted model responses. No live provider calls.
+
+### run.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/01_examples/metrics_desk/run.py` from the repository root.
+
+**Result:** Two CLI runs used the SQL tool. The July 21 totals were 512.00, 96.25 and 78.40. SQLite refused an insert on the read-only connection.
+
+---
+
+### metrics_desk.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/01_examples/metrics_desk/metrics_desk.py` from the repository root.
+
+**Result:** Four concurrent initializations of an empty database left five orders. A later initialization preserved an extra row. Health and config returned successfully and the analyst was registered.
+
+---
+
 ## 24 December 2026
 
 Temporary local data with external connections blocked. No live model calls.

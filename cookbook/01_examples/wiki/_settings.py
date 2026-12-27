@@ -1,9 +1,4 @@
-"""
-Settings
-========
-
-Shared runtime objects. Keep model ids in one place.
-"""
+"""Choose the model for each role and configure HTML output."""
 
 from pathlib import Path
 

@@ -24,7 +24,7 @@ Look for the locking decision and its reason in the second answer and in
 .venvs/demo/bin/python cookbook/01_examples/second_brain/second_brain.py
 ```
 
-Connect an MCP client to `http://localhost:7777/mcp` and use `run_agent` with
+Connect an MCP client to `http://127.0.0.1:7777/mcp` and use `run_agent` with
 the agent ID `second-brain`. Ask which locking strategy Quill uses.
 
 Press Ctrl+C to stop the server.

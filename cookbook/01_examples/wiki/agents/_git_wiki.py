@@ -1,27 +1,6 @@
-"""
-GitWiki Agent (env-gated)
-=========================
+"""Enable a Git-backed wiki when WIKI_REPO_URL and WIKI_GITHUB_TOKEN are set.
 
-Same as LocalWiki, but the wiki lives in a git repository.
-After every write, the backend stages, commits with an LLM-summarised message, rebases onto the remote, and pushes.
-
-Env-gated: registered in AgentOS only when both ``WIKI_REPO_URL`` and ``WIKI_GITHUB_TOKEN`` are set. Otherwise the module exports ``None`` and ``run.py`` skips it.
-
-Setup (see the cookbook README for the click-by-click version):
-  1. Pick a GitHub repo for the wiki. A fresh repo with an initial commit
-     works — the target branch (``main`` by default) must already exist to
-     clone.
-  2. Create a token with write access: a fine-grained PAT scoped to that repo
-     with Contents: Read and write, or a classic PAT with the ``repo`` scope.
-  3. Export the env vars below (HTTPS URL, not SSH) and restart the app.
-
-Required env:
-  WIKI_REPO_URL       (https://github.com/<owner>/<repo>.git — HTTPS, not SSH)
-  WIKI_GITHUB_TOKEN   (PAT with contents:write on that repo)
-
-Optional env:
-  WIKI_BRANCH         (default: main)
-  WIKI_LOCAL_PATH     (default: ./data/git-wiki/ next to this cookbook)
+Every wiki write commits and pushes to the configured branch.
 """
 
 from os import getenv

@@ -32,17 +32,15 @@ source .venvs/wiki/bin/activate
 uv pip install -r cookbook/01_examples/wiki/requirements.txt
 ```
 
-### 3. Set your API keys
+### 3. Choose a backend
 
-```bash
-export OPENAI_API_KEY="..."      # required: default model is gpt-6.1-terra
+Set `OPENAI_API_KEY` in your shell. For the first run, leave `WIKI_REPO_URL` and
+`NOTION_DATABASE_ID` unset. If backend credentials are already configured, GitWiki
+can push commits and NotionWiki can edit the shared database. See [optional backends](#enable-the-other-wiki-backends).
 
-export PARALLEL_API_KEY="..."    # optional: raises limits on the keyless Parallel MCP
-
-export GOOGLE_API_KEY="..."      # optional: for gemini audio and video
-```
-
-GitWiki and NotionWiki each switch on when their backend credentials are set. See "Enable the other wiki backends" below.
+LocalWiki can fetch web sources using Parallel MCP. A Parallel key is optional.
+The default agent uses OpenAI. To try Gemini, change the model in
+[_settings.py](_settings.py) and set `GOOGLE_API_KEY`.
 
 ### 4. Serve
 
@@ -50,13 +48,20 @@ GitWiki and NotionWiki each switch on when their backend credentials are set. Se
 python cookbook/01_examples/wiki/run.py
 ```
 
-Try asking LocalWiki to save a page called Workshop with a reminder to book a room.
-Ask where it saved the page. Use Ctrl+C to stop the server.
+In a second terminal, check which agents are registered.
+
+```bash
+curl -fsS http://127.0.0.1:7777/config
+```
+
+Look for `local-wiki` and `code-search`. Ask LocalWiki to save a page called Workshop
+with a reminder to book a room. Ask where it saved the page and check the
+Markdown file under `cookbook/01_examples/wiki/data/wiki/`. Use Ctrl+C to stop the server.
 
 To use the web interface, open [os.agno.com](https://os.agno.com) and sign in:
 
 1. **Add OS** → **Local**
-2. Connect to `http://localhost:7777`, call it Local AgentOS
+2. Connect to `http://127.0.0.1:7777`, call it Local AgentOS
 3. Chat with your agents
 
 ## Enable the other wiki backends
@@ -78,7 +83,7 @@ The wiki lives in a git repo. Every write is auto-committed and pushed.
    export WIKI_BRANCH="main"                                     # optional, default: main
    ```
 
-The URL must be HTTPS. SSH `git@…` URLs are rejected. The token is embedded for auth and scrubbed from logs. The clone is stored under `data/git-wiki/` (gitignored).
+Set `WIKI_LOCAL_PATH` to override the clone directory. The URL must be HTTPS. SSH `git@…` URLs are rejected. The token is embedded for auth and scrubbed from logs. The clone is stored under `data/git-wiki/` (gitignored).
 
 ### NotionWiki: a wiki in a Notion database
 
@@ -97,7 +102,7 @@ The wiki is a Notion database, one row per page, that your team opens in Notion.
    export NOTION_DATABASE_ID="<32-char hex from the URL>"
    ```
 
-The local mirror lands under `data/notion-wiki/` (gitignored). On startup the backend rebuilds the mirror from Notion, so the database is always the source of truth.
+Set `NOTION_WIKI_LOCAL_PATH` to override the mirror directory. By default the mirror lands under `data/notion-wiki/` (gitignored). On startup the backend rebuilds the mirror from Notion, so the database is always the source of truth.
 
 ## Try it
 

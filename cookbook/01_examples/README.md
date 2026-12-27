@@ -1,28 +1,37 @@
-# Complete examples
+# Complete applications
 
-Pick a project and run it from the repository root.
+Choose a project by the question you want to answer. Each example includes sample data or a prompt you can change.
 
-| Project | First thing to try |
-| --- | --- |
-| [Metrics Desk](metrics_desk/) | Compare revenue across three regions using read-only SQL. |
-| [Second Brain](second_brain/) | Remember a project decision and retrieve it in a new session. |
-| [Team Brain](team_brain/) | Record a decision and see who made it. |
-| [Wiki](wiki/) | File a page locally and search the Agno checkout. |
+| Project | First question | What to look for |
+| --- | --- | --- |
+| [Metrics Desk](metrics_desk/) | Which region led sales on July 21? | A SQL query and three totals, led by the US at 512.00 |
+| [Second Brain](second_brain/) | Can another session recall a project decision? | The reason for using advisory locks and the saved Quill note |
+| [Team Brain](team_brain/) | Who chose Postgres for the queue? | One entry attributed to Alice, even after a second run |
+| [Wiki](wiki/) | Can an agent file a page and find it again? | A local Markdown page and a separate agent for searching the checkout |
 
-## Run a project
+## Run an application
 
-Use the [demo environment](../../scripts/demo_setup.sh) and set `OPENAI_API_KEY`.
-Model requests cost money and can send prompts, retrieved content and tool
-results to the provider. Try the bundled examples with sample data.
+Activate the [demo environment](../../scripts/demo_setup.sh) with `source .venvs/demo/bin/activate` and set `OPENAI_API_KEY` in your shell. Model calls can cost money and send prompts, query results or selected files to the provider. Use sample data. Run one of these commands from the repository root.
 
 ```bash
-.venvs/demo/bin/python cookbook/01_examples/metrics_desk/run.py
+python cookbook/01_examples/metrics_desk/run.py
+python cookbook/01_examples/second_brain/run.py
+python cookbook/01_examples/team_brain/run.py
 ```
 
-The first three projects each have a command-line example in `run.py` and
-an AgentOS server in the file named after the project. They use the same
-agent and SQLite storage under `tmp/`. The wiki has its own [setup](wiki/README.md)
-and starts a server with `wiki/run.py`.
+These scripts print a result and exit. Each project also has an AgentOS server that uses the same SQLite files. Run its server from the same working directory to pick up the saved data.
 
-Run one server at a time on port 7777. Stop it with Ctrl+C.
-See the [test log](TEST_LOG.md) for what was verified locally.
+## Serve an application
+
+Start one server at a time. Use the project README for a request to try. The wiki starts directly as a server and has its own [setup](wiki/README.md#get-started). Check which wiki backends are enabled before starting it. Git and Notion can write to shared workspaces.
+
+| Server | Interface | Local data |
+| --- | --- | --- |
+| [Metrics Desk](metrics_desk/metrics_desk.py) | MCP tool `ask_metrics` | `tmp/metrics_desk/orders.db` and `tmp/metrics_desk.db` |
+| [Second Brain](second_brain/second_brain.py) | MCP tool `run_agent` | `tmp/second_brain.db` |
+| [Team Brain](team_brain/team_brain.py) | Authenticated MCP tools `remember` and `recall` | `tmp/team_brain.db` |
+| [Wiki](wiki/run.py) | AgentOS chat | `cookbook/01_examples/wiki/data/` |
+
+The default port is 7777. Keep these examples on localhost. Stop the server with Ctrl+C. To start fresh, use a new working directory with absolute script paths for the first three projects. For the wiki, use a fresh checkout with the remote backends disabled.
+
+[See the offline checks](TEST_LOG.md) or [build a single agent](../02_agents/).

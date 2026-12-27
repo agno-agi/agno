@@ -12,6 +12,7 @@ from agno.fs import FileSystem
 from agno.os import AgentOS, MCPConfig
 from agno.os.service_accounts import DEFAULT_SERVICE_ACCOUNT_SCOPES, generate_token
 from agno.os.settings import AgnoAPISettings
+from agno.run import RunStatus
 
 DECISION_LOG = "decisions.md"
 
@@ -51,6 +52,8 @@ async def remember(decision: str, user_id: Optional[str] = None) -> str:
 async def recall(question: str) -> str:
     """Answer a question from the team decision log."""
     run = await librarian.arun(question)
+    if run.status != RunStatus.completed:
+        return "The librarian could not answer that question."
     return run.content or ""
 
 
