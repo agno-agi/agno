@@ -1,4 +1,4 @@
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -76,6 +76,13 @@ def test_long_output_is_cut_and_can_be_left_out():
     output = RunOutput(run_id="r1", content="x" * 50, status=RunStatus.completed)
     assert "\n" + "x" * 10 + "...\n" in post(output, max_content_length=10)["text"]
     assert "x" not in post(output, include_content=False)["text"]
+
+
+def test_token_comes_from_the_environment(monkeypatch):
+    monkeypatch.setenv("SLACK_TOKEN", "xoxb-env")
+    with patch("agno.notifiers.slack.WebClient") as client:
+        SlackNotifier(channel="#runs", timeout=3)
+    client.assert_called_once_with(token="xoxb-env", timeout=3)
 
 
 def test_token_is_required(monkeypatch):

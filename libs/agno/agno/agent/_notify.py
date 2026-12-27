@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Union
 from agno.notifiers.base import DEFAULT_NOTIFY_ON, Notifier, _outcomes
 from agno.run import RunContext
 from agno.run.agent import RunOutput
-from agno.run.background import _spawn_background
+from agno.run.background import _background_tasks, _spawn_background
 from agno.run.base import RunStatus
 from agno.run.concurrency import is_worker_managed
 from agno.session import AgentSession
@@ -66,7 +66,6 @@ def record_run_end(agent: Agent, run_response: RunOutput, run_context: Optional[
         end = run_context.__dict__.setdefault(_RUN_ENDS_ATTR, {})[run_response.run_id] = _RunEnd()
     if end.told and run_response.status == RunStatus.cancelled:
         # Interrupted after its end was told: one notification per run, although the run is stored again
-        end.finished = end.detached
         return
     end.pending, end.told = True, False
 
@@ -77,8 +76,8 @@ def hand_over_run_end(agent: Agent, run_context: Optional[RunContext], run_respo
         return
     record_run_end(agent, run_response, run_context)
     end = _run_end(run_context, run_response)
-    if end is not None and not end.finished:
-        end.pending, end.detached = False, True
+    if end is not None:
+        end.detached = True
 
 
 def _notifiers(agent: Agent) -> List[AnyNotifier]:
@@ -205,7 +204,6 @@ def atell_run_end(
     end.pending, end.told = False, True
     # A copy, because a consumer that resumes the run changes the same object
     end.task = _spawn_background(_asend(agent, run_context, copy(run_response), session, user_id))
-    end.finished = end.detached
 
 
 def _settle_unstored_end(
@@ -263,9 +261,10 @@ async def afinish_run_end(
         return
     atell_run_end(agent, run_context, run_response, session, user_id)
     task, end.task, end.finished = end.task, None, True
-    # A server's loop outlives the run, so nothing needs to wait there. For a queued run it would also
-    # count toward the job's timeout, which fails a run that is already stored.
-    if task is None or agent._run_hooks_in_background or is_worker_managed(run_response.run_id or ""):
+    # A server's loop outlives the run, so nothing needs to wait there. A background run would also hold up
+    # the next one, and a queued run would use up its job's timeout, which fails a run that is already stored.
+    in_background = asyncio.current_task() in _background_tasks or is_worker_managed(run_response.run_id or "")
+    if task is None or agent._run_hooks_in_background or in_background:
         return
     # Not a plain await: neither the notifier's outcome nor cancelling this run may reach the other
     _, pending = await asyncio.wait({task}, timeout=NOTIFY_WAIT_SECONDS)

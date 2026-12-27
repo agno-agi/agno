@@ -219,7 +219,8 @@ class Agent:
     # Told each time a run completes, fails or pauses, once it is stored: a Notifier, a function, or a list of them.
     # A function names the arguments it wants: run_output, agent, session, run_context, user_id, metadata.
     # A Notifier picks its outcomes with `on`.
-    # run() waits for them, and arun() for up to 10 seconds, or not at all when AgentOS runs hooks in the background.
+    # run() waits for them, and arun() for up to 10 seconds. Background runs, and AgentOS with run_hooks_in_background,
+    # do not wait: a script that ends right after such a run calls await_background_runs() first.
     # A run on AgentOS's durable queue is told about per attempt, and not when the queue itself times it out.
     # A team member is told about when its part ends, before the team's run is stored.
     notify: Optional[Union[Notifier, Callable[..., Any], Sequence[Union[Notifier, Callable[..., Any]]]]] = None

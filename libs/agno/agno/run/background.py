@@ -150,10 +150,14 @@ async def await_background_runs(timeout: Optional[float] = None) -> None:
     step and logs a warning. Call this before closing the loop. A server keeps its loop alive
     and does not need it.
     """
-    pending = [task for task in _background_tasks if not task.done()]
-    if not pending:
-        return
-    await asyncio.wait(pending, timeout=timeout)
+    loop = asyncio.get_running_loop()
+    deadline = None if timeout is None else loop.time() + timeout
+    # Repeated, because a run can leave work of its own behind, such as a notification
+    while pending := [task for task in _background_tasks if not task.done()]:
+        remaining = None if deadline is None else deadline - loop.time()
+        if remaining is not None and remaining <= 0:
+            return
+        await asyncio.wait(pending, timeout=remaining)
 
 
 async def _execute_background(

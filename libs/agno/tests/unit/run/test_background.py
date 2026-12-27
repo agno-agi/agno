@@ -28,6 +28,23 @@ async def test_await_background_runs_waits_for_spawned_tasks():
 
 
 @pytest.mark.asyncio
+async def test_await_background_runs_waits_for_work_a_run_leaves_behind():
+    finished = []
+
+    async def follow_up() -> None:
+        await asyncio.sleep(0.01)
+        finished.append(True)
+
+    async def run() -> None:
+        await asyncio.sleep(0.01)
+        _spawn_background(follow_up())
+
+    _spawn_background(run())
+    await await_background_runs()
+    assert finished == [True]
+
+
+@pytest.mark.asyncio
 async def test_await_background_runs_returns_when_nothing_is_pending():
     await await_background_runs()
 

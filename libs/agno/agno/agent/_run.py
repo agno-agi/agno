@@ -370,6 +370,10 @@ async def ahandle_agent_run_paused_stream(
         agent, run_response=run_response, session=session, run_context=run_context, user_id=user_id
     )
 
+    if agent.notify:
+        # Let the notification start: a consumer may block the loop while it asks the person
+        await asyncio.sleep(0)
+
     yield pause_event  # type: ignore
 
     # Also yield the run_response if requested, so callers can capture it
