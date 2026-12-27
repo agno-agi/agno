@@ -4122,3 +4122,171 @@ def test_docs_shared_url_database_and_studio_restart(engine, docs_site):
     finally:
         docs._pages().engine.dispose()
         db.db_engine.dispose()
+
+
+@pytest.fixture
+def website_site(engine, monkeypatch):
+    import httpx
+
+    from agno.knowledge import WebsiteKnowledge
+    from agno.knowledge.reader.utils import public_fetch
+
+    monkeypatch.setattr(PageSource, "retry_base_seconds", 0)
+    db = PostgresDb(db_engine=engine, db_schema="website_" + uuid4().hex[:10])
+    url = "https://www.example.org"
+    site = {
+        "/": "<main>Home</main>",
+        "/llms.txt": "- [Start](/start.md)\n- [Prices](/pricing.md)",
+        "/sitemap.xml": "<urlset><url><loc>/pricing</loc></url></urlset>",
+        "/pricing.md": "# Pricing\n\nThe service costs five credits.",
+        "/start.md": "# Setup\n\nInstallation instructions.",
+    }
+
+    async def fetch(target, max_bytes, **kwargs):
+        assert target.startswith(url + "/")
+        path = target[len(url) :]
+        body = site.get(path, 404)
+        if isinstance(body, int):
+            httpx.Response(body, request=httpx.Request("GET", target)).raise_for_status()
+        return target, body.encode(), "text/html" if path == "/" else "text/plain"
+
+    monkeypatch.setattr(public_fetch, "_fetch", fetch)
+    return WebsiteKnowledge(db=db, url=url, embedder=RecordingEmbedder()), site
+
+
+@pytest.mark.asyncio
+async def test_website_refresh_search_context_and_read(website_site):
+    import json
+
+    from agno.eval import SearchCase, SearchEval
+    from agno.run.agent import RunInput
+
+    website, site = website_site
+    website.setup()
+    await website.asetup()
+    counts = []
+    report = await website.arefresh(validate_discovery=lambda n, old: counts.append((n, old)))
+    assert report.updated == 3 and counts == [(3, 0)]
+    calls = website.vector_db.embedder.calls
+    assert len(calls) == 3
+    assert website.refresh().status == "unchanged" and len(calls) == 3
+    assert list(website.stream_refresh(reindex=True))[-1].updated == 3 and len(calls) == 6
+    assert [event async for event in website.astream_refresh()][-1].status == "unchanged"
+    assert len(calls) == 6
+
+    search = website.search_tool(name="search_website")
+    read = await website.aread_tool()
+    query = "Installation"
+    hit = search.invoke(query=query).structured_content["results"][0]
+    assert hit["path"] == "/start.md" and hit["url"] == website.url + "/start.md"
+    assert hit == (await search.ainvoke(query=query)).structured_content["results"][0]
+    args = dict(path=hit["path"], revision=hit["revision"])
+    first = read.invoke(**args, max_chars=5).structured_content
+    rest = (await read.ainvoke(**args, offset=first["next_offset"])).structured_content
+    assert first["path"] == rest["path"] == "/start.md"
+    assert first["text"] + rest["text"] == site["/start.md"]
+    assert rest["next_offset"] is None
+    assert website.read_page("/pricing").url == website.url + "/pricing"
+
+    context = website.context(include_previous_query=True)
+    evidence = context(RunInput(input_content=query))
+    assert site["/start.md"] in evidence and 'path="/start.md" coverage="full"' in evidence
+    assert evidence == await context.__acall__(RunInput(input_content=query))
+    evaluation = await SearchEval(
+        search=search, cases=[SearchCase(query, ["/start.md"])], corpus=website, match_on="path"
+    ).arun()
+    assert evaluation.corpus_revision and evaluation.results[0].first_rank == 1
+
+    before = len(calls)
+    site["/start.md"] += " Revised."
+    assert website.refresh().updated == 1 and len(calls) == before + 1
+    changed = await read.ainvoke(**args)
+    assert changed.is_error and json.loads(changed.content)["error"] == "page_changed"
+    assert "Revised." in read.invoke(path="/start.md").content
+
+
+def test_website_failed_partial_truncated_and_deleted(website_site):
+    website, site = website_site
+    assert website.refresh().updated == 3
+    read = website.read_tool()
+    original = read.invoke(path="/start.md").structured_content
+    site["/llms.txt"] = "- [Start](/start.md)"
+    site["/sitemap.xml"] = "<urlset><url><loc>/</loc></url></urlset>"
+    site["/start.md"] = 503
+    del site["/pricing.md"]
+    report = website.refresh()
+    assert report.failed == 1 and report.deleted == 0
+    assert read.invoke(path="/start.md").structured_content == original
+    assert "five credits" in website.read_page("/pricing").text
+
+    site["/start.md"] = original["text"]
+    site["/llms.txt"] += "\n- [Missing](/_llms/part.txt)"
+    report = website.refresh()
+    assert report.status == "partial" and "incomplete_discovery" in report.errors and not report.deleted
+    site["/llms.txt"] = "- [Start](/start.md)"
+    site["/pricing.md"] = "# Pricing\nStill here"
+    assert website.refresh().status == "partial"
+    assert "five credits" in website.read_page("/pricing").text
+    site["/pricing.md"] = 410
+    assert website.refresh().deleted == 1
+    assert read.invoke(path="/pricing").is_error
+    assert website.refresh().status == "unchanged"
+
+
+def test_website_concurrent_refresh_has_one_writer(website_site):
+    from concurrent.futures import ThreadPoolExecutor
+
+    website, _ = website_site
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        reports = list(pool.map(lambda _: website.refresh(), range(2)))
+    assert sorted(report.status for report in reports) == ["completed", "unchanged"]
+    assert len(website.vector_db.embedder.calls) == 3
+
+
+def test_website_preserves_known_pair_and_last_good_revision(website_site):
+    website, site = website_site
+    assert website.refresh().updated == 3
+    original = website.read_page("/pricing")
+    del site["/sitemap.xml"]
+    assert website.refresh().status == "unchanged"
+    assert len(website.list_pages().pages) == 3
+    assert website.read_page("/pricing") == original
+
+    site["/pricing.md"] = "# Heading only"
+    assert website.refresh().failed == 1
+    assert website.read_page("/pricing") == original
+
+    site["/llms.txt"] = "- [Start](/start.md)"
+    site["/pricing.md"] = 404
+    site["/pricing"] = "Still available"
+    assert website.refresh().status == "partial"
+    assert website.read_page("/pricing") == original
+    site["/pricing"] = 404
+    assert website.refresh().deleted == 1
+
+
+def test_website_keeps_markdown_identity_across_rendered_fallback(website_site):
+    website, site = website_site
+    assert website.refresh().updated == 3
+    site["/pricing.md"] = 404
+    site["/pricing"] = "Temporary rendered page."
+    assert website.refresh().updated == 1
+    del site["/sitemap.xml"]
+    site["/pricing.md"] = "# Pricing\n\nRestored page."
+    report = website.refresh()
+    assert report.status == "completed" and report.updated == 1
+    assert len(website.list_pages().pages) == 3
+    assert website.read_page("/pricing").text == site["/pricing.md"]
+
+
+def test_website_does_not_prune_restored_markdown_after_fallback(website_site):
+    website, site = website_site
+    site["/pricing.md"] = 404
+    site["/pricing"] = "Temporary rendered page."
+    assert website.refresh().updated == 3
+    del site["/sitemap.xml"]
+    site["/llms.txt"] = "- [Start](/start.md)"
+    site["/pricing"] = 404
+    site["/pricing.md"] = "# Pricing\n\nRestored page."
+    assert website.refresh().deleted == 0
+    assert website.read_page("/pricing").text == "Temporary rendered page."

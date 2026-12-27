@@ -538,7 +538,7 @@ class Knowledge(RemoteKnowledge):
             transport="shared",
             tool_name=name,
             tool_title=title,
-            tool_description=description,
+            tool_description=description or getattr(self, "_search_description", None),
             search_result_format=search_result_format,
         )
         return search
@@ -555,6 +555,22 @@ class Knowledge(RemoteKnowledge):
         return self.search_tool(
             name=name, title=title, description=description, search_result_format=search_result_format
         )
+
+    def read_tool(
+        self, *, name: str = "read_page", title: Optional[str] = None, description: Optional[str] = None
+    ) -> "Toolkit":
+        """Build a read-only tool accepting the site paths returned by search_tool()."""
+        from agno.knowledge.page.tools import page_read_tool
+
+        if self.page_store is None:
+            raise ValueError("Page reading requires a page_store")
+        return page_read_tool(self, tool_name=name, title=title, description=description)
+
+    async def aread_tool(
+        self, *, name: str = "read_page", title: Optional[str] = None, description: Optional[str] = None
+    ) -> "Toolkit":
+        """Async counterpart of read_tool. Construction does not read the index."""
+        return self.read_tool(name=name, title=title, description=description)
 
     def context(
         self,

@@ -1,4 +1,4 @@
-"""Bounded site discovery and extraction for Knowledge.ingest.
+"""Bounded site discovery and extraction for Knowledge.ingest and WebsiteKnowledge.
 
 The discovery budget is independent of the (much smaller) indexing budget.
 All built-in requests use the same DNS-pinned, same-origin transport, including
@@ -17,7 +17,7 @@ from urllib.parse import urljoin, urlsplit
 import httpx
 
 from agno.knowledge.ingestion import Candidate
-from agno.knowledge.page._source import is_non_page_file
+from agno.knowledge.page._source import PageSource, is_non_page_file
 from agno.knowledge.reader.llms_txt_reader import LLMsTxtReader
 from agno.knowledge.reader.page_fetcher import FetchedPage, PageFetcher
 from agno.knowledge.reader.sitemap_reader import SitemapReader
@@ -30,6 +30,7 @@ from agno.knowledge.reader.utils.public_fetch import (
 )
 from agno.knowledge.reader.utils.url_validation import is_host_allowed, validate_allowed_hosts
 from agno.knowledge.reader.utils.urls import canonical_page_url, is_sitemap_url
+from agno.utils.bounded import WorkBudget
 from agno.utils.markdown import advance_code_fence
 
 _MAX_CANDIDATES = 10_000
@@ -95,7 +96,45 @@ def _is_markdown_index(url: str) -> bool:
     return url.endswith(("/llms.txt", "/sitemap.md")) or "/_llms/" in urlsplit(url).path
 
 
-async def _discover(url: str, allowed_hosts: Optional[List[str]] = None, *, single_page: bool = False) -> Discovery:
+async def _managed_fetch(
+    url: str, budget: WorkBudget, *, markdown: bool = False, max_bytes: int = _MAX_BYTES
+) -> tuple[str, bytes, str]:
+    from agno.knowledge.reader.utils.public_fetch import _fetch as fetch
+
+    async def download() -> tuple[str, bytes, str]:
+        # A single throttled request should not turn a large refresh into a partial sync.
+        attempt = 0
+        while True:
+            budget.remaining()
+            try:
+                return await fetch(url, min(_MAX_BYTES, max_bytes), managed=True, markdown=markdown)
+            except (
+                httpx.NetworkError,
+                httpx.TimeoutException,
+                httpx.RemoteProtocolError,
+                httpx.HTTPStatusError,
+            ) as exc:
+                delay = PageSource._retry_delay(attempt, exc)
+                if delay is None:
+                    raise
+                attempt += 1
+                await asyncio.sleep(delay)
+
+    final, body, mime = await asyncio.wait_for(download(), timeout=min(15, budget.remaining()))
+    if canonical_page_url(_validate(final, None)) != canonical_page_url(url):
+        raise PublicRedirectError("Website redirected to a different page")
+    return final, body, mime
+
+
+async def _discover(
+    url: str,
+    allowed_hosts: Optional[List[str]] = None,
+    *,
+    single_page: bool = False,
+    budget: Optional[WorkBudget] = None,
+) -> Discovery:
+    """Managed refreshes also track parser issues and follow bounded HTML navigation."""
+    managed = budget is not None
     hosts = validate_allowed_hosts(allowed_hosts)
     url = _validate(url, hosts)
     parts = urlsplit(url)
@@ -110,6 +149,9 @@ async def _discover(url: str, allowed_hosts: Optional[List[str]] = None, *, sing
     markdown_pages: dict[str, Candidate] = {}
     queue: deque[tuple[str, int]] = deque()
     scheduled: set[str] = set()
+    navigation: set[str] = set()
+    linked_indexes: set[str] = set()
+    unavailable: set[str] = set()
     reader = LLMsTxtReader()
     explicit_index = is_sitemap_url(url) or _is_markdown_index(url)
     seed = _candidate(url)
@@ -121,7 +163,7 @@ async def _discover(url: str, allowed_hosts: Optional[List[str]] = None, *, sing
         nonlocal limited
         if target in scheduled:
             return
-        if len(scheduled) >= _MAX_INDEXES or depth > 3:
+        if len(scheduled) >= (PageSource.max_indexes if managed else _MAX_INDEXES) or depth > PageSource.max_depth:
             limited = True
             return
         scheduled.add(target)
@@ -135,7 +177,9 @@ async def _discover(url: str, allowed_hosts: Optional[List[str]] = None, *, sing
             return
         if parts.scheme == "https" and not target.startswith("https://"):
             return
-        if index or _is_markdown_index(target):
+        if index or _is_markdown_index(target) or (managed and is_sitemap_url(target)):
+            if managed:
+                linked_indexes.add(target)
             schedule(target, depth + 1)
         elif not is_non_page_file(target) and not target.endswith("/llms-full.txt") and "/_snippets/" not in target:
             if len(pages) >= _MAX_CANDIDATES:
@@ -155,8 +199,17 @@ async def _discover(url: str, allowed_hosts: Optional[List[str]] = None, *, sing
                 and not page.url.startswith(section_url + "/")
             ):
                 return
-            if markdown_index and page.markdown_url:
+            if (markdown_index or managed) and page.markdown_url:
                 markdown_pages.setdefault(page.url, page)
+            if (
+                managed
+                and requested in navigation
+                and page.url not in pages
+                and page.url != seed.url
+                and not page.markdown_url
+            ):
+                navigation.add(target)
+                schedule(target, depth + 1)
             pages.setdefault(page.url, page)
 
     if explicit_index:
@@ -164,22 +217,36 @@ async def _discover(url: str, allowed_hosts: Optional[List[str]] = None, *, sing
     else:
         if parts.path.strip("/"):
             schedule(url.rstrip("/") + "/llms.txt", 0)
+            if managed and section_url:
+                schedule(section_url + "/sitemap.md", 0)
+                schedule(section_url + "/sitemap.xml", 0)
+        if managed:
+            schedule(root + "/sitemap.md", 0)
         for path in ("/llms.txt", "/robots.txt", "/sitemap.xml"):
             schedule(root + path, 0)
 
     def parse(raw: bytes) -> None:
-        if requested == url and not explicit_index:
-            for href, title in _links(raw):
+        nonlocal limited
+        if requested in navigation:
+            links = _links(raw)
+            if managed and len(links) >= _MAX_CANDIDATES:
+                limited = True
+            for href, title in links:
                 add(href, title)
         elif requested.endswith("/robots.txt"):
-            for target in SitemapReader._robots_sitemap_lines(raw.decode(errors="replace"))[:_MAX_INDEXES]:
+            targets = SitemapReader._robots_sitemap_lines(raw.decode(errors="replace"))
+            if managed and len(targets) > _MAX_INDEXES:
+                limited = True
+            for target in targets[:_MAX_INDEXES]:
                 add(target, index=True)
             return
         elif _is_markdown_index(requested):
             # A leading section lets the reader handle flat lists as well as grouped indexes.
-            _, entries = reader.parse_llms_txt("## Pages\n" + raw.decode(), current)
+            _, entries, issues = reader._parse_index("## Pages\n" + raw.decode(), current, line_offset=-1)
+            if managed and issues:
+                report.warnings.append(f"{requested}: {issues[0]}")
             if not entries:
-                if depth or explicit_index:
+                if depth or explicit_index or managed:
                     report.warnings.append(f"No links found in {requested}")
                 return
             for entry in entries:
@@ -192,10 +259,12 @@ async def _discover(url: str, allowed_hosts: Optional[List[str]] = None, *, sing
                 raise ValueError("Unsupported XML response")
             sitemap = SitemapReader._parse_sitemap(raw)
             if not sitemap:
-                if depth or explicit_index:
+                if depth or explicit_index or managed:
                     report.warnings.append(f"Invalid sitemap at {requested}")
                 return
             is_index, locs = sitemap
+            if managed and not locs:
+                report.warnings.append(f"Empty sitemap at {requested}")
             for target in locs:
                 add(target, index=is_index)
                 if len(pages) >= _MAX_CANDIDATES or (is_index and limited):
@@ -204,16 +273,23 @@ async def _discover(url: str, allowed_hosts: Optional[List[str]] = None, *, sing
 
     while True:
         if not queue and not explicit_index:
-            if not pages:
+            if not pages or managed:
                 schedule(root + "/sitemap_index.xml", 0)
             # Versioned sitemaps sometimes list only the landing page.
             if not queue and pages.keys() <= seed_urls:
+                navigation.add(url)
                 schedule(url, 0)
         if not queue or len(pages) >= _MAX_CANDIDATES:
             break
         requested, depth = queue.popleft()
         try:
-            current, raw = await afetch_public_page(requested, max_bytes=_MAX_BYTES, deadline=10)
+            if budget is None:
+                current, raw = await afetch_public_page(requested, max_bytes=_MAX_BYTES, deadline=10)
+            else:
+                current, raw, mime = await _managed_fetch(requested, budget)
+                if requested not in navigation and mime == "text/html":
+                    unavailable.add(requested)
+                    continue
             # Parse and validate a whole index off-loop. Only one worker touches the queue at a time.
             await asyncio.to_thread(parse, raw)
         except PublicRedirectError as exc:
@@ -221,9 +297,13 @@ async def _discover(url: str, allowed_hosts: Optional[List[str]] = None, *, sing
             if str(exc) not in report.warnings:
                 report.warnings.append(str(exc))
         except Exception as exc:
-            if depth or explicit_index or _error(exc) != "HTTP 404":
+            if depth or explicit_index or (managed and requested in navigation) or _error(exc) != "HTTP 404":
                 report.warnings.append(f"Could not read {requested} ({_error(exc)})")
+            else:
+                unavailable.add(requested)
 
+    for missing in sorted(linked_indexes & unavailable):
+        report.warnings.append(f"Could not read linked index {missing}")
     if queue or limited or len(pages) >= _MAX_CANDIDATES:
         report.warnings.append("Discovery limit reached")
     # A directory can have indexed children without a landing page of its own.
@@ -236,7 +316,12 @@ async def _discover(url: str, allowed_hosts: Optional[List[str]] = None, *, sing
         rendered = _rendered_url(markdown)
         if rendered in pages:
             # The canonical ID drops trailing slashes and index.html. Fetch the advertised URL.
-            page.fallback_url = pages[rendered].fetch_url
+            paired = pages[rendered]
+            if managed and paired.fallback_url:
+                # Both /guide.md and /guide/index.md can describe the same rendered page.
+                pages.pop(markdown, None)
+                continue
+            page.fallback_url = paired.fetch_url
             pages.pop(markdown, None)
             pages[rendered] = page
         if page.fallback_url:
@@ -244,7 +329,7 @@ async def _discover(url: str, allowed_hosts: Optional[List[str]] = None, *, sing
     report.pages = list(pages.values())
     if not pages:
         report.warnings.append("No eligible pages found")
-    elif section_url and len(report.pages) == 1 and report.pages[0].url in seed_urls:
+    elif not managed and section_url and len(report.pages) == 1 and report.pages[0].url in seed_urls:
         report.warnings.append(
             f"Only this page was found. To discover the whole site, start at the site root ({root})."
         )

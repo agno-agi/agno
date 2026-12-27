@@ -54,7 +54,7 @@ def public_url(url: str):
     return parts
 
 
-async def _fetch(url: str, max_bytes: int) -> Tuple[str, bytes]:
+async def _fetch(url: str, max_bytes: int, *, managed: bool = False, markdown: bool = False) -> Tuple[str, bytes, str]:
     origin = public_url(url)
     current = url
     async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=10) as client:
@@ -67,6 +67,13 @@ async def _fetch(url: str, max_bytes: int) -> Tuple[str, bytes]:
                     f"{parts.scheme}://{host}" if re.fullmatch(r"[a-z0-9.-]{1,253}", host) else "another origin"
                 )
                 raise PublicRedirectError(f"This site redirects to {destination}. Use the final public URL directly.")
+            if managed:
+                from agno.knowledge.reader.utils.urls import canonical_page_url
+
+                if parts.query or "@" in parts.netloc or "\\" in current or len(current) > 2048:
+                    raise PublicFetchError("Invalid website redirect")
+                if canonical_page_url(current) != canonical_page_url(url):
+                    raise PublicRedirectError("Website redirected to a different page")
             addresses = await _resolve(parts.hostname, parts.port or (443 if parts.scheme == "https" else 80))
             ips = [str(item[4][0]) for item in addresses]
             if not ips or any(not ipaddress.ip_address(ip).is_global for ip in ips):
@@ -81,6 +88,7 @@ async def _fetch(url: str, max_bytes: int) -> Tuple[str, bytes]:
                 headers={
                     "Host": parts.netloc,
                     "Accept-Encoding": "identity",
+                    **({"Accept": "text/markdown, text/html;q=0.9"} if markdown else {}),
                     "User-Agent": "Agno/website-ingestion (+https://github.com/agno-agi/agno)",
                 },
                 extensions={"sni_hostname": parts.hostname},
@@ -99,13 +107,14 @@ async def _fetch(url: str, max_bytes: int) -> Tuple[str, bytes]:
                     if len(body) + len(chunk) > max_bytes:
                         raise PublicFetchError("Website Source exceeds the download limit")
                     body.extend(chunk)
-                return current, bytes(body)
+                return current, bytes(body), response.headers.get("content-type", "").partition(";")[0].lower()
     raise PublicFetchError("Website Source has too many redirects")
 
 
 async def afetch_public_page(url: str, max_bytes: int = 4 * 1024 * 1024, deadline: float = 30) -> Tuple[str, bytes]:
     """Bound DNS, redirects and streaming together, including slow trickle responses."""
-    return await asyncio.wait_for(_fetch(url, max_bytes), timeout=deadline)
+    final, body, _ = await asyncio.wait_for(_fetch(url, max_bytes), timeout=deadline)
+    return final, body
 
 
 def fetch_public_page(url: str, max_bytes: int = 4 * 1024 * 1024, deadline: float = 30) -> Tuple[str, bytes]:

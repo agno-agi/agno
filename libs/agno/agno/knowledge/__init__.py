@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from agno.knowledge.knowledge import Knowledge
     from agno.knowledge.page.search import SearchResultFormat
     from agno.knowledge.protocol import KnowledgeProtocol
+    from agno.knowledge.website import WebsiteKnowledge
 
 __all__ = [
     "DocsKnowledge",
@@ -22,6 +23,7 @@ __all__ = [
     "Knowledge",
     "KnowledgeProtocol",
     "SearchResultFormat",
+    "WebsiteKnowledge",
 ]
 
 _LAZY_ATTRS = {
@@ -30,6 +32,7 @@ _LAZY_ATTRS = {
     "IngestionReport": "agno.knowledge.ingestion",
     "Knowledge": "agno.knowledge.knowledge",
     "KnowledgeProtocol": "agno.knowledge.protocol",
+    "WebsiteKnowledge": "agno.knowledge.website",
     "SearchResultFormat": "agno.knowledge.page.search",
 }
 
