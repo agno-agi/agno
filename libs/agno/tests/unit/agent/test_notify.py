@@ -430,6 +430,16 @@ def test_decision_that_cannot_be_stored_is_still_told(mode, monkeypatch):
     assert seen == [RunStatus.error]
 
 
+@pytest.mark.parametrize("mode", ["sync", "async"])
+def test_a_notifier_that_edits_the_output_does_not_change_the_run(mode):
+    def shorten(run_output):
+        run_output.content = "short"
+
+    agent = make_agent("done", notify=shorten)
+    result = agent.run("hi") if mode == "sync" else asyncio.run(agent.arun("hi"))
+    assert result.content == "done"
+
+
 def test_notifiers_may_be_given_as_a_tuple():
     first, second = Recorder(), Recorder()
     run(make_agent("done", notify=(first, second)), "sync")

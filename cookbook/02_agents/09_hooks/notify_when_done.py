@@ -15,6 +15,7 @@ SLACK_CHANNEL (a channel the bot is in)
 from os import getenv
 
 from agno.agent import Agent
+from agno.db.sqlite import SqliteDb
 from agno.models.openai import OpenAIResponses
 from agno.notifiers.slack import SlackNotifier
 from agno.run.agent import RunOutput
@@ -37,6 +38,7 @@ def log_outcome(run_output: RunOutput, agent: Agent) -> None:
 agent = Agent(
     name="Research Agent",
     model=OpenAIResponses(id="gpt-5.6-luna"),
+    db=SqliteDb(db_file="tmp/agents.db"),
     instructions="Answer in three short bullet points.",
     notify=[slack, log_outcome],
 )

@@ -221,8 +221,10 @@ class Agent:
     # A Notifier picks its outcomes with `on`.
     # run() waits for them, and arun() for up to 10 seconds. Background runs, and AgentOS with run_hooks_in_background,
     # do not wait: a script that ends right after such a run calls await_background_runs() first.
+    # The wait counts toward a timeout the caller puts around arun().
     # A run on AgentOS's durable queue is told about per attempt, and not when the queue itself times it out.
-    # A team member is told about when its part ends, before the team's run is stored.
+    # A team member is told about when its part ends, before the team's run is stored, and a workflow step's agent
+    # each time the step tries it.
     notify: Optional[Union[Notifier, Callable[..., Any], Sequence[Union[Notifier, Callable[..., Any]]]]] = None
     # If True, run hooks as FastAPI background tasks (non-blocking). Set by AgentOS.
     _run_hooks_in_background: Optional[bool] = None

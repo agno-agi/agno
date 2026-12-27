@@ -4,6 +4,7 @@ A run can end on many paths, and one attempt can start a terminal write that fai
 attempt succeeds. So a terminal write records the end first and tells it only once it has landed:
 before the terminal event reaches a stream's consumer, who may resume or drop the run on seeing it.
 The run function's outermost `finally` covers what is left, such as a failure that could not be stored.
+A background run that fails before it reaches its run function is told only if that failure can be stored.
 """
 
 from __future__ import annotations
@@ -181,7 +182,8 @@ def tell_run_end(
         return
     end.pending, end.told = False, True
     try:
-        _send(agent, run_context, run_response, session, user_id)
+        # A copy, so a notifier that edits what it posts does not change what run() returns
+        _send(agent, run_context, copy(run_response), session, user_id)
     except KeyboardInterrupt as interrupt:
         # Raised once the run function is done: here it would mark the stored run as cancelled
         end.interrupt = interrupt
