@@ -120,6 +120,22 @@ def test_page_budget(kb, limit):
         kb.ingest(url=SITE, max_pages=limit)
 
 
+def test_async_only_gateway_rejected_before_discovery_or_model_selection(kb, site, vector_db):
+    pytest.importorskip("openai")
+    from agno.knowledge.embedder.openai import OpenAIEmbedder
+    from agno.knowledge.reader._website_ingest import _discover
+
+    vector_db.embedder = OpenAIEmbedder(async_client=AsyncMock())
+    with (
+        patch("agno.knowledge.reader._website_ingest._discover", wraps=_discover) as discover,
+        patch("agno.knowledge.ingestion._select", return_value=[]) as select,
+        pytest.raises(ValueError, match="aingest"),
+    ):
+        kb.ingest(url=SITE, max_pages=2, model="openai:gpt-6.1-terra")
+    discover.assert_not_called()
+    select.assert_not_called()
+
+
 def test_reject_managed_collections_before_discovery(kb):
     kb.page_store = object()
     with pytest.raises(ValueError, match="sync_pages"):
@@ -306,6 +322,23 @@ def test_provider_failure_stops_the_run_without_per_chunk_calls(kb, site, vector
     create.assert_awaited_once()
     assert len(create.await_args.kwargs["input"]) > 1
     client.close.assert_awaited_once()
+
+
+@pytest.mark.parametrize("status", [401, 429])
+def test_repeating_site_ingestion_recovers_after_provider_stop(kb, site, vector_db, status):
+    from agno.exceptions import EmbeddingError
+
+    options = dict(url=SITE, max_pages=3, instructions="teams knowledge")
+    error = EmbeddingError("Provider unavailable", status_code=status)
+    with patch.object(vector_db.embedder, "async_get_embedding_and_usage", side_effect=[([1.0, 0.0], None), error]):
+        first = kb.ingest(**options)
+    assert len(first.indexed) == 1 and len(first.failed) == 2
+    assert kb.get_content()[1] == 2  # The third page was never attempted.
+
+    retry = kb.ingest(**options)
+    assert retry.skipped == first.indexed
+    assert retry.indexed == list(first.failed)
+    assert not retry.failed and len(vector_db.writes) == 3
 
 
 def test_agentos_refresh_uses_the_indexed_source_and_owner(kb, site, vector_db):

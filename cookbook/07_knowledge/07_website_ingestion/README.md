@@ -83,7 +83,9 @@ The default fetcher connects directly to public HTTP(S) sites on standard ports.
 
 External extraction is optional. An explicit `page_fetcher=ParallelPageFetcher()` from `agno.knowledge.reader.page_fetcher` can send selected URLs to Parallel through its API or keyless MCP service. A custom fetcher controls its own requests, redirects and fallback behavior.
 
-To retry a failed import, pass the URL from `report.failed` with `max_pages=1`. Agno keeps the original download URL and citation even if the first download failed.
+If one page fails to download, retry its URL from `report.failed` with `max_pages=1`. Agno keeps the original download URL and citation.
+
+If authentication or a rate limit stops the run, fix the credentials or wait for the limit to reset, then **repeat the original ingestion call**. Agno skips unchanged pages and rediscovers pages it never attempted.
 
 Repeat the call to refresh the selected pages. A new selection may differ from the last one. To refresh a particular page, pass its URL from the report with `max_pages=1`. Each page has a stable identity scoped to the knowledge name and owner. Omit `user_id` for shared content. Use `scope="user"` on the toolkit for per-user writes. Keep the collection name and storage configuration stable.
 

@@ -205,32 +205,32 @@ async def _ingest(
                 if "Progress callback failed" not in report.warnings:
                     report.warnings.append("Progress callback failed")
 
-    progress("Discovering pages")
-    discovery = await _discover(url, allowed_hosts, single_page=max_pages == 1)
-    report.sources = discovery.sources
-    report.warnings.extend(discovery.warnings)
-    report.discovered = len(discovery.pages)
-    progress(f"Found {report.discovered:,} pages")
-    ranked = await asyncio.to_thread(_rank, discovery.pages, instructions or "", canonical_page_url(url))
-    selected = ranked[:max_pages]
-    if max_pages == 1:
-        report.selection = "single"
-    elif model is not None and ranked and (len(ranked) > max_pages or instructions):
-        selected = await _select(ranked, min(max_pages, len(ranked)), instructions or "", model, report)
-    # Two index entries may resolve to the same previously paired page.
-    unique: dict[str, Candidate] = {}
-    for page in selected:
-        try:
-            await resolve_page(knowledge, page, user_id, single_page=max_pages == 1 and page_fetcher is None)
-        except PageStorageError as exc:
-            report.failed[page.url] = str(exc)
-        if page.url not in unique or page.markdown_url:
-            unique[page.url] = page
-    report.selected = list(unique)
-    selected = [page for page in unique.values() if page.url not in report.failed]
-    progress(f"Selected {len(report.selected)} pages ({report.selection})")
-    fetched = await _extract(selected, allowed_hosts=allowed_hosts, page_fetcher=page_fetcher)
     async with page_embedder(knowledge, sync=sync) as embeddings:
+        progress("Discovering pages")
+        discovery = await _discover(url, allowed_hosts, single_page=max_pages == 1)
+        report.sources = discovery.sources
+        report.warnings.extend(discovery.warnings)
+        report.discovered = len(discovery.pages)
+        progress(f"Found {report.discovered:,} pages")
+        ranked = await asyncio.to_thread(_rank, discovery.pages, instructions or "", canonical_page_url(url))
+        selected = ranked[:max_pages]
+        if max_pages == 1:
+            report.selection = "single"
+        elif model is not None and ranked and (len(ranked) > max_pages or instructions):
+            selected = await _select(ranked, min(max_pages, len(ranked)), instructions or "", model, report)
+        # Two index entries may resolve to the same previously paired page.
+        unique: dict[str, Candidate] = {}
+        for page in selected:
+            try:
+                await resolve_page(knowledge, page, user_id, single_page=max_pages == 1 and page_fetcher is None)
+            except PageStorageError as exc:
+                report.failed[page.url] = str(exc)
+            if page.url not in unique or page.markdown_url:
+                unique[page.url] = page
+        report.selected = list(unique)
+        selected = [page for page in unique.values() if page.url not in report.failed]
+        progress(f"Selected {len(report.selected)} pages ({report.selection})")
+        fetched = await _extract(selected, allowed_hosts=allowed_hosts, page_fetcher=page_fetcher)
         provider_error = None
         for position, (page, result) in enumerate(zip(selected, fetched), 1):
             title = result.title or page.title
