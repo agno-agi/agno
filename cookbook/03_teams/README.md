@@ -1,40 +1,58 @@
-# Agent Teams
+# Teams
 
-Cookbooks for building multi-agent teams in Agno.
+[Plan a workshop](00_quickstart/basic_coordination.py) with a planner and a writer. The planner divides 45 minutes into activities. The writer turns that agenda into an invitation. Watch what the leader passes from one to the other.
 
-## Prerequisites
+Run from the repository root with an activated environment and `OPENAI_API_KEY` set. The leader and each member can make paid requests.
 
-- Load environment variables with `direnv allow` (for example `OPENAI_API_KEY`).
-- Use `.venvs/demo/bin/python` to run examples.
-- Some examples require external services (for example PostgreSQL, LanceDB, Infinity server, or AgentOS remote instances).
+```bash
+uv pip install -e libs/agno openai
+python cookbook/03_teams/00_quickstart/basic_coordination.py
+```
 
-## Directories
+To explore without a model key, [inspect model inheritance](13_run_control/model_inheritance.py) or [list the tools available to the leader](02_tools/async_toolkit_context.py).
 
-- `01_quickstart/` - Core team coordination patterns, including route/broadcast/tasks and nested teams.
-- `02_modes/` - Team execution modes (coordinate, route, broadcast, tasks) with examples for each.
-- `03_tools/` - Custom tools and tool hook patterns.
-- `04_structured_input_output/` - Structured input/output schemas, overrides, and streaming.
-- `05_knowledge/` - Team knowledge, filters, and custom retrievers.
-- `06_memory/` - Memory manager, agentic memory, and LearningMachine examples.
-- `07_session/` - Session persistence, options, summaries, and history search.
-- `08_streaming/` - Response streaming and event monitoring.
-- `09_context_management/` - Context filtering, introductions, and few-shot context.
-- `10_context_compression/` - Tool-result compression and compression manager usage.
-- `11_reasoning/` - Multi-purpose reasoning team patterns.
-- `12_learning/` - Team learning patterns (always, configured, entity memory, session planning, learned knowledge, decision log).
-- `13_hooks/` - Input pre-hooks, output post-hooks, and stream hooks.
-- `14_run_control/` - Cancellation, retries, model inheritance, remote teams, and background execution.
-- `15_distributed_rag/` - Multi-member distributed retrieval with PgVector/LanceDB/reranking.
-- `16_search_coordination/` - Coordinated RAG/search patterns across members.
-- `17_dependencies/` - Runtime dependencies in context, tools, and member flows.
-- `18_guardrails/` - Prompt-injection, moderation, and PII protections.
-- `19_multimodal/` - Audio, image, and video workflows.
-- `20_human_in_the_loop/` - Confirmation, external execution, and user-input-required flows.
-- `21_state/` - Shared session state across members and nested teams.
-- `22_metrics/` - Team/session/member metrics inspection.
-- `23_checkpointing/` - Checkpointing and crash recovery for team runs.
-- `23_remote_agents/` - Remote agents as team members.
-- `24_regenerate/` - Redo the last response of a team run.
-- `25_time_travel/` - Rewind a team run and resume from an earlier point.
-- `26_fork_session/` - Fork a whole team session into a new one.
-- `27_result_offloading/` - Member answers and large tool results stored as files, envelopes in the leader's transcript.
+## Choose a section
+
+### Build a team
+
+- [00_quickstart](00_quickstart/) — Build an invitation, route a question or gather advice from two clubs.
+- [01_modes](01_modes/) — Compare coordination, routing, broadcast and tasks.
+- [02_tools](02_tools/) — Give members different tools and trace their calls.
+- [03_structured_input_output](03_structured_input_output/) — Validate input, stream a result or get a typed answer.
+
+### Work with context and knowledge
+
+- [04_knowledge](04_knowledge/) — Search a shared collection, filter results and update a playbook.
+- [05_memory](05_memory/) — Decide when the team should save and retrieve memories.
+- [06_session](06_session/) — Compare shared and private history, persistence and session search.
+- [07_streaming](07_streaming/) — Follow the leader’s answer and individual member events.
+- [08_context_management](08_context_management/) — Choose what each member sees and summarize older turns.
+- [09_context_compression](09_context_compression/) — Compress long tool results before sending them to the leader.
+- [10_reasoning](10_reasoning/) — Combine a policy lookup and a calculation to budget a workshop.
+- [11_learning](11_learning/) — Carry decisions, plans and preferences across conversations.
+
+### Control execution and retrieval
+
+- [12_hooks](12_hooks/) — Check inputs and outputs or observe a stream.
+- [13_run_control](13_run_control/) — Inspect inherited models, cache replies, retry and cancel runs.
+- [14_distributed_rag](14_distributed_rag/) — Split retrieval across members and compare ranked results.
+- [15_search_coordination](15_search_coordination/) — Coordinate searches across different sources.
+- [16_dependencies](16_dependencies/) — Pass runtime values to the leader, members and tools.
+- [17_fallback_models](17_fallback_models/) — Choose backup models for different provider errors.
+
+### Handle user input and inspect results
+
+- [18_guardrails](18_guardrails/) — Check messages for sensitive information and prompt injection.
+- [19_multimodal](19_multimodal/) — Give members audio, images and video.
+- [20_human_in_the_loop](20_human_in_the_loop/) — Pause for approval, information or an external action.
+- [21_state](21_state/) — Share session state across members and nested teams.
+- [22_metrics](22_metrics/) — Compare usage across a run, its members and a session.
+
+### Recover and revisit runs
+
+- [23_checkpointing](23_checkpointing/) — Recover a run after a crash or an interrupted tool call.
+- [24_remote_agents](24_remote_agents/) — Delegate part of a task to an agent on another server.
+- [25_regenerate](25_regenerate/) — Ask for a new answer to the last question.
+- [26_time_travel](26_time_travel/) — Resume a run from an earlier point or try a different path.
+- [27_fork_session](27_fork_session/) — Branch a conversation while keeping the original intact.
+- [28_result_offloading](28_result_offloading/) — Store long replies outside the leader’s conversation.

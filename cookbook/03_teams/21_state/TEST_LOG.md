@@ -1,5 +1,11 @@
 # Test log
 
+## 27 December 2026 · Offline replay
+
+**PASS** · All 5 scripts in this section passed offline checks.
+
+The checks used temporary state and simulated responses where needed. Live services and model choices remain unverified.
+
 ## 25 December 2026 · Team guide checks
 
 Development and demo interpreters imported each listed script in a fresh process without credentials, stdout or working-directory changes. Offline runs used isolated data and scripted replies with network access blocked. Live service behavior, model decisions and token usage remain unverified.

@@ -616,7 +616,7 @@
     "cookbook/02_agents/13_advanced/background_execution_structured.py",
     "cookbook/02_agents/13_advanced/background_streaming_resume.py",
     "cookbook/02_agents/13_advanced/redis_event_stream_resume.py",
-    "cookbook/03_teams/14_run_control/background_execution.py",
+    "cookbook/03_teams/13_run_control/background_execution.py",
     "cookbook/04_workflows/06_advanced_concepts/background_execution/background_poll.py"
   ],
   "cli/connect": [
@@ -625,8 +625,8 @@
   "compression/overview": [
     "cookbook/02_agents/13_advanced/advanced_compression.py",
     "cookbook/02_agents/13_advanced/tool_call_compression.py",
-    "cookbook/03_teams/10_context_compression/tool_call_compression.py",
-    "cookbook/03_teams/10_context_compression/tool_call_compression_with_manager.py"
+    "cookbook/03_teams/09_context_compression/tool_call_compression.py",
+    "cookbook/03_teams/09_context_compression/tool_call_compression_with_manager.py"
   ],
   "compression/token-counting": [
     "cookbook/02_agents/02_context_management/count_tokens.py"
@@ -678,21 +678,21 @@
     "cookbook/02_agents/02_context_management/support_context.py"
   ],
   "context/team/filter-tool-calls-from-history": [
-    "cookbook/03_teams/09_context_management/filter_tool_calls_from_history.py"
+    "cookbook/03_teams/08_context_management/filter_tool_calls_from_history.py"
   ],
   "context/team/overview": [
-    "cookbook/03_teams/02_modes/coordinate/02_with_tools.py",
-    "cookbook/03_teams/09_context_management/additional_context.py",
-    "cookbook/03_teams/09_context_management/custom_system_message.py",
-    "cookbook/03_teams/09_context_management/few_shot_learning.py",
-    "cookbook/03_teams/09_context_management/filter_tool_calls_from_history.py",
-    "cookbook/03_teams/17_dependencies/dependencies_to_members.py"
+    "cookbook/03_teams/01_modes/coordinate/with_tools.py",
+    "cookbook/03_teams/08_context_management/additional_context.py",
+    "cookbook/03_teams/08_context_management/custom_system_message.py",
+    "cookbook/03_teams/08_context_management/few_shot_learning.py",
+    "cookbook/03_teams/08_context_management/filter_tool_calls_from_history.py",
+    "cookbook/03_teams/16_dependencies/dependencies_to_members.py"
   ],
   "custom-logging": [
     "cookbook/02_agents/13_advanced/custom_logging.py"
   ],
   "database/chat-history": [
-    "cookbook/03_teams/01_quickstart/04_respond_directly_with_history.py",
+    "cookbook/03_teams/06_session/route_with_history.py",
     "cookbook/10_storage/sqlite/sqlite_for_agent.py"
   ],
   "database/overview": [
@@ -951,21 +951,21 @@
     "cookbook/02_agents/14_dependencies/dependencies.py"
   ],
   "dependencies/team/access-dependencies-in-tool": [
-    "cookbook/03_teams/17_dependencies/dependencies_in_tools.py"
+    "cookbook/03_teams/16_dependencies/dependencies_in_tools.py"
   ],
   "dependencies/team/add-dependencies-run": [
-    "cookbook/03_teams/17_dependencies/dependencies_to_members.py"
+    "cookbook/03_teams/16_dependencies/dependencies_to_members.py"
   ],
   "dependencies/team/add-dependencies-to-context": [
-    "cookbook/03_teams/17_dependencies/dependencies_to_members.py"
+    "cookbook/03_teams/16_dependencies/dependencies_to_members.py"
   ],
   "dependencies/team/overview": [
-    "cookbook/03_teams/17_dependencies/dependencies_in_context.py",
-    "cookbook/03_teams/17_dependencies/dependencies_in_tools.py",
-    "cookbook/03_teams/17_dependencies/dependencies_to_members.py"
+    "cookbook/03_teams/16_dependencies/dependencies_in_context.py",
+    "cookbook/03_teams/16_dependencies/dependencies_in_tools.py",
+    "cookbook/03_teams/16_dependencies/dependencies_to_members.py"
   ],
   "dependencies/team/reference-dependencies": [
-    "cookbook/03_teams/17_dependencies/dependencies_in_context.py"
+    "cookbook/03_teams/16_dependencies/dependencies_in_context.py"
   ],
   "evals/accuracy/overview": [
     "cookbook/20_evals/accuracy/accuracy_9_11_bigger_or_9_99.py",
@@ -1281,19 +1281,19 @@
     "cookbook/02_agents/04_state_and_session/persistent_session.py"
   ],
   "history/team/history-of-members": [
-    "cookbook/03_teams/01_quickstart/06_history_of_members.py"
+    "cookbook/03_teams/06_session/member_history.py"
   ],
   "history/team/overview": [
-    "cookbook/03_teams/07_session/persistent_session.py"
+    "cookbook/03_teams/06_session/persistent_session.py"
   ],
   "history/team/respond-directly-with-history": [
-    "cookbook/03_teams/01_quickstart/04_respond_directly_with_history.py"
+    "cookbook/03_teams/06_session/route_with_history.py"
   ],
   "history/team/share-member-interactions": [
-    "cookbook/03_teams/01_quickstart/07_share_member_interactions.py"
+    "cookbook/03_teams/08_context_management/share_member_interactions.py"
   ],
   "history/team/team-history": [
-    "cookbook/03_teams/01_quickstart/05_team_history.py"
+    "cookbook/03_teams/06_session/team_history.py"
   ],
   "history/workflow/enable-history-for-step": [
     "cookbook/04_workflows/06_advanced_concepts/history/step_history.py"
@@ -1396,7 +1396,7 @@
   ],
   "hooks/overview": [
     "cookbook/02_agents/08_hooks/input_transformation_pre_hook.py",
-    "cookbook/03_teams/13_hooks/post_hook_output.py"
+    "cookbook/03_teams/12_hooks/post_hook_output.py"
   ],
   "hooks/usage/agent/input-transformation-pre-hook": [
     "cookbook/02_agents/08_hooks/input_transformation_pre_hook.py"
@@ -1411,16 +1411,16 @@
     "cookbook/02_agents/08_hooks/post_hook_output.py"
   ],
   "hooks/usage/team/input-transformation-pre-hook": [
-    "cookbook/03_teams/13_hooks/pre_hook_input.py"
+    "cookbook/03_teams/12_hooks/pre_hook_input.py"
   ],
   "hooks/usage/team/input-validation-pre-hook": [
-    "cookbook/03_teams/13_hooks/pre_hook_input.py"
+    "cookbook/03_teams/12_hooks/pre_hook_input.py"
   ],
   "hooks/usage/team/output-transformation-post-hook": [
-    "cookbook/03_teams/13_hooks/post_hook_output.py"
+    "cookbook/03_teams/12_hooks/post_hook_output.py"
   ],
   "hooks/usage/team/output-validation-post-hook": [
-    "cookbook/03_teams/13_hooks/post_hook_output.py"
+    "cookbook/03_teams/12_hooks/post_hook_output.py"
   ],
   "input-output/multimodal": [
     "cookbook/02_agents/11_multimodal/audio_input_output.py",
@@ -1442,9 +1442,9 @@
     "cookbook/02_agents/01_input_output/input_schema.py"
   ],
   "input-output/structured-input/team": [
-    "cookbook/03_teams/04_structured_input_output/input_formats.py",
-    "cookbook/03_teams/04_structured_input_output/input_schema.py",
-    "cookbook/03_teams/04_structured_input_output/pydantic_input.py"
+    "cookbook/03_teams/03_structured_input_output/input_formats.py",
+    "cookbook/03_teams/03_structured_input_output/input_schema.py",
+    "cookbook/03_teams/03_structured_input_output/pydantic_input.py"
   ],
   "input-output/structured-output/agent": [
     "cookbook/02_agents/01_input_output/output_schema.py",
@@ -1452,11 +1452,11 @@
     "cookbook/99_docs/agents/stock_quote.py"
   ],
   "input-output/structured-output/team": [
-    "cookbook/03_teams/02_modes/coordinate/03_structured_output.py",
-    "cookbook/03_teams/04_structured_input_output/json_schema_output.py",
-    "cookbook/03_teams/04_structured_input_output/output_schema_override.py",
-    "cookbook/03_teams/04_structured_input_output/pydantic_output.py",
-    "cookbook/03_teams/04_structured_input_output/structured_output_streaming.py"
+    "cookbook/03_teams/01_modes/coordinate/structured_output.py",
+    "cookbook/03_teams/03_structured_input_output/json_schema_output.py",
+    "cookbook/03_teams/03_structured_input_output/output_schema_override.py",
+    "cookbook/03_teams/03_structured_input_output/pydantic_output.py",
+    "cookbook/03_teams/03_structured_input_output/structured_output_streaming.py"
   ],
   "integrations/discord/overview": [
     "cookbook/92_integrations/discord/basic.py"
@@ -1677,16 +1677,16 @@
     "cookbook/11_knowledge/01_getting_started/04_gemini_knowledge.py"
   ],
   "knowledge/teams/distributed-rag-lancedb": [
-    "cookbook/03_teams/15_distributed_rag/02_distributed_rag_lancedb.py"
+    "cookbook/03_teams/14_distributed_rag/distributed_rag_lancedb.py"
   ],
   "knowledge/teams/distributed-rag-pgvector": [
-    "cookbook/03_teams/15_distributed_rag/01_distributed_rag_pgvector.py"
+    "cookbook/03_teams/14_distributed_rag/distributed_rag_pgvector.py"
   ],
   "knowledge/teams/overview": [
     "cookbook/99_docs/teams/knowledge_overview.py"
   ],
   "knowledge/teams/team-with-knowledge": [
-    "cookbook/03_teams/05_knowledge/01_team_with_knowledge.py"
+    "cookbook/03_teams/04_knowledge/team_with_knowledge.py"
   ],
   "knowledge/vector-stores/azure_cosmos_mongodb/overview": [
     "cookbook/11_knowledge/05_integrations/vector_dbs/25_cosmos_mongodb.py"
@@ -1973,14 +1973,14 @@
     "cookbook/14_memory/memory_manager/01_standalone_memory.py"
   ],
   "memory/team/overview": [
-    "cookbook/03_teams/06_memory/01_team_with_memory_manager.py",
-    "cookbook/03_teams/06_memory/02_team_with_agentic_memory.py"
+    "cookbook/03_teams/05_memory/team_with_memory_manager.py",
+    "cookbook/03_teams/05_memory/team_with_agentic_memory.py"
   ],
   "memory/team/team-with-agentic-memory": [
-    "cookbook/03_teams/06_memory/02_team_with_agentic_memory.py"
+    "cookbook/03_teams/05_memory/team_with_agentic_memory.py"
   ],
   "memory/team/team-with-memory-manager": [
-    "cookbook/03_teams/06_memory/01_team_with_memory_manager.py"
+    "cookbook/03_teams/05_memory/team_with_memory_manager.py"
   ],
   "memory/working-with-memories/custom-memory-instructions": [
     "cookbook/14_memory/memory_manager/03_custom_memory_instructions.py"
@@ -3850,7 +3850,7 @@
     "cookbook/05_agent_os/04_run_lifecycle/cancel_run.py"
   ],
   "run-cancellation/team-cancel-run": [
-    "cookbook/03_teams/14_run_control/cancel_run.py"
+    "cookbook/03_teams/13_run_control/cancel_run.py"
   ],
   "run-cancellation/workflow-cancel-run": [
     "cookbook/04_workflows/06_advanced_concepts/run_control/cancel_run.py"
@@ -3869,14 +3869,14 @@
   ],
   "sessions/history-management": [
     "cookbook/02_agents/04_state_and_session/persistent_session.py",
-    "cookbook/03_teams/07_session/persistent_session.py"
+    "cookbook/03_teams/06_session/persistent_session.py"
   ],
   "sessions/metrics/agent": [
     "cookbook/02_agents/13_advanced/metrics.py",
     "cookbook/02_agents/13_advanced/session_metrics.py"
   ],
   "sessions/metrics/team": [
-    "cookbook/03_teams/22_metrics/01_team_metrics.py"
+    "cookbook/03_teams/22_metrics/team_metrics.py"
   ],
   "sessions/metrics/usage/agent-extra-metrics": [
     "cookbook/02_agents/13_advanced/metrics.py"
@@ -3885,7 +3885,7 @@
     "cookbook/02_agents/13_advanced/tool_call_metrics.py"
   ],
   "sessions/metrics/usage/team-metrics": [
-    "cookbook/03_teams/22_metrics/04_team_tool_metrics.py"
+    "cookbook/03_teams/22_metrics/team_tool_metrics.py"
   ],
   "sessions/metrics/workflow": [
     "cookbook/04_workflows/01_basic_workflows/01_sequence_of_steps/workflow_with_session_metrics.py"
@@ -3913,11 +3913,11 @@
   ],
   "sessions/session-management": [
     "cookbook/02_agents/04_state_and_session/session_options.py",
-    "cookbook/03_teams/07_session/session_options.py"
+    "cookbook/03_teams/06_session/session_options.py"
   ],
   "sessions/session-summaries": [
     "cookbook/02_agents/04_state_and_session/session_summary.py",
-    "cookbook/03_teams/07_session/session_summary.py"
+    "cookbook/03_teams/06_session/session_summary.py"
   ],
   "sessions/workflow-sessions": [
     "cookbook/04_workflows/06_advanced_concepts/history/weekly_meals.py",
@@ -4005,38 +4005,38 @@
   ],
   "teams/building-teams": [
     "cookbook/02_agents/03_tools/team_callable_members.py",
-    "cookbook/03_teams/02_modes/coordinate/02_with_tools.py"
+    "cookbook/03_teams/01_modes/coordinate/with_tools.py"
   ],
   "teams/debugging-teams": [
     "cookbook/99_docs/teams/debug_team.py"
   ],
   "teams/delegation": [
-    "cookbook/03_teams/02_modes/broadcast/01_basic.py",
-    "cookbook/03_teams/02_modes/broadcast/03_research_sweep.py",
-    "cookbook/03_teams/02_modes/coordinate/02_with_tools.py",
-    "cookbook/03_teams/02_modes/route/01_basic.py",
-    "cookbook/03_teams/02_modes/tasks/01_basic.py"
+    "cookbook/03_teams/01_modes/broadcast/customer_feedback.py",
+    "cookbook/03_teams/01_modes/broadcast/research_sweep.py",
+    "cookbook/03_teams/01_modes/coordinate/with_tools.py",
+    "cookbook/03_teams/01_modes/route/language_router.py",
+    "cookbook/03_teams/01_modes/tasks/edit_an_article.py"
   ],
   "teams/overview": [
-    "cookbook/03_teams/01_quickstart/broadcast_mode.py",
-    "cookbook/03_teams/01_quickstart/nested_teams.py"
+    "cookbook/03_teams/01_modes/broadcast/review_undo_send.py",
+    "cookbook/03_teams/01_modes/coordinate/nested_teams.py"
   ],
   "teams/running-teams": [
-    "cookbook/03_teams/02_modes/coordinate/02_with_tools.py",
-    "cookbook/03_teams/02_modes/tasks/10_multi_run_session.py",
-    "cookbook/03_teams/02_modes/tasks/11_streaming_events.py",
-    "cookbook/03_teams/08_streaming/team_events.py",
-    "cookbook/03_teams/08_streaming/team_streaming.py"
+    "cookbook/03_teams/01_modes/coordinate/with_tools.py",
+    "cookbook/03_teams/01_modes/tasks/multi_run_session.py",
+    "cookbook/03_teams/01_modes/tasks/streaming_events.py",
+    "cookbook/03_teams/07_streaming/team_events.py",
+    "cookbook/03_teams/07_streaming/team_streaming.py"
   ],
   "teams/usage/basic-team": [
-    "cookbook/03_teams/02_modes/coordinate/02_with_tools.py"
+    "cookbook/03_teams/01_modes/coordinate/with_tools.py"
   ],
   "teams/usage/respond-directly": [
-    "cookbook/03_teams/02_modes/route/01_basic.py"
+    "cookbook/03_teams/01_modes/route/language_router.py"
   ],
   "teams/usage/streaming": [
-    "cookbook/03_teams/02_modes/coordinate/02_with_tools.py",
-    "cookbook/03_teams/08_streaming/team_streaming.py"
+    "cookbook/03_teams/01_modes/coordinate/with_tools.py",
+    "cookbook/03_teams/07_streaming/team_streaming.py"
   ],
   "teams/usage/team-with-followup-suggestions": [
     "cookbook/99_docs/teams/followup_suggestions.py"
@@ -4342,13 +4342,13 @@
     "cookbook/91_tools/trafilatura_tools.py"
   ],
   "tools/usage/async-team-with-tools": [
-    "cookbook/03_teams/03_tools/async_tools.py"
+    "cookbook/03_teams/02_tools/async_tools.py"
   ],
   "tools/usage/team-with-custom-tools": [
-    "cookbook/03_teams/03_tools/custom_tools.py"
+    "cookbook/03_teams/02_tools/custom_tools.py"
   ],
   "tools/usage/team-with-tool-hooks": [
-    "cookbook/03_teams/03_tools/tool_hooks.py"
+    "cookbook/03_teams/02_tools/tool_hooks.py"
   ],
   "tracing/basic-setup": [
     "cookbook/05_agent_os/13_observability/read_traces.py",

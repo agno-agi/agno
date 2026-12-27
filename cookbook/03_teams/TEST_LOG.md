@@ -1,7 +1,19 @@
-# Test Log: cookbook/03_teams
+# Teams test log
 
+## 27 December 2026 · Chapter review
 
-### 01_quickstart/01_basic_coordination.py
+- **PASS** · All 170 Python files imported in separate processes with credentials removed and external requests blocked. The [chapter guide](README.md) links all 29 sections. Each script appears in its own section guide.
+- **PASS** · Offline behavior checks covered 134 scripts. These included all three [starter examples](00_quickstart/TEST_LOG.md), all four [modes](01_modes/TEST_LOG.md), structured input and output, sharing history, tool calls, approval decisions and error handling. The Fal example separately passed the missing-key check.
+- **PASS** · Verified [checkpoint recovery](23_checkpointing/TEST_LOG.md) with SQLite and a worker process. Checked the API in process and the [remote member](24_remote_agents/TEST_LOG.md) over loopback. The local retrieval checks used temporary LanceDB data, scripted embeddings and substitutes for PostgreSQL operations.
+- **PASS** · Formatting, lint, cookbook patterns, local paths and the pinned documentation index.
+
+The remaining 35 scripts had import and static checks only in this pass. No paid provider requests were made. Live services, latency, model choices and interactive terminal behavior still need separate checks. For live testing, use disposable databases and fictional inputs. Human review examples can pause for input. Some hooks print output only in their callbacks.
+
+## Earlier results
+
+The entries below describe earlier versions and include checks against previous formatting conventions.
+
+### 00_quickstart/basic_coordination.py
 
 **Status:** FAIL
 
@@ -11,115 +23,115 @@
 
 ---
 
-### 01_quickstart/02_respond_directly_router_team.py
+### 00_quickstart/route_to_specialist.py
 
 **Status:** PASS
 
-**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/01_quickstart/02_respond_directly_router_team.py`.
+**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/00_quickstart/route_to_specialist.py`.
 
 **Result:** Executed successfully.
 
 ---
 
-### 01_quickstart/03_delegate_to_all_members.py
+### 00_quickstart/delegate_to_all_members.py
 
 **Status:** PASS
 
-**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/01_quickstart/03_delegate_to_all_members.py`.
+**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/00_quickstart/delegate_to_all_members.py`.
 
 **Result:** Executed successfully.
 
 ---
 
-### 01_quickstart/04_respond_directly_with_history.py
+### 06_session/route_with_history.py
 
 **Status:** PASS
 
-**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/01_quickstart/04_respond_directly_with_history.py`.
+**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/06_session/route_with_history.py`.
 
 **Result:** Executed successfully.
 
 ---
 
-### 01_quickstart/05_team_history.py
+### 06_session/team_history.py
 
 **Status:** FAIL
 
 **Description:** Validation issue: runtime
 
 **Result:** Run: Traceback (most recent call last):
-  File "/Users/ab/conductor/workspaces/agno/tallinn/cookbook/03_teams/01_quickstart/05_team_history.py", line 33, in <module>
+  File "/Users/ab/conductor/workspaces/agno/tallinn/cookbook/03_teams/06_session/team_history.py", line 33, in <module>
     multi_lingual_q_and_a_team = Team(
                                  ^^^^^
 TypeError: Team.__init__() got an unexpected keyword argument 'pass_user_input_to_members'
 
 ---
 
-### 01_quickstart/06_history_of_members.py
+### 06_session/member_history.py
 
 **Status:** PASS
 
-**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/01_quickstart/06_history_of_members.py`.
+**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/06_session/member_history.py`.
 
 **Result:** Executed successfully.
 
 ---
 
-### 01_quickstart/07_share_member_interactions.py
+### 08_context_management/share_member_interactions.py
 
 **Status:** PASS
 
-**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/01_quickstart/07_share_member_interactions.py`.
+**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/08_context_management/share_member_interactions.py`.
 
 **Result:** Executed successfully.
 
 ---
 
-### 01_quickstart/08_concurrent_member_agents.py
+### 01_modes/broadcast/concurrent_member_agents.py
 
 **Status:** PASS
 
-**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/01_quickstart/08_concurrent_member_agents.py`.
+**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/01_modes/broadcast/concurrent_member_agents.py`.
 
 **Result:** Executed successfully.
 
 ---
 
-### 01_quickstart/09_caching.py
+### 13_run_control/response_caching.py
 
 **Status:** PASS
 
-**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/01_quickstart/09_caching.py`.
+**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/13_run_control/response_caching.py`.
 
 **Result:** Executed successfully.
 
 ---
 
-### 01_quickstart/broadcast_mode.py
+### 01_modes/broadcast/review_undo_send.py
 
 **Status:** PASS
 
-**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/01_quickstart/broadcast_mode.py`.
+**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/01_modes/broadcast/review_undo_send.py`.
 
 **Result:** Executed successfully.
 
 ---
 
-### 01_quickstart/nested_teams.py
+### 01_modes/coordinate/nested_teams.py
 
 **Status:** PASS
 
-**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/01_quickstart/nested_teams.py`.
+**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/01_modes/coordinate/nested_teams.py`.
 
 **Result:** Executed successfully.
 
 ---
 
-### 01_quickstart/task_mode.py
+### 01_modes/tasks/plan_and_test.py
 
 **Status:** PASS
 
-**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/01_quickstart/task_mode.py`.
+**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/01_modes/tasks/plan_and_test.py`.
 
 **Result:** Executed successfully.
 
@@ -129,7 +141,7 @@ TypeError: Team.__init__() got an unexpected keyword argument 'pass_user_input_t
 
 **Status:** PASS
 
-**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/10_context_compression/tool_call_compression.py`.
+**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/09_context_compression/tool_call_compression.py`.
 
 **Result:** Executed successfully.
 
@@ -139,7 +151,7 @@ TypeError: Team.__init__() got an unexpected keyword argument 'pass_user_input_t
 
 **Status:** PASS
 
-**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/10_context_compression/tool_call_compression_with_manager.py`.
+**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/09_context_compression/tool_call_compression_with_manager.py`.
 
 **Result:** Executed successfully.
 
@@ -149,7 +161,7 @@ TypeError: Team.__init__() got an unexpected keyword argument 'pass_user_input_t
 
 **Status:** PASS
 
-**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/09_context_management/additional_context.py`.
+**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/08_context_management/additional_context.py`.
 
 **Result:** Executed successfully.
 
@@ -159,7 +171,7 @@ TypeError: Team.__init__() got an unexpected keyword argument 'pass_user_input_t
 
 **Status:** PASS
 
-**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/09_context_management/custom_system_message.py`.
+**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/08_context_management/custom_system_message.py`.
 
 **Result:** Executed successfully.
 
@@ -169,7 +181,7 @@ TypeError: Team.__init__() got an unexpected keyword argument 'pass_user_input_t
 
 **Status:** PASS
 
-**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/09_context_management/few_shot_learning.py`.
+**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/08_context_management/few_shot_learning.py`.
 
 **Result:** Executed successfully.
 
@@ -179,7 +191,7 @@ TypeError: Team.__init__() got an unexpected keyword argument 'pass_user_input_t
 
 **Status:** PASS
 
-**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/09_context_management/filter_tool_calls_from_history.py`.
+**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/08_context_management/filter_tool_calls_from_history.py`.
 
 **Result:** Executed successfully.
 
@@ -189,7 +201,7 @@ TypeError: Team.__init__() got an unexpected keyword argument 'pass_user_input_t
 
 **Status:** PASS
 
-**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/09_context_management/introduction.py`.
+**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/08_context_management/introduction.py`.
 
 **Result:** Executed successfully.
 
@@ -199,7 +211,7 @@ TypeError: Team.__init__() got an unexpected keyword argument 'pass_user_input_t
 
 **Status:** PASS
 
-**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/09_context_management/location_context.py`.
+**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/08_context_management/location_context.py`.
 
 **Result:** Executed successfully.
 
@@ -209,7 +221,7 @@ TypeError: Team.__init__() got an unexpected keyword argument 'pass_user_input_t
 
 **Status:** PASS
 
-**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/17_dependencies/dependencies_in_context.py`.
+**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/16_dependencies/dependencies_in_context.py`.
 
 **Result:** Executed successfully.
 
@@ -219,7 +231,7 @@ TypeError: Team.__init__() got an unexpected keyword argument 'pass_user_input_t
 
 **Status:** PASS
 
-**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/17_dependencies/dependencies_in_tools.py`.
+**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/16_dependencies/dependencies_in_tools.py`.
 
 **Result:** Executed successfully.
 
@@ -229,7 +241,7 @@ TypeError: Team.__init__() got an unexpected keyword argument 'pass_user_input_t
 
 **Status:** PASS
 
-**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/17_dependencies/dependencies_to_members.py`.
+**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/16_dependencies/dependencies_to_members.py`.
 
 **Result:** Executed successfully.
 
@@ -239,7 +251,7 @@ TypeError: Team.__init__() got an unexpected keyword argument 'pass_user_input_t
 
 **Status:** PASS
 
-**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/15_distributed_rag/01_distributed_rag_pgvector.py`.
+**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/14_distributed_rag/distributed_rag_pgvector.py`.
 
 **Result:** Executed successfully.
 
@@ -260,7 +272,7 @@ ModuleNotFoundError: No module named 'tantivy'
 During handling of the above exception, another exception occurred:
 
 Traceback (most recent call last):
-  File "/Users/ab/conductor/workspaces/agno/tallinn/cookbook/03_teams/15_distributed_rag/02_distributed_rag_lancedb.py", line 30, in <module>
+  File "/Users/ab/conductor/workspaces/agno/tallinn/cookbook/03_teams/14_distributed_rag/distributed_rag_lancedb.py", line 30, in <module>
     vector_db=LanceDb(
               ^^^^^^^^
   File "/Users/ab/conductor/workspaces/agno/tallinn/libs/agno/agno/vectordb/lancedb/lance_db.py", line 170, in __init__
@@ -284,7 +296,7 @@ ModuleNotFoundError: No module named 'tantivy'
 During handling of the above exception, another exception occurred:
 
 Traceback (most recent call last):
-  File "/Users/ab/conductor/workspaces/agno/tallinn/cookbook/03_teams/15_distributed_rag/03_distributed_rag_with_reranking.py", line 23, in <module>
+  File "/Users/ab/conductor/workspaces/agno/tallinn/cookbook/03_teams/14_distributed_rag/distributed_rag_with_reranking.py", line 23, in <module>
     vector_db=LanceDb(
               ^^^^^^^^
   File "/Users/ab/conductor/workspaces/agno/tallinn/libs/agno/agno/vectordb/lancedb/lance_db.py", line 170, in __init__
@@ -347,7 +359,7 @@ ImportError: Please install tantivy-py `pip install tantivy` to use the full tex
 
 **Status:** PASS
 
-**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/13_hooks/stream_hook.py`.
+**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/12_hooks/stream_hook.py`.
 
 **Result:** Executed successfully.
 
@@ -488,7 +500,7 @@ ModuleNotFoundError: No module named 'tantivy'
 During handling of the above exception, another exception occurred:
 
 Traceback (most recent call last):
-  File "/Users/ab/conductor/workspaces/agno/tallinn/cookbook/03_teams/05_knowledge/01_team_with_knowledge.py", line 26, in <module>
+  File "/Users/ab/conductor/workspaces/agno/tallinn/cookbook/03_teams/04_knowledge/team_with_knowledge.py", line 26, in <module>
     vector_db=LanceDb(
               ^^^^^^^^
   File "/Users/ab/conductor/workspaces/agno/tallinn/libs/agno/agno/vectordb/lancedb/lance_db.py", line 170, in __init__
@@ -521,7 +533,7 @@ ImportError: Please install tantivy-py `pip install tantivy` to use the full tex
 
 **Status:** PASS
 
-**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/05_knowledge/04_team_with_custom_retriever.py`.
+**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/04_knowledge/team_with_custom_retriever.py`.
 
 **Result:** Executed successfully.
 
@@ -531,7 +543,7 @@ ImportError: Please install tantivy-py `pip install tantivy` to use the full tex
 
 **Status:** PASS
 
-**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/05_knowledge/05_team_update_knowledge.py`.
+**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/04_knowledge/team_update_knowledge.py`.
 
 **Result:** Executed successfully.
 
@@ -601,7 +613,7 @@ ImportError: Please install tantivy-py `pip install tantivy` to use the full tex
 
 **Status:** PASS
 
-**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/06_memory/01_team_with_memory_manager.py`.
+**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/05_memory/team_with_memory_manager.py`.
 
 **Result:** Executed successfully.
 
@@ -611,7 +623,7 @@ ImportError: Please install tantivy-py `pip install tantivy` to use the full tex
 
 **Status:** PASS
 
-**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/06_memory/02_team_with_agentic_memory.py`.
+**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/05_memory/team_with_agentic_memory.py`.
 
 **Result:** Executed successfully.
 
@@ -621,7 +633,7 @@ ImportError: Please install tantivy-py `pip install tantivy` to use the full tex
 
 **Status:** PASS
 
-**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/06_memory/03_memories_in_context.py`.
+**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/05_memory/memories_in_context.py`.
 
 **Result:** Executed successfully.
 
@@ -631,7 +643,7 @@ ImportError: Please install tantivy-py `pip install tantivy` to use the full tex
 
 **Status:** PASS
 
-**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/06_memory/learning_machine.py`.
+**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/05_memory/learning_machine.py`.
 
 **Result:** Executed successfully.
 
@@ -641,7 +653,7 @@ ImportError: Please install tantivy-py `pip install tantivy` to use the full tex
 
 **Status:** PASS
 
-**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/22_metrics/01_team_metrics.py`.
+**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/22_metrics/team_metrics.py`.
 
 **Result:** Executed successfully.
 
@@ -957,7 +969,7 @@ ModuleNotFoundError: No module named 'e2b_code_interpreter'
 During handling of the above exception, another exception occurred:
 
 Traceback (most recent call last):
-  File "/Users/ab/conductor/workspaces/agno/tallinn/cookbook/03_teams/11_reasoning/reasoning_multi_purpose_team.py", line 18, in <module>
+  File "/Users/ab/conductor/workspaces/agno/tallinn/cookbook/03_teams/10_reasoning/reasoning_multi_purpose_team.py", line 18, in <module>
     from agno.tools.e2b import E2BTools
   File "/Users/ab/conductor/workspaces/agno/tallinn/libs/agno/agno/tools/e2b.py", line 21, in <module>
     raise ImportError("`e2b_code_interpreter` not installed. Please install using `pip install e2b_code_interpreter`")
@@ -979,7 +991,7 @@ ImportError: `e2b_code_interpreter` not installed. Please install using `pip ins
 
 **Status:** PASS
 
-**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/14_run_control/cancel_run.py`.
+**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/13_run_control/cancel_run.py`.
 
 **Result:** Executed successfully.
 
@@ -989,7 +1001,7 @@ ImportError: `e2b_code_interpreter` not installed. Please install using `pip ins
 
 **Status:** PASS
 
-**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/14_run_control/model_inheritance.py`.
+**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/13_run_control/model_inheritance.py`.
 
 **Result:** Executed successfully.
 
@@ -999,7 +1011,7 @@ ImportError: `e2b_code_interpreter` not installed. Please install using `pip ins
 
 **Status:** PASS
 
-**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/14_run_control/remote_team.py`.
+**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/13_run_control/remote_team.py`.
 
 **Result:** Executed successfully.
 
@@ -1009,7 +1021,7 @@ ImportError: `e2b_code_interpreter` not installed. Please install using `pip ins
 
 **Status:** PASS
 
-**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/14_run_control/retries.py`.
+**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/13_run_control/retries.py`.
 
 **Result:** Executed successfully.
 
@@ -1030,7 +1042,7 @@ ModuleNotFoundError: No module named 'tantivy'
 During handling of the above exception, another exception occurred:
 
 Traceback (most recent call last):
-  File "/Users/ab/conductor/workspaces/agno/tallinn/cookbook/03_teams/16_search_coordination/01_coordinated_agentic_rag.py", line 20, in <module>
+  File "/Users/ab/conductor/workspaces/agno/tallinn/cookbook/03_teams/15_search_coordination/coordinated_agentic_rag.py", line 20, in <module>
     vector_db=LanceDb(
               ^^^^^^^^
   File "/Users/ab/conductor/workspaces/agno/tallinn/libs/agno/agno/vectordb/lancedb/lance_db.py", line 170, in __init__
@@ -1054,7 +1066,7 @@ ModuleNotFoundError: No module named 'tantivy'
 During handling of the above exception, another exception occurred:
 
 Traceback (most recent call last):
-  File "/Users/ab/conductor/workspaces/agno/tallinn/cookbook/03_teams/16_search_coordination/02_coordinated_reasoning_rag.py", line 21, in <module>
+  File "/Users/ab/conductor/workspaces/agno/tallinn/cookbook/03_teams/15_search_coordination/coordinated_reasoning_rag.py", line 21, in <module>
     vector_db=LanceDb(
               ^^^^^^^^
   File "/Users/ab/conductor/workspaces/agno/tallinn/libs/agno/agno/vectordb/lancedb/lance_db.py", line 170, in __init__
@@ -1077,7 +1089,7 @@ ModuleNotFoundError: No module named 'infinity_client'
 During handling of the above exception, another exception occurred:
 
 Traceback (most recent call last):
-  File "/Users/ab/conductor/workspaces/agno/tallinn/cookbook/03_teams/16_search_coordination/03_distributed_infinity_search.py", line 11, in <module>
+  File "/Users/ab/conductor/workspaces/agno/tallinn/cookbook/03_teams/15_search_coordination/distributed_infinity_search.py", line 11, in <module>
     from agno.knowledge.reranker.infinity import InfinityReranker
   File "/Users/ab/conductor/workspaces/agno/tallinn/libs/agno/agno/knowledge/reranker/infinity.py", line 13, in <module>
     raise ImportError("infinity_client not installed, please run `pip install infinity_client`")
@@ -1089,7 +1101,7 @@ ImportError: infinity_client not installed, please run `pip install infinity_cli
 
 **Status:** PASS
 
-**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/07_session/chat_history.py`.
+**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/06_session/chat_history.py`.
 
 **Result:** Executed successfully.
 
@@ -1099,7 +1111,7 @@ ImportError: infinity_client not installed, please run `pip install infinity_cli
 
 **Status:** PASS
 
-**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/07_session/custom_session_summary.py`.
+**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/06_session/custom_session_summary.py`.
 
 **Result:** Executed successfully.
 
@@ -1109,7 +1121,7 @@ ImportError: infinity_client not installed, please run `pip install infinity_cli
 
 **Status:** PASS
 
-**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/07_session/persistent_session.py`.
+**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/06_session/persistent_session.py`.
 
 **Result:** Executed successfully.
 
@@ -1119,7 +1131,7 @@ ImportError: infinity_client not installed, please run `pip install infinity_cli
 
 **Status:** PASS
 
-**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/07_session/search_past_sessions.py`.
+**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/06_session/search_past_sessions.py`.
 
 **Result:** Executed successfully.
 
@@ -1149,7 +1161,7 @@ ERROR    Model authentication error from OpenAI API: OPENAI_API_KEY not set.
          Please set the OPENAI_API_KEY environment variable.                    
 
 Traceback (most recent call last):
-  File "/Users/ab/conductor/workspaces/agno/tallinn/cookbook/03_teams/07_session/session_options.py", line 67, in <module>
+  File "/Users/ab/conductor/workspaces/agno/tallinn/cookbook/03_teams/06_session/session_options.py", line 67, in <module>
     renamable_team.set_session_name(autogenerate=True)
   File "/Users/ab/conductor/workspaces/agno/tallinn/libs/agno/agno/team/team.py", line 1511, in set_session_name
     return _session.set_session_name(
@@ -1165,7 +1177,7 @@ Traceback (most recent call last):
 
 **Status:** PASS
 
-**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/07_session/session_summary.py`.
+**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/06_session/session_summary.py`.
 
 **Result:** Executed successfully.
 
@@ -1175,7 +1187,7 @@ Traceback (most recent call last):
 
 **Status:** PASS
 
-**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/07_session/share_session_with_agent.py`.
+**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/06_session/share_session_with_agent.py`.
 
 **Result:** Executed successfully.
 
@@ -1235,7 +1247,7 @@ Traceback (most recent call last):
 
 **Status:** PASS
 
-**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/08_streaming/team_events.py`.
+**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/07_streaming/team_events.py`.
 
 **Result:** Executed successfully.
 
@@ -1245,7 +1257,7 @@ Traceback (most recent call last):
 
 **Status:** PASS
 
-**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/08_streaming/team_streaming.py`.
+**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/07_streaming/team_streaming.py`.
 
 **Result:** Executed successfully.
 
@@ -1255,7 +1267,7 @@ Traceback (most recent call last):
 
 **Status:** PASS
 
-**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/04_structured_input_output/expected_output.py`.
+**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/03_structured_input_output/expected_output.py`.
 
 **Result:** Executed successfully.
 
@@ -1265,7 +1277,7 @@ Traceback (most recent call last):
 
 **Status:** PASS
 
-**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/04_structured_input_output/input_formats.py`.
+**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/03_structured_input_output/input_formats.py`.
 
 **Result:** Executed successfully.
 
@@ -1293,7 +1305,7 @@ ERROR    Error in Team run: OPENAI_API_KEY not set. Please set the
          OPENAI_API_KEY environment variable.                                   
 
 Traceback (most recent call last):
-  File "/Users/ab/conductor/workspaces/agno/tallinn/cookbook/03_teams/04_structured_input_output/json_schema_output.py", line 69, in <module>
+  File "/Users/ab/conductor/workspaces/agno/tallinn/cookbook/03_teams/03_structured_input_output/json_schema_output.py", line 69, in <module>
     assert isinstance(response.content, dict)
            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 AssertionError
@@ -1304,7 +1316,7 @@ AssertionError
 
 **Status:** PASS
 
-**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/04_structured_input_output/output_model.py`.
+**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/03_structured_input_output/output_model.py`.
 
 **Result:** Executed successfully.
 
@@ -1322,7 +1334,7 @@ ERROR    Error in Team run: OPENAI_API_KEY not set. Please set the
          OPENAI_API_KEY environment variable.                                   
 
 Traceback (most recent call last):
-  File "/Users/ab/conductor/workspaces/agno/tallinn/cookbook/03_teams/04_structured_input_output/output_schema_override.py", line 107, in <module>
+  File "/Users/ab/conductor/workspaces/agno/tallinn/cookbook/03_teams/03_structured_input_output/output_schema_override.py", line 107, in <module>
     assert isinstance(response.content, PersonSchema)
            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 AssertionError
@@ -1361,7 +1373,7 @@ ERROR    Error in Team run: OPENAI_API_KEY not set. Please set the
          OPENAI_API_KEY environment variable.                                   
 
 Traceback (most recent call last):
-  File "/Users/ab/conductor/workspaces/agno/tallinn/cookbook/03_teams/04_structured_input_output/pydantic_output.py", line 69, in <module>
+  File "/Users/ab/conductor/workspaces/agno/tallinn/cookbook/03_teams/03_structured_input_output/pydantic_output.py", line 69, in <module>
     assert isinstance(response.content, StockReport)
            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 AssertionError
@@ -1383,7 +1395,7 @@ ERROR    Error in Team run: OPENAI_API_KEY not set. Please set the
          OPENAI_API_KEY environment variable.                                   
 
 Traceback (most recent call last):
-  File "/Users/ab/conductor/workspaces/agno/tallinn/cookbook/03_teams/04_structured_input_output/response_as_variable.py", line 91, in <module>
+  File "/Users/ab/conductor/workspaces/agno/tallinn/cookbook/03_teams/03_structured_input_output/response_as_variable.py", line 91, in <module>
     assert isinstance(stock_response.content, StockAnalysis)
            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 AssertionError
@@ -1402,7 +1414,7 @@ ERROR    Error in Team run: OPENAI_API_KEY not set. Please set the
          OPENAI_API_KEY environment variable.                                   
 
 Traceback (most recent call last):
-  File "/Users/ab/conductor/workspaces/agno/tallinn/cookbook/03_teams/04_structured_input_output/structured_output_streaming.py", line 115, in <module>
+  File "/Users/ab/conductor/workspaces/agno/tallinn/cookbook/03_teams/03_structured_input_output/structured_output_streaming.py", line 115, in <module>
     assert isinstance(run_response.content, StockReport)
            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 AssertionError
@@ -1423,7 +1435,7 @@ ModuleNotFoundError: No module named 'agentql'
 During handling of the above exception, another exception occurred:
 
 Traceback (most recent call last):
-  File "/Users/ab/conductor/workspaces/agno/tallinn/cookbook/03_teams/03_tools/async_tools.py", line 14, in <module>
+  File "/Users/ab/conductor/workspaces/agno/tallinn/cookbook/03_teams/02_tools/async_tools.py", line 14, in <module>
     from agno.tools.agentql import AgentQLTools
   File "/Users/ab/conductor/workspaces/agno/tallinn/libs/agno/agno/tools/agentql.py", line 11, in <module>
     raise ImportError("`agentql` not installed. Please install using `pip install agentql`")
@@ -1445,7 +1457,7 @@ ImportError: `agentql` not installed. Please install using `pip install agentql`
 
 **Status:** PASS
 
-**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/03_tools/member_information.py`.
+**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/02_tools/member_information.py`.
 
 **Result:** Executed successfully.
 
@@ -1455,7 +1467,7 @@ ImportError: `agentql` not installed. Please install using `pip install agentql`
 
 **Status:** PASS
 
-**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/03_tools/member_tool_hooks.py`.
+**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/02_tools/member_tool_hooks.py`.
 
 **Result:** Executed successfully.
 
@@ -1485,7 +1497,7 @@ ImportError: `agentql` not installed. Please install using `pip install agentql`
 
 **Status:** PASS
 
-**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/03_tools/tool_hooks.py`.
+**Description:** Executed `.venvs/demo/bin/python cookbook/03_teams/02_tools/tool_hooks.py`.
 
 **Result:** Executed successfully.
 

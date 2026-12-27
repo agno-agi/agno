@@ -26,4 +26,4 @@ uv pip install -e libs/agno openai lancedb pyarrow
 python cookbook/99_docs/teams/knowledge_overview.py
 ```
 
-Look for the headline, link and a one-sentence explanation. Change the format in the note to see how the briefing changes. Compare the [web research example](../../03_teams/05_knowledge/01_team_with_knowledge.py) and [distributed retrieval examples](../../03_teams/15_distributed_rag/README.md).
+Look for the headline, link and a one-sentence explanation. Change the format in the note to see how the briefing changes. Compare the [web research example](../../03_teams/04_knowledge/team_with_knowledge.py) and [distributed retrieval examples](../../03_teams/14_distributed_rag/README.md).

@@ -1,28 +1,20 @@
-# Team Checkpointing & Crash Recovery
+# Recover a team run
 
-Direct parity with the agent surface — same verbs, same flags, same
-auto-fork-on-COMPLETED semantics. `Team(checkpoint="tool-batch")` writes the
-team run after each team-level tool batch (a delegation to a member **is** a tool
-batch), giving mid-run durability and crash recovery.
+Set `checkpoint="tool-batch"` on a team with a database to save progress after each batch of tool calls. Delegating to a member counts as a tool call. The team saves the member’s answer when the delegation finishes. The member’s own intermediate steps belong to its run.
 
-Members are out of scope of the team's checkpoint: from the team's perspective a
-member is just a tool it delegated to (its output becomes a tool-role message in
-the team's conversation). Fork / regenerate / time-travel operate on the team's
-own state, not member state.
+To revisit a completed conversation, choose one of the following options.
 
-The three `/continue` capabilities live in sibling folders:
-
-- [`../24_regenerate/`](../24_regenerate/) — redo the last response
-- [`../25_time_travel/`](../25_time_travel/) — rewind (`continue_from`, `fork`)
-- [`../26_fork_session/`](../26_fork_session/) — copy a whole session
+- [`../25_regenerate/`](../25_regenerate/) — redo the last response
+- [`../26_time_travel/`](../26_time_travel/) — rewind (`continue_from`, `fork`)
+- [`../27_fork_session/`](../27_fork_session/) — copy a whole session
 
 ## Resume after a worker stops
 
-Run [the crash example](01_crash_recovery.py) from the repository root with an activated virtual environment and `OPENAI_API_KEY` set privately. OpenAI calls by the leader and member, including the resumed request, may incur charges.
+Run [the crash example](crash_recovery.py) from the repository root with an activated virtual environment and `OPENAI_API_KEY` set privately. OpenAI calls by the leader and member, including the resumed request, may incur charges.
 
 ```bash
 uv pip install -e libs/agno openai sqlalchemy
-python cookbook/03_teams/23_checkpointing/01_crash_recovery.py
+python cookbook/03_teams/23_checkpointing/crash_recovery.py
 ```
 
 The script launches one copy of itself in a temporary directory. A member looks up a sample parcel. Once the team’s delegation result reaches SQLite, the worker exits abruptly without running shutdown handlers. Graceful cancellation would leave a cancelled run. The parent waits up to 90 seconds for the worker and checks the checkpoint before resuming.
@@ -31,7 +23,7 @@ Look for `tracking` in both the saved `RUNNING` row and the resumed `COMPLETED` 
 
 ## Recover a question after an outage
 
-Install `openai` and `sqlalchemy` and set `OPENAI_API_KEY` for GPT-6.1 Terra. Run `python cookbook/03_teams/23_checkpointing/02_tool_error_persistence.py` from the repository root. The departure board raises an error on purpose. Look for the saved tool error and the team leader’s advice. The team has no members so you can follow the leader’s own tool call. If the model skips the lookup, the script says so.
+Install `openai` and `sqlalchemy` and set `OPENAI_API_KEY` for GPT-6.1 Terra. Run `python cookbook/03_teams/23_checkpointing/tool_error_persistence.py` from the repository root. The departure board raises an error on purpose. Look for the saved tool error and the team leader’s advice. The team has no members so you can follow the leader’s own tool call. If the model skips the lookup, the script says so.
 
 The next question goes to a simulated unavailable model. That call stays local and leaves your credentials alone. The initial inquiry and the retry use OpenAI and can incur charges. Compare the interrupted and resumed run IDs. The second session should contain one completed run in `tmp/team_departures.db`.
 
@@ -39,9 +31,9 @@ The next question goes to a simulated unavailable model. That call stays local a
 
 | Example | What it shows |
 |---|---|
-| [`01_crash_recovery.py`](./01_crash_recovery.py) | Let a child exit after a delegation, then recover the running checkpoint in the parent. |
-| [`02_tool_error_persistence.py`](./02_tool_error_persistence.py) | Read a failed departure lookup from SQLite and resume a separate run after a simulated model outage. |
-| [`03_checkpoint_endpoints.py`](./03_checkpoint_endpoints.py) | The two GET endpoints — `/checkpoints` (timeline) and `/checkpoints/{message_index}` (snapshot) — and feeding a returned index back into `/continue`. |
+| [`crash_recovery.py`](./crash_recovery.py) | Let a child exit after a delegation, then recover the running checkpoint in the parent. |
+| [`tool_error_persistence.py`](./tool_error_persistence.py) | Read a failed departure lookup from SQLite and resume a separate run after a simulated model outage. |
+| [`checkpoint_endpoints.py`](./checkpoint_endpoints.py) | The two GET endpoints — `/checkpoints` (timeline) and `/checkpoints/{message_index}` (snapshot) — and feeding a returned index back into `/continue`. |
 
 ## Checkpoint policies (`Team(checkpoint=...)`)
 
@@ -55,13 +47,13 @@ Run the two remaining examples from the repository root. Model calls require
 `OPENAI_API_KEY` and can incur charges. The third example starts a server.
 
 ```bash
-.venvs/demo/bin/python cookbook/03_teams/23_checkpointing/02_tool_error_persistence.py
-.venvs/demo/bin/python cookbook/03_teams/23_checkpointing/03_checkpoint_endpoints.py
+.venvs/demo/bin/python cookbook/03_teams/23_checkpointing/tool_error_persistence.py
+.venvs/demo/bin/python cookbook/03_teams/23_checkpointing/checkpoint_endpoints.py
 ```
 
 ## Inspect and continue a run
 
-Start `03_checkpoint_endpoints.py` with `OPENAI_API_KEY` set. The server listens
+Start `checkpoint_endpoints.py` with `OPENAI_API_KEY` set. The server listens
 on `127.0.0.1:7777` and keeps runs in `tmp/team_checkpoint_endpoints.db`.
 The sample population figures are illustrative. Creating and continuing runs
 can incur model charges, including calls by the delegated agent. In another

@@ -20,7 +20,7 @@ Keep one canonical Python source for each documentation example. Link to an exis
 | Example | What to look for |
 | --- | --- |
 | [Agent](02_agents/00_quickstart/agent_with_instructions.py) | How instructions shape the action items extracted from meeting notes |
-| [Team](03_teams/01_quickstart/01_basic_coordination.py) | How a planner and a writer collaborate on a workshop invitation |
+| [Team](03_teams/00_quickstart/basic_coordination.py) | How a planner and a writer collaborate on a workshop invitation |
 | [Workflow](04_workflows/01_basic_workflows/01_sequence_of_steps/sequence_of_steps.py) | How the first step selects changes and the second writes release notes |
 | [AgentOS](05_agent_os/basic.py) | How to serve a documentation agent and find it in `/config` |
 | [Learning](15_learning/00_quickstart/01_always_learn.py) | What the agent saves and recalls across two sessions |

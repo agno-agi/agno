@@ -76,7 +76,7 @@ def test_inline_guides_link_existing_scripts(route: str, source: str) -> None:
         ),
         (
             "background-execution/overview",
-            "cookbook/03_teams/14_run_control/background_execution.py",
+            "cookbook/03_teams/13_run_control/background_execution.py",
             "cookbook/02_agents/13_advanced/background_execution.py",
         ),
         (
@@ -371,6 +371,7 @@ def test_reject_invalid_source(
     [
         ("02_agents/01_quickstart", "02_agents/00_quickstart"),
         ("02_agents/16_skills", "17_skills"),
+        ("03_teams/07_session", "03_teams/06_session"),
         ("06_storage", "10_storage"),
         ("07_knowledge", "11_knowledge"),
         ("08_learning/06_quick_tests", "15_learning/06_variations"),

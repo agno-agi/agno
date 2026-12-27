@@ -1,5 +1,11 @@
 # Test log
 
+## 27 December 2026 · Offline replay
+
+**PASS** · All 14 scripts in this section passed offline checks.
+
+The checks used temporary state and simulated responses where needed. Live services and model choices remain unverified.
+
 ## 25 December 2026 · Team approvals, streamed pauses and caller input
 
 Each script below imported silently without an OpenAI package, credentials or file writes in the development and demo environments. Both ran 97 scripted cases and 243 focused team unit tests apiece. Network access was blocked. Synthetic OpenAI responses drove actual tool dispatch, pause handling and continuation. SQLite files stayed in temporary directories. Live model choices and costs remain unverified.
@@ -273,4 +279,3 @@ DEBUG You coordinate a team of specialized AI agents to fulfill the user's
 **Result:** Timeout after 30s
 
 ---
-

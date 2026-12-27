@@ -59,7 +59,7 @@ sets the threshold, the preview, the lifetime, and with `fs=` any AgentFS
 backend for payloads. Deleting a session removes its index rows and payloads.
 
 Teams offload member answers the same way: see
-[`../../03_teams/27_result_offloading/`](../../03_teams/27_result_offloading/).
+[`../../03_teams/28_result_offloading/`](../../03_teams/28_result_offloading/).
 
 | Example | What it shows |
 |---|---|

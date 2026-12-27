@@ -1,5 +1,19 @@
 # Multimodal team checks
 
+## 27 December 2026 · Local checks
+
+Temporary data and scripted model responses. No live provider calls.
+
+### image_to_image_transformation.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/03_teams/19_multimodal/image_to_image_transformation.py` from the repository root.
+
+**Result:** With no Fal key or optional client, the entry point asked for FAL_KEY before importing the client. No image was requested.
+
+---
+
 ### generate_image_with_team.py
 
 **Status:** PASS (offline, 24 December 2026)

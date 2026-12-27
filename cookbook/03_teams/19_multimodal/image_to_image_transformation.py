@@ -4,11 +4,12 @@ from os import environ
 
 from agno.agent import Agent
 from agno.team import Team
-from agno.tools.fal import FalTools
 
 if __name__ == "__main__":
     if not environ.get("FAL_KEY"):
         raise SystemExit("Set FAL_KEY for the Fal client.")
+
+    from agno.tools.fal import FalTools
 
     advisor = Agent(
         name="Style Advisor",
