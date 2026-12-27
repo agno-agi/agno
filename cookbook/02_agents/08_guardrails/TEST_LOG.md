@@ -1,5 +1,19 @@
 # Test Log -- 08_guardrails
 
+## 27 December 2026 · Offline verification
+
+Tests used temporary storage, scripted model replies and local fixtures. Live providers were not exercised.
+
+### research_guardrails.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/02_agents/08_guardrails/research_guardrails.py` from the repository root.
+
+**Result:** The normal question reached the model once. All three invalid requests returned error statuses without a model call.
+
+---
+
 ## 25 December 2026 · Local execution
 
 Development and demo interpreters ran these examples in isolated directories. Model and external service responses were simulated. No live provider behavior was tested.

@@ -30,20 +30,6 @@ python cookbook/02_agents/05_state_and_session/session_state_events.py
 python cookbook/02_agents/05_state_and_session/session_state_manual_update.py
 ```
 
-## Inspect and edit a shopping list
-
-[Session State Events](session_state_events.py) · Compare the answer with the shopping list in the final event. Change a grocery and rerun. The in-memory SQLite database starts empty each time.
-
-```bash
-python cookbook/02_agents/05_state_and_session/session_state_events.py
-```
-
-[Update Session State](session_state_manual_update.py) · The first turn adds milk and eggs. Python adds chocolate. Check the stored list before asking the agent to read it back. Change the extra grocery. The database lives in memory.
-
-```bash
-python cookbook/02_agents/05_state_and_session/session_state_manual_update.py
-```
-
 ## Find a past conversation
 
 Set `OPENAI_API_KEY` and use the [demo environment](../../../scripts/demo_setup.sh). Each example makes paid model requests. Both use SQLite in memory and discard the sample notes on exit.
@@ -95,4 +81,13 @@ python cookbook/02_agents/05_state_and_session/session_options.py
 
 ```bash
 python cookbook/02_agents/05_state_and_session/session_summary.py
+```
+
+## Keep research notes between runs
+
+Run each script twice from the same directory. SQLite keeps the data in `tmp/research/`. The [research session](research_session.py) recalls the original question. The [watchlist](watchlist.py) restores the saved symbols before editing them.
+
+```bash
+python cookbook/02_agents/05_state_and_session/research_session.py
+python cookbook/02_agents/05_state_and_session/watchlist.py
 ```

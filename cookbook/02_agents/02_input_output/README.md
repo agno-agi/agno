@@ -66,3 +66,15 @@ python cookbook/02_agents/02_input_output/save_to_file.py
 ```bash
 python cookbook/02_agents/02_input_output/streaming.py
 ```
+
+## Check a stock quote
+
+Install `yfinance` for these examples. Yahoo Finance receives the ticker symbols. Quotes may be delayed.
+
+- [Validate the quote](structured_quote.py). When the model returns a price, Python calculates the cost of ten shares.
+- [Validate a research request](typed_research_request.py). Compare the two reports, then try an invalid ticker to trigger validation.
+
+```bash
+python cookbook/02_agents/02_input_output/structured_quote.py
+python cookbook/02_agents/02_input_output/typed_research_request.py
+```

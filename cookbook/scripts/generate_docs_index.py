@@ -25,6 +25,16 @@ DOCS_REF = "d523a641af575dcff4f785085b50a51c4e4aa2ac"
 
 # Remove each one-way mapping when the pinned docs use the new paths.
 MOVED_FILES = {
+    "cookbook/00_quickstart/agent_with_structured_output.py": "cookbook/02_agents/02_input_output/structured_quote.py",
+    "cookbook/00_quickstart/agent_with_typed_input_output.py": "cookbook/02_agents/02_input_output/typed_research_request.py",
+    "cookbook/00_quickstart/agent_with_storage.py": "cookbook/02_agents/05_state_and_session/research_session.py",
+    "cookbook/00_quickstart/agent_with_state_management.py": "cookbook/02_agents/05_state_and_session/watchlist.py",
+    "cookbook/00_quickstart/agent_with_guardrails.py": "cookbook/02_agents/08_guardrails/research_guardrails.py",
+    "cookbook/00_quickstart/human_in_the_loop.py": "cookbook/02_agents/10_human_in_the_loop/approve_research_brief.py",
+    "cookbook/00_quickstart/agent_search_over_knowledge.py": "cookbook/00_quickstart/agent_with_knowledge.py",
+    "cookbook/00_quickstart/multi_agent_team.py": "cookbook/00_quickstart/team.py",
+    "cookbook/00_quickstart/sequential_workflow.py": "cookbook/00_quickstart/workflow.py",
+    "cookbook/00_quickstart/run.py": "cookbook/00_quickstart/agent_os.py",
     "cookbook/90_models/openai/chat/reasoning_o3_mini.py": "cookbook/90_models/openai/chat/reasoning_with_constraints.py",
     "cookbook/10_reasoning/models/azure_openai/o3_mini_with_tools.py": "cookbook/16_reasoning/models/azure_openai/reasoning_with_tools.py",
     "cookbook/10_reasoning/models/groq/deepseek_plus_claude.py": "cookbook/16_reasoning/models/groq/gpt_oss_plus_claude.py",

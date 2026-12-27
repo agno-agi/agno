@@ -10,9 +10,7 @@ def build_storage_agent() -> Agent:
         name="Agent with Storage",
         # Replay messages from SQLite instead of chaining provider response IDs.
         model=OpenAIResponses(id="gpt-6.1-terra", store=False),
-        db=SqliteDb(
-            id="quickstart-storage-db", db_file="tmp/quickstart/openai/storage.db"
-        ),
+        db=SqliteDb(id="research-storage-db", db_file="tmp/research/storage.db"),
         add_history_to_context=True,
     )
 

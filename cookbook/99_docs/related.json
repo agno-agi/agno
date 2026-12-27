@@ -3860,8 +3860,8 @@
   ],
   "sdk/introduction": [
     "cookbook/00_quickstart/agent_with_tools.py",
-    "cookbook/00_quickstart/multi_agent_team.py",
-    "cookbook/00_quickstart/sequential_workflow.py"
+    "cookbook/00_quickstart/team.py",
+    "cookbook/00_quickstart/workflow.py"
   ],
   "sdk/setup": [
     "cookbook/99_docs/sorting_hat.py",

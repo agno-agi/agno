@@ -1,5 +1,89 @@
 # Test Log: cookbook/00_quickstart
 
+## 27 December 2026 · Offline verification
+
+Tests used temporary storage, scripted model replies and local fixtures. Live providers were not exercised.
+
+### agent.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/00_quickstart/agent.py` from the repository root.
+
+**Result:** The first prompt included both growth figures and reached the model once without tools. The answer printed.
+
+---
+
+### agent_with_tools.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/00_quickstart/agent_with_tools.py` from the repository root.
+
+**Result:** The price tool received NVDA and returned the local Yahoo Finance fixture price to the model.
+
+---
+
+### agent_with_knowledge.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/00_quickstart/agent_with_knowledge.py` from the repository root.
+
+**Result:** Chroma indexed the fictional update with synthetic embeddings. The search returned the cancellation clause on two consecutive runs.
+
+---
+
+### agent_with_memory.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/00_quickstart/agent_with_memory.py` from the repository root.
+
+**Result:** A preference saved to SQLite reached a second session for the same researcher.
+
+---
+
+### agent_with_learning.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/00_quickstart/agent_with_learning.py` from the repository root.
+
+**Result:** The analyst searched and saved a research rule. The editor retrieved it through the learning tool in a new session.
+
+---
+
+### team.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/00_quickstart/team.py` from the repository root.
+
+**Result:** The leader delegated to both analysts and received their separate answers before writing the comparison.
+
+---
+
+### workflow.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/00_quickstart/workflow.py` from the repository root.
+
+**Result:** Research, analysis and editing completed in order. In a separate failure test, the first model error stopped the remaining steps.
+
+---
+
+### agent_os.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/00_quickstart/agent_os.py` from the repository root.
+
+**Result:** An in-process health check succeeded. The configuration listed five agents, one team and one workflow. The research analyst route returned the simulated response.
+
+---
+
 ## SDK introduction · 25 December 2026
 
 Both environments used simulated OpenAI responses and a local Yahoo Finance fixture.

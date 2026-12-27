@@ -76,3 +76,11 @@ python cookbook/02_agents/08_guardrails/custom_guardrail.py
 ```
 
 The default question contains `answer key`. Look for `ERROR` and a suggestion to ask for a hint. The phrase check is a teaching example and can miss reworded requests. Add `--hint` with `OPENAI_API_KEY` set to send a fractions question to OpenAI. This can incur charges.
+
+## Check a research request
+
+[Combine three guardrails](research_guardrails.py) and compare the ordinary research question with three blocked inputs. Only the first question should reach the model.
+
+```bash
+python cookbook/02_agents/08_guardrails/research_guardrails.py
+```

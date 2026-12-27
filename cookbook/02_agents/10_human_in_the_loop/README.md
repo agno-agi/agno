@@ -34,3 +34,11 @@ Use the same command with a filename below. Install `httpx` for Hacker News, `dd
 The draft tools return previews without sending mail. The external file example uses the [bundled sample folder](../../99_docs/sample_files/). It shares filenames with the model.
 
 See [approvals](../11_approvals/) to store a decision for a separate reviewer.
+
+## Review a research brief
+
+[Inspect a draft](approve_research_brief.py) before a simulated publication. Type `y` to approve or press Enter to decline. Nothing is published.
+
+```bash
+python cookbook/02_agents/10_human_in_the_loop/approve_research_brief.py
+```

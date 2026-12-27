@@ -1,5 +1,29 @@
 # Test Log -- 05_state_and_session
 
+## 27 December 2026 · Offline verification
+
+Tests used temporary storage, scripted model replies and local fixtures. Live providers were not exercised.
+
+### research_session.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/02_agents/05_state_and_session/research_session.py` from the repository root.
+
+**Result:** Running twice restored the original revenue question from SQLite on the second run.
+
+---
+
+### watchlist.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/02_agents/05_state_and_session/watchlist.py` from the repository root.
+
+**Result:** The add and remove tools kept NVDA. A second run restored it without duplicates.
+
+---
+
 ## 25 December 2026 · Offline replay in development and demo environments
 
 Provider responses were simulated. External connections were blocked.

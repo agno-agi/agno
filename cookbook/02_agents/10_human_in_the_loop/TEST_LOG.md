@@ -1,5 +1,19 @@
 # Human review and input tests
 
+## 27 December 2026 · Offline verification
+
+Tests used temporary storage, scripted model replies and local fixtures. Live providers were not exercised.
+
+### approve_research_brief.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/02_agents/10_human_in_the_loop/approve_research_brief.py` from the repository root.
+
+**Result:** Simulated confirmation executed the publication tool. Declining returned a rejection without executing it.
+
+---
+
 ## 25 December 2026 · Guide checks
 
 Both development and demo ran in isolated directories. External requests were blocked and model responses were simulated where needed. Live services remain unverified.

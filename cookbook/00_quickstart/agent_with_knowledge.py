@@ -1,4 +1,4 @@
-"""Answer a question from the Agno overview bundled with the quickstart."""
+"""Answer a question from the quarterly update bundled with the quickstart."""
 
 from pathlib import Path
 
@@ -12,12 +12,12 @@ from agno.vectordb.search import SearchType
 
 def build_knowledge() -> Knowledge:
     return Knowledge(
-        name="Agno Documentation",
+        name="Northstar Chips",
         contents_db=SqliteDb(
             id="quickstart-knowledge-db", db_file="tmp/quickstart/openai/knowledge.db"
         ),
         vector_db=ChromaDb(
-            collection="agno_overview",
+            collection="quarterly_update",
             path="tmp/quickstart/openai/knowledge",
             persistent_client=True,
             search_type=SearchType.hybrid,
@@ -32,7 +32,7 @@ def build_knowledge_agent(knowledge: Knowledge) -> Agent:
         model="openai:gpt-6.1-terra",
         knowledge=knowledge,
         search_knowledge=True,
-        instructions="""Search the Agno overview before answering.
+        instructions="""Search the quarterly update before answering.
 Use only the retrieved passages and name the source.
 If the answer is missing, say so.""",
     )
@@ -40,11 +40,11 @@ If the answer is missing, say so.""",
 
 if __name__ == "__main__":
     knowledge = build_knowledge()
-    overview = Path(__file__).parent / "data" / "agno_overview.md"
-    knowledge.insert(path=str(overview), skip_if_exists=True)
+    report = Path(__file__).parent / "data" / "quarterly_update.md"
+    knowledge.insert(path=str(report), skip_if_exists=True)
 
     agent = build_knowledge_agent(knowledge)
-    answer = agent.run("When should I use a workflow for a research report?")
+    answer = agent.run("Why did Northstar build up inventory and what risk remains?")
     answer.raise_for_status()
     for call in answer.tools or []:
         print("Tool used", call.tool_name)

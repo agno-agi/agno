@@ -13,7 +13,7 @@ If the lookup fails, say which information is missing.""",
 )
 
 if __name__ == "__main__":
-    response = agent_with_tools.run("What is the latest price for AAPL?")
+    response = agent_with_tools.run("What is the latest price for NVDA?")
     response.raise_for_status()
     for call in response.tools or []:
         print("Tool used", call.tool_name)

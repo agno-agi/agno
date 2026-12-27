@@ -4,7 +4,7 @@ Hundreds of examples. Copy, paste, run.
 
 ## Where to Start
 
-**New to Agno?** Start with [00_quickstart](./00_quickstart) — it walks you through the fundamentals, with each cookbook building on the last.
+**New to Agno?** [Build a stock research desk](./00_quickstart) in eight examples. Start with a [single agent](./00_quickstart/agent.py) and finish by serving the agents, team and workflow together.
 
 **Want to build a complete app?** Browse [01_examples](./01_examples).
 Try the [metrics desk](./01_examples/metrics_desk), give an agent

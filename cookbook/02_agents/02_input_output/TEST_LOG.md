@@ -1,5 +1,29 @@
 # Test Log -- 02_input_output
 
+## 27 December 2026 · Offline verification
+
+Tests used temporary storage, scripted model replies and local fixtures. Live providers were not exercised.
+
+### structured_quote.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/02_agents/02_input_output/structured_quote.py` from the repository root.
+
+**Result:** A validated $12.50 fixture produced a $125.00 total for ten shares.
+
+---
+
+### typed_research_request.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/02_agents/02_input_output/typed_research_request.py` from the repository root.
+
+**Result:** Both valid requests yielded typed reports. Three malformed inputs failed validation before model invocation.
+
+---
+
 ## 25 December 2026 · Local execution
 
 Development and demo interpreters ran these examples in isolated directories. Model and external service responses were simulated. No live provider behavior was tested.

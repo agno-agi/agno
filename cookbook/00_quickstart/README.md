@@ -1,89 +1,62 @@
-# Build a market research agent
+# Build a stock research desk
 
-Start with a question about a stock price. Add a typed response, save a conversation, and let two analysts compare their findings. The last example serves all twelve lessons in AgentOS.
+A chipmaker's inventory is growing faster than its revenue. What would you ask on the next earnings call? Start with a single agent, then give it tools, a quarterly update and a way to remember what matters to you.
 
-## Run the first example
+## Ask your first question
 
-Use Python 3.12 and [uv](https://docs.astral.sh/uv/). Set `OPENAI_API_KEY` in your shell. Each script can make paid model requests. Market lookups also send ticker symbols to Yahoo Finance. Use sample data in the learning and memory examples.
-
-From the repository root, run
+Use Python 3.12. Set `OPENAI_API_KEY` in your shell. Run the commands from the repository root. Model and embedding requests incur charges.
 
 ```bash
-uv venv .venvs/quickstart --python 3.12
-source .venvs/quickstart/bin/activate
+uv pip install 'agno[openai]>=3.3.6,<4'
+python cookbook/00_quickstart/agent.py
+```
+
+Open [agent.py](agent.py). Look for a one-sentence summary and one question. Change inventory growth from 30% to 3% and see how the question changes.
+
+## Give the agent more to work with
+
+Install the dependencies for the remaining examples once.
+
+```bash
 uv pip install -r cookbook/00_quickstart/requirements.txt
-python cookbook/00_quickstart/agent_with_tools.py
 ```
 
-Look for `get_current_stock_price` and a quote for AAPL. The number can change. Try asking about a company's sector and compare which tool runs.
+Run each script independently with `python cookbook/00_quickstart/<filename>`.
 
-## Choose a lesson
-
-Each lesson runs independently. Use the same command with a different filename. The examples teach how to build agents. Market data can be delayed or unavailable.
-
-### Call a tool and validate the result
-
-| Example | What to try |
+| Lesson | What to try |
 | --- | --- |
-| [Look up a stock price](agent_with_tools.py) | Try asking about a sector. Compare the tool name with the first run. |
-| [Use a typed quote](agent_with_structured_output.py) | Compare the validated NVDA price with the cost of ten shares calculated in Python. |
-| [Validate both sides of a request](agent_with_typed_input_output.py) | Compare a quick AAPL request with a deep NVDA report. Try an invalid ticker. |
+| 2. [Call a tool](agent_with_tools.py) | Ask for a stock price, then a sector. Which Yahoo Finance tool runs each time? |
+| 3. [Search a quarterly update](agent_with_knowledge.py) | Check the answer against the [fictional report](data/quarterly_update.md). What could happen to advance orders? |
+| 4. [Remember a preference](agent_with_memory.py) | A second session recalls the same reader's sector and preferred format. Change the reader ID on the second call. |
+| 5. [Learn a research method](agent_with_learning.py) | One analyst teaches a rule about inventory. An editor with a different user ID asks for it. |
+| 6. [Compare two analysts](team.py) | Read the bull and bear cases for NVDA. Look for both analysts and a question they leave open. |
+| 7. [Write a brief in order](workflow.py) | Follow the same company through research, analysis and editing. Compare the fixed sequence with the team. |
 
-### Choose what persists
+Use sample data. Yahoo Finance receives ticker symbols and can return delayed or missing data. OpenAI receives prompts and source text. SQLite and Chroma persist data under `tmp/quickstart/openai/` relative to the working directory. Use the same directory across runs. Lessons saved by the learning agent are shared across users.
 
-| Example | What to try |
-| --- | --- |
-| [Continue a conversation after a restart](agent_with_storage.py) | Run the same script twice. The follow-up remembers both companies. |
-| [Carry preferences across sessions](agent_with_memory.py) | Start a second session with the same user ID to recall a saved formatting preference. |
-| [Manage a watchlist with tools](agent_with_state_management.py) | Add two tickers, remove one and inspect the restored list on a second run. |
-| [Answer from a local document](agent_search_over_knowledge.py) | Search the bundled Agno overview for guidance on choosing a workflow. |
-| [Share a research method across users](agent_with_learning.py) | Check whether a second user can retrieve the first user’s research rule. |
+## 8. Serve the research desk
 
-### Check inputs and review actions
-
-| Example | What to try |
-| --- | --- |
-| [Check requests before using a model](agent_with_guardrails.py) | Compare a normal question with three messages that stop before the model call. |
-| [Review a brief before publication](human_in_the_loop.py) | Review the proposed brief. Type `y` to approve the simulation or press Enter to decline. Nothing is published. |
-
-### Coordinate several agents
-
-| Example | What to try |
-| --- | --- |
-| [Compare two analysts’ findings](multi_agent_team.py) | See what the bull and bear analysts contribute to the leader’s response. |
-| [Write a report in three steps](sequential_workflow.py) | Follow the data, analysis and writing steps in order. |
-
-## Where the data goes
-
-SQLite saves the conversation, user preferences and watchlist in separate databases under `tmp/quickstart/openai/`. Chroma saves document embeddings and shared lessons in separate collections there. The knowledge and learning scripts use `text-embedding-3-small` with the same API key. They send the source text and search queries to OpenAI.
-
-The storage example turns off provider response chaining so you can inspect what persists locally. It still sends prior messages with the next model request. A new session starts a new conversation. A new user ID selects a different personal memory. Shared lessons remain available across users.
-
-For a clean run, stop any running examples and use a fresh working directory with the same virtual environment and absolute script paths. Older quickstart data stays separate.
-
-## Serve all the examples
-
-Run the knowledge lesson once to index the [bundled overview](data/agno_overview.md), then start the local server from the same directory.
+Run the knowledge lesson once to index the report. Then run [agent_os.py](agent_os.py).
 
 ```bash
-python cookbook/00_quickstart/agent_search_over_knowledge.py
-python cookbook/00_quickstart/run.py
+python cookbook/00_quickstart/agent_with_knowledge.py
+python cookbook/00_quickstart/agent_os.py
 ```
 
-In a second terminal, check the server and send a question. The final command makes a model request.
+In a second terminal, check for five agents, one team and one workflow. The last command makes a model request.
 
 ```bash
 curl -fsS http://127.0.0.1:7777/health
 curl -fsS http://127.0.0.1:7777/config
-curl -fsS http://127.0.0.1:7777/agents/agent-with-tools/runs \
-  -F 'message=What is the latest price for AAPL?' -F 'stream=false'
+curl -fsS http://127.0.0.1:7777/agents/research-analyst/runs \
+  -F 'message=Revenue rose 12% and inventory rose 30%.' -F 'stream=false'
 ```
 
-The server registers ten agents, one team and one workflow. Connect [AgentOS](https://os.agno.com) to `http://127.0.0.1:7777` to try the [sample prompts](config.yaml). Tracing is enabled. Use test data and keep this server on your machine. Stop it with Ctrl+C.
+Tracing is enabled. Keep this server local and stop it with Ctrl+C.
 
-## Next steps
+## Keep exploring
 
-- Explore [Agents](../02_agents), [Teams](../03_teams), [Workflows](../04_workflows) and [AgentOS](../05_agent_os).
-- Compare [Knowledge](../11_knowledge), [Memory](../14_memory) and [Learning](../15_learning).
-- Switch [model providers](../90_models). If you also change the embedder, use fresh collections.
-- See the [verification plan](TEST_PROMPT.md) and [test results](TEST_LOG.md).
+- [Validate a quote](../02_agents/02_input_output/structured_quote.py) or [type both the request and response](../02_agents/02_input_output/typed_research_request.py).
+- [Resume a conversation](../02_agents/05_state_and_session/research_session.py) or [maintain a watchlist](../02_agents/05_state_and_session/watchlist.py).
+- [Check incoming requests](../02_agents/08_guardrails/research_guardrails.py) or [approve a draft](../02_agents/10_human_in_the_loop/approve_research_brief.py).
+- [Browse complete applications](../01_examples/) or review the [test log](TEST_LOG.md).

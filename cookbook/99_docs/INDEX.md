@@ -339,19 +339,19 @@ The docs declare a source for each example unless marked *related*.
 
 ## Basics
 
-- [Agentic Search over Knowledge - Agent with a Knowledge Base](https://docs.agno.com/examples/basics/agent-search-over-knowledge) · [`agent_search_over_knowledge.py`](../00_quickstart/agent_search_over_knowledge.py)
-- [Agent with Guardrails - Input Validation and Safety](https://docs.agno.com/examples/basics/agent-with-guardrails) · [`agent_with_guardrails.py`](../00_quickstart/agent_with_guardrails.py)
+- [Agentic Search over Knowledge - Agent with a Knowledge Base](https://docs.agno.com/examples/basics/agent-search-over-knowledge) · [`agent_with_knowledge.py`](../00_quickstart/agent_with_knowledge.py)
+- [Agent with Guardrails - Input Validation and Safety](https://docs.agno.com/examples/basics/agent-with-guardrails) · [`research_guardrails.py`](../02_agents/08_guardrails/research_guardrails.py)
 - [Agent with Learning - Research That Improves Across Users](https://docs.agno.com/examples/basics/agent-with-learning) · [`agent_with_learning.py`](../00_quickstart/agent_with_learning.py)
 - [Agent with Memory - Finance Agent that Remembers You](https://docs.agno.com/examples/basics/agent-with-memory) · [`agent_with_memory.py`](../00_quickstart/agent_with_memory.py)
-- [Agent with State Management - Finance Agent with Watchlist](https://docs.agno.com/examples/basics/agent-with-state-management) · [`agent_with_state_management.py`](../00_quickstart/agent_with_state_management.py)
-- [Agent with Storage - Finance Agent with Storage](https://docs.agno.com/examples/basics/agent-with-storage) · [`agent_with_storage.py`](../00_quickstart/agent_with_storage.py)
-- [Agent with Structured Output - Finance Agent with Typed Responses](https://docs.agno.com/examples/basics/agent-with-structured-output) · [`agent_with_structured_output.py`](../00_quickstart/agent_with_structured_output.py)
+- [Agent with State Management - Finance Agent with Watchlist](https://docs.agno.com/examples/basics/agent-with-state-management) · [`watchlist.py`](../02_agents/05_state_and_session/watchlist.py)
+- [Agent with Storage - Finance Agent with Storage](https://docs.agno.com/examples/basics/agent-with-storage) · [`research_session.py`](../02_agents/05_state_and_session/research_session.py)
+- [Agent with Structured Output - Finance Agent with Typed Responses](https://docs.agno.com/examples/basics/agent-with-structured-output) · [`structured_quote.py`](../02_agents/02_input_output/structured_quote.py)
 - [Agent with Tools - Your First Useful Agent](https://docs.agno.com/examples/basics/agent-with-tools) · [`agent_with_tools.py`](../00_quickstart/agent_with_tools.py)
-- [Agent with Typed Input and Output](https://docs.agno.com/examples/basics/agent-with-typed-input-output) · [`agent_with_typed_input_output.py`](../00_quickstart/agent_with_typed_input_output.py)
-- [Human in the Loop - Approve Before the Agent Acts](https://docs.agno.com/examples/basics/human-in-the-loop) · [`human_in_the_loop.py`](../00_quickstart/human_in_the_loop.py)
-- [Multi-Agent Team - Investment Research Team](https://docs.agno.com/examples/basics/multi-agent-team) · [`multi_agent_team.py`](../00_quickstart/multi_agent_team.py)
-- [AgentOS - Run the Complete Quickstart](https://docs.agno.com/examples/basics/run) · [`run.py`](../00_quickstart/run.py)
-- [Sequential Workflow - Stock Research Pipeline](https://docs.agno.com/examples/basics/sequential-workflow) · [`sequential_workflow.py`](../00_quickstart/sequential_workflow.py)
+- [Agent with Typed Input and Output](https://docs.agno.com/examples/basics/agent-with-typed-input-output) · [`typed_research_request.py`](../02_agents/02_input_output/typed_research_request.py)
+- [Human in the Loop - Approve Before the Agent Acts](https://docs.agno.com/examples/basics/human-in-the-loop) · [`approve_research_brief.py`](../02_agents/10_human_in_the_loop/approve_research_brief.py)
+- [Multi-Agent Team - Investment Research Team](https://docs.agno.com/examples/basics/multi-agent-team) · [`team.py`](../00_quickstart/team.py)
+- [AgentOS - Run the Complete Quickstart](https://docs.agno.com/examples/basics/run) · [`agent_os.py`](../00_quickstart/agent_os.py)
+- [Sequential Workflow - Stock Research Pipeline](https://docs.agno.com/examples/basics/sequential-workflow) · [`workflow.py`](../00_quickstart/workflow.py)
 
 ## Components
 
@@ -3221,7 +3221,7 @@ These guides refer to scripts or illustrate the same task. Their snippets can di
 - [Team Run Cancellation](https://docs.agno.com/run-cancellation/team-cancel-run) · [`cancel_run.py`](../03_teams/14_run_control/cancel_run.py)
 - [Workflow Run Cancellation](https://docs.agno.com/run-cancellation/workflow-cancel-run) · [`cancel_run.py`](../04_workflows/06_advanced_concepts/run_control/cancel_run.py)
 - [Scheduler](https://docs.agno.com/scheduler/overview) · [`06_preview_schedule.py`](../05_agent_os/12_scheduler/06_preview_schedule.py)
-- [Agno SDK](https://docs.agno.com/sdk/introduction) · [`agent_with_tools.py`](../00_quickstart/agent_with_tools.py), [`multi_agent_team.py`](../00_quickstart/multi_agent_team.py), [`sequential_workflow.py`](../00_quickstart/sequential_workflow.py)
+- [Agno SDK](https://docs.agno.com/sdk/introduction) · [`agent_with_tools.py`](../00_quickstart/agent_with_tools.py), [`team.py`](../00_quickstart/team.py), [`workflow.py`](../00_quickstart/workflow.py)
 - [Install and Setup](https://docs.agno.com/sdk/setup) · [`sorting_hat.py`](sorting_hat.py), [`workbench.py`](workbench.py)
 - [History Management](https://docs.agno.com/sessions/history-management) · [`02_agents/05_state_and_session/persistent_session.py`](../02_agents/05_state_and_session/persistent_session.py), [`03_teams/07_session/persistent_session.py`](../03_teams/07_session/persistent_session.py)
 - [Agent Metrics](https://docs.agno.com/sessions/metrics/agent) · [`metrics.py`](../02_agents/14_advanced/metrics.py), [`session_metrics.py`](../02_agents/14_advanced/session_metrics.py)

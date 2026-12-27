@@ -30,7 +30,7 @@ def build_state_agent() -> Agent:
         name="Agent with State Management",
         model="openai:gpt-6.1-terra",
         tools=[add_to_watchlist, remove_from_watchlist],
-        db=SqliteDb(id="quickstart-state-db", db_file="tmp/quickstart/openai/state.db"),
+        db=SqliteDb(id="research-state-db", db_file="tmp/research/state.db"),
         session_state={"watchlist": []},
         add_session_state_to_context=True,
         instructions="""Use the provided tools for every watchlist change.

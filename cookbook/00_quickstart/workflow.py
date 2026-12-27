@@ -26,7 +26,7 @@ editor = Agent(
 Keep the supporting number and end with the open question.""",
 )
 
-# A failed lookup should stop the workflow before the next model runs.
+# Stop on a failed step. A missing metric can still be reported as unavailable.
 stop_on_error = HumanReview(on_error=OnError.fail)
 sequential_workflow = Workflow(
     name="Sequential Workflow",
