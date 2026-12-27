@@ -1,4 +1,42 @@
-# TEST_LOG for cookbook/04_workflows/06_advanced_concepts
+# Workflow execution checks
+
+## 27 December 2026 · Local scripts
+
+**PASS** · Ran 27 commands across 21 scripts in a temporary directory with no provider credentials. Each command produced the expected output. The polling example used a temporary SQLite database. Changing the last count to 20 in a temporary copy gave 86 checkouts. The early-stop report used the empty registration list. WebSocket clients and live providers were outside this check.
+
+Run `python cookbook/04_workflows/06_advanced_concepts/<command>` from the repository root.
+
+| Command | Output included |
+| --- | --- |
+| `background_execution/background_poll.py` | `80 checkouts over 5 days.` |
+| `early_stopping/early_stop_basic.py` | `Need 4 more seats.` |
+| `early_stopping/early_stop_basic.py --seats 24` | `Workshop ready.` |
+| `early_stopping/early_stop_basic.py --group` | `Need 4 more seats.` |
+| `early_stopping/early_stop_condition.py` | `needs a host` |
+| `early_stopping/early_stop_condition.py --host Ada` | `Invitation ready` |
+| `early_stopping/early_stop_loop.py` | `Missing name on row 2` |
+| `early_stopping/early_stop_loop.py --complete` | `Badge list ready` |
+| `early_stopping/early_stop_parallel.py` | `Projector missing` |
+| `early_stopping/early_stop_parallel.py --projector` | `Workshop ready` |
+| `early_stopping/early_stop_report.py` | `No registrations` |
+| `previous_step_outputs/access_previous_outputs.py` | `Order 2 vegetarian and 1 standard` |
+| `run_control/cancel_run.py` | `Cancelled before drafting` |
+| `run_control/deep_copy.py` | `Company newsletter` |
+| `run_control/workflow_serialization.py` | `Restored: Research brief` |
+| `run_params/metadata_resolution.py` | `'tier': 'trial'` |
+| `session_state/rename_session.py` | `Custom: A renter's guide to solar power` |
+| `session_state/state_in_function.py` | `List comprehensions` |
+| `session_state/state_in_function.py --stream` | `List comprehensions` |
+| `session_state/state_in_router.py --tasks` | `Pending: Review` |
+| `structured_io/input_schema.py` | `greater_than_equal` |
+| `workflow_as_a_step/deeply_nested_workflow.py` | `23 tickets, busiest day 8` |
+| `workflow_as_a_step/nested_workflow.py` | `Total including shipping: $25` |
+| `workflow_as_a_step/nested_workflow_events.py` | `Friday edition: A Guide To Maps` |
+| `workflow_as_a_step/nested_workflow_pass_direct_workflow.py` | `3 of 4 chose Friday` |
+| `workflow_as_a_step/nested_workflow_with_condition.py` | `4 people registered` |
+| `workflow_as_a_step/nested_workflow_with_loop.py` | `Read before Friday: Making maps, Reading a compass` |
+
+## Earlier results
 
 Generated: 2026-02-08 16:39:09
 
