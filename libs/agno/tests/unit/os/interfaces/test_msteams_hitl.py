@@ -4,7 +4,7 @@ import os
 import sys
 from enum import Enum
 from typing import List, Literal, Optional
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -16,14 +16,26 @@ os.environ.pop("PYTHON_DOTENV_DISABLED")
 import httpx2
 from microsoft_teams.cards import AdaptiveCard, RichTextBlock, TextRun
 
+from agno.agent import Agent
 from agno.models.response import ToolExecution
 from agno.os.interfaces.msteams import helpers
-from agno.run.agent import RunOutput
+from agno.os.interfaces.msteams.stream import MSTeamsStream
+from agno.run.agent import RunContentEvent, RunOutput
 from agno.run.base import RunStatus
 from agno.run.requirement import RunRequirement
 from agno.tools.function import UserFeedbackOption, UserFeedbackQuestion, UserInputField
 
 from .test_msteams_helpers import _make_config, debug_logs, teams_http
+from .test_msteams_router import (
+    _ACCOUNT,
+    _ERROR,
+    _checked,
+    _entity,
+    _posts,
+    _roster,
+    _run_streamed,
+    _teams_activity,
+)
 
 _BOT = {"id": "28:bot", "name": "Bot"}
 
@@ -882,3 +894,37 @@ def test_an_ask_user_row_is_answered_as_feedback():
     user_input.assert_not_called()
     assert [q.selected_options for q in feedback.tool_execution.user_feedback_schema] == [["Medium"], []]
     assert feedback.is_resolved()
+
+
+def test_an_error_before_the_run_is_logged_and_answered_with_the_error_notice(caplog):
+    entity = _entity()
+    with (
+        debug_logs(caplog),
+        _checked(entity) as (_, client),
+        teams_http(fallback=_roster(_ACCOUNT)) as http,
+        patch(
+            "agno.os.interfaces.msteams.router.resolve_principal_authorization",
+            new_callable=AsyncMock,
+            side_effect=RuntimeError("private-error"),
+        ),
+    ):
+        assert client.post("/messages", json=_teams_activity()).status_code == 200
+    entity.arun.assert_not_awaited()
+    assert [post["text"] for post in _posts(http, "message")] == [_ERROR]
+    assert "MSTeams: error processing activity: RuntimeError at " in caplog.text
+    assert "private-error" not in caplog.text
+
+
+def test_a_stream_close_error_after_the_reply_is_logged_and_the_reply_stands(caplog):
+    real_aclose = MSTeamsStream.aclose
+
+    async def failing_aclose(self):
+        await real_aclose(self)
+        raise RuntimeError("private-error")
+
+    events = [RunContentEvent(content="Hi"), RunOutput(run_id="run", content="Hi")]
+    with debug_logs(caplog), patch.object(MSTeamsStream, "aclose", failing_aclose):
+        assert _run_streamed(Agent(id="agent", telemetry=False), events) == [("streaming", "Hi"), ("final", "Hi")]
+    assert "MSTeams: stream close failed: RuntimeError at test_msteams_hitl.py:" in caplog.text
+    assert "error processing activity" not in caplog.text
+    assert "private-error" not in caplog.text

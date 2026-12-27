@@ -440,6 +440,91 @@ def attach_routes(
             except Exception as notice_error:
                 log_error(f"MSTeams: delivery notice failed: {format_exception(notice_error)}")
 
+    async def _run_and_reply(
+        reply: _Reply,
+        typing: _Typing,
+        authority: Optional[RunAuthorization],
+        mention_ids: Dict[str, str],
+        start: Callable[[Optional[MSTeamsStream]], Any],
+        *,
+        raise_before_reply: bool = False,
+    ) -> Optional[Any]:
+        """Run the entity through `start` and reply with its answer; None when the run failed and the chat was told."""
+        stream: Optional[MSTeamsStream] = None
+        started = False
+
+        async def first_event_starts(events: AsyncIterator[Any]) -> AsyncIterator[Any]:
+            nonlocal started
+            async for event in events:
+                started = True
+                yield event
+
+        try:
+            # Reasoning goes before the answer, and output hooks and a parser model rewrite it after it has streamed
+            streaming_entity = (
+                entity
+                if streaming
+                and not show_reasoning
+                and not getattr(entity, "post_hooks", None)
+                and not getattr(entity, "parser_model", None)
+                and isinstance(entity, (Agent, Team, Workflow))
+                else None
+            )
+            # Every streamed request names the bot, so a reply without the bot's identity is sent whole
+            if streaming_entity is not None and reply.bot_identity is not None:
+                stream = MSTeamsStream(
+                    reply.service_url,
+                    reply.conversation_id,
+                    config,
+                    reply_to_activity_id=reply.activity_id,
+                    bot_identity=reply.bot_identity,
+                    mention_ids=mention_ids,
+                )
+            # The run, and only the run, carries the sender's authority, as a request with a token would
+            scope = authorization_scope(lambda: authority) if authority is not None else nullcontext()
+            try:
+                with scope:
+                    if streaming_entity is None or stream is None:
+                        response = await start(None)
+                        started = True
+                    elif isinstance(streaming_entity, Workflow):
+                        response = await start(stream)
+                        started = True
+                    else:
+                        response = await _stream_run(
+                            streaming_entity, first_event_starts(start(stream)), stream, typing
+                        )
+            finally:
+                typing.stop()
+            if response is None:
+                # A streamed run that ended on its error event
+                await _end_with_notice(reply, stream, _ERROR_MESSAGE)
+                return None
+
+            await _finish_reply(reply, stream, response, mention_ids)
+            return response
+
+        except Exception as e:
+            if raise_before_reply and not started:
+                # Nothing was sent for the run yet; the caller tells the chat
+                raise
+            log_error(f"MSTeams: error processing activity: {format_exception(e)}")
+            try:
+                if stream is not None and not stream.closed:
+                    await stream.stop(notice=_ERROR_MESSAGE)
+                    return None
+                await reply.send(_ERROR_MESSAGE)
+            except Exception as send_error:
+                log_error(f"MSTeams: error notice failed: {format_exception(send_error)}")
+            return None
+        finally:
+            if stream is not None:
+                try:
+                    await stream.aclose()
+                except Exception as e:
+                    # A failed close changes nothing in the chat, and never hides the run's own error
+                    log_error(f"MSTeams: stream close failed: {format_exception(e)}")
+
     async def _process_activity(activity: dict, app: FastAPI):
         service_url = activity.get("serviceUrl")
         conversation = activity.get("conversation")
@@ -473,7 +558,6 @@ def attach_routes(
         typing = _Typing(
             lambda: typing_indicator_async(service_url, conversation_id, config, activity_id, bot_identity=bot_identity)
         )
-        stream: Optional[MSTeamsStream] = None
         turn: Optional[asyncio.Lock] = None
         try:
             parsed = extract_activity_content(activity)
@@ -576,66 +660,29 @@ def attach_routes(
                 **media_kwargs,
             }
 
-            # Reasoning goes before the answer, and output hooks and a parser model rewrite it after it has streamed
-            streaming_entity = (
-                entity
-                if streaming
-                and not show_reasoning
-                and not getattr(entity, "post_hooks", None)
-                and not getattr(entity, "parser_model", None)
-                and isinstance(entity, (Agent, Team, Workflow))
-                else None
-            )
-            # Every streamed request names the bot, so a reply without the bot's identity is sent whole
-            if streaming_entity is not None and bot_identity is not None:
-                stream = MSTeamsStream(
-                    service_url,
-                    conversation_id,
-                    config,
-                    reply_to_activity_id=activity_id,
-                    bot_identity=bot_identity,
-                    mention_ids=parsed.mention_ids,
+            def start(stream: Optional[MSTeamsStream]) -> Any:
+                if stream is None:
+                    return entity.arun(message, stream=False, **run_kwargs)  # type: ignore[union-attr]
+                if isinstance(entity, Workflow):
+                    return _stream_workflow(entity, message, run_kwargs, stream, typing)
+                # A stream is opened only for a local Agent, Team or Workflow
+                return entity.arun(  # type: ignore[union-attr, call-overload]
+                    message, stream=True, stream_events=True, yield_run_output=True, **run_kwargs
                 )
-            # The run, and only the run, carries the sender's authority, as a request with a token would
-            scope = authorization_scope(lambda: authority) if authority is not None else nullcontext()
-            try:
-                with scope:
-                    if streaming_entity is None or stream is None:
-                        response = await entity.arun(message, stream=False, **run_kwargs)  # type: ignore[union-attr]
-                    elif isinstance(streaming_entity, Workflow):
-                        response = await _stream_workflow(streaming_entity, message, run_kwargs, stream, typing)
-                    else:
-                        events = streaming_entity.arun(
-                            message, stream=True, stream_events=True, yield_run_output=True, **run_kwargs
-                        )
-                        response = await _stream_run(streaming_entity, events, stream, typing)
-            finally:
-                typing.stop()
-            if response is None:
-                # A streamed run that ended on its error event
-                await _end_with_notice(reply, stream, _ERROR_MESSAGE)
-                return
 
-            await _finish_reply(reply, stream, response, parsed.mention_ids)
+            await _run_and_reply(reply, typing, authority, parsed.mention_ids, start)
 
         except Exception as e:
             log_error(f"MSTeams: error processing activity: {format_exception(e)}")
             try:
-                if stream is not None and not stream.closed:
-                    await stream.stop(notice=_ERROR_MESSAGE)
-                    return
                 await reply.send(_ERROR_MESSAGE)
             except Exception as send_error:
                 log_error(f"MSTeams: error notice failed: {format_exception(send_error)}")
         finally:
             # Every way out stops the typing indicator, including a reply that failed before its run started
             typing.stop()
-            try:
-                if stream is not None:
-                    await stream.aclose()
-            finally:
-                if turn is not None:
-                    turn.release()
+            if turn is not None:
+                turn.release()
 
     async def _authorize_sender(
         app: FastAPI, sender: dict, service_url: str, conversation_id: str
