@@ -7,7 +7,7 @@ import pytest
 
 from agno.tools.function import UserFeedbackOption, UserFeedbackQuestion
 
-EXAMPLES = Path(__file__).resolve().parents[5] / "cookbook/02_agents/10_human_in_the_loop"
+EXAMPLES = Path(__file__).resolve().parents[5] / "cookbook/02_agents/09_human_in_the_loop"
 
 
 def test_only_an_approved_report_is_published(monkeypatch, tmp_path, capsys):

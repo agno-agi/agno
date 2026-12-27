@@ -57,7 +57,7 @@ def test_price_tool_passes_the_quote_back_to_the_model(invoke, monkeypatch, caps
 
 
 def test_guardrails_only_send_the_normal_question(invoke, capsys):
-    run_example("02_agents/08_guardrails/research_guardrails.py")
+    run_example("02_agents/07_guardrails/research_guardrails.py")
     invoke.assert_called_once()
     output = capsys.readouterr().out
     questions = [m.content for m in invoke.call_args.kwargs["messages"] if m.role == "user"]
@@ -68,11 +68,11 @@ def test_guardrails_only_send_the_normal_question(invoke, capsys):
 
 
 def test_storage_restores_the_question_in_a_new_agent(invoke):
-    run_example("02_agents/05_state_and_session/research_session.py")
+    run_example("02_agents/04_state_and_session/research_session.py")
     assert invoke.call_count == 2
     invoke.reset_mock()
 
-    run_example("02_agents/05_state_and_session/research_session.py")
+    run_example("02_agents/04_state_and_session/research_session.py")
     invoke.assert_called_once()
     history = invoke.call_args.kwargs["messages"]
     assert any("revenue growth" in str(message.content) for message in history if message.role == "user")
@@ -81,7 +81,7 @@ def test_storage_restores_the_question_in_a_new_agent(invoke):
 @pytest.mark.parametrize("invalid", ["{bad", {"ticker": "bad ticker"}, {"ticker": "AAPL", "analysis_type": "unknown"}])
 def test_typed_request_rejects_bad_input_before_a_model_call(invoke, invalid):
     pytest.importorskip("yfinance")
-    module = runpy.run_path(str(COOKBOOK / "02_agents/02_input_output/typed_research_request.py"))
+    module = runpy.run_path(str(COOKBOOK / "02_agents/01_input_output/typed_research_request.py"))
     with pytest.raises(ValueError):
         module["agent_with_typed_input_output"].run(invalid)
     invoke.assert_not_called()

@@ -1,6 +1,6 @@
 # Human review in documentation guides
 
-Start with the [feature examples](../../02_agents/10_human_in_the_loop/) for basic confirmation, user input and external tools. The scripts here show how to resume a run when you add history, use async calls or stream the answer.
+Start with the [feature examples](../../02_agents/09_human_in_the_loop/) for basic confirmation, user input and external tools. The scripts here show how to resume a run when you add history, use async calls or stream the answer.
 
 Run one script at a time from the repository root in the demo environment. Set `OPENAI_API_KEY`. Model calls can incur charges. Reservations are simulated and the package history is sample data. Enter a fictional name for the badge because your answers go to the model. Session data lives in memory for the current run.
 

@@ -28,4 +28,4 @@ python cookbook/99_docs/state/overwrite_session_state.py
 
 [overwrite_session_state.py](overwrite_session_state.py) · The second result should show only the pickup time. Set `overwrite_db_session_state=False` and check whether the shopping list remains.
 
-For state changes made through tools, see [agent state and sessions](../../02_agents/05_state_and_session/).
+For state changes made through tools, see [agent state and sessions](../../02_agents/04_state_and_session/).

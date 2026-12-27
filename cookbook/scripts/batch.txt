@@ -15,8 +15,8 @@ local 08_company_os/09_files/resolve_edit_conflict.py Temporary SQLite database 
 local 14_memory/memory_manager/01_standalone_memory.py In-memory SQLite with a sample profile
 local 14_memory/memory_manager/04_memory_search.py In-memory SQLite and chronological search without --agentic
 local 06_coding_agents/sandbox/docker/checkpoint_files.py Temporary filesystem checkpoint and restore without Docker
-model 02_agents/01_quickstart/agent_with_instructions.py OpenAI response
-model 02_agents/01_quickstart/basic_agent.py OpenAI response
+model 02_agents/00_quickstart/agent_with_instructions.py OpenAI response
+model 02_agents/00_quickstart/basic_agent.py OpenAI response
 model 11_knowledge/01_getting_started/01_basic_rag.py In-memory Qdrant, OpenAI embeddings and response
 model 11_knowledge/01_getting_started/02_agentic_rag.py In-memory Qdrant, OpenAI embeddings and response
 model 22_environments/_00_quickstart/_01_first_env.py OpenAI rollouts (16 attempts)

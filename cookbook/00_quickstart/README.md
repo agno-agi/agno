@@ -56,7 +56,7 @@ Tracing is enabled. Keep this server local and stop it with Ctrl+C.
 
 ## Keep exploring
 
-- [Validate a quote](../02_agents/02_input_output/structured_quote.py) or [type both the request and response](../02_agents/02_input_output/typed_research_request.py).
-- [Resume a conversation](../02_agents/05_state_and_session/research_session.py) or [maintain a watchlist](../02_agents/05_state_and_session/watchlist.py).
-- [Check incoming requests](../02_agents/08_guardrails/research_guardrails.py) or [approve a draft](../02_agents/10_human_in_the_loop/approve_research_brief.py).
+- [Validate a quote](../02_agents/01_input_output/structured_quote.py) or [type both the request and response](../02_agents/01_input_output/typed_research_request.py).
+- [Resume a conversation](../02_agents/04_state_and_session/research_session.py) or [maintain a watchlist](../02_agents/04_state_and_session/watchlist.py).
+- [Check incoming requests](../02_agents/07_guardrails/research_guardrails.py) or [approve a draft](../02_agents/09_human_in_the_loop/approve_research_brief.py).
 - [Browse complete applications](../01_examples/) or review the [test log](TEST_LOG.md).

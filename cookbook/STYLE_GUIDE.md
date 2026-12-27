@@ -19,7 +19,7 @@ Keep one canonical Python source for each documentation example. Link to an exis
 
 | Example | What to look for |
 | --- | --- |
-| [Agent](02_agents/01_quickstart/agent_with_instructions.py) | How instructions shape the action items extracted from meeting notes |
+| [Agent](02_agents/00_quickstart/agent_with_instructions.py) | How instructions shape the action items extracted from meeting notes |
 | [Team](03_teams/01_quickstart/01_basic_coordination.py) | How a planner and a writer collaborate on a workshop invitation |
 | [Workflow](04_workflows/01_basic_workflows/01_sequence_of_steps/sequence_of_steps.py) | How the first step selects changes and the second writes release notes |
 | [AgentOS](05_agent_os/basic.py) | How to serve a documentation agent and find it in `/config` |
@@ -74,7 +74,7 @@ Run the command from a clean starting state. Repeat stateful examples and exerci
 Check the folder from the repository root with the development environment active.
 
 ```bash
-python cookbook/scripts/check_cookbook_pattern.py --base-dir cookbook/02_agents/01_quickstart
+python cookbook/scripts/check_cookbook_pattern.py --base-dir cookbook/02_agents/00_quickstart
 ```
 
 The checker looks for a docstring, a nonempty main guard and common calls that would run on import. Underscore-prefixed support files may omit the guard. Review indirect effects and the actual output when testing.

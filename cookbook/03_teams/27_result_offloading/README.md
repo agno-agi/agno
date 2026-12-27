@@ -30,4 +30,4 @@ The leader and members can read stored results in the same session. A member inh
 
 Offloading saves context. The same answer can occupy space in both the leader's delegation result and the member's stored run. Failed tools, read-back results, media and tools that end a run stay inline. In the inventory example the last tool ends the builder's run. The leader receives that answer through a separate delegation tool, so the leader can still offload it.
 
-Use `SqliteDb` or `PostgresDb`. See the [agent examples](../../02_agents/22_result_offloading/) for expiry, session deletion and PostgreSQL storage.
+Use `SqliteDb` or `PostgresDb`. See the [agent examples](../../02_agents/20_result_offloading/) for expiry, session deletion and PostgreSQL storage.

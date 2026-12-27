@@ -12,8 +12,8 @@ A folder needs an explicit mode. Use `--dry-run` to see each decision and its re
 `--batch` runs the reviewed local scripts in [batch.txt](batch.txt). Add `--include-models` to include reviewed examples that may incur charges. Preview the same selection first.
 
 ~~~bash
-python cookbook/scripts/cookbook_runner.py cookbook/02_agents/01_quickstart --dry-run --include-models
-python cookbook/scripts/cookbook_runner.py cookbook/02_agents/01_quickstart --batch --include-models --json-report /tmp/agents.json
+python cookbook/scripts/cookbook_runner.py cookbook/02_agents/00_quickstart --dry-run --include-models
+python cookbook/scripts/cookbook_runner.py cookbook/02_agents/00_quickstart --batch --include-models --json-report /tmp/agents.json
 ~~~
 
 For a single reviewed script, pass its path directly. This bypasses the batch list and can make paid calls or change data. Run interactive examples directly with Python because the runner closes standard input.

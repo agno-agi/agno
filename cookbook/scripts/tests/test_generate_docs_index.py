@@ -20,7 +20,7 @@ from cookbook.scripts import generate_docs_index as index
     [
         (
             "dependencies/agent/access-dependencies-in-tool",
-            "cookbook/02_agents/15_dependencies/dependencies_in_tools.py",
+            "cookbook/02_agents/14_dependencies/dependencies_in_tools.py",
         ),
         (
             "multimodal/team/usage/image-to-text",
@@ -77,12 +77,12 @@ def test_inline_guides_link_existing_scripts(route: str, source: str) -> None:
         (
             "background-execution/overview",
             "cookbook/03_teams/14_run_control/background_execution.py",
-            "cookbook/02_agents/14_advanced/background_execution.py",
+            "cookbook/02_agents/13_advanced/background_execution.py",
         ),
         (
             "context/agent/overview",
-            "cookbook/02_agents/03_context_management/additional_context.py",
-            "cookbook/02_agents/15_dependencies/dependencies_on_run.py",
+            "cookbook/02_agents/02_context_management/additional_context.py",
+            "cookbook/02_agents/14_dependencies/dependencies_on_run.py",
         ),
         (
             "agent-os/security/authorization/managed-roles",
@@ -369,6 +369,7 @@ def test_reject_invalid_source(
 @pytest.mark.parametrize(
     "old,new",
     [
+        ("02_agents/01_quickstart", "02_agents/00_quickstart"),
         ("02_agents/16_skills", "17_skills"),
         ("06_storage", "10_storage"),
         ("07_knowledge", "11_knowledge"),

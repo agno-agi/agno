@@ -3,7 +3,7 @@
 Keep Python variables, functions and imports alive across turns in one IPython
 kernel. An agent can call a toolkit inside a cell, work with the result and
 print just the conclusion. CodeMode limits cell output. For ordinary tool
-calls, see [result offloading](../02_agents/22_result_offloading/).
+calls, see [result offloading](../02_agents/20_result_offloading/).
 
 ## Before you run
 

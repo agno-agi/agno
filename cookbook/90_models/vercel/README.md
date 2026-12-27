@@ -4,4 +4,4 @@ The [Vercel provider guide](https://docs.agno.com/models/providers/native/vercel
 
 The [historical scripts](../../99_docs/INDEX.md#historical-scripts) preserve the original basic, image, knowledge, retry, tool use and reasoning examples. Read them as reference material. The old knowledge example writes to a database on import.
 
-To run an agent, start with [agent instructions](../../02_agents/01_quickstart/agent_with_instructions.py) or [reasoning tools](../../16_reasoning/tools/reasoning_tools.py). Both use OpenAI and can incur charges.
+To run an agent, start with [agent instructions](../../02_agents/00_quickstart/agent_with_instructions.py) or [reasoning tools](../../16_reasoning/tools/reasoning_tools.py). Both use OpenAI and can incur charges.
