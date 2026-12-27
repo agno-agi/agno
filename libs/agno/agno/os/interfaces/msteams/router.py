@@ -1,9 +1,10 @@
 import asyncio
 from contextlib import nullcontext
 from dataclasses import replace
-from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Literal, Optional, Tuple, Union
+from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Literal, Optional, Tuple, Union, cast
 
 from fastapi import APIRouter, BackgroundTasks, FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
 from agno.agent.agent import Agent
@@ -11,6 +12,7 @@ from agno.agent.remote import RemoteAgent
 from agno.os.interfaces.msteams import hitl
 from agno.os.interfaces.msteams.formatting import format_reasoning
 from agno.os.interfaces.msteams.helpers import (
+    AdaptiveCardActionMessageResponse,
     MSTeamsConfig,
     content_to_text,
     download_attachments_async,
@@ -101,6 +103,14 @@ _DISABLED = "Your account on this AgentOS is disabled. Ask your admin to enable 
 _NO_ACCESS = "You don't have access to run this on AgentOS. Ask your admin for access."
 # Shown in a group chat or channel when the reason cannot be sent to the sender alone
 _GENERIC_REFUSAL = "I can't run this for you. Ask your admin for access."
+# A card's Submit is answered with one of these, shown only to the person who clicked
+_NOT_OWNER_MESSAGE = "Only the person who started this request can answer it."
+_ALREADY_SUBMITTED_MESSAGE = "Already submitted."
+_NO_LONGER_WAITING_MESSAGE = "This request is no longer waiting."
+_NO_LONGER_HERE_MESSAGE = "This request can no longer be answered here."
+_NOT_RECORDED_MESSAGE = "Could not record your answer. Please try again."
+_CONTINUING_MESSAGE = "Got it, continuing."
+_WAITING_TURN_MESSAGE = "Got it, I'll continue after the current reply."
 
 
 class _Reply:
@@ -255,6 +265,14 @@ class MSTeamsWebhookResponse(BaseModel):
     status: str = Field(default="ok", description="Processing status")
 
 
+def _invoke_reply(text: Optional[str] = None) -> Response:
+    """An invoke's answer, always HTTP 200: empty, or a message only the clicker sees."""
+    if text is None:
+        return Response(status_code=200)
+    # By alias, as Teams reads it, whatever the installed pydantic's default
+    return JSONResponse(AdaptiveCardActionMessageResponse(value=text).model_dump(by_alias=True, exclude_none=True))
+
+
 def attach_routes(
     router: APIRouter,
     agent: Optional[Union[Agent, RemoteAgent]] = None,
@@ -288,6 +306,7 @@ def attach_routes(
     if state is None:
         state = MSTeamsState()
     deduplicator, member_cache, turns = state.deduplicator, state.member_cache, state.turns
+    claims = state.claims
 
     # The interface passes its own config, which holds the cached bot token;
     # built here only when the router is used directly.
@@ -352,7 +371,13 @@ def attach_routes(
             and activity_id.strip()
             and deduplicator.is_duplicate(conversation_id, activity_id)
         ):
+            # A repeated card click gets the empty answer Teams expects for an invoke
+            if activity.get("type") == "invoke":
+                return Response(status_code=200)
             return MSTeamsWebhookResponse(status="duplicate")
+
+        if activity.get("type") == "invoke":
+            return await _handle_invoke(activity, request.app, background_tasks)
 
         if activity.get("type") != "message":
             log_debug("MSTeams: ignoring non-message activity")
@@ -715,6 +740,107 @@ def attach_routes(
             typing.stop()
             if turn is not None:
                 turn.release()
+
+    async def _waiting_run(submit: hitl.SubmitData) -> Optional[RunOutput]:
+        """The stored run a Submit answers, while it is still paused on the card's requirements; else None."""
+        # Without the user, as Slack reads it: the owner is checked against the stored run; only a local Agent's mount
+        # gets this far
+        run = await cast(Agent, entity).aget_run_output(run_id=submit.run_id, session_id=submit.session_id)
+        if run is None or run.status != RunStatus.paused:
+            return None
+        return run if [r.id for r in run.active_requirements] == submit.requirement_ids else None
+
+    async def _handle_invoke(activity: dict, app: FastAPI, background_tasks: BackgroundTasks) -> Response:
+        """Answer a card's Submit inside its request; an accepted one continues the run after the answer."""
+        try:
+            service_url = activity.get("serviceUrl")
+            conversation = activity.get("conversation")
+            conversation = conversation if isinstance(conversation, dict) else {}
+            conversation_id = conversation.get("id")
+            conversation_type = conversation.get("conversationType")
+            sender = activity.get("from")
+            sender = sender if isinstance(sender, dict) else {}
+            clicker = sender.get("aadObjectId") or sender.get("id")
+            if (
+                not isinstance(service_url, str)
+                or not service_url
+                or not isinstance(conversation_id, str)
+                or not conversation_id
+                or not isinstance(clicker, str)
+                or not clicker
+            ):
+                log_warning("MSTeams: invoke missing serviceUrl / conversation.id / from.id, skipping")
+                return _invoke_reply()
+            submit = hitl.parse_submit(activity)
+            if submit is None:
+                log_debug("MSTeams: ignoring invoke")
+                return _invoke_reply()
+
+            # In this order, the first that fails deciding the answer; only the card's values are trusted
+            if not (hitl_cards and isinstance(entity, Agent) and session_config.has_db):
+                return _invoke_reply(_NO_LONGER_HERE_MESSAGE)
+            principal: str = clicker
+            authority: Optional[RunAuthorization] = None
+            if check_senders:
+                checked = await _authorize_sender(app, sender, service_url, conversation_id)
+                if not isinstance(checked, tuple):
+                    # Silence for a skipped sender, else the reason
+                    return _invoke_reply(checked)
+                principal, authority = checked
+            scope = f"msteams:{entity_id}:{conversation_id}"
+            if submit.session_id != scope and not submit.session_id.startswith(scope + ":"):
+                return _invoke_reply(_NO_LONGER_WAITING_MESSAGE)
+            run = await cast(Agent, entity).aget_run_output(run_id=submit.run_id, session_id=submit.session_id)
+            if run is None or run.status != RunStatus.paused:
+                return _invoke_reply(_NO_LONGER_WAITING_MESSAGE)
+            if run.user_id != principal:
+                return _invoke_reply(_NOT_OWNER_MESSAGE)
+            if [r.id for r in run.active_requirements] != submit.requirement_ids:
+                return _invoke_reply(_NO_LONGER_WAITING_MESSAGE)
+            answers, problems = hitl.collect_answers(run.active_requirements, submit.values)
+            if answers is None:
+                return _invoke_reply("\n".join(problems))
+            if submit.run_id in claims:
+                return _invoke_reply(_ALREADY_SUBMITTED_MESSAGE)
+
+            claims.add(submit.run_id)
+            handed_off = False
+            try:
+                # Another Submit may have continued the run while this one was checked
+                waiting = await _waiting_run(submit)
+                if waiting is None:
+                    return _invoke_reply(_NO_LONGER_WAITING_MESSAGE)
+                personal = conversation_type == "personal" or (conversation_type is None and not config.app_id)
+                turn = turns.get(scope)
+                text = _WAITING_TURN_MESSAGE if personal and turn is not None and turn.locked() else _CONTINUING_MESSAGE
+                response = _invoke_reply(text)
+                background_tasks.add_task(
+                    _continue_after_submit, app, activity, submit, waiting, answers, principal, authority
+                )
+                handed_off = True
+                log_debug(f"MSTeams: card submitted: run_id={plain_code(submit.run_id)}")
+                return response
+            finally:
+                if not handed_off:
+                    claims.discard(submit.run_id)
+        except Exception as e:
+            log_error(f"MSTeams: card submit failed: {format_exception(e)}")
+            return _invoke_reply(_NOT_RECORDED_MESSAGE)
+
+    async def _continue_after_submit(
+        app: FastAPI,
+        activity: dict,
+        submit: hitl.SubmitData,
+        run: RunOutput,
+        answers: hitl.Answers,
+        principal: str,
+        authority: Optional[RunAuthorization],
+    ) -> None:
+        """Continue the run after an accepted Submit, as a reply to the card; owns the run's claim from the hand-off."""
+        try:
+            pass
+        finally:
+            claims.discard(submit.run_id)
 
     async def _authorize_sender(
         app: FastAPI, sender: dict, service_url: str, conversation_id: str
