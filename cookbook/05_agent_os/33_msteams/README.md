@@ -33,6 +33,7 @@ process environment to turn this off (needs python-dotenv 1.2 or newer).
 | `reasoning_agent.py` | Show the Agent's reasoning steps before the final reply |
 | `multiple_bots.py` | Two app registrations with per-bot credentials and prefixes |
 | `authorize_senders.py` | Run each Teams sender as their own AgentOS user (their UPN), under the user directory and authorization |
+| `confirm_tool_calls.py` | Approve a tool call, fill in a tool's inputs and return an external result from a card |
 
 ## Prerequisites
 
@@ -332,9 +333,40 @@ here." Pasted images there are read as in a personal chat.
 Only HTTPS attachment URLs are downloaded, and the bot token is sent only to the
 activity's own service URL. There is no private-network filtering.
 
-Approvals for paused runs and media in replies are not supported. A paused run
-gets an approval-unavailable notice, and a failed or cancelled run gets a
-generic error notice.
+Media in replies is not supported, and a failed or cancelled run gets a generic
+error notice. Paused runs are covered in [Approving Tool
+Calls](#approving-tool-calls).
+
+## Approving Tool Calls
+
+When an Agent pauses for a tool marked `requires_confirmation`,
+`requires_user_input` or `external_execution`, or asks for user feedback, the
+chat gets one line per waiting tool, such as "Awaiting approval of delete_file",
+and one Adaptive Card that answers all of them: Approve or Reject (with an
+optional reason), a box per input prefilled with the model's value, or a box for
+the external result. Every box except the reason must be filled in before
+Submit.
+
+Only the person whose message started the run can answer the card; anyone else
+gets "Only the person who started this request can answer it." With sender
+checks on, the clicker is checked as a sender is, so a refused sender gets their
+reason. After Submit the card shows who answered and what, and the run continues
+in the same chat as a reply to the card. A second Submit while the first is
+handled gets "Already submitted.", and a card whose run is no longer paused gets
+"This request is no longer waiting."
+
+Cards are on by default. Set `MSTeams(agent=..., hitl_cards=False)` to keep the
+notice "This request needs an approval step, which isn't available in
+Microsoft Teams yet." for every paused run.
+
+Limits:
+- Run each Teams app on a single worker: the guard against a second Submit is
+  kept in memory, per process.
+- Tools marked for approval and questions from an MCP server keep the notice.
+- Agno Teams, Workflows, remote entities and Agents without a database keep the
+  notice.
+- A continue of the same run through the AgentOS API is not blocked by the
+  card's guard.
 
 ## Webhook Security
 

@@ -2125,3 +2125,34 @@ def test_a_new_message_while_a_card_waits_runs_and_the_card_still_works(tmp_path
         assert _answer(client.post("/messages", json=_dev_click(data, _approve(data)))) == _CONTINUING
     assert ran == [("delete_file", "a")]
     assert _seen(http, before) == [("edit", "Answered by Priya"), ("message", "all done")]
+
+
+# === What the interface logs ===
+
+
+@pytest.mark.parametrize("streamed", [False, True], ids=["whole", "streamed"])
+def test_a_pause_and_its_submit_log_no_argument_value_reason_name_or_user_id(streamed, tmp_path, caplog):
+    ran: list = []
+    script = [("delete_file", {"path": "secret-path-1"}), ("send_email", {"to": "secret-to-2", "subject": "secret-3"})]
+    # A run without debug_mode sets Agno's logger back to INFO, which would hide the interface's debug lines
+    agent = _agent(tmp_path, script, ran=ran, debug_mode=True)
+    with debug_logs(caplog), _checked_chat(agent, streaming=streamed) as (_, client, http):
+        assert client.post("/messages", json=_teams_activity("m1", "do it")).status_code == 200
+        data = _card_data(http)
+        delete, email = data["requirement_ids"]
+        values = {
+            f"{delete}.decision": "reject",
+            f"{delete}.reason": "secret-reason-4",
+            f"{email}.field.to": "secret-value-5",
+            f"{email}.field.subject": "secret-3",
+        }
+        assert _answer(client.post("/messages", json=_click(data, values))) == _CONTINUING
+    assert ran == [("send_email", "secret-value-5", "secret-3")]
+    # Core's own debug lines carry them, so the capture saw the whole run
+    assert "secret-reason-4" in caplog.text and "sentinel-oid" in caplog.text
+    lines = [record.getMessage() for record in caplog.records if record.getMessage().startswith("MSTeams:")]
+    assert f"MSTeams: run paused for a card: run_id={data['run_id']}" in lines
+    assert f"MSTeams: card submitted: run_id={data['run_id']}" in lines
+    # The sender is "Sentinel Name", Teams id "29:sentinel-sender", object id "sentinel-oid", principal
+    # "tenant:sentinel-oid"
+    assert not [line for line in lines if "secret" in line or "sentinel" in line.lower()]
