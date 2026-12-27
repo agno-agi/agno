@@ -212,3 +212,310 @@ def test_field_types_keep_dropdowns_and_read_other_types_as_they_reload():
     ids = UserInputField("ids", List[int])
     assert _field_type(ids) is str
     assert _field_type(reloaded(ids)) is str
+
+
+def _dump(card) -> dict:
+    # The dict the SDK posts; the card's own attributes keep SDK types such as SubmitActionData
+    return card.model_dump(by_alias=True, exclude_none=True)
+
+
+def _elements(node) -> list:
+    """Every element of a dumped card, depth first."""
+    found = []
+    if isinstance(node, dict):
+        if "type" in node:
+            found.append(node)
+        for child in node.values():
+            found.extend(_elements(child))
+    elif isinstance(node, list):
+        for child in node:
+            found.extend(_elements(child))
+    return found
+
+
+def _inputs(card) -> dict:
+    return {e["id"]: e for e in _elements(_dump(card)["body"]) if e["type"].startswith("Input.")}
+
+
+def _texts(card) -> list:
+    return [e["text"] for e in _elements(_dump(card)["body"]) if e["type"] == "TextRun"]
+
+
+def _text_block(text: str) -> dict:
+    return {"type": "RichTextBlock", "inlines": [{"type": "TextRun", "text": text}]}
+
+
+def test_a_confirmation_row_asks_approve_or_reject_with_a_hidden_reason():
+    from agno.os.interfaces.msteams.hitl import pause_card
+
+    req = _requirement("delete_file", tool_args={"path": "[x](https://evil.example)"}, requires_confirmation=True)
+    body = _dump(pause_card(_paused(req), "session-1"))["body"]
+    rid = req.id
+    # The model's arguments are a TextRun, never markdown a link could hide in
+    assert body == [
+        _text_block('delete_file(path="[x](https://evil.example)")'),
+        {
+            "type": "Input.ChoiceSet",
+            "id": f"{rid}.decision",
+            "style": "expanded",
+            "isRequired": True,
+            "choices": [{"title": "Approve", "value": "approve"}, {"title": "Reject", "value": "reject"}],
+        },
+        {
+            "type": "ActionSet",
+            "actions": [
+                {"type": "Action.ToggleVisibility", "title": "Add a reason", "targetElements": [f"{rid}.reason"]}
+            ],
+        },
+        {"type": "Input.Text", "id": f"{rid}.reason", "isMultiline": True, "isVisible": False},
+    ]
+
+
+def test_user_input_fields_get_one_labelled_input_each_by_type():
+    from agno.os.interfaces.msteams.hitl import pause_card
+
+    fields = [
+        UserInputField("to", str, description="Who gets it", value="a@example.com"),
+        UserInputField("count", int, value=3),
+        UserInputField("urgent", bool, value=True),
+        UserInputField("color", _Color, value=_Color.BLUE),
+        UserInputField("mode", Literal["fast", "slow"], value="slow"),
+        UserInputField("tags", list, value=["a"]),
+        UserInputField("meta", dict, value={"k": 1}),
+        UserInputField("ids", List[int], value=[1, 2]),
+        # A parameter with a default: the box is still required, as Slack's is
+        UserInputField("cc", str, required=False),
+    ]
+    req = _requirement("send_email", requires_user_input=True, user_input_schema=fields)
+    card = pause_card(_paused(req), "session-1")
+    inputs = _inputs(card)
+    field = {name: inputs[f"{req.id}.field.{name}"] for name in [f.name for f in fields]}
+    assert field["to"] == {
+        "type": "Input.Text",
+        "id": f"{req.id}.field.to",
+        "label": "to",
+        "isRequired": True,
+        "value": "a@example.com",
+        "isMultiline": False,
+    }
+    assert "Who gets it" in _texts(card)
+    assert (field["count"]["type"], field["count"]["value"], field["count"]["isRequired"]) == (
+        "Input.Number",
+        3.0,
+        True,
+    )
+    # A required toggle only passes when switched on, so it is never marked required
+    assert field["urgent"] == {
+        "type": "Input.Toggle",
+        "id": f"{req.id}.field.urgent",
+        "label": "urgent",
+        "title": "urgent",
+        "value": "true",
+        "valueOn": "true",
+        "valueOff": "false",
+    }
+    assert field["color"]["type"] == "Input.ChoiceSet"
+    assert field["color"]["choices"] == [{"title": "red", "value": "red"}, {"title": "blue", "value": "blue"}]
+    assert field["color"]["value"] == "blue"
+    assert field["mode"]["choices"] == [{"title": "fast", "value": "fast"}, {"title": "slow", "value": "slow"}]
+    assert field["mode"]["value"] == "slow"
+    assert (field["tags"]["isMultiline"], field["tags"]["value"]) == (True, '["a"]')
+    assert (field["meta"]["isMultiline"], field["meta"]["value"]) == (True, '{"k": 1}')
+    # A typed list is one line of text, as it reads after a reload
+    assert (field["ids"]["type"], field["ids"]["isMultiline"], field["ids"]["value"]) == ("Input.Text", False, "[1, 2]")
+    assert "value" not in field["cc"]
+    for name, element in field.items():
+        assert element["label"] == name
+        assert element.get("isRequired") is (None if name == "urgent" else True)
+
+
+def test_an_external_tool_asks_for_its_result():
+    from agno.os.interfaces.msteams.hitl import pause_card
+
+    req = _requirement("run_query", external_execution_required=True)
+    assert _inputs(pause_card(_paused(req), "session-1")) == {
+        f"{req.id}.result": {
+            "type": "Input.Text",
+            "id": f"{req.id}.result",
+            "label": "Result",
+            "isMultiline": True,
+            "isRequired": True,
+        }
+    }
+
+
+def test_feedback_options_are_sent_by_position_and_a_question_without_options_is_text():
+    from agno.os.interfaces.msteams.hitl import pause_card
+
+    req = _requirement(
+        "ask_user",
+        requires_user_input=True,
+        user_feedback_schema=[
+            UserFeedbackQuestion(
+                question="Which sizes?",
+                multi_select=True,
+                options=[UserFeedbackOption(label="Small, cheap"), UserFeedbackOption(label="Large")],
+            ),
+            UserFeedbackQuestion(question="Which one?", options=[UserFeedbackOption(label="A")]),
+            UserFeedbackQuestion(question="Anything else to add?"),
+        ],
+    )
+    card = pause_card(_paused(req), "session-1")
+    inputs = _inputs(card)
+    # A label with a comma stays whole, because the answer is its index
+    assert inputs[f"{req.id}.feedback.0"] == {
+        "type": "Input.ChoiceSet",
+        "id": f"{req.id}.feedback.0",
+        "isRequired": True,
+        "isMultiSelect": True,
+        "choices": [{"title": "Small, cheap", "value": "0"}, {"title": "Large", "value": "1"}],
+    }
+    assert inputs[f"{req.id}.feedback.1"]["isMultiSelect"] is False
+    assert f"{req.id}.feedback.2" not in inputs
+    assert {"Which sizes?", "Which one?", "Anything else to add?"} <= set(_texts(card))
+
+
+def test_a_mixed_pause_is_one_card_with_one_submit():
+    from agno.os.interfaces.msteams.hitl import pause_card
+
+    confirm = _requirement("delete_file", requires_confirmation=True)
+    external = _requirement("run_query", external_execution_required=True)
+    card = _dump(pause_card(_paused(confirm, external), "session-1"))
+    assert (card["type"], card["version"]) == ("AdaptiveCard", "1.5")
+    assert card["actions"] == [
+        {
+            "type": "Action.Execute",
+            "title": "Submit",
+            "verb": "submit",
+            "associatedInputs": "auto",
+            "data": {
+                "agno_hitl": 1,
+                "run_id": "run-1",
+                "session_id": "session-1",
+                "requirement_ids": [confirm.id, external.id],
+            },
+        }
+    ]
+    assert not [e for e in _elements(card["body"]) if e["type"] == "Action.Execute"]
+
+
+@pytest.mark.parametrize(
+    "requirements",
+    [
+        [_requirement(requires_confirmation=True, approval_type="required")],
+        [_requirement(requires_confirmation=True, approval_type="audit")],
+        [_requirement("book_table", requires_user_input=True, pause_source="mcp_elicitation")],
+        [_requirement(requires_confirmation=True, resume_state={"step": 1})],
+        [_requirement(requires_confirmation=True), _requirement("open_link", requires_url_action=True)],
+        [_requirement("send_email", requires_user_input=True, user_input_schema=[])],
+        [_requirement(requires_confirmation=True, confirmed=True)],
+        [],
+        # Teams counts a message in UTF-16, where each of these takes 4 bytes
+        [
+            _requirement(
+                "send_email",
+                requires_user_input=True,
+                user_input_schema=[UserInputField("body", str, value="\U0001f600" * 20_001)],
+            )
+        ],
+    ],
+    ids=[
+        "approval-required",
+        "approval-audit",
+        "mid-call-question",
+        "resume-state",
+        "url-action",
+        "empty-form",
+        "nothing-active",
+        "no-requirements",
+        "too-large",
+    ],
+)
+def test_pauses_a_card_cannot_answer_keep_the_notice(requirements):
+    from agno.os.interfaces.msteams.hitl import pause_card
+
+    assert pause_card(_paused(*requirements), "session-1") is None
+
+
+def test_a_card_is_measured_as_the_bytes_teams_receives():
+    import json
+
+    from agno.os.interfaces.msteams.formatting import MESSAGE_LIMIT_BYTES
+    from agno.os.interfaces.msteams.hitl import pause_card
+
+    text = "é東" * 10_000
+    form = _requirement(
+        "send_email", requires_user_input=True, user_input_schema=[UserInputField("body", str, value=text)]
+    )
+    card = pause_card(_paused(form), "session-1")
+    assert card is not None
+    # The card is posted unescaped; escaped, each of these characters would count 12 UTF-16 bytes instead of 2
+    posted = json.dumps(_dump(card), ensure_ascii=False, separators=(",", ":"))
+    assert len(posted.encode("utf-16-le")) < MESSAGE_LIMIT_BYTES < len(json.dumps(_dump(card)).encode("utf-16-le"))
+    assert _inputs(card)[f"{form.id}.field.body"]["value"] == text
+
+
+def test_display_text_is_capped_but_an_input_value_is_not():
+    from agno.os.interfaces.msteams.hitl import pause_card
+
+    long = "y" * 1_500
+    form = _requirement(
+        "send_email",
+        requires_user_input=True,
+        user_input_schema=[UserInputField("body", str, description=long, value=long)],
+    )
+    question = _requirement(
+        "ask_user",
+        requires_user_input=True,
+        user_feedback_schema=[UserFeedbackQuestion(question=long, options=[UserFeedbackOption(label=long)])],
+    )
+    card = pause_card(_paused(form, question), "session-1")
+    assert _texts(card) == ["send_email()", "y" * 1_000, "ask_user()", "y" * 1_000]
+    inputs = _inputs(card)
+    assert inputs[f"{form.id}.field.body"]["value"] == long
+    assert inputs[f"{question.id}.feedback.0"]["choices"] == [{"title": "y" * 1_000, "value": "0"}]
+
+
+def test_the_answered_card_shows_who_answered_and_what_without_reasons():
+    from agno.os.interfaces.msteams.hitl import Answers, result_card
+
+    approve = _requirement("delete_file", tool_args={"path": "/tmp/x"}, requires_confirmation=True)
+    reject = _requirement("archive", tool_args={"id": 7}, requires_confirmation=True)
+    form = _requirement("send_email", requires_user_input=True, user_input_schema=[UserInputField("count", int)])
+    external = _requirement("run_query", external_execution_required=True)
+    question = _requirement(
+        "ask_user",
+        requires_user_input=True,
+        user_feedback_schema=[UserFeedbackQuestion(question="Size?", options=[UserFeedbackOption(label="Large")])],
+    )
+    answers = Answers(
+        decisions={approve.id: True, reject.id: False},
+        reasons={reject.id: "secret reason"},
+        inputs={form.id: {"count": 3}},
+        results={external.id: "rows: 3"},
+        picks={question.id: {"Size?": ["Large"]}},
+    )
+    card = result_card([approve, reject, form, external, question], answers, "Priya")
+    assert _dump(card) == {
+        "type": "AdaptiveCard",
+        "version": "1.5",
+        "body": [
+            _text_block("Answered by Priya"),
+            _text_block('Approved: delete_file(path="/tmp/x")'),
+            _text_block("Rejected: archive(id=7)"),
+            _text_block("Submitted: send_email(count=3)"),
+            _text_block('Submitted: run_query(result="rows: 3")'),
+            _text_block('Submitted: ask_user(Size?=["Large"])'),
+        ],
+    }
+    assert _texts(result_card([approve], answers, None)) == ["Answered", 'Approved: delete_file(path="/tmp/x")']
+
+
+def test_a_note_card_is_one_line():
+    from agno.os.interfaces.msteams.hitl import note_card
+
+    assert _dump(note_card("This request is no longer waiting.")) == {
+        "type": "AdaptiveCard",
+        "version": "1.5",
+        "body": [_text_block("This request is no longer waiting.")],
+    }
