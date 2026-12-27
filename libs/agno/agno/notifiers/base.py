@@ -25,10 +25,11 @@ class Notifier(ABC):
         on: The outcomes to notify for. Defaults to completed, error and paused.
     """
 
+    # Set on the class too, so a subclass whose __init__ does not call super() still works
+    on: FrozenSet[str] = DEFAULT_NOTIFY_ON
+
     def __init__(self, on: Optional[Sequence[NotifyOn]] = None):
-        if on is None:
-            self.on: FrozenSet[str] = DEFAULT_NOTIFY_ON
-        else:
+        if on is not None:
             self.on = frozenset([on] if isinstance(on, str) else on)
         unknown = self.on - set(get_args(NotifyOn))
         if unknown:

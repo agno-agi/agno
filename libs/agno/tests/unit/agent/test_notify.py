@@ -216,6 +216,21 @@ def test_failing_notifier_changes_nothing_and_does_not_stop_the_rest(mode):
     assert agent.get_last_run_output(session_id="s").content == "done"
 
 
+@pytest.mark.parametrize("mode", MODES)
+def test_notifier_that_skips_super_init_uses_the_default_outcomes(mode):
+    class Webhook(Notifier):
+        def __init__(self, url):
+            self.url = url
+            self.seen = []
+
+        def notify(self, run_output, agent):
+            self.seen.append(run_output.status)
+
+    webhook = Webhook("https://example.com")
+    run(make_agent("done", notify=webhook), mode)
+    assert webhook.seen == [RunStatus.completed]
+
+
 def test_functions_get_the_arguments_they_name():
     seen = {}
 
