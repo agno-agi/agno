@@ -3038,7 +3038,14 @@ class QueueWorker:
             await slot_cm.__aenter__()
             slot_acquired = True
             execution = arun_queued_eval_suite(
-                dbs, agents, teams, eval_suites, job, lambda: self._aholds_lease(job_id, attempt), progress=progress
+                dbs,
+                agents,
+                teams,
+                eval_suites,
+                job,
+                lambda: self._aholds_lease(job_id, attempt),
+                progress=progress,
+                authorization_app=self.authorization_app,
             )
             if self.config.timeout_seconds:
                 finished = await self._await_with_timeout(execution, ownership)

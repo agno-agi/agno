@@ -130,6 +130,8 @@ def stub_eval_suite(
         holds_lease: Any,
         cancellation_poll_interval: float = 0.5,
         progress: Any = None,
+        *,
+        authorization_app: Any = None,
     ) -> Optional[bool]:
         outcome = outcomes.pop(0) if outcomes else True
         if isinstance(outcome, BaseException):

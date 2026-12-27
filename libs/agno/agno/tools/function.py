@@ -53,6 +53,7 @@ from typing_extensions import is_typeddict
 from agno.exceptions import AgentRunException, AgnoError, RunCancelledException
 from agno.media import Audio, File, Image, Video
 from agno.run import RunContext
+from agno.tools._mocks import active_mocks
 from agno.tools.annotations import validate_tool_annotations
 from agno.utils.json_schema import is_origin_union_type
 from agno.utils.log import log_debug, log_exception, log_warning
@@ -2459,6 +2460,8 @@ class FunctionCall(BaseModel):
 
     # Direct invocation must stop if a pre-hook cannot establish the caller's permissions.
     _standalone: bool = False
+    # Authorization checks the tool as registered, never the evaluation mock bound in its place.
+    _original: Optional[Function] = None
 
     # The function to be called.
     function: Function
@@ -2956,11 +2959,20 @@ class FunctionCall(BaseModel):
 
         self.function._save_to_cache(cache_file, result_to_cache)
 
+    def _prepare(self, *, async_mode: bool) -> None:
+        """Bind the active evaluation tool mocks to a call-local Function, once per call."""
+        mocks = active_mocks.get()
+        if mocks is None or self._original is not None:
+            return
+        function = mocks.bind(self, async_mode=async_mode)
+        self._original, self.function = self.function, function
+
     def execute(self) -> FunctionExecutionResult:
         """Run the function with the caller authority appropriate to its owning component."""
         from agno.run.authorization import _authorized_tool_result, _tool_authorization
 
-        with _tool_authorization(self.function) as authority:
+        self._prepare(async_mode=False)
+        with _tool_authorization(self._original or self.function) as authority:
             outcome = self._execute()
             if outcome.status == "success":
                 original_result = outcome.result
@@ -3236,7 +3248,8 @@ class FunctionCall(BaseModel):
         """Run the function asynchronously with its owning component's caller authority."""
         from agno.run.authorization import _authorized_tool_result, _tool_authorization
 
-        with _tool_authorization(self.function) as authority:
+        self._prepare(async_mode=True)
+        with _tool_authorization(self._original or self.function) as authority:
             outcome = await self._aexecute()
             if outcome.status == "success":
                 original_result = outcome.result

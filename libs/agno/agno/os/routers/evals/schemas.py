@@ -8,6 +8,7 @@ from agno.db.schemas.evals import EvalType
 from agno.eval import AccuracyResult, AgentAsJudgeResult, PerformanceResult, ReliabilityResult
 from agno.eval.accuracy import AccuracyEval
 from agno.eval.agent_as_judge import AgentAsJudgeEval
+from agno.eval.comparison import SuiteComparison as SuiteComparison
 from agno.eval.performance import PerformanceEval
 from agno.eval.reliability import ReliabilityEval
 from agno.eval.suite import EvalSuite, SuiteResult
@@ -255,6 +256,8 @@ class EvalSuiteCaseInput(BaseModel):
             raise ValueError("Each case requires exactly one of agent_id or team_id")
         if bool(self.judge_model_id) != bool(self.judge_model_provider):
             raise ValueError("judge_model_id and judge_model_provider must be set together")
+        if self.criteria and not self.criteria.strip():
+            raise ValueError("criteria cannot be whitespace")
         if not self.criteria and not self.expected_tool_calls:
             raise ValueError("Each case requires criteria or expected_tool_calls")
         return self
@@ -269,8 +272,19 @@ class EvalSuiteInput(BaseModel):
     case_name: Optional[str] = Field(None, description="Run only the case with this name")
     default_timeout: int = Field(120, description="Default per-case timeout in seconds", ge=1)
 
+    @model_validator(mode="after")
+    def unique_cases(self) -> "EvalSuiteInput":
+        if len({c.name for c in self.cases}) != len(self.cases) or any(
+            not c.name.strip() or c.name.strip() != c.name for c in self.cases
+        ):
+            raise ValueError("case names must be unique and nonblank without surrounding whitespace")
+        return self
+
 
 class EvalSuiteRunInput(BaseModel):
+    baseline_run_id: Optional[str] = Field(
+        None, min_length=1, description="Completed run of this registered suite to compare against"
+    )
     # A mistyped selector must not run the whole suite.
     model_config = ConfigDict(extra="forbid")
 

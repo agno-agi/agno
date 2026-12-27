@@ -489,3 +489,30 @@ async def test_every_text_part_of_the_system_message_is_sent(response_client, mo
 
     assert requests[0]["instructions"] == "Rule one\n\nRule two"
     assert requests[0]["input"] == [{"role": "user", "content": "Hi"}]
+
+
+@pytest.mark.parametrize("mode", ["sync", "async", "sync_stream", "async_stream"])
+async def test_the_system_message_stays_in_the_input_in_json_mode(response_client, mode):
+    """JSON mode is rejected unless the input says "json", and it is the system message that says it."""
+    requests, transport = response_client
+    messages = [Message(role="system", content="Reply in JSON"), Message(role="user", content="Hello")]
+    assistant = Message(role="assistant")
+    json_mode = {"type": "json_object"}
+    with OpenAI(api_key="test", http_client=httpx.Client(transport=transport)) as client:
+        async with AsyncOpenAI(api_key="test", http_client=httpx.AsyncClient(transport=transport)) as async_client:
+            model = OpenAIResponses(id="gpt-5.6-luna", client=client, async_client=async_client)
+            if mode == "sync":
+                model.invoke(messages, assistant, response_format=json_mode)
+            elif mode == "async":
+                await model.ainvoke(messages, assistant, response_format=json_mode)
+            elif mode == "sync_stream":
+                list(model.invoke_stream(messages, assistant, response_format=json_mode))
+            else:
+                [_ async for _ in model.ainvoke_stream(messages, assistant, response_format=json_mode)]
+
+    assert requests[0]["text"]["format"] == json_mode
+    assert requests[0]["input"] == [
+        {"role": "developer", "content": "Reply in JSON"},
+        {"role": "user", "content": "Hello"},
+    ]
+    assert "instructions" not in requests[0]

@@ -21,6 +21,7 @@ from agno.models.google.utils import MALFORMED_FUNCTION_CALL_GUIDANCE, GeminiFin
 from agno.models.message import Citations, Message, UrlCitation
 from agno.models.response import ModelResponse
 from agno.run.agent import RunOutput
+from agno.tools._mocks import active_mocks
 from agno.tools.function import Function
 from agno.utils.gemini import (
     format_function_definitions,
@@ -430,6 +431,10 @@ class Gemini(Model):
 
         # Set tools in config
         if builtin_tools:
+            # Built-in tools are run by Google, not the Agent
+            mocks = active_mocks.get()
+            if mocks is not None:
+                mocks.reject("Provider-hosted tools cannot be intercepted in mocked evaluations")
             if tools:
                 log_info("Built-in tools enabled. External tools will be disabled.")
             config["tools"] = builtin_tools

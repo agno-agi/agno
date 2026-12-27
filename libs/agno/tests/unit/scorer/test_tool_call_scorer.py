@@ -299,3 +299,48 @@ async def test_validate_recorded_results():
         {**good.to_dict(), "_validated_output": ("lookup", good.result), "output_schema": "invalid.path"}
     )
     assert not ToolCallScorer(validate_results=["lookup"]).score(_run_with(forged)).passed
+
+
+@pytest.mark.parametrize("bad", [False, True])
+def test_live_output_contract_and_short_circuit(bad):
+    from pydantic import BaseModel
+
+    from agno.agent import Agent
+    from agno.eval import Case, run_cases
+    from agno.models.response import ModelResponse
+    from agno.scorer import CodeScorer
+    from agno.tools import ToolResult, tool
+    from tests.unit.agent.test_tool_execution_toolkit import ScriptedModel
+
+    class Batch(BaseModel):
+        items: list[str]
+
+    calls = []
+
+    @tool(output_schema=Batch)
+    def lookup() -> ToolResult:
+        calls.append("lookup")
+        return ToolResult(content="No matches", structured_content={"items": 1 if bad else []})
+
+    def model():
+        return ScriptedModel(
+            [
+                ModelResponse(
+                    role="assistant",
+                    tool_calls=[{"id": "a", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}],
+                ),
+                ModelResponse(role="assistant", content="done"),
+            ]
+        )
+
+    agent = Agent(model=model(), tools=[lookup], telemetry=False)
+    check = ToolCallScorer(validate_results=["lookup"])
+    run = agent.run("q")
+    assert check.score(run).passed is not bad
+    assert "_validated_output" not in run.tools[0].to_dict()
+    agent.model = model()
+    case = Case("case", "q", agent=agent, scorers=[check, CodeScorer(lambda *_: True)], short_circuit=True)
+    row = run_cases([case]).results[0]
+    assert row.passed is not bad, row.error
+    assert row.scorer_results[1].status == ("SKIPPED" if bad else "PASS")
+    assert calls == ["lookup", "lookup"]
