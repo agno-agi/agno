@@ -28,7 +28,25 @@ try:
     import httpx2
     from microsoft_teams.api import Account, ApiClient
     from microsoft_teams.api.activities import MessageActivityInput, TypingActivityInput
-    from microsoft_teams.api.models import MentionEntity, TeamsChannelAccount
+    from microsoft_teams.api.models import (
+        AdaptiveCardActionMessageResponse,  # noqa: F401
+        ConversationAccount,
+        MentionEntity,
+        TeamsChannelAccount,
+    )
+    from microsoft_teams.cards import (  # noqa: F401
+        ActionSet,
+        AdaptiveCard,
+        Choice,
+        ChoiceSetInput,
+        ExecuteAction,
+        NumberInput,
+        RichTextBlock,
+        TextInput,
+        TextRun,
+        ToggleInput,
+        ToggleVisibilityAction,
+    )
     from microsoft_teams.common import Client, ClientOptions, ExperimentalWarning
     from microsoft_teams.common.http import MiddlewareContext, MiddlewareNext
 
@@ -815,6 +833,38 @@ async def typing_indicator_async(
         await _post_activity(service_url, conversation_id, activity, config, retry=False)
     except Exception as e:
         log_warning(f"MSTeams: typing indicator failed (non-fatal): {format_exception(e)}")
+
+
+async def send_card_async(
+    service_url: str,
+    conversation_id: str,
+    card: AdaptiveCard,
+    config: MSTeamsConfig,
+    reply_to_activity_id: Optional[str] = None,
+    bot_identity: Optional[dict] = None,
+) -> None:
+    """Post an Adaptive Card; a failure is raised, so the caller can send a plain notice instead."""
+    activity = MessageActivityInput(reply_to_id=reply_to_activity_id or None, from_=_account(bot_identity))
+    await _post_activity(service_url, conversation_id, activity.add_card(card), config)
+
+
+async def edit_card_async(
+    service_url: str,
+    conversation_id: str,
+    activity_id: str,
+    card: AdaptiveCard,
+    config: MSTeamsConfig,
+    bot_identity: Optional[dict] = None,
+) -> None:
+    """Replace a posted card in place, as the stream edits a message; a failure is only logged."""
+    try:
+        activity = MessageActivityInput(
+            id=activity_id, from_=_account(bot_identity), conversation=ConversationAccount(id=conversation_id)
+        ).add_card(card)
+        async with _connector(service_url, config, retry=True) as api:
+            await api.conversations.update_activity(conversation_id, activity_id, activity)
+    except Exception as e:
+        log_warning(f"MSTeams: card edit failed (non-fatal): {format_exception(e)}")
 
 
 def content_to_text(content: Any) -> Optional[str]:
