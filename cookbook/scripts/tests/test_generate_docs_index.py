@@ -7,6 +7,7 @@ import os
 import re
 import sys
 import tarfile
+from collections import Counter
 from pathlib import Path
 from urllib.parse import quote
 
@@ -202,6 +203,33 @@ def test_related_guides_link_active_cookbooks() -> None:
             assert path.is_file(), source
             target = Path(os.path.relpath(path, index.INDEX.parent)).as_posix()
             assert f"]({target})" in matching[0], source
+
+
+def test_documentation_moves_point_to_current_cookbook_paths() -> None:
+    for mapping, suffix in ((index.MOVED_FILES, ".py"), (index.MOVED_PREFIXES, "/")):
+        for old, new in mapping.items():
+            for path in (old, new):
+                assert path.startswith("cookbook/") and path.endswith(suffix), path
+                assert ".." not in Path(path).parts
+            target = (index.COOKBOOK.parent / new).resolve()
+            assert target.is_relative_to(index.COOKBOOK)
+            assert target.is_file() if suffix == ".py" else target.is_dir(), new
+
+
+def test_renamed_lesson_wins_over_folder_move(cookbook: Path) -> None:
+    old = "cookbook/03_teams/01_quickstart/05_team_history.py"
+    expected = cookbook / "03_teams/06_session/team_history.py"
+    other = cookbook / "03_teams/00_quickstart/05_team_history.py"
+    for path in (expected, other):
+        path.parent.mkdir(parents=True)
+        path.touch()
+
+    counts: Counter[str] = Counter()
+    source, link, archived = index.resolve_script("teams/history", old, counts)
+    assert source == expected
+    assert link == "../03_teams/06_session/team_history.py"
+    assert not archived
+    assert counts == {old: 1}
 
 
 def test_checked_in_index_links_resolve_locally() -> None:

@@ -97,12 +97,18 @@ missing script fails generation. Check the historical and standalone sections
 for remaining gaps. The check verifies local paths and index freshness. It
 doesn't execute the scripts or compare code blocks with their sources.
 
-### Move a linked directory
+### Move a linked example
 
-When a folder moves before a docs update, the generator checks the original
-file first. For integrations and observability, it can also look under the
-new folder listed in `MOVED_PREFIXES`. It reports how many links used each
-mapping. The relative path inside the folder must stay the same.
+When you move a script referenced by the pinned documentation, add its old
+and new repository paths to [moves.json](moves.json). Use `files` for a
+renamed script or a lesson moving to another section. Use `folders` for a
+directory move that preserves the relative paths inside it. End both folder
+paths with `/`. Point each entry directly to the current location.
+
+The generator uses the original file if it still exists. Otherwise it tries
+an exact file mapping first, then the most specific matching folder. It
+reports how many links used each mapping. Update [related.json](related.json)
+directly for links maintained in this repository.
 
 1. Regenerate the index without `--check`, review the changed links and run
    the check again. Run `.venv/bin/python -m pytest cookbook/scripts/tests/test_generate_docs_index.py`

@@ -1,5 +1,15 @@
 # Documentation guide runs
 
+### Documentation path moves · 27 December 2026
+
+**Status:** PASS (offline)
+
+**Description:** Ran the 79 tests in `cookbook/scripts/tests/test_generate_docs_index.py` and regenerated the pinned documentation index in check mode.
+
+**Result:** All 115 file and 61 folder destinations resolved. The generator kept the same index and reported the same link counts after the move to [moves.json](moves.json). The tests cover a renamed lesson inside a moved folder, a nested folder and an original script that still exists.
+
+---
+
 ### Multimodal, model and access guides · 25 December 2026
 
 **Status:** PASS offline
