@@ -201,6 +201,12 @@ def get_json_schema_for_arg(type_hint: Any) -> Optional[Dict[str, Any]]:
 def get_json_schema(
     type_hints: Dict[str, Any], param_descriptions: Optional[Dict[str, str]] = None, strict: bool = False
 ) -> Dict[str, Any]:
+    """Build a JSON schema for a function's parameters.
+
+    Optional parameters are unwrapped to the non-None type's schema for both
+    ``typing.Optional[T]`` and PEP 604 ``T | None``. When ``strict`` is true,
+    the object schema sets ``additionalProperties`` to false.
+    """
     json_schema: Dict[str, Any] = {
         "type": "object",
         "properties": {},
@@ -215,10 +221,14 @@ def get_json_schema(
             continue
 
         try:
-            # Check if type is Optional (Union with NoneType)
+            # Check if type is Optional (typing.Union or PEP 604 UnionType with NoneType)
             type_origin = get_origin(type_hint)
             type_args = get_args(type_hint)
-            is_optional = type_origin is Union and len(type_args) == 2 and any(arg is type(None) for arg in type_args)
+            is_optional = (
+                is_origin_union_type(type_origin)
+                and len(type_args) == 2
+                and any(arg is type(None) for arg in type_args)
+            )
 
             # Get the actual type if it's Optional
             if is_optional:

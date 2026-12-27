@@ -335,6 +335,24 @@ def test_get_json_schema_optional_literal():
     assert schema["properties"]["op"] == {"type": "string", "enum": ["a", "b"]}
 
 
+def test_get_json_schema_pep604_optional_unwraps_like_typing_optional():
+    """PEP 604 `T | None` must unwrap like `typing.Optional[T]`."""
+    pep604_schema = get_json_schema({"count": int | None, "label": str | None})
+    typing_optional_schema = get_json_schema({"count": Optional[int], "label": Optional[str]})
+
+    assert pep604_schema == typing_optional_schema
+    assert pep604_schema["properties"]["count"] == {"type": "integer"}
+    assert pep604_schema["properties"]["label"] == {"type": "string"}
+
+
+def test_get_json_schema_multi_member_union_with_none_stays_anyof():
+    """Only two-member optionals unwrap; `int | str | None` remains a union schema."""
+    schema = get_json_schema({"value": int | str | None})
+
+    branches = schema["properties"]["value"]["anyOf"]
+    assert {branch["type"] for branch in branches} == {"integer", "string", "null"}
+
+
 # Test cases for nested structures
 def test_get_json_schema_with_nested_pydantic_models():
     type_hints = {"user_profile": UserProfileModel}
