@@ -1,5 +1,9 @@
 # Test Log -- 13_advanced
 
+## 28 December 2026 · Manage agent execution
+
+**PASS** In both development and demo interpreters, checked serialization, local logging, cache reuse, retry success, concurrent runs, debug output, stream events and follow-up limits with temporary storage and scripted replies. Checked all 193 Agent scripts for layout, guide links, commands and formatting. No live provider calls.
+
 ## 27 December 2026 · Local checks
 
 Temporary data and scripted model responses. No live provider calls.
@@ -38,7 +42,7 @@ Provider responses were simulated. External connections were blocked.
 
 ---
 
-### cookbook/02_agents/13_advanced/background_execution_concurrency.py
+### cookbook/02_agents/13_advanced/background/background_execution_concurrency.py
 
 **Status:** PASS
 
@@ -68,7 +72,7 @@ Provider responses were simulated. External connections were blocked.
 
 ---
 
-### cookbook/02_agents/13_advanced/custom_cancellation_manager.py
+### cookbook/02_agents/13_advanced/background/custom_cancellation_manager.py
 
 **Status:** PASS
 
@@ -115,7 +119,7 @@ Development and demo interpreters imported the scripts without credentials, outp
 
 **Status:** PASS (offline)
 
-**Description:** Run `python cookbook/02_agents/13_advanced/background_execution_metrics.py` from the repository root.
+**Description:** Run `python cookbook/02_agents/13_advanced/metrics/background_execution_metrics.py` from the repository root.
 
 **Result:** The local quote reached the response request. The saved run and session each reported 36 tokens. An error, a cancelled run and an exhausted 60-poll timeout were distinct.
 
@@ -125,7 +129,7 @@ Development and demo interpreters imported the scripts without credentials, outp
 
 **Status:** PASS (offline)
 
-**Description:** Run `python cookbook/02_agents/13_advanced/multi_model_metrics.py` from the repository root.
+**Description:** Run `python cookbook/02_agents/13_advanced/metrics/multi_model_metrics.py` from the repository root.
 
 **Result:** Two fresh runs each saved one preference. The reply used 18 tokens and the memory manager 36, for a run total of 54. An auxiliary request failure printed missing usage. A reply failure raised.
 
@@ -135,7 +139,7 @@ Development and demo interpreters imported the scripts without credentials, outp
 
 **Status:** PASS (offline)
 
-**Description:** Run `python cookbook/02_agents/13_advanced/session_summary_metrics.py` from the repository root.
+**Description:** Run `python cookbook/02_agents/13_advanced/metrics/session_summary_metrics.py` from the repository root.
 
 **Result:** Each of two turns used 18 reply and 18 summary tokens. Session totals grew from 36 to 72. The first summary reached the second request. A failed summary call printed missing usage and a failed reply raised.
 
@@ -145,7 +149,7 @@ Development and demo interpreters imported the scripts without credentials, outp
 
 **Status:** PASS (offline)
 
-**Description:** Run `python cookbook/02_agents/13_advanced/streaming_metrics.py` from the repository root.
+**Description:** Run `python cookbook/02_agents/13_advanced/metrics/streaming_metrics.py` from the repository root.
 
 **Result:** The text arrived before the final 18-token total and timing fields. A simulated failed request raised without printing success metrics.
 
@@ -159,7 +163,7 @@ Development and demo interpreters ran these examples in isolated directories. Mo
 
 **Status:** PASS (offline)
 
-**Description:** Run `python cookbook/02_agents/13_advanced/tool_call_compression.py` from the repository root.
+**Description:** Run `python cookbook/02_agents/13_advanced/compression/tool_call_compression.py` from the repository root.
 
 **Result:** All three tool results reached compression. The subsequent model request used a summary. With no calls the example printed the no-compression explanation.
 
@@ -169,7 +173,7 @@ Development and demo interpreters ran these examples in isolated directories. Mo
 
 **Status:** PASS (offline)
 
-**Description:** Run `python cookbook/02_agents/13_advanced/advanced_compression.py` from the repository root.
+**Description:** Run `python cookbook/02_agents/13_advanced/compression/advanced_compression.py` from the repository root.
 
 **Result:** The low token threshold compressed three notes. With --count, the manager summarized two notes and left the third uncompressed. Both no-tool controls printed the explanation.
 
@@ -179,7 +183,7 @@ Development and demo interpreters ran these examples in isolated directories. Mo
 
 **Status:** PASS (offline)
 
-**Description:** Run `python cookbook/02_agents/13_advanced/compression_events.py` from the repository root.
+**Description:** Run `python cookbook/02_agents/13_advanced/compression/compression_events.py` from the repository root.
 
 **Result:** The async stream emitted a compression event with three results and character counts, then the final answer. A no-tool response reported the missing event.
 
@@ -193,7 +197,7 @@ Development and demo interpreters ran these examples in isolated directories. Mo
 
 **Status:** PASS (offline)
 
-**Description:** Run `python cookbook/02_agents/13_advanced/agent_run_cancel_persistence.py` from the repository root.
+**Description:** Run `python cookbook/02_agents/13_advanced/background/agent_run_cancel_persistence.py` from the repository root.
 
 **Result:** A fast story completed. A longer stream stopped after 60 characters. Reopening SQLite by session and run ID returned the partial text and assistant message. A simulated model error raised. PostgreSQL selection and missing configuration were checked with a local substitute.
 
@@ -203,7 +207,7 @@ Development and demo interpreters ran these examples in isolated directories. Mo
 
 **Status:** PASS (offline)
 
-**Description:** Run `python cookbook/02_agents/13_advanced/cancel_run.py` from the repository root.
+**Description:** Run `python cookbook/02_agents/13_advanced/background/cancel_run.py` from the repository root.
 
 **Result:** The fast response finished before the timer. A delayed response triggered the real timer and the cancelled outcome survived the completion event.
 
@@ -213,11 +217,11 @@ Development and demo interpreters ran these examples in isolated directories. Mo
 
 The development and demo environments both used isolated temporary directories and local imports without credentials. OpenAI responses were simulated with network access blocked. Token counts are fixture values.
 
-### [session_metrics.py](session_metrics.py)
+### [session_metrics.py](metrics/session_metrics.py)
 
 **PASS** · The two scripted 17-token calls produced session totals of 17 then 34. A simulated provider rejection surfaced as an error.
 
-### [metrics.py](metrics.py)
+### [metrics.py](metrics/bookstore.py)
 
 **PASS** · Two assistant calls yielded 34 tokens, four cache reads, six reasoning tokens and zero audio tokens. The second request included the tool result. A simulated provider rejection surfaced as an error.
 
@@ -233,7 +237,7 @@ Each entry point below ran twice in both the development and demo environments w
 
 **Description:** Poll a summary, request cancellation during generation and pre-cancel another run.
 
-`python cookbook/02_agents/13_advanced/background_execution.py`
+`python cookbook/02_agents/13_advanced/background/background_execution.py`
 
 **Result:** Temporary SQLite recorded the final states. A fast draft completed and a delayed draft was cancelled. The pre-cancelled invitation made no model request. A missing record retried, a pause stopped the script and polling timeout requested cancellation.
 
@@ -245,7 +249,7 @@ Each entry point below ran twice in both the development and demo environments w
 
 **Description:** Launch three structured background runs in separate sessions.
 
-`python cookbook/02_agents/13_advanced/background_execution_structured.py`
+`python cookbook/02_agents/13_advanced/background/background_execution_structured.py`
 
 **Result:** All three notes produced typed city cards. Stored dictionaries, JSON strings and model instances validated. Invalid cards, cancellation and unfinished runs surfaced as errors.
 
@@ -257,7 +261,7 @@ Each entry point below ran twice in both the development and demo environments w
 
 **Description:** Reconnect to an in-memory stream by event index.
 
-`python cookbook/02_agents/13_advanced/background_streaming_resume.py`
+`python cookbook/02_agents/13_advanced/background/background_streaming_resume.py`
 
 **Result:** The consumer closed at index 2 and replayed six events through index 8. A second timing delivered the remaining events live. Keepalives, gaps, duplicate indices and an already finished stream with no missed events all preserved the correct cursor.
 
@@ -269,7 +273,7 @@ Each entry point below ran twice in both the development and demo environments w
 
 **Description:** Read the producer's stream through a separate Redis client.
 
-`python cookbook/02_agents/13_advanced/redis_event_stream_resume.py`
+`python cookbook/02_agents/13_advanced/background/redis_event_stream_resume.py`
 
 **Result:** Two fakeredis clients shared a temporary server. Both replay and live tail returned the full tour. An unavailable connection stopped the script before model work. The original event stream was restored.
 
@@ -281,7 +285,7 @@ Each entry point below ran twice in both the development and demo environments w
 
 **Description:** Use a timer to cancel a synchronous story stream.
 
-`python cookbook/02_agents/13_advanced/cancel_run.py`
+`python cookbook/02_agents/13_advanced/background/cancel_run.py`
 
 **Result:** The fast story finished normally. The delayed response triggered a real cancellation. A subsequent completion event preserved the cancelled outcome. Incomplete streams and unrelated exceptions surfaced as errors.
 
@@ -297,7 +301,7 @@ Each command below identifies an entry point replayed twice in both the developm
 
 **Description:** Compare model usage with tool timings for two local inventory lookups.
 
-`python cookbook/02_agents/13_advanced/tool_call_metrics.py`
+`python cookbook/02_agents/13_advanced/metrics/tool_call_metrics.py`
 
 **Result:** Two tool calls returned 8 and 21. The script printed individual durations and a model breakdown alongside the run total.
 

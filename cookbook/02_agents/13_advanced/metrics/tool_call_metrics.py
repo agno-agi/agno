@@ -16,6 +16,7 @@ agent = Agent(
 
 if __name__ == "__main__":
     response = agent.run("How many notebooks and folders do we have?")
+    response.raise_for_status()
     print(response.content)
     for call in response.tools or []:
         if call.metrics:

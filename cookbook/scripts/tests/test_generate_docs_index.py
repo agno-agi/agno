@@ -81,7 +81,7 @@ def test_inline_guides_link_existing_scripts(route: str, source: str) -> None:
         (
             "background-execution/overview",
             "cookbook/03_teams/13_run_control/background_execution.py",
-            "cookbook/02_agents/13_advanced/background_execution.py",
+            "cookbook/02_agents/13_advanced/background/background_execution.py",
         ),
         (
             "context/agent/overview",

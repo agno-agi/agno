@@ -1,5 +1,9 @@
 # Documentation guide runs
 
+## 28 December 2026 · Resolve agent execution paths
+
+**PASS** Verified all 36 prior paths for 18 moved scripts, compared the ordered page list and each page’s target set after remapping, and checked regeneration against the pinned snapshot. The focused suite passed 181 tests.
+
 ## 28 December 2026 · Team roster paths
 
 **PASS** Both historical Agents paths for the callable team roster resolve to [callable_members.py](../03_teams/02_tools/callable_members.py). The pinned index changed only for Team Callable Members and Building Teams. The generator and Agents tests passed.
