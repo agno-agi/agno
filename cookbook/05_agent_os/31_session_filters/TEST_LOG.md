@@ -1,5 +1,29 @@
 # Test Log -- 31_session_filters
 
+## 28 December 2026 · Local checks
+
+Used temporary storage, loopback or in-process HTTP and scripted provider responses where needed. No live provider calls.
+
+### server.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/05_agent_os/31_session_filters/server.py` from the repository root.
+
+**Result:** Served the six in-memory sessions on a temporary loopback port without a model key.
+
+---
+
+### search_sessions.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/05_agent_os/31_session_filters/search_sessions.py` from the repository root.
+
+**Result:** A separate client found two support sessions for Alice, three billing matches and three sessions in the date window. The negative filter, second page and synchronous team query returned the expected sessions.
+
+---
+
 **Tested:** 2026-10-27
 **Environment:** .venvs/demo/bin/python
 

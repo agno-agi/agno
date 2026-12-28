@@ -1,11 +1,25 @@
 ## 24 December 2026 · Factory request examples
 
+## 28 December 2026 · Local checks
+
+Used temporary storage, loopback or in-process HTTP and scripted provider responses where needed. No live provider calls.
+
+### agent_factory.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/05_agent_os/21_factories/agent_factory.py` from the repository root.
+
+**Result:** Posted the newsletter prompt as mira to the tenant-assistant route. The per-request agent returned a scripted answer. No live personalization check.
+
+---
+
 All eight entry points ran with the server launcher intercepted and model
 responses supplied locally. We exercised the real HTTP routes in process,
 with temporary SQLite databases for 01 to 07 and an isolated PostgreSQL 18
 container for 08. These checks did not measure model output quality.
 
-### 01_basic.py
+### agent_factory.py
 
 **Status:** PASS (offline)
 
@@ -15,7 +29,7 @@ container for 08. These checks did not measure model output quality.
 
 ---
 
-### 02_with_input_schema.py
+### with_input_schema.py
 
 **Status:** PASS (offline)
 
@@ -25,7 +39,7 @@ container for 08. These checks did not measure model output quality.
 
 ---
 
-### 03_with_jwt_rbac.py
+### with_jwt_rbac.py
 
 **Status:** PASS (offline)
 
@@ -35,7 +49,7 @@ container for 08. These checks did not measure model output quality.
 
 ---
 
-### 04_tiered_model.py
+### tiered_model.py
 
 **Status:** PASS (offline)
 
@@ -45,7 +59,7 @@ container for 08. These checks did not measure model output quality.
 
 ---
 
-### 05_team_factory.py
+### team_factory.py
 
 **Status:** PASS (offline)
 
@@ -55,7 +69,7 @@ container for 08. These checks did not measure model output quality.
 
 ---
 
-### 06_workflow_factory.py
+### workflow_factory.py
 
 **Status:** PASS (offline)
 
@@ -65,7 +79,7 @@ container for 08. These checks did not measure model output quality.
 
 ---
 
-### 07_async_factory.py
+### async_factory.py
 
 **Status:** PASS (offline)
 
@@ -75,7 +89,7 @@ container for 08. These checks did not measure model output quality.
 
 ---
 
-### 08_durable_queue.py
+### durable_queue.py
 
 **Status:** PASS (offline)
 
@@ -87,11 +101,11 @@ container for 08. These checks did not measure model output quality.
 
 ## 24 December 2026
 
-### 02_with_input_schema.py
+### with_input_schema.py
 
 **Status:** PASS
 
-**Description:** Started `python cookbook/05_agent_os/21_factories/02_with_input_schema.py` on loopback with temporary SQLite. Checked health and schema discovery, then sent two multipart requests.
+**Description:** Started `python cookbook/05_agent_os/21_factories/with_input_schema.py` on loopback with temporary SQLite. Checked health and schema discovery, then sent two multipart requests.
 
 **Result:** Depth 99 returned HTTP 400 with a validation error. Depth 2 returned HTTP 200 and two numbered points about where to put installation instructions. One live OpenAI request. The separate offline test confirmed that invalid input never invoked the factory.
 
@@ -106,7 +120,7 @@ Each file was booted as a standalone server on port 7777 with the rewrite
 worktree on `PYTHONPATH`. Its `--demo` client then exercised discovery,
 resolution, and a live model-backed run or the lesson's documented error path.
 
-### 01_basic.py
+### agent_factory.py
 
 **Status:** PASS
 
@@ -123,7 +137,7 @@ component ID, inherited the factory database, and enabled event storage. Run
 
 ---
 
-### 02_with_input_schema.py
+### with_input_schema.py
 
 **Status:** PASS
 
@@ -139,7 +153,7 @@ skeptic configuration. Depth `99` returned HTTP 400 with
 
 ---
 
-### 03_with_jwt_rbac.py
+### with_jwt_rbac.py
 
 **Status:** PASS
 
@@ -155,7 +169,7 @@ raised `FactoryPermissionError` and returned HTTP 403 without reaching a model.
 
 ---
 
-### 04_tiered_model.py
+### tiered_model.py
 
 **Status:** PASS
 
@@ -170,7 +184,7 @@ enterprise resolved to `gpt-5.5` with high effort. Enterprise run
 
 ---
 
-### 05_team_factory.py
+### team_factory.py
 
 **Status:** PASS
 
@@ -186,7 +200,7 @@ duplicate-invoice diagnosis that retained tenant `acme`.
 
 ---
 
-### 06_workflow_factory.py
+### workflow_factory.py
 
 **Status:** PASS
 
@@ -202,7 +216,7 @@ edited launch update that retained tenant `acme`.
 
 ---
 
-### 07_async_factory.py
+### async_factory.py
 
 **Status:** PASS
 
@@ -218,7 +232,7 @@ callable as asynchronous. Runs `a4aab34a-0b85-4a5c-8ad4-1b319d87b9eb` and
 
 ---
 
-### 08_durable_queue.py
+### durable_queue.py
 
 **Status:** PASS
 
@@ -241,7 +255,7 @@ callable as asynchronous. Runs `a4aab34a-0b85-4a5c-8ad4-1b319d87b9eb` and
   `git diff --check` passed.
 - The legacy nested `factories/` curriculum was fully consumed or deleted.
 
-### 01_basic.py
+### agent_factory.py
 
 **Status:** PASS (local, 2026-12-25)
 
@@ -251,7 +265,7 @@ callable as asynchronous. Runs `a4aab34a-0b85-4a5c-8ad4-1b319d87b9eb` and
 
 ---
 
-### 06_workflow_factory.py
+### workflow_factory.py
 
 **Status:** PASS (local, 2026-12-25)
 

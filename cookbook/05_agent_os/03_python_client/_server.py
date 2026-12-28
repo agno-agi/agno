@@ -29,7 +29,7 @@ def create_agent_os() -> AgentOS:
 
     knowledge = Knowledge(
         name="Python Client Knowledge",
-        contents_db=db,
+        content_db=db,
         vector_db=ChromaDb(
             collection="python_client_knowledge",
             path="tmp/python_client_chromadb",
@@ -55,7 +55,10 @@ Search the knowledge base when the user asks about uploaded content.""",
         name="Research Team",
         model="openai:gpt-6.1-terra",
         members=[assistant],
-        instructions="Delegate questions to the assistant and return a concise answer.",
+        instructions="""\
+Delegate the question to the assistant.
+Return a short answer with the result of any calculation.
+""",
     )
 
     qa_workflow = Workflow(

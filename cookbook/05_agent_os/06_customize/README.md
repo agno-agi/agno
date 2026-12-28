@@ -119,31 +119,33 @@ curl http://localhost:7777/account/42
 curl http://localhost:7777/config
 ```
 
-`response_middleware.py`, `custom_events.py`, `dependencies.py`, and
-`cors_and_security_key.py` include a checked-in `--demo` client. Start the file
-without flags in terminal 1 and run the same file with `--demo` in terminal 2.
+Middleware runs in reverse registration order. The last middleware you add sees the request first.
 
-Starlette middleware order is LIFO: the middleware added last is the outermost
-layer and receives an inbound request first.
+## Protect discovery and allow a browser origin
 
-For the security example, set the same private `OS_SECURITY_KEY` in both
-terminals. Only the server needs `OPENAI_API_KEY` when running the agent.
-The discovery client makes no model calls.
+Set the same private `OS_SECURITY_KEY` in both terminals. Use a temporary key for this local server. These requests need no model key.
 
 ```bash
-# First terminal
 .venvs/demo/bin/python cookbook/05_agent_os/06_customize/cors_and_security_key.py
 ```
 
+In the second terminal, try discovery without a token, then send the key.
+
 ```bash
-# Second terminal
-.venvs/demo/bin/python cookbook/05_agent_os/06_customize/cors_and_security_key.py --demo
+curl -i http://127.0.0.1:7777/config
+curl -i -H "Authorization: Bearer $OS_SECURITY_KEY" http://127.0.0.1:7777/config
 ```
 
-Expect 401 without a token, 200 with the token, and an allowed browser
-preflight for `https://console.example.com`. Stop with Ctrl+C. Restart with
-`RUNTIME_ENV=prod` to disable `/docs` and `/openapi.json`. Passing
-`cors_allowed_origins` replaces the default origins.
+The first request returns 401. The second returns 200 with `secured-agent` in the response. To see whether the browser may send that header, make a preflight request.
+
+```bash
+curl -i -X OPTIONS http://127.0.0.1:7777/config \
+  -H 'Origin: https://console.example.com' \
+  -H 'Access-Control-Request-Method: GET' \
+  -H 'Access-Control-Request-Headers: Authorization'
+```
+
+Look for `access-control-allow-origin: https://console.example.com`. Try a different origin and expect 400. Passing `cors_allowed_origins` replaces the default origins. Stop with Ctrl+C. Restart with `RUNTIME_ENV=prod` to disable `/docs` and `/openapi.json`.
 
 ## Inspect startup and run data
 

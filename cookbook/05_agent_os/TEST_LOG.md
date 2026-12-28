@@ -1,53 +1,13 @@
-# AgentOS test log
+# AgentOS checks
 
-### basic.py (2026-12-15)
+## 28 December 2026
 
-**Status:** PASS
+**Status:** PASS for the local walkthroughs below. External services and live models were excluded.
 
-**Test mode:** LIVE with `openai:gpt-6.1-terra` and a temporary working directory.
+- [Quickstart](00_quickstart/TEST_LOG.md) and [HTTP](01_getting_started/TEST_LOG.md) cover discovery, form requests, streaming and persisted sessions.
+- [Python client](03_python_client/TEST_LOG.md) covers all twelve client scripts against a local server, including background runs, Chroma search and evaluation comparisons.
+- [Customization](06_customize/TEST_LOG.md), [authorization](26_authorization/TEST_LOG.md) and [components](34_components/TEST_LOG.md) cover key requirements, browser origins and selected permission checks.
+- [Scheduler](12_scheduler/TEST_LOG.md), [remote components](20_remote/TEST_LOG.md), [factories](21_factories/TEST_LOG.md) and [showcase](24_showcase/TEST_LOG.md) record the specific local paths exercised.
+- [File systems](29_filesystem/TEST_LOG.md), [session filters](31_session_filters/TEST_LOG.md) and [charts](35_chart_responses/TEST_LOG.md) use disposable data.
 
-**Command:** `.venvs/demo/bin/python cookbook/05_agent_os/basic.py`
-
-**Description:** Started AgentOS on a temporary loopback port, checked health and configuration, then posted a question about enabling learning to `/agents/agno-assist/runs`.
-
-**Result:** `/health` returned `ok`. `/config` listed `agno-assist`, database `hello-agent-os-db` and `gpt-6.1-terra`. The agent called `search_docs`, returned a `learning=True` example with documentation links and the server shut down cleanly.
-
----
-
-## Previous run
-
-Tested on 2026-07-24 against Agno source commit
-`64129408633bb3f4837b2a09a0eb087eddbed86a`.
-
-### basic.py
-
-**Status:** PASS
-
-**Test mode:** LIVE
-
-**Description:** Started the AgentOS server and exercised its health and
-configuration endpoints. Also connected the hosted Agno documentation MCP
-server during an isolated application probe.
-
-**Result:** `/health` returned `200` with status `ok`. `/config` reported OS ID
-`hello-agent-os`, SQLite database `hello-agent-os-db`, agent `agno-assist`, and
-OpenAI Responses model `gpt-5.5`. The MCP toolset exposed
-`query_docs_filesystem_agno`, `search_agno`, and `submit_feedback`.
-
----
-
-## Offline verification, 2026-12-24
-
-Used the development and demo interpreters. The checks intercepted server startup and blocked outbound connections.
-
-### basic.py
-
-**Status:** PASS (offline)
-
-Example command `.venvs/demo/bin/python cookbook/05_agent_os/basic.py`
-
-**Description:** Requested /config and /docs from the in-process app and checked the MCP URL.
-
-**Result:** Discovery listed agno-assist. No remote MCP connection or agent request was made.
-
----
+The chapter has 36 sections and 276 Python files. The pattern check covers every file. A script passing the pattern check does not establish runtime behavior. See each section's test log for the commands, observed results and provider requirements.

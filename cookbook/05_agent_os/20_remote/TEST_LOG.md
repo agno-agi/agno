@@ -1,5 +1,59 @@
 # Test log for remote components
 
+## 28 December 2026 · Local checks
+
+Used temporary storage, loopback or in-process HTTP and scripted provider responses where needed. No live provider calls.
+
+### servers/agentos_server.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/05_agent_os/20_remote/servers/agentos_server.py` from the repository root.
+
+**Result:** Started the native server on a temporary loopback port with scripted agent and team models. No Google ADK or A2A server used.
+
+---
+
+### remote_agent.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/05_agent_os/20_remote/remote_agent.py` from the repository root.
+
+**Result:** Discovery, a regular run and a streamed follow-up returned an answer and a completed run ID.
+
+---
+
+### remote_team.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/05_agent_os/20_remote/remote_team.py` from the repository root.
+
+**Result:** The remote team returned a regular answer and completed its stream. Member delegation was not simulated.
+
+---
+
+### remote_workflow.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/05_agent_os/20_remote/remote_workflow.py` from the repository root.
+
+**Result:** The workflow returned its answer and completed the follow-up stream.
+
+---
+
+### remote_team_and_workflow.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/05_agent_os/20_remote/remote_team_and_workflow.py` from the repository root.
+
+**Result:** Both calls returned a run ID, session ID and response for one user.
+
+---
+
 ## Offline checks on 2026-12-25
 
 The development and demo interpreters ran the eight scripts below with
@@ -29,7 +83,7 @@ failure, a disconnect before completion and final text without earlier chunks.
 
 ---
 
-### 01_remote_agent.py
+### remote_agent.py
 
 **Status:** PASS
 
@@ -39,7 +93,7 @@ failure, a disconnect before completion and final text without earlier chunks.
 
 ---
 
-### 02_remote_team_and_workflow.py
+### remote_team_and_workflow.py
 
 **Status:** PASS
 
@@ -49,7 +103,7 @@ failure, a disconnect before completion and final text without earlier chunks.
 
 ---
 
-### 06_remote_auth.py
+### remote_auth.py
 
 **Status:** PASS
 
@@ -59,7 +113,7 @@ failure, a disconnect before completion and final text without earlier chunks.
 
 ---
 
-### 07_native_gateway.py
+### native_gateway.py
 
 **Status:** PASS
 
@@ -69,7 +123,7 @@ failure, a disconnect before completion and final text without earlier chunks.
 
 ---
 
-### 08_remote_team.py
+### remote_team.py
 
 **Status:** PASS
 
@@ -79,7 +133,7 @@ failure, a disconnect before completion and final text without earlier chunks.
 
 ---
 
-### 09_remote_workflow.py
+### remote_workflow.py
 
 **Status:** PASS
 
@@ -89,7 +143,7 @@ failure, a disconnect before completion and final text without earlier chunks.
 
 ---
 
-### 10_a2a_components.py
+### a2a_components.py
 
 **Status:** PASS
 
@@ -110,11 +164,11 @@ were recorded. The shared demo environment was not modified. The Google ADK
 server ran in an isolated `uv` environment that resolved `google-adk==2.5.0`,
 `a2a-sdk==0.3.26`, and `uvicorn==0.51.0`.
 
-`servers/a2a_server.py` and `04_remote_as_team_member.py` were run again live
+`servers/a2a_server.py` and `remote_as_team_member.py` were run again live
 on 2026-10-10 and on 2026-10-30 for the move to A2A v1.0, with the worktree's
 development environment (`a2a-sdk==1.2.2`). The entries that use the Google
-ADK server (`servers/adk_server.py`, `03_remote_via_a2a.py` and
-`05_gateway.py`) keep their earlier record: no Google API key was available on
+ADK server (`servers/adk_server.py`, `remote_via_a2a.py` and
+`gateway.py`) keep their earlier record: no Google API key was available on
 2026-10-10.
 
 ### servers/agentos_server.py
@@ -141,14 +195,14 @@ and an authorized config request returned HTTP 200.
 **Test mode:** LIVE
 
 **Description:** Started the Agno A2A backend on port 7781 and exercised it
-through a direct A2A request and `04_remote_as_team_member.py`.
+through a direct A2A request and `remote_as_team_member.py`.
 
 **Result:** On 2026-10-30, `GET /health` returned `ok`. The entity-scoped Agent
 card returned `A2A Assistant`, version `1.0.0`, the endpoint
 `http://127.0.0.1:7781/a2a/agents/a2a-assistant` under protocol versions 1.0
 and 0.3, and `capabilities.streaming=true`. A direct `A2AClient` calculator
 request (task `105e876e-a782-404e-8113-73bc8dc74603`) completed and returned
-42, and the server answered as the A2A member of `04_remote_as_team_member.py`.
+42, and the server answered as the A2A member of `remote_as_team_member.py`.
 
 ---
 
@@ -168,7 +222,7 @@ A2A-adapter warnings.
 
 ---
 
-### 01_remote_agent.py
+### remote_agent.py
 
 **Status:** PASS
 
@@ -183,7 +237,7 @@ completion events and returned 42.
 
 ---
 
-### 02_remote_team_and_workflow.py
+### remote_team_and_workflow.py
 
 **Status:** PASS
 
@@ -198,7 +252,7 @@ Agent/Workflow distinction. Workflow run
 
 ---
 
-### 03_remote_via_a2a.py
+### remote_via_a2a.py
 
 **Status:** PASS
 
@@ -213,7 +267,7 @@ Google ADK JSON-RPC `RemoteAgent` calls.
 
 ---
 
-### 04_remote_as_team_member.py
+### remote_as_team_member.py
 
 **Status:** PASS
 
@@ -228,7 +282,7 @@ retained exactly two member responses, synthesized their answers, and returned
 
 ---
 
-### 05_gateway.py
+### gateway.py
 
 **Status:** PASS
 
@@ -251,7 +305,7 @@ documented.
 
 ---
 
-### 06_remote_auth.py
+### remote_auth.py
 
 **Status:** PASS
 
@@ -316,7 +370,7 @@ The checks used in-process HTTP transports and local fixtures. No remote server 
 
 ---
 
-### 03_remote_via_a2a.py
+### remote_via_a2a.py
 
 **Status:** PASS (offline)
 
@@ -326,7 +380,7 @@ The checks used in-process HTTP transports and local fixtures. No remote server 
 
 ---
 
-### 04_remote_as_team_member.py
+### remote_as_team_member.py
 
 **Status:** PASS (offline)
 
@@ -336,7 +390,7 @@ The checks used in-process HTTP transports and local fixtures. No remote server 
 
 ---
 
-### 05_gateway.py
+### gateway.py
 
 **Status:** PASS (offline)
 
@@ -350,19 +404,19 @@ The checks used in-process HTTP transports and local fixtures. No remote server 
 
 Both interpreters ran these scripts against [agentos_server.py](servers/agentos_server.py) on temporary loopback ports. The checks used disposable SQLite data, blocked outside connections and intercepted Responses requests before dispatch. Each missing key stopped locally. A wrong key returned HTTP 401 before any model call.
 
-### [06_remote_auth.py](06_remote_auth.py)
+### [remote_auth.py](remote_auth.py)
 
 **Status:** PASS with simulated model responses
 
 **Result:** Metadata and the arithmetic run each sent the authorization header. The response included a run ID and session ID.
 
-### [08_remote_team.py](08_remote_team.py)
+### [remote_team.py](remote_team.py)
 
 **Status:** PASS with simulated model responses
 
 **Result:** With `--auth`, the client discovered the research team and received the coordinator's initial and streamed answers. The team delegated to its researcher.
 
-### [09_remote_workflow.py](09_remote_workflow.py)
+### [remote_workflow.py](remote_workflow.py)
 
 **Status:** PASS with simulated model responses
 

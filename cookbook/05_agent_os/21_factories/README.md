@@ -11,7 +11,8 @@ From the repository root, run `./scripts/demo_setup.sh` and set
 and send the matching request from another terminal. Successful requests
 make paid OpenAI calls. Stop the server with Ctrl+C before switching examples.
 
-Examples 01 to 07 store sessions in SQLite under `tmp/`. For 08, set
+The first seven examples store sessions in SQLite under `tmp/`.
+For `durable_queue.py`, set
 `FACTORY_DEMO_DATABASE_URL` to an isolated PostgreSQL database before
 starting the server. The default is `postgresql+psycopg://ai:ai@localhost:5532/ai`.
 The durable queue creates tables and runs a worker in the server process.
@@ -19,7 +20,7 @@ The durable queue creates tables and runs a worker in the server process.
 ### 01. Start a project
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/21_factories/01_basic.py
+.venvs/demo/bin/python cookbook/05_agent_os/21_factories/agent_factory.py
 ```
 
 ```bash
@@ -36,7 +37,7 @@ for personalization only.
 ### 02. Choose a research perspective
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/21_factories/02_with_input_schema.py
+.venvs/demo/bin/python cookbook/05_agent_os/21_factories/with_input_schema.py
 ```
 
 ```bash
@@ -53,7 +54,7 @@ inspect the schema at `GET /agents`.
 ### 03. Grant tools by role
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/21_factories/03_with_jwt_rbac.py
+.venvs/demo/bin/python cookbook/05_agent_os/21_factories/with_jwt_rbac.py
 ```
 
 Replace `TOKEN` with the viewer token printed by the server. Each local
@@ -72,7 +73,7 @@ The tool sends no email. The guest token returns HTTP 403 before a model runs.
 ### 04. Compare subscription tiers
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/21_factories/04_tiered_model.py
+.venvs/demo/bin/python cookbook/05_agent_os/21_factories/tiered_model.py
 ```
 
 Replace `TOKEN` with the standard token printed by the server. Repeat
@@ -91,7 +92,7 @@ standard and high effort for enterprise. Both use the same model.
 ### 05. Ask two specialists
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/21_factories/05_team_factory.py
+.venvs/demo/bin/python cookbook/05_agent_os/21_factories/team_factory.py
 ```
 
 ```bash
@@ -107,7 +108,7 @@ The support team coordinates the two specialists.
 ### 06. Draft and edit a release note
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/21_factories/06_workflow_factory.py
+.venvs/demo/bin/python cookbook/05_agent_os/21_factories/workflow_factory.py
 ```
 
 ```bash
@@ -123,7 +124,7 @@ the first step’s draft before the workflow returns it.
 ### 07. Recognize a returning user
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/21_factories/07_async_factory.py
+.venvs/demo/bin/python cookbook/05_agent_os/21_factories/async_factory.py
 ```
 
 ```bash
@@ -147,7 +148,7 @@ to get a first-time greeting.
 ### 08. Queue a writing request
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/21_factories/08_durable_queue.py
+.venvs/demo/bin/python cookbook/05_agent_os/21_factories/durable_queue.py
 ```
 
 ```bash
@@ -180,9 +181,9 @@ the factory. Return a fresh component per request.
 
 Use `input_schema` for settings a caller can choose. For permissions, read
 verified claims and scopes from `ctx.trusted` after authentication. In
-example 03, the verified role determines which tools are available.
-The tokens printed by examples 03 and 04 are for local demonstrations only.
+`with_jwt_rbac.py`, the verified role determines which tools are available.
+The tokens printed by `with_jwt_rbac.py` and `tiered_model.py` are for local demonstrations only.
 
 A synchronous factory works well for in-memory configuration. Use an
-asynchronous factory when configuration requires a lookup. In example 07,
+asynchronous factory when configuration requires a lookup. In `async_factory.py`,
 `asyncio.to_thread` keeps the SQLite query off the event loop.

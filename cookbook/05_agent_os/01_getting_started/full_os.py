@@ -49,7 +49,10 @@ def app() -> FastAPI:
         model="openai:gpt-6.1-terra",
         knowledge=knowledge,
         search_knowledge=True,
-        instructions="Answer clearly and use the knowledge base when it is relevant.",
+        instructions="""\
+Answer the question in plain language.
+Search the knowledge base when the question refers to an uploaded document.
+""",
     )
 
     assistant_team = Team(
@@ -57,7 +60,10 @@ def app() -> FastAPI:
         name="Getting Started Team",
         model="openai:gpt-6.1-terra",
         members=[assistant],
-        instructions="Coordinate the available specialist and return one concise answer.",
+        instructions="""\
+Ask the assistant to answer the question.
+Summarize its answer in one paragraph.
+""",
     )
 
     answer_workflow = Workflow(

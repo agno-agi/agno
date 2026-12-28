@@ -45,7 +45,7 @@ another evaluation.
 From the repository root:
 
 ```bash
-.venvs/demo/bin/python -m cookbook.05_agent_os.24_showcase.demo
+.venvs/demo/bin/python cookbook/05_agent_os/24_showcase/demo.py
 ```
 
 Set `SHOWCASE_PORT` when port 7777 is already in use; otherwise the app uses

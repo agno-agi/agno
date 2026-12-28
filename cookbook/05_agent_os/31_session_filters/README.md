@@ -1,4 +1,4 @@
-# 31_session_filters
+# Search AgentOS sessions
 
 Search AgentOS sessions with nested AND/OR/NOT filters, sorting, and pagination.
 

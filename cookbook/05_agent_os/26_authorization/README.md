@@ -10,7 +10,7 @@ Only a successful model run, such as a run from the browser console, needs
 
 ```bash
 examples=cookbook/05_agent_os/26_authorization
-python "$examples/01_managed_roles.py"
+python "$examples/managed_roles.py"
 ```
 
 ## Try a policy in the terminal
@@ -20,10 +20,10 @@ claims that a server would obtain after token verification.
 
 | File | What to look for |
 |---|---|
-| `01_managed_roles.py` | Bob gets a role, changes roles and loses access. |
-| `10_idp_roles_claim.py` | Erin's stored role applies when the claim is absent. A role claim takes precedence. |
-| `12_custom_authorization_provider.py` | A tier grants specific agent actions. The route gate blocks unrelated permissions. |
-| `17_built_ins_need_their_own_scope.py` | Compare the support team with Super Agent. A type-wide or wildcard team read grant misses Super Agent. |
+| `managed_roles.py` | Bob gets a role, changes roles and loses access. |
+| `idp_roles_claim.py` | Erin's stored role applies when the claim is absent. A role claim takes precedence. |
+| `custom_authorization_provider.py` | A tier grants specific agent actions. The route gate blocks unrelated permissions. |
+| `built_ins_need_their_own_scope.py` | Compare the support team with Super Agent. A type-wide or wildcard team read grant misses Super Agent. |
 
 ## Run a local server
 
@@ -36,18 +36,18 @@ Three examples have a self-contained mode. Run one command in the foreground.
 Use a second terminal for requests. Stop the server with Ctrl+C.
 
 ```bash
-python "$examples/03_directory_without_auth.py"
-python "$examples/07_manage_users_and_roles.py" --console
-python "$examples/13_idp_workos_auth0.py" --demo
+python "$examples/directory_without_auth.py"
+python "$examples/manage_users_and_roles.py" --console
+python "$examples/idp_workos_auth0.py" --demo
 ```
 
-- **03** runs a workflow without a model. Submit two different user IDs and see
+- `directory_without_auth.py` runs a workflow without a model. Submit two different user IDs and see
   them in the directory. Anyone can assert an ID here. Use only sample data.
-- **07** serves [the console](http://127.0.0.1:7777/dev/console). Paste the
+- `manage_users_and_roles.py` serves [the console](http://127.0.0.1:7777/dev/console). Paste the
   temporary token printed by the server. Try viewing the research agent as Bob,
   then give him the runner role. Only console mode mounts `POST /dev/mint`,
   and only an admin can issue a token. The browser forgets the token on reload.
-- **13** creates a temporary RSA key pair and a local public key set. The
+- `idp_workos_auth0.py` creates a temporary RSA key pair and a local public key set. The
   printed member token reads the agent and gets HTTP 403 for `/config`.
   To use an identity provider instead, omit `--demo` and set `JWT_JWKS_FILE`,
   `JWT_ISSUER` and `OS_ID` to the public key file, issuer and intended audience.
@@ -56,12 +56,12 @@ python "$examples/13_idp_workos_auth0.py" --demo
 ```bash
 base=http://127.0.0.1:7777
 
-# 03
+# directory_without_auth.py
 curl -sS "$base/workflows/inbox/runs" -F user_id=alice -F message=Hello -F stream=false
 curl -sS "$base/workflows/inbox/runs" -F user_id=bob -F message=Hello -F stream=false
 curl -sS "$base/users"
 
-# 13, with the temporary member token in MEMBER_TOKEN
+# idp_workos_auth0.py, with the temporary member token in MEMBER_TOKEN
 curl -i -H "Authorization: Bearer $MEMBER_TOKEN" "$base/agents/research-agent"
 curl -i -H "Authorization: Bearer $MEMBER_TOKEN" "$base/config"
 ```
@@ -89,7 +89,7 @@ print(create_dev_token(sys.argv[1], secret=os.environ["JWT_VERIFICATION_KEY"],
 alice="Authorization: Bearer $(demo_token alice)"
 bob="Authorization: Bearer $(demo_token bob)"
 operator="Authorization: Bearer $(demo_token operator agent_os:admin)"
-python "$examples/02_managed_users.py" &
+python "$examples/managed_users.py" &
 ```
 
 Wait for startup, then use the same shell. The three reads as Bob should
@@ -106,41 +106,41 @@ curl -i -H "$bob" "$base/agents/research-agent"
 ```
 
 Bring the server to the foreground with `fg` and stop it with Ctrl+C.
-Start another with `python "$examples/05_managed_roles_audit.py" &`, replacing
+Start another with `python "$examples/managed_roles_audit.py" &`, replacing
 the filename as needed. The next table gives a request to try for each server.
 
 | File | Try this in the same shell |
 |---|---|
-| `02_managed_users.py` | Use the commands above. A new visitor gets the viewer role on first use. |
-| `04_managed_roles_sessions.py` | See the two sample sessions with `curl -sS -H "$bob" "$base/sessions?type=agent"`. Try deleting one below. |
-| `05_managed_roles_audit.py` | Read the agent as Bob. Compare `curl -sS -H "$alice" "$base/authz/audit"` with `curl -sS -H "$alice" "$base/authz/decisions"`. |
-| `06_complete_setup.py` | Try `curl -i -H "$bob" "$base/users"` and repeat with `"$alice"` or `"$operator"`. Alice has an admin role. The operator has an admin scope. |
-| `07_manage_users_and_roles.py` | In API mode, `curl -i -H "$operator" "$base/authz/roles"` lists roles. The seeded admin subject defaults to `admin@example.com`. |
-| `08_manage_users.py` | `curl -i -H "$operator" "$base/users"` lists users. The same caller gets 404 on `/authz/roles` because this server installs only the scope provider. |
-| `09_user_management_metrics.py` | `curl -sS -H "$alice" "$base/users/metrics"` shows six users, one disabled and two analysts. |
-| `11_custom_audit_sink.py` | Read the research agent as Bob and then as an unknown user. Inspect the printed JSON Lines path while the server is running. |
-| `14_custom_policy_engine.py` | Replace a role's scopes using the admin API below. The in-memory engine stores the change for this process. |
-| `15_fga_relationship_based.py` | Bob can read the research agent. Carol needs a relationship or a matching token scope. Compare the two requests below. |
-| `16_roles_and_default_role.py` | Promote Dana from member to platform and retry `GET /config` below. |
+| `managed_users.py` | Use the commands above. A new visitor gets the viewer role on first use. |
+| `managed_roles_sessions.py` | See the two sample sessions with `curl -sS -H "$bob" "$base/sessions?type=agent"`. Try deleting one below. |
+| `managed_roles_audit.py` | Read the agent as Bob. Compare `curl -sS -H "$alice" "$base/authz/audit"` with `curl -sS -H "$alice" "$base/authz/decisions"`. |
+| `complete_setup.py` | Try `curl -i -H "$bob" "$base/users"` and repeat with `"$alice"` or `"$operator"`. Alice has an admin role. The operator has an admin scope. |
+| `manage_users_and_roles.py` | In API mode, `curl -i -H "$operator" "$base/authz/roles"` lists roles. The seeded admin subject defaults to `admin@example.com`. |
+| `manage_users.py` | `curl -i -H "$operator" "$base/users"` lists users. The same caller gets 404 on `/authz/roles` because this server installs only the scope provider. |
+| `user_management_metrics.py` | `curl -sS -H "$alice" "$base/users/metrics"` shows six users, one disabled and two analysts. |
+| `custom_audit_sink.py` | Read the research agent as Bob and then as an unknown user. Inspect the printed JSON Lines path while the server is running. |
+| `custom_policy_engine.py` | Replace a role's scopes using the admin API below. The in-memory engine stores the change for this process. |
+| `fga_relationship_based.py` | Bob can read the research agent. Carol needs a relationship or a matching token scope. Compare the two requests below. |
+| `roles_and_default_role.py` | Promote Dana from member to platform and retry `GET /config` below. |
 
 ```bash
-# 04. Bob gets 403 and Val gets 204. Only one sample session remains.
+# managed_roles_sessions.py. Bob gets 403 and Val gets 204. Only one sample session remains.
 curl -i -X DELETE -H "$bob" "$base/sessions/sess-123"
 curl -i -X DELETE -H "Authorization: Bearer $(demo_token val)" "$base/sessions/sess-123"
 
-# 14. Carol can read the agent until Alice removes that permission.
+# custom_policy_engine.py. Carol can read the agent until Alice removes that permission.
 carol="Authorization: Bearer $(demo_token carol)"
 curl -i -H "$carol" "$base/agents/research-agent"
 curl -i -X PUT -H "$alice" -H 'Content-Type: application/json' \
     -d '{"scopes":["sessions:read"]}' "$base/authz/roles/viewer/scopes"
 curl -i -H "$carol" "$base/agents/research-agent"
 
-# 15. Either provider can grant access. Expect 403, then 200.
+# fga_relationship_based.py. Either provider can grant access. Expect 403, then 200.
 curl -i -H "Authorization: Bearer $(demo_token carol)" "$base/agents/research-agent"
 curl -i -H "Authorization: Bearer $(demo_token carol agents:research-agent:read)" \
     "$base/agents/research-agent"
 
-# 16. Provision Dana on first use. Expect 403 on config before promotion and 200 after.
+# roles_and_default_role.py. Provision Dana on first use. Expect 403 on config before promotion and 200 after.
 dana="Authorization: Bearer $(demo_token dana)"
 curl -i -H "$dana" "$base/agents/research-agent"
 curl -i -H "$dana" "$base/config"
@@ -184,20 +184,20 @@ token, update the issuer and obtain a new token.
 | You have | Use |
 |---|---|
 | Only JWT scopes, no directory | `07_security` — no provider needed |
-| No identity provider, want roles in your DB | `01_managed_roles.py` + `02_managed_users.py` |
-| An existing IdP (WorkOS / Auth0 / Okta) | `10_idp_roles_claim.py` (roles on the token, definitions in your DB) or `13_idp_workos_auth0.py` (a provider of your own) |
-| Your own policy backend, but keep the `/authz` admin API | `14_custom_policy_engine.py` |
-| Audit events that belong in your SIEM or log pipeline | `11_custom_audit_sink.py` |
-| Permissions that depend on relationships, not roles | `15_fga_relationship_based.py` |
-| An authorization service of your own | `12_custom_authorization_provider.py` |
+| No identity provider, want roles in your DB | `managed_roles.py` + `managed_users.py` |
+| An existing IdP (WorkOS / Auth0 / Okta) | `idp_roles_claim.py` (roles on the token, definitions in your DB) or `idp_workos_auth0.py` (a provider of your own) |
+| Your own policy backend, but keep the `/authz` admin API | `custom_policy_engine.py` |
+| Audit events that belong in your SIEM or log pipeline | `custom_audit_sink.py` |
+| Permissions that depend on relationships, not roles | `fga_relationship_based.py` |
+| An authorization service of your own | `custom_authorization_provider.py` |
 
 A list of providers grants access when any provider allows the request.
-For relationship-only access in 15, pass `FGAAuthorizationProvider(fga)` alone.
+For relationship-only access in `fga_relationship_based.py`, pass `FGAAuthorizationProvider(fga)` alone.
 
 ## Token Verification
 
 The server verifies who issued a token and which audience should accept it.
-The policy then decides what the caller may do. Example 13 supplies both
+The policy then decides what the caller may do. `idp_workos_auth0.py` supplies both
 values when configuring token verification.
 
 ```python

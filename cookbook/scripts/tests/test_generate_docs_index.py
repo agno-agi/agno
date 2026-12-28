@@ -88,12 +88,12 @@ def test_inline_guides_link_existing_scripts(route: str, source: str) -> None:
         (
             "agent-os/security/authorization/managed-roles",
             "cookbook/99_docs/agent_os/managed_access.py",
-            "cookbook/05_agent_os/26_authorization/01_managed_roles.py",
+            "cookbook/05_agent_os/26_authorization/managed_roles.py",
         ),
         (
             "agent-os/security/authorization/user-management",
             "cookbook/99_docs/agent_os/managed_access.py",
-            "cookbook/05_agent_os/26_authorization/02_managed_users.py",
+            "cookbook/05_agent_os/26_authorization/managed_users.py",
         ),
     ],
 )
@@ -400,6 +400,9 @@ def test_reject_invalid_source(
         ("02_agents/01_quickstart", "02_agents/00_quickstart"),
         ("02_agents/16_skills", "17_skills"),
         ("03_teams/07_session", "03_teams/06_session"),
+        ("05_agent_os/27_filesystem", "05_agent_os/29_filesystem"),
+        ("05_agent_os/background_tasks", "05_agent_os/30_background_tasks"),
+        ("05_agent_os/chart_responses", "05_agent_os/35_chart_responses"),
         ("06_storage", "10_storage"),
         ("07_knowledge", "11_knowledge"),
         ("08_learning/06_quick_tests", "15_learning/06_variations"),

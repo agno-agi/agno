@@ -1,5 +1,19 @@
 # Test Log: 24_showcase
 
+## 28 December 2026 · Local checks
+
+Used temporary storage, loopback or in-process HTTP and scripted provider responses where needed. No live provider calls.
+
+### demo.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/05_agent_os/24_showcase/demo.py` from the repository root.
+
+**Result:** Both direct execution and module launch resolved the two helper modules. Without OS_SECURITY_KEY, both stopped before PostgreSQL initialization or a model call. No live evaluation.
+
+---
+
 Tested on 2026-07-24 against Agno source commit
 `45bfff9f2aa6ec11b7386c3cd3bf6d1141d005dc`, and `demo.py` re-tested on
 2026-08-24 after its eval persistence check moved from

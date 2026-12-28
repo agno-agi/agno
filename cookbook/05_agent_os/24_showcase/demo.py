@@ -6,12 +6,11 @@ Load Agno documentation into pgvector, run and store one real AccuracyEval,
 then serve two Agents and one finance Team with authentication and tracing.
 
 Prerequisites: Postgres on port 5532, OPENAI_API_KEY, ANTHROPIC_API_KEY, and OS_SECURITY_KEY
-Run: .venvs/demo/bin/python -m cookbook.05_agent_os.24_showcase.demo
+Run: .venvs/demo/bin/python cookbook/05_agent_os/24_showcase/demo.py
 Try: authenticate to GET /config, then run agno-assist, sage, or finance-team
 """
 
 import os
-from importlib import import_module
 
 from agno.agent import Agent
 from agno.db.postgres import PostgresDb
@@ -20,10 +19,12 @@ from agno.knowledge.knowledge import Knowledge
 from agno.models.anthropic import Claude
 from agno.os import AgentOS, AgentOSSettings
 
-agents_module = import_module("cookbook.05_agent_os.24_showcase._agents")
-teams_module = import_module("cookbook.05_agent_os.24_showcase._teams")
-
-AGNO_DOCS_URL = agents_module.AGNO_DOCS_URL
+if __package__:
+    from ._agents import AGNO_DOCS_URL, create_agents
+    from ._teams import create_finance_team
+else:
+    from _agents import AGNO_DOCS_URL, create_agents
+    from _teams import create_finance_team
 
 
 def prepare_knowledge(agno_docs: Knowledge) -> int:
@@ -93,8 +94,8 @@ def create_agent_os(*, evaluate: bool = False) -> AgentOS:
         spans_table="agent_os_showcase_spans",
     )
 
-    agno_assist, sage, agno_docs = agents_module.create_agents(showcase_db)
-    finance_team = teams_module.create_finance_team(sage, showcase_db)
+    agno_assist, sage, agno_docs = create_agents(showcase_db)
+    finance_team = create_finance_team(sage, showcase_db)
     agent_os = AgentOS(
         id="agent-os-showcase",
         name="AgentOS Showcase",

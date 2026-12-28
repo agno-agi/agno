@@ -1,5 +1,19 @@
 # Test Log: 06_customize
 
+## 28 December 2026 · Local checks
+
+Used temporary storage, loopback or in-process HTTP and scripted provider responses where needed. No live provider calls.
+
+### cors_and_security_key.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/05_agent_os/06_customize/cors_and_security_key.py` from the repository root.
+
+**Result:** The app factory rejected a missing key. The integration tests checked 401 for absent and wrong tokens, authenticated discovery, allowed and rejected CORS origins, and API documentation in development and production.
+
+---
+
 ## 25 December 2026 · Local HTTP checks
 
 Ran in the demo and development environments with fresh temporary state. Invoked each script with Uvicorn startup intercepted, then exercised the FastAPI app in process. Outbound connections were blocked. Provider replies and external clients used fixtures.

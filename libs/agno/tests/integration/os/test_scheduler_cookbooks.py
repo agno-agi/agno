@@ -10,7 +10,7 @@ from agno.agent import Agent
 from agno.os import AgentOS
 from agno.scheduler import ScheduleManager
 
-EXAMPLE = Path(__file__).resolve().parents[5] / "cookbook/05_agent_os/12_scheduler/04_scheduler_tools_agent.py"
+EXAMPLE = Path(__file__).resolve().parents[5] / "cookbook/05_agent_os/12_scheduler/scheduler_tools_agent.py"
 
 
 @pytest.mark.parametrize("args", [[], ["--demo"], ["--serve"]])

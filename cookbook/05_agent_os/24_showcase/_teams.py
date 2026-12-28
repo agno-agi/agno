@@ -6,7 +6,7 @@ Combine Sage's current research with a focused market-data specialist. The
 Team delegates both perspectives and returns one sourced finance brief.
 
 Prerequisites: Postgres on port 5532, OPENAI_API_KEY, ANTHROPIC_API_KEY, and OS_SECURITY_KEY
-Run: .venvs/demo/bin/python -m cookbook.05_agent_os.24_showcase.demo
+Run: .venvs/demo/bin/python cookbook/05_agent_os/24_showcase/demo.py
 Try: ask the Finance Team to compare a company's news with its fundamentals
 """
 

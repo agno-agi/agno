@@ -12,7 +12,7 @@ import asyncio
 
 from agno.client import AgentOSClient
 
-BASE_URL = "http://localhost:7779"
+BASE_URL = "http://127.0.0.1:7779"
 
 
 def eq(key: str, value: str) -> dict:

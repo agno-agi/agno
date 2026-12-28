@@ -5,19 +5,19 @@
     "cookbook/99_docs/agent_os/approvals_app.py"
   ],
   "agent-os/background-execution/durable-queue": [
-    "cookbook/05_agent_os/background_tasks/durable_queue.py"
+    "cookbook/05_agent_os/30_background_tasks/durable_queue.py"
   ],
   "agent-os/background-execution/hitl-continuations": [
-    "cookbook/05_agent_os/background_tasks/durable_continue.py"
+    "cookbook/05_agent_os/30_background_tasks/durable_continue.py"
   ],
   "agent-os/background-execution/multi-replica": [
     "cookbook/99_docs/agent_os/replica.py"
   ],
   "agent-os/background-execution/operations": [
-    "cookbook/05_agent_os/background_tasks/durable_queue.py"
+    "cookbook/05_agent_os/30_background_tasks/durable_queue.py"
   ],
   "agent-os/background-execution/overview": [
-    "cookbook/05_agent_os/background_tasks/durable_queue.py"
+    "cookbook/05_agent_os/30_background_tasks/durable_queue.py"
   ],
   "agent-os/background-tasks/overview": [
     "cookbook/99_docs/agent_os/hooks_server.py"
@@ -28,17 +28,17 @@
     "cookbook/05_agent_os/15_a2a/client.py"
   ],
   "agent-os/client/agentos-client": [
-    "cookbook/05_agent_os/03_python_client/01_connect.py",
-    "cookbook/05_agent_os/03_python_client/02_run_and_stream.py",
-    "cookbook/05_agent_os/03_python_client/05_evals.py",
-    "cookbook/05_agent_os/03_python_client/06_auth.py",
-    "cookbook/05_agent_os/03_python_client/12_compare_evals.py",
+    "cookbook/05_agent_os/03_python_client/connect.py",
+    "cookbook/05_agent_os/03_python_client/run_and_stream.py",
+    "cookbook/05_agent_os/03_python_client/evals.py",
+    "cookbook/05_agent_os/03_python_client/auth.py",
+    "cookbook/05_agent_os/03_python_client/compare_evals.py",
     "cookbook/05_agent_os/03_python_client/_server.py",
     "cookbook/99_docs/agent_os/release_editor.py",
     "cookbook/99_docs/agent_os/release_revision.py"
   ],
   "agent-os/client/overview": [
-    "cookbook/05_agent_os/03_python_client/01_connect.py",
+    "cookbook/05_agent_os/03_python_client/connect.py",
     "cookbook/05_agent_os/03_python_client/_server.py",
     "cookbook/05_agent_os/15_a2a/basic.py",
     "cookbook/05_agent_os/15_a2a/client.py"
@@ -77,13 +77,13 @@
     "cookbook/05_agent_os/06_customize/basic.py"
   ],
   "agent-os/factories/agent-factory": [
-    "cookbook/05_agent_os/21_factories/01_basic.py"
+    "cookbook/05_agent_os/21_factories/agent_factory.py"
   ],
   "agent-os/factories/team-factory": [
     "cookbook/99_docs/agent_os/support_team_factory.py"
   ],
   "agent-os/factories/workflow-factory": [
-    "cookbook/05_agent_os/21_factories/06_workflow_factory.py"
+    "cookbook/05_agent_os/21_factories/workflow_factory.py"
   ],
   "agent-os/interfaces/a2a/introduction": [
     "cookbook/05_agent_os/15_a2a/agent_card.py",
@@ -240,30 +240,30 @@
     "cookbook/99_docs/agent_os/public_editor.py"
   ],
   "agent-os/remote-execution/gateway": [
-    "cookbook/05_agent_os/20_remote/01_remote_agent.py",
-    "cookbook/05_agent_os/20_remote/07_native_gateway.py",
+    "cookbook/05_agent_os/20_remote/remote_agent.py",
+    "cookbook/05_agent_os/20_remote/native_gateway.py",
     "cookbook/05_agent_os/20_remote/servers/agentos_server.py"
   ],
   "agent-os/remote-execution/overview": [
-    "cookbook/05_agent_os/20_remote/01_remote_agent.py",
-    "cookbook/05_agent_os/20_remote/07_native_gateway.py",
-    "cookbook/05_agent_os/20_remote/10_a2a_components.py",
+    "cookbook/05_agent_os/20_remote/remote_agent.py",
+    "cookbook/05_agent_os/20_remote/native_gateway.py",
+    "cookbook/05_agent_os/20_remote/a2a_components.py",
     "cookbook/05_agent_os/20_remote/servers/agentos_server.py"
   ],
   "agent-os/remote-execution/remote-agent": [
-    "cookbook/05_agent_os/20_remote/01_remote_agent.py",
-    "cookbook/05_agent_os/20_remote/06_remote_auth.py",
-    "cookbook/05_agent_os/20_remote/10_a2a_components.py",
+    "cookbook/05_agent_os/20_remote/remote_agent.py",
+    "cookbook/05_agent_os/20_remote/remote_auth.py",
+    "cookbook/05_agent_os/20_remote/a2a_components.py",
     "cookbook/05_agent_os/20_remote/servers/agentos_server.py"
   ],
   "agent-os/remote-execution/remote-team": [
-    "cookbook/05_agent_os/20_remote/08_remote_team.py",
-    "cookbook/05_agent_os/20_remote/10_a2a_components.py",
+    "cookbook/05_agent_os/20_remote/remote_team.py",
+    "cookbook/05_agent_os/20_remote/a2a_components.py",
     "cookbook/05_agent_os/20_remote/servers/agentos_server.py"
   ],
   "agent-os/remote-execution/remote-workflow": [
-    "cookbook/05_agent_os/20_remote/09_remote_workflow.py",
-    "cookbook/05_agent_os/20_remote/10_a2a_components.py",
+    "cookbook/05_agent_os/20_remote/remote_workflow.py",
+    "cookbook/05_agent_os/20_remote/a2a_components.py",
     "cookbook/05_agent_os/20_remote/servers/agentos_server.py"
   ],
   "agent-os/run-your-os": [
@@ -366,36 +366,36 @@
     "cookbook/05_agent_os/04_run_lifecycle/hooks_in_background.py"
   ],
   "agent-os/usage/client/basic-client": [
-    "cookbook/05_agent_os/03_python_client/01_connect.py",
-    "cookbook/05_agent_os/03_python_client/06_auth.py",
+    "cookbook/05_agent_os/03_python_client/connect.py",
+    "cookbook/05_agent_os/03_python_client/auth.py",
     "cookbook/05_agent_os/03_python_client/_server.py"
   ],
   "agent-os/usage/client/knowledge-search": [
-    "cookbook/05_agent_os/03_python_client/04_knowledge.py",
+    "cookbook/05_agent_os/03_python_client/knowledge.py",
     "cookbook/05_agent_os/03_python_client/_server.py"
   ],
   "agent-os/usage/client/memory-operations": [
-    "cookbook/05_agent_os/03_python_client/03_sessions_and_memory.py",
+    "cookbook/05_agent_os/03_python_client/sessions_and_memory.py",
     "cookbook/05_agent_os/03_python_client/_server.py"
   ],
   "agent-os/usage/client/run-agents": [
-    "cookbook/05_agent_os/03_python_client/02_run_and_stream.py",
-    "cookbook/05_agent_os/03_python_client/07_background_agent.py",
+    "cookbook/05_agent_os/03_python_client/run_and_stream.py",
+    "cookbook/05_agent_os/03_python_client/background_agent.py",
     "cookbook/05_agent_os/03_python_client/_server.py",
     "cookbook/05_agent_os/04_run_lifecycle/sse_reconnect.py"
   ],
   "agent-os/usage/client/run-teams": [
-    "cookbook/05_agent_os/03_python_client/08_background_team.py",
-    "cookbook/05_agent_os/03_python_client/10_run_team.py",
+    "cookbook/05_agent_os/03_python_client/background_team.py",
+    "cookbook/05_agent_os/03_python_client/run_team.py",
     "cookbook/05_agent_os/03_python_client/_server.py"
   ],
   "agent-os/usage/client/run-workflows": [
-    "cookbook/05_agent_os/03_python_client/09_background_workflow.py",
-    "cookbook/05_agent_os/03_python_client/11_run_workflow.py",
+    "cookbook/05_agent_os/03_python_client/background_workflow.py",
+    "cookbook/05_agent_os/03_python_client/run_workflow.py",
     "cookbook/05_agent_os/03_python_client/_server.py"
   ],
   "agent-os/usage/client/session-management": [
-    "cookbook/05_agent_os/03_python_client/03_sessions_and_memory.py",
+    "cookbook/05_agent_os/03_python_client/sessions_and_memory.py",
     "cookbook/05_agent_os/03_python_client/_server.py"
   ],
   "agent-os/usage/demo": [
@@ -522,7 +522,7 @@
     "cookbook/99_docs/agent_os/inspect_agentos.py"
   ],
   "agent-os/usage/mcp/mcp-tools-example": [
-    "cookbook/05_agent_os/basic.py"
+    "cookbook/05_agent_os/00_quickstart/agno_assist.py"
   ],
   "agent-os/usage/middleware/custom-fastapi-jwt": [
     "cookbook/05_agent_os/07_security/jwt_claims.py"
@@ -555,17 +555,17 @@
     "cookbook/05_agent_os/07_security/workos_byot.py"
   ],
   "agent-os/usage/remote-execution/gateway": [
-    "cookbook/05_agent_os/20_remote/01_remote_agent.py",
-    "cookbook/05_agent_os/20_remote/07_native_gateway.py",
+    "cookbook/05_agent_os/20_remote/remote_agent.py",
+    "cookbook/05_agent_os/20_remote/native_gateway.py",
     "cookbook/05_agent_os/20_remote/servers/agentos_server.py"
   ],
   "agent-os/usage/remote-execution/remote-agent": [
-    "cookbook/05_agent_os/20_remote/01_remote_agent.py",
+    "cookbook/05_agent_os/20_remote/remote_agent.py",
     "cookbook/05_agent_os/20_remote/servers/agentos_server.py"
   ],
   "agent-os/usage/remote-execution/remote-team": [
-    "cookbook/05_agent_os/20_remote/02_remote_team_and_workflow.py",
-    "cookbook/05_agent_os/20_remote/08_remote_team.py",
+    "cookbook/05_agent_os/20_remote/remote_team_and_workflow.py",
+    "cookbook/05_agent_os/20_remote/remote_team.py",
     "cookbook/05_agent_os/20_remote/servers/agentos_server.py"
   ],
   "agent-os/using-the-api": [
@@ -1107,7 +1107,7 @@
     "cookbook/20_evals/suite/suite_team_scoring.py"
   ],
   "examples/agent-os/factories/input-schema-factory": [
-    "cookbook/05_agent_os/21_factories/02_with_input_schema.py"
+    "cookbook/05_agent_os/21_factories/with_input_schema.py"
   ],
   "examples/agents/approvals/overview": [
     "cookbook/02_agents/10_approvals/approval_edit_args.py"
@@ -1184,7 +1184,7 @@
     "cookbook/99_docs/agent_os/first_goal.py"
   ],
   "features/scheduling": [
-    "cookbook/05_agent_os/12_scheduler/06_preview_schedule.py"
+    "cookbook/05_agent_os/12_scheduler/preview_schedule.py"
   ],
   "features/sdk/agents": [
     "cookbook/99_docs/sdk/conversation.py",
@@ -3740,13 +3740,13 @@
     "cookbook/05_agent_os/07_security/workflow_scopes.py"
   ],
   "reference/agent-os/factories": [
-    "cookbook/05_agent_os/21_factories/01_basic.py"
+    "cookbook/05_agent_os/21_factories/agent_factory.py"
   ],
   "reference/agent-os/jwt-middleware": [
     "cookbook/05_agent_os/07_security/jwt_claims.py"
   ],
   "reference/agents/remote-agent": [
-    "cookbook/05_agent_os/20_remote/06_remote_auth.py"
+    "cookbook/05_agent_os/20_remote/remote_auth.py"
   ],
   "reference/clients/a2a-client": [
     "cookbook/99_docs/agent_os/reference_api/a2a_client.py"
@@ -3811,7 +3811,7 @@
     "cookbook/99_docs/reference/migrations.py"
   ],
   "reference/teams/remote-team": [
-    "cookbook/05_agent_os/20_remote/08_remote_team.py"
+    "cookbook/05_agent_os/20_remote/remote_team.py"
   ],
   "reference/tools/decorator": [
     "cookbook/91_tools/tool_decorator/tool_decorator.py"
@@ -3832,7 +3832,7 @@
     "cookbook/04_workflows/03_loop_execution/loop_iterative_accumulation.py"
   ],
   "reference/workflows/remote-workflow": [
-    "cookbook/05_agent_os/20_remote/09_remote_workflow.py"
+    "cookbook/05_agent_os/20_remote/remote_workflow.py"
   ],
   "reference/workflows/router-steps": [
     "cookbook/04_workflows/05_conditional_branching/selector_types.py"
@@ -3856,7 +3856,7 @@
     "cookbook/04_workflows/06_advanced_concepts/run_control/cancel_run.py"
   ],
   "scheduler/overview": [
-    "cookbook/05_agent_os/12_scheduler/06_preview_schedule.py"
+    "cookbook/05_agent_os/12_scheduler/preview_schedule.py"
   ],
   "sdk/introduction": [
     "cookbook/00_quickstart/agent_with_tools.py",
@@ -4180,7 +4180,7 @@
     "cookbook/02_agents/03_tools/tool_call_limit.py"
   ],
   "tools/toolkits/agent-os/scheduler": [
-    "cookbook/05_agent_os/12_scheduler/04_scheduler_tools_agent.py",
+    "cookbook/05_agent_os/12_scheduler/scheduler_tools_agent.py",
     "cookbook/91_tools/scheduler_tools.py"
   ],
   "tools/toolkits/database/google-bigquery": [

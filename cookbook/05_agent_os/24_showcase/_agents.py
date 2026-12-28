@@ -6,7 +6,7 @@ Use the showcase database to create a documentation assistant with pgvector
 and a researcher with web and finance tools.
 
 Prerequisites: Postgres on port 5532, OPENAI_API_KEY, ANTHROPIC_API_KEY, and OS_SECURITY_KEY
-Run: .venvs/demo/bin/python -m cookbook.05_agent_os.24_showcase.demo
+Run: .venvs/demo/bin/python cookbook/05_agent_os/24_showcase/demo.py
 Try: ask Agno Assist about AgentOS, or ask Sage for sourced market context
 """
 

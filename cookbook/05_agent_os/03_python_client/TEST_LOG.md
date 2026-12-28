@@ -1,90 +1,224 @@
 # Python client test log
 
-### 01_connect.py
+## 28 December 2026 · Local checks
+
+Used temporary storage, loopback or in-process HTTP and scripted provider responses where needed. No live provider calls.
+
+### _server.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/05_agent_os/03_python_client/_server.py` from the repository root.
+
+**Result:** Started a disposable server with SQLite and Chroma. Each client ran in a separate process. No live model or embedding calls.
+
+---
+
+### connect.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/05_agent_os/03_python_client/connect.py` from the repository root.
+
+**Result:** Sync and --async discovery returned assistant, research-team and qa-workflow without credentials.
+
+---
+
+### auth.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/05_agent_os/03_python_client/auth.py` from the repository root.
+
+**Result:** Anonymous discovery returned 401. With a local key the client read the configuration and tools. No --ask request.
+
+---
+
+### run_and_stream.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/05_agent_os/03_python_client/run_and_stream.py` from the repository root.
+
+**Result:** The text answer arrived in both regular and streaming modes. Streaming also printed the run ID.
+
+---
+
+### run_team.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/05_agent_os/03_python_client/run_team.py` from the repository root.
+
+**Result:** The team returned a scripted reply in both regular and streaming modes. No delegation check.
+
+---
+
+### run_workflow.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/05_agent_os/03_python_client/run_workflow.py` from the repository root.
+
+**Result:** Both regular and streaming calls returned the answer step.
+
+---
+
+### background_agent.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/05_agent_os/03_python_client/background_agent.py` from the repository root.
+
+**Result:** The client waited for a background run and printed its content.
+
+---
+
+### background_team.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/05_agent_os/03_python_client/background_team.py` from the repository root.
+
+**Result:** The client printed both ticket IDs, queried status and received the team response.
+
+---
+
+### background_workflow.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/05_agent_os/03_python_client/background_workflow.py` from the repository root.
+
+**Result:** The answer step completed and the client printed the result.
+
+---
+
+### sessions_and_memory.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/05_agent_os/03_python_client/sessions_and_memory.py` from the repository root.
+
+**Result:** Created and renamed a session, inspected the run and its preview, updated a workshop preference and finished cleanup.
+
+---
+
+### knowledge.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/05_agent_os/03_python_client/knowledge.py` from the repository root.
+
+**Result:** Uploaded one workshop note to Chroma with fixed local embeddings. The metadata filter returned the Cedar Room note and the client deleted the item.
+
+---
+
+### evals.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/05_agent_os/03_python_client/evals.py` from the repository root.
+
+**Result:** Ran smoke with a scripted multiply tool call. The calculator returned 50 and one check passed. A control response without a tool call reported zero passes.
+
+---
+
+### compare_evals.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/05_agent_os/03_python_client/compare_evals.py` from the repository root.
+
+**Result:** One check was comparable. Both baseline and candidate passed with the calculator call. Both failed when the scripted model skipped the tool.
+
+---
+
+### connect.py
 
 **Status:** PASS (offline, 24 December 2026)
 
-**Description:** Run `python cookbook/05_agent_os/03_python_client/01_connect.py`. Checked on loopback in the development and demo environments with simulated providers.
+**Description:** Run `python cookbook/05_agent_os/03_python_client/connect.py`. Checked on loopback in the development and demo environments with simulated providers.
 
 **Result:** Both discovery modes returned the same agent, team and workflow IDs without model requests.
 
 ---
 
-### 02_run_and_stream.py
+### run_and_stream.py
 
 **Status:** PASS (offline, 24 December 2026)
 
-**Description:** Run `python cookbook/05_agent_os/03_python_client/02_run_and_stream.py`. Checked on loopback in the development and demo environments with simulated providers.
+**Description:** Run `python cookbook/05_agent_os/03_python_client/run_and_stream.py`. Checked on loopback in the development and demo environments with simulated providers.
 
 **Result:** Both modes divided 126 by 6 and printed 21. A failed provider stopped each mode. The stream closed cleanly.
 
 ---
 
-### 03_sessions_and_memory.py
+### sessions_and_memory.py
 
 **Status:** PASS (offline, 24 December 2026)
 
-**Description:** Run `python cookbook/05_agent_os/03_python_client/03_sessions_and_memory.py`. Checked on loopback in the development and demo environments with simulated providers.
+**Description:** Run `python cookbook/05_agent_os/03_python_client/sessions_and_memory.py`. Checked on loopback in the development and demo environments with simulated providers.
 
 **Result:** Two separate sample users saw one preview each, a renamed session and a new preference. Both cleanup calls succeeded.
 
 ---
 
-### 04_knowledge.py
+### knowledge.py
 
 **Status:** PASS (offline, 24 December 2026)
 
-**Description:** Run `python cookbook/05_agent_os/03_python_client/04_knowledge.py`. Checked on loopback in the development and demo environments with simulated providers.
+**Description:** Run `python cookbook/05_agent_os/03_python_client/knowledge.py`. Checked on loopback in the development and demo environments with simulated providers.
 
 **Result:** Two successful searches returned the new note. A failed search also removed its own upload. The unrelated note remained in the database.
 
 ---
 
-### 05_evals.py
+### evals.py
 
 **Status:** PASS (offline, 24 December 2026)
 
-**Description:** Run `python cookbook/05_agent_os/03_python_client/05_evals.py`. Checked on loopback in the development and demo environments with simulated providers.
+**Description:** Run `python cookbook/05_agent_os/03_python_client/evals.py`. Checked on loopback in the development and demo environments with simulated providers.
 
 **Result:** Reliability, accuracy, smoke, background, posted and cancellation modes ran separately. The stored cancellation was visible. An unavailable judge raised a missing score error.
 
 ---
 
-### 06_auth.py
+### auth.py
 
 **Status:** PASS (offline, 24 December 2026)
 
-**Description:** Run `python cookbook/05_agent_os/03_python_client/06_auth.py`. Checked on loopback in the development and demo environments with simulated providers.
+**Description:** Run `python cookbook/05_agent_os/03_python_client/auth.py`. Checked on loopback in the development and demo environments with simulated providers.
 
 **Result:** The client listed calculator tools without a model key. With --ask the server made one simulated request. A missing server key stopped the client.
 
 ---
 
-### 07_background_agent.py
+### background_agent.py
 
 **Status:** PASS (offline, 24 December 2026)
 
-**Description:** Run `python cookbook/05_agent_os/03_python_client/07_background_agent.py`. Checked on loopback in the development and demo environments with simulated providers.
+**Description:** Run `python cookbook/05_agent_os/03_python_client/background_agent.py`. Checked on loopback in the development and demo environments with simulated providers.
 
 **Result:** The client waited for readiness and retrieved the saved answer.
 
 ---
 
-### 08_background_team.py
+### background_team.py
 
 **Status:** PASS (offline, 24 December 2026)
 
-**Description:** Run `python cookbook/05_agent_os/03_python_client/08_background_team.py`. Checked on loopback in the development and demo environments with simulated providers.
+**Description:** Run `python cookbook/05_agent_os/03_python_client/background_team.py`. Checked on loopback in the development and demo environments with simulated providers.
 
 **Result:** A second client retrieved the result. A new submission with --submit-only was resumed by its two IDs without a second model call.
 
 ---
 
-### 09_background_workflow.py
+### background_workflow.py
 
 **Status:** PASS (offline, 24 December 2026)
 
-**Description:** Run `python cookbook/05_agent_os/03_python_client/09_background_workflow.py`. Checked on loopback in the development and demo environments with simulated providers.
+**Description:** Run `python cookbook/05_agent_os/03_python_client/background_workflow.py`. Checked on loopback in the development and demo environments with simulated providers.
 
 **Result:** The result contained the expected Answer step.
 
@@ -100,31 +234,31 @@
 
 ---
 
-### 10_run_team.py
+### run_team.py
 
 **Status:** PASS (offline, 24 December 2026)
 
-**Description:** Run `python cookbook/05_agent_os/03_python_client/10_run_team.py`. Checked on loopback in the development and demo environments with simulated providers.
+**Description:** Run `python cookbook/05_agent_os/03_python_client/run_team.py`. Checked on loopback in the development and demo environments with simulated providers.
 
 **Result:** Both modes delegated to a member and printed the team answer once. A failed team stream surfaced the error.
 
 ---
 
-### 11_run_workflow.py
+### run_workflow.py
 
 **Status:** PASS (offline, 24 December 2026)
 
-**Description:** Run `python cookbook/05_agent_os/03_python_client/11_run_workflow.py`. Checked on loopback in the development and demo environments with simulated providers.
+**Description:** Run `python cookbook/05_agent_os/03_python_client/run_workflow.py`. Checked on loopback in the development and demo environments with simulated providers.
 
 **Result:** Both modes printed the workflow answer once. A failed agent step still produced a workflow completion event. The client preserved the error.
 
 ---
 
-### 12_compare_evals.py
+### compare_evals.py
 
 **Status:** PASS (offline, 24 December 2026)
 
-**Description:** Run `python cookbook/05_agent_os/03_python_client/12_compare_evals.py`. Checked on loopback in the development and demo environments with simulated providers.
+**Description:** Run `python cookbook/05_agent_os/03_python_client/compare_evals.py`. Checked on loopback in the development and demo environments with simulated providers.
 
 **Result:** A fresh comparison passed. Reusing the baseline with a missing tool call showed a drop from one pass to zero. A stalled status timed out in a separate check.
 
@@ -154,7 +288,7 @@ knowledge-content, knowledge-search, and evaluation routes.
 
 ---
 
-### `01_connect.py`
+### `connect.py`
 
 **Status:** PASS
 
@@ -167,7 +301,7 @@ and printed the same agent, team, and workflow IDs.
 
 ---
 
-### `02_run_and_stream.py`
+### `run_and_stream.py`
 
 **Status:** PASS
 
@@ -182,7 +316,7 @@ emitted `RunStarted`, `ToolCallStarted`, `ToolCallCompleted`, content, and
 
 ---
 
-### `03_sessions_and_memory.py`
+### `sessions_and_memory.py`
 
 **Status:** PASS
 
@@ -197,7 +331,7 @@ and session during cleanup.
 
 ---
 
-### `04_knowledge.py`
+### `knowledge.py`
 
 **Status:** PASS
 
@@ -212,7 +346,7 @@ single result. The content item was deleted successfully.
 
 ---
 
-### `05_evals.py`
+### `evals.py`
 
 **Status:** PASS
 
@@ -233,7 +367,7 @@ the posted case passed 1 of 1.
 
 ---
 
-### `06_auth.py`
+### `auth.py`
 
 **Status:** PASS
 
@@ -249,7 +383,7 @@ one-sentence confirmation.
 
 ---
 
-### 06_auth.py
+### auth.py
 
 **Status:** PASS
 
@@ -259,7 +393,7 @@ one-sentence confirmation.
 
 ---
 
-### 07_background_agent.py
+### background_agent.py
 
 **Status:** PASS
 
@@ -269,7 +403,7 @@ one-sentence confirmation.
 
 ---
 
-### 08_background_team.py
+### background_team.py
 
 **Status:** PASS
 
@@ -279,7 +413,7 @@ one-sentence confirmation.
 
 ---
 
-### 09_background_workflow.py
+### background_workflow.py
 
 **Status:** PASS
 
@@ -303,7 +437,7 @@ The checks used temporary SQLite, an in-process AgentOS app, a scripted local mo
 
 ---
 
-### 03_sessions_and_memory.py
+### sessions_and_memory.py
 
 **Status:** PASS (offline)
 
@@ -313,7 +447,7 @@ The checks used temporary SQLite, an in-process AgentOS app, a scripted local mo
 
 ---
 
-### 05_evals.py
+### evals.py
 
 **Status:** PASS (offline)
 
@@ -323,7 +457,7 @@ The checks used temporary SQLite, an in-process AgentOS app, a scripted local mo
 
 ---
 
-### 06_auth.py
+### auth.py
 
 **Status:** PASS (offline)
 
@@ -333,11 +467,11 @@ The checks used temporary SQLite, an in-process AgentOS app, a scripted local mo
 
 ---
 
-### 08_background_team.py
+### background_team.py
 
 **Status:** PASS (offline, 2026-12-24)
 
-**Description:** Ran `cookbook/05_agent_os/03_python_client/08_background_team.py` in both environments through the in-process app from `_server.py` with temporary SQLite and Chroma storage and simulated model replies.
+**Description:** Ran `cookbook/05_agent_os/03_python_client/background_team.py` in both environments through the in-process app from `_server.py` with temporary SQLite and Chroma storage and simulated model replies.
 
 **Result:** The default run and submit-only run each returned HTTP 202. Resuming by ID retrieved the result without submitting another run. Separate HTTP fixtures checked invalid tickets and failed runs. No live server or provider traffic.
 

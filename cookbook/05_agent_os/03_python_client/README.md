@@ -19,7 +19,7 @@ model calls, embeddings and evaluations. Those requests can incur charges.
 In a second terminal, inspect the configuration.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/03_python_client/01_connect.py
+.venvs/demo/bin/python cookbook/05_agent_os/03_python_client/connect.py
 ```
 
 Look for `assistant`, `research-team` and `qa-workflow`. Add `--async` to
@@ -33,31 +33,31 @@ Run one command at a time. Each of these clients accepts `--stream`
 to display the answer as events arrive.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/03_python_client/02_run_and_stream.py --stream
-.venvs/demo/bin/python cookbook/05_agent_os/03_python_client/10_run_team.py
-.venvs/demo/bin/python cookbook/05_agent_os/03_python_client/11_run_workflow.py
+.venvs/demo/bin/python cookbook/05_agent_os/03_python_client/run_and_stream.py --stream
+.venvs/demo/bin/python cookbook/05_agent_os/03_python_client/run_team.py
+.venvs/demo/bin/python cookbook/05_agent_os/03_python_client/run_workflow.py
 ```
 
 | Example | What to look for |
 |---|---|
-| [Agent](02_run_and_stream.py) | Calculator events before the share of a lunch bill |
-| [Team](10_run_team.py) | Workshop topics in the team's final reply |
-| [Workflow](11_run_workflow.py) | A single answer, even when the completion event contains all the text |
-| [Sessions and memory](03_sessions_and_memory.py) | A workshop checklist, a run preview and a saved preference. Each invocation removes its own memory and session. |
-| [Knowledge](04_knowledge.py) | A new note for each workshop. Search is filtered to its ID. After indexing, the client deletes the note even if search fails. If indexing stalls or fails, inspect the printed ID. |
-| [Evaluations](05_evals.py) | A stored calculator evaluation. Choose one mode per run. |
-| [Authentication](06_auth.py) | Read the assistant's tools with a bearer token. Add `--ask` for an authenticated model request. |
-| [Background agent](07_background_agent.py) | Wait for server readiness and then the answer |
-| [Background team](08_background_team.py) | Use a second client to retrieve a team result |
-| [Background workflow](09_background_workflow.py) | Inspect failed steps before using the output |
-| [Compare evaluations](12_compare_evals.py) | Compare the same calculator check across two suite runs |
+| [Agent](run_and_stream.py) | Calculator events before the share of a lunch bill |
+| [Team](run_team.py) | Workshop topics in the team's final reply |
+| [Workflow](run_workflow.py) | A single answer, even when the completion event contains all the text |
+| [Sessions and memory](sessions_and_memory.py) | A workshop checklist, a run preview and a saved preference. Each invocation removes its own memory and session. |
+| [Knowledge](knowledge.py) | A new note for each workshop. Search is filtered to its ID. After indexing, the client deletes the note even if search fails. If indexing stalls or fails, inspect the printed ID. |
+| [Evaluations](evals.py) | A stored calculator evaluation. Choose one mode per run. |
+| [Authentication](auth.py) | Read the assistant's tools with a bearer token. Add `--ask` for an authenticated model request. |
+| [Background agent](background_agent.py) | Wait for server readiness and then the answer |
+| [Background team](background_team.py) | Use a second client to retrieve a team result |
+| [Background workflow](background_workflow.py) | Inspect failed steps before using the output |
+| [Compare evaluations](compare_evals.py) | Compare the same calculator check across two suite runs |
 
 ## Choose an evaluation
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/03_python_client/05_evals.py
-.venvs/demo/bin/python cookbook/05_agent_os/03_python_client/05_evals.py smoke
-.venvs/demo/bin/python cookbook/05_agent_os/03_python_client/12_compare_evals.py
+.venvs/demo/bin/python cookbook/05_agent_os/03_python_client/evals.py
+.venvs/demo/bin/python cookbook/05_agent_os/03_python_client/evals.py smoke
+.venvs/demo/bin/python cookbook/05_agent_os/03_python_client/compare_evals.py
 ```
 
 The default `reliability` mode checks whether the calculator received
@@ -109,7 +109,7 @@ Then, from another terminal:
 
 ```bash
 export OS_SECURITY_KEY="replace-with-a-secret"
-.venvs/demo/bin/python cookbook/05_agent_os/03_python_client/06_auth.py
+.venvs/demo/bin/python cookbook/05_agent_os/03_python_client/auth.py
 ```
 
 Set `headers={"Authorization": f"Bearer {security_key}"}` on the client.
@@ -121,12 +121,12 @@ For JWT, RBAC, and service accounts, see [Security](../07_security/).
 
 ## Background runs
 
-Start the server without a security key for examples 07 through 09.
+Start the server without a security key for these three background runs.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/03_python_client/07_background_agent.py
-.venvs/demo/bin/python cookbook/05_agent_os/03_python_client/08_background_team.py
-.venvs/demo/bin/python cookbook/05_agent_os/03_python_client/09_background_workflow.py
+.venvs/demo/bin/python cookbook/05_agent_os/03_python_client/background_agent.py
+.venvs/demo/bin/python cookbook/05_agent_os/03_python_client/background_team.py
+.venvs/demo/bin/python cookbook/05_agent_os/03_python_client/background_workflow.py
 ```
 
 Use `background=True` to get a ticket immediately. Save its `run_id` and
@@ -138,8 +138,8 @@ two printed IDs into the second command. The first command can incur charges.
 The second retrieves the existing run.
 
 ```bash
-python cookbook/05_agent_os/03_python_client/08_background_team.py --submit-only
-python cookbook/05_agent_os/03_python_client/08_background_team.py --resume RUN_ID SESSION_ID
+python cookbook/05_agent_os/03_python_client/background_team.py --submit-only
+python cookbook/05_agent_os/03_python_client/background_team.py --resume RUN_ID SESSION_ID
 ```
 
 The reader prints the current status and waits for the reply. If the wait
@@ -240,6 +240,6 @@ raises `RunStatusError`. Setting `check_steps=False` skips that scan while
 still enforcing workflow completion and any `expected_steps` you supplied.
 
 A background eval suite run is polled with `get_eval_run` and cancelled with
-`cancel_eval_run` in `05_evals.py`.
+`cancel_eval_run` in `evals.py`.
 
 See [Run lifecycle](../04_run_lifecycle/) for checkpoints and SSE resumption.

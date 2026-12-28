@@ -1,5 +1,19 @@
 # AgentOS component checks
 
+## 28 December 2026 · Local checks
+
+Used temporary storage, loopback or in-process HTTP and scripted provider responses where needed. No live provider calls.
+
+### user_isolation_os.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/05_agent_os/34_components/user_isolation_os.py` from the repository root.
+
+**Result:** Startup failed without a JWT verification key. With a temporary key, anonymous access to /components returned 401. No signed user operations in this check.
+
+---
+
 ## 2026-12-24
 
 From the repository root, use `.venvs/demo/bin/python cookbook/05_agent_os/34_components/<file>` with the filenames below. For the offline checks the demo interpreter ran each file in a disposable directory with the local framework on the import path, telemetry off, network connections blocked and no provider credentials. Every script imported without creating a database file or starting a server. Each non-server script ran twice. The servers used in-process HTTP requests.

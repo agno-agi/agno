@@ -72,11 +72,11 @@ the Task it is processing to its run endpoint.
 
 | File | What it teaches |
 |---|---|
-| `01_run_in_agentos.py` | Serve an idle scheduler or opt into a recurring greeting with `--minute`. |
-| `02_rest_api.py` | Trigger a single on-demand greeting over HTTP and show its history. |
-| `03_manage_with_python.py` | Use sync and async `ScheduleManager` APIs, including `page`, `cron`, validation, retry, and timeout settings. |
-| `04_scheduler_tools_agent.py` | Let an agent create a schedule while preserving a configured default endpoint and payload. |
-| `05_schedule_eval_suite.py` | Schedule a registered eval suite and read the suite's eval run from the schedule run. |
+| `run_in_agentos.py` | Serve an idle scheduler or opt into a recurring greeting with `--minute`. |
+| `rest_api.py` | Trigger a single on-demand greeting over HTTP and show its history. |
+| `manage_with_python.py` | Use sync and async `ScheduleManager` APIs, including `page`, `cron`, validation, retry, and timeout settings. |
+| `scheduler_tools_agent.py` | Let an agent create a schedule while preserving a configured default endpoint and payload. |
+| `schedule_eval_suite.py` | Schedule a registered eval suite and read the suite's eval run from the schedule run. |
 
 ## Prerequisites
 
@@ -92,7 +92,7 @@ Start Postgres and export an OpenAI key:
 export OPENAI_API_KEY=...
 ```
 
-`03_manage_with_python.py` does not call a model and only needs Postgres.
+`manage_with_python.py` does not call a model and only needs Postgres.
 The other examples make paid OpenAI calls. Stop each server with Ctrl+C when
 you finish. The minute examples repeat until stopped and remove their own schedule on
 normal shutdown. Use empty schedule tables for the PostgreSQL servers. After an
@@ -103,13 +103,13 @@ interrupted run inspect your development database before restarting.
 Start the scheduler with no recurring work. Keep this server running only for the walkthrough.
 
 ```bash
-python cookbook/05_agent_os/12_scheduler/01_run_in_agentos.py
+python cookbook/05_agent_os/12_scheduler/run_in_agentos.py
 ```
 
 In another terminal, create an on-demand schedule and trigger a single paid greeting.
 
 ```bash
-python cookbook/05_agent_os/12_scheduler/02_rest_api.py
+python cookbook/05_agent_os/12_scheduler/rest_api.py
 ```
 
 The client omits `cron`, so the poller leaves this schedule idle. Look for one successful run ID and its attempt number. The client removes its schedule and history after the request. Agent session data may remain in PostgreSQL. Stop the server before switching modes.
@@ -119,13 +119,13 @@ The client omits `cron`, so the poller leaves this schedule idle. Look for one s
 The following option starts a paid call every minute until you stop the server.
 
 ```bash
-python cookbook/05_agent_os/12_scheduler/01_run_in_agentos.py --minute
+python cookbook/05_agent_os/12_scheduler/run_in_agentos.py --minute
 ```
 
 In another terminal, wait for the next completed run.
 
 ```bash
-python cookbook/05_agent_os/12_scheduler/01_run_in_agentos.py --demo
+python cookbook/05_agent_os/12_scheduler/run_in_agentos.py --demo
 ```
 
 Look for the schedule run ID and the underlying agent run ID. The observer ignores earlier runs and waits up to 200 seconds. Stop the server with Ctrl+C. It removes its own minute schedule on normal shutdown.
@@ -135,8 +135,8 @@ Look for the schedule run ID and the underlying agent run ID. The observer ignor
 Use a dedicated PostgreSQL database without a scheduler polling it. These commands create temporary schedules and leave the tables in place. No API key is needed.
 
 ```bash
-python cookbook/05_agent_os/12_scheduler/03_manage_with_python.py
-python cookbook/05_agent_os/12_scheduler/03_manage_with_python.py --async --cron "30 11 * * 1-5"
+python cookbook/05_agent_os/12_scheduler/manage_with_python.py
+python cookbook/05_agent_os/12_scheduler/manage_with_python.py --async --cron "30 11 * * 1-5"
 ```
 
 The first command lists two pages and moves a weekday digest from 07:00 to 08:00 New York time. The second uses the asynchronous driver and moves a new digest to 11:30. Both disable the digest before changing its cron expression, then enable it to compute the next run. Each command uses a fresh owner and deletes only its own IDs, even if you try an invalid cron expression.
@@ -146,7 +146,7 @@ The first command lists two pages and moves a weekday digest from 07:00 to 08:00
 Preview a 09:00 UTC team brief with one paid agent run. This example uses temporary SQLite and needs no PostgreSQL or running server. Install `agno[scheduler]`, `sqlalchemy`, `openai` and `fastapi[standard]`.
 
 ```bash
-python cookbook/05_agent_os/12_scheduler/04_scheduler_tools_agent.py
+python cookbook/05_agent_os/12_scheduler/scheduler_tools_agent.py
 ```
 
 Look for `0 9 * * * UTC -> /agents/daily-brief/runs`. The model supplies only the cron expression. The tool fixes the name, endpoint and message. Change the requested time and run it again. The old `--demo` command runs the same preview.
@@ -160,13 +160,13 @@ The preview has no dispatcher. Even an enabled row cannot run automatically in t
 Stop the other servers, then start the suite example:
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/12_scheduler/05_schedule_eval_suite.py
+.venvs/demo/bin/python cookbook/05_agent_os/12_scheduler/schedule_eval_suite.py
 ```
 
 In another terminal:
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/12_scheduler/05_schedule_eval_suite.py --demo
+.venvs/demo/bin/python cookbook/05_agent_os/12_scheduler/schedule_eval_suite.py --demo
 ```
 
 The schedule calls `POST /eval-suites/{suite_id}/runs`. The executor starts the
@@ -202,10 +202,10 @@ endpoint that is not a run endpoint.
 
 ## Preview a schedule locally
 
-Install `sqlalchemy` and the `scheduler` extra. [06_preview_schedule.py](06_preview_schedule.py) creates a disabled schedule in an in-memory SQLite database and changes its weekday start from 9 to 8:30 in London.
+Install `sqlalchemy` and the `scheduler` extra. [preview_schedule.py](preview_schedule.py) creates a disabled schedule in an in-memory SQLite database and changes its weekday start from 9 to 8:30 in London.
 
 ```bash
-.venv/bin/python cookbook/05_agent_os/12_scheduler/06_preview_schedule.py
+.venv/bin/python cookbook/05_agent_os/12_scheduler/preview_schedule.py
 ```
 
 Look for `Enabled False` and `Runs 0`. The script never starts a worker or calls the agent endpoint.

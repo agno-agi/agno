@@ -22,18 +22,18 @@ Wait for startup to finish. The server listens on port 7780 and writes to
 Leave the server running and use a second terminal for the clients.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/20_remote/01_remote_agent.py
-.venvs/demo/bin/python cookbook/05_agent_os/20_remote/02_remote_team_and_workflow.py
-.venvs/demo/bin/python cookbook/05_agent_os/20_remote/08_remote_team.py
-.venvs/demo/bin/python cookbook/05_agent_os/20_remote/09_remote_workflow.py
+.venvs/demo/bin/python cookbook/05_agent_os/20_remote/remote_agent.py
+.venvs/demo/bin/python cookbook/05_agent_os/20_remote/remote_team_and_workflow.py
+.venvs/demo/bin/python cookbook/05_agent_os/20_remote/remote_team.py
+.venvs/demo/bin/python cookbook/05_agent_os/20_remote/remote_workflow.py
 ```
 
 | Client | What to look for |
 |---|---|
-| [01_remote_agent.py](01_remote_agent.py) | The first answer should be 391. The streamed follow-up should be 392. Both use one user and session. |
-| [02_remote_team_and_workflow.py](02_remote_team_and_workflow.py) | One user gets a team comparison and a workflow calculation, each with its own session and run IDs. |
-| [08_remote_team.py](08_remote_team.py) | The coordinator delegates to a researcher. Filter by team event classes to print the coordinated answer once. |
-| [09_remote_workflow.py](09_remote_workflow.py) | Send structured sales figures, then stream a profit calculation. Wait for workflow completion even after the agent step returns text. |
+| [remote_agent.py](remote_agent.py) | The first answer should be 391. The streamed follow-up should be 392. Both use one user and session. |
+| [remote_team_and_workflow.py](remote_team_and_workflow.py) | One user gets a team comparison and a workflow calculation, each with its own session and run IDs. |
+| [remote_team.py](remote_team.py) | The coordinator delegates to a researcher. Filter by team event classes to print the coordinated answer once. |
+| [remote_workflow.py](remote_workflow.py) | Send structured sales figures, then stream a profit calculation. Wait for workflow completion even after the agent step returns text. |
 
 Each native client creates a new sample user per invocation. A user ID
 groups records. A session ID groups turns. A run ID identifies one execution.
@@ -44,16 +44,16 @@ directly and handle errors and early disconnects.
 ## Try the native gateway
 
 Keep the unsecured server running. In a second terminal with its own
-`OPENAI_API_KEY` for the gateway’s local agent, start [07_native_gateway.py](07_native_gateway.py).
+`OPENAI_API_KEY` for the gateway’s local agent, start [native_gateway.py](native_gateway.py).
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/20_remote/07_native_gateway.py
+.venvs/demo/bin/python cookbook/05_agent_os/20_remote/native_gateway.py
 ```
 
 Once port 7777 is ready, run the same assistant client in a third terminal.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/20_remote/01_remote_agent.py --gateway
+.venvs/demo/bin/python cookbook/05_agent_os/20_remote/remote_agent.py --gateway
 ```
 
 The gateway serves `gateway-agent` locally with `tmp/native_gateway.db`.
@@ -71,15 +71,15 @@ Restart the [server](servers/agentos_server.py) in the first terminal.
 .venvs/demo/bin/python cookbook/05_agent_os/20_remote/servers/agentos_server.py
 ```
 
-In the second terminal, [06_remote_auth.py](06_remote_auth.py) authenticates
+In the second terminal, [remote_auth.py](remote_auth.py) authenticates
 discovery using a bearer header on `AgentOSClient` and supplies `auth_token`
 to a separate `RemoteAgent.arun` call. The team and workflow clients do both
 when started with `--auth`. Pass the raw key to `auth_token` on every call.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/20_remote/06_remote_auth.py
-.venvs/demo/bin/python cookbook/05_agent_os/20_remote/08_remote_team.py --auth
-.venvs/demo/bin/python cookbook/05_agent_os/20_remote/09_remote_workflow.py --auth
+.venvs/demo/bin/python cookbook/05_agent_os/20_remote/remote_auth.py
+.venvs/demo/bin/python cookbook/05_agent_os/20_remote/remote_team.py --auth
+.venvs/demo/bin/python cookbook/05_agent_os/20_remote/remote_workflow.py --auth
 ```
 
 A shared key protects the demo service. For deployments use HTTPS and enforce
@@ -97,10 +97,10 @@ uv pip install --python .venvs/remote/bin/python -e "libs/agno[os,a2a]" openai s
 .venvs/remote/bin/python cookbook/05_agent_os/20_remote/servers/agentos_server.py --a2a
 ```
 
-In another terminal run [10_a2a_components.py](10_a2a_components.py).
+In another terminal run [a2a_components.py](a2a_components.py).
 
 ```bash
-.venvs/remote/bin/python cookbook/05_agent_os/20_remote/10_a2a_components.py
+.venvs/remote/bin/python cookbook/05_agent_os/20_remote/a2a_components.py
 ```
 
 Each wrapper uses its full entity URL for Agent Card discovery and messaging.
@@ -120,7 +120,7 @@ in a separate environment.
 | `servers/agentos_server.py` | 7780 | `assistant-agent`, `researcher-agent`, `research-team`, `qa-workflow` |
 | `servers/a2a_server.py` | 7781 | `a2a-assistant` |
 | `servers/adk_server.py` | 8001 | `facts_agent` |
-| `05_gateway.py` | 7777 | `gateway-agent` plus all remote entities |
+| `gateway.py` | 7777 | `gateway-agent` plus all remote entities |
 
 Start the three upstream servers in this order, one terminal per command:
 
@@ -155,8 +155,8 @@ A2A peers on 7781 and 8001. The second delegates to the native and Agno A2A
 agents on 7780 and 7781.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/20_remote/03_remote_via_a2a.py
-.venvs/demo/bin/python cookbook/05_agent_os/20_remote/04_remote_as_team_member.py
+.venvs/demo/bin/python cookbook/05_agent_os/20_remote/remote_via_a2a.py
+.venvs/demo/bin/python cookbook/05_agent_os/20_remote/remote_as_team_member.py
 ```
 
 ### Run the multi-protocol gateway
@@ -164,7 +164,7 @@ agents on 7780 and 7781.
 After all three upstreams are ready:
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/20_remote/05_gateway.py
+.venvs/demo/bin/python cookbook/05_agent_os/20_remote/gateway.py
 ```
 
 The gateway exposes one normal AgentOS API at `http://127.0.0.1:7777`. Its
@@ -186,7 +186,7 @@ forwarded through their configured transports.
 
 `get_agent_config()` on an A2A RemoteAgent returns a small AgentOS-compatible
 view derived from its Agent card, read from `/.well-known/agent-card.json`
-under the configured `base_url`. `03_remote_via_a2a.py` demonstrates
+under the configured `base_url`. `remote_via_a2a.py` demonstrates
 card-derived introspection and runs for both peers. The hybrid team prints each member’s response followed by the combined answer.
 
 ## Current remote boundaries
