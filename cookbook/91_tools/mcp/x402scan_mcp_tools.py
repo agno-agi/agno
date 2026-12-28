@@ -1,14 +1,20 @@
 """Inspect the tools offered by an installed x402scan server without calling them."""
 
 import asyncio
+import os
 from argparse import ArgumentParser
-
-from agno.tools.mcp import MCPTools
 
 
 async def list_tools() -> None:
+    from agno.tools.mcp import MCPTools
+    from mcp import StdioServerParameters
+
     # Use the package installed in your project. Startup can create a local wallet.
-    async with MCPTools("npx --no-install @x402scan/mcp") as server:
+    params = StdioServerParameters(
+        command="npx.cmd" if os.name == "nt" else "npx",
+        args=["--offline", "--no-install", "@x402scan/mcp"],
+    )
+    async with MCPTools(transport="stdio", server_params=params) as server:
         print(f"Discovered {len(server.functions)} tools")
         for name in sorted(server.functions):
             print(name)

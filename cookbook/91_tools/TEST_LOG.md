@@ -1,5 +1,9 @@
 # Test Log
 
+## 28 December 2026 · Final catalog checks
+
+**PASS** Checked all 29 guide links and starting scripts, plus the file links and commands in every Tools guide. The final 311 Python files include four shared prompt helpers. All imported with network access blocked in development Python. Demo Python imported 310 and ran the remaining [task server](mcp/tasks/server.py) with temporary matching task dependencies. The [MCP checks](mcp/TEST_LOG.md) cover local discovery, simulated tools and failure handling. No live provider calls were made.
+
 ## 28 December 2026 · Tool catalog
 
 **PASS** Checked the guide and first script in each of 29 sections. All 309 Python files passed the pattern check, Ruff and imports in development Python with outbound requests blocked. Demo Python imported 308. Its environment lacks the optional `fastmcp_tasks` extension for [the task server](mcp/tasks/server.py). The [filesystem example](mcp/filesystem.py) now covers the former root MCP lesson using an isolated project. Live providers were not exercised.

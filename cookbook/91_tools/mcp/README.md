@@ -31,7 +31,7 @@ The server lists `get_temperature` and `get_weather`. The agent sees `local_get_
 
 ## Practice read-only tool selection
 
-Install `uv pip install "agno[mcp]" fastmcp openai` and replace `openai` with the package in the table when needed. Set the listed model key for agent calls. For Node.js examples, use `npm install` with the listed packages in your working directory. The scripts use `npx` with offline package resolution. Run `python cookbook/91_tools/mcp/filesystem.py` from the repository root or substitute a filename below.
+Run `uv pip install "agno[mcp]" fastmcp openai` and replace `openai` with the package in the table when needed. Set the listed model key for agent calls. For Node.js examples, use `npm install` with the listed packages in your working directory. The scripts use `npx` with offline package resolution. Run `python cookbook/91_tools/mcp/filesystem.py` from the repository root or substitute a filename below.
 
 Choose trusted servers, test data and read-only permissions. Verify the available operations before running an agent. Tools can contact external services and return content to the model. Service and model charges may apply.
 
@@ -81,7 +81,7 @@ Replace the placeholder with your collection name. Check the cited notes or the 
 
 ## Other servers
 
-For the four scripts with commands below, install `uv pip install "agno[mcp]" openai` and add `yfinance` for the profile comparison. Set `OPENAI_API_KEY` before making model calls. Use only data you can share with the provider and model. External calls may incur charges. The Node.js examples use offline package resolution through `npx`.
+For the four scripts with commands below, run `uv pip install "agno[mcp]" openai` and add `yfinance` for the profile comparison. Set `OPENAI_API_KEY` before making model calls. Use only data you can share with the provider and model. External calls may incur charges. The Node.js examples use offline package resolution through `npx`.
 
 ```bash
 python cookbook/91_tools/mcp/sequential_thinking.py
@@ -90,33 +90,27 @@ python cookbook/91_tools/mcp/getyoutubetranscript.py
 python cookbook/91_tools/mcp/importly.py
 ```
 
-### GitHub Agent (`github.py`)
-
-[List up to three open issues](github.py) with the hosted GitHub MCP server.
-
-### Multiple MCP Servers (`multiple_servers.py`)
-
-The agent uses two local servers with different transports.
-
 ### [Compare company profiles with Sequential Thinking](sequential_thinking.py)
 
 Use the Sequential Thinking MCP server for a two-item checklist, then compare the sectors and industries returned by YFinanceTools. Install [Node.js](https://nodejs.org/en/download) and run `npm install @modelcontextprotocol/server-sequential-thinking` in your working directory. The [Sequential Thinking server](https://github.com/modelcontextprotocol/servers/tree/main/src/sequentialthinking) keeps a checklist of the fields and ticker symbols. Only `get_company_info` is enabled in YFinanceTools. Look for both NVDA and TSLA in the resulting table. Yahoo Finance can reject or rate-limit lookups.
-
-### Airbnb Agent (`airbnb.py`)
-
-[Search Barcelona](airbnb.py) for two adults on a future weekend. See the local package setup below.
 
 ### [Read the Peer Cash platform catalog](peer_cash.py)
 
 Parse a read-only Peer Cash capabilities response into a structured list of platforms. Use Node.js 22 or newer. Run `npm install peer-cash-mcp@0.1.2` in your working directory. The agent sees only `peer_cash_capabilities` from the [Peer Cash server](https://github.com/zkp2p/peer-cash-mcp). Look for the platform names, network and asset in the resulting JSON. JSON mode lets the model use the server’s original tool schema. Keep wallet credentials and payment details out of this example. No order or transfer tools are registered.
 
-### Protocol Mode (`protocol_mode.py`)
+### [Create one product image with Magic Hour](magic_hour.py)
 
-This example shows how to choose which MCP protocol era `MCPTools` negotiates. The default `"legacy"` keeps the session-based era, where the connection is long-lived and `is_alive()` pings it. `"auto"` negotiates the newest era both sides support; the 2026-07-28 era is sessionless, so requests are self-contained and there is no connection to keep alive. Keep `"legacy"` for a server that gates access on initialize, holds per-session state, or pushes `elicitation/create` during an open call. Elicitation through `InputRequiredResult` works on `"auto"`.
+Preview the request without an account. The default command prints the brief and stops, even if keys are set.
 
-### Magic Hour Agent (`magic_hour.py`)
+```bash
+python cookbook/91_tools/mcp/magic_hour.py
+```
 
-This example connects to Magic Hour's hosted MCP server to create images and videos. It shows bearer authentication, long-running render handling, reuse of project IDs after timeouts, and exact output URL retrieval.
+1. Install `"agno[mcp]" openai` and set `MAGIC_HOUR_API_KEY`. Run the command again with `--list` to see the hosted tool names and descriptions. Choose an image creation tool and its matching `wait_for_` tool.
+2. Set `OPENAI_API_KEY`. Add `--create-tool NAME` to the original command, replacing `NAME` with the creation tool. This can spend Magic Hour credits and incur model charges. Keep the returned project ID.
+3. In a separate run, use `--wait-tool NAME --project-id ID` with the matching wait tool and project ID. This run gives the agent only the wait tool. It can take up to ten minutes per request. Model calls can incur charges.
+
+If a request times out, check the existing project in Magic Hour before retrying. Another creation call can start a second billable project. The script prints the provider result directly. Treat signed download URLs as private and open them only after checking the destination.
 
 ### [Summarize a captioned talk](getyoutubetranscript.py)
 
@@ -126,11 +120,11 @@ Summarize three topics from captions and link to their start times. Set `GETYOUT
 
 Read a video title and duration or check the status of an existing metadata job. Set `IMPORTLY_API_KEY` for [Importly](https://www.importly.io/docs/integrations/mcp). The default run lists operations without invoking a model or tool. Review the catalog before spending service credits. Pass `--video-id VIDEO_ID` for `get_basic_metadata` with the 11-character ID of a video you own. If the service returns a pending job, pass `--job-id JOB_ID --status-tool NAME` on a later run. Select only a reviewed read-only `check_` operation for that job. If the server has no matching operation, check the job through the provider. Each run exposes one selected tool to the model.
 
-### Elicitation (`elicitation/`)
+### Answer a tool’s questions
 
 See [elicitation](elicitation/README.md) for console answers and AgentOS forms. Try [URL elicitation](url_elicitation/) to finish a step on a local page. A local server's `book_table` tool asks for a party size and time, and the `elicitation_handler` passed to `MCPTools` answers on the console, or declines.
 
-### Tasks (`tasks/`)
+### Run background tasks
 
 See [tasks](tasks/README.md) to wait for a slow MCP tool in an agent, team or workflow. With `enable_tasks=True`, `MCPTools` polls the task for up to `task_timeout_seconds` and cancels it on the server if the wait runs out or the run is cancelled. `task_with_input.py` shows a task that stops to ask the user a question through `elicitation_handler`, then carries on. Requires `pip install 'agno[mcp-tasks]'` and `protocol_mode="auto"`.
 
@@ -140,6 +134,15 @@ These examples call a locally installed Node.js package through `npx`. Install o
 
 - [Airbnb](airbnb.py) uses `npm install @openbnb/mcp-server-airbnb` and exposes only `airbnb_search`. Run `python cookbook/91_tools/mcp/airbnb.py`. The dates are printed with the results. Respect service restrictions and availability.
 - [Stagehand](stagehand.py) uses the legacy Browserbase MCP interface. It requires an installed `@browserbasehq/mcp` package exposing `start`, `navigate`, `extract` and `end`. Set `BROWSERBASE_API_KEY`, `BROWSERBASE_PROJECT_ID`, `GEMINI_API_KEY` and `OPENAI_API_KEY`. Run `python cookbook/91_tools/mcp/stagehand.py`. The script opens a browser session and requests cleanup even if generation fails. Browser and model charges may apply. Check the [Browserbase setup](https://docs.browserbase.com/integrations/mcp/setup) for hosted deployments.
+
+### [Inspect x402scan tools](x402scan_mcp_tools.py)
+
+List the tools advertised by an installed x402scan MCP server. The default prints a startup notice. To inspect a trusted local installation of `@x402scan/mcp`, use Node.js and npm from that project and add `--connect`. Server startup may create a local wallet. Use a separate unfunded profile. Compare the count with the sorted function names. The script never calls a listed tool or hands payment access to a model.
+
+```bash
+uv pip install "agno[mcp]"
+python cookbook/91_tools/mcp/x402scan_mcp_tools.py
+```
 
 ## Try one lookup
 
@@ -171,29 +174,7 @@ Use a Pipedream Connect development project with a connected sample account. Set
 
 See [dynamic headers](dynamic_headers/README.md) to try a local MCP server with two different users.
 
-## Other examples
-
-From this directory, run
-
-```bash
-python github.py
-python magic_hour.py
-```
-
 ## More information
 
 - [MCP](https://modelcontextprotocol.io/introduction)
 - [Agno MCP integration](https://docs.agno.com/tools/mcp/overview)
-
-## Connect a test account
-
-Review permissions before connecting to a service. Examples using OpenAI need `OPENAI_API_KEY` and send tool results to the model. Model calls can incur charges.
-
-### [x402scan MCP Tools](x402scan_mcp_tools.py)
-
-List the tools advertised by an installed x402scan MCP server. The default prints a startup notice. To inspect a trusted local installation of `@x402scan/mcp`, use Node.js and npm from that project and add `--connect`. Server startup may create a local wallet. Use a separate unfunded profile. Compare the count with the sorted function names. The script never calls a listed tool or hands payment access to a model.
-
-```bash
-uv pip install agno mcp
-python cookbook/91_tools/mcp/x402scan_mcp_tools.py
-```

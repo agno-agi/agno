@@ -1,5 +1,9 @@
 # Cookbook tooling checks
 
+## 28 December 2026 · MCP service previews
+
+**PASS** [test_tool_examples.py](tests/test_tool_examples.py) verified that the Magic Hour preview works even with credentials set and no MCP client. Four invalid flag combinations failed before connection. A simulated x402scan session checked that discovery requires explicit opt-in. All 118 focused tool and documentation index tests passed.
+
 ## 28 December 2026 · Trip forms
 
 **PASS** [test_tool_examples.py](tests/test_tool_examples.py) checked the two required fields, the minimum stay, continued state and refusal. All 112 focused tool and documentation index tests passed in development Python.

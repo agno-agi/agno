@@ -1,5 +1,11 @@
 # Test Log
 
+## 28 December 2026 · Service previews and discovery
+
+**PASS** [Magic Hour](magic_hour.py) passed 13 offline cases in development and demo Python. An in-memory FastMCP server and scripted model replies checked tool selection, missing credentials, service failure, skipped calls, a pending project and a signed URL. Preview with keys opened no connection. The creation and wait runs each exposed only the selected tool and returned its original text. There was no media generation or download.
+
+[x402scan](x402scan_mcp_tools.py) printed the startup warning without starting a server. A simulated session checked local package resolution, sorted discovery and cleanup. No wallet was created and no listed function was called.
+
 ## 28 December 2026 · [tool_name_prefix.py](tool_name_prefix.py)
 
 **PASS** Ran the bundled weather server over standard I/O in development and demo Python with credentials unset. The two server names were unchanged. Agno registered both with the local_ prefix. No model calls were made.

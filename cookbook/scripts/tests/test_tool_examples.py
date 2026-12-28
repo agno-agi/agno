@@ -122,3 +122,74 @@ def test_trip_forms_request_a_city_and_positive_nights():
     )
     context.input_responses = {"stay": SimpleNamespace(action="decline")}
     assert "declined" in asyncio.run(plan_trip("Lisbon", context))
+
+
+def test_magic_hour_preview_with_keys_never_connects(monkeypatch, capsys):
+    path = TOOLS / "mcp/magic_hour.py"
+    monkeypatch.setenv("OPENAI_API_KEY", "fixture")
+    monkeypatch.setenv("MAGIC_HOUR_API_KEY", "fixture")
+    monkeypatch.setitem(sys.modules, "agno.tools.mcp", None)
+    monkeypatch.setattr(sys, "argv", [str(path)])
+
+    runpy.run_path(str(path), run_name="__main__")
+    assert "Preview only" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ["--project-id", "sample"],
+        ["--wait-tool", "wait_for_image_project"],
+        ["--wait-tool", "create_image", "--project-id", "sample"],
+        ["--create-tool", "create_image", "--project-id", "sample"],
+    ],
+)
+def test_magic_hour_rejects_ambiguous_project_actions(flags, monkeypatch):
+    path = TOOLS / "mcp/magic_hour.py"
+    monkeypatch.setenv("OPENAI_API_KEY", "fixture")
+    monkeypatch.setenv("MAGIC_HOUR_API_KEY", "fixture")
+    monkeypatch.setitem(sys.modules, "agno.tools.mcp", None)
+    monkeypatch.setattr(sys, "argv", [str(path), *flags])
+
+    with pytest.raises(SystemExit) as error:
+        runpy.run_path(str(path), run_name="__main__")
+    assert error.value.code == 2
+
+
+def test_x402scan_requires_opt_in_and_only_lists_tools(monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    path = TOOLS / "mcp/x402scan_mcp_tools.py"
+    clients = []
+
+    class Server:
+        def __init__(self, transport, server_params):
+            assert transport == "stdio"
+            assert server_params.args == ["--offline", "--no-install", "@x402scan/mcp"]
+            clients.append(self)
+            self.functions = {"second": None, "first": None}
+            self.closed = False
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            self.closed = True
+
+    monkeypatch.setitem(sys.modules, "agno.tools.mcp", SimpleNamespace(MCPTools=Server))
+    monkeypatch.setitem(
+        sys.modules, "mcp", SimpleNamespace(StdioServerParameters=SimpleNamespace)
+    )
+    monkeypatch.setattr(sys, "argv", [str(path)])
+    runpy.run_path(str(path), run_name="__main__")
+    assert "wallet" in capsys.readouterr().out
+    assert not clients
+
+    monkeypatch.setattr(sys, "argv", [str(path), "--connect"])
+    runpy.run_path(str(path), run_name="__main__")
+    assert capsys.readouterr().out.splitlines() == [
+        "Discovered 2 tools",
+        "first",
+        "second",
+    ]
+    assert len(clients) == 1 and clients[0].closed

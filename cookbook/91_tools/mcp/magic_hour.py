@@ -1,113 +1,76 @@
-"""Magic Hour MCP Agent - Generate AI Images and Videos
-
-Connect an Agno agent to Magic Hour's hosted MCP server. The server exposes
-image, video, and audio generation tools plus project-status helpers.
-
-Setup:
-1. Install dependencies: `uv pip install "agno[mcp,openai]"`
-2. Create a Magic Hour API key at https://magichour.ai/developer
-3. Set `MAGIC_HOUR_API_KEY` and `OPENAI_API_KEY` in your environment
-
-Run: `python cookbook/91_tools/mcp/magic_hour.py`
-
-Magic Hour MCP docs: https://docs.magichour.ai/integration/model-context-protocol
-"""
+"""Preview a product image request or check one Magic Hour project by ID."""
 
 import asyncio
-from os import getenv
-from pathlib import Path
-from textwrap import dedent
-from typing import Optional
-from urllib.parse import urlparse
+import os
+from argparse import ArgumentParser
 
-import httpx
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
-from agno.tools.mcp import MCPTools
-from agno.utils.log import log_error, log_info
-from pydantic import BaseModel
 
-MAGIC_HOUR_MCP_URL = "https://mcp.magichour.ai/"
+PROMPT = (
+    "Create a square 640px product image of a ceramic mug on a warm studio background."
+)
 
 
-class MediaResult(BaseModel):
-    project_id: str
-    download_url: str
-    summary: str
-
-
-async def run_agent(task: str) -> None:
-    """Connect to Magic Hour and run one media-generation task."""
-    magic_hour_api_key = getenv("MAGIC_HOUR_API_KEY")
-    if not magic_hour_api_key:
-        log_error("MAGIC_HOUR_API_KEY environment variable not set.")
-        return
+async def main(tool: str | None, project_id: str | None) -> None:
+    from agno.tools.mcp import MCPTools
 
     async with MCPTools(
-        url=MAGIC_HOUR_MCP_URL,
+        url="https://mcp.magichour.ai/",
         transport="streamable-http",
-        headers={"Authorization": f"Bearer {magic_hour_api_key}"},
+        headers={"Authorization": f"Bearer {os.environ['MAGIC_HOUR_API_KEY']}"},
+        include_tools=[tool] if tool else None,
+        stop_after_tool_call_tools=[tool] if tool else None,
         timeout_seconds=600,
-    ) as magic_hour_tools:
-        agent = Agent(
-            name="MagicHourAgent",
-            model=OpenAIResponses(id="gpt-5.6-luna", parallel_tool_calls=False),
-            tools=[magic_hour_tools],
-            output_schema=MediaResult,
-            # Keep the final response structured without forcing OpenAI's strict
-            # schema rules onto externally defined MCP tool schemas.
-            use_json_mode=True,
-            instructions=dedent("""\
-                You create media with Magic Hour's tools.
-
-                - Choose the creation tool that matches the requested media
-                - Call the creation tool once and only once; every call bills credits
-                - Request 640px resolution unless the user asks for something larger,
-                  since higher resolutions need a paid Magic Hour plan
-                - If a call is rejected, report why instead of retrying with different
-                  settings; a retry that succeeds bills a second project
-                - Retain the returned project ID
-                - Call the matching wait_for_*_project tool until it reaches a terminal state
-                - If waiting times out, resume with the same project ID; do not create a duplicate
-                - Report terminal errors clearly and never claim completion without an output URL
-                - Copy the download URL exactly; its query parameters are a signature
-                  and stop working if altered
-            """),
-        )
-        await agent.aprint_response(input=task, stream=True)
-
-        run_output = await agent.aget_last_run_output()
-        result: Optional[MediaResult] = getattr(run_output, "content", None)
-        if not isinstance(result, MediaResult):
-            log_error("Agent did not return a MediaResult.")
+    ) as media:
+        if not media.functions:
+            raise SystemExit("No matching tools. Check the name and account access.")
+        if not tool:
+            for name, function in sorted(media.functions.items()):
+                print(name, function.description)
             return
 
-        print(result.download_url)
+        from agno.models.openai import OpenAIResponses
 
-        output_path = (
-            Path(__file__).parent
-            / "tmp"
-            / Path(urlparse(result.download_url).path).name
+        # Return the provider's project ID and signed links without rewriting them.
+        agent = Agent(
+            model=OpenAIResponses(id="gpt-6.1-terra", parallel_tool_calls=False),
+            tools=[media],
+            tool_call_limit=1,
+            instructions="""\
+Use the selected tool once. Do not retry, even after a timeout.
+If checking a project, use the exact supplied project ID.
+""",
         )
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        async with httpx.AsyncClient(timeout=120) as client:
-            response = await client.get(result.download_url)
-            response.raise_for_status()
-            output_path.write_bytes(response.content)
-        log_info(f"Saved {output_path}")
+        request = f"Wait for project {project_id} to finish." if project_id else PROMPT
+        result = await agent.arun(request)
+        result.raise_for_status()
+        if not result.tools:
+            raise SystemExit("The agent did not call the selected tool.")
+        call = result.tools[0]
+        if call.tool_call_error or not call.result:
+            raise SystemExit("Check the project in Magic Hour before retrying.")
+        print(call.result)
 
 
 if __name__ == "__main__":
-    asyncio.run(
-        run_agent(
-            "Create a square product image of a ceramic coffee mug on a warm studio "
-            "background. Wait for completion and return the final image URL."
-        )
-    )
-
-# More example prompts:
-"""
-- "Animate this product photo into a five-second video with a slow camera push-in: <public image URL>"
-- "Create a 16:9 cinematic video of a neon ramen shop in the rain. Wait for the final video."
-- "Generate a campaign image from this approved brief, then return the project ID and final image URL."
-"""
+    parser = ArgumentParser(description=__doc__)
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--list", action="store_true", help="List hosted tools.")
+    action.add_argument("--create-tool", help="Image creation tool. Uses credits.")
+    action.add_argument("--wait-tool", help="Wait tool for an existing image project.")
+    parser.add_argument("--project-id", help="Project ID returned by Magic Hour.")
+    args = parser.parse_args()
+    if bool(args.wait_tool) != bool(args.project_id):
+        parser.error("Use --wait-tool and --project-id together.")
+    if args.wait_tool and not args.wait_tool.startswith("wait_for_"):
+        parser.error("Select a wait_for_ tool from --list.")
+    tool = args.create_tool or args.wait_tool
+    if not tool and not args.list:
+        print(PROMPT)
+        print("Preview only. Use --list to inspect the available tools.")
+    else:
+        if not os.getenv("MAGIC_HOUR_API_KEY"):
+            parser.error("Set MAGIC_HOUR_API_KEY to connect.")
+        if tool and not os.getenv("OPENAI_API_KEY"):
+            parser.error("Set OPENAI_API_KEY to use the selected tool.")
+        asyncio.run(main(tool, args.project_id))
