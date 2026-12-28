@@ -3,8 +3,8 @@
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
 from agno.os import AgentOS
-from fastapi import FastAPI
 from agno.tools.mcp import MCPTools
+from fastapi import FastAPI
 
 
 def create_app() -> FastAPI:

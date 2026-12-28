@@ -1,5 +1,9 @@
 # Test Log — 25_agentos_tools
 
+## 28 December 2026 · platform_ops_agent.py after formatting
+
+**PASS** Both interpreters served the local configuration and replayed --report with model calls blocked. The stored totals came from a temporary SQLite database with scripted worker responses.
+
 ## 28 December 2026 · Report from the saved database
 
 **PASS** Ran the demo against a temporary SQLite file with scripted model responses. The two real calculator calls produced two worker traces. A second --report invocation without a model key read both traces, tool usage, sessions and token totals with agent execution blocked. Also checked an absent database, failed worker and ASGI config in both interpreters.

@@ -7,8 +7,8 @@ from agno.agent import Agent
 from agno.client.a2a import A2AClient
 from agno.db.sqlite import SqliteDb
 from agno.os import AgentOS
-from fastapi import FastAPI
 from agno.team import Team
+from fastapi import FastAPI
 
 TEAM_URL = "http://127.0.0.1:7779/a2a/teams/research-team"
 

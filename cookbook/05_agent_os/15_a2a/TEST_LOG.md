@@ -1,5 +1,9 @@
 # Test Log: 15_a2a
 
+## 28 December 2026 · Server imports after formatting
+
+**PASS** Rechecked team.py and multi_agent/airbnb_agent.py in both interpreters. Discovery returned their agent cards and each server selected its documented loopback port. No remote services were contacted.
+
 ## 28 December 2026 · Discovery, separate server startup and demo clients
 
 **PASS** Read cards for the basic assistant, team, planner, lodging specialist and Codex. Replayed two independent conversations with scripted replies and checked both discovery APIs. All three --demo paths ran with SQLite construction disabled and simulated A2A replies. Checked task retrieval, failed and empty specialist results, bad arguments and loopback startup. Weather used fixture data. Both interpreters passed with cached a2a-sdk 1.4.1 supplied to the older demo interpreter for this process only. No live Codex, model, weather or lodging calls.

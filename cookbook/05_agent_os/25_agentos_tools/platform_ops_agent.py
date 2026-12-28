@@ -6,8 +6,8 @@ AgentOSTools reads the same SQLite database that records the worker's runs.
 import json
 from argparse import ArgumentParser
 from functools import cache
-from uuid import uuid4
 from pathlib import Path
+from uuid import uuid4
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
