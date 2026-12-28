@@ -659,10 +659,21 @@ def history_runs_limit(agent: Agent) -> Optional[int]:
 
 def _hooks_take_session(agent: Agent) -> bool:
     """Whether a pre-hook or post-hook is passed the session, which must then hold every run."""
+    from agno.eval.base import BaseEval
+    from agno.guardrails.base import BaseGuardrail
     from agno.utils.hooks import filter_hook_args
 
-    hooks = [*(agent.pre_hooks or []), *(agent.post_hooks or [])]
-    return any("session" in filter_hook_args(hook, {"session": None}) for hook in hooks)
+    def takes_session(hook: Any, post: bool) -> bool:
+        # Check the method a guardrail or eval runs as, as hook normalization does
+        if isinstance(hook, BaseGuardrail):
+            hook = hook.check
+        elif isinstance(hook, BaseEval):
+            hook = hook.post_check if post else hook.pre_check
+        return "session" in filter_hook_args(hook, {"session": None})
+
+    return any(takes_session(hook, post=False) for hook in agent.pre_hooks or []) or any(
+        takes_session(hook, post=True) for hook in agent.post_hooks or []
+    )
 
 
 def _keep_bounded_metrics(session: AgentSession) -> bool:
