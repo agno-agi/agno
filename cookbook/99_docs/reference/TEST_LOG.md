@@ -1,5 +1,9 @@
 # Storage reference checks
 
+## 28 December 2026 · Session migration
+
+**PASS** [migrations.py](migrations.py) passed in both Python environments. The regression test checks the two run IDs in order before and after restoring separate rows and verifies that no database file remains.
+
 ## 25 December 2026
 
 ### [migrations.py](migrations.py)

@@ -1,5 +1,9 @@
 # Deep research checks
 
+## 28 December 2026 · Local supplier review
+
+**PASS** [review.py](review.py) ran in both Python environments without credentials for external services. The regression test checks the supplier, margin, delivery ratio and recommendation to inspect monthly data.
+
 25 December 2026. PASS in the development and demo environments. All imports ran without credentials. Model and embedding responses were scripted. HTTP checks used in-process requests. No live services or listeners were used. These checks cover control flow and data handling. They do not establish model quality or provider availability.
 
 ### [review.py](review.py)

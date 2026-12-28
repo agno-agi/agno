@@ -20,6 +20,15 @@ internal blocked
 
 Change the agent ID in the role definition from `support` to `internal`. Run it again to see which request is allowed.
 
+With the same setup you can try two more guides offline.
+
+```bash
+python cookbook/99_docs/tutorials/deep_research/review.py
+python cookbook/99_docs/reference/migrations.py
+```
+
+The [supplier review](tutorials/deep_research/) combines two parallel checks. Look for a 30% margin and 84% on-time delivery. The [migration](reference/) moves two drafts into a session and back to separate rows. Both lists should show `first` before `second`.
+
 ## Choose a guide
 
 Read the setup in the first column before running a script. Live examples can incur charges and send sample data to providers. Use test accounts for messaging integrations.

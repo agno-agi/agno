@@ -95,6 +95,28 @@ def test_support_role_needs_no_model(monkeypatch, tmp_path, capsys):
     assert "internal blocked" in output
 
 
+def test_supplier_review_combines_both_checks(monkeypatch, tmp_path, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    script = DOCS / "tutorials/deep_research/review.py"
+    runpy.run_path(str(script), run_name="__main__")
+    output = capsys.readouterr().out
+    assert "Alder Components" in output
+    assert "gross margin was 30%" in output
+    assert "42 of 50 orders arrived on time (84%)" in output
+    assert "Request monthly delivery data" in output
+
+
+def test_migration_preserves_run_order(monkeypatch, tmp_path, capsys):
+    pytest.importorskip("sqlalchemy")
+    monkeypatch.chdir(tmp_path)
+    runpy.run_path(str(DOCS / "reference/migrations.py"), run_name="__main__")
+    output = capsys.readouterr().out
+    assert "Inside the session ['first', 'second']" in output
+    assert "Separate rows ['first', 'second']" in output
+    assert not list(tmp_path.rglob("*.db"))
+
+
 def test_guide_scripts_are_discoverable():
     landing = (DOCS / "README.md").read_text()
     index = (DOCS / "INDEX.md").read_text()

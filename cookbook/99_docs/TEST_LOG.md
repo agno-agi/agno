@@ -1,5 +1,11 @@
 # Documentation guide runs
 
+## 28 December 2026 · Offline guide runs
+
+**PASS** [Supplier review](tutorials/deep_research/review.py) combined a 30% margin and 84% on-time delivery. [Session migration](reference/migrations.py) kept both drafts in order in memory. Both outcomes have regression tests. The 139 guide, index and runner tests passed.
+
+In both Python environments, 32 human review cases and the coding, knowledge and data tutorial fixtures passed. Scripted responses covered per-run schemas, context tool registration, model selection, reasoning options, profile isolation, state replacement, a team run and an order lookup. The blog workflow used one release fixture and one model response across two runs. The media job example inspected local status records only. No live providers, messaging services or media generation were exercised.
+
 ## 28 December 2026 · AgentOS guide paths
 
 **PASS** Verified that 53 moved public scripts retained identical contents and resolve through their previous paths. The only changes in the generated index were paths on 80 lines. All 175 Python files imported in both interpreters in temporary directories.
