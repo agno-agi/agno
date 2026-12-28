@@ -69,7 +69,10 @@ Use one simple analogy and keep the answer to three sentences.""",
     images = None
     if args.image:
         question = "What science question could we explore with this picture?"
-        data = args.image.read_bytes()
+        try:
+            data = args.image.read_bytes()
+        except OSError:
+            parser.error("--image expects a readable JPEG file.")
         if not data.startswith(b"\xff\xd8\xff"):
             parser.error("--image expects a JPEG file.")
         images = [Image(content=data, mime_type="image/jpeg")]

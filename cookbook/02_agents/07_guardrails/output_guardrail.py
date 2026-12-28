@@ -2,10 +2,11 @@
 
 from agno.agent import Agent
 from agno.exceptions import CheckTrigger, OutputCheckError
+from agno.run import RunStatus
 from agno.run.agent import RunOutput
 
 
-def enforce_non_empty_output(run_output: RunOutput) -> None:
+def check_answer_length(run_output: RunOutput) -> None:
     """Reject empty or very short responses."""
     content = (run_output.content or "").strip()
     if len(content) < 20:
@@ -18,10 +19,12 @@ def enforce_non_empty_output(run_output: RunOutput) -> None:
 agent = Agent(
     name="Output-Checked Agent",
     model="openai:gpt-6.1-terra",
-    post_hooks=[enforce_non_empty_output],
+    post_hooks=[check_answer_length],
 )
 
 if __name__ == "__main__":
     result = agent.run("Summarize the key ideas in clean architecture.")
-    result.raise_for_status()
+    # An error can still carry the rejected text in the run content.
+    if result.status != RunStatus.completed:
+        raise SystemExit("No reply. The check blocked the answer or the run failed.")
     print(result.content)

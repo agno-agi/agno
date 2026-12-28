@@ -3,6 +3,7 @@
 import runpy
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from pydantic import ValidationError
@@ -110,3 +111,37 @@ def test_search_articles_locally(query, expected, monkeypatch, capsys):
     )
     runpy.run_path(str(script), run_name="__main__")
     assert expected in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("name", ["output_guardrail", "deepkeep_ai_firewall"])
+def test_output_check_does_not_display_rejected_text(name, monkeypatch, capsys):
+    model = pytest.importorskip("agno.models.openai").OpenAIResponses
+    from agno.exceptions import OutputCheckError
+    from agno.models.response import ModelResponse
+
+    def firewall(*, pre_model=None, post_model=None):
+        def screen_request(run_input):
+            pass
+
+        def screen_reply(run_output):
+            raise OutputCheckError("Rejected by the sample policy.")
+
+        return screen_reply if post_model else screen_request
+
+    monkeypatch.setenv("AGNO_TELEMETRY", "false")
+    monkeypatch.setenv("OPENAI_API_KEY", "fixture")
+    if name == "deepkeep_ai_firewall":
+        for setting in ("API_KEY", "BASE_URL", "INPUT_MODEL", "OUTPUT_MODEL"):
+            monkeypatch.setenv("DEEPKEEP_" + setting, "fixture")
+        monkeypatch.setitem(
+            sys.modules, "agno_deepkeep", SimpleNamespace(DeepKeepGuardrail=firewall)
+        )
+    reply = ModelResponse(role="assistant", content="hidden-example")
+    monkeypatch.setattr(model, "invoke", lambda *args, **kwargs: reply)
+    with pytest.raises(SystemExit, match="No reply") as error:
+        runpy.run_path(
+            str(AGENTS / "07_guardrails" / f"{name}.py"), run_name="__main__"
+        )
+
+    captured = capsys.readouterr()
+    assert "hidden-example" not in captured.out + captured.err + str(error.value)

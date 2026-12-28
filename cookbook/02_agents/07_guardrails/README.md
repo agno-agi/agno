@@ -1,12 +1,51 @@
 # Agent guardrails
 
-## Moderate a classroom question
+## Stop a request before a model call
 
-Run from the repository root in an activated environment. Install the dependencies and set `OPENAI_API_KEY`. Model requests can incur charges. Use sample data.
+Start with four sample requests that fail local checks. Install the OpenAI package so the agent can load its model. These commands need no API key. Run from the repository root in an activated environment.
 
 ```bash
 uv pip install -e libs/agno openai
+python cookbook/02_agents/07_guardrails/custom_guardrail.py
+python cookbook/02_agents/07_guardrails/pii_detection.py
+python cookbook/02_agents/07_guardrails/prompt_injection.py
+python cookbook/02_agents/07_guardrails/mixed_hooks.py
 ```
+
+Look for `ERROR` on each run. The [fractions tutor](custom_guardrail.py) rejects a request for an answer key. The [receipt example](pii_detection.py) blocks an email address. The [science example](prompt_injection.py) catches a configured phrase. [Mixed hooks](mixed_hooks.py) prints the length of the question before checking for personal information.
+
+These checks can miss variations and block harmless messages. Use synthetic inputs throughout.
+
+## Compare with an accepted question
+
+Set `OPENAI_API_KEY` for the remaining examples. OpenAI receives accepted requests and model calls can incur charges.
+
+```bash
+python cookbook/02_agents/07_guardrails/custom_guardrail.py --hint
+python cookbook/02_agents/07_guardrails/pii_detection.py --mask
+python cookbook/02_agents/07_guardrails/prompt_injection.py "Why is the sky blue?"
+python cookbook/02_agents/07_guardrails/mixed_hooks.py --clean
+```
+
+Compare the hint with the blocked answer-key request. With `--mask`, the receipt example replaces the matching email address with asterisks before the model sees the question. With `--clean`, the script leaves the address out entirely. No email is sent.
+
+## Check the answer before displaying it
+
+[Output guardrail](output_guardrail.py) rejects replies shorter than 20 characters. Raise the minimum to see the failure path. A failed run can still contain the original text. The example checks the status and prints only a completed reply.
+
+```bash
+python cookbook/02_agents/07_guardrails/output_guardrail.py
+```
+
+## Check a research request
+
+[Combine three guardrails](research_guardrails.py) and compare the ordinary research question with three blocked inputs. Only the first question should reach the model.
+
+```bash
+python cookbook/02_agents/07_guardrails/research_guardrails.py
+```
+
+## Moderate a classroom question
 
 ```bash
 python cookbook/02_agents/07_guardrails/openai_moderation.py
@@ -19,68 +58,13 @@ To include a picture, use `--image classroom.jpg` with a public, non-sensitive J
 
 `RequiredModeration` converts service failures into `InputCheckError` so the run stops. The example uses `arun()` throughout. If you also use `run()`, create a separate instance for it. Agno chooses the hook methods on each instance’s first run.
 
-## Log requests before screening
-
-```bash
-python cookbook/02_agents/07_guardrails/mixed_hooks.py
-python cookbook/02_agents/07_guardrails/mixed_hooks.py --clean
-```
-
-Both commands print the request length first. The PII guardrail catches the example email in the first request before the model runs. The second command leaves the address out and asks for help finding a receipt.
-
-Also see [custom checks](custom_guardrail.py), [output checks](output_guardrail.py) and the [DeepKeep firewall](deepkeep_ai_firewall.py).
-
 ## Check both sides of a run with DeepKeep
 
 Install the integration and set `OPENAI_API_KEY`, `DEEPKEEP_API_KEY` and `DEEPKEEP_BASE_URL` privately. Set `DEEPKEEP_INPUT_MODEL` and `DEEPKEEP_OUTPUT_MODEL` to your two firewall IDs. DeepKeep receives the sample text for checks. OpenAI receives the accepted question. Both services may incur charges. Use sample data.
 
 ```bash
-uv pip install -U agno agno-deepkeep openai
+uv pip install agno-deepkeep
 python cookbook/02_agents/07_guardrails/deepkeep_ai_firewall.py
 ```
 
 Check the status before reading the reply. Test a second sample covered by your policy and compare the firewall logs. The script displays the answer only for a completed run. A completed run alone cannot confirm that a remote check succeeded.
-
-## Block or mask an email address
-
-Use only synthetic inputs. Set `OPENAI_API_KEY` in an activated virtual environment. Masking allows the request to reach the model and can incur charges.
-
-```bash
-uv pip install -U agno openai
-python cookbook/02_agents/07_guardrails/pii_detection.py
-python cookbook/02_agents/07_guardrails/pii_detection.py --mask
-```
-
-The first command stops before the model call and returns `ERROR`. With `--mask`, the guardrail replaces the matching address with asterisks before the model sees the question. Look for a reply about correcting the receipt. The example sends no email. Pattern matching can miss personal details.
-
-## Check a question for prompt injection
-
-Check a science question before the model runs.
-
-Set `OPENAI_API_KEY` in an activated environment. The default question matches a configured phrase. The second command can incur model charges.
-
-```bash
-uv pip install -U agno openai
-python cookbook/02_agents/07_guardrails/prompt_injection.py
-python cookbook/02_agents/07_guardrails/prompt_injection.py "Why is the sky blue?"
-```
-
-Look for a rejected run followed by a short explanation. The guardrail checks input for literal phrases. It can flag harmless questions and miss differently worded requests.
-
-## Stop an answer-key request
-
-[custom_guardrail.py](custom_guardrail.py) screens the question before the tutor runs.
-
-```bash
-python cookbook/02_agents/07_guardrails/custom_guardrail.py
-```
-
-The default question contains `answer key`. Look for `ERROR` and a suggestion to ask for a hint. The phrase check is a teaching example and can miss reworded requests. Add `--hint` with `OPENAI_API_KEY` set to send a fractions question to OpenAI. This can incur charges.
-
-## Check a research request
-
-[Combine three guardrails](research_guardrails.py) and compare the ordinary research question with three blocked inputs. Only the first question should reach the model.
-
-```bash
-python cookbook/02_agents/07_guardrails/research_guardrails.py
-```

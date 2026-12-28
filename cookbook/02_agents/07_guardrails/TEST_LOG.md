@@ -1,5 +1,11 @@
 # Test Log -- 07_guardrails
 
+## 28 December 2026 · Guardrails before and after generation
+
+**PASS** Both Python environments blocked all four default local requests with no key and no outbound calls. Scripted responses exercised the hint, masked email, clean receipt, science question, combined research checks and minimum answer length. Simulated moderation accepted a clean request and rejected a flagged request or service failure. Checked focused categories, a missing image and missing DeepKeep settings.
+
+A short rejected reply previously appeared in the exception message. Regression tests now check that [output_guardrail.py](output_guardrail.py) and [deepkeep_ai_firewall.py](deepkeep_ai_firewall.py) omit the rejected text from standard output, standard error and the exit message. The firewall was simulated. Live moderation and firewall services remain unverified.
+
 ## 27 December 2026 · Local checks
 
 Temporary data and scripted model responses. No live provider calls.

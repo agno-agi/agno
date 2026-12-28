@@ -3,6 +3,7 @@
 from os import getenv
 
 from agno.agent import Agent
+from agno.run import RunStatus
 
 
 def setting(name: str) -> str:
@@ -31,5 +32,7 @@ Use a concrete example.
     )
     response = agent.run("What is a Python virtual environment?")
     print("Run status:", response.status.value)
-    response.raise_for_status()
+    # An error can still carry the rejected text in the run content.
+    if response.status != RunStatus.completed:
+        raise SystemExit("No reply. The check blocked the answer or the run failed.")
     print(response.content)
