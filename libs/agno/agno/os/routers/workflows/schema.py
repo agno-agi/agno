@@ -9,6 +9,7 @@ if TYPE_CHECKING:
 
 from agno.os.routers.agents.schema import AgentResponse
 from agno.os.routers.teams.schema import TeamResponse
+from agno.os.schema import stored_component_fields
 from agno.workflow.agent import WorkflowAgent
 from agno.workflow.workflow import Workflow
 
@@ -162,7 +163,7 @@ class WorkflowResponse(BaseModel):
     async def from_workflow(
         cls,
         workflow: Workflow,
-        is_component: bool = False,
+        is_component: Optional[bool] = None,
     ) -> "WorkflowResponse":
         workflow_dict = workflow.to_dict_for_steps()
         steps = workflow_dict.get("steps")
@@ -179,7 +180,5 @@ class WorkflowResponse(BaseModel):
             input_schema=get_workflow_input_schema_dict(workflow),
             metadata=workflow.metadata,
             workflow_agent=isinstance(workflow.agent, WorkflowAgent) if workflow.agent else False,
-            is_component=is_component,
-            current_version=getattr(workflow, "_version", None),
-            stage=getattr(workflow, "_stage", None),
+            **stored_component_fields(workflow, is_component),
         )

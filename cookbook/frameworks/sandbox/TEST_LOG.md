@@ -113,3 +113,23 @@
 **Result:** Format, validation, and diff checks passed. Unrelated baseline formatter changes were removed. The earlier development-environment diagnostic comparison was not rerun. No live-model calls or private GitHub requests were made.
 
 ---
+
+### clone_any_repository.py
+
+**Status:** PASS
+
+**Description:** Ran `.venvs/demo/bin/python cookbook/frameworks/sandbox/clone_any_repository.py` on November 30, 2026 with `SANDBOX_IMAGE=agno-sandbox:pr12024-latest`, built from this branch with `build_image.py`, on Docker with PostgreSQL, a fresh schema, Claude Code on `ANTHROPIC_API_KEY`, and no GitHub token. The agents ran through `BackgroundRunTools`, the run and read tools Super Agent uses.
+
+**Result:** All seven checks passed. (1) `list_agents` gave the agent with no repository `{"sandbox": true, "repositories": []}`, listed the engineer's two ready repositories in order, and gave access `edit`, `read-only` for the plan-mode reviewer and `unknown` for Codex with no sandbox mode. (2) The start-up report said there was no token, that both public repositories can be cloned, and that the missing one cannot be cloned without a token. (3) The agent with no repository cloned `octocat/Hello-World` and read its README. (4) Both ready repositories were cloned before the turn, `Hello-World` at its default branch `master` and `Spoon-Knife` at `main`, and the agent started in `/workspace`. (5) A second turn in the same session created `agno-cookbook`, edited `README` and committed. (6) `read_sandbox_changes` showed that one-line change against `7fd1a60b01f9`, the commit the clone started from. (7) The run with a missing repository completed, and `repositories_not_cloned` named it with the reason.
+
+---
+
+### repository_workspace.py
+
+**Status:** PASS
+
+**Description:** Ran `.venvs/demo/bin/python cookbook/frameworks/sandbox/repository_workspace.py` on November 30, 2026 with no settings but `SANDBOX_IMAGE=agno-sandbox:pr12024-latest`, on Docker with PostgreSQL, Codex on `OPENAI_API_KEY` and no GitHub token. The example now runs with defaults (the public `octocat/Hello-World`, a new session), names no branch so the repository's own default branch is cloned, runs Codex with `sandbox_mode="full-access"`, and prints the `repositories` the turn ended on.
+
+**Result:** Codex inspected the clone at `/workspace/Hello-World`: branch `master`, clean, latest commit `7fd1a60b01f9`. It ran `git diff --check` and `git status` and reported that no project checks exist. The printed `repositories` named the URL, the path, `master` and the commit.
+
+---

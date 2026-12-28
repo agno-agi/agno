@@ -2,6 +2,10 @@
 
 - `durable_queue.py`: submit, poll, stream and recover durable background runs.
 - `durable_continue.py`: resume a paused run through its durable queue ticket.
+- `queue_per_session.py`: run one session's background runs one at a time, in order.
+- `edit_queued_run.py`: edit or delete a message that is still waiting in the queue.
+- `resume_from_checkpoint.py`: a crashed run picks up from its last checkpoint on the next attempt.
+- `durable_queue_eval_suite.py`: run an eval suite in the background through the durable queue.
 - `redis_event_stream.py`: share queued-run events across replicas.
 
 Run `durable_queue.py` with PostgreSQL available and `OPENAI_API_KEY` set. Set

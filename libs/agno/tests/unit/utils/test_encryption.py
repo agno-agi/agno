@@ -74,7 +74,7 @@ def test_validate_fernet_key_rejects_wrong_length():
     from agno.utils.encryption import _validate_fernet_key
 
     with pytest.raises(ValueError, match="Invalid encryption key"):
-        _validate_fernet_key("x" * 43)  # 43 chars instead of 44
+        _validate_fernet_key("x" * 40)  # decodes to 30 bytes, not 32
 
 
 # ============================================================================

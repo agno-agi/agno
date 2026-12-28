@@ -36,13 +36,15 @@ def ws_env(monkeypatch):
 
     stream = InMemoryEventStream(events_buffer=EventsBuffer(), subscriber_manager=SSESubscriberManager())
     monkeypatch.setattr(ws_router, "get_event_stream", lambda: stream)
+    # The accept registers the run through the accessor itself, not the router's name for it
+    monkeypatch.setattr("agno.os.event_streams.get_event_stream", lambda: stream)
     workflow = Workflow(id="wf1", name="WF", db=InMemoryDb())
     monkeypatch.setattr(ws_router, "get_workflow_by_id", lambda **kwargs: workflow)
 
     async def no_prepare(*args, **kwargs):
         return None
 
-    monkeypatch.setattr(ws_router, "aprepare_accepted_or_abort", no_prepare)
+    monkeypatch.setattr("agno.os.job_queue.aprepare_accepted_or_abort", no_prepare)
     # The non-durable path hands the run to the workflow itself; record it
     arun_calls: List[dict] = []
 

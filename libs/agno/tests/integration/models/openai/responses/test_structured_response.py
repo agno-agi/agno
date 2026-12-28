@@ -75,7 +75,7 @@ class ResearchSummary(BaseModel):
 def test_tool_use_with_structured_output():
     """Test basic tool use combined with structured output (non-streaming)."""
     agent = Agent(
-        model=OpenAIResponses(id="gpt-5-mini"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         tools=[WebSearchTools()],
         output_schema=ResearchSummary,
         telemetry=False,
@@ -105,7 +105,7 @@ def test_tool_use_with_structured_output():
 def test_tool_use_with_structured_output_stream():
     """Test streaming tool use combined with structured output - the main bug this PR fixes."""
     agent = Agent(
-        model=OpenAIResponses(id="gpt-5-mini"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         tools=[WebSearchTools()],
         output_schema=ResearchSummary,
         telemetry=False,
@@ -160,7 +160,7 @@ async def test_async_tool_use_with_structured_output_stream():
         return f"Research findings on {topic}: This topic has multiple aspects including technical implementations, best practices, current trends, and future prospects in the field."
 
     agent = Agent(
-        model=OpenAIResponses(id="gpt-5-mini"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         tools=[get_research_data],
         output_schema=ResearchSummary,
         telemetry=False,

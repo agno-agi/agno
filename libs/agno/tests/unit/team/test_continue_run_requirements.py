@@ -854,6 +854,8 @@ class TestContinueRunApprovalResolution:
             dependencies=None,
             knowledge_filters=None,
             metadata=None,
+            add_history_to_context=False,
+            output_schema=None,
         )
         team_session = MagicMock()
         team_session.runs = [run_response]

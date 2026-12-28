@@ -30,6 +30,7 @@ from agno.vectordb.base import (
     embed_before_replace,
     is_rate_limit_error,
     raise_embedding_failures,
+    raise_search_errors,
 )
 from agno.vectordb.search import SearchType
 from agno.vectordb.weaviate.index import Distance, VectorIndex
@@ -602,6 +603,8 @@ class Weaviate(VectorDb):
         try:
             query_embedding = self.embedder.get_embedding(query)
             if query_embedding is None:
+                if raise_search_errors.get():
+                    raise RuntimeError("Missing query embedding")
                 log_error(f"Error getting embedding for query: {query}")
                 return []
 
@@ -630,6 +633,8 @@ class Weaviate(VectorDb):
             # of returning an empty result set that looks like "no matches".
             raise
         except Exception:
+            if raise_search_errors.get():
+                raise
             logger.exception("Error searching for documents")
             return []
 
@@ -658,6 +663,8 @@ class Weaviate(VectorDb):
 
         query_embedding = self.embedder.get_embedding(query)
         if query_embedding is None:
+            if raise_search_errors.get():
+                raise RuntimeError("Missing query embedding")
             log_error(f"Error getting embedding for query: {query}")
             return []
 
@@ -685,6 +692,8 @@ class Weaviate(VectorDb):
             return search_results
 
         except Exception:
+            if raise_search_errors.get():
+                raise
             logger.exception("Error searching for documents")
             return []
 
@@ -723,6 +732,8 @@ class Weaviate(VectorDb):
             return search_results
 
         except Exception:
+            if raise_search_errors.get():
+                raise
             logger.exception("Error searching for documents")
             return []
 
@@ -774,6 +785,8 @@ class Weaviate(VectorDb):
             return search_results
 
         except Exception:
+            if raise_search_errors.get():
+                raise
             logger.exception("Error searching for documents")
             return []
 
@@ -792,6 +805,8 @@ class Weaviate(VectorDb):
         try:
             query_embedding = self.embedder.get_embedding(query)
             if query_embedding is None:
+                if raise_search_errors.get():
+                    raise RuntimeError("Missing query embedding")
                 log_error(f"Error getting embedding for query: {query}")
                 return []
 
@@ -823,6 +838,8 @@ class Weaviate(VectorDb):
             # of returning an empty result set that looks like "no matches".
             raise
         except Exception:
+            if raise_search_errors.get():
+                raise
             logger.exception("Error searching for documents")
             return []
 
@@ -851,6 +868,8 @@ class Weaviate(VectorDb):
 
         query_embedding = self.embedder.get_embedding(query)
         if query_embedding is None:
+            if raise_search_errors.get():
+                raise RuntimeError("Missing query embedding")
             log_error(f"Error getting embedding for query: {query}")
             return []
 
@@ -881,6 +900,8 @@ class Weaviate(VectorDb):
             return search_results
 
         except Exception:
+            if raise_search_errors.get():
+                raise
             logger.exception("Error searching for documents")
             return []
 

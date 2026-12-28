@@ -18,11 +18,15 @@ except (ModuleNotFoundError, ImportError):
 OpenAIVoice = Literal["alloy", "echo", "fable", "onyx", "nova", "shimmer"]
 OpenAITTSModel = Literal["tts-1", "tts-1-hd"]
 OpenAITTSFormat = Literal["mp3", "opus", "aac", "flac", "wav", "pcm"]
+_DEFAULT_IMAGE_MODEL = "gpt-image-2.6-flare"
 _GPT_IMAGE_QUALITIES = ["auto", "low", "medium", "high"]
+_GPT_IMAGE_2_6_QUALITIES = [*_GPT_IMAGE_QUALITIES, "xhigh", "max"]
 _FIXED_GPT_IMAGE_SIZES = ["auto", "1024x1024", "1536x1024", "1024x1536"]
 # Sizes and qualities each known image model accepts. Models not listed here are passed through unchecked.
-# gpt-image-2 takes custom resolutions, so its sizes are left for the API to validate.
+# GPT Image 2 and 2.6 accept custom resolutions, which the API validates.
 IMAGE_MODEL_OPTIONS: Dict[str, Dict[str, List[str]]] = {
+    _DEFAULT_IMAGE_MODEL: {"qualities": _GPT_IMAGE_2_6_QUALITIES},
+    "gpt-image-2.6-sunburst": {"qualities": _GPT_IMAGE_2_6_QUALITIES},
     "gpt-image-2": {"qualities": _GPT_IMAGE_QUALITIES},
     "gpt-image-1.5": {"sizes": _FIXED_GPT_IMAGE_SIZES, "qualities": _GPT_IMAGE_QUALITIES},
     "gpt-image-1-mini": {"sizes": _FIXED_GPT_IMAGE_SIZES, "qualities": _GPT_IMAGE_QUALITIES},
@@ -62,9 +66,9 @@ class OpenAITools(Toolkit):
         text_to_speech_voice (OpenAIVoice): Voice to use for TTS. Default is "alloy".
         text_to_speech_model (OpenAITTSModel): Model to use for TTS. Default is "tts-1".
         text_to_speech_format (OpenAITTSFormat): Audio format for TTS. Default is "mp3".
-        image_model (str, optional): Model to use for image generation. Default is "gpt-image-2".
+        image_model (str, optional): Model to use for image generation. Default is "gpt-image-2.6-flare".
         image_quality (str, optional): Quality setting for image generation.
-        image_size (str, optional): Size setting for image generation, e.g. "1024x1024" or "auto". gpt-image-2 also accepts custom resolutions.
+        image_size (str, optional): Size setting for image generation, e.g. "1024x1024" or "auto". GPT Image 2.6 also accepts custom resolutions.
         image_style (str, optional): Deprecated and ignored; image models reject the style parameter.
         image_n (int): Number of images to generate per call. Default is 1.
     """
@@ -80,7 +84,7 @@ class OpenAITools(Toolkit):
         text_to_speech_voice: OpenAIVoice = "alloy",
         text_to_speech_model: OpenAITTSModel = "tts-1",
         text_to_speech_format: OpenAITTSFormat = "mp3",
-        image_model: Optional[str] = "gpt-image-2",
+        image_model: Optional[str] = _DEFAULT_IMAGE_MODEL,
         image_quality: Optional[str] = None,
         image_size: Optional[str] = None,
         image_style: Optional[Literal["vivid", "natural"]] = None,

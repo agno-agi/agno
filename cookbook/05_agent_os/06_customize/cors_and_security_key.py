@@ -3,9 +3,10 @@ Configure CORS and a shared AgentOS security key
 ================================================
 
 ``cors_allowed_origins`` replaces AgentOS's default allowed origins.
-``AgnoAPISettings(os_security_key=...)`` protects the REST surface with a
-Bearer token. The client verifies an unauthenticated rejection, an
-authenticated discovery request, and an allowed CORS preflight.
+``AgentOSSettings(os_security_key=...)`` protects the REST surface with a
+Bearer token. Set ``RUNTIME_ENV=prod`` to disable the API docs and schema.
+The client checks that discovery requires a valid key and that the
+configured browser origin passes a CORS preflight.
 
 Prerequisites: optional OS_SECURITY_KEY to replace the local demonstration key
 Run: .venvs/demo/bin/python cookbook/05_agent_os/06_customize/cors_and_security_key.py
@@ -19,8 +20,7 @@ import httpx
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
 from agno.models.openai import OpenAIResponses
-from agno.os import AgentOS
-from agno.os.settings import AgnoAPISettings
+from agno.os import AgentOS, AgentOSSettings
 
 # ---------------------------------------------------------------------------
 # Create Secured AgentOS
@@ -29,6 +29,7 @@ from agno.os.settings import AgnoAPISettings
 BASE_URL = "http://localhost:7777"
 ALLOWED_ORIGIN = "https://console.example.com"
 SECURITY_KEY = os.getenv("OS_SECURITY_KEY", "cookbook-security-key")
+RUNTIME_ENV = os.getenv("RUNTIME_ENV", "dev")
 
 db = SqliteDb(
     id="cors-security-db",
@@ -47,7 +48,8 @@ agent_os = AgentOS(
     db=db,
     agents=[secured_agent],
     cors_allowed_origins=[ALLOWED_ORIGIN],
-    settings=AgnoAPISettings(os_security_key=SECURITY_KEY),
+    settings=AgentOSSettings(os_security_key=SECURITY_KEY),
+    docs_enabled=RUNTIME_ENV == "dev",
 )
 app = agent_os.get_app()
 

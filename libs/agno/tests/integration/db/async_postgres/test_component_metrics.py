@@ -674,13 +674,13 @@ async def test_calculate_metrics_writes_a_month_aggregate_metrics_row_for_a_comp
     first_month = _month_start(3)
     second_month = _month_start(2)
     this_month = _month_start(0)
-    # The month of yesterday gets its aggregate metrics row even without traffic
+    # A month with no traffic gets no row; this month has today's session
     month_aggregate_metrics_rows = {
         key[1]: row
         for key, row in (await _stored_aggregate_metrics_rows(async_postgres_db_real)).items()
         if key[0] == "monthly"
     }
-    assert set(month_aggregate_metrics_rows) == {first_month, second_month, _utc_date(1).replace(day=1), this_month}
+    assert set(month_aggregate_metrics_rows) == {first_month, second_month, this_month}
     assert {month_start for month_start, row in month_aggregate_metrics_rows.items() if row["completed"]} == {
         first_month,
         second_month,

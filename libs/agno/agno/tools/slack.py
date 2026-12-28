@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import json
 import re
+import time
 from dataclasses import dataclass
 from os import getenv
 from pathlib import Path
@@ -108,7 +109,11 @@ class SlackTools(Toolkit):
                 "**@mentions in Slack messages:**\n"
                 "- To mention a user, use the format `<@USER_ID>` (e.g., `<@U0AQXMJ3FUP>`).\n"
                 "- Plain text like `@username` does NOT create a real mention.\n"
-                "- Use list_users to find a user's ID if you need to mention them."
+                + (
+                    "- Use list_users(name=...) to resolve a name. Ask which person if several match."
+                    if "list_users" in enabled
+                    else ""
+                )
             )
 
         # Only inject guidance when there are multiple tools to choose between
@@ -291,8 +296,13 @@ class SlackTools(Toolkit):
     ) -> Dict[str, Any]:
         user_id = msg.get("user", "")
         user_label = msg.get("username") or user_names.get(user_id, user_id) or "unknown"
+        text = msg.get("text", "")
+        if msg.get("blocks"):
+            from agno.company.slack_source import slack_message_text
+
+            text = slack_message_text({"text": text, "blocks": msg["blocks"]})
         entry: Dict[str, Any] = {
-            "text": msg.get("text", ""),
+            "text": text,
             "user": user_label,
             "ts": msg.get("ts", ""),
         }
@@ -911,29 +921,66 @@ class SlackTools(Toolkit):
                 )
             )
 
-    def list_users(self, limit: int = 100) -> str:
-        """List all users in the Slack workspace.
+    def list_users(self, limit: int = 100, name: Optional[str] = None) -> str:
+        """List active Slack users or find a person to mention by name across directory pages.
 
         Args:
-            limit (int): The maximum number of users to fetch. Defaults to 100.
+            limit: Maximum number of users to return.
+            name: Match a handle, display name, real name or individual name word, ignoring case.
+                If several people match or truncated is true, ask which one before using <@USER_ID> in a Slack message.
 
         Returns:
-            str: A JSON string containing the count and list of users with their ID, name, real name, title, and bot status.
+            A JSON object with count and users, including their Slack IDs.
         """
+        if limit < 1:
+            return json.dumps({"error": "limit must be positive"})
+        query = (name or "").strip().lstrip("@").casefold()
+        users = []
+        cursor = None
+        page_size = 200 if query else limit
         try:
-            response = self.client.users_list(limit=limit)
-            members = cast(List[Dict[str, Any]], response.get("members") or [])
-            users = [
-                {
-                    "id": member.get("id", ""),
-                    "name": member.get("name", ""),
-                    "real_name": member.get("profile", {}).get("real_name", ""),
-                    "title": member.get("profile", {}).get("title", ""),
-                    "is_bot": member.get("is_bot", False),
-                }
-                for member in members
-                if not member.get("deleted", False)
-            ]
+            while True:
+                try:
+                    response = self.client.users_list(limit=page_size, cursor=cursor)
+                except SlackApiError as exc:
+                    # Retry this page once. Partial matches could make an ambiguous name look unique.
+                    if exc.response.status_code != 429:
+                        raise
+                    delay = exc.response.headers.get("Retry-After", "1")
+                    if not str(delay).isdigit():
+                        raise
+                    time.sleep(int(delay))
+                    response = self.client.users_list(limit=page_size, cursor=cursor)
+                for member in response.get("members") or []:
+                    if member.get("deleted"):
+                        continue
+                    profile = member.get("profile") or {}
+                    handle = member.get("name") or ""
+                    real = profile.get("real_name") or member.get("real_name") or ""
+                    display = profile.get("display_name") or ""
+                    if query and not any(
+                        query == value.casefold() or query in value.casefold().split()
+                        for value in (handle, real, display)
+                    ):
+                        continue
+                    users.append(
+                        {
+                            "id": member.get("id", ""),
+                            "name": handle,
+                            "real_name": real,
+                            "title": profile.get("title", ""),
+                            "is_bot": member.get("is_bot", False),
+                            **({"display_name": display} if query else {}),
+                        }
+                    )
+                    # Look for one extra match, even on a later page, before implying a name is unique.
+                    if query and len(users) > limit:
+                        return json.dumps({"count": limit, "users": users[:limit], "truncated": True})
+                    if not query and len(users) >= limit:
+                        break
+                cursor = (response.get("response_metadata") or {}).get("next_cursor")
+                if not query or not cursor:
+                    break
             return json.dumps({"count": len(users), "users": users})
         except SlackApiError as e:
             logger.exception("Error listing users")

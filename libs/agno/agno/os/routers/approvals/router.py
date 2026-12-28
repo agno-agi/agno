@@ -14,6 +14,7 @@ from agno.os.routers.approvals.schema import (
     ApprovalStatusResponse,
 )
 from agno.os.schema import PaginatedResponse, PaginationInfo
+from agno.run.approval import EDITED_TOOL_ARGS_KEY, check_edited_tool_args
 
 
 def get_approval_router(os_db: Any, settings: Any) -> APIRouter:
@@ -35,7 +36,7 @@ def get_approval_router(os_db: Any, settings: Any) -> APIRouter:
 
     Args:
         os_db: The AgentOS-level DB adapter (must support approval methods).
-        settings: AgnoAPISettings instance.
+        settings: AgentOSSettings instance.
 
     Returns:
         An APIRouter with all approval endpoints attached.
@@ -192,6 +193,13 @@ def get_approval_router(os_db: Any, settings: Any) -> APIRouter:
             "resolved_at": now,
         }
         if body.resolution_data is not None:
+            if EDITED_TOOL_ARGS_KEY in body.resolution_data:
+                existing = await _db_call("get_approval", approval_id)
+                if existing is None:
+                    raise HTTPException(status_code=404, detail="Approval not found")
+                problem = check_edited_tool_args(existing, body.status, body.resolution_data)
+                if problem is not None:
+                    raise HTTPException(status_code=400, detail=problem)
             update_kwargs["resolution_data"] = body.resolution_data
         result = await _db_call(
             "update_approval",
@@ -209,6 +217,13 @@ def get_approval_router(os_db: Any, settings: Any) -> APIRouter:
                 detail=f"Approval is already '{existing.get('status')}' and cannot be resolved",
             )
 
+        from agno.company.execution import continue_decided_task_run
+
+        await continue_decided_task_run(
+            getattr(request.app.state, "queue_worker", None),
+            result.get("run_id"),
+            task_id=(result.get("context") or {}).get("company_task_id"),
+        )
         return result
 
     @router.delete("/approvals/{approval_id}", status_code=204)

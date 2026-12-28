@@ -309,3 +309,47 @@ def test_user_management_metrics_async_on_async_db(tmp_path):
     async_metrics = asyncio.run(acollect_user_management_metrics(susers, sroles))
     assert sync_metrics.model_dump(exclude={"created_per_day"}) == async_metrics.model_dump(exclude={"created_per_day"})
     assert [r.count for r in sync_metrics.created_per_day] == [r.count for r in async_metrics.created_per_day] == [4]
+
+
+def test_url_shaped_user_id_is_managed_over_an_async_db(tmp_path):
+    """The directory and role routes take an id that holds slashes when both stores are bound
+    to an async database."""
+    from urllib.parse import quote
+
+    user_id = "https://id.example/users/bob"
+    adb = AsyncSqliteDb(db_file=str(tmp_path / "url_ids.db"))
+    roles = Authorization(db=adb, verification_keys=[SECRET], algorithm="HS256", verify_audience=True, audience=OS_ID)
+    users = UserDirectory(db=adb, auto_provision=False)
+
+    async def seed():
+        await roles.aset_role_scopes("admin", ["agent_os:admin"])
+        await roles.aset_role_scopes("viewer", ["agents:*:read"])
+        await roles.aset_role("alice", "admin")
+        await users.aupsert(user_id)
+        await users.aupsert("https://id.example/users")
+
+    asyncio.run(seed())
+    os_ = AgentOS(
+        id=OS_ID,
+        agents=[Agent(id="research", name="R", db=InMemoryDb())],
+        db=adb,
+        user_directory=users,
+        authorization=roles,
+    )
+    client = TestClient(os_.get_app())
+    admin = _auth("alice")
+    user_path = f"/users/{quote(user_id, safe='')}"
+    role_path = f"/authz/subjects/{quote(user_id, safe='')}/roles"
+
+    assert client.get(user_path, headers=admin).json()["id"] == user_id
+    assert client.patch(user_path, headers=admin, json={"name": "Bob"}).json()["name"] == "Bob"
+    assert client.post(role_path, headers=admin, json={"role": "viewer"}).json() == {
+        "subject": user_id,
+        "role": "viewer",
+    }
+    assert client.get(user_path, headers=admin).json()["role_slug"] == "viewer"
+    assert client.patch(user_path, headers=_auth("mallory"), json={"name": "No"}).status_code == 403
+    assert client.delete(f"{role_path}/viewer", headers=admin).json() == {"subject": user_id, "role": None}
+    assert client.delete(user_path, headers=admin).json() == {"id": user_id, "deleted": True}
+    assert asyncio.run(users.aget(user_id)) is None
+    assert asyncio.run(users.aget("https://id.example/users"))["id"] == "https://id.example/users"

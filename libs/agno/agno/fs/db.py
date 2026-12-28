@@ -175,6 +175,22 @@ class DbFileSystem(BaseFS):
             with self.db_engine.begin() as connection:
                 yield connection
 
+    def _write_connection(self) -> Any:
+        """Transaction for writes and nonempty appends, including store-specific work."""
+        return self._connection()
+
+    def _has_shared_files(self, namespace: str) -> bool:
+        """Probe a shared partition without provisioning or upgrading the file table."""
+        with self.db_engine.connect() as conn:
+            inspector = sa_inspect(conn)
+            if not inspector.has_table(self.table_name, schema=self.db_schema):
+                return False
+            query = select(self.table.c.namespace).where(self.table.c.namespace == namespace).limit(1)
+            # Before user partitions, every file was shared.
+            if any(c["name"] == "user_id" for c in inspector.get_columns(self.table_name, schema=self.db_schema)):
+                query = query.where(self.table.c.user_id == "")
+            return conn.execute(query).first() is not None
+
     def _ensure_table(self) -> None:
         if self._table_ready:
             return
@@ -217,9 +233,9 @@ class DbFileSystem(BaseFS):
         name = name or self.table_name
         return f'"{self.db_schema}"."{name}"' if self.db_schema else f'"{name}"'
 
-    def _schema_state(self) -> Tuple[Dict[str, Any], Tuple[str, ...]]:
+    def _schema_state(self, bind: Any = None) -> Tuple[Dict[str, Any], Tuple[str, ...]]:
         """The table's columns and key as they are in the database."""
-        inspector = sa_inspect(self._bind)
+        inspector = sa_inspect(self._bind if bind is None else bind)
         columns = {column["name"]: column for column in inspector.get_columns(self.table_name, schema=self.db_schema)}
         key = tuple(
             inspector.get_pk_constraint(self.table_name, schema=self.db_schema).get("constrained_columns") or ()
@@ -229,15 +245,21 @@ class DbFileSystem(BaseFS):
     def _is_current(self, columns: Dict[str, Any], key: Tuple[str, ...]) -> bool:
         return "user_id" in columns and not columns["user_id"]["nullable"] and set(key) == set(self._KEY_COLUMNS)
 
-    def _require_current_schema(self) -> None:
+    def _require_current_schema(self, bind: Any = None) -> None:
         """Refuse a table that predates the user partition.
 
         The upgrade changes the table's key, so it is an operator's decision and
         never runs on its own: an old table is reported, with the way to upgrade
         it, before any statement can run against it.
         """
-        columns, key = self._schema_state()
+        columns, key = self._schema_state(bind)
         if self._is_current(columns, key):
+            missing = set(self.table.c.keys()).difference(columns)
+            if missing:
+                raise SchemaOutdatedError(
+                    f"Filesystem table {self.table.fullname} is missing columns {sorted(missing)}. "
+                    "Check the configured table and restore its schema from a backup before starting."
+                )
             return
         raise SchemaOutdatedError(
             f"filesystem table {self.table.fullname} predates the user partition (key {list(key)}, "
@@ -419,7 +441,7 @@ class DbFileSystem(BaseFS):
                 .on_conflict_do_nothing(index_elements=["namespace", "user_id", "path"])
                 .returning(t.c.version)
             )
-            with self._connection() as conn:
+            with self._write_connection() as conn:
                 if conn.execute(stmt).first() is None:
                     actual = conn.execute(
                         select(t.c.version).where(and_(self._key(namespace, user_id), t.c.path == path))
@@ -433,7 +455,7 @@ class DbFileSystem(BaseFS):
                 .values(content=content, size_bytes=size_bytes, version=t.c.version + 1, updated_at=now)
                 .returning(t.c.version, t.c.size_bytes)
             )
-            with self._connection() as conn:
+            with self._write_connection() as conn:
                 row = conn.execute(stmt).first()
                 if row is None:
                     actual = conn.execute(
@@ -445,7 +467,7 @@ class DbFileSystem(BaseFS):
                         actual=actual,
                     )
             return FileMeta(path=path, size_bytes=row[1], version=row[0], updated_at=now, user_id=user_id or None)
-        with self._connection() as conn:
+        with self._write_connection() as conn:
             return self._write_on(conn, namespace, path, content, user_id=user_id)
 
     def list(self, namespace: str, directory: str = "", *, user_id: str = "") -> List[FileMeta]:
@@ -576,7 +598,7 @@ class DbFileSystem(BaseFS):
             stmt = stmt.on_conflict_do_update(index_elements=key_columns, set_=set_)
         stmt = stmt.returning(t.c.version, t.c.size_bytes)
 
-        with self._connection() as conn:
+        with self._write_connection() as conn:
             row = conn.execute(stmt).first()
             if row is None:
                 # Guard blocked the update. Fetch the current tail to report the
@@ -736,6 +758,9 @@ class AsyncDbFileSystem(DbFileSystem):
             raise TypeError("Use asynchronous FileSystem methods with an asynchronous database")
         super()._ensure_table()
 
+    async def _prepare_write(self) -> None:
+        """Resolve any store-specific dependencies before acquiring the async connection."""
+
     async def _run(self, method: str, *args: Any, **kwargs: Any) -> Any:
         from copy import copy
 
@@ -749,6 +774,8 @@ class AsyncDbFileSystem(DbFileSystem):
             lock = per_loop.setdefault(asyncio.get_running_loop(), asyncio.Lock())
         async with lock:
             bound = copy(self)
+            if method in ("write", "append"):
+                await bound._prepare_write()
             async with self._async_engine.begin() as connection:
                 if self.dialect == "sqlite":
                     # SQLite's legacy transaction mode does not BEGIN before a

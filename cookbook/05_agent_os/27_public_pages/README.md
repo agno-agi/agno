@@ -29,15 +29,161 @@ awaiting authentication. Clients must authenticate within 10 seconds; five faile
 authentication attempts close the connection. Authentication releases pending
 capacity, and ordinary authenticated connections have no authentication deadline.
 MCP always keeps its explicit tool catalog and public admission limits, even for
-admin JWTs. Use `mcp_auth` if MCP itself requires OAuth authentication. Internal
-scheduler and service-account requests retain their existing public contracts.
-With a public surface, service-account tokens can use selected public routes and
-permitted protected workflows, but cannot reach management REST routes; use a JWT
-for management access.
+admin JWTs. Use `mcp_auth` if MCP itself requires OAuth authentication. Use a verified administrator JWT for management routes.
 Mounted runtimes apply JWT and service-account permissions to the route within
 AgentOS, independent of the mount prefix, including without a public surface.
 Without `authorization=True`, the public surface continues to close management
 routes and WebSockets.
+
+## Limit writes across chat and MCP
+
+[public_feedback.py](public_feedback.py) gives an Agent and a native MCP server
+the same `submit_feedback` tool. It validates the message, charges one unit of
+`feedback`, then appends one line to `feedback.jsonl` in the current directory.
+The file is local to the demo. Replicas that use the same PostgreSQL database
+and `PublicSurface.namespace` share counters. Choose a different namespace to
+isolate another application.
+
+Start with an empty PostgreSQL database and the demo environment. Only chat
+needs an OpenAI key. You can test MCP without a model call.
+
+```sh
+export PAGE_DEMO_DB_URL=postgresql+psycopg://ai:ai@localhost:5532/page_demo
+.venvs/demo/bin/python cookbook/05_agent_os/27_public_pages/public_feedback.py
+```
+
+In another terminal, run this command three times in one minute from the same
+client. The first two submissions write a line each. The third returns the
+number of seconds to wait.
+
+```sh
+curl -sS http://127.0.0.1:7777/mcp \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  -H 'MCP-Protocol-Version: 2025-03-26' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"submit_feedback","arguments":{"message":"The setup link is broken."}}}'
+```
+
+The helpers and their return type are exported from `agno.os.public`.
+
+```python
+def consume_public_limit(bucket: str, *, cost: int = 1) -> Admission: ...
+async def aconsume_public_limit(bucket: str, *, cost: int = 1) -> Admission: ...
+```
+
+In an async tool, use `decision = await aconsume_public_limit("feedback")`.
+Check `decision.allowed` before writing. A quota denial has
+`reason="rate_limited"` and a positive `retry_after` in seconds. The tool
+chooses how to report it. PostgreSQL checks global and per-client limits
+atomically. The application write is separate and a failed write gets no refund.
+
+AgentOS automatically charges `run` for Agent and Team runs and `mcp` for MCP
+POSTs. Only a tool that explicitly calls a helper charges its requested bucket.
+Each call consumes the specified cost once, even when several tools run in a
+single chat. Use a configured bucket and an integer cost from 1 to 100.
+The default `feedback` limits are 3 per client and 30 globally per minute,
+10 per client and 500 globally per day. This demo overrides them with minute
+limits only.
+
+Both helpers reuse the identity resolved at admission from the peer address or
+your trusted `PublicSurface.client_id` callback. Unresolved clients share the
+`"unknown"` quota. Never take the identity from model arguments.
+
+The helpers work during admitted HTTP runs, including streaming, supported
+worker threads, service-account runs subject to public admission, and public
+MCP tool calls even with a verified JWT.
+
+They raise `NotPublicRequestError` when the caller was never admitted as public.
+This includes JWT REST requests, interfaces such as Slack, internal scheduler
+calls, WebSockets and standalone SDK calls. Work that outlives its public request
+raises a plain `RuntimeError`. Consume quota before queuing background work.
+
+To let signed-in users write without a public quota, catch only
+`NotPublicRequestError` and check for a user. Catching `RuntimeError` would let
+an anonymous client skip its quota by disconnecting.
+
+```python
+@tool
+def submit_feedback(run_context: RunContext, message: str) -> ToolResult:
+    """Save a reader's feedback for review."""
+    try:
+        decision = consume_public_limit("feedback")
+    except NotPublicRequestError:
+        if not run_context.user_id:
+            raise
+        decision = Admission(allowed=True)
+    ...
+```
+
+An unprepared limiter, invalid arguments, timeouts and database failures raise
+exceptions. Stop the write on any error. Keep any development opt-out explicit
+in your application.
+
+## Run a private workflow from a deployment hook
+
+In `public_control_plane.py`, visitors can chat with Support. A deployment hook
+can run `check-docs` even though the workflow is absent from `PublicSurface`.
+Use an administrator JWT in `ADMIN_JWT` to create the service account once.
+The API returns the token only when you create the account. This example uses
+`jq` to capture it in `CHECK_DOCS_TOKEN`. Store it in your deployment's secret
+store.
+
+```sh
+CHECK_DOCS_TOKEN=$(curl -fsS http://localhost:7777/service-accounts \
+  -H "Authorization: Bearer $ADMIN_JWT" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "check-docs",
+    "scopes": [
+      {"scope": "workflows:check-docs:run"},
+      {"scope": "workflows:check-docs:read"}
+    ]
+  }' | jq -er '.token')
+```
+
+The hook uses `workflows:check-docs:run` to start a check. Each page needs a
+`path`. The workflow reports pages with a missing or empty `title`.
+
+```sh
+curl -fsS http://localhost:7777/workflows/check-docs/runs \
+  -H "Authorization: Bearer $CHECK_DOCS_TOKEN" \
+  -F 'message={"pages":[{"path":"/start","title":"Start"},{"path":"/api"}]}' \
+  -F stream=false
+```
+
+The result lists `/api` as missing a title. To poll a background run, also send
+`-F background=true` and use the returned IDs with the same credential at
+`GET /workflows/check-docs/runs/{run_id}?session_id={session_id}`.
+
+The `workflows:check-docs:read` scope lets the service account poll its own
+runs with or without `PublicSurface`. For agents and teams the GET route
+requires read and the run handler also checks run permission. Grant both
+on the named agent or team to poll a private run.
+
+With `PublicSurface`, service accounts need scopes naming each private
+component or administrator access. Default grants such as `workflows:run`
+and wildcards such as `workflows:*:run` only cover selected workflows.
+This rule also applies when a service account starts, continues or reconnects
+to a workflow over `/workflows/ws`.
+
+On HTTP, service accounts can start and poll private runs. Private cancellation
+routes stay closed. HTTP run requests keep the public input, output and quota
+limits. WebSockets use the connection limits described above. AgentOS checks
+the database each time it authenticates a service account so replicas see
+revocations on the next authentication.
+
+Existing `PublicSurface(workflows=[...])` selections still require a verified
+credential. They can also be used with the OS security key.
+
+### Migrating mounted AgentOS apps
+
+A mounted AgentOS now checks service account credentials against its own
+database and the route permissions inside the mount. If the parent also
+authenticates requests, both apps must recognize the same token. Use a shared
+service account store in that configuration. A token known only to the parent
+fails at the child, and a child-only token fails at the parent before the
+request reaches the mount. Both cases return HTTP 401. A recognized token
+without the required child route permissions returns HTTP 403.
 
 ## Page storage and retrieval
 
@@ -135,7 +281,9 @@ configuration accepts no arbitrary SQL or deadline overrides.
 
 `PAGE_DEMO_SERVER_URL` sets the MCP client's destination, defaulting to `http://localhost:7777`. `PAGE_DEMO_MCP_URL` optionally sets the existing explicit MCP card URL; otherwise native request-derived discovery applies. For a proxy prefix, configure the mount or ASGI root path consistently. Add the deployed host to MCP allowed hosts and the browser origin to CORS.
 
-Only the selected Agent, native MCP and protected sync Workflow are exposed. Sessions, configuration and unselected components are closed. Workflow trigger/status require verified bearer credentials even while chat is anonymous. Scoped service accounts require the workflow run/read permissions and cannot use internal-service exemptions. `PAGE_DEMO_SYNC_TOKEN` configures the existing internal-service principal for a trusted deployment hook; keep it out of browsers and MCP clients.
+For a deployment hook, [issue a named credential for a declared service account](../07_security/README.md#credentials-for-declared-service-accounts). Register the private workflow on AgentOS and leave it out of the public selection.
+
+Visitors can use the selected Agent and native MCP. Sessions and configuration stay private. Workflow trigger/status require verified bearer credentials even while chat is anonymous. Scoped service accounts require the workflow run/read permissions and cannot use internal-service exemptions. `PAGE_DEMO_SYNC_TOKEN` configures the existing internal-service principal for a trusted deployment hook; keep it out of browsers and MCP clients.
 
 For custom functions such as this example's MCP tools, use `MCPConfig(tools=[...], stateless=True)`. Both default and lifecycle tools are disabled by default, including when exposing agents, teams or workflows. Keep these defaults: the public surface does not allow the built-in `continue_run` and `cancel_run` tools.
 

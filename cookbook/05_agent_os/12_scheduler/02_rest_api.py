@@ -62,7 +62,7 @@ def run_rest_lifecycle() -> None:
             "/schedules",
             json={
                 "name": SCHEDULE_NAME,
-                "cron_expr": "0 0 1 1 *",
+                "cron": "0 0 1 1 *",
                 "endpoint": f"/agents/{AGENT_ID}/runs",
                 "description": "A schedule managed through raw HTTP.",
                 "payload": {
@@ -98,13 +98,13 @@ def run_rest_lifecycle() -> None:
                 f"/schedules/{schedule_id}",
                 json={
                     "description": "Updated through PATCH.",
-                    "cron_expr": "0 9 1 1 *",
+                    "cron": "0 9 1 1 *",
                 },
             )
             update_response.raise_for_status()
             updated = update_response.json()
-            if updated["cron_expr"] != "0 9 1 1 *":
-                raise RuntimeError("PATCH did not persist cron_expr")
+            if updated["cron"] != "0 9 1 1 *":
+                raise RuntimeError("PATCH did not persist cron")
 
             disable_response = client.post(f"/schedules/{schedule_id}/disable")
             disable_response.raise_for_status()
@@ -150,7 +150,7 @@ def run_rest_lifecycle() -> None:
             print(f"AgentOS: {config['os_id']}")
             print(f"Agent: {config['agents'][0]['id']}")
             print(f"Created: {schedule_id}")
-            print(f"Updated cron: {updated['cron_expr']}")
+            print(f"Updated cron: {updated['cron']}")
             print(f"Triggered runs: {first_run['id']}, {second_run['id']}")
             print(f"History keys: {sorted(first_page)}")
             print(

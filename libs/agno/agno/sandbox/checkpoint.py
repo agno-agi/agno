@@ -110,6 +110,21 @@ class CheckpointContentError(SandboxError):
     """
 
 
+def _over_bytes(limits: "CheckpointLimits") -> CheckpointContentError:
+    size, unit = float(limits.max_bytes), "bytes"
+    for unit in ("bytes", "KiB", "MiB", "GiB"):
+        if size < 1024 or unit == "GiB":
+            break
+        size /= 1024
+    return CheckpointContentError(f"the sandbox's files are over the limit of {size:g} {unit} that can be saved")
+
+
+def _over_entries(limits: "CheckpointLimits") -> CheckpointContentError:
+    return CheckpointContentError(
+        f"the sandbox holds more files and folders than the limit of {limits.max_entries:,} that can be saved"
+    )
+
+
 @dataclass(frozen=True)
 class CheckpointRef:
     """Immutable bytes; publish this reference only after the durable run commit."""
@@ -433,7 +448,7 @@ class CheckpointArchive:
                     _name(name)
                     count += 1
                     if count > self.limits.max_entries:
-                        raise CheckpointContentError("Checkpoint has too many entries")
+                        raise _over_entries(self.limits)
                     entry = path.lstat()
                     info = tarfile.TarInfo(name)
                     info.mode = entry.st_mode & 0o777
@@ -466,7 +481,7 @@ class CheckpointArchive:
                             )
                         size += info.size
                         if size > self.limits.max_bytes:
-                            raise CheckpointContentError("Checkpoint data exceeds its limit")
+                            raise _over_bytes(self.limits)
                         with _regular(path) as source:
                             before = os.fstat(source.fileno())
                             if (before.st_ino, before.st_dev, before.st_size, before.st_mtime_ns) != (
@@ -487,7 +502,7 @@ class CheckpointArchive:
                     else:
                         raise SandboxError("Checkpoint contains an unsupported file type")
                     if sink.tell() > self.limits.max_bytes:
-                        raise CheckpointContentError("Checkpoint archive exceeds its limit")
+                        raise _over_bytes(self.limits)
 
                 for name in sorted(_ROOTS):
                     add(root_paths[name], name)
@@ -496,11 +511,11 @@ class CheckpointArchive:
                 # expanded length and the end-of-archive marker has to be in it first.
                 archive.close()
                 if sink.tell() > self.limits.max_bytes:
-                    raise CheckpointContentError("Checkpoint archive exceeds its limit")
+                    raise _over_bytes(self.limits)
             # Restore bounds the stored bytes too, and compression is not guaranteed to
             # shrink what it wraps.
             if destination.stat().st_size > self.limits.max_bytes:
-                raise CheckpointContentError("Checkpoint archive exceeds its limit")
+                raise _over_bytes(self.limits)
         except BaseException:
             destination.unlink(missing_ok=True)
             raise
@@ -568,8 +583,8 @@ class CheckpointArchive:
         """Restore into a new directory; failure never exposes a partial destination.
 
         ``destination`` then holds the archive's two roots: ``workspace/``, the agent's
-        working directory as the turn left it, with the pinned checkout under
-        ``workspace/repository`` when the agent has a repository configured, and
+        working directory as the turn left it, with each repository it holds under
+        ``workspace/<name>``, and
         ``native/``, the harness home with its conversation transcript and local history
         database, less the credential files excluded at capture. The manifest is not
         written out; its state is the return value.

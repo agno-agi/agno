@@ -125,3 +125,77 @@ def test_query_string_preserved(app):
     response = client.get("/search/?foo=bar")
     assert response.status_code == 200
     assert "Query: bar" in response.text
+
+
+# --- A slash sent as %2F belongs to the last segment's value and stays ---
+
+
+def item_handler(request):
+    """Echo the path parameter exactly as the route received it."""
+    return PlainTextResponse(f"item_id={request.path_params['item_id']!r}")
+
+
+@pytest.fixture
+def item_client(app):
+    """The test app plus a route whose parameter takes the rest of the path."""
+    app.routes.append(Route("/items/{item_id:path}", item_handler))
+    return TestClient(app, raise_server_exceptions=False)
+
+
+@pytest.mark.parametrize(
+    "path, raw_path, expected",
+    [
+        ("/agents/", b"/agents/", 1),
+        ("/agents///", b"/agents///", 3),
+        ("/users/a/", b"/users/a%2F", 0),
+        ("/users/a/", b"/users/a%2f", 0),
+        ("/users/a//", b"/users/a%2F/", 1),
+        ("/users/a//", b"/users/a/%2F", 0),
+        ("/users/https://id.example/", b"/users/https%3A%2F%2Fid.example%2F", 0),
+        ("/users/https://id.example//", b"/users/https%3A%2F%2Fid.example%2F/", 1),
+        ("/agents/", b"/agents/?limit=5", 1),
+        ("/users/a/", b"/users/a%2F?limit=5", 0),
+        ("/agents/", None, 1),
+        ("/agents///", None, 3),
+        ("/agents", b"/agents", 0),
+    ],
+)
+def test_only_slashes_sent_as_slashes_are_stripped(path, raw_path, expected):
+    from agno.os.middleware.trailing_slash import _trailing_slashes_to_strip
+
+    assert _trailing_slashes_to_strip(path, raw_path) == expected
+
+
+def test_encoded_trailing_slash_reaches_the_route_as_part_of_the_value(item_client):
+    """An id that ends in a slash is not the id without it."""
+    assert item_client.get("/items/a%2F").text == "item_id='a/'"
+    assert item_client.get("/items/https%3A%2F%2Fid.example%2F").text == "item_id='https://id.example/'"
+    assert item_client.get("/items/%2F").text == "item_id='/'"
+
+
+def test_trailing_slash_after_an_encoded_one_is_still_stripped(item_client):
+    assert item_client.get("/items/a%2F/").text == "item_id='a/'"
+    assert item_client.get("/items/a%2F//").text == "item_id='a/'"
+
+
+def test_plain_ids_are_unchanged_on_a_path_route(item_client):
+    assert item_client.get("/items/a").text == "item_id='a'"
+    assert item_client.get("/items/a/").text == "item_id='a'"
+    assert item_client.get("/items/a/b/").text == "item_id='a/b'"
+
+
+def test_raw_path_keeps_what_the_client_sent():
+    """Code after the middleware can still tell an encoded slash from a slash."""
+    seen = {}
+
+    def raw_handler(request):
+        seen["path"] = request.scope["path"]
+        seen["raw_path"] = request.scope["raw_path"]
+        return PlainTextResponse("ok")
+
+    app = Starlette(routes=[Route("/items/{item_id:path}", raw_handler)])
+    app.add_middleware(TrailingSlashMiddleware)
+    client = TestClient(app, raise_server_exceptions=False)
+
+    assert client.get("/items/a%2Fb/").status_code == 200
+    assert seen == {"path": "/items/a/b", "raw_path": b"/items/a%2Fb"}

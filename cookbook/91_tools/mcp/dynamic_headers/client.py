@@ -4,7 +4,7 @@ Forward AgentOS run identity to an MCP server through an MCPTools header
 provider. AgentOS owns the MCP connection lifecycle while the app is running.
 
 Prerequisites: OPENAI_API_KEY and the sibling server.py running on port 8000.
-Run: .venvs/demo/bin/python cookbook/91_tools/mcp/dynamic_headers/client.py
+Run: python cookbook/91_tools/mcp/dynamic_headers/client.py
 Try: POST a run with user_id and session_id, then inspect the MCP server log.
 """
 

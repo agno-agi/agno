@@ -30,13 +30,16 @@ would leave the context bigger. Branch on `compacted`, and show `message` verbat
 
 | status | meaning |
 |---|---|
-| `compacted` | the fold happened; `record` carries the token counts |
+| `compacted` | the fold happened; `record` carries token counts when available |
 | `not_worth_it` | with `enforce_min_fold_ratio=True`: the span is too small to pay for its summary |
 | `nothing_to_fold` | the kept tail covers the whole conversation |
 | `already_compacted` | a previous fold already covers everything foldable |
-| `no_history` | the session exists but has no stored history yet |
+| `no_history` | the session exists but has no history this agent can compact yet |
 | `not_enabled` | compaction is not configured on this agent |
 | `summary_failed` | the summarizer returned nothing |
+| `not_supported` | on-demand compaction is unavailable for this agent in AgentOS |
+
+Host-run Codex compacts its saved thread and stores a compaction record, without token counts, which Codex does not report. A session without a resumable thread returns `no_history`. Compacting while a run or another compaction is in flight on the session returns HTTP 409, a run sent while it compacts is refused with HTTP 409, and a timeout returns HTTP 504. Claude Code and sandboxed Codex return `not_supported`.
 
 ## Files
 - `compaction_os.py` - An AgentOS serving two agents:

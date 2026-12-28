@@ -14,6 +14,7 @@ class RunMessages:
         user_message: The user message for this run
         extra_messages: Extra messages added after the system and user messages
         run_input_messages: Messages given as the run input in list form, when no user_message is built
+        context_message_id: ID of the ephemeral context message to preserve across overflow recovery.
         events: Events raised while assembling these messages, for the caller
             to emit. Assembly is not a generator, so anything worth streaming
             (compaction, for one) is collected here instead of yielded.
@@ -25,6 +26,7 @@ class RunMessages:
     extra_messages: Optional[List[Message]] = None
     run_input_messages: Optional[List[Message]] = None
     events: List[Any] = field(default_factory=list)
+    context_message_id: Optional[str] = None
 
     def get_input_messages(self) -> List[Message]:
         """Get the input messages for the model."""

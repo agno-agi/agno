@@ -2877,6 +2877,8 @@ class SurrealDb(BaseDb):
         eval_type: Optional[List[EvalType]] = None,
         deserialize: Optional[bool] = True,
         user_id: Optional[str] = None,
+        status: Optional[str] = None,
+        suite_id: Optional[str] = None,
     ) -> Union[List[EvalRunRecord], Tuple[List[Dict[str, Any]], int]]:
         """Get all eval runs from the database.
 
@@ -2893,6 +2895,8 @@ class SurrealDb(BaseDb):
             eval_type (Optional[List[EvalType]]): The type of eval to filter by.
             filter_type (Optional[EvalFilterType]): The type of filter to apply.
             deserialize (Optional[bool]): Whether to deserialize the eval runs. Defaults to True.
+            status (Optional[str]): The suite status to filter by (PASS, FAIL, RUNNING, ERROR or CANCELLED).
+            suite_id (Optional[str]): Only runs of this registered suite.
 
         Returns:
             Union[List[EvalRunRecord], Tuple[List[Dict[str, Any]], int]]:
@@ -2915,6 +2919,10 @@ class SurrealDb(BaseDb):
             where.and_("workflow", RecordID(self._get_table("workflows"), workflow_id))
         if model_id is not None:
             where.and_("model_id", model_id)
+        if suite_id is not None:
+            where.and_("eval_input.suite_id", suite_id)
+        if status is not None:
+            where.and_("eval_data.summary.status", status)
         if eval_type is not None and len(eval_type) > 0:
             where.and_("eval_type", [et.value for et in eval_type], "IN")
         if filter_type is not None:
@@ -2998,6 +3006,19 @@ class SurrealDb(BaseDb):
         table = self._get_table("evals")
         record = RecordID(table, eval_run_id)
         _ = self.client.query("UPDATE ONLY $record SET user_id = $user_id", {"record": record, "user_id": user_id})
+
+    def update_eval_run_data(self, eval_run_id: str, eval_data: Dict[str, Any]) -> None:
+        """Replace the eval_data of an existing eval run.
+
+        Args:
+            eval_run_id (str): The ID of the eval run to update.
+            eval_data (Dict[str, Any]): The eval data to store.
+        """
+        table = self._get_table("evals")
+        record = RecordID(table, eval_run_id)
+        _ = self.client.query(
+            "UPDATE ONLY $record SET eval_data = $eval_data", {"record": record, "eval_data": eval_data}
+        )
 
     # --- Traces ---
     def upsert_trace(self, trace: "Trace") -> None:

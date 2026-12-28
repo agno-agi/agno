@@ -61,15 +61,20 @@ def run_evidence(run: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], Optional[st
     for file in run.get("files") or []:
         if isinstance(file, dict):
             items.append({"kind": "file", "name": file.get("filename") or file.get("name") or file.get("id")})
-    repository = ((run.get("metadata") or {}).get("sandbox") or {}).get("repository")
-    if isinstance(repository, dict) and repository.get("commit"):
-        items.append(
-            {
-                "kind": "checkout",
-                "name": repository.get("url"),
-                "input": f"{repository.get('branch')}@{repository['commit']}",
-            }
-        )
+    # Each repository in the sandbox as the run left it: the branch it was on and its last commit.
+    sandbox = (run.get("metadata") or {}).get("sandbox") or {}
+    repositories = sandbox.get("repositories")
+    if not isinstance(repositories, list):
+        repositories = [sandbox["repository"]] if isinstance(sandbox.get("repository"), dict) else []
+    for repository in repositories:
+        if isinstance(repository, dict) and repository.get("commit"):
+            items.append(
+                {
+                    "kind": "checkout",
+                    "name": repository.get("url") or repository.get("path"),
+                    "input": f"{repository.get('branch') or 'no branch'}@{repository['commit']}",
+                }
+            )
     if not items:
         return [], NO_EVIDENCE
     if len(items) <= MAX_ITEMS:

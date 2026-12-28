@@ -1,5 +1,21 @@
 # Public pages test log
 
+### public_feedback.py
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/05_agent_os/27_public_pages/public_feedback.py`
+through native MCP with TestClient and again over loopback HTTP with Uvicorn.
+Both runs used disposable PostgreSQL and temporary working directories.
+No provider calls.
+
+**Result:** Short input returned an error without creating a file. Two valid
+messages produced exactly two normalized JSON lines. A third valid submission
+returned a retry time without writing. The scripted chat and MCP integration
+tests cover quota sharing between replicas.
+
+---
+
 ### public_control_plane.py (2026-09-08)
 
 **Status:** PASS
@@ -570,3 +586,17 @@ the contributing guide's inline-code mentions.
 
 - PASS: `browser_origins.py --check` with `AgentOS(cors=CORSConfig(...))`.
 - PASS: 202 origin, MCP routing, JWT helper and public authorization tests, including legacy `cors_allowed_origins=[]` falling back to defaults, `cors` + `cors_allowed_origins` rejected, and `(?i)` / `(?x)` patterns from `CORSConfig` and a `base_app` combined without errors.
+
+### public_control_plane.py
+
+**Status:** PASS
+
+**Description:** Ran `--check` and both README commands against the local
+cookbook server with PostgreSQL 18 and a temporary RS256 administrator JWT.
+
+**Result:** Created the scoped service account, ran check-docs and polled
+the result with the returned token. Both responses listed /api as missing
+a title. Sending a page without a path returned HTTP 400 during validation.
+No model call was needed.
+
+---

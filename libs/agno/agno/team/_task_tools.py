@@ -64,6 +64,7 @@ from agno.team._default_tools import (
 from agno.team._members import member_knowledge_filters, member_storage
 from agno.team.task import TaskList, TaskStatus, save_task_list
 from agno.tools.function import Function
+from agno.utils.callables import _run_bound
 from agno.utils.events import (
     create_team_task_created_event,
     create_team_task_updated_event,
@@ -122,6 +123,7 @@ def _get_task_management_tools(
     _audio: List[Audio] = list(audio) if audio else []
     _files: List[File] = list(files) if files else []
 
+    from agno.team import _compaction
     from agno.team._init import _initialize_member
     from agno.team._run import _record_opted_out_media, _update_team_media
     from agno.team._tools import (
@@ -179,6 +181,7 @@ def _get_task_management_tools(
     # ------------------------------------------------------------------
     # Tool: create_task
     # ------------------------------------------------------------------
+    @_run_bound
     def create_task(
         title: str,
         description: str = "",
@@ -220,6 +223,7 @@ def _get_task_management_tools(
     # ------------------------------------------------------------------
     # Tool: update_task_status
     # ------------------------------------------------------------------
+    @_run_bound
     def update_task_status(
         task_id: str,
         status: str,
@@ -272,6 +276,7 @@ def _get_task_management_tools(
     # ------------------------------------------------------------------
     # Tool: list_tasks
     # ------------------------------------------------------------------
+    @_run_bound
     def list_tasks() -> str:
         """List all tasks with their current status, assignees, and dependencies.
 
@@ -283,6 +288,7 @@ def _get_task_management_tools(
     # ------------------------------------------------------------------
     # Tool: add_task_note
     # ------------------------------------------------------------------
+    @_run_bound
     def add_task_note(task_id: str, note: str) -> str:
         """Add a note to a task for tracking progress or communicating context.
 
@@ -302,6 +308,7 @@ def _get_task_management_tools(
     # ------------------------------------------------------------------
     # Tool: mark_all_complete
     # ------------------------------------------------------------------
+    @_run_bound
     def mark_all_complete(summary: str) -> str:
         """Signal that the overall goal has been achieved. Call this when all tasks are done.
 
@@ -474,6 +481,7 @@ def _get_task_management_tools(
     # ------------------------------------------------------------------
     # Tool: execute_task (sync)
     # ------------------------------------------------------------------
+    @_run_bound
     def execute_task(task_id: str, member_id: str) -> Iterator[Union[RunOutputEvent, TeamRunOutputEvent, str]]:
         """Execute a task by delegating it to a team member. The member will receive the task
         description and return a result.
@@ -514,6 +522,8 @@ def _get_task_management_tools(
 
         try:
             member_task_description = task.description or task.title
+            # Fold the member's history first when it has grown past the member's own threshold
+            _compaction.compact_member_history(team, session, member_agent, run_response)
             member_agent_task, history = _setup_member_for_task(member_agent, member_task_description)
 
             if stream:
@@ -539,7 +549,7 @@ def _get_task_management_tools(
                     knowledge_filters=member_knowledge_filters(member_agent, run_context),
                     run_id=member_run_id,
                     yield_run_output=True,
-                    **_member_run_kwargs(team, member_agent),
+                    **_member_run_kwargs(team, member_agent, run_response.run_id),
                 )
                 draining_after_cancel = False
                 for event in member_stream:
@@ -588,7 +598,7 @@ def _get_task_management_tools(
                     metadata=run_context.metadata,
                     knowledge_filters=member_knowledge_filters(member_agent, run_context),
                     run_id=member_run_id,
-                    **_member_run_kwargs(team, member_agent),
+                    **_member_run_kwargs(team, member_agent, run_response.run_id),
                 )
                 check_if_run_cancelled(member_run_response)
                 if run_response.run_id is not None:
@@ -653,6 +663,7 @@ def _get_task_management_tools(
     # ------------------------------------------------------------------
     # Tool: execute_task (async)
     # ------------------------------------------------------------------
+    @_run_bound
     async def aexecute_task(
         task_id: str, member_id: str
     ) -> AsyncIterator[Union[RunOutputEvent, TeamRunOutputEvent, str]]:
@@ -695,6 +706,8 @@ def _get_task_management_tools(
 
         try:
             member_task_description = task.description or task.title
+            # Fold the member's history first when it has grown past the member's own threshold
+            await _compaction.acompact_member_history(team, session, member_agent, run_response)
             member_agent_task, history = _setup_member_for_task(member_agent, member_task_description)
 
             if stream:
@@ -720,7 +733,7 @@ def _get_task_management_tools(
                     knowledge_filters=member_knowledge_filters(member_agent, run_context),
                     run_id=member_run_id,
                     yield_run_output=True,
-                    **_member_run_kwargs(team, member_agent),
+                    **_member_run_kwargs(team, member_agent, run_response.run_id),
                 )
                 draining_after_cancel = False
                 async for event in member_stream:
@@ -769,7 +782,7 @@ def _get_task_management_tools(
                     metadata=run_context.metadata,
                     knowledge_filters=member_knowledge_filters(member_agent, run_context),
                     run_id=member_run_id,
-                    **_member_run_kwargs(team, member_agent),
+                    **_member_run_kwargs(team, member_agent, run_response.run_id),
                 )
                 check_if_run_cancelled(member_run_response)
                 if run_response.run_id is not None:
@@ -843,6 +856,7 @@ def _get_task_management_tools(
     # ------------------------------------------------------------------
     # Tool: execute_tasks_parallel (sync)
     # ------------------------------------------------------------------
+    @_run_bound
     def execute_tasks_parallel(task_ids: List[str]) -> Iterator[Union[RunOutputEvent, TeamRunOutputEvent, str]]:
         """Execute multiple independent tasks in parallel by delegating each to its assigned member.
         All tasks must be pending with no unresolved dependencies.
@@ -889,6 +903,8 @@ def _get_task_management_tools(
         def _run_single_task(task_obj, member_agent):
             """Run a single task in a thread. Returns (task_id, member_run_response, session_state_copy, error)."""
             member_task_description = task_obj.description or task_obj.title
+            # Fold the member's history first when it has grown past the member's own threshold
+            _compaction.compact_member_history(team, session, member_agent, run_response)
             member_agent_task, history = _setup_member_for_task(member_agent, member_task_description)
 
             use_agent_logger()
@@ -921,7 +937,7 @@ def _get_task_management_tools(
                     metadata=run_context.metadata,
                     knowledge_filters=member_knowledge_filters(member_agent, run_context),
                     run_id=member_run_id,
-                    **_member_run_kwargs(team, member_agent),
+                    **_member_run_kwargs(team, member_agent, run_response.run_id),
                 )
                 return (task_obj.id, member_run_response, member_session_state_copy, member_task_description, None)
             except RunCancelledException:
@@ -1047,6 +1063,7 @@ def _get_task_management_tools(
     # ------------------------------------------------------------------
     # Tool: execute_tasks_parallel (async)
     # ------------------------------------------------------------------
+    @_run_bound
     async def aexecute_tasks_parallel(
         task_ids: List[str],
     ) -> AsyncIterator[Union[RunOutputEvent, TeamRunOutputEvent, str]]:
@@ -1093,6 +1110,8 @@ def _get_task_management_tools(
         async def _run_single_task_async(task_obj, member_agent):
             """Run a single task asynchronously."""
             member_task_description = task_obj.description or task_obj.title
+            # Fold the member's history first when it has grown past the member's own threshold
+            await _compaction.acompact_member_history(team, session, member_agent, run_response)
             member_agent_task, history = _setup_member_for_task(member_agent, member_task_description)
 
             use_agent_logger()
@@ -1125,7 +1144,7 @@ def _get_task_management_tools(
                     metadata=run_context.metadata,
                     knowledge_filters=member_knowledge_filters(member_agent, run_context),
                     run_id=member_run_id,
-                    **_member_run_kwargs(team, member_agent),
+                    **_member_run_kwargs(team, member_agent, run_response.run_id),
                 )
                 return (task_obj.id, member_run_response, member_session_state_copy, member_task_description, None)
             except RunCancelledException:

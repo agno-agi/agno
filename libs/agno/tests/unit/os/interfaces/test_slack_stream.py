@@ -417,3 +417,91 @@ class TestStopSignals:
         assert stream.opened is True
         # No stopStream ended the status, so the caller clears it
         assert stream.ended is False
+
+
+class TestTableFallback:
+    @pytest.mark.asyncio
+    async def test_split_table_keeps_native_blocks_and_rows_in_text(self):
+        client = AsyncMock()
+        client.chat_startStream.return_value = {"ts": "111.2"}
+        link = {"type": "link", "url": "https://example.com/alder", "text": "Alder"}
+        project = {"type": "rich_text", "elements": [{"type": "rich_text_section", "elements": [link]}]}
+        rows = [
+            [{"type": "raw_text", "text": "Project"}, {"type": "raw_text", "text": "Note"}],
+            [project, {"type": "raw_text", "text": "A | B"}],
+            [{"type": "raw_text", "text": "Cedar"}, {"type": "raw_number", "text": "0", "value": 0}],
+        ]
+        blocks = [
+            {"type": "header", "text": {"type": "plain_text", "text": "Projects"}},
+            {"type": "table", "rows": rows},
+            {
+                "type": "rich_text",
+                "elements": [
+                    {
+                        "type": "rich_text_section",
+                        "elements": [{"type": "text", "text": "Review <@U1> and <!channel>."}],
+                    }
+                ],
+            },
+        ]
+        client.chat_stopStream.return_value = {"message": {"text": "Projects\nReview", "blocks": blocks}}
+        stream = make_stream(client, buffer_size=1)
+        await stream.append("# Projects\n\n| Project | Note |\n|---|---|\n| [Alder](https://example.com/al")
+        await stream.append("der) | A \\")
+        await stream.stop("| B |\n| Cedar | 0 |\n\nReview <@U1> and <!channel>.")
+        await stream.stop()
+
+        assert client.chat_appendStream.await_count == 2
+        client.chat_update.assert_awaited_once()
+        update = client.chat_update.await_args.kwargs
+        assert (update["channel"], update["ts"], update["blocks"]) == ("C1", "111.2", blocks)
+        assert update["text"].splitlines() == [
+            "Projects",
+            "• Project, Note",
+            "• Alder: https://example.com/alder, A | B",
+            "• Cedar, 0",
+            "• Review &lt;@U1&gt; and &lt;!channel&gt;.",
+        ]
+        assert update["link_names"] is False and update["parse"] == "none"
+        client.chat_postMessage.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_failed_table_update_does_not_retry_delivery(self):
+        client = AsyncMock()
+        client.chat_startStream.return_value = {"ts": "111.2"}
+        table = {"type": "table", "rows": [[{"type": "raw_text", "text": "A"}]]}
+        client.chat_stopStream.return_value = {"message": {"blocks": [table]}}
+        client.chat_update.side_effect = TimeoutError()
+        stream = make_stream(client)
+        await stream.stop("| A |\n|---|", metadata={"event_type": "reply"})
+        assert stream.delivered
+        client.chat_update.assert_awaited_once()
+        client.chat_stopStream.assert_awaited_once()
+        client.chat_postMessage.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_code_with_pipes_is_not_a_table(self):
+        client = AsyncMock()
+        client.chat_startStream.return_value = {"ts": "111.2"}
+        client.chat_stopStream.return_value = {"message": {"blocks": [{"type": "rich_text"}]}}
+        await make_stream(client).stop("```python\nx < 3 and a | b\n```")
+        client.chat_update.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("extra", [{"type": "task_update"}, {"type": "raw_text"}])
+    async def test_does_not_replace_unrecognized_blocks(self, extra):
+        client = AsyncMock()
+        client.chat_startStream.return_value = {"ts": "111.2"}
+        table = {"type": "table", "rows": [[{"type": "raw_text", "text": "A"}]]}
+        client.chat_stopStream.return_value = {"message": {"blocks": [extra, table]}}
+        await make_stream(client).stop("| A |\n|---|")
+        client.chat_update.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_fallback_longer_than_chat_update_takes_is_not_set(self):
+        client = AsyncMock()
+        client.chat_startStream.return_value = {"ts": "111.2"}
+        table = {"type": "table", "rows": [[{"type": "raw_text", "text": "A" * 4_001}]]}
+        client.chat_stopStream.return_value = {"message": {"blocks": [table]}}
+        await make_stream(client).stop("| A |\n|---|")
+        client.chat_update.assert_not_awaited()

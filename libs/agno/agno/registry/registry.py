@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import dataclass, field
 from enum import Enum
 from functools import cached_property
@@ -22,7 +23,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ValidationError
 
-from agno.db.base import BaseDb
+from agno.db.base import AsyncBaseDb, BaseDb
 from agno.models.base import Model
 from agno.registry._reserved import RESERVED_MANAGER_IDS
 from agno.tools.function import RUNTIME_ONLY_FIELDS, Function, isolated_runtime_value
@@ -99,7 +100,7 @@ class Registry:
     id: str = field(default_factory=lambda: str(uuid4()))
     tools: List[Any] = field(default_factory=list)
     models: List[Model] = field(default_factory=list)
-    dbs: List[BaseDb] = field(default_factory=list)
+    dbs: List[Union[BaseDb, AsyncBaseDb]] = field(default_factory=list)
     vector_dbs: List[VectorDb] = field(default_factory=list)
     schemas: List[Type[BaseModel]] = field(default_factory=list)
     functions: List[Callable] = field(default_factory=list)
@@ -329,6 +330,13 @@ class Registry:
             and "input_schema" not in func_dict
         )
 
+    def _renamed_tool(self, toolkit_name: str, name: str) -> Optional[str]:
+        """The current name of a tool saved under an earlier one, from the toolkit that renamed it."""
+        for tool in self.tools:
+            if isinstance(tool, Toolkit) and tool.name == toolkit_name and name in tool.renamed_tools:
+                return tool.renamed_tools[name]
+        return None
+
     def rehydrate_functions(
         self, func_dicts: List[Dict[str, Any]], strict: bool = False
     ) -> List[Union[Function, Dict[str, Any]]]:
@@ -419,6 +427,20 @@ class Registry:
             # the flat slot may hold a same-named function from a *different*
             # toolkit while the right one simply hasn't populated the cache yet.
             source, source_owner = lookup((func.owning_toolkit, func.name))
+            if source is None:
+                current_name = self._renamed_tool(func.owning_toolkit, func.name)
+                if current_name is not None:
+                    source, source_owner = lookup((func.owning_toolkit, current_name))
+                    if source is not None:
+                        func.name = current_name
+            if isinstance(source, Function) and source_owner is not None:
+                properties = (func.parameters or {}).get("properties") or {}
+                if func.name != func_dict.get("name") or any(
+                    old in properties for old in source_owner.renamed_arguments
+                ):
+                    # The saved definition names arguments the tool no longer takes.
+                    func.description = source.description
+                    func.parameters = deepcopy(source.parameters)
             resolved_as_recorded = source is not None
         # A strict load keeps a qualified reference bound to its own toolkit:
         # a same-named function from another toolkit is a different tool.
@@ -639,15 +661,14 @@ class Registry:
         """
         if self.component_db_declared:
             return self.component_db
-        return self.dbs[0] if self.dbs else None
+        return self.dbs[0] if self.dbs and isinstance(self.dbs[0], BaseDb) else None
 
     def add_db(self, db: Any) -> None:
         """Add a database unless one with the same id (or the same instance) is already present.
 
-        Only synchronous ``BaseDb`` instances are tracked, matching the registry's
-        db rehydration which is synchronous (see ``get_db``).
+        Runtime databases may be asynchronous. Only a synchronous db can serve the catalog.
         """
-        if not isinstance(db, BaseDb):
+        if not isinstance(db, (BaseDb, AsyncBaseDb)):
             return
         db_id = getattr(db, "id", None)
         if db_id is not None:
@@ -823,7 +844,7 @@ class Registry:
             return next((s for s in self.schemas if s.__name__ == name), None)
         return None
 
-    def get_db(self, db_id: str) -> Optional[BaseDb]:
+    def get_db(self, db_id: str) -> Optional[Union[BaseDb, AsyncBaseDb]]:
         """Get a database by id from the registry.
 
         Args:

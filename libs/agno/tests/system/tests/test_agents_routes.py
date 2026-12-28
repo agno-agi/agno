@@ -86,7 +86,7 @@ def test_get_remote_agent_assistant_details(client: httpx.Client):
     assert data["id"] == "assistant-agent"
     assert data["name"] == "Assistant"
     assert "model" in data
-    assert data["model"]["model"] == "gpt-5-mini"
+    assert data["model"]["model"] == "gpt-5.6-luna"
 
 
 def test_get_remote_agent_researcher_details(client: httpx.Client):

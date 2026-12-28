@@ -16,8 +16,7 @@ import os
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
 from agno.models.openai import OpenAIResponses
-from agno.os import AgentOS
-from agno.os.settings import AgnoAPISettings
+from agno.os import AgentOS, AgentOSSettings
 from agno.team import Team
 from agno.tools.calculator import CalculatorTools
 from agno.workflow import Step, Workflow
@@ -107,7 +106,7 @@ agent_os = AgentOS(
     agents=[assistant, researcher],
     teams=[research_team],
     workflows=[qa_workflow],
-    settings=AgnoAPISettings(os_security_key=os.getenv("OS_SECURITY_KEY")),
+    settings=AgentOSSettings(os_security_key=os.getenv("OS_SECURITY_KEY")),
 )
 app = agent_os.get_app()
 

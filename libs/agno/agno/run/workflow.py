@@ -1,13 +1,13 @@
 from dataclasses import asdict, dataclass, field, fields
 from enum import Enum
 from time import time
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union, get_args
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Union, get_args
 
 from pydantic import BaseModel
 
 from agno.media import Audio, File, Image, Video
 from agno.run.agent import RunEvent, RunOutput, run_output_event_from_dict
-from agno.run.base import BaseRunOutputEvent, CancellationStage, RunStatus
+from agno.run.base import BaseRunOutputEvent, CancellationStage, RunErrorCause, RunStatus
 from agno.run.team import TeamRunEvent, TeamRunOutput, team_run_output_event_from_dict
 from agno.utils.log import log_warning
 from agno.utils.media import (
@@ -803,6 +803,8 @@ class WorkflowRunOutput:
     # None on runs written before the field existed and on shutdown
     # interrupts: consumers treat None as unknown.
     cancellation_stage: Optional[CancellationStage] = None
+    # For an ERROR run that AgentOS failed, why (see RunErrorCause). None when the run failed by itself.
+    error_cause: Optional[RunErrorCause] = None
 
     # Unified HITL requirements to continue a paused workflow
     # Handles all HITL types: confirmation, user input, and route selection
@@ -817,6 +819,73 @@ class WorkflowRunOutput:
 
     # Kind of pause currently active: "step" or "executor". None when not paused.
     pause_kind: Optional[Union[PauseKind, str]] = None
+
+    @property
+    def failed_steps(self) -> List[StepOutput]:
+        """Explicit failures in the returned step tree, including tolerated failures.
+
+        Report the failing children instead of repeating their aggregate container.
+        Pauses and missing success flags are not evidence of failure.
+        """
+        failures: List[StepOutput] = []
+
+        def visit(step: StepOutput) -> None:
+            before = len(failures)
+            for child in step.steps or ():
+                visit(child)
+            if len(failures) == before and step.explicit_success is False and step.is_paused is not True:
+                failures.append(step)
+
+        for result in self.step_results or ():
+            if isinstance(result, list):
+                for step in result:
+                    visit(step)
+            else:
+                visit(result)
+        return failures
+
+    def raise_for_status(self, *, check_steps: bool = True, expected_steps: Optional[Sequence[str]] = None) -> None:
+        """Raise RunStatusError unless the workflow completed successfully.
+
+        By default, explicitly failed steps anywhere in the result tree also fail
+        the check. Set check_steps=False to skip only that recursive scan.
+
+        If supplied, expected_steps must match the top-level names in order, with
+        explicit success for each step. A Condition that skips its steps still
+        reports success. Nested groups are never flattened. An
+        empty sequence requires no returned steps, including when results are omitted.
+        Passing a bare string or a sequence containing non-strings raises TypeError.
+        """
+        failures = self.failed_steps if check_steps else []
+        unsuccessful = self.status != RunStatus.completed or bool(failures)
+        detail = None
+        if expected_steps is not None:
+            if (
+                isinstance(expected_steps, (str, bytes, bytearray))
+                or not isinstance(expected_steps, Sequence)
+                or not all(isinstance(name, str) for name in expected_steps)
+            ):
+                raise TypeError("expected_steps must be a sequence of step names")
+
+            expected = list(expected_steps)
+            actual: List[Any] = []
+            unconfirmed = []
+            for result in self.step_results or ():
+                if isinstance(result, list):
+                    actual.append([step.step_name for step in result])
+                else:
+                    actual.append(result.step_name)
+                    if result.explicit_success is not True:
+                        unconfirmed.append(result.step_name)
+            if unsuccessful or actual != expected or unconfirmed:
+                detail = f"Expected top-level steps {expected!r}, got {actual!r}"
+                if unconfirmed:
+                    detail += f". No explicit success for {unconfirmed!r}"
+
+        if unsuccessful or detail:
+            from agno.exceptions import RunStatusError
+
+            raise RunStatusError(self, failures, detail=detail)
 
     @property
     def is_paused(self) -> bool:
@@ -917,6 +986,9 @@ class WorkflowRunOutput:
         if self.cancellation_stage is not None:
             _dict["cancellation_stage"] = getattr(self.cancellation_stage, "value", self.cancellation_stage)
 
+        if self.error_cause is not None:
+            _dict["error_cause"] = getattr(self.error_cause, "value", self.error_cause)
+
         if self.pause_kind is not None:
             # Local import to avoid circular import at module load
             from agno.workflow.types import PauseKind as _PauseKind
@@ -1014,8 +1086,10 @@ class WorkflowRunOutput:
         parsed_step_results: List[Union[StepOutput, List[StepOutput]]] = []
         if step_results:
             for step_output_dict in step_results:
-                # Reconstruct StepOutput from dict
-                parsed_step_results.append(StepOutput.from_dict(step_output_dict))
+                if isinstance(step_output_dict, list):
+                    parsed_step_results.append([StepOutput.from_dict(item) for item in step_output_dict])
+                else:
+                    parsed_step_results.append(StepOutput.from_dict(step_output_dict))
 
         # Parse step_executor_runs
         step_executor_runs_data = data.pop("step_executor_runs", [])
@@ -1112,6 +1186,8 @@ class WorkflowRunOutput:
 
         if "cancellation_stage" in data:
             data["cancellation_stage"] = CancellationStage.coerce(data["cancellation_stage"])
+        if "error_cause" in data:
+            data["error_cause"] = RunErrorCause.coerce(data["error_cause"])
         # Stored runs carry the status as its string value; readers expect the enum, so a value
         # that is not one of ours is left as is rather than rejected.
         if isinstance(data.get("status"), str):

@@ -332,6 +332,28 @@ async def test_uncertain_commands_stop_compute_and_are_never_resent(no_sleep):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "reply, stderr, said, not_said",
+    [
+        ({"exitCode": 137, "status": "COMPLETED"}, "", "exit code 137 and left no message", "timed out"),
+        ({"status": "COMPLETED"}, "", "AgentCore did not provide an exit code", "exit code -1"),
+        ({"exitCode": -1, "status": "COMPLETED"}, "", "exit code -1 and left no message", "did not provide"),
+        ({"exitCode": -1, "status": "TIMED_OUT"}, "", "command transport timed out", "exit code"),
+        ({"exitCode": 2, "status": "COMPLETED"}, "runner: no such file\n", "runner: no such file", "left no message"),
+    ],
+)
+async def test_a_failed_command_says_how_it_ended(reply, stderr, said, not_said):
+    value = sandbox()
+    handle = await value.acreate("s")
+    value._data.command_reply = reply
+    value._data.command_stderr = stderr
+    with pytest.raises(SandboxError, match="transport failed") as raised:
+        await value.aexec(handle, ["true"])
+    assert said in str(raised.value) and not_said not in str(raised.value)
+    assert value._data.stops == [handle.provider_ref]
+
+
+@pytest.mark.asyncio
 async def test_rpc_failures_never_touch_the_claimed_computer():
     value = sandbox()
     handle = await value.acreate("s")
@@ -885,3 +907,25 @@ async def test_a_repeated_claim_racing_a_restore_never_fails_the_computer(comput
     monkeypatch.setattr(server, "_lifecycle", racing)
     assert await transfer.arestore(replacement, reference) == {"turn": 1}
     assert raced and not server._marked(server._FAILED)
+
+
+@pytest.mark.asyncio
+async def test_files_too_big_to_save_are_reported_as_the_files_and_not_as_a_failure(computer, tmp_path):
+    """The limit is met inside the computer. The host must learn it is the files, so the turn keeps its answer."""
+    from agno.sandbox.checkpoint import CheckpointArchive, CheckpointContentError, CheckpointLimits
+
+    handle = await computer.sandbox.acreate("s")
+    computer.workspace.mkdir(parents=True, exist_ok=True)
+    (computer.workspace / "big.bin").write_bytes(os.urandom(400_000))
+    transfer = AgentCoreCheckpointTransfer(
+        computer.sandbox,
+        FileCheckpointStore(tmp_path / "store"),
+        archive=CheckpointArchive(CheckpointLimits(max_bytes=100_000)),
+    )
+    with pytest.raises(CheckpointContentError) as caught:
+        await transfer.acapture(handle, state={})
+    assert "over the limit of" in str(caught.value) and "that can be saved" in str(caught.value)
+    assert "refused" not in str(caught.value) and "Traceback" not in str(caught.value)
+    # Other refusals are not turned into this one.
+    (computer.workspace / "big.bin").unlink()
+    assert await transfer.acapture(handle, state={})

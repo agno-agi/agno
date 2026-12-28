@@ -37,15 +37,20 @@ def validate_request(request: Dict[str, Any]) -> None:
         "codex_bin",
     } & set(request.get("config", {})):
         raise ValueError("Runtime owns database, workspace, identity, process environment and retry configuration")
-    if "repository" in request:
+    if "repository" in request or "repositories" in request:
         raise ValueError("repository is agent configuration; set agent.repository=Repository(...)")
-    if "repository" in request.get("config", {}):
-        from agno.sandbox.repository import validate_repository
+    from agno.sandbox.repository import validate_repositories, validate_repository, validate_repository_override
 
-        validate_repository(request["config"]["repository"])
-    from agno.sandbox.repository import validate_repository_override
-
-    validate_repository_override(request.get("metadata"), request.get("config", {}).get("repository"))
+    config = request.get("config", {})
+    first = config.get("repository")
+    if "repository" in config:
+        validate_repository(first)
+        if "repositories" in config:
+            raise ValueError("Runtime takes one repository or a list of repositories, not both")
+    elif "repositories" in config:
+        listed = validate_repositories(config["repositories"])
+        first = listed[0] if listed else None
+    validate_repository_override(request.get("metadata"), first)
     from agno.sandbox.media import validate_media
 
     validate_media(request.get("media", []))

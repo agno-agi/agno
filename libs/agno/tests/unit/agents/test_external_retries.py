@@ -493,3 +493,22 @@ async def test_reclaim_defers_execution_when_the_classification_cannot_be_read(t
         await reclaiming.stop()
     job = await store.get_job(run_id)
     assert job["attempt"] == 3 and len(agent.attempts) == 1
+
+
+@dataclass
+class SilentAgent(BaseExternalAgent):
+    """An adapter whose framework can end a turn with nothing to show, such as a graph that calls no model."""
+
+    async def _arun_adapter(self, input: Any, **kwargs: Any) -> str:
+        return ""
+
+    async def _arun_adapter_stream(self, input: Any, **kwargs: Any):
+        return
+        yield
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_an_empty_turn_is_completed_for_an_adapter_that_does_not_report_all_output(stream):
+    agent = SilentAgent(id="silent")
+    run = _stream(agent)[-1] if stream else agent.run("go")
+    assert (run.status, run.content) == (RunStatus.completed, "")

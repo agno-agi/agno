@@ -162,10 +162,20 @@ class TestSurface:
 class TestInstructions:
     def test_static_call_without_instance(self):
         text = FileSystem.instructions()
-        assert text.startswith("You have your own private, durable filesystem")
+        assert "across sessions and runs" in text
+        assert "private" not in text
         assert "Never store secrets, passwords, or API keys." in text
         assert "replace_lines" in text
         assert "move_file" in text and "archive/" in text
+
+    @pytest.mark.parametrize(
+        ("namespace", "user_scoped", "shared"),
+        [("notes", False, True), ("notes", True, False), ("notes/{user_id}", False, False)],
+    )
+    def test_explicitly_shared_notes_identify_their_scope(self, local_backend, namespace, user_scoped, shared):
+        fs = FileSystem(local_backend, namespace=namespace, user_scoped=user_scoped)
+        assert ("share its files" in fs.tools().instructions) == shared
+        assert ("share its files" in fs.tools(read_only=True).instructions) == shared
 
     def test_read_only_variant_names_no_write_tool(self, fs):
         text = FileSystem.instructions(read_only=True)
@@ -730,6 +740,38 @@ class TestConcurrentEditsInOneTurn:
 
         content = fs.read("notes/log.md")
         assert "REPLACED" in content and "appended" in content
+
+    @pytest.mark.asyncio
+    async def test_two_toolkits_from_one_filesystem_edit_one_note_in_turn(self, tmp_path) -> None:
+        """Super Agent's notes toolkit and an agent's toolkit are two toolkits of one FileSystem.
+        The write locks are kept on the FileSystem, so both edits land."""
+        import asyncio
+
+        from agno.db.sqlite import SqliteDb
+        from agno.fs import FileSystem
+
+        fs = FileSystem(SqliteDb(db_file=str(tmp_path / "s.db")), namespace="shared-notes", user_scoped=False)
+        first, second = fs.tools(), fs.tools(name="notes")
+        assert first is not second and first._write_locks is second._write_locks is fs._write_locks
+        for _ in range(3):
+            fs.write("radar.md", "line one\nline two\nline three\n")
+            results = await asyncio.gather(
+                first.areplace_lines("radar.md", 1, 1, "EDIT ONE"),
+                second.areplace_lines("radar.md", 3, 3, "EDIT THREE"),
+            )
+            assert not [result for result in results if result.startswith("Error")]
+            assert fs.read("radar.md") == "EDIT ONE\nline two\nEDIT THREE\n"
+
+    @pytest.mark.asyncio
+    async def test_filesystems_declared_apart_do_not_share_locks(self, tmp_path) -> None:
+        from agno.db.sqlite import SqliteDb
+        from agno.fs import FileSystem
+
+        db = SqliteDb(db_file=str(tmp_path / "t.db"))
+        one = FileSystem(db, namespace="shared-notes", user_scoped=False)
+        other = FileSystem(db, namespace="shared-notes", user_scoped=False)
+        # Two objects on one namespace are two sets of locks: the guard is per FileSystem object.
+        assert one.tools()._write_locks is not other.tools()._write_locks
 
 
 class TestToolkitName:

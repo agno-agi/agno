@@ -849,7 +849,8 @@ async def test_request_state_repository_override_reaches_runtime(service, tmp_pa
         await agent.sandbox.checkpoints.arestore(
             CheckpointRef(**later.json()["metadata"]["sandbox"]["checkpoint"]), saved
         )
-        assert json.loads((saved / "native/repository.json").read_text()) == pin
+        (entry,) = json.loads((saved / "native/repositories.json").read_text())["repositories"]
+        assert {key: entry[key] for key in ("url", "branch", "commit")} == pin
         count = len(handles)
         metadata = {"repository": {"url": "https://github.com/other/repo", "commit": commit}}
         refused = await client.post("/agents/coder/runs", data={**payload, "session_id": "new-session"})

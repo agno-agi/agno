@@ -58,6 +58,8 @@ def ws_env(monkeypatch):
 
     stream = InMemoryEventStream(events_buffer=EventsBuffer(), subscriber_manager=SSESubscriberManager())
     monkeypatch.setattr(ws_router, "get_event_stream", lambda: stream)
+    # The accept registers the run through the accessor itself, not the router's name for it
+    monkeypatch.setattr("agno.os.event_streams.get_event_stream", lambda: stream)
     tail_entries: List[str] = []
     original_tail = stream.tail
 
@@ -74,7 +76,7 @@ def ws_env(monkeypatch):
         return None
 
     # The run-row prepare is the session store's concern, not the socket's
-    monkeypatch.setattr(ws_router, "aprepare_accepted_or_abort", no_prepare)
+    monkeypatch.setattr("agno.os.job_queue.aprepare_accepted_or_abort", no_prepare)
     queue_worker = SimpleNamespace(store=InMemoryQueueStore(), config=QueueConfig(durable=True))
     ws = FakeWebSocket(SimpleNamespace(queue_worker=queue_worker))
     os_stub = SimpleNamespace(workflows=[workflow], db=None, registry=None)

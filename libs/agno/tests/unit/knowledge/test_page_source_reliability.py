@@ -68,6 +68,109 @@ def test_unsafe_or_cancelled_fetch_does_not_retry(monkeypatch, mode):
     assert len(seen) == 1
 
 
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "- [Tools](#)",
+        "- Tools](tools.md)",
+        "- Tools](tools.md): See also [Agent](agent.md).",
+        "- ",
+        "1. [Tools](tools.md)",
+        "[Tools](tools.md)",
+        "- **[Tools](tools.md)**",
+        "- https://docs.example.com/tools.md",
+        "- <https://docs.example.com/tools.md>",
+        "- https://docs.example.com/tools.md: Tools",
+        "- <https://docs.example.com/tools.md> Tools",
+        "- https://docs.example.com/tools.md - Tools",
+        "- **https://docs.example.com/tools.md**: Tools",
+        "- `https://docs.example.com/tools.md`: Tools",
+    ],
+)
+def test_unresolved_links_in_a_nested_index_prevent_pruning(monkeypatch, entry):
+    root = "https://docs.example.com"
+    site = {
+        root + "/llms.txt": "- [Reference](/_llms/reference.md)",
+        root + "/_llms/reference.md": "- [Agent](/agent.md)\n" + entry,
+    }
+    monkeypatch.setattr(PageSource, "fetch", lambda self, url, max_bytes: site[url])
+    source = PageSource(root + "/llms.txt", None, WorkBudget(5))
+    assert set(source.discover()) == {"/agent.md"}
+    assert not source.complete
+
+
+def test_discovery_allows_descriptive_prose_and_plain_lists(monkeypatch):
+    index = (
+        "# Docs\n\n- Unlinked note\n1. Prerequisite\n"
+        "## Root URL\nConsole (requires login)\n\nhttps://console.example.com\n\n"
+        "- For tutorials, use [Docker Learn](https://docs.docker.com/learn/).\n"
+        "- See [one](/one) and [two](/two).\n"
+        "- **Note**: see https://docs.example.com/status for uptime.\n"
+        "1. Read [the guide](/guide) before you start.\n\n## Guides\n- [Agent](/agent.md): A guide"
+    )
+    monkeypatch.setattr(PageSource, "fetch", lambda *args: index)
+    source = PageSource("https://docs.example.com/llms.txt", None, WorkBudget(5))
+    assert set(source.discover()) == {"/agent.md"}
+    assert source.complete and source.issues == []
+
+
+def test_incomplete_discovery_reports_offending_lines_and_links(monkeypatch):
+    index = "# Docs\n\n- [Agent](/agent.md)\n- https://docs.example.com/tools.md: Tools\n- [Off](https://other.example/x.md)"
+    monkeypatch.setattr(PageSource, "fetch", lambda *args: index)
+    source = PageSource("https://docs.example.com/llms.txt", None, WorkBudget(5))
+    assert set(source.discover()) == {"/agent.md"}
+    assert not source.complete
+    assert source.issues == [
+        "https://docs.example.com/llms.txt line 4: unsupported entry",
+        "https://docs.example.com/llms.txt: https://other.example/x.md rejected (invalid_source_destination)",
+    ]
+
+
+def test_discovery_issues_redact_secrets_bound_length_and_count_all(monkeypatch):
+    long_path = "a" * 500
+    index = "\n".join(
+        [
+            "- [Agent](/agent.md)",
+            "- https://docs.example.com/t.md?token=LINESECRET: Tools",
+            "- [Signed](https://docs.example.com/x.md?sig=QUERYSECRET)",
+            "- [Creds](https://user:PASSSECRET@other.example/y.md)",
+            f"- [Long](https://other.example/{long_path}.md)",
+        ]
+        + [f"- [Off {n}](https://other.example/{n}.md)" for n in range(25)]
+    )
+    monkeypatch.setattr(PageSource, "fetch", lambda *args: index)
+    source = PageSource("https://docs.example.com/llms.txt", None, WorkBudget(5))
+    assert set(source.discover()) == {"/agent.md"}
+    logged = "; ".join(source.issues)
+    assert "SECRET" not in logged and "?<redacted>" in logged and "<redacted><redacted>" not in logged
+    assert long_path not in logged and all(len(issue) <= 1003 for issue in source.issues)
+    assert len(source.issues) == 20 and source.issue_count == 29
+
+
+def test_discovery_issues_omit_raw_malformed_entries(monkeypatch):
+    index = "\n".join(
+        [
+            "- [Agent](/agent.md)",
+            "- [Signed]( /draft.md?token=SECRET1",
+            "- Tools](tools.md?sig=SECRET2)",
+            "- [Ang](</y.md?token=SECRET3>",
+            "1. [Ref](../ref.md#access_token=SECRET4)",
+            "- [Gone](#)",
+        ]
+    )
+    monkeypatch.setattr(PageSource, "fetch", lambda *args: index)
+    source = PageSource("https://docs.example.com/llms.txt", None, WorkBudget(5))
+    assert set(source.discover()) == {"/agent.md"}
+    prefix = "https://docs.example.com/llms.txt line "
+    assert source.issues == [
+        prefix + "2: unsupported entry",
+        prefix + "3: unsupported entry",
+        prefix + "4: unsupported entry",
+        prefix + "5: unsupported entry",
+        prefix + "6: link without a page URL",
+    ]
+
+
 def test_duplicate_navigation_keeps_first_title(monkeypatch):
     index = "- [First](https://docs.example.com/a)\n- [Second](https://docs.example.com/a.md)\n- [Other](https://docs.example.com/b.md)"
     monkeypatch.setattr(PageSource, "fetch", lambda *a: index)

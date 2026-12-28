@@ -412,8 +412,10 @@ def _attach_routes(router: APIRouter, dbs: dict[str, list[Union[BaseDb, AsyncBas
             ),
         )
 
+    # A user id can hold slashes (a URL-shaped id from a sign-in provider). The server decodes %2F
+    # before it picks a route, so the parameter takes the rest of the path.
     @router.delete(
-        "/learnings/users/{user_id}",
+        "/learnings/users/{user_id:path}",
         status_code=204,
         operation_id="delete_learning_user",
         summary="Delete Learning User",
@@ -458,8 +460,11 @@ def _attach_routes(router: APIRouter, dbs: dict[str, list[Union[BaseDb, AsyncBas
             # Don't report a destructive bulk delete as a success (204) when it failed.
             raise HTTPException(status_code=500, detail=f"Failed to delete user learnings: {e}")
 
+    # A learning id can embed its owner's user id (user_profile_<user_id>), so it can hold slashes
+    # too. These routes are declared after /learnings/users and /learnings/users/{user_id}, which
+    # keeps those two ahead of the path parameter.
     @router.get(
-        "/learnings/{learning_id}",
+        "/learnings/{learning_id:path}",
         response_model=LearningResponse,
         operation_id="get_learning",
         summary="Get Learning",
@@ -477,7 +482,7 @@ def _attach_routes(router: APIRouter, dbs: dict[str, list[Union[BaseDb, AsyncBas
         return LearningResponse.model_validate(record)
 
     @router.patch(
-        "/learnings/{learning_id}",
+        "/learnings/{learning_id:path}",
         response_model=LearningResponse,
         operation_id="update_learning",
         summary="Update Learning",
@@ -538,7 +543,7 @@ def _attach_routes(router: APIRouter, dbs: dict[str, list[Union[BaseDb, AsyncBas
         return LearningResponse.model_validate(updated)
 
     @router.delete(
-        "/learnings/{learning_id}",
+        "/learnings/{learning_id:path}",
         status_code=204,
         operation_id="delete_learning",
         summary="Delete Learning",

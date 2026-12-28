@@ -97,6 +97,10 @@ class SandboxCoordinator:
         self.retain_checkpoints = _retention(retain_checkpoints)
         # Agents whose sessions this coordinator cleans up when they are deleted.
         self.agent_ids: Set[str] = set()
+        # By agent id: what writes that agent's login into its computer before a turn (ainstall)
+        # and saves the refreshed copy before the computer is checkpointed or removed (acollect).
+        # A login is never part of a request, a checkpoint or a stored record.
+        self.logins: Dict[str, Any] = {}
 
     async def arun(
         self,
@@ -177,10 +181,15 @@ class SandboxCoordinator:
             files=files,
         )
 
-    async def _stop(self, lease: SandboxLease, *, status: str, reason: str, retryable: bool = False) -> Dict[str, Any]:
-        state = await self.store.abegin_stop(lease, status=status, reason=reason, retryable=retryable)
+    async def _stop(
+        self, lease: SandboxLease, *, status: str, reason: str, retryable: bool = False, unsaved: bool = False
+    ) -> Dict[str, Any]:
+        state = await self.store.abegin_stop(lease, status=status, reason=reason, retryable=retryable, unsaved=unsaved)
         if state.record.get("computer") is not None:
             handle = SandboxHandle(**state.record["computer"])
+            login = self.logins.get(lease.agent_id)
+            if login is not None:
+                await login.acollect(self.provider, handle)
             # The persisted stopping phase forbids every subsequent owner from
             # restarting execution on this immutable generation.
             await self.provider.adestroy(handle)
@@ -200,6 +209,8 @@ class SandboxCoordinator:
         status: str,
         reason: str,
         cancellation_stage: Optional[str] = None,
+        error_cause: Optional[str] = None,
+        content: Optional[str] = None,
         env: Optional[Mapping[str, str]] = None,
     ) -> Any:
         """Fence a queue terminal path and retire the run's compute before its ticket settles."""
@@ -214,6 +225,8 @@ class SandboxCoordinator:
             status=status,
             reason=reason,
             cancellation_stage=cancellation_stage,
+            error_cause=error_cause,
+            content=content,
         )
         if not hasattr(state, "lease"):
             return state
@@ -546,6 +559,7 @@ class SandboxCoordinator:
                             record["computer"] = asdict(orphan)
                     record.update(
                         phase="stopping",
+                        stop_unsaved=False,
                         stop_status="CANCELLED",
                         stop_reason="Run cancelled",
                         computer_stopped=record.get("computer") is None,
@@ -571,6 +585,7 @@ class SandboxCoordinator:
                     held = ", ".join(sorted(name for name, key in NATIVE_SESSION_KEYS.items() if key in native))
                     record.update(
                         phase="stopping",
+                        stop_unsaved=False,
                         stop_status="ERROR",
                         stop_reason=f"This session's conversation belongs to {held}; it cannot continue with {sdk}",
                         computer_stopped=record.get("computer") is None,
@@ -651,6 +666,9 @@ class SandboxCoordinator:
                         return
                     execution = RuntimeExecution(handle, state.record["execution_id"], run_id)
                     try:
+                        login = self.logins.get(agent_id)
+                        if login is not None:
+                            await login.ainstall(self.provider, handle)
                         # Identical execution identity/request reconciles a lost start acknowledgement.
                         await self.client.astart(
                             handle,
@@ -742,10 +760,15 @@ class SandboxCoordinator:
                     )
                 elif state.record["result"]["run"]["status"] != "COMPLETED":
                     result = state.record["result"]["run"]
+                    reason = str(result.get("content", "Execution failed"))
+                    # The runtime adds this when the kernel killed processes for memory during the turn.
+                    note = state.record["result"].get("memory_note")
+                    if isinstance(note, str) and note:
+                        reason = f"{reason.rstrip('. ')}. {note}"
                     committed = await self._stop(
                         lease,
                         status=result["status"],
-                        reason=str(result.get("content", "Execution failed"))[:8192],
+                        reason=reason[:8192],
                         retryable=not config.get("_native_hitl", False)
                         and (result.get("metadata") or {}).get("retryable") is not False,
                     )
@@ -829,7 +852,13 @@ class SandboxCoordinator:
 
             async def missing(record: Dict[str, Any]) -> Dict[str, Any]:
                 # No retry can bring the object back; stop the turn instead of failing every attempt.
-                record.update(phase="stopping", stop_status="ERROR", stop_reason=_CHECKPOINT_MISSING, restoring=None)
+                record.update(
+                    phase="stopping",
+                    stop_unsaved=False,
+                    stop_status="ERROR",
+                    stop_reason=_CHECKPOINT_MISSING,
+                    restoring=None,
+                )
                 return record
 
             return await self.store._aoperation(lease, missing)
@@ -943,6 +972,9 @@ class SandboxCoordinator:
                 execution_id=record["execution_id"],
                 generation=record["generation"],
             )
+            login = self.logins.get(lease.agent_id)
+            if login is not None:
+                await login.acollect(self.provider, handle)
             # A digest, not the result: the manifest is capped at the runtime's own result limit.
             digest = hashlib.sha256(
                 json.dumps(record["result"], sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
@@ -952,14 +984,9 @@ class SandboxCoordinator:
                 reference = await self.transfer.acapture(handle, state={"binding": identity, "result_sha256": digest})
             except CheckpointContentError as error:
                 # Capturing the same files again fails the same way; a retry would only keep the session busy.
-                return await self._stop(
-                    lease,
-                    status="ERROR",
-                    reason=(
-                        "Completed turn's files cannot be checkpointed, so they were discarded and the session "
-                        f"continues from the previous checkpoint: {error}"
-                    )[:8192],
-                )
+                # The turn itself completed, so its answer is published with the reason its files were not
+                # saved, and the session continues from the previous checkpoint.
+                return await self._stop(lease, status="ERROR", reason=str(error)[:8192], unsaved=True)
             await self.transfer.store.averify(reference)
             state = await self.store.astage_checkpoint(lease, reference, identity=identity)
         await self.transfer.store.averify(CheckpointRef(**state.record["staged_checkpoint"]))

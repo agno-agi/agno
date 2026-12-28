@@ -3326,6 +3326,39 @@ def test_restoring_decisions_undoes_the_whole_merge():
     assert not any(r.is_resolved() for r in stored)
 
 
+def test_restoring_decisions_undoes_a_declined_form():
+    """A declined form is merged as a rejected confirmation, which rewrites its pause flags. A refusal
+    after the payload bound must put the form back, or a retry finds a confirmation instead of the form."""
+    from agno.team._run import _apply_requirements_payload, _restore_requirement_decisions
+
+    stored = _mixed_requirements()[:2]
+    run_response = TeamRunOutput(
+        run_id="run-1",
+        session_id="session-1",
+        requirements=stored,
+        tools=[r.tool_execution for r in stored],
+    )
+    before = [r.to_dict() for r in stored]
+
+    payload = [RunRequirement.from_dict(d) for d in before]
+    payload[0].confirm()
+    # The form is declined, as AgentOS sends a declined form: a rejected confirmation
+    payload[1].tool_execution.confirmed = False
+    payload[1].tool_execution.confirmation_note = "not now"
+
+    _, _, decisions = _apply_requirements_payload(run_response, payload)
+
+    # The decline landed: the form is now a rejected confirmation
+    declined = stored[1].tool_execution
+    assert declined.confirmed is False and declined.requires_confirmation and not declined.requires_user_input
+
+    # The approval gate refuses the continue after the payload bound
+    _restore_requirement_decisions(decisions)
+
+    assert [r.to_dict() for r in stored] == before, "the snapshot must cover the flags a decline rewrites"
+    assert stored[1].needs_user_input and not stored[1].needs_confirmation
+
+
 # ---------------------------------------------------------------------------
 # Round 10: conflicting identities, prefilled input, merge rollback, retry
 # member phase, storage owning path

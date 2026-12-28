@@ -85,6 +85,11 @@ def take_local_run_options(
     A RunContext cannot cross the wire, so its dependencies, metadata and knowledge filters fill
     the ones the caller left unset, as they would for a local run. Returns those three values.
     """
+    from agno.tools._mocks import active_mocks
+
+    mocks = active_mocks.get()
+    if mocks is not None:
+        mocks.reject("Cannot propagate evaluation tool mocks to a remote run")
     kwargs.pop("background_tasks", None)
     kwargs.pop("debug_mode", None)
     run_context = kwargs.pop("run_context", None)
@@ -300,6 +305,15 @@ class RemoteDb:
 
     async def create_eval_run(self, **kwargs: Any) -> Optional["EvalSchema"]:
         return await self.client.run_eval(**kwargs)
+
+    async def run_eval_suite(self, suite_id: str, **kwargs: Any) -> "EvalSchema":
+        return await self.client.run_eval_suite(suite_id, **kwargs)
+
+    async def run_eval_suite_from_body(self, **kwargs: Any) -> "EvalSchema":
+        return await self.client.run_eval_suite_from_body(**kwargs)
+
+    async def cancel_eval_run(self, eval_run_id: str, **kwargs: Any) -> None:
+        return await self.client.cancel_eval_run(eval_run_id, **kwargs)
 
     # METRICS
     async def get_metrics(

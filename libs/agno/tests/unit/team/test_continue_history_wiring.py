@@ -121,7 +121,15 @@ def _fake_get_continue_run_messages(captured: dict):
 
 
 def _fake_aget_continue_run_messages(captured: dict):
-    async def fake(team, input, session=None, add_history_to_context=None, run_context=None, run_response=None):
+    async def fake(
+        team,
+        input,
+        session=None,
+        add_history_to_context=None,
+        run_context=None,
+        run_response=None,
+        context_resolution=None,
+    ):
         captured["run_id"] = run_response.run_id if run_response is not None else None
         raise _StoppedAtMessageBuilder()
 
@@ -164,6 +172,8 @@ def _patch_sync_dispatch(monkeypatch: pytest.MonkeyPatch, team_session: TeamSess
             dependencies=None,
             knowledge_filters=None,
             metadata=None,
+            add_history_to_context=team.add_history_to_context,
+            output_schema=None,
         ),
     )
     monkeypatch.setattr(_response, "get_response_format", lambda team, run_context=None: None)

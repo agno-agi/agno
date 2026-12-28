@@ -10,7 +10,8 @@ connection is long-lived and is_alive() can report liveness.
 "auto" negotiates the newest era both sides support. The 2026-07-28 era is
 sessionless -- requests are self-contained, so any replica behind a load
 balancer can serve them. Keep "legacy" for a server that gates access on
-initialize, holds per-session state, or elicits input mid-tool.
+initialize, holds per-session state, or pushes elicitation/create during an
+open call. Elicitation through InputRequiredResult works on "auto".
 """
 
 import asyncio

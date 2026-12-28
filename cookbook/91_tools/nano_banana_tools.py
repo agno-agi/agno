@@ -9,6 +9,7 @@ Usage:
 from pathlib import Path
 
 from agno.agent import Agent
+from agno.media import Image
 from agno.tools.nano_banana import NanoBananaTools
 
 # ---------------------------------------------------------------------------
@@ -39,6 +40,13 @@ widescreen_agent = Agent(
     name="Widescreen NanoBanana Generator",
 )
 
+# Example 4: Reference images attached to the run are passed to the tool automatically
+editor_agent = Agent(
+    tools=[NanoBananaTools()],
+    instructions="When the user attaches an image, use it as the reference for the generated image.",
+    name="NanoBanana Image Editor",
+)
+
 # Test basic generation
 
 # ---------------------------------------------------------------------------
@@ -63,3 +71,18 @@ if __name__ == "__main__":
             f.write(response.images[0].content)
 
         print(f"Image was succesfully generated and saved to: {output_path}")
+
+    # Recreate a reference image in a new style
+    edit_response = editor_agent.run(
+        "Recreate this scene entirely out of bananas, keeping the same composition.",
+        images=[
+            Image(url="https://agno-public.s3.amazonaws.com/images/krakow_mariacki.jpg")
+        ],
+    )
+
+    if edit_response.images and edit_response.images[0].content:
+        edit_path = Path("banana_scene.png")
+        with open(edit_path, "wb") as f:
+            f.write(edit_response.images[0].content)
+
+        print(f"Edited image saved to: {edit_path}")

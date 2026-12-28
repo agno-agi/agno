@@ -1,15 +1,13 @@
 """Durable submission for sandboxed agents in every HTTP response mode."""
 
 import asyncio
-import contextlib
 import json
 from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from agno.db.schemas.jobs import QueuedJob
-from agno.os.job_queue import _new_queued_run_id, aenqueue_ticket, aprepare_accepted_or_abort, normalize_idempotency_key
+from agno.os.job_queue import _new_queued_run_id, aaccept_queued_run, normalize_idempotency_key
 from agno.sandbox.base import SandboxError
 
 
@@ -66,25 +64,29 @@ async def enqueue_sandbox_run(
         # the sandbox binding pins the session to one agent and one user for good, so the store would
         # refuse this turn as a lost lease after the ticket exists. Answer as that rule does.
         raise HTTPException(status_code=404, detail="Session not found")
-    job = QueuedJob(
-        id=run_id,
-        component_type="agent",
-        component_id=agent.get_id(),
+    result = await aaccept_queued_run(
+        worker,
+        agent,
+        "agent",
+        agent.get_id(),
+        run_id=run_id,
         session_id=session_id,
         user_id=user_id,
         payload=payload,
-        max_attempts=worker.config.max_attempts,
-        deployment_id=worker.config.deployment_id,
         idempotency_key=normalize_idempotency_key(idempotency_key),
-    ).to_dict()
-    accepted = await aenqueue_ticket(worker, job, agent)
-    if accepted["reason"] == "queue_full":
+        media=options.get("media"),
+    )
+    if result["reason"] == "queue_full":
         raise HTTPException(status_code=429, detail="Job queue is full")
-    if accepted["reason"] == "duplicate":
-        existing = accepted.get("job")
-        if existing is None or any(
-            existing.get(key) != job.get(key) for key in ("component_type", "component_id", "user_id", "session_id")
-        ):
+    if result["reason"] == "duplicate":
+        existing = result.get("job")
+        submitted = {
+            "component_type": "agent",
+            "component_id": agent.get_id(),
+            "user_id": user_id,
+            "session_id": session_id,
+        }
+        if existing is None or any(existing.get(key) != value for key, value in submitted.items()):
             raise HTTPException(status_code=409, detail="Idempotency-Key belongs to a different submission scope")
         # The store stamps its own fields (such as session_seq) onto the payload; compare what was submitted.
         # The scope's effective version moves with publishes, so only the caller's explicit pin is compared.
@@ -94,18 +96,7 @@ async def enqueue_sandbox_run(
         } or (stored.get("scope") or {}).get("pinned") != (scope or {}).get("pinned"):
             raise HTTPException(status_code=409, detail="Idempotency-Key already has different input or options")
         return existing
-    from agno.os.event_streams import get_event_stream
-    from agno.run.base import RunStatus
-
-    with contextlib.suppress(Exception):
-        # Fail-open: the queue row is already committed - a Redis blip
-        # must not fail an accepted submission (tails degrade gracefully)
-        await get_event_stream().register_run(job["id"], RunStatus.pending)
-    media = options.get("media")
-    await aprepare_accepted_or_abort(
-        worker, agent, "agent", job["id"], session_id, user_id, input, **({"media": media} if media else {})
-    )
-    return job
+    return result["job"]
 
 
 def _check_rebuild(agent: Any, rebuilt: Any) -> None:

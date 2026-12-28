@@ -1,5 +1,6 @@
 import asyncio
 import json
+from os import getenv
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from fastapi import (
@@ -36,17 +37,25 @@ from agno.os.routers.workflows.router import (
 )
 from agno.os.schema import (
     AgentSummaryResponse,
+    AuditStatus,
+    AuthorizationReport,
     BadRequestResponse,
     ConfigResponse,
+    FeatureStatus,
     InfoResponse,
     InterfaceResponse,
     InternalServerErrorResponse,
+    KnowledgeReport,
     McpInfo,
+    MediaStorageStatus,
     Model,
     NotFoundResponse,
+    PublicStatus,
     QueueCapabilities,
     TeamSummaryResponse,
+    TracesReport,
     UnauthenticatedResponse,
+    UserDirectoryStatus,
     ValidationErrorResponse,
     WorkflowSummaryResponse,
     _extract_model,
@@ -107,7 +116,9 @@ def get_base_router(
             "- Available models and databases\n"
             "- Registered agents, teams, and workflows\n"
             "- Chat, session, memory, knowledge, and evaluation configurations\n"
-            "- Available interfaces and their routes"
+            "- Available interfaces and their routes\n"
+            "- How requests are authenticated and authorized (detail for administrators only)\n"
+            "- Which optional features are running"
         ),
         responses={
             200: {
@@ -178,7 +189,10 @@ def get_base_router(
             }
         },
     )
-    async def config(request: Request) -> ConfigResponse:
+    async def config(request: Request, response: Response) -> ConfigResponse:
+        # The component lists and the authorization detail both depend on who is asking.
+        response.headers["Vary"] = "Authorization"
+        is_admin = await _caller_is_admin(os, request)
         agents_in_scope = _listed(os.agents)
         teams_in_scope = list(os.teams or [])
         workflows_in_scope = list(os.workflows or [])
@@ -203,6 +217,7 @@ def get_base_router(
 
         return ConfigResponse(
             os_id=os.id or "Unnamed OS",
+            name=os.name,
             description=os.description,
             available_models=_collect_unique_models(os),
             os_database=os.db.id if os.db else None,
@@ -217,13 +232,13 @@ def get_base_router(
                 user_id=get_scoped_user_id(request) or getattr(request.state, "user_id", None),
                 agents=agents_in_scope,
             ),
-            knowledge=os._get_knowledge_config(),
+            knowledge=_knowledge_report(os),
             evals=os._get_evals_config(),
             metrics=os._get_metrics_config(),
             agents=agent_summaries,
             teams=team_summaries,
             workflows=workflow_summaries,
-            traces=os._get_traces_config(),
+            traces=TracesReport(**os._get_traces_config().model_dump(), enabled=_agno_tracing_is_active()),
             queue=QueueCapabilities(
                 durable=bool(os.queue is not None and os.queue.durable),
                 queue_per_session=bool(
@@ -235,7 +250,10 @@ def get_base_router(
                         os.queue.queue_per_session,
                     )
                 ),
+                cross_container=_cross_container(),
             ),
+            authorization=await _authorization_report(os, request, is_admin),
+            **_feature_blocks(os, request, is_admin),
             interfaces=[
                 InterfaceResponse(type=interface.type, version=interface.version, route=interface.prefix)
                 for interface in os.interfaces
@@ -243,6 +261,178 @@ def get_base_router(
         )
 
     return router
+
+
+async def _caller_is_admin(os: "AgentOS", request: Request) -> bool:
+    """Whether the caller may administer this AgentOS, by the rule the /users admin API applies:
+    everyone on an AgentOS with no authentication, the security-key holder, a token carrying the
+    admin scope where a scope plane runs, or a subject holding an admin role."""
+    from agno.os.authz.admin_router import _make_require_admin
+
+    require_admin = _make_require_admin(os._authz_role_store, auth_enabled=os._auth_configured())
+    try:
+        await require_admin(request)
+    except HTTPException:
+        return False
+    except Exception as e:
+        # The role store could not be read, so an admin role cannot be confirmed. The caller gets
+        # the report every caller gets; /config is loaded on every connect and must still answer.
+        logger.debug(f"Could not read the role store to check for an admin role: {e}")
+        return False
+    return True
+
+
+async def _authorization_report(os: "AgentOS", request: Request, is_admin: bool) -> AuthorizationReport:
+    """The /config authorization block: the mode for every caller, the detail for administrators."""
+    from agno.os.auth import _authorization_enforced, token_scopes_are_authoritative
+
+    app = request.app
+    enabled = _authorization_enforced(app)
+    report = AuthorizationReport(
+        enabled=enabled,
+        mode=get_effective_auth_mode(settings=os.settings, authorization=os.authorization, app=app),
+        user_isolation=bool(getattr(app.state, "user_isolation_enabled", False)),
+    )
+    if not is_admin:
+        return report
+
+    role_store = os._authz_role_store
+    report.managed_roles = bool(enabled and role_store is not None and role_store.roles_decide)
+    if report.managed_roles:
+        try:
+            report.default_role = await role_store.adefault_role()
+        except Exception as e:
+            # A role store that cannot be read leaves the default role out, as when none is set
+            logger.debug(f"Could not read the default role: {e}")
+    report.roles_from_token = bool(report.managed_roles and role_store.roles_claim)
+    report.token_scopes_trusted = bool(enabled and token_scopes_are_authoritative(request))
+    # The audience is checked only when a JWT is what authenticates the request and the
+    # check resolves to a value to compare against.
+    report.audience_verified = bool(
+        report.mode == "jwt"
+        and resolve_expected_audience(
+            verify_audience=bool(getattr(app.state, "jwt_verify_audience", False)),
+            audience=getattr(app.state, "jwt_audience", None),
+            os_id=getattr(app.state, "agent_os_id", None),
+        )
+    )
+    return report
+
+
+def _agno_tracing_is_active() -> bool:
+    try:
+        from agno.tracing.setup import is_agno_tracing_active
+    except ImportError:
+        return False
+    return is_agno_tracing_active()
+
+
+def _component_telemetry_flags(components: List[Any]) -> List[bool]:
+    """The telemetry flag of every local agent, team and workflow reachable from the given components.
+
+    Team members and the agents, teams and workflows inside workflow steps send their own run
+    telemetry, whatever the flag on the team or workflow that holds them.
+    """
+    from agno.agent import Agent
+    from agno.team import Team
+    from agno.workflow import Workflow
+
+    flags: List[bool] = []
+    visited: set = set()
+    pending: List[Any] = list(components)
+    while pending:
+        node = pending.pop()
+        if node is None or id(node) in visited:
+            continue
+        visited.add(id(node))
+        if isinstance(node, (Agent, Team, Workflow)):
+            flags.append(bool(node.telemetry))
+        if isinstance(node, Agent):
+            continue
+        # A team's members, a workflow's coordinator agent and step tree, a step's executor,
+        # and the branches of a step container.
+        for attr in ("members", "agent", "team", "workflow", "steps", "else_steps", "choices"):
+            child = getattr(node, attr, None)
+            if isinstance(child, (list, tuple)):
+                pending.extend(child)
+            elif child is not None:
+                pending.append(child)
+    return flags
+
+
+def _telemetry_is_on(os: "AgentOS") -> bool:
+    """AgentOS(telemetry=...) covers only the launch ping; each component sends its own run telemetry."""
+    if os.telemetry:
+        return True
+    flags = _component_telemetry_flags([*os._agents, *os._teams, *os._workflows])
+    # Components apply AGNO_TELEMETRY over their own flag each time they send.
+    env = getenv("AGNO_TELEMETRY")
+    if env is not None:
+        return bool(flags) and env.lower() == "true"
+    return any(flags)
+
+
+def _knowledge_report(os: "AgentOS") -> KnowledgeReport:
+    knowledge = os._get_knowledge_config()
+    return KnowledgeReport(**knowledge.model_dump(), enabled=bool(knowledge.knowledge_instances))
+
+
+def _cross_container() -> bool:
+    """Both transports are process-wide and a custom one wins over QueueConfig(redis=...), so read what is installed."""
+    from agno.os.event_streams import get_event_stream
+    from agno.os.event_streams.in_memory import InMemoryEventStream
+    from agno.run.cancel import get_cancellation_manager
+    from agno.run.cancellation_management.in_memory_cancellation_manager import InMemoryRunCancellationManager
+
+    return not isinstance(get_event_stream(), InMemoryEventStream) and not isinstance(
+        get_cancellation_manager(), InMemoryRunCancellationManager
+    )
+
+
+def _feature_blocks(os: "AgentOS", request: Request, is_admin: bool) -> Dict[str, Any]:
+    """The /config feature blocks without a detail block of their own. Directory, audit and public are admin-only."""
+    blocks: Dict[str, Any] = dict(
+        # The poller starts only with a database to read schedules from.
+        scheduler=FeatureStatus(enabled=bool(os._scheduler_enabled and os.db is not None)),
+        mcp=FeatureStatus(enabled=bool(os.mcp)),
+        manager=FeatureStatus(enabled=os._manager is not None),
+        media_storage=MediaStorageStatus(
+            enabled=os.media_storage is not None,
+            backend=getattr(os.media_storage, "backend_name", None),
+        ),
+        telemetry=FeatureStatus(enabled=_telemetry_is_on(os)),
+    )
+    if not is_admin:
+        return blocks
+
+    state = request.app.state
+    directory_on = getattr(state, "user_store", None) is not None
+    blocks["user_directory"] = UserDirectoryStatus(
+        enabled=directory_on,
+        auto_provision=bool(directory_on and getattr(state, "user_auto_provision", False)),
+        fail_closed=bool(directory_on and getattr(state, "user_directory_fail_closed", False)),
+    )
+    audit_sink = getattr(state, "authz_audit", None)
+    # Both audit trails are served by the /authz router, which is mounted only with managed roles.
+    role_store = os._authz_role_store
+    blocks["audit"] = AuditStatus(
+        enabled=audit_sink is not None,
+        changes_readable=bool(role_store is not None and role_store._audit_readable),
+        decisions_readable=bool(
+            role_store is not None and audit_sink is not None and hasattr(audit_sink, "read_decisions")
+        ),
+    )
+    # The policy the public middleware admits outside requests by; absent without a public surface.
+    policy = getattr(state, "public_route_policy", None)
+    selected = policy.selected if policy is not None else {}
+    blocks["public"] = PublicStatus(
+        enabled=policy is not None,
+        agents=sorted(selected.get("agents", ())),
+        teams=sorted(selected.get("teams", ())),
+        workflows=sorted(selected.get("workflows", ())),
+        mcp=bool(policy is not None and policy.mcp),
+    )
+    return blocks
 
 
 def _collect_unique_models(os: "AgentOS") -> List[Model]:
@@ -405,15 +595,33 @@ def get_websocket_router(
                 action="run",
                 admin_scope=ws_admin_scope,
             )
-            # A service-account PAT's scopes are its ACL; it has no subject in a managed store,
-            # so the configured provider would deny every PAT. REST evaluates PATs with the
-            # scope provider (auth._provider_for); the WebSocket does the same.
+            # Legacy PATs carry stored scopes. Declared accounts use the current managed role.
             provider = ws_authorization_provider
-            if ws_is_service_account():
+            service_account = ws_is_service_account()
+            credential = websocket_user_context.get("credential_id")
+            valid = True
+            if service_account and credential:
+                from agno.os.authz.run_context import _refresh_credential_role
+
+                ctx._credential_id = credential
+                valid = await _refresh_credential_role(websocket.app, ctx)
+            elif service_account:
                 from agno.os.auth import _default_authorization_provider
 
                 provider = _default_authorization_provider()
-            allowed = await provider.aauthorize_route(ctx, ws_workflow_run_scopes)
+            allowed = valid and await provider.aauthorize_route(ctx, ws_workflow_run_scopes)
+            public_policy = getattr(websocket.app.state, "public_route_policy", None)
+            required_scopes = ws_workflow_run_scopes
+            if allowed and service_account and public_policy is not None:
+                private_check = await public_policy._check_service_account(
+                    "workflows",
+                    workflow_id,
+                    ctx.scopes,
+                    is_admin=ws_is_admin(),
+                    role_id=ctx.roles[0] if ctx.roles else None,
+                )
+                allowed = private_check.allowed
+                required_scopes = private_check.required_scopes or required_scopes
             # Same access trail the REST gate writes to: the equivalent
             # POST /workflows/{id}/runs decision is recorded, so the streaming
             # transport must not be a blind spot in the audit.
@@ -424,7 +632,7 @@ def get_websocket_router(
                 allowed=allowed,
                 target=f"WS /workflows/{workflow_id or '_'}/runs",
                 principal=ctx.principal_id,
-                required_scopes=ws_workflow_run_scopes,
+                required_scopes=required_scopes,
                 scopes=ctx.scopes,
                 claims=ctx.claims,
                 reason=None if allowed else "ws_workflow_denied",
@@ -448,6 +656,22 @@ def get_websocket_router(
 
         # Store user context from the authenticated identity (JWT or service account)
         websocket_user_context: Dict[str, Any] = {}
+
+        def workflow_authority():
+            # Capture the principal for work that may outlive a subsequent login on this socket.
+            from contextlib import nullcontext
+
+            from agno.run.authorization import RunAuthorization, authorization_scope
+
+            credential = websocket_user_context.get("credential_id")
+            if not credential:
+                return nullcontext()
+            context = AuthorizationContext(
+                principal_id=websocket_user_context["user_id"], roles=[websocket_user_context["role_id"]]
+            )
+            authority = RunAuthorization(ws_authorization_provider, context, service_account=True, enforce_tools=False)
+            authority.context._credential_id = credential
+            return authorization_scope(lambda: authority)
 
         def scope_enforcement_active() -> bool:
             # JWT deployments always enforce scopes. Service-account identities do
@@ -504,6 +728,7 @@ def get_websocket_router(
             shim = SimpleNamespace(
                 state=SimpleNamespace(
                     user_id=websocket_user_context.get("user_id"),
+                    _agno_service_role=websocket_user_context.get("role_id"),
                     scopes=scopes,
                     claims=websocket_user_context.get("payload") or {},
                     admin_scope=ws_admin_scope,
@@ -565,6 +790,8 @@ def get_websocket_router(
                         if account is not None:
                             # Attach the account identity so the same RBAC and
                             # attribution gates that police JWTs apply to PATs.
+                            websocket_user_context["role_id"] = getattr(verification, "role_id", None)
+                            websocket_user_context["credential_id"] = getattr(verification, "credential_id", None)
                             websocket_user_context["user_id"] = account.principal
                             websocket_user_context["scopes"] = list(account.scopes)
                             # Drop the claims of any JWT this socket authenticated with before,
@@ -689,6 +916,8 @@ def get_websocket_router(
                             await websocket_manager.authenticate_websocket(websocket)
 
                             # Store user context from JWT
+                            websocket_user_context.pop("role_id", None)
+                            websocket_user_context.pop("credential_id", None)
                             websocket_user_context["user_id"] = claims["user_id"]
                             websocket_user_context["scopes"] = claims["scopes"]
                             websocket_user_context["payload"] = payload
@@ -772,9 +1001,10 @@ def get_websocket_router(
                         is_admin=is_admin,
                         user_isolation_enabled=ws_user_isolation_enabled,
                     )
-                    await handle_workflow_via_websocket(
-                        websocket, message, os, ws_user_context=websocket_user_context, ws_auth=ws_auth
-                    )
+                    with workflow_authority():
+                        await handle_workflow_via_websocket(
+                            websocket, message, os, ws_user_context=websocket_user_context, ws_auth=ws_auth
+                        )
 
                 elif action == "reconnect":
                     # Force user_id from the authenticated identity for non-admins
@@ -877,9 +1107,10 @@ def get_websocket_router(
                         is_admin=is_admin,
                         user_isolation_enabled=ws_user_isolation_enabled,
                     )
-                    await handle_workflow_continue_via_websocket(
-                        websocket, message, os, ws_user_context=websocket_user_context, ws_auth=ws_auth
-                    )
+                    with workflow_authority():
+                        await handle_workflow_continue_via_websocket(
+                            websocket, message, os, ws_user_context=websocket_user_context, ws_auth=ws_auth
+                        )
 
                 else:
                     await websocket.send_text(json.dumps({"event": "error", "error": f"Unknown action: {action}"}))
