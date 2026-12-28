@@ -1,54 +1,56 @@
-"""Configure Super Agent voice with SUPER_AGENT_VOICE. This demo opts into OpenAI Realtime."""
+"""Talk to Super Agent and delegate to a text-only Trip Planners team."""
 
-import argparse
 from os import getenv
-from pathlib import Path
+from typing import Optional
 
-from agno.db.sqlite import SqliteDb
+from _trip_planners import build_trip_planners
+from _voice_demo import demo_db, serve
 from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS, OSManager
 from agno.tools.websearch import WebSearchTools
 from agno.voice import VoiceConfig
-from agno.voice.openai import OpenAISTT, OpenAITTS
-from agno.voice.realtime import GeminiRealtime, OpenAIRealtime
 
 
-def build_manager() -> OSManager:
-    model = OpenAIResponses(id="gpt-5.6-luna")
-    mode = getenv("SUPER_AGENT_VOICE", "realtime")
-    options = {
-        "realtime": VoiceConfig(realtime=OpenAIRealtime()),
-        "gemini": VoiceConfig(realtime=GeminiRealtime()),
-        "cascade": VoiceConfig(stt=OpenAISTT(), tts=OpenAITTS()),
-        "stt": VoiceConfig(stt=OpenAISTT()),
-        "tts": VoiceConfig(tts=OpenAITTS()),
-        "off": None,
-    }
-    if mode not in options:
-        raise ValueError(
-            "Choose realtime, gemini, cascade, stt, tts or off for SUPER_AGENT_VOICE"
+def manager_voice(mode: str) -> Optional[VoiceConfig]:
+    if mode == "realtime":
+        from agno.voice.realtime import OpenAIRealtime
+
+        return VoiceConfig(realtime=OpenAIRealtime())
+    if mode == "gemini":
+        from agno.voice.realtime import GeminiRealtime
+
+        return VoiceConfig(realtime=GeminiRealtime())
+    if mode in {"stt", "tts", "cascade"}:
+        from agno.voice.openai import OpenAISTT, OpenAITTS
+
+        return VoiceConfig(
+            stt=OpenAISTT() if mode != "tts" else None,
+            tts=OpenAITTS() if mode != "stt" else None,
         )
-    return OSManager(
-        model=model, access_docs=False, tools=[WebSearchTools()], voice=options[mode]
+    if mode == "off":
+        return None
+    raise ValueError(
+        "Choose realtime, gemini, cascade, stt, tts or off for SUPER_AGENT_VOICE"
     )
 
+
+mode = getenv("SUPER_AGENT_VOICE", "realtime")
+db = demo_db("voice")
+manager = OSManager(
+    model=OpenAIResponses(id="gpt-5.6-luna"),
+    access_docs=False,
+    tools=[WebSearchTools()],
+    voice=manager_voice(mode),
+)
+agent_os = AgentOS(
+    id="voice-demo",
+    manager=manager,
+    teams=[build_trip_planners(db)],
+    db=db,
+    authorization=True,
+    cors_allowed_origins=["http://localhost:3000", "http://localhost:3001"],
+)
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--check", action="store_true")
-    Path("tmp").mkdir(exist_ok=True)
-    manager = build_manager()
-    os = AgentOS(
-        manager=manager,
-        db=SqliteDb(db_file="tmp/voice.db"),
-        authorization=True,
-        cors_allowed_origins=["http://localhost:3000", "http://localhost:3001"],
-    )
-    app = os.get_app()
-    if parser.parse_args().check:
-        assert os._company_db is not None
-        assert "/teams/{team_id}/voice" in app.openapi()["paths"]
-        assert os.manager and os.manager.voice is manager.voice
-        print("Super Agent voice", os.manager.voice.mode if os.manager.voice else "off")
-    else:
-        os.serve(app=app)
+    assert agent_os.manager is not None
+    serve(agent_os, agent_os.manager, mode="realtime" if mode == "gemini" else mode)

@@ -1,3 +1,79 @@
+## Independent voice cookbooks
+
+Checked the scripts from temporary working directories with isolated databases. Each server ran on its own loopback port. These tests used no microphone or live model calls.
+
+### cookbook/05_agent_os/35_voice/voice_realtime.py
+
+**Status:** PASS
+
+**Description:** OpenAI Realtime Assistant with time and search tools.
+
+**Result:** `--check` passed and `/health` returned OK with `tmp/voice_realtime.db`.
+
+---
+
+### cookbook/05_agent_os/35_voice/voice_gemini_realtime.py
+
+**Status:** PASS
+
+**Description:** Gemini Realtime as the only agent.
+
+**Result:** `--check` passed and `/health` returned OK with `tmp/voice_gemini_realtime.db`.
+
+---
+
+### cookbook/05_agent_os/35_voice/voice_stt.py
+
+**Status:** PASS
+
+**Description:** Dictation with speech input and text output.
+
+**Result:** `--check` passed and `/health` returned OK with `tmp/voice_stt.db`.
+
+---
+
+### cookbook/05_agent_os/35_voice/voice_tts.py
+
+**Status:** PASS
+
+**Description:** Spoken Replies with text input and speech output.
+
+**Result:** `--check` passed and `/health` returned OK with `tmp/voice_tts.db`.
+
+---
+
+### cookbook/05_agent_os/35_voice/voice_agent.py
+
+**Status:** PASS
+
+**Description:** Voice Assistant with the cascaded STT and TTS pipeline.
+
+**Result:** `--check` passed and `/health` returned OK with `tmp/voice_agent.db`.
+
+---
+
+### cookbook/05_agent_os/35_voice/voice_team.py
+
+**Status:** PASS
+
+**Description:** Trip Planners with a realtime leader and two text specialists.
+
+**Result:** `--check` passed and `/health` returned OK with `tmp/voice_team.db`.
+
+---
+
+### cookbook/05_agent_os/35_voice/voice_super_agent.py
+
+**Status:** PASS
+
+**Description:** OS Manager with Company enabled and a text-only Trip Planners team.
+
+**Result:** `--check` passed and `/health` returned OK with `tmp/voice.db`. All six SUPER_AGENT_VOICE settings passed --check (realtime, gemini, cascade, stt, tts and off). The server used the default realtime setting.
+
+---
+
+## Earlier tests before the cookbook split
+
 ### cookbook/05_agent_os/35_voice/voice_agent.py --check
 
 **Status:** PASS

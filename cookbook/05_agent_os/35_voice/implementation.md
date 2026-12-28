@@ -1,1 +1,2 @@
 - [x] Expose safe voice model metadata on summaries and detail endpoints and show Voice in Primitives
+- [x] Separate realtime providers, dictation, spoken replies, cascaded speech, team voice and OS Manager into independently testable servers.

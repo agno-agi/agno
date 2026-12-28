@@ -61,6 +61,7 @@ pass `docs_enabled=False` to `AgentOS`.
 | [28_compaction](./28_compaction/) | Keep long sessions inside the context window, and fold a session on demand over the `/compact` route. |
 | [32_github](./32_github/) | Receive a GitHub App's signed deliveries for chosen repositories, hand each new issue or comment to a handler, and act with the App's installation token. |
 | [33_msteams](./33_msteams/) | Serve Microsoft Teams agents, teams, and workflows in personal chats, group chats, and channels, with inbound media. |
+| [35_voice](./35_voice/) | Test realtime speech, dictation, spoken replies, cascaded voice, teams and Super Agent independently. |
 
 ## Canonical ports
 
@@ -111,6 +112,7 @@ pass `docs_enabled=False` to `AgentOS`.
 | `28_compaction` | `OPENAI_API_KEY` | `./cookbook/scripts/run_pgvector.sh`; AgentOS on 7777 for the REST script |
 | `32_github` | `GITHUB_WEBHOOK_SECRET`, `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY_PATH`, `GITHUB_REPOSITORY` for serving; none for `--check` | A GitHub App installed on the repository and ngrok; `--check` needs neither |
 | `33_msteams` | Microsoft app IDs, passwords, and tenant IDs; provider keys used by each served entity | `agno[msteams]`, a Teams bot (Azure Bot or Teams Developer Portal), and a public HTTPS callback; live checks need a Teams tenant |
+| `35_voice` | `JWT_VERIFICATION_KEY` and the selected provider key for server examples | Local agno-os frontend for browser calls. See the voice guide for provider dependencies. |
 
 Run cookbook files with `.venvs/demo/bin/python`. Development checks use
 `.venv`.
