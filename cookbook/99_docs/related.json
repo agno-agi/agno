@@ -2,7 +2,7 @@
   "agent-os/approvals/overview": [
     "cookbook/05_agent_os/05_human_in_the_loop/audit_record.py",
     "cookbook/05_agent_os/05_human_in_the_loop/with_approval_record.py",
-    "cookbook/99_docs/agent_os/approvals_app.py"
+    "cookbook/99_docs/agent_os/applications/approvals_app.py"
   ],
   "agent-os/background-execution/durable-queue": [
     "cookbook/05_agent_os/30_background_tasks/durable_queue.py"
@@ -11,7 +11,7 @@
     "cookbook/05_agent_os/30_background_tasks/durable_continue.py"
   ],
   "agent-os/background-execution/multi-replica": [
-    "cookbook/99_docs/agent_os/replica.py"
+    "cookbook/99_docs/agent_os/runtime/replica.py"
   ],
   "agent-os/background-execution/operations": [
     "cookbook/05_agent_os/30_background_tasks/durable_queue.py"
@@ -20,7 +20,7 @@
     "cookbook/05_agent_os/30_background_tasks/durable_queue.py"
   ],
   "agent-os/background-tasks/overview": [
-    "cookbook/99_docs/agent_os/hooks_server.py"
+    "cookbook/99_docs/agent_os/runtime/hooks_server.py"
   ],
   "agent-os/client/a2a-client": [
     "cookbook/05_agent_os/15_a2a/agent_card.py",
@@ -34,8 +34,8 @@
     "cookbook/05_agent_os/03_python_client/auth.py",
     "cookbook/05_agent_os/03_python_client/compare_evals.py",
     "cookbook/05_agent_os/03_python_client/_server.py",
-    "cookbook/99_docs/agent_os/release_editor.py",
-    "cookbook/99_docs/agent_os/release_revision.py"
+    "cookbook/99_docs/agent_os/applications/release_editor.py",
+    "cookbook/99_docs/agent_os/applications/release_revision.py"
   ],
   "agent-os/client/overview": [
     "cookbook/05_agent_os/03_python_client/connect.py",
@@ -88,7 +88,7 @@
     "cookbook/05_agent_os/21_factories/agent_factory.py"
   ],
   "agent-os/factories/team-factory": [
-    "cookbook/99_docs/agent_os/support_team_factory.py"
+    "cookbook/99_docs/agent_os/runtime/support_team_factory.py"
   ],
   "agent-os/factories/workflow-factory": [
     "cookbook/05_agent_os/21_factories/workflow_factory.py"
@@ -99,28 +99,28 @@
     "cookbook/05_agent_os/15_a2a/client.py"
   ],
   "agent-os/interfaces/ag-ui/introduction": [
-    "cookbook/99_docs/agent_os/dashboard.py"
+    "cookbook/99_docs/agent_os/interfaces/dashboard.py"
   ],
   "agent-os/interfaces/custom": [
-    "cookbook/99_docs/agent_os/ticket_interface.py"
+    "cookbook/99_docs/agent_os/runtime/ticket_interface.py"
   ],
   "agent-os/interfaces/discord/introduction": [
-    "cookbook/99_docs/agent_os/discord_announcements.py"
+    "cookbook/99_docs/agent_os/interfaces/discord_announcements.py"
   ],
   "agent-os/interfaces/github": [
-    "cookbook/99_docs/agent_os/issues.py"
+    "cookbook/99_docs/agent_os/interfaces/issues.py"
   ],
   "agent-os/interfaces/msteams": [
     "cookbook/05_agent_os/33_msteams/authorize_senders.py"
   ],
   "agent-os/interfaces/overview": [
-    "cookbook/99_docs/agent_os/support_interfaces.py"
+    "cookbook/99_docs/agent_os/interfaces/support_interfaces.py"
   ],
   "agent-os/interfaces/slack/features": [
     "cookbook/05_agent_os/17_slack/authorize_senders.py"
   ],
   "agent-os/interfaces/slack/hitl": [
-    "cookbook/99_docs/agent_os/slack_approval.py"
+    "cookbook/99_docs/agent_os/interfaces/slack_approval.py"
   ],
   "agent-os/interfaces/slack/introduction": [
     "cookbook/05_agent_os/17_slack/basic.py"
@@ -129,42 +129,42 @@
     "cookbook/05_agent_os/17_slack/basic.py"
   ],
   "agent-os/interfaces/slack/setup": [
-    "cookbook/99_docs/agent_os/slack_assist.py"
+    "cookbook/99_docs/agent_os/interfaces/slack_assist.py"
   ],
   "agent-os/interfaces/telegram/features": [
-    "cookbook/99_docs/agent_os/telegram_bot.py"
+    "cookbook/99_docs/agent_os/interfaces/telegram_bot.py"
   ],
   "agent-os/interfaces/telegram/introduction": [
-    "cookbook/99_docs/agent_os/telegram_bot.py"
+    "cookbook/99_docs/agent_os/interfaces/telegram_bot.py"
   ],
   "agent-os/interfaces/telegram/setup": [
-    "cookbook/99_docs/agent_os/telegram_bot.py"
+    "cookbook/99_docs/agent_os/interfaces/telegram_bot.py"
   ],
   "agent-os/interfaces/whatsapp/features": [
-    "cookbook/99_docs/agent_os/returns_bot.py"
+    "cookbook/99_docs/agent_os/interfaces/returns_bot.py"
   ],
   "agent-os/interfaces/whatsapp/introduction": [
-    "cookbook/99_docs/agent_os/returns_bot.py"
+    "cookbook/99_docs/agent_os/interfaces/returns_bot.py"
   ],
   "agent-os/interfaces/whatsapp/setup": [
-    "cookbook/99_docs/agent_os/returns_bot.py"
+    "cookbook/99_docs/agent_os/interfaces/returns_bot.py"
   ],
   "agent-os/knowledge/filter-knowledge": [
-    "cookbook/99_docs/agent_os/release_notes.py"
+    "cookbook/99_docs/agent_os/applications/release_notes.py"
   ],
   "agent-os/knowledge/manage-knowledge": [
-    "cookbook/99_docs/agent_os/agentos_knowledge.py"
+    "cookbook/99_docs/agent_os/applications/agentos_knowledge.py"
   ],
   "agent-os/knowledge/remote-content": [
     "cookbook/11_knowledge/05_integrations/cloud/multi_source.py",
-    "cookbook/99_docs/agent_os/agentos_knowledge.py"
+    "cookbook/99_docs/agent_os/applications/agentos_knowledge.py"
   ],
   "agent-os/learnings/manage-learnings": [
     "cookbook/05_agent_os/11_learnings/learnings_with_agentos.py",
     "cookbook/05_agent_os/11_learnings/rest_api_learnings.py"
   ],
   "agent-os/lifespan": [
-    "cookbook/99_docs/agent_os/shared_client.py"
+    "cookbook/99_docs/agent_os/runtime/shared_client.py"
   ],
   "agent-os/mcp/mcp": [
     "cookbook/05_agent_os/14_mcp/elicitation.py",
@@ -174,10 +174,10 @@
     "cookbook/05_agent_os/14_mcp/tasks.py",
     "cookbook/05_agent_os/14_mcp/tasks_client.py",
     "cookbook/05_agent_os/14_mcp/tasks_durable.py",
-    "cookbook/99_docs/agent_os/mcp_server.py"
+    "cookbook/99_docs/agent_os/mcp/mcp_server.py"
   ],
   "agent-os/mcp/tools": [
-    "cookbook/99_docs/agent_os/docs_search.py"
+    "cookbook/99_docs/agent_os/interfaces/docs_search.py"
   ],
   "agent-os/middleware/custom": [
     "cookbook/05_agent_os/06_customize/custom_middleware.py"
@@ -186,7 +186,7 @@
     "cookbook/05_agent_os/07_security/jwt_claims.py"
   ],
   "agent-os/middleware/overview": [
-    "cookbook/99_docs/agent_os/timing.py"
+    "cookbook/99_docs/agent_os/runtime/timing.py"
   ],
   "agent-os/multi-framework/background": [
     "cookbook/06_coding_agents/01_claude/background_cancel.py",
@@ -207,7 +207,7 @@
     "cookbook/99_docs/agent_os/multi_framework/codex_support.py"
   ],
   "agent-os/multi-framework/deployment": [
-    "cookbook/99_docs/agent_os/replica.py"
+    "cookbook/99_docs/agent_os/runtime/replica.py"
   ],
   "agent-os/multi-framework/media": [
     "cookbook/06_coding_agents/08_attachments/attachment_staging.py"
@@ -242,10 +242,10 @@
     "cookbook/05_agent_os/04_run_lifecycle/cancel_run.py"
   ],
   "agent-os/overview": [
-    "cookbook/99_docs/agent_os/support_server.py"
+    "cookbook/99_docs/agent_os/applications/support_server.py"
   ],
   "agent-os/public-surface": [
-    "cookbook/99_docs/agent_os/public_editor.py"
+    "cookbook/99_docs/agent_os/access/public_editor.py"
   ],
   "agent-os/remote-execution/gateway": [
     "cookbook/05_agent_os/20_remote/remote_agent.py",
@@ -278,13 +278,13 @@
     "cookbook/05_agent_os/00_quickstart/agno_assist.py"
   ],
   "agent-os/scheduler/overview": [
-    "cookbook/99_docs/agent_os/scheduler_app.py"
+    "cookbook/99_docs/agent_os/applications/scheduler_app.py"
   ],
   "agent-os/security/authorization/managed-roles": [
-    "cookbook/99_docs/agent_os/managed_access.py"
+    "cookbook/99_docs/agent_os/access/managed_access.py"
   ],
   "agent-os/security/authorization/quickstart": [
-    "cookbook/99_docs/agent_os/secure_runtime.py"
+    "cookbook/99_docs/agent_os/access/secure_runtime.py"
   ],
   "agent-os/security/authorization/scopes": [
     "cookbook/05_agent_os/07_security/custom_scope_mappings.py"
@@ -293,42 +293,42 @@
     "cookbook/05_agent_os/07_security/workflow_scopes.py"
   ],
   "agent-os/security/authorization/user-management": [
-    "cookbook/99_docs/agent_os/managed_access.py"
+    "cookbook/99_docs/agent_os/access/managed_access.py"
   ],
   "agent-os/security/browser-access": [
-    "cookbook/99_docs/agent_os/browser_access.py"
+    "cookbook/99_docs/agent_os/runtime/browser_access.py"
   ],
   "agent-os/security/overview": [
     "cookbook/05_agent_os/07_security/basic_scopes.py"
   ],
   "agent-os/security/tool-permissions": [
-    "cookbook/99_docs/agent_os/issue_access.py"
+    "cookbook/99_docs/agent_os/access/issue_access.py"
   ],
   "agent-os/storage": [
-    "cookbook/99_docs/agent_os/reviews.py"
+    "cookbook/99_docs/agent_os/runtime/reviews.py"
   ],
   "agent-os/studio/agents": [
-    "cookbook/99_docs/agent_os/studio_research.py"
+    "cookbook/99_docs/agent_os/studio/studio_research.py"
   ],
   "agent-os/studio/cel-expressions": [
-    "cookbook/99_docs/agent_os/cel_priority.py",
-    "cookbook/99_docs/agent_os/cel_routing.py"
+    "cookbook/99_docs/agent_os/studio/cel_priority.py",
+    "cookbook/99_docs/agent_os/studio/cel_routing.py"
   ],
   "agent-os/studio/introduction": [
-    "cookbook/99_docs/agent_os/studio_search.py"
+    "cookbook/99_docs/agent_os/studio/studio_search.py"
   ],
   "agent-os/studio/registry": [
     "cookbook/05_agent_os/22_studio/registry_and_components.py",
-    "cookbook/99_docs/agent_os/registry_app.py"
+    "cookbook/99_docs/agent_os/applications/registry_app.py"
   ],
   "agent-os/studio/teams": [
-    "cookbook/99_docs/agent_os/studio_research.py"
+    "cookbook/99_docs/agent_os/studio/studio_research.py"
   ],
   "agent-os/studio/tools": [
     "cookbook/05_agent_os/22_studio/studio_hitl_agent_os.py"
   ],
   "agent-os/studio/workflows": [
-    "cookbook/99_docs/agent_os/studio_review.py"
+    "cookbook/99_docs/agent_os/studio/studio_review.py"
   ],
   "agent-os/super-agent/access": [
     "cookbook/07_super_agent/03_operations/managed_access.py"
@@ -369,7 +369,7 @@
     "cookbook/05_agent_os/13_observability/trace_databases.py"
   ],
   "agent-os/ui/evaluation": [
-    "cookbook/99_docs/agent_os/evaluation_app.py"
+    "cookbook/99_docs/agent_os/runtime/evaluation_app.py"
   ],
   "agent-os/usage/background-hooks-decorator": [
     "cookbook/05_agent_os/04_run_lifecycle/hooks_in_background.py"
@@ -414,10 +414,10 @@
     "cookbook/05_agent_os/03_python_client/_server.py"
   ],
   "agent-os/usage/demo": [
-    "cookbook/99_docs/agent_os/research_demo.py"
+    "cookbook/99_docs/agent_os/applications/research_demo.py"
   ],
   "agent-os/usage/eval-suites": [
-    "cookbook/99_docs/agent_os/returns_suite.py"
+    "cookbook/99_docs/agent_os/runtime/returns_suite.py"
   ],
   "agent-os/usage/extra-configuration": [
     "cookbook/05_agent_os/08_os_config/yaml_config.py"
@@ -429,7 +429,7 @@
     "cookbook/05_agent_os/05_human_in_the_loop/user_input.py"
   ],
   "agent-os/usage/interfaces/a2a/agent-with-tools": [
-    "cookbook/99_docs/agent_os/finance_agent.py"
+    "cookbook/99_docs/agent_os/interfaces/finance_agent.py"
   ],
   "agent-os/usage/interfaces/a2a/basic": [
     "cookbook/05_agent_os/15_a2a/agent_card.py",
@@ -440,7 +440,7 @@
     "cookbook/05_agent_os/15_a2a/team.py"
   ],
   "agent-os/usage/interfaces/ag-ui/agent-with-tools": [
-    "cookbook/99_docs/agent_os/finance_agent.py"
+    "cookbook/99_docs/agent_os/interfaces/finance_agent.py"
   ],
   "agent-os/usage/interfaces/ag-ui/basic": [
     "cookbook/05_agent_os/16_agui/basic.py"
@@ -464,19 +464,19 @@
     "cookbook/05_agent_os/17_slack/multiple_bots.py"
   ],
   "agent-os/usage/interfaces/slack/multimodal-team": [
-    "cookbook/99_docs/agent_os/slack_media_team.py"
+    "cookbook/99_docs/agent_os/interfaces/slack_media_team.py"
   ],
   "agent-os/usage/interfaces/slack/multimodal-workflow": [
-    "cookbook/99_docs/agent_os/slack_media_workflow.py"
+    "cookbook/99_docs/agent_os/interfaces/slack_media_workflow.py"
   ],
   "agent-os/usage/interfaces/slack/multiple-instances": [
     "cookbook/05_agent_os/17_slack/multiple_bots.py"
   ],
   "agent-os/usage/interfaces/slack/reasoning-agent": [
-    "cookbook/99_docs/agent_os/slack_finance.py"
+    "cookbook/99_docs/agent_os/interfaces/slack_finance.py"
   ],
   "agent-os/usage/interfaces/slack/research-assistant": [
-    "cookbook/99_docs/agent_os/slack_research.py"
+    "cookbook/99_docs/agent_os/interfaces/slack_research.py"
   ],
   "agent-os/usage/interfaces/slack/streaming": [
     "cookbook/05_agent_os/17_slack/streaming_ux.py"
@@ -491,7 +491,7 @@
     "cookbook/05_agent_os/18_telegram/media.py"
   ],
   "agent-os/usage/interfaces/telegram/agent-with-user-memory": [
-    "cookbook/99_docs/agent_os/chat_memory.py"
+    "cookbook/99_docs/agent_os/interfaces/chat_memory.py"
   ],
   "agent-os/usage/interfaces/telegram/basic": [
     "cookbook/05_agent_os/18_telegram/basic.py"
@@ -500,41 +500,41 @@
     "cookbook/05_agent_os/18_telegram/multiple_instances.py"
   ],
   "agent-os/usage/interfaces/telegram/reasoning-agent": [
-    "cookbook/99_docs/agent_os/telegram_research.py"
+    "cookbook/99_docs/agent_os/interfaces/telegram_research.py"
   ],
   "agent-os/usage/interfaces/telegram/streaming": [
     "cookbook/05_agent_os/18_telegram/basic.py"
   ],
   "agent-os/usage/interfaces/telegram/streaming-workflow": [
-    "cookbook/99_docs/agent_os/telegram_streaming.py"
+    "cookbook/99_docs/agent_os/interfaces/telegram_streaming.py"
   ],
   "agent-os/usage/interfaces/telegram/team": [
-    "cookbook/99_docs/agent_os/telegram_team.py"
+    "cookbook/99_docs/agent_os/interfaces/telegram_team.py"
   ],
   "agent-os/usage/interfaces/telegram/workflow": [
-    "cookbook/99_docs/agent_os/telegram_draft.py"
+    "cookbook/99_docs/agent_os/interfaces/telegram_draft.py"
   ],
   "agent-os/usage/interfaces/whatsapp/agent-with-media": [
     "cookbook/05_agent_os/19_whatsapp/media.py"
   ],
   "agent-os/usage/interfaces/whatsapp/agent-with-user-memory": [
-    "cookbook/99_docs/agent_os/chat_memory.py"
+    "cookbook/99_docs/agent_os/interfaces/chat_memory.py"
   ],
   "agent-os/usage/interfaces/whatsapp/basic": [
     "cookbook/05_agent_os/19_whatsapp/basic.py"
   ],
   "agent-os/usage/interfaces/whatsapp/image-generation-model": [
-    "cookbook/99_docs/agent_os/whatsapp_images.py"
+    "cookbook/99_docs/agent_os/interfaces/whatsapp_images.py"
   ],
   "agent-os/usage/interfaces/whatsapp/image-generation-tools": [
-    "cookbook/99_docs/agent_os/whatsapp_images.py"
+    "cookbook/99_docs/agent_os/interfaces/whatsapp_images.py"
   ],
   "agent-os/usage/interfaces/whatsapp/reasoning-agent": [
     "cookbook/05_agent_os/19_whatsapp/reasoning_agent.py"
   ],
   "agent-os/usage/mcp/enable-mcp-example": [
     "cookbook/05_agent_os/14_mcp/basic.py",
-    "cookbook/99_docs/agent_os/inspect_agentos.py"
+    "cookbook/99_docs/agent_os/mcp/inspect_agentos.py"
   ],
   "agent-os/usage/mcp/mcp-tools-example": [
     "cookbook/05_agent_os/00_quickstart/agno_assist.py"
@@ -587,11 +587,11 @@
     "cookbook/05_agent_os/09_serving_workflows/basic.py",
     "cookbook/05_agent_os/09_serving_workflows/run_over_api.py",
     "cookbook/05_agent_os/09_serving_workflows/ws_stream.py",
-    "cookbook/99_docs/agent_os/release_editor.py",
-    "cookbook/99_docs/agent_os/release_revision.py"
+    "cookbook/99_docs/agent_os/applications/release_editor.py",
+    "cookbook/99_docs/agent_os/applications/release_revision.py"
   ],
   "agent-platform/scaling": [
-    "cookbook/99_docs/agent_os/replica.py"
+    "cookbook/99_docs/agent_os/runtime/replica.py"
   ],
   "agents/building-agents": [
     "cookbook/99_docs/agents/hacker_news.py",
@@ -635,7 +635,7 @@
     "cookbook/04_workflows/06_advanced_concepts/background_execution/background_poll.py"
   ],
   "cli/connect": [
-    "cookbook/99_docs/agent_os/support_mcp.py"
+    "cookbook/99_docs/agent_os/mcp/support_mcp.py"
   ],
   "compression/overview": [
     "cookbook/02_agents/13_advanced/advanced_compression.py",
@@ -936,13 +936,13 @@
     "cookbook/02_agents/14_dependencies/runtime_dependencies.py"
   ],
   "demo-os/knowledge": [
-    "cookbook/99_docs/agent_os/agentos_knowledge.py"
+    "cookbook/99_docs/agent_os/applications/agentos_knowledge.py"
   ],
   "demo-os/learning": [
     "cookbook/15_learning/00_quickstart/always_learn.py"
   ],
   "demo-os/mcp": [
-    "cookbook/99_docs/agent_os/docs_search.py"
+    "cookbook/99_docs/agent_os/interfaces/docs_search.py"
   ],
   "demo-os/session-state": [
     "cookbook/02_agents/04_state_and_session/session_state_basic.py"
@@ -1147,7 +1147,7 @@
     "cookbook/90_models/google/gemini/basic.py"
   ],
   "faq/rbac-auth-failed": [
-    "cookbook/99_docs/agent_os/support_role.py"
+    "cookbook/99_docs/agent_os/access/support_role.py"
   ],
   "faq/structured-outputs": [
     "cookbook/90_models/openai/responses/structured_output.py"
@@ -1183,22 +1183,22 @@
     "cookbook/99_docs/agent_os/company_os/preview_sources.py"
   ],
   "features/evaluation": [
-    "cookbook/99_docs/agent_os/returns_suite.py"
+    "cookbook/99_docs/agent_os/runtime/returns_suite.py"
   ],
   "features/human-in-the-loop": [
-    "cookbook/99_docs/agent_os/approvals_app.py"
+    "cookbook/99_docs/agent_os/applications/approvals_app.py"
   ],
   "features/interfaces": [
-    "cookbook/99_docs/agent_os/support_interfaces.py"
+    "cookbook/99_docs/agent_os/interfaces/support_interfaces.py"
   ],
   "features/mcp-server": [
-    "cookbook/99_docs/agent_os/mcp_server.py"
+    "cookbook/99_docs/agent_os/mcp/mcp_server.py"
   ],
   "features/observability": [
-    "cookbook/99_docs/agent_os/reviews.py"
+    "cookbook/99_docs/agent_os/runtime/reviews.py"
   ],
   "features/runtime": [
-    "cookbook/99_docs/agent_os/first_goal.py"
+    "cookbook/99_docs/agent_os/runtime/first_goal.py"
   ],
   "features/scheduling": [
     "cookbook/05_agent_os/12_scheduler/preview_schedule.py"
@@ -1230,10 +1230,10 @@
     "cookbook/99_docs/sdk/summarize_logs.py"
   ],
   "features/security": [
-    "cookbook/99_docs/agent_os/issue_access.py"
+    "cookbook/99_docs/agent_os/access/issue_access.py"
   ],
   "features/storage": [
-    "cookbook/99_docs/agent_os/support_server.py"
+    "cookbook/99_docs/agent_os/applications/support_server.py"
   ],
   "features/super-agent": [
     "cookbook/07_super_agent/00_quickstart/goals.py",
@@ -1279,16 +1279,16 @@
     "cookbook/03_teams/18_guardrails/prompt_injection.py"
   ],
   "guide/control-access-with-roles": [
-    "cookbook/99_docs/agent_os/support_role.py"
+    "cookbook/99_docs/agent_os/access/support_role.py"
   ],
   "guide/first-goal": [
-    "cookbook/99_docs/agent_os/first_goal.py"
+    "cookbook/99_docs/agent_os/runtime/first_goal.py"
   ],
   "guide/mcp-server": [
-    "cookbook/99_docs/agent_os/support_mcp.py"
+    "cookbook/99_docs/agent_os/mcp/support_mcp.py"
   ],
   "guide/runtime": [
-    "cookbook/99_docs/agent_os/support_server.py"
+    "cookbook/99_docs/agent_os/applications/support_server.py"
   ],
   "history/agent/chat-history": [
     "cookbook/02_agents/04_state_and_session/chat_history.py"
@@ -3738,7 +3738,7 @@
     "cookbook/99_docs/agent_os/reference_api/run_api.py"
   ],
   "reference-api/schema/agui/run-agent": [
-    "cookbook/99_docs/agent_os/finance_agent.py"
+    "cookbook/99_docs/agent_os/interfaces/finance_agent.py"
   ],
   "reference-api/schema/components/create-component": [
     "cookbook/99_docs/agent_os/reference_api/catalog_api.py"
@@ -4062,7 +4062,7 @@
     "cookbook/99_docs/teams/followup_suggestions.py"
   ],
   "telemetry": [
-    "cookbook/99_docs/agent_os/support_mcp.py"
+    "cookbook/99_docs/agent_os/mcp/support_mcp.py"
   ],
   "tools/agent": [
     "cookbook/91_tools/building_tools/python_function_as_tool.py",
@@ -4512,7 +4512,7 @@
     "cookbook/12_context/00_quickstart/faq.py"
   ],
   "tutorials/product-agents/interfaces": [
-    "cookbook/99_docs/agent_os/support_interfaces.py"
+    "cookbook/99_docs/agent_os/interfaces/support_interfaces.py"
   ],
   "tutorials/product-agents/overview": [
     "cookbook/99_docs/tutorials/product_agents/customer_agent.py"

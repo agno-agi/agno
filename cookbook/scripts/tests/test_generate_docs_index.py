@@ -90,12 +90,12 @@ def test_inline_guides_link_existing_scripts(route: str, source: str) -> None:
         ),
         (
             "agent-os/security/authorization/managed-roles",
-            "cookbook/99_docs/agent_os/managed_access.py",
+            "cookbook/99_docs/agent_os/access/managed_access.py",
             "cookbook/05_agent_os/26_authorization/managed_roles.py",
         ),
         (
             "agent-os/security/authorization/user-management",
-            "cookbook/99_docs/agent_os/managed_access.py",
+            "cookbook/99_docs/agent_os/access/managed_access.py",
             "cookbook/05_agent_os/26_authorization/managed_users.py",
         ),
     ],

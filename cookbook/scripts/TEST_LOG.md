@@ -1,5 +1,9 @@
 # Cookbook tooling checks
 
+## 28 December 2026 · Guide path changes
+
+**PASS** 137 documentation, runner and index tests passed. The local batch selected the relocated role example. All 174 non-initializer documentation scripts passed pattern checks.
+
 ## 28 December 2026 · Guide coverage
 
 **PASS** 137 documentation, index and runner tests passed. The guide coverage test checks the landing page, index, README and test log for the public examples. The pinned snapshot has 3,338 distinct page URLs.

@@ -1,5 +1,9 @@
 # Documentation guide runs
 
+## 28 December 2026 · AgentOS guide paths
+
+**PASS** Verified that 53 moved public scripts retained identical contents and resolve through their previous paths. The only changes in the generated index were paths on 80 lines. All 175 Python files imported in both interpreters in temporary directories.
+
 ## 28 December 2026 · Guide navigation
 
 **PASS** All 15 guide folders appear on the landing page. Each of the 173 public guide scripts is listed in the index and its own README, with a test log in the same folder. Checked all 3,796 local script references in the pinned index. They resolve to 2,220 distinct scripts across the cookbook. The 16 historical links target older revisions and were counted separately.

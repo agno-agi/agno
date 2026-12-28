@@ -62,7 +62,7 @@ def test_telegram_checks_settings_before_opening_storage(name, monkeypatch, tmp_
     from types import SimpleNamespace
 
     pytest.importorskip("agno.os")
-    folder = DOCS / "agent_os"
+    folder = DOCS / "agent_os/interfaces"
     monkeypatch.syspath_prepend(str(folder))
     monkeypatch.chdir(tmp_path)
     monkeypatch.setitem(
@@ -89,7 +89,7 @@ def test_support_role_needs_no_model(monkeypatch, tmp_path, capsys):
     pytest.importorskip("agno.os")
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    runpy.run_path(str(DOCS / "agent_os/support_role.py"), run_name="__main__")
+    runpy.run_path(str(DOCS / "agent_os/access/support_role.py"), run_name="__main__")
     output = capsys.readouterr().out
     assert "support allowed" in output
     assert "internal blocked" in output

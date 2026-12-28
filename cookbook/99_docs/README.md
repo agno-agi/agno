@@ -4,11 +4,11 @@ Use the [documentation index](INDEX.md) to find the Python file behind a page on
 
 ## Run a guide without a model
 
-Try [the support role example](agent_os/support_role.py) from the repository root in an activated environment. It creates a sample user and role in an in-memory SQLite database. You need no credentials or running services.
+Try [the support role example](agent_os/access/support_role.py) from the repository root in an activated environment. It creates a sample user and role in an in-memory SQLite database. You need no credentials or running services.
 
 ```bash
 uv pip install -e 'libs/agno[os,sqlite]'
-python cookbook/99_docs/agent_os/support_role.py
+python cookbook/99_docs/agent_os/access/support_role.py
 ```
 
 The user can run the support agent. The same user has no access to the internal agent.
@@ -26,7 +26,7 @@ Read the setup in the first column before running a script. Live examples can in
 
 | Guide | First script | What to try |
 | --- | --- | --- |
-| [AgentOS](agent_os/) | [support_role.py](agent_os/support_role.py) | Check access locally, then [serve Agno Assist](../05_agent_os/00_quickstart/) and ask about a feature. |
+| [AgentOS](agent_os/) | [support_role.py](agent_os/access/support_role.py) | Check access locally, then [serve Agno Assist](../05_agent_os/00_quickstart/) and ask about a feature. |
 | [Agent UI](agent_ui/) | [agentos.py](agent_ui/agentos.py) | Switch between a web agent and a finance agent with separate histories. |
 | [Agents](agents/) | [per_run_schema.py](agents/per_run_schema.py) | Give the same agent two tasks with different response types. |
 | [Context](context/) | [refund_policy.py](context/refund_policy.py) | Ask for a refund deadline and check the file citation. |

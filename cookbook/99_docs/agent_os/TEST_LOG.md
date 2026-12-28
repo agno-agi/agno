@@ -1,5 +1,9 @@
 # AgentOS guide checks
 
+## 28 December 2026 · Topic folders
+
+**PASS** The six new folders keep all 53 public scripts and the Telegram helper together with their guides. Both interpreters repeated 55 in-process launcher health checks across the documentation tree, including 45 in these folders. See each folder for the providers simulated or skipped.
+
 ## 28 December 2026 · Server discovery and messaging
 
 **PASS** Both interpreters exercised the local HTTP health route for 55 guide launchers across AgentOS, Agent UI and SDK. Database and vector initialization used temporary SQLite or substitutes where needed. The shared client opened and closed with the app. Optional A2A, Telegram and Slack packages came from local caches where missing. Checked A2A and AG-UI against a sample quote, four Slack and four Telegram examples, chat preference memory, WhatsApp media and the research demo with scripted providers. The Telegram settings tests covered all six entry points. Live webhooks, model calls, persistent PostgreSQL and provider delivery remain unverified.
@@ -8,7 +12,7 @@
 
 **Status:** PASS offline
 
-**Description:** Ran `python cookbook/99_docs/agent_os/support_role.py` in both environments using in-memory SQLite.
+**Description:** Ran `python cookbook/99_docs/agent_os/access/support_role.py` in both environments using in-memory SQLite.
 
 **Result:** The managed role allowed a run on support and denied a run on internal. The script checks the permission directly. No identity provider or HTTP server was involved.
 
@@ -16,7 +20,7 @@
 
 **Status:** PASS offline
 
-**Description:** Exercised `python cookbook/99_docs/agent_os/support_mcp.py` in both environments. Captured the Uvicorn settings and initialized a Streamable HTTP session against the app in process.
+**Description:** Exercised `python cookbook/99_docs/agent_os/mcp/support_mcp.py` in both environments. Captured the Uvicorn settings and initialized a Streamable HTTP session against the app in process.
 
 **Result:** Found eight tools, discovered support through `get_agentos_config` and received the scripted model response through `run_agent`. Both telemetry settings were off with the environment variable unset. Setting `AGNO_TELEMETRY=true` overrode only the agent setting during construction. No live provider or external MCP client was used.
 
@@ -25,7 +29,7 @@
 
 **Status:** PASS offline
 
-**Description:** Replayed `python cookbook/99_docs/agent_os/studio_research.py` alone and with `--team` using scripted model, search and Hacker News responses in both environments.
+**Description:** Replayed `python cookbook/99_docs/agent_os/studio/studio_research.py` alone and with `--team` using scripted model, search and Hacker News responses in both environments.
 
 **Result:** One agent received the release result. In team mode the leader received both members’ answers. The analyst read ten of twelve stories. A simulated timeout reached the leader as a reported lookup failure. Live sources and model choices remain unverified.
 
@@ -33,7 +37,7 @@
 
 **Status:** PASS locally
 
-**Description:** Ran `python cookbook/99_docs/agent_os/studio_review.py` in both environments.
+**Description:** Ran `python cookbook/99_docs/agent_os/studio/studio_review.py` in both environments.
 
 **Result:** Only a boolean true selected the migration branch. False, missing and string values selected the standard checklist. The evaluator also rejected the integer 1.
 
@@ -41,7 +45,7 @@
 
 **Status:** PASS offline
 
-**Description:** Replayed `python cookbook/99_docs/agent_os/release_notes.py --seed` twice and once without the flag in both environments. Used temporary SQLite content records, a substitute vector store and scripted model responses.
+**Description:** Replayed `python cookbook/99_docs/agent_os/applications/release_notes.py --seed` twice and once without the flag in both environments. Used temporary SQLite content records, a substitute vector store and scripted model responses.
 
 **Result:** Three distinct notes survived repeated seeding. An incomplete count stopped startup. The HTTP request passed both conditions to the search tool. PgVector compiled the status match and integer year comparison. The simulated search returned only pagination with the filter and all three notes without it. Real PostgreSQL execution and live embeddings remain unverified.
 
@@ -49,7 +53,7 @@
 
 **Status:** PASS offline
 
-**Description:** Checked `python cookbook/99_docs/agent_os/first_goal.py` with the server launcher intercepted in both environments.
+**Description:** Checked `python cookbook/99_docs/agent_os/runtime/first_goal.py` with the server launcher intercepted in both environments.
 
 **Result:** Super Agent appeared under `/teams`. Created a local goal without routines and read it after rebuilding the app on the same temporary SQLite file. No Control Plane, scheduled checks or live model requests.
 
@@ -57,7 +61,7 @@
 
 **Status:** PASS offline
 
-**Description:** Exercised `python cookbook/99_docs/agent_os/replica.py --port 7777` and `--port 7778` in both environments. Checked both app factories with a local database substitute and two Redis client pairs sharing an in-memory server.
+**Description:** Exercised `python cookbook/99_docs/agent_os/runtime/replica.py --port 7777` and `--port 7778` in both environments. Checked both app factories with a local database substitute and two Redis client pairs sharing an in-memory server.
 
 **Result:** Each app used the same database for its agent and durable queue. Events after index 0 replayed on the second transport at indexes 1 and 2. The first manager saw a cancellation from the second. The PostgreSQL adapter and custom URLs loaded with connections blocked. No real PostgreSQL, Redis, job execution or live provider.
 
@@ -65,7 +69,7 @@
 
 **Status:** PASS offline
 
-**Description:** Replayed `python cookbook/99_docs/agent_os/support_server.py` with the local app and scripted model responses in both environments.
+**Description:** Replayed `python cookbook/99_docs/agent_os/applications/support_server.py` with the local app and scripted model responses in both environments.
 
 **Result:** The follow-up after restarting the app used the first turn's context. Two runs persisted in the same temporary SQLite session. No live provider.
 
@@ -77,7 +81,7 @@ Ran in the demo and development environments with fresh temporary state. Invoked
 
 **Status:** PASS (offline)
 
-**Description:** Run `python cookbook/99_docs/agent_os/shared_client.py` with the setup in the README. Start the same app twice and read `/client-status` twice each time.
+**Description:** Run `python cookbook/99_docs/agent_os/runtime/shared_client.py` with the setup in the README. Start the same app twice and read `/client-status` twice each time.
 
 **Result:** Each lifespan kept the same open HTTP client across both requests and closed the handle on exit. No upstream HTTP call.
 
@@ -87,7 +91,7 @@ Ran in the demo and development environments with fresh temporary state. Invoked
 
 **Status:** PASS (offline)
 
-**Description:** Run `python cookbook/99_docs/agent_os/timing.py` with the setup in the README. Inspect response timing on successful and missing routes.
+**Description:** Run `python cookbook/99_docs/agent_os/runtime/timing.py` with the setup in the README. Inspect response timing on successful and missing routes.
 
 **Result:** The health, configuration and missing routes returned a numeric `Server-Timing` duration.
 
@@ -97,7 +101,7 @@ Ran in the demo and development environments with fresh temporary state. Invoked
 
 **Status:** PASS (offline)
 
-**Description:** Run `python cookbook/99_docs/agent_os/browser_access.py` with the setup in the README. Send preflights and unauthenticated requests from three browser origins.
+**Description:** Run `python cookbook/99_docs/agent_os/runtime/browser_access.py` with the setup in the README. Send preflights and unauthenticated requests from three browser origins.
 
 **Result:** Both configured origins received matching CORS headers, including on 401 responses. An unrelated origin did not.
 
@@ -107,7 +111,7 @@ Ran in the demo and development environments with fresh temporary state. Invoked
 
 **Status:** PASS (offline)
 
-**Description:** Run `python cookbook/99_docs/agent_os/hooks_server.py` with the setup in the README. Record when the last response body and the post-hook arrive.
+**Description:** Run `python cookbook/99_docs/agent_os/runtime/hooks_server.py` with the setup in the README. Record when the last response body and the post-hook arrive.
 
 **Result:** The final HTTP body preceded the hook. The log contained the same run ID as the JSON response.
 
@@ -117,7 +121,7 @@ Ran in the demo and development environments with fresh temporary state. Invoked
 
 **Status:** PASS (offline)
 
-**Description:** Run `python cookbook/99_docs/agent_os/reviews.py` with the setup in the README. Restart the reviewer between two requests in the same SQLite session.
+**Description:** Run `python cookbook/99_docs/agent_os/runtime/reviews.py` with the setup in the README. Restart the reviewer between two requests in the same SQLite session.
 
 **Result:** The second request continued the earlier provider response. SQLite contained two runs and two traces.
 
@@ -127,7 +131,7 @@ Ran in the demo and development environments with fresh temporary state. Invoked
 
 **Status:** PASS (offline)
 
-**Description:** Run `python cookbook/99_docs/agent_os/returns_suite.py` with the setup in the README. Start two background suites with a restart between them.
+**Description:** Run `python cookbook/99_docs/agent_os/runtime/returns_suite.py` with the setup in the README. Start two background suites with a restart between them.
 
 **Result:** The first passed both cases. Omitting the link in the second shipping response failed one case. Saved run lookup and comparison returned the expected baseline and shipping case.
 
@@ -137,7 +141,7 @@ Ran in the demo and development environments with fresh temporary state. Invoked
 
 **Status:** PASS (offline)
 
-**Description:** Run `python cookbook/99_docs/agent_os/issues.py` with the setup in the README. Submit signed fixture events and restart with the same SQLite files.
+**Description:** Run `python cookbook/99_docs/agent_os/interfaces/issues.py` with the setup in the README. Submit signed fixture events and restart with the same SQLite files.
 
 **Result:** Invalid signatures returned 403. Other repositories and edited issues were ignored. Replays were marked duplicate on a running app. Only one row remained after redelivery to a new app.
 
@@ -147,7 +151,7 @@ Ran in the demo and development environments with fresh temporary state. Invoked
 
 **Status:** PASS (offline)
 
-**Description:** Run `python cookbook/99_docs/agent_os/dashboard.py` with the setup in the README. Deliver a release tool event over the AG-UI stream.
+**Description:** Run `python cookbook/99_docs/agent_os/interfaces/dashboard.py` with the setup in the README. Deliver a release tool event over the AG-UI stream.
 
 **Result:** Saw `ReleasePublished` with version 2.4, a tool result containing the import fix and a text response before `RUN_FINISHED`. No browser or JavaScript client.
 
@@ -157,7 +161,7 @@ Ran in the demo and development environments with fresh temporary state. Invoked
 
 **Status:** PASS (offline)
 
-**Description:** Run `python cookbook/99_docs/agent_os/telegram_bot.py` with the setup in the README. Check `/start`, two private messages, a wrong secret and missing settings.
+**Description:** Run `python cookbook/99_docs/agent_os/interfaces/telegram_bot.py` with the setup in the README. Check `/start`, two private messages, a wrong secret and missing settings.
 
 **Result:** The greeting used no model. The second request included the prior turn and SQLite held two runs for the chat. Invalid secrets returned 403. Missing credentials and development mode prevented startup.
 
@@ -167,7 +171,7 @@ Ran in the demo and development environments with fresh temporary state. Invoked
 
 **Status:** PASS (offline)
 
-**Description:** Run `python cookbook/99_docs/agent_os/returns_bot.py` with the setup in the README. Verify a subscription and send two synthetic WhatsApp messages.
+**Description:** Run `python cookbook/99_docs/agent_os/interfaces/returns_bot.py` with the setup in the README. Verify a subscription and send two synthetic WhatsApp messages.
 
 **Result:** Rejected a bad signature and accepted the challenge. Both replies targeted the expected sender and test phone. The second request continued the first response and SQLite held two runs.
 
@@ -177,7 +181,7 @@ Ran in the demo and development environments with fresh temporary state. Invoked
 
 **Status:** PASS (offline)
 
-**Description:** Run `python cookbook/99_docs/agent_os/issue_access.py` with the setup in the README. Compare two synthetic users, then reject a pending close request.
+**Description:** Run `python cookbook/99_docs/agent_os/access/issue_access.py` with the setup in the README. Compare two synthetic users, then reject a pending close request.
 
 **Result:** The verified user could read the fixture. A second identity received `Access denied` even with a supplied user ID. Rejecting the paused close left the sample issue open.
 
@@ -187,7 +191,7 @@ Ran in the demo and development environments with fresh temporary state. Invoked
 
 **Status:** PASS (offline)
 
-**Description:** Run `python cookbook/99_docs/agent_os/support_interfaces.py` with the setup in the README. Serve Slack and AG-UI on one app.
+**Description:** Run `python cookbook/99_docs/agent_os/interfaces/support_interfaces.py` with the setup in the README. Serve Slack and AG-UI on one app.
 
 **Result:** Rejected an invalid signature. A signed direct message led to a mock Slack reply. Agent discovery, AG-UI status and an independent streamed response passed.
 
@@ -197,7 +201,7 @@ Ran in the demo and development environments with fresh temporary state. Invoked
 
 **Status:** PASS (offline)
 
-**Description:** Run `python cookbook/99_docs/agent_os/docs_search.py` with the setup in the README. Search twice using an in-memory FastMCP service.
+**Description:** Run `python cookbook/99_docs/agent_os/interfaces/docs_search.py` with the setup in the README. Search twice using an in-memory FastMCP service.
 
 **Result:** The model received only `search_docs`. Both requests returned a fixture source and the connection closed at shutdown. The live endpoint and its tool names remain unverified.
 
@@ -329,7 +333,7 @@ workspace, Control Plane, web search or external database was exercised.
 
 **Status:** PASS (offline, 24 December 2026)
 
-**Description:** Run `python cookbook/99_docs/agent_os/inspect_agentos.py`. Start `cookbook/05_agent_os/14_mcp/basic.py` with a private test key before running the client.
+**Description:** Run `python cookbook/99_docs/agent_os/mcp/inspect_agentos.py`. Start `cookbook/05_agent_os/14_mcp/basic.py` with a private test key before running the client.
 
 **Result:** The local server returned 401 without credentials and 200 with the key. In both environments the real MCP client exposed just the configuration tool to the agent. The tool supplied the operations agent ID to the simulated model. Neither output nor model requests contained the test key.
 
@@ -345,7 +349,7 @@ These checks ran in both development and demo with temporary SQLite files and in
 
 **Status:** PASS (offline, 24 December 2026)
 
-**Description:** Run `python cookbook/99_docs/agent_os/support_server.py`. Serve the support agent with local tracing.
+**Description:** Run `python cookbook/99_docs/agent_os/applications/support_server.py`. Serve the support agent with local tracing.
 
 **Result:** Two requests in one session reused the first model response ID and saved both runs and two traces in SQLite. The check enabled the local OpenTelemetry SDK and flushed it before inspection.
 
@@ -355,7 +359,7 @@ These checks ran in both development and demo with temporary SQLite files and in
 
 **Status:** PASS (offline, 24 December 2026)
 
-**Description:** Run `python cookbook/99_docs/agent_os/release_editor.py`. Submit two revisions and retrieve session history.
+**Description:** Run `python cookbook/99_docs/agent_os/applications/release_editor.py`. Submit two revisions and retrieve session history.
 
 **Result:** Each local server handled five requests across two independent sessions. The HTTP forms and SDK used the same conversation when supplied the same ID.
 
@@ -365,7 +369,7 @@ These checks ran in both development and demo with temporary SQLite files and in
 
 **Status:** PASS (offline, 24 December 2026)
 
-**Description:** Run `python cookbook/99_docs/agent_os/release_revision.py`. Use the Python client with and without `--session`.
+**Description:** Run `python cookbook/99_docs/agent_os/applications/release_revision.py`. Use the Python client with and without `--session`.
 
 **Result:** Three independent Python processes per environment started or continued a conversation on loopback. Both follow-ups sent the correct previous response ID. No API key was needed in the client processes.
 
@@ -375,7 +379,7 @@ These checks ran in both development and demo with temporary SQLite files and in
 
 **Status:** PASS (offline, 24 December 2026)
 
-**Description:** Run `python cookbook/99_docs/agent_os/approvals_app.py`. Resolve two simulated deletion requests, one each way.
+**Description:** Run `python cookbook/99_docs/agent_os/applications/approvals_app.py`. Resolve two simulated deletion requests, one each way.
 
 **Result:** Both requests produced pending required approvals. Only approval returned the simulated deletion result on continuation. No user data changed.
 
@@ -493,7 +497,7 @@ Ruff formatting, lint and import order, scoped mypy and the cookbook pattern che
 
 **Status:** PASS (offline, 2026-12-24)
 
-**Description:** Ran `cookbook/99_docs/agent_os/agentos_knowledge.py` in both environments with SQLite and Chroma substituting for PostgreSQL and pgvector. Embedding responses were simulated.
+**Description:** Ran `cookbook/99_docs/agent_os/applications/agentos_knowledge.py` in both environments with SQLite and Chroma substituting for PostgreSQL and pgvector. Embedding responses were simulated.
 
 **Result:** A missing URL stopped setup. The empty start and two seeded starts returned both expected knowledge IDs. The review policy and release FAQ stayed in separate stores without duplicates.
 
@@ -503,7 +507,7 @@ Ruff formatting, lint and import order, scoped mypy and the cookbook pattern che
 
 **Status:** PASS (offline, 2026-12-24)
 
-**Description:** Ran `cookbook/99_docs/agent_os/registry_app.py` in both environments through the local API with SQLite and Chroma substituting for PostgreSQL and pgvector.
+**Description:** Ran `cookbook/99_docs/agent_os/applications/registry_app.py` in both environments through the local API with SQLite and Chroma substituting for PostgreSQL and pgvector.
 
 **Result:** The registry returned all eleven resource categories, including the triage workflow. Filtering returned the calculator and web search tools. The urgency check distinguished sample inputs. No model or search calls.
 
@@ -513,7 +517,7 @@ Ruff formatting, lint and import order, scoped mypy and the cookbook pattern che
 
 **Status:** PASS (offline, 2026-12-24)
 
-**Description:** Ran `cookbook/99_docs/agent_os/scheduler_app.py` in both environments using a temporary SQLite scheduler and in-process HTTP.
+**Description:** Ran `cookbook/99_docs/agent_os/applications/scheduler_app.py` in both environments using a temporary SQLite scheduler and in-process HTTP.
 
 **Result:** The scheduler started and stopped. The client created, read and deleted a weekly schedule. Only ticket 42 exceeded seven days in the sample tool. No live model call, PostgreSQL server or scheduled execution was tested.
 
@@ -523,7 +527,7 @@ Ruff formatting, lint and import order, scoped mypy and the cookbook pattern che
 
 **Status:** PASS (offline, 2026-12-24)
 
-**Description:** Ran `cookbook/99_docs/agent_os/mcp_server.py` in each environment with a local search function and simulated OpenAI responses.
+**Description:** Ran `cookbook/99_docs/agent_os/mcp/mcp_server.py` in each environment with a local search function and simulated OpenAI responses.
 
 **Result:** The default card showed eight tools and the second exposed only ask_docs. Requests to run_agent and ask_docs each used the search fixture before returning a linked answer. The real upstream MCP connection was blocked offline, so card availability alone cannot confirm that search works.
 
