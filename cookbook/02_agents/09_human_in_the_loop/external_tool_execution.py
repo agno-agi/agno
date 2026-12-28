@@ -24,7 +24,7 @@ if __name__ == "__main__":
     while run.is_paused:
         for request in run.active_requirements:
             if request.needs_external_execution:
-                folder = Path(__file__).resolve().parents[2] / "99_docs/sample_files"
+                folder = Path(__file__).resolve().parents[2] / "99_docs/sdk/setup/data"
                 names = sorted(path.name for path in folder.iterdir() if path.is_file())
                 print("Sample files", names)
                 request.set_external_execution_result("\n".join(names))

@@ -8,7 +8,7 @@ from agno.models.google import Gemini
 
 if __name__ == "__main__":
     cookbook = Path(__file__).resolve().parents[3]
-    csv_path = cookbook / "99_docs/sample_files/receipts.csv"
+    csv_path = cookbook / "99_docs/sdk/setup/data/receipts.csv"
 
     agent = Agent(model=Gemini(id="gemini-3.7-flash"))
 

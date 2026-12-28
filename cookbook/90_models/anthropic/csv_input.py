@@ -8,7 +8,7 @@ if __name__ == "__main__":
     from agno.models.anthropic import Claude
 
     cookbook = Path(__file__).resolve().parents[2]
-    csv_path = cookbook / "99_docs/sample_files/receipts.csv"
+    csv_path = cookbook / "99_docs/sdk/setup/data/receipts.csv"
 
     agent = Agent(model=Claude(id="claude-sonnet-4-6"))
 

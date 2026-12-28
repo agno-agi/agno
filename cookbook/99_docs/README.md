@@ -30,47 +30,15 @@ examples teach a current way to perform the task.
 - Atla Insights shut down. [Trace a run in SQLite](../24_observability/README.md#inspect-a-local-trace) to inspect the agent, model and tool spans locally.
 - The DALL-E guides link to current image tools. The [music job example](multimodal/music_job_status.py) inspects a response without requesting or fetching audio.
 
-### Sorting Hat
+### Install and serve an agent
 
-Follow [Install and Setup](https://docs.agno.com/sdk/setup) to try a single agent.
-[Sorting Hat](sorting_hat.py) reads the [sample files](sample_files/) and prints a
-proposed folder tree. It has no shell or file editing tools.
-
-```bash
-.venvs/demo/bin/python cookbook/99_docs/sorting_hat.py
-```
-
-### Workbench
-
-[Workbench](workbench.py) takes the [setup guide](https://docs.agno.com/sdk/setup)
-one step further by serving an agent with memory. Ask when the return train leaves,
-then ask how much the train ticket and lunch cost together.
-
-```bash
-.venvs/demo/bin/python cookbook/99_docs/workbench.py
-```
-
-Both file examples give the agent read-only access to the samples. Keep the
-workspace limited to files you are comfortable sharing with the model.
-
-### Agno Assist
-
-[Run AgentOS locally](https://docs.agno.com/agent-os/run-your-os) with
-[Agno Assist](agno_assist.py). Ask how to give an agent session history and look
-for links to the relevant docs. This example connects to `https://mcp.agno.com`.
-
-```bash
-.venvs/demo/bin/python cookbook/99_docs/agno_assist.py
-```
-
-Workbench and Agno Assist both serve on [localhost:7777](http://localhost:7777).
-Start one at a time and stop it with Ctrl+C before switching. The servers store
-local data in `tmp/workbench.db` and `tmp/agno.db`, respectively.
+- [Install and Setup](sdk/setup/) uses three sample files and a local server to answer follow-up questions.
+- [Run AgentOS locally](../05_agent_os/00_quickstart/) serves Agno Assist with documentation search, session history and tracing.
 
 ## Update the index
 
 Keep a single copy of each example. When adding a docs page, set its `source`
-to a path such as `cookbook/99_docs/agno_assist.py`. Use `curated_source` for
+to a path such as `cookbook/99_docs/sdk/setup/sorting_hat.py`. Use `curated_source` for
 pages that adapt the script by hand. A *related* example links to a script
 or illustrates the same task without declaring it as the source.
 

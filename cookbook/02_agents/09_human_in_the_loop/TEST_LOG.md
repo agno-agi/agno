@@ -1,5 +1,9 @@
 # Human review and input tests
 
+## 28 December 2026 · Shared sample files
+
+**PASS** external_tool_execution.py paused, supplied all three filenames from the setup guide and resumed with a scripted response naming receipts.csv in development and demo.
+
 ## 27 December 2026 · Offline verification
 
 Tests used temporary storage, scripted model replies and local fixtures. Live providers were not exercised.

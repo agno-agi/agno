@@ -31,7 +31,7 @@ Use the same command with a filename below. Install `httpx` for Hacker News, `dd
 | [Let an agent ask for missing fields](user_input.py) | Use `Workshop` and `casey@example.com` for the missing fields. Try adding the subject to the prompt so only the recipient is missing. |
 | [Collect a choice and multiple selections](user_feedback.py) | Enter a number for the destination and a comma-separated list for activities. Try a number outside the displayed range first. |
 
-The draft tools return previews without sending mail. The external file example uses the [bundled sample folder](../../99_docs/sample_files/). It shares filenames with the model.
+The draft tools return previews without sending mail. The external file example uses the [bundled sample folder](../../99_docs/sdk/setup/data/). It shares filenames with the model.
 
 See [approvals](../10_approvals/) to store a decision for a separate reviewer.
 

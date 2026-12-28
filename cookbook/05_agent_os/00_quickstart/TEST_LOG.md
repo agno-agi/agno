@@ -1,5 +1,9 @@
 # AgentOS test log
 
+## 28 December 2026 · Shared Agno Assist server
+
+**PASS** The setup guide and this chapter use the same agno_assist.py. Both interpreters checked import without a database, loopback launch options, health, config, list and detail routes with temporary SQLite. Documentation discovery could not connect to MCP with network blocked. No model call or live tool use.
+
 ## 28 December 2026 · Local checks
 
 Used temporary storage, loopback or in-process HTTP and scripted provider responses where needed. No live provider calls.

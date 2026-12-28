@@ -310,7 +310,9 @@ def test_only_repeated_filenames_show_their_paths(
 def test_source_precedence_and_guide_links(
     cookbook: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    (cookbook / "99_docs/agno_assist.py").touch()
+    quickstart = cookbook / "05_agent_os/00_quickstart"
+    quickstart.mkdir(parents=True)
+    (quickstart / "agno_assist.py").touch()
     stub_archive(
         monkeypatch,
         {
@@ -335,7 +337,7 @@ def test_source_precedence_and_guide_links(
         < result.index("## Related guides")
     )
     assert (
-        "[Guide](https://docs.agno.com/agent-os/run-your-os) · [`agno_assist.py`](agno_assist.py)"
+        "[Guide](https://docs.agno.com/agent-os/run-your-os) · [`agno_assist.py`](../05_agent_os/00_quickstart/agno_assist.py)"
         in result
     )
     assert "how-to/inline" not in result

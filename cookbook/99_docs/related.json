@@ -275,7 +275,7 @@
     "cookbook/05_agent_os/20_remote/servers/agentos_server.py"
   ],
   "agent-os/run-your-os": [
-    "cookbook/99_docs/agno_assist.py"
+    "cookbook/05_agent_os/00_quickstart/agno_assist.py"
   ],
   "agent-os/scheduler/overview": [
     "cookbook/99_docs/agent_os/scheduler_app.py"
@@ -3883,8 +3883,8 @@
     "cookbook/00_quickstart/workflow.py"
   ],
   "sdk/setup": [
-    "cookbook/99_docs/sorting_hat.py",
-    "cookbook/99_docs/workbench.py"
+    "cookbook/99_docs/sdk/setup/sorting_hat.py",
+    "cookbook/99_docs/sdk/setup/workbench.py"
   ],
   "sessions/history-management": [
     "cookbook/02_agents/04_state_and_session/persistent_session.py",

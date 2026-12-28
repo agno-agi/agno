@@ -1,5 +1,9 @@
 # TEST_LOG
 
+## 28 December 2026 · Setup guide attachments
+
+**PASS** csv_input.py and markdown_input.py loaded the moved sample paths in both interpreters. Intercepted the response printer and verified the attached file bytes without sending a request.
+
 ## 2026-12-28 · [advisor.py](advisor.py)
 
 **PASS** — Verified the advisor beta header and the Opus advisor definition on a Sonnet request. The fixture supplied a final answer without invoking an advisor. A simulated HTTP 400 stopped each mode. Used intercepted SDK requests in development and demo. No live requests.

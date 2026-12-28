@@ -8,7 +8,7 @@ if __name__ == "__main__":
     from agno.models.anthropic import Claude
 
     itinerary = (
-        Path(__file__).resolve().parents[2] / "99_docs/sample_files/itinerary.md"
+        Path(__file__).resolve().parents[2] / "99_docs/sdk/setup/data/itinerary.md"
     )
     agent = Agent(model=Claude(id="claude-sonnet-4-6"))
 

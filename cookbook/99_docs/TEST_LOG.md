@@ -1,5 +1,9 @@
 # Documentation guide runs
 
+## 28 December 2026 · Setup and local AgentOS
+
+**PASS** [Setup](sdk/setup/TEST_LOG.md) and [Agno Assist](../05_agent_os/00_quickstart/TEST_LOG.md) passed offline checks in both interpreters. The pinned index resolves both guide routes and changed only their two lines. Earlier test results below refer to the implementations at the time.
+
 ## 28 December 2026 · Integration and framework aliases
 
 **PASS** The 33 original Python paths in the affected main folders and all 37 Python paths under the two prior draft chapters resolved to local files. The pinned index check and generator tests passed.
@@ -331,7 +335,7 @@ to `POST /agents/{agent_id}/runs` and shut down cleanly.
 
 **Status:** PASS
 
-**Description:** Ran `python cookbook/99_docs/sorting_hat.py` with the three sample files.
+**Description:** Ran `python cookbook/99_docs/sdk/setup/sorting_hat.py` with the three sample files.
 
 **Result:** The response proposed a folder structure covering ideas.md, itinerary.md and receipts.csv.
 
@@ -341,7 +345,7 @@ to `POST /agents/{agent_id}/runs` and shut down cleanly.
 
 **Status:** PASS
 
-**Description:** Ran `python cookbook/99_docs/workbench.py` and asked when the return train leaves and how much lunch cost.
+**Description:** Ran `python cookbook/99_docs/sdk/setup/workbench.py` and asked when the return train leaves and how much lunch cost.
 
 **Result:** The agent listed and read the sample files. It answered 17:10 and £12, citing itinerary.md and receipts.csv. This check covered file access and one response. It did not test memory across sessions.
 
@@ -351,7 +355,7 @@ to `POST /agents/{agent_id}/runs` and shut down cleanly.
 
 **Status:** PASS
 
-**Description:** Ran `python cookbook/99_docs/agno_assist.py` and asked how to set up a basic agent with a link to the docs.
+**Description:** Ran the former Agno Assist example, now [in AgentOS](../05_agent_os/00_quickstart/agno_assist.py), and asked how to set up a basic agent with a link to the docs.
 
 **Result:** The agent called `search_docs` via MCP and included an Agno documentation link. The generated code in its answer was not executed.
 

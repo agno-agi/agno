@@ -11,6 +11,10 @@ python cookbook/99_docs/sdk/notes.py
 
 Look for `releases/api.md` and the matching text. The note lives in `tmp/sdk-notes.db`. Run the script again to read the same note. Try changing the search term.
 
+## Read a folder of sample files
+
+Try the [setup guide](setup/) to propose a folder tree and ask a follow-up about travel costs.
+
 ## Extract and serve a package version
 
 Set `OPENAI_API_KEY` for the remaining examples. Model calls and embeddings send sample data to OpenAI and can incur charges.

@@ -157,7 +157,7 @@ python cookbook/90_models/anthropic/structured_output_strict_tools.py
 
 ## Read attachments
 
-These requests send the selected content to Anthropic. The image example above downloads the picture before sending it. Claude can fetch the PDF from its public URL. The other examples read [travel receipts](../../99_docs/sample_files/receipts.csv) and [a workshop itinerary](../../99_docs/sample_files/itinerary.md) from this checkout.
+These requests send the selected content to Anthropic. The image example above downloads the picture before sending it. Claude can fetch the PDF from its public URL. The other examples read [travel receipts](../../99_docs/sdk/setup/data/receipts.csv) and [a workshop itinerary](../../99_docs/sdk/setup/data/itinerary.md) from this checkout.
 
 ```shell
 python cookbook/90_models/anthropic/csv_input.py

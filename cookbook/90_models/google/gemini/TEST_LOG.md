@@ -1,5 +1,9 @@
 # TEST_LOG
 
+## 28 December 2026 · Setup guide attachments
+
+**PASS** csv_input.py loaded the moved sample paths in both interpreters. Intercepted the response printer and verified the attached file bytes without sending a request.
+
 ## 2026-12-28 · [gemini_3_8_flash_market_brief.py](gemini_3_8_flash_market_brief.py)
 
 **PASS** — Verified Google Search, URL context and the schema. The default sent one request. The watchlist sent two async requests and printed Qdrant before LangSmith. Malformed briefs stopped execution. A simulated HTTP 400 stopped each mode. Used intercepted SDK requests in development and demo. No live requests.

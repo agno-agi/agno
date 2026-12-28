@@ -1,13 +1,14 @@
 # Serve Agno Assist
 
-[Agno Assist](agno_assist.py) answers questions about Agno using the documentation MCP server. AgentOS gives it a local HTTP API and stores its sessions in `tmp/agent_os.db`.
+[Agno Assist](agno_assist.py) answers questions about Agno using the documentation MCP server. AgentOS gives it a local HTTP API and stores its sessions and traces in `tmp/agent_os.db`.
 
 ## Start the server
 
-Run this command from the repository root with the [demo environment](../../../scripts/demo_setup.sh). To ask a question, set `OPENAI_API_KEY` in the server terminal before starting. Discovery works without a key.
+Run from the repository root in an activated environment. To ask a question, set `OPENAI_API_KEY` in the server terminal before starting. Discovery works without a key.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/00_quickstart/agno_assist.py
+uv pip install -e 'libs/agno[os,sqlite]' openai mcp
+python cookbook/05_agent_os/00_quickstart/agno_assist.py
 ```
 
 Leave the server running. In another terminal, inspect its configuration.

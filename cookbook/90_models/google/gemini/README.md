@@ -128,7 +128,7 @@ For an image of a public landmark, add `--search` and install `ddgs` to let the 
 
 ### Compare local data with URL inputs
 
-The [travel receipts](../../../99_docs/sample_files/receipts.csv) total £54. Change one amount and check the largest expense. The two PDF scripts pass a public HTTPS URL to Gemini. The second keeps the first reply in memory for a shopping list. Use a public video you can share to try another timestamp.
+The [travel receipts](../../../99_docs/sdk/setup/data/receipts.csv) total £54. Change one amount and check the largest expense. The two PDF scripts pass a public HTTPS URL to Gemini. The second keeps the first reply in memory for a shopping list. Use a public video you can share to try another timestamp.
 
 ```shell
 python cookbook/90_models/google/gemini/csv_input.py

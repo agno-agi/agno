@@ -1,5 +1,9 @@
 # SDK guide checks
 
+## 28 December 2026 · Guide replay
+
+**PASS** Twelve SDK scripts passed in development and demo with scripted Responses and embeddings. Checked notes, conversation history, the broadcast review, saved memory, policy retrieval and the served package response. The [two setup examples](setup/TEST_LOG.md) passed separately.
+
 The development and demo environments used isolated data and simulated OpenAI responses. No live model or embedding requests ran.
 
 ### extract.py

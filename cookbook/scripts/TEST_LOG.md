@@ -1,5 +1,9 @@
 # Cookbook tooling checks
 
+## 28 December 2026 · Documentation setup
+
+**PASS** 112 offline documentation, model and index tests passed. Checked read-only workspace tools, server launch guards and the shared AgentOS guide path.
+
 ## 28 December 2026 · Search examples
 
 **PASS** 131 framework, generator and runner tests passed. The search tests checked source URLs, the three-result limit and empty results without connecting to a provider.
