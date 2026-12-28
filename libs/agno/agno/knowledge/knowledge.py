@@ -819,7 +819,7 @@ class Knowledge(RemoteKnowledge):
     ) -> IngestionReport:
         """Add or refresh selected website pages without removing other content.
 
-        Requires content_db, vector_db and the website extra. Managed page collections
+        Requires db, vector_db and the website extra. Managed page collections
         use sync_pages instead. Returns per-page outcomes and discovery warnings.
         For an async-only gateway client use await knowledge.aingest() on its own event loop.
 
