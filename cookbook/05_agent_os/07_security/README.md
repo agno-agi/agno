@@ -2,14 +2,23 @@
 
 Start with [basic scopes](#check-scopes-and-audience) to compare a reader and a runner. Then try access to a single resource, user isolation or service accounts. Each script runs its own server.
 
+| Try | What to compare |
+| --- | --- |
+| [One resource](#limit-access-to-one-resource) and [route permissions](#customize-route-permissions) | A named agent, a wildcard and an extra application permission |
+| [Public keys](#verify-a-public-key), [rotation](#rotate-public-keys) and [cookies](#set-and-clear-a-reader-cookie) | How the server verifies the caller |
+| [Sessions](#separate-users-sessions) and [knowledge](#separate-private-and-shared-knowledge) | What two users can read or change |
+| [Workflow permissions](#give-one-caller-permission-to-run-a-workflow) | A reader and a runner using a local release note |
+| [Service accounts](#service-accounts) and [declared workers](#credentials-for-declared-service-accounts) | What happens before and after revocation |
+
+Start with the local examples below. The [WorkOS example](#verify-an-existing-workos-token) requires your issuer's settings. The [UI walkthrough](#test-with-the-agentos-ui) uses persistent storage.
+
 ## Run locally
 
 Use a fresh interactive shell without other JWT or AgentOS security settings. The server listens on `127.0.0.1:7777`. Run one example at a time, wait for Uvicorn to start, then send the requests in the same shell. Use `fg` and Ctrl+C to stop the server. Close the shell to discard temporary credentials. The requests below need no model key.
 
-From the repository root with the demo dependencies installed, prepare a local signing key and a helper for 15-minute tokens. Pass the audience, subject and scopes in that order. Use the helper only for local development. The RSA, cookie and WorkOS examples use separate keys.
+Activate the demo environment at the repository root. In the same shell, prepare a local signing key and a helper for 15-minute tokens. Pass the audience, subject and scopes in that order. Use the helper only for local development. The RSA, cookie and WorkOS examples use separate keys.
 
 ```bash
-source .venvs/demo/bin/activate
 examples=cookbook/05_agent_os/07_security
 base=http://127.0.0.1:7777
 export DEMO_SIGNING_KEY="$(python -c 'import secrets; print(secrets.token_hex(32))')"
@@ -313,7 +322,7 @@ curl -i "$base/config" -H "$machine"
 curl -i "$accounts" -H "$machine"
 curl -i -X DELETE "$accounts/$account_id" -H "$admin"
 curl -i "$base/config" -H "$machine"
-unset account machine admin
+unset account account_id machine admin
 ```
 
 The machine can read the configuration (200). Listing accounts requires more permission (403). Revoking the account returns 204 and the old token gets 401. Use jq and keep the one-time secret out of logs. The local database disappears on shutdown.
@@ -345,15 +354,15 @@ Health is public. The agent list returns 401 without a token. A valid token with
 From the repository root, start the server in a fresh terminal with an ephemeral development key.
 
 ```bash
-export JWT_VERIFICATION_KEY="$(.venvs/demo/bin/python -c 'import secrets; print(secrets.token_hex(32))')"
-.venvs/demo/bin/python cookbook/05_agent_os/07_security/workflow_scopes.py &
+export JWT_VERIFICATION_KEY="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+python cookbook/05_agent_os/07_security/workflow_scopes.py &
 ```
 
 When the server is ready, create two local tokens in the same shell and compare the responses.
 
 ```bash
 workflow_token() {
-  .venvs/demo/bin/python -c '
+  python -c '
 import os, sys
 from agno.os import create_dev_token
 print(create_dev_token(sys.argv[1], secret=os.environ["JWT_VERIFICATION_KEY"], audience="release-os", scopes=sys.argv[2:]))

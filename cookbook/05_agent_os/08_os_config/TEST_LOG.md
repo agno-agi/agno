@@ -1,5 +1,9 @@
 # Test Log: 08_os_config
 
+## 28 December 2026 · Compare configuration reports
+
+**PASS** Rendered both Python and YAML examples against the local server. Checked the admin and member reports with synthetic credentials in both interpreters. The unauthenticated request returned 401. Alice saw audit and user_directory at the top level. Bob saw the shorter authorization block and received 403 for the audit route. No provider requests.
+
 ### config_basics.py · 24 December 2026
 
 **Status:** PASS (offline)

@@ -1,5 +1,9 @@
 # Test Log: 07_security
 
+## 28 December 2026 · Local permissions
+
+**PASS** Verified scope checks, audience checks, selected resources, cookie sign-in and sign-out, trusted claims, session isolation, temporary service accounts and revocation in development and demo. Used synthetic keys, disposable databases and in-process requests. The local release and sync workflows returned their inputs. Regression tests also covered shared knowledge and a local issuer fixture. No live WorkOS, connected UI, TLS server or cloud database.
+
 ## 25 December 2026 · Local HTTP checks
 
 Ran in the demo and development environments with fresh temporary state. Invoked each script with Uvicorn startup intercepted, then exercised the FastAPI app in process. Outbound connections were blocked. Provider replies and external clients used fixtures.

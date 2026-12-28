@@ -1,5 +1,9 @@
 # Test Log: 06_customize
 
+## 28 December 2026 · Start with a FastAPI route
+
+**PASS** Checked all eight examples locally, including customer and account routes, startup and shutdown, base route precedence, the eleventh request returning 429 with its own ID, authenticated discovery and browser preflight. Replayed event, dependency and response middleware requests with scripted replies. FastAPI emitted a duplicate operation ID warning for get_config.
+
 ## 28 December 2026 · Local checks
 
 Used temporary storage, loopback or in-process HTTP and scripted provider responses where needed. No live provider calls.

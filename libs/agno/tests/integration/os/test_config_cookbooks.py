@@ -1,6 +1,7 @@
 """Keep both AgentOS configuration examples aligned with the public /config response."""
 
 import runpy
+import secrets
 from pathlib import Path
 
 import pytest
@@ -38,3 +39,29 @@ def test_render_config(script, agent_id, db_id, tmp_path, monkeypatch, capsys):
         assert "Operations conversations" in output
         assert "Operations preferences" in output
         assert "Summarize the current operational priorities." in output
+
+
+def test_configuration_report_limits_administrative_details(tmp_path, monkeypatch):
+    from agno.os import create_dev_token
+
+    monkeypatch.chdir(tmp_path)
+    for key in ("OPENAI_API_KEY", "AGNO_API_KEY", "OS_SECURITY_KEY", "JWT_JWKS_FILE"):
+        monkeypatch.delenv(key, raising=False)
+    secret = secrets.token_hex(32)
+    monkeypatch.setenv("JWT_VERIFICATION_KEY", secret)
+    example = runpy.run_path(str(EXAMPLES / "configuration_report.py"))
+
+    def headers(user):
+        token = create_dev_token(user, secret=secret, audience=example["OS_ID"])
+        return {"Authorization": f"Bearer {token}"}
+
+    with TestClient(example["app"]()) as client:
+        assert client.get("/config").status_code == 401
+        admin = client.get("/config", headers=headers("alice")).json()
+        member = client.get("/config", headers=headers("bob")).json()
+        assert admin["authorization"]["managed_roles"]
+        assert "managed_roles" not in member["authorization"]
+        for section in ("audit", "user_directory"):
+            assert section in admin and section not in member
+        assert client.get("/authz/audit", headers=headers("alice")).status_code == 200
+        assert client.get("/authz/audit", headers=headers("bob")).status_code == 403
