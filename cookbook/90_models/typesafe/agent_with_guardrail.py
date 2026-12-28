@@ -1,11 +1,7 @@
-"""
-Jev Agent With Guardrail and Storage
-====================================
+"""Moderate two posts, reject a blank post and inspect the saved session."""
 
-A decision-model Agent keeps the usual Agent features that do not need text
-generation: pre-hooks and guardrails run before the decision, and runs are
-stored in the session like any other run.
-"""
+from contextlib import closing
+from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
@@ -13,10 +9,6 @@ from agno.exceptions import CheckTrigger, InputCheckError
 from agno.models.typesafe import Jev
 from agno.run.agent import RunInput
 from pydantic import BaseModel, Field
-
-# ---------------------------------------------------------------------------
-# Define the Output and the Guardrail
-# ---------------------------------------------------------------------------
 
 
 class Moderation(BaseModel):
@@ -33,28 +25,25 @@ def reject_empty_posts(run_input: RunInput) -> None:
         )
 
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=Jev(),
-    output_schema=Moderation,
-    pre_hooks=[reject_empty_posts],
-    db=SqliteDb(db_file="tmp/decision_agent.db"),
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    for post in [
-        "Buy cheap watches at example.shop!!!",
-        "Has anyone tried the new release?",
-        "   ",
-    ]:
-        run = agent.run(post, session_id="forum-moderation")
-        print(f"{post!r}: status={run.status.value} content={run.content}")
+    with (
+        TemporaryDirectory() as folder,
+        closing(SqliteDb(db_file=f"{folder}/moderation.db")) as db,
+    ):
+        agent = Agent(
+            model=Jev(),
+            output_schema=Moderation,
+            pre_hooks=[reject_empty_posts],
+            db=db,
+        )
+        session_id = "forum-moderation"
+        for post in [
+            "Buy cheap watches at example.shop!!!",
+            "Has anyone tried the new release?",
+            "   ",
+        ]:
+            run = agent.run(post, session_id=session_id)
+            print(f"{post!r}: status={run.status.value} content={run.content}")
 
-    session = agent.get_session(session_id="forum-moderation")
-    print(f"Runs stored in session: {len(session.runs or []) if session else 0}")
+        session = agent.get_session(session_id=session_id)
+        print(f"Runs stored in session: {len(session.runs or []) if session else 0}")

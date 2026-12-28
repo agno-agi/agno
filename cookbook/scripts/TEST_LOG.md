@@ -2,7 +2,7 @@
 
 ### [Model catalog](tests/test_model_examples.py) · 2026-12-28
 
-**PASS** — The catalog links to each guide and a first script for each runnable folder. Six Groq and Mistral commands printed help with their provider modules unavailable. Both runner previews used `--dry-run` and selected [basic.py](../90_models/openai/responses/basic.py) only with `--include-models`. No live requests.
+**PASS** — The catalog links to each guide and a first script for each runnable folder. Six Groq and Mistral commands printed help with their provider modules unavailable. A Jev guardrail blocked a blank post before the model request, stored all three attempts and removed its temporary session directory. Both runner previews used `--dry-run` and selected [basic.py](../90_models/openai/responses/basic.py) only with `--include-models`. No live requests.
 
 ### [cookbook_runner.py](cookbook_runner.py) · 2026-12-25
 

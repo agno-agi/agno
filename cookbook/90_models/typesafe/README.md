@@ -50,8 +50,12 @@ Each field of `output_schema` becomes one typed question; `run.decisions` holds 
 python cookbook/90_models/typesafe/agent_triage.py
 ```
 
-### 8. Decision Agent with a guardrail and storage
+### 8. Moderate forum posts and inspect the session
+
+The [guardrail example](agent_with_guardrail.py) sends two posts to Jev. Model calls can incur charges. A pre-hook rejects the blank post before calling Jev.
 
 ```shell
 python cookbook/90_models/typesafe/agent_with_guardrail.py
 ```
+
+Look for two completed runs and an `Empty post` error. The session includes all three attempts. The script closes and removes its temporary SQLite database on exit, so you can repeat the example with different posts.

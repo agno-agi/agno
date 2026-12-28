@@ -40,12 +40,12 @@
 
 ---
 
-### agent_with_guardrail.py
+### [agent_with_guardrail.py](agent_with_guardrail.py) · 2026-12-28
 
-**Status:** PASS (local mock)
+**Status:** PASS in the development and demo interpreters with simulated Jev replies.
 
 **Description:** Decision agent with a pre-hook guardrail and SQLite storage, three posts in one session, against a local mock.
 
-**Result:** Two posts completed, the empty post was blocked by the guardrail with status ERROR, and all three runs were stored in the session.
+**Result:** Two posts completed, the empty post was blocked by the guardrail with status ERROR, and all three runs were stored in the session. Only two requests reached the model. The temporary database directory was removed. Repeated runs each started with an empty session. No live requests.
 
 ---

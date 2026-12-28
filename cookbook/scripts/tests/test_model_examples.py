@@ -48,3 +48,37 @@ def test_model_catalog_links_to_each_guide_and_a_first_script():
                 (MODELS / path).is_file() and folder in (MODELS / path).parents
                 for path in scripts
             ), guide
+
+
+def test_decision_guardrail_rejects_blank_post_before_model_call(
+    monkeypatch, capsys, tmp_path
+):
+    pytest.importorskip("sqlalchemy")
+    from agno.models.typesafe import Jev
+
+    requests = []
+
+    def decide(self, body):
+        requests.append(body)
+        return {
+            "model": self.id,
+            "answers": {
+                "spam": {"type": "noul", "noul": 0.98 if len(requests) == 1 else 0.01},
+                "abusive": {"type": "noul", "noul": 0.01},
+            },
+            "usage": {"input_tokens": 12, "output_tokens": 0},
+        }
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(Jev, "_request", decide)
+    path = MODELS / "typesafe/agent_with_guardrail.py"
+    runpy.run_path(str(path))
+    assert not requests
+    result = runpy.run_path(str(path), run_name="__main__")
+    assert not Path(result["folder"]).exists()
+    out = capsys.readouterr().out
+    assert len(requests) == 2, out
+    assert "spam=True" in out and "spam=False" in out, out
+    assert "status=ERROR content=Empty post" in out, out
+    assert "Runs stored in session: 3" in out, out
+    assert not list(tmp_path.rglob("*.db"))
