@@ -11,7 +11,6 @@ import base64
 import binascii
 import json
 import logging
-from collections import OrderedDict
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -51,26 +50,6 @@ _HANDLE_VERSION = 1
 # The components a task can run. A task id names its component by REST path segment ("agents"), as ids already
 # handed out do; queue tickets and messages use the enum's value ("agent")
 _TASK_COMPONENTS = (ComponentType.AGENT, ComponentType.TEAM, ComponentType.WORKFLOW)
-
-# How many declined questions a worker remembers before it forgets the oldest
-_DECLINED_LIMIT = 1024
-
-# Questions a task's user declined, by run id and pause id. A workflow step that needs an answer stays paused
-# when its question is declined, so the task stops asking it and hands the run to continue_run. Kept in memory
-# on this worker only, never written to the run: a poll another worker serves, or one after a restart, asks again
-_declined: "OrderedDict[Tuple[str, str], None]" = OrderedDict()
-
-
-def _remember_declined(run_id: str, pause_ids: List[str]) -> None:
-    for pause_id in pause_ids:
-        _declined[(run_id, pause_id)] = None
-        _declined.move_to_end((run_id, pause_id))
-    while len(_declined) > _DECLINED_LIMIT:
-        _declined.popitem(last=False)
-
-
-def _was_declined(run_id: str, asked: List[Any]) -> bool:
-    return any((run_id, requirement.id) in _declined for requirement, _, _ in asked)
 
 
 class _TaskFields(BaseModel):
@@ -415,13 +394,10 @@ def _task_last_updated(row: Optional[Dict[str, Any]], run: Any) -> str:
     return iso_time(stamp or getattr(run, "created_at", None))
 
 
-def _handed_off_message(handle: "TaskHandle", on_queue: bool, declined: bool = False) -> str:
-    """How to continue a pause the task cannot ask about, or no longer asks: everything the continue call needs."""
+def _handed_off_message(handle: "TaskHandle", on_queue: bool) -> str:
+    """How to continue a pause the task cannot ask about: everything the continue call needs."""
     pause = (
-        "The user declined the run's question, so the run stays paused and this task does not ask it again. "
-        "Continue the run with the answer, and this task completes with its result. "
-        if declined
-        else "The run is paused for something this task cannot ask about, such as an admin approval or an "
+        "The run is paused for something this task cannot ask about, such as an admin approval or an "
         "external tool result. Resolve it, then continue the run, and this task completes with its result. "
     )
     # Each continue route takes its own field: an agent's tool calls, a team's or a workflow's requirements
@@ -562,9 +538,7 @@ def make_task_methods(
             if ticket in ("queued", "running") or deps.is_continuing(handle.run_id):
                 return GetTaskResult(status="working", **fields)
             asked = _task_questions(deps, os, component, run)
-            if asked is not None and _was_declined(handle.run_id, asked):
-                handoff = _handed_off_message(handle, on_queue=ticket is not None, declined=True)
-                return GetTaskResult(status="working", status_message=handoff, **fields)
+            # An open question is asked on every worker, a declined workflow form the step still waits on too
             if asked is not None:
                 return GetTaskResult(status="input_required", input_requests=_input_requests(asked), **fields)
             # Not this client's to answer (an admin approval, say): the run, and so the task, goes on
@@ -606,7 +580,7 @@ def make_task_methods(
             except Exception:
                 problems.append(f"the answer to {key!r} is not an accept, decline or cancel reply")
                 continue
-            # A task left paused asks again at the next poll: a dismissed question is declined, never re-asked
+            # A dismissed question is taken as declined
             responses[key] = reply.model_copy(update={"action": "decline"}) if reply.action == "cancel" else reply
         problems += [f"{key!r} is not answered" for key in asked_ids if key not in (params.input_responses or {})]
         if not problems and not mcp_elicitation.apply_responses(asked, responses):
@@ -617,15 +591,7 @@ def make_task_methods(
                 if responses[requirement.id].action == "accept" and not requirement.is_resolved()
             ]
             if not problems:
-                # A declined question the run still waits on (a workflow step's form) is not asked again here
-                _remember_declined(
-                    handle.run_id,
-                    [
-                        requirement.id
-                        for requirement, _, _ in asked
-                        if responses[requirement.id].action == "decline" and not requirement.is_resolved()
-                    ],
-                )
+                # A declined question the run still waits on (a workflow step's form) is asked again at the next poll
                 return UpdateTaskResult()
         if problems:
             from mcp.shared.exceptions import MCPError

@@ -63,8 +63,7 @@ def _answers_this_step(requirements: List[Any], stored: Any) -> bool:
     """False when a workflow's requirements answer a pause other than the one the stored run is paused on.
 
     The last requirement is the one a workflow continues with, so it must name a pause the stored run waits on:
-    by its id, since a step that pauses again keeps its step id. Step ids are matched only for a pause stored
-    before ids, so an answer without one cannot resolve a pause that has one.
+    by its id when it sends one, since a step that pauses again keeps its step id, else by its step id.
     """
     if stored is None or stored.status != RunStatus.paused:
         return True
@@ -75,7 +74,7 @@ def _answers_this_step(requirements: List[Any], stored: Any) -> bool:
 
     open_steps = stored.active_step_requirements
     open_ids = {req.id for req in open_steps if req.id}
-    if open_ids:
+    if open_ids and read("id") is not None:
         return read("id") in open_ids
     return read("step_id") in {req.step_id for req in open_steps}
 
@@ -177,7 +176,10 @@ async def continue_paused_run(
         stored = await component.aget_run_output(run_id=run_id, session_id=session_id, user_id=user_id)
         require_task_authority(getattr(stored, "metadata", None), current_authorization())
         if requirements and not _answers_this_step(requirements, stored):
-            raise RunAlreadyContinued(f"Run {run_id} is no longer paused on these requirements.")
+            raise RunAlreadyContinued(
+                f"These requirements answer an earlier pause of run {run_id}. Read the run again and continue it "
+                "with the step requirement it is paused on now."
+            )
         if on_accepted is not None:
             on_accepted()
         result: AnyRunOutput = await component.acontinue_run(

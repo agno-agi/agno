@@ -1,7 +1,6 @@
 """AgentOS runs an agent as an MCP task: the call returns a task id, and any worker reports on the run."""
 
 import asyncio
-from types import SimpleNamespace
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator, Callable, Iterator, Optional
 
@@ -1376,15 +1375,6 @@ def test_a_workflow_task_that_cannot_ask_points_to_the_workflow_routes():
     assert "continue_run with workflow_id pipeline" in inline
 
 
-@pytest.fixture(autouse=True)
-def _forget_declined():
-    from agno.os import mcp_tasks
-
-    mcp_tasks._declined.clear()
-    yield
-    mcp_tasks._declined.clear()
-
-
 async def _decline_the_form(client: Client) -> Any:
     """Start the input workflow as a task, and decline its form through tasks/update."""
     from fastmcp_tasks.client import _send_update
@@ -1396,64 +1386,26 @@ async def _decline_the_form(client: Client) -> Any:
     return started
 
 
-async def test_a_declined_workflow_form_hands_the_run_to_continue_run(db):
-    worker = _workflow_worker(db, pause="input")
-    async with Client(build_mcp_server(worker), mode="auto") as client:
-        started = await _decline_the_form(client)
-
-        # The run stays paused for continue_run, and the task stops asking the declined question
-        for _ in range(2):
-            status = await started.status()
-            assert status.status == "working"
-            assert "declined" in status.status_message
-            assert "continue_run with workflow_id pipeline" in status.status_message
-        handle = TaskHandle.decode(started.task_id)
-        paused = await worker.workflows[0].aget_run_output(run_id=handle.run_id, session_id=handle.session_id)
-        assert paused.status == RunStatus.paused
-
-        # The user answers through continue_run after all, and the task completes with the run
-        [step] = paused.step_requirements
-        step.set_user_input(version="1.4.2")
-        await client.call_tool(
-            "continue_run",
-            {
-                "workflow_id": "pipeline",
-                "run_id": handle.run_id,
-                "session_id": handle.session_id,
-                "requirements": [step.to_dict()],
-            },
-        )
-        await _wait_for(started, "completed")
-
-
-async def test_another_worker_asks_a_declined_question_again(db):
-    from agno.os import mcp_tasks
-
+async def test_a_declined_workflow_form_is_asked_again_by_every_worker(db):
     worker_a, worker_b = _workflow_worker(db, pause="input"), _workflow_worker(db, pause="input")
     async with Client(build_mcp_server(worker_a), mode="auto") as client_a:
         started = await _decline_the_form(client_a)
-        assert (await started.status()).status == "working"
-        # The decline is remembered only in memory: another worker, or a restart, has none of it
-        mcp_tasks._declined.clear()
+
+        # The step still waits on its form, so the task asks it again: the same status whichever worker answers
+        assert (await started.status()).status == "input_required"
         async with Client(build_mcp_server(worker_b), mode="auto") as client_b:
             followed = ToolTask(client_b, "run_workflow", started.create_result)
             assert (await followed.status()).status == "input_required"
+        handle = TaskHandle.decode(started.task_id)
+        paused = await worker_a.workflows[0].aget_run_output(run_id=handle.run_id, session_id=handle.session_id)
+        assert paused.status == RunStatus.paused
 
+        # The user answers after all, and the task completes with the run
+        from fastmcp_tasks.client import _send_update
 
-def test_declined_questions_are_kept_by_run_and_pause_and_bounded(monkeypatch):
-    from agno.os import mcp_tasks
-
-    question = SimpleNamespace(id="0.release")
-    mcp_tasks._remember_declined("run-1", ["0.release"])
-
-    # Only the declined pause of that run is suppressed: the same step paused again, or another run, is asked
-    assert mcp_tasks._was_declined("run-1", [(question, "", {})])
-    assert not mcp_tasks._was_declined("run-1", [(SimpleNamespace(id="1.release"), "", {})])
-    assert not mcp_tasks._was_declined("run-2", [(question, "", {})])
-
-    monkeypatch.setattr(mcp_tasks, "_DECLINED_LIMIT", 2)
-    mcp_tasks._remember_declined("run-2", ["0.a"])
-    mcp_tasks._remember_declined("run-3", ["0.b"])
-    # The oldest is forgotten first
-    assert not mcp_tasks._was_declined("run-1", [(question, "", {})])
-    assert len(mcp_tasks._declined) == 2
+        asking = await started.status()
+        [key] = asking.input_requests
+        await _send_update(
+            client_a.session, started.task_id, {key: {"action": "accept", "content": {"version": "1.4.2"}}}
+        )
+        await _wait_for(started, "completed")

@@ -1538,15 +1538,14 @@ async def test_a_replayed_answer_cannot_resolve_the_same_step_paused_again(monke
     second = run.step_requirements[-1]
     assert run.status == RunStatus.paused and second.step_id == first.step_id and second.id != first.id
 
-    # The first answer, sent again while the step waits again, resolves nothing, with its pause id or without one
-    without_id = {key: value for key, value in first.to_dict().items() if key != "id"}
-    for stale in (first.to_dict(), without_id):
-        with pytest.raises(run_service.RunAlreadyContinued):
-            await run_service.continue_paused_run(workflow, run_id=run.run_id, session_id="s1", requirements=[stale])
+    # The first answer, sent again with its pause id while the step waits again, resolves nothing
+    with pytest.raises(run_service.RunAlreadyContinued, match="answer an earlier pause"):
+        await run_service.continue_paused_run(
+            workflow, run_id=run.run_id, session_id="s1", requirements=[first.to_dict()]
+        )
     assert RAN == ["refine", "refine"]
-    # The answer to the open pause is still taken
+    # An answer that drops the pause id, as a client with an older schema sends it, is matched by its step id
     second.confirm()
-    run = await run_service.continue_paused_run(
-        workflow, run_id=run.run_id, session_id="s1", requirements=[second.to_dict()]
-    )
+    without_id = {key: value for key, value in second.to_dict().items() if key != "id"}
+    run = await run_service.continue_paused_run(workflow, run_id=run.run_id, session_id="s1", requirements=[without_id])
     assert run.status != RunStatus.paused
