@@ -71,9 +71,13 @@ def run_demo() -> None:
         response.raise_for_status()
         run = response.json()
         print("Initial status:", run["status"])
-        if run["status"] != "PAUSED":
-            print(run.get("content"))
+        if run["status"] == "COMPLETED":
+            print("Answered without a pause:", run.get("content"))
             return
+        if run["status"] != "PAUSED":
+            raise RuntimeError(
+                f"Run stopped with {run['status']}: {run.get('content')}"
+            )
         pending = run.get("requirements") or []
         if len(pending) != 1:
             raise ValueError("The client handles one email at a time.")
@@ -99,6 +103,10 @@ def run_demo() -> None:
         )
         response.raise_for_status()
         run = response.json()
+        if run["status"] != "COMPLETED":
+            raise RuntimeError(
+                f"Run stopped with {run['status']}: {run.get('content')}"
+            )
         print(run["status"], run.get("content"))
 
 

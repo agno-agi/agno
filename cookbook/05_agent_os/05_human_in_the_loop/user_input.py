@@ -97,6 +97,10 @@ def run_demo(destination: str) -> None:
             )
             response.raise_for_status()
             run = response.json()
+        if run["status"] != "COMPLETED":
+            raise RuntimeError(
+                f"Run stopped with {run['status']}: {run.get('content')}"
+            )
         print(run["status"], run.get("content"))
 
 

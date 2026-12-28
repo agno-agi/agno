@@ -1,5 +1,9 @@
 # Test Log: 04_run_lifecycle
 
+## 28 December 2026 · Follow the saved run
+
+**PASS** All six scripts passed with scripted models and temporary databases in development and demo. Checked background polling, cancellation and completion races, both reconnect modes, checkpoint continuation, hook timing and archive handling. The HTTP checks used loopback or the in-process test client. No provider requests.
+
 ### background_run.py
 
 **Status:** PASS (offline, 24 December 2026)

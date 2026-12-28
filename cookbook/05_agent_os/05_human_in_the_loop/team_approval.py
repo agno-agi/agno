@@ -85,9 +85,13 @@ def run_demo(member: bool, approve: bool) -> None:
         response = client.post(runs, data={"message": message, "stream": "false"})
         response.raise_for_status()
         run = response.json()
-        if run["status"] != "PAUSED":
-            print(run["status"], run.get("content"))
+        if run["status"] == "COMPLETED":
+            print("Answered without a pause:", run.get("content"))
             return
+        if run["status"] != "PAUSED":
+            raise RuntimeError(
+                f"Run stopped with {run['status']}: {run.get('content')}"
+            )
         pending = run.get("requirements") or []
         if len(pending) != 1:
             raise ValueError("Review one approval at a time.")
@@ -122,6 +126,10 @@ def run_demo(member: bool, approve: bool) -> None:
         )
         response.raise_for_status()
         result = response.json()
+        if result["status"] != "COMPLETED":
+            raise RuntimeError(
+                f"Run stopped with {result['status']}: {result.get('content')}"
+            )
         print(result["status"], result.get("content"))
 
 

@@ -1,47 +1,34 @@
-# Human in the Loop
+# Review a paused run
 
-AgentOS has two related pause contracts:
+## Try a release review without a model key
 
-- `@tool(requires_confirmation=True)`, `requires_user_input=True`, and
-  `external_execution=True` create an ephemeral requirement on a persisted
-  run. Resolve the returned tool or requirement and call that run's
-  `/continue` route.
-- `@approval(type="required")` creates a persistent database record as well as
-  a pause. An administrator resolves it through `POST
-  /approvals/{approval_id}/resolve` or the control-plane Approvals page before
-  the run continues.
-
-`@approval(type="audit")` is different again: it records the result of an
-ephemeral HITL decision after resolution. It must decorate a tool that already
-has one of the three HITL flags.
-
-## Setup
-
-From the repository root:
+Start [the release workflow](workflow_hitl.py) from the repository root in an activated environment. The workflow runs three local functions and saves a session in SQLite. Nothing gets deployed.
 
 ```bash
-./scripts/demo_setup.sh
-export OPENAI_API_KEY=your-key
+uv pip install -e "libs/agno[os,sqlite]" httpx
+python cookbook/05_agent_os/05_human_in_the_loop/workflow_hitl.py
 ```
 
-Every server listens on port 7777. Start one at a time. Each file includes its
-matching HTTP continuation client behind `--demo`.
+Use the same environment in a second terminal. Leave `AGENT_OS_BASE_URL` unset to use the local server. Run both commands to compare the two decisions.
 
-## Files
+```bash
+python cookbook/05_agent_os/05_human_in_the_loop/workflow_hitl.py --demo
+python cookbook/05_agent_os/05_human_in_the_loop/workflow_hitl.py --demo --decline
+```
 
-| File | What it teaches |
-|---|---|
-| `basic.py` | Confirm an ephemeral agent tool and resend the updated `tools` payload. |
-| `user_input.py` | Resolve two successive member-tool input pauses through a team's `requirements` payload. |
-| `external_execution.py` | Simulate email delivery in the client, attach its result, and continue the team. |
-| `with_approval_record.py` | List, resolve, and continue one persistent required approval. |
-| `audit_record.py` | Decline or accept a simulated tool call and read back its audit record. |
-| `team_approval.py` | Compare persistent approval tools owned by a team leader and a member agent. |
-| `workflow_hitl.py` | Resolve pre-step confirmation, step user input, and post-step output review over HTTP. |
+The client confirms the inspection, selects staging and prints the draft. Look for `Selected environment: staging` in both runs. The first finishes with `COMPLETED`. Declining the draft ends the second with `CANCELLED`.
 
-## Try a paused run
+Each example serves one unauthenticated app on `127.0.0.1:7777`. Keep it private and stop it with Ctrl+C before starting another. Use fictional inputs. Sessions persist under `tmp/`.
 
-Start the server in one terminal with `OPENAI_API_KEY` set. Use the same file with `--demo` in another terminal. Each request starts a fresh session in SQLite under `tmp/` and can incur model charges. Stop the server with Ctrl+C before switching examples.
+## Compare the decisions
+
+- A tool can ask for confirmation, user input or a result from the client. Resolve the pending request and send it back to the run’s `/continue` route. A new tool call can pause the run again.
+- `@approval(type="required")` stores a pending record. Resolve it through `POST /approvals/{approval_id}/resolve` or the Approvals page before continuing the run.
+- `@approval(type="audit")` records the outcome of a decision. Put it on a tool that already requires confirmation, user input or external execution.
+
+## Run the agent and team examples
+
+Install `openai` and set `OPENAI_API_KEY` privately on the server. Each request can incur model charges. Start the script in one terminal and use the same file with `--demo` in another. The model may answer directly. Check the initial status before looking for a decision.
 
 ### Confirm a simulated billing restart
 
@@ -86,21 +73,13 @@ python cookbook/05_agent_os/05_human_in_the_loop/team_approval.py --demo --membe
 
 Compare the tool owner and decision. For a delegated tool, the record belongs to the member's run. The client resolves the matching record and continues the parent team. Inspect the decisions in `tmp/agent_os_team_approval.db`.
 
-### Review a release without a model
-
-```bash
-python cookbook/05_agent_os/05_human_in_the_loop/workflow_hitl.py
-```
-
-In a second terminal, run the same file with `--demo`. The client confirms the inspection and selects staging. It prints the draft and accepts it. Try `--decline` to cancel at the last step. These local functions do not deploy anything.
-
 ### Record a simulated key rotation
 
 ```bash
 python cookbook/05_agent_os/05_human_in_the_loop/audit_record.py
 ```
 
-In a second terminal, run the same file with `--demo` to decline or `--approve` to accept. Each command uses paid model calls. Only a single request for the simulated search key can be approved. No key changes. Compare the two records in `tmp/agent_os_audit_approval.db` or look for `rejected` and `approved` in the terminal.
+In a second terminal, run the same file with `--demo` to decline or `--demo --approve` to accept. Each command uses paid model calls. Only a single request for the simulated search key can be approved. No key changes. Compare the two records in `tmp/agent_os_audit_approval.db` or look for `rejected` and `approved` in the terminal.
 
 ### Resolve a required deployment approval
 
@@ -108,7 +87,7 @@ In a second terminal, run the same file with `--demo` to decline or `--approve` 
 python cookbook/05_agent_os/05_human_in_the_loop/with_approval_record.py
 ```
 
-In a second terminal, run the same file with `--demo` to reject the simulated deployment or `--approve` to allow it. The client checks that the proposed service is billing and the version is 2.4.1. It resolves that specific approval and then continues the run. Model calls can incur charges. No deployment happens. The approval remains in `tmp/agent_os_required_approval.db`.
+In a second terminal, run the same file with `--demo` to reject the simulated deployment or `--demo --approve` to allow it. The client checks that the proposed service is billing and the version is 2.4.1. It resolves that specific approval and then continues the run. Model calls can incur charges. No deployment happens. The approval remains in `tmp/agent_os_required_approval.db`.
 
 See [`cookbook/04_workflows/08_human_in_the_loop`](../../04_workflows/08_human_in_the_loop)
-for the complete workflow HITL primitive matrix.
+for more ways to pause a workflow.

@@ -1,5 +1,9 @@
 # Test Log: 05_human_in_the_loop
 
+## 28 December 2026 · Review a release and handle failed runs
+
+**PASS** Confirmed the workflow finished with COMPLETED or CANCELLED without a model key. Reproduced four clients returning successfully for an ERROR response, plus unhandled ERROR and PAUSED responses after a confirmation. All eight regression cases passed after the change. Replayed all seven examples with temporary storage, scripted replies and loopback HTTP in both interpreters. Checked tool owners, rejected mismatches, external receipts, repeated questions and audit decisions. No real services or approvals involved.
+
 ### basic.py
 
 **Status:** PASS (offline, 24 December 2026)
