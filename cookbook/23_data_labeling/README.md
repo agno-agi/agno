@@ -1,81 +1,70 @@
 # Data labeling
 
-Explore 75 scripts in 27 topic folders, from assigning labels to curating training data. The [Image Search app](image_search/) combines image descriptions and vector search in a browser.
+How do you decide which labels to trust? Start with three product reviews. Try a rule for sending uncertain predictions to a person, then use an agent to generate labels of your own.
 
-## Start locally
+## Review saved labels
 
-These examples use Python's standard library and sample data. Run them from the repository root without credentials.
+Run this from the repository root with Python 3.10 or later. No credentials or packages are needed.
 
 ```bash
-python cookbook/23_data_labeling/_22_dataset_curation/dedup.py
-python cookbook/23_data_labeling/_22_dataset_curation/decontamination.py
+python cookbook/23_data_labeling/00_quickstart/review_labels.py
 ```
 
-The first groups three duplicates into two clusters. The second flags one training row that repeats text from the sample benchmark.
+One label is accepted and two need review. [Change the rule](00_quickstart/) to see how it affects the queue.
 
-[Compare sentiment votes](_19_inter_annotator_agreement/) for another offline example.
+You can also [compare three sets of votes](19_inter_annotator_agreement/) or [find duplicate training rows](22_dataset_curation/dedup.py) offline.
 
-## Label your first review
+## Generate labels
 
-Set `OPENAI_API_KEY` in your shell. This example sends three reviews to OpenAI and can incur charges. Look for a label next to each of three short reviews.
+Set `OPENAI_API_KEY` in your shell. Each script sends three reviews to OpenAI and can incur charges.
 
 ```bash
 uv venv .venvs/labeling --python 3.12
 source .venvs/labeling/bin/activate
 uv pip install -e libs/agno openai
-python cookbook/23_data_labeling/_01_text_classification/basic.py
+python cookbook/23_data_labeling/01_text_classification/review_sentiment.py
+python cookbook/23_data_labeling/01_text_classification/with_confidence.py
 ```
+
+The first script prints one sentiment per review. The second asks for confidence on the three reviews from the quickstart. Compare the fresh predictions with the saved ones. Would you accept the label on the sarcastic review?
 
 Provider requirements vary. Several media examples need `google-genai` and `GOOGLE_API_KEY`. Image, audio, video and document scripts use remote samples. Review the inputs before running a script. The jury, generation and scale examples can make many requests.
 
-The numbered folders include their own setup instructions and test records. Dataset writers use `data/generated/` beside the script. Save any output you want to keep elsewhere before rerunning a generator. The [resumable example](_26_scale_out/resumable.py) keeps its checkpoint between runs.
+The numbered folders include their own setup instructions and test records. Dataset writers use `data/generated/` beside the script. Save any output you want to keep elsewhere before rerunning a generator. The [resumable example](26_scale_out/resumable.py) keeps its checkpoint between runs.
 
-## Workflows
+## Choose a task
 
-### Text
-- [`_01_text_classification/`](_01_text_classification/): assign one of N labels (sentiment, intent, topic).
-- [`_02_text_multilabel_classification/`](_02_text_multilabel_classification/): assign any subset of N tags, optionally hierarchical.
-- [`_03_text_extraction/`](_03_text_extraction/): text into a typed Pydantic object (entities, fields, nested structures).
-- [`_04_text_span_labeling/`](_04_text_span_labeling/): mark character or token spans (NER, PII detection, claim and evidence highlighting).
-- [`_05_text_pairwise_preference/`](_05_text_pairwise_preference/): rank A vs B against a rubric (RLHF data shape).
-
-### Image
-- [`_06_image_classification/`](_06_image_classification/): single or multi-label per image.
-- [`_07_image_extraction/`](_07_image_extraction/): image into a typed object (attributes, OCR fields, captions).
-- [`_08_image_bounding_boxes/`](_08_image_bounding_boxes/): region detection with `(x, y, w, h)` per object.
-- [`_09_image_extraction_to_vectordb/`](_09_image_extraction_to_vectordb/): extract, embed, and store for similarity search.
-
-### Audio
-- [`_10_audio_classification/`](_10_audio_classification/): clip-level labels (language, speaker, emotion, genre).
-- [`_11_audio_transcription/`](_11_audio_transcription/): speech-to-text with optional diarization and timestamps.
-- [`_12_audio_extraction/`](_12_audio_extraction/): call or meeting recording into a typed object (action items, attendees, decisions).
-
-### Video
-- [`_13_video_classification/`](_13_video_classification/): clip-level labels.
-- [`_14_video_extraction/`](_14_video_extraction/): events, scene descriptions, action timestamps.
-
-### Document
-- [`_15_document_classification/`](_15_document_classification/): invoice, receipt, contract, spec sheet.
-- [`_16_document_extraction/`](_16_document_extraction/): multipage PDF into a typed object, with line items where relevant.
-
-### Composed patterns
-These layer on top of any modality.
-- [`_17_llm_as_judge/`](_17_llm_as_judge/): score outputs against a rubric. The same machinery as labeling, repurposed for evals.
-- [`_18_quality_review/`](_18_quality_review/): labeler, reviewer, adjudicator pipeline applied on top of an extraction primitive.
-- [`_19_inter_annotator_agreement/`](_19_inter_annotator_agreement/): raw agreement, Fleiss' kappa, Krippendorff's alpha, and pairwise Cohen's kappa over agent labelers and jury votes, with low-agreement items routed to review.
-
-### Synthetic data generation
-These emit training data (JSONL with per-row provenance; filtered files print kept/dropped counts) rather than labels.
-- [`_20_instruction_generation/`](_20_instruction_generation/): self-instruct from seeds, typed Evol-Instruct operators, and a topic-tree pipeline emitting SFT chat rows.
-- [`_21_rejection_sampling/`](_21_rejection_sampling/): sample K solutions and keep what a programmatic verifier or judge accepts - verified reasoning traces, best-of-n for non-verifiable prompts, and RL prompt selection by pass rate.
-- [`_22_dataset_curation/`](_22_dataset_curation/): the filters - judge quality-gate over JSONL, pure-stdlib MinHash near-dedup, and 13-gram benchmark decontamination.
-- [`_23_critique_and_revision/`](_23_critique_and_revision/): constitutional-AI-style draft, critique against a written principle, revise - SFT rows with critique provenance, plus (chosen, rejected) pairs in the exact shape the `_05` jury consumes.
-- [`_24_persona_driven_generation/`](_24_persona_driven_generation/): typed personas condition prompt and gold-answer problem generation, with a measured (not asserted) diversity report.
-- [`_25_tool_call_trajectories/`](_25_tool_call_trajectories/): function-calling SFT data validated against real agno tool schemas, multi-turn user-sim vs tool-executing assistant rollouts, and a judge filter keeping successful trajectories.
-
-### Scale and safety
-- [`_26_scale_out/`](_26_scale_out/): the N=100k mechanics every other folder inherits - async fan-out with bounded concurrency and measured speedup, checkpointed resume by row id, and token/cost accounting with batch-tier projections.
-- [`_27_safety_labeling/`](_27_safety_labeling/): policy-taxonomy classification with escalation, over-refusal preference pairs in the `_05` jury shape, and a persona-generated boundary-probe eval set with a content screen.
+| Section | What to try |
+| --- | --- |
+| [00 · Quickstart](00_quickstart/) | Decide when a reviewer should check a prediction. |
+| [01 · Text classification](01_text_classification/) | Label a review and ask for confidence or a short explanation. |
+| [02 · Multiple labels](02_text_multilabel_classification/) | Tag every aspect of a restaurant review. |
+| [03 · Text extraction](03_text_extraction/) | Pull contact details from email signatures. |
+| [04 · Span labeling](04_text_span_labeling/) | Locate names and redact sensitive text in a fictional message. |
+| [05 · Pairwise preference](05_text_pairwise_preference/) | Rank two answers, swap their order and compare the jury’s votes. |
+| [06 · Image classification](06_image_classification/) | Pick a scene label or return multiple tags. |
+| [07 · Image extraction](07_image_extraction/) | Describe a scene and read text from a sign. |
+| [08 · Bounding boxes](08_image_bounding_boxes/) | Locate objects and check whether each box fits the image. |
+| [09 · Vector search](09_image_extraction_to_vectordb/) | Search three image descriptions in a temporary LanceDB index. |
+| [10 · Audio classification](10_audio_classification/) | Identify the language spoken in a clip. |
+| [11 · Transcription](11_audio_transcription/) | Compare a transcript with timed segments and speaker turns. |
+| [12 · Audio extraction](12_audio_extraction/) | Turn a conversation into a summary or meeting notes. |
+| [13 · Video classification](13_video_classification/) | Classify a short scene and ask for confidence. |
+| [14 · Video extraction](14_video_extraction/) | Compare a summary with the timing of individual actions. |
+| [15 · Document classification](15_document_classification/) | Identify the type of a PDF before extracting fields. |
+| [16 · Document extraction](16_document_extraction/) | Extract a recipe book’s metadata and list its recipes. |
+| [17 · LLM as judge](17_llm_as_judge/) | Score answers against a rubric. |
+| [18 · Quality review](18_quality_review/) | Reconcile two independently extracted contacts. |
+| [19 · Annotator agreement](19_inter_annotator_agreement/) | Compare saved votes and find reviews that need another opinion. |
+| [20 · Instruction generation](20_instruction_generation/) | Generate training prompts from a small set of examples. |
+| [21 · Rejection sampling](21_rejection_sampling/) | Keep solutions that pass a verifier and score intermediate steps. |
+| [22 · Dataset curation](22_dataset_curation/) | Find duplicates, check benchmark overlap and filter low-quality rows. |
+| [23 · Critique and revision](23_critique_and_revision/) | Turn a draft and its revision into a preference pair. |
+| [24 · Personas](24_persona_driven_generation/) | Generate questions from different perspectives and measure diversity. |
+| [25 · Tool calls](25_tool_call_trajectories/) | Validate generated arguments against tool schemas and review a multi-turn run. |
+| [26 · Batch labeling](26_scale_out/) | Resume an interrupted batch and estimate cost using recorded token counts. |
+| [27 · Safety labeling](27_safety_labeling/) | Classify sample prompts and flag uncertain cases for review. |
+| [28 · Image search](28_image_search/) | Index a gallery and search the descriptions in a browser. |
 
 ## Extra dependencies
 
@@ -84,6 +73,6 @@ These emit training data (JSONL with per-row provenance; filtered files print ke
 | Media examples | Install `requests` and `httpx` for audio and video downloads. |
 | Image extraction to a vector database | Install `lancedb` for the temporary local index. |
 | Quality review | Install `anthropic` and `sqlalchemy`. Set `ANTHROPIC_API_KEY` alongside the Google key. |
-| Preference juries | Set `OPENAI_API_KEY` and `ANTHROPIC_API_KEY` alongside the Google key. The five-model jury adds `GROQ_API_KEY` and `MISTRAL_API_KEY`. See the [jury setup](_05_text_pairwise_preference/README.md). |
+| Preference juries | Set `OPENAI_API_KEY` and `ANTHROPIC_API_KEY` alongside the Google key. The five-model jury adds `GROQ_API_KEY` and `MISTRAL_API_KEY`. See the [jury setup](05_text_pairwise_preference/README.md). |
 | Tool call trajectories | Install `ddgs` to inspect the search tool schemas. |
-| Image Search app | Follow the [app setup](image_search/README.md) for PostgreSQL with pgvector. |
+| Image Search app | Follow the [app setup](28_image_search/README.md) for PostgreSQL with pgvector. |

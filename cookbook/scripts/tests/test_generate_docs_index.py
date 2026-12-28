@@ -421,6 +421,11 @@ def test_reject_invalid_source(
         ("14_memory/integrations", "14_memory/05_integrations"),
         ("93_components", "05_agent_os/34_components"),
         ("data_labeling", "23_data_labeling"),
+        ("data_labeling/image_search", "23_data_labeling/28_image_search"),
+        (
+            "23_data_labeling/_08_image_bounding_boxes",
+            "23_data_labeling/08_image_bounding_boxes",
+        ),
         ("frameworks/00_quickstart", "93_frameworks/00_quickstart"),
         ("frameworks/dspy", "93_frameworks/dspy"),
         ("frameworks/langgraph", "93_frameworks/langgraph"),

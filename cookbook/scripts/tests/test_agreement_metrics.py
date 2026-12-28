@@ -10,7 +10,7 @@ metrics = runpy.run_path(
     str(
         Path(__file__).resolve().parents[2]
         / "23_data_labeling"
-        / "_19_inter_annotator_agreement"
+        / "19_inter_annotator_agreement"
         / "_agreement.py"
     )
 )
