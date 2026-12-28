@@ -18,6 +18,15 @@ ROOT = Path(__file__).resolve().parents[2] / "23_data_labeling"
 BATCH = ROOT / "26_scale_out"
 
 
+@pytest.fixture(autouse=True)
+def offline_google(monkeypatch):
+    monkeypatch.setitem(
+        sys.modules,
+        "agno.models.google",
+        SimpleNamespace(Gemini=Mock(return_value=None)),
+    )
+
+
 def test_review_saved_labels(capsys):
     runpy.run_path(str(ROOT / "00_quickstart/review_labels.py"), run_name="__main__")
     lines = capsys.readouterr().out.splitlines()
@@ -61,11 +70,6 @@ def test_document_needs_valid_label(status, error, monkeypatch):
 
 @pytest.fixture
 def reviews(monkeypatch):
-    monkeypatch.setitem(
-        sys.modules,
-        "agno.models.google",
-        SimpleNamespace(Gemini=Mock(return_value=None)),
-    )
     shared = SimpleNamespace(**runpy.run_path(str(BATCH / "_reviews.py")))
     monkeypatch.setitem(sys.modules, "_reviews", shared)
     return shared
@@ -129,11 +133,6 @@ def test_missing_usage_skips_projection(reviews, monkeypatch, capsys):
 
 
 def test_incomplete_review_preserves_previous_dataset(tmp_path, monkeypatch):
-    monkeypatch.setitem(
-        sys.modules,
-        "agno.models.google",
-        SimpleNamespace(Gemini=Mock(return_value=None)),
-    )
     folder = ROOT / "22_dataset_curation"
     script = copyfile(
         folder / "filter_by_quality.py", tmp_path / "filter_by_quality.py"
