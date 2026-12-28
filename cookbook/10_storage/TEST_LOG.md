@@ -1,12 +1,24 @@
 # Storage checks for `cookbook/10_storage`
 
+## 28 December 2026
+
+### Storage chapter
+
+**Status:** PASS (offline)
+
+**Description:** Import all 66 scripts in isolation and exercise them with temporary data. Run the offline regression tests in `cookbook/scripts/tests/test_storage.py`.
+
+**Result:** All passed. Each example ran at least twice. No paid models, live servers or remote buckets were used in this pass.
+
+See the [quickstart](00_quickstart/TEST_LOG.md), [session](01_sessions/TEST_LOG.md), [media](02_media/TEST_LOG.md) and [database](03_databases/TEST_LOG.md) logs for the individual checks and substitutions.
+
 ## Offline checks on 2026-12-24
 
 Each script ran twice from a temporary directory with network access blocked. Imports ran without credentials or file writes. All 57 examples and 19 package initializers passed the import check. Four local workflows and the shared engine example ran directly. The remaining examples used simulated models or services.
 
 Examples 01–04 used SQLite in place of PostgreSQL. Examples 05–11 used real SQLite and Agno media adapters with simulated model replies, HTTP downloads and cloud clients. The local adapter wrote real files. No remote object was created or deleted. Live behavior remains unverified.
 
-### 01_persistent_session_storage.py
+### 01_sessions/team_history.py
 
 **Status:** PASS (offline)
 
@@ -14,7 +26,7 @@ Examples 01–04 used SQLite in place of PostgreSQL. Examples 05–11 used real 
 
 **Result:** The same team session grew from one run to two across two executions.
 
-### 02_session_summary.py
+### 01_sessions/session_summary.py
 
 **Status:** PASS (offline)
 
@@ -22,7 +34,7 @@ Examples 01–04 used SQLite in place of PostgreSQL. Examples 05–11 used real 
 
 **Result:** The saved session contained the simulated summary.
 
-### 03_chat_history.py
+### 01_sessions/chat_history.py
 
 **Status:** PASS (offline)
 
@@ -30,7 +42,7 @@ Examples 01–04 used SQLite in place of PostgreSQL. Examples 05–11 used real 
 
 **Result:** The last run returned two messages from a four-message conversation.
 
-### 04_session_summary_limits.py
+### 01_sessions/summary_limits.py
 
 **Status:** PASS (offline)
 
@@ -38,7 +50,7 @@ Examples 01–04 used SQLite in place of PostgreSQL. Examples 05–11 used real 
 
 **Result:** The last run selected two of four messages. The message limit selected three of four.
 
-### 05_media_storage_local.py
+### 02_media/local_images.py
 
 **Status:** PASS (offline)
 
@@ -46,7 +58,7 @@ Examples 01–04 used SQLite in place of PostgreSQL. Examples 05–11 used real 
 
 **Result:** Local storage persisted bytes. URL-only input stayed remote unless persistence was enabled. A forced upload failure was reported.
 
-### 06_media_storage_s3.py
+### 02_media/s3_images.py
 
 **Status:** PASS (offline)
 
@@ -54,7 +66,7 @@ Examples 01–04 used SQLite in place of PostgreSQL. Examples 05–11 used real 
 
 **Result:** The S3 adapter persisted bytes and distinguished a URL from a downloaded copy.
 
-### 07_media_storage_multiturn.py
+### 02_media/s3_follow_up.py
 
 **Status:** PASS (offline)
 
@@ -62,7 +74,7 @@ Examples 01–04 used SQLite in place of PostgreSQL. Examples 05–11 used real 
 
 **Result:** The downloaded bytes matched the original before the follow-up turn.
 
-### 08_media_storage_gcs.py
+### 02_media/gcs_images.py
 
 **Status:** PASS (offline)
 
@@ -70,7 +82,7 @@ Examples 01–04 used SQLite in place of PostgreSQL. Examples 05–11 used real 
 
 **Result:** The GCS adapter persisted bytes and distinguished a URL from a downloaded copy.
 
-### 09_media_storage_delete.py
+### 02_media/delete_s3_media.py
 
 **Status:** PASS (offline)
 
@@ -78,7 +90,7 @@ Examples 01–04 used SQLite in place of PostgreSQL. Examples 05–11 used real 
 
 **Result:** The object count went from two to two to one. An unrelated object survived. A missing opt-in was rejected.
 
-### 10_media_storage_workflow.py
+### 02_media/s3_caption_workflow.py
 
 **Status:** PASS (offline)
 
@@ -86,7 +98,7 @@ Examples 01–04 used SQLite in place of PostgreSQL. Examples 05–11 used real 
 
 **Result:** The two-step workflow saved an image reference.
 
-### 11_media_storage_file_generation.py
+### 02_media/s3_generate_csv.py
 
 **Status:** PASS (offline)
 
@@ -98,7 +110,7 @@ Examples 01–04 used SQLite in place of PostgreSQL. Examples 05–11 used real 
 
 These results describe previous scripts and configurations.
 
-### 05_media_storage_local.py
+### 02_media/local_images.py
 
 **Status:** PASS
 
@@ -108,7 +120,7 @@ These results describe previous scripts and configurations.
 
 ---
 
-### 06_media_storage_s3.py
+### 02_media/s3_images.py
 
 **Status:** PASS
 
@@ -118,7 +130,7 @@ These results describe previous scripts and configurations.
 
 ---
 
-### 07_media_storage_multiturn.py
+### 02_media/s3_follow_up.py
 
 **Status:** PASS
 
@@ -128,7 +140,7 @@ These results describe previous scripts and configurations.
 
 ---
 
-### 08_media_storage_gcs.py
+### 02_media/gcs_images.py
 
 **Status:** PASS
 
@@ -138,7 +150,7 @@ These results describe previous scripts and configurations.
 
 ---
 
-### 09_media_storage_delete.py
+### 02_media/delete_s3_media.py
 
 **Status:** PASS
 
@@ -150,7 +162,7 @@ These results describe previous scripts and configurations.
 
 ---
 
-### 10_media_storage_workflow.py
+### 02_media/s3_caption_workflow.py
 
 **Status:** PASS
 
@@ -162,7 +174,7 @@ These results describe previous scripts and configurations.
 
 ---
 
-### 11_media_storage_file_generation.py
+### 02_media/s3_generate_csv.py
 
 **Status:** PASS
 

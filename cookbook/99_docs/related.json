@@ -708,229 +708,229 @@
   ],
   "database/chat-history": [
     "cookbook/03_teams/06_session/route_with_history.py",
-    "cookbook/10_storage/sqlite/sqlite_for_agent.py"
+    "cookbook/10_storage/03_databases/sqlite/sqlite_for_agent.py"
   ],
   "database/overview": [
-    "cookbook/10_storage/sqlite/sqlite_for_agent.py"
+    "cookbook/10_storage/03_databases/sqlite/sqlite_for_agent.py"
   ],
   "database/providers/async-mongo/overview": [
-    "cookbook/10_storage/mongo/async_mongo/async_mongodb_for_agent.py"
+    "cookbook/10_storage/03_databases/mongo/async_mongodb_for_agent.py"
   ],
   "database/providers/async-mongo/usage/async-mongodb-for-agent": [
-    "cookbook/10_storage/mongo/async_mongo/async_mongodb_for_agent.py"
+    "cookbook/10_storage/03_databases/mongo/async_mongodb_for_agent.py"
   ],
   "database/providers/async-mongo/usage/async-mongodb-for-team": [
-    "cookbook/10_storage/mongo/async_mongo/async_mongodb_for_team.py"
+    "cookbook/10_storage/03_databases/mongo/async_mongodb_for_team.py"
   ],
   "database/providers/async-mongo/usage/async-mongodb-for-workflow": [
-    "cookbook/10_storage/mongo/async_mongo/async_mongodb_for_workflow.py"
+    "cookbook/10_storage/03_databases/mongo/async_mongodb_for_workflow.py"
   ],
   "database/providers/async-mysql/overview": [
-    "cookbook/10_storage/mysql/async_mysql/async_mysql_for_agent.py"
+    "cookbook/10_storage/03_databases/mysql/async_mysql_for_agent.py"
   ],
   "database/providers/async-mysql/usage/async-mysql-for-agent": [
-    "cookbook/10_storage/mysql/async_mysql/async_mysql_for_agent.py"
+    "cookbook/10_storage/03_databases/mysql/async_mysql_for_agent.py"
   ],
   "database/providers/async-mysql/usage/async-mysql-for-team": [
-    "cookbook/10_storage/mysql/async_mysql/async_mysql_for_team.py"
+    "cookbook/10_storage/03_databases/mysql/async_mysql_for_team.py"
   ],
   "database/providers/async-mysql/usage/async-mysql-for-workflow": [
-    "cookbook/10_storage/mysql/async_mysql/async_mysql_for_workflow.py"
+    "cookbook/10_storage/03_databases/mysql/async_mysql_for_workflow.py"
   ],
   "database/providers/async-postgres/overview": [
-    "cookbook/10_storage/postgres/async_postgres/async_postgres_for_agent.py"
+    "cookbook/10_storage/03_databases/postgres/async_postgres_for_agent.py"
   ],
   "database/providers/async-postgres/usage/async-postgres-for-agent": [
-    "cookbook/10_storage/postgres/async_postgres/async_postgres_for_agent.py"
+    "cookbook/10_storage/03_databases/postgres/async_postgres_for_agent.py"
   ],
   "database/providers/async-postgres/usage/async-postgres-for-team": [
-    "cookbook/10_storage/postgres/async_postgres/async_postgres_for_team.py"
+    "cookbook/10_storage/03_databases/postgres/async_postgres_for_team.py"
   ],
   "database/providers/async-postgres/usage/async-postgres-for-workflow": [
-    "cookbook/10_storage/postgres/async_postgres/async_postgres_for_workflow.py"
+    "cookbook/10_storage/03_databases/postgres/async_postgres_for_workflow.py"
   ],
   "database/providers/async-sqlite/overview": [
-    "cookbook/10_storage/sqlite/async_sqlite/async_sqlite_for_agent.py"
+    "cookbook/10_storage/03_databases/sqlite/async_sqlite_for_agent.py"
   ],
   "database/providers/async-sqlite/usage/async-sqlite-for-agent": [
-    "cookbook/10_storage/sqlite/async_sqlite/async_sqlite_for_agent.py"
+    "cookbook/10_storage/03_databases/sqlite/async_sqlite_for_agent.py"
   ],
   "database/providers/async-sqlite/usage/async-sqlite-for-team": [
-    "cookbook/10_storage/sqlite/async_sqlite/async_sqlite_for_team.py"
+    "cookbook/10_storage/03_databases/sqlite/async_sqlite_for_team.py"
   ],
   "database/providers/async-sqlite/usage/async-sqlite-for-workflow": [
-    "cookbook/10_storage/sqlite/async_sqlite/async_sqlite_for_workflow.py"
+    "cookbook/10_storage/03_databases/sqlite/async_sqlite_for_workflow.py"
   ],
   "database/providers/dynamodb/overview": [
-    "cookbook/10_storage/dynamodb/dynamo_for_agent.py"
+    "cookbook/10_storage/03_databases/dynamodb/dynamo_for_agent.py"
   ],
   "database/providers/dynamodb/usage/dynamodb-for-agent": [
-    "cookbook/10_storage/dynamodb/dynamo_for_agent.py"
+    "cookbook/10_storage/03_databases/dynamodb/dynamo_for_agent.py"
   ],
   "database/providers/dynamodb/usage/dynamodb-for-team": [
-    "cookbook/10_storage/dynamodb/dynamo_for_team.py"
+    "cookbook/10_storage/03_databases/dynamodb/dynamo_for_team.py"
   ],
   "database/providers/dynamodb/usage/dynamodb-for-workflow": [
-    "cookbook/10_storage/dynamodb/dynamo_for_workflow.py"
+    "cookbook/10_storage/03_databases/dynamodb/dynamo_for_workflow.py"
   ],
   "database/providers/firestore/overview": [
-    "cookbook/10_storage/firestore/firestore_for_agent.py"
+    "cookbook/10_storage/03_databases/firestore/firestore_for_agent.py"
   ],
   "database/providers/firestore/usage/firestore-for-agent": [
-    "cookbook/10_storage/firestore/firestore_for_agent.py"
+    "cookbook/10_storage/03_databases/firestore/firestore_for_agent.py"
   ],
   "database/providers/firestore/usage/firestore-for-team": [
-    "cookbook/10_storage/firestore/firestore_for_team.py"
+    "cookbook/10_storage/03_databases/firestore/firestore_for_team.py"
   ],
   "database/providers/firestore/usage/firestore-for-workflow": [
-    "cookbook/10_storage/firestore/firestore_for_workflow.py"
+    "cookbook/10_storage/03_databases/firestore/firestore_for_workflow.py"
   ],
   "database/providers/gcs/overview": [
-    "cookbook/10_storage/gcs/gcs_json_for_agent.py"
+    "cookbook/10_storage/03_databases/gcs/gcs_json_for_agent.py"
   ],
   "database/providers/gcs/usage/gcs-for-agent": [
-    "cookbook/10_storage/gcs/gcs_json_for_agent.py"
+    "cookbook/10_storage/03_databases/gcs/gcs_json_for_agent.py"
   ],
   "database/providers/gcs/usage/gcs-for-team": [
-    "cookbook/10_storage/gcs/gcs_json_for_team.py"
+    "cookbook/10_storage/03_databases/gcs/gcs_json_for_team.py"
   ],
   "database/providers/gcs/usage/gcs-for-workflow": [
-    "cookbook/10_storage/gcs/gcs_json_for_workflow.py"
+    "cookbook/10_storage/03_databases/gcs/gcs_json_for_workflow.py"
   ],
   "database/providers/in-memory/overview": [
-    "cookbook/10_storage/in_memory/in_memory_storage_for_agent.py"
+    "cookbook/10_storage/03_databases/in_memory/in_memory_storage_for_agent.py"
   ],
   "database/providers/in-memory/usage/in-memory-for-agent": [
-    "cookbook/10_storage/in_memory/in_memory_storage_for_agent.py"
+    "cookbook/10_storage/03_databases/in_memory/in_memory_storage_for_agent.py"
   ],
   "database/providers/in-memory/usage/in-memory-for-team": [
-    "cookbook/10_storage/in_memory/in_memory_storage_for_team.py"
+    "cookbook/10_storage/03_databases/in_memory/in_memory_storage_for_team.py"
   ],
   "database/providers/in-memory/usage/in-memory-for-workflow": [
-    "cookbook/10_storage/in_memory/in_memory_storage_for_workflow.py"
+    "cookbook/10_storage/03_databases/in_memory/in_memory_storage_for_workflow.py"
   ],
   "database/providers/json/overview": [
-    "cookbook/10_storage/json_db/json_for_agent.py"
+    "cookbook/10_storage/03_databases/json_db/json_for_agent.py"
   ],
   "database/providers/json/usage/json-for-agent": [
-    "cookbook/10_storage/json_db/json_for_agent.py"
+    "cookbook/10_storage/03_databases/json_db/json_for_agent.py"
   ],
   "database/providers/json/usage/json-for-team": [
-    "cookbook/10_storage/json_db/json_for_team.py"
+    "cookbook/10_storage/03_databases/json_db/json_for_team.py"
   ],
   "database/providers/json/usage/json-for-workflow": [
-    "cookbook/10_storage/json_db/json_for_workflows.py"
+    "cookbook/10_storage/03_databases/json_db/json_for_workflows.py"
   ],
   "database/providers/mongo/overview": [
-    "cookbook/10_storage/mongo/mongodb_for_agent.py"
+    "cookbook/10_storage/03_databases/mongo/mongodb_for_agent.py"
   ],
   "database/providers/mongo/usage/mongodb-for-agent": [
-    "cookbook/10_storage/mongo/mongodb_for_agent.py"
+    "cookbook/10_storage/03_databases/mongo/mongodb_for_agent.py"
   ],
   "database/providers/mongo/usage/mongodb-for-team": [
-    "cookbook/10_storage/mongo/mongodb_for_team.py"
+    "cookbook/10_storage/03_databases/mongo/mongodb_for_team.py"
   ],
   "database/providers/mongo/usage/mongodb-for-workflow": [
-    "cookbook/10_storage/mongo/mongodb_for_workflow.py"
+    "cookbook/10_storage/03_databases/mongo/mongodb_for_workflow.py"
   ],
   "database/providers/mysql/overview": [
-    "cookbook/10_storage/mysql/mysql_for_agent.py"
+    "cookbook/10_storage/03_databases/mysql/mysql_for_agent.py"
   ],
   "database/providers/mysql/usage/mysql-for-agent": [
-    "cookbook/10_storage/mysql/mysql_for_agent.py"
+    "cookbook/10_storage/03_databases/mysql/mysql_for_agent.py"
   ],
   "database/providers/mysql/usage/mysql-for-team": [
-    "cookbook/10_storage/mysql/mysql_for_team.py"
+    "cookbook/10_storage/03_databases/mysql/mysql_for_team.py"
   ],
   "database/providers/mysql/usage/mysql-for-workflow": [
-    "cookbook/10_storage/mysql/mysql_for_workflow.py"
+    "cookbook/10_storage/03_databases/mysql/mysql_for_workflow.py"
   ],
   "database/providers/neon/overview": [
-    "cookbook/10_storage/postgres/postgres_for_agent.py"
+    "cookbook/10_storage/03_databases/postgres/postgres_for_agent.py"
   ],
   "database/providers/postgres/overview": [
-    "cookbook/10_storage/postgres/postgres_for_agent.py"
+    "cookbook/10_storage/03_databases/postgres/postgres_for_agent.py"
   ],
   "database/providers/postgres/usage/postgres-for-agent": [
-    "cookbook/10_storage/postgres/postgres_for_agent.py"
+    "cookbook/10_storage/03_databases/postgres/postgres_for_agent.py"
   ],
   "database/providers/postgres/usage/postgres-for-team": [
-    "cookbook/10_storage/postgres/postgres_for_team.py"
+    "cookbook/10_storage/03_databases/postgres/postgres_for_team.py"
   ],
   "database/providers/postgres/usage/postgres-for-workflow": [
-    "cookbook/10_storage/postgres/postgres_for_workflow.py"
+    "cookbook/10_storage/03_databases/postgres/postgres_for_workflow.py"
   ],
   "database/providers/redis/overview": [
-    "cookbook/10_storage/redis/redis_for_agent.py"
+    "cookbook/10_storage/03_databases/redis/redis_for_agent.py"
   ],
   "database/providers/redis/usage/redis-for-agent": [
-    "cookbook/10_storage/redis/redis_for_agent.py"
+    "cookbook/10_storage/03_databases/redis/redis_for_agent.py"
   ],
   "database/providers/redis/usage/redis-for-team": [
-    "cookbook/10_storage/redis/redis_for_team.py"
+    "cookbook/10_storage/03_databases/redis/redis_for_team.py"
   ],
   "database/providers/redis/usage/redis-for-workflow": [
-    "cookbook/10_storage/redis/redis_for_workflow.py"
+    "cookbook/10_storage/03_databases/redis/redis_for_workflow.py"
   ],
   "database/providers/selecting-tables": [
-    "cookbook/10_storage/examples/selecting_tables.py"
+    "cookbook/10_storage/01_sessions/selecting_tables.py"
   ],
   "database/providers/singlestore/overview": [
-    "cookbook/10_storage/singlestore/singlestore_for_agent.py"
+    "cookbook/10_storage/03_databases/singlestore/singlestore_for_agent.py"
   ],
   "database/providers/singlestore/usage/singlestore-for-agent": [
-    "cookbook/10_storage/singlestore/singlestore_for_agent.py"
+    "cookbook/10_storage/03_databases/singlestore/singlestore_for_agent.py"
   ],
   "database/providers/singlestore/usage/singlestore-for-team": [
-    "cookbook/10_storage/singlestore/singlestore_for_team.py"
+    "cookbook/10_storage/03_databases/singlestore/singlestore_for_team.py"
   ],
   "database/providers/singlestore/usage/singlestore-for-workflow": [
-    "cookbook/10_storage/singlestore/singlestore_for_workflow.py"
+    "cookbook/10_storage/03_databases/singlestore/singlestore_for_workflow.py"
   ],
   "database/providers/sqlite/overview": [
-    "cookbook/10_storage/sqlite/sqlite_for_agent.py"
+    "cookbook/10_storage/03_databases/sqlite/sqlite_for_agent.py"
   ],
   "database/providers/sqlite/usage/sqlite-for-agent": [
-    "cookbook/10_storage/sqlite/sqlite_for_agent.py"
+    "cookbook/10_storage/03_databases/sqlite/sqlite_for_agent.py"
   ],
   "database/providers/sqlite/usage/sqlite-for-team": [
-    "cookbook/10_storage/sqlite/sqlite_for_team.py"
+    "cookbook/10_storage/03_databases/sqlite/sqlite_for_team.py"
   ],
   "database/providers/sqlite/usage/sqlite-for-workflow": [
-    "cookbook/10_storage/sqlite/sqlite_for_workflow.py"
+    "cookbook/10_storage/03_databases/sqlite/sqlite_for_workflow.py"
   ],
   "database/providers/supabase/overview": [
-    "cookbook/10_storage/postgres/postgres_for_agent.py"
+    "cookbook/10_storage/03_databases/postgres/postgres_for_agent.py"
   ],
   "database/providers/surrealdb/overview": [
-    "cookbook/10_storage/surrealdb/surrealdb_for_agent.py"
+    "cookbook/10_storage/03_databases/surrealdb/surrealdb_for_agent.py"
   ],
   "database/providers/surrealdb/usage/surrealdb-for-agent": [
-    "cookbook/10_storage/surrealdb/surrealdb_for_agent.py"
+    "cookbook/10_storage/03_databases/surrealdb/surrealdb_for_agent.py"
   ],
   "database/providers/surrealdb/usage/surrealdb-for-team": [
-    "cookbook/10_storage/surrealdb/surrealdb_for_team.py"
+    "cookbook/10_storage/03_databases/surrealdb/surrealdb_for_team.py"
   ],
   "database/providers/surrealdb/usage/surrealdb-for-workflow": [
-    "cookbook/10_storage/surrealdb/surrealdb_for_workflow.py"
+    "cookbook/10_storage/03_databases/surrealdb/surrealdb_for_workflow.py"
   ],
   "database/providers/valkey/overview": [
-    "cookbook/10_storage/valkey/valkey_for_agent.py"
+    "cookbook/10_storage/03_databases/valkey/valkey_for_agent.py"
   ],
   "database/providers/valkey/usage/valkey-for-agent": [
-    "cookbook/10_storage/valkey/valkey_for_agent.py"
+    "cookbook/10_storage/03_databases/valkey/valkey_for_agent.py"
   ],
   "database/providers/valkey/usage/valkey-for-team": [
-    "cookbook/10_storage/valkey/valkey_for_team.py"
+    "cookbook/10_storage/03_databases/valkey/valkey_for_team.py"
   ],
   "database/providers/valkey/usage/valkey-for-workflow": [
-    "cookbook/10_storage/valkey/valkey_for_workflow.py"
+    "cookbook/10_storage/03_databases/valkey/valkey_for_workflow.py"
   ],
   "database/session-storage": [
-    "cookbook/10_storage/examples/selecting_tables.py",
-    "cookbook/10_storage/sqlite/sqlite_for_agent.py",
-    "cookbook/10_storage/sqlite/sqlite_for_team.py",
-    "cookbook/10_storage/sqlite/sqlite_for_workflow.py"
+    "cookbook/10_storage/01_sessions/selecting_tables.py",
+    "cookbook/10_storage/03_databases/sqlite/sqlite_for_agent.py",
+    "cookbook/10_storage/03_databases/sqlite/sqlite_for_team.py",
+    "cookbook/10_storage/03_databases/sqlite/sqlite_for_workflow.py"
   ],
   "demo-os/dependencies": [
     "cookbook/02_agents/14_dependencies/runtime_dependencies.py"
@@ -1128,7 +1128,7 @@
     "cookbook/02_agents/10_approvals/approval_edit_args.py"
   ],
   "examples/storage/mongo/mongodb-for-agent": [
-    "cookbook/10_storage/mongo/mongodb_for_agent.py"
+    "cookbook/10_storage/03_databases/mongo/mongodb_for_agent.py"
   ],
   "examples/tools/docling-tools": [
     "cookbook/91_tools/docling_tools/basic_examples.py"
@@ -1137,7 +1137,7 @@
     "cookbook/91_tools/mcp/parallel.py"
   ],
   "faq/connecting-to-tableplus": [
-    "cookbook/10_storage/postgres/postgres_for_agent.py"
+    "cookbook/10_storage/03_databases/postgres/postgres_for_agent.py"
   ],
   "faq/default-model": [
     "cookbook/90_models/anthropic/basic.py"
@@ -3912,16 +3912,16 @@
     "cookbook/02_agents/04_state_and_session/persistent_session.py"
   ],
   "sessions/persisting-sessions/media-storage/gcs": [
-    "cookbook/10_storage/08_media_storage_gcs.py"
+    "cookbook/10_storage/02_media/gcs_images.py"
   ],
   "sessions/persisting-sessions/media-storage/local": [
-    "cookbook/10_storage/05_media_storage_local.py"
+    "cookbook/10_storage/02_media/local_images.py"
   ],
   "sessions/persisting-sessions/media-storage/overview": [
     "cookbook/99_docs/reference/media_reference.py"
   ],
   "sessions/persisting-sessions/media-storage/s3": [
-    "cookbook/10_storage/06_media_storage_s3.py"
+    "cookbook/10_storage/02_media/s3_images.py"
   ],
   "sessions/persisting-sessions/overview": [
     "cookbook/02_agents/04_state_and_session/persistent_session.py"

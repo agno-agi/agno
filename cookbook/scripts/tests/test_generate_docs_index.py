@@ -404,6 +404,9 @@ def test_reject_invalid_source(
         ("05_agent_os/background_tasks", "05_agent_os/30_background_tasks"),
         ("05_agent_os/chart_responses", "05_agent_os/35_chart_responses"),
         ("06_storage", "10_storage"),
+        ("06_storage/mongo/async_mongo", "10_storage/03_databases/mongo"),
+        ("10_storage/postgres/async_postgres", "10_storage/03_databases/postgres"),
+        ("10_storage/examples", "10_storage/01_sessions"),
         ("07_knowledge", "11_knowledge"),
         ("08_learning/06_quick_tests", "15_learning/06_variations"),
         ("08_learning", "15_learning"),
@@ -620,7 +623,7 @@ def test_reasoning_file_moves_precede_directory_move(
 def test_mongo_related_example_uses_moved_storage(
     cookbook: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    path = cookbook / "10_storage/mongo/mongodb_for_agent.py"
+    path = cookbook / "10_storage/03_databases/mongo/mongodb_for_agent.py"
     path.parent.mkdir(parents=True)
     path.touch()
     stub_archive(
@@ -629,6 +632,6 @@ def test_mongo_related_example_uses_moved_storage(
     )
     assert index.main() == 0
     assert (
-        "](../10_storage/mongo/mongodb_for_agent.py) (related)"
+        "](../10_storage/03_databases/mongo/mongodb_for_agent.py) (related)"
         in index.INDEX.read_text()
     )

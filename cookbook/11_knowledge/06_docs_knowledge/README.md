@@ -78,7 +78,7 @@ engines on any port, but constructing page storage with a declared
 Undeclared endpoints remain the operator's responsibility.
 
 The page pool reuses the source engine's connection arguments, including
-[trusted CA configuration](../../10_storage/postgres/README.md#verify-a-managed-postgresql-connection).
+[trusted CA configuration](../../10_storage/03_databases/postgres/README.md#verify-a-managed-postgresql-connection).
 Keep the same collection ID, tables and namespace on every replica so refresh,
 setup and source migration coordinate on the same lock.
 
