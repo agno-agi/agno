@@ -16,13 +16,13 @@ from dataclasses import dataclass
 from typing import Literal
 from uuid import uuid4
 
+import uvicorn
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
 from agno.os import AgentOS
-from agno.os.interfaces.slack import Slack
 from agno.tools import tool
 from agno.tools.user_feedback import UserFeedbackTools
-from agno.tools.websearch import WebSearchTools
+from fastapi import FastAPI
 
 
 @dataclass
@@ -101,26 +101,30 @@ def conclude_incident(summary: str) -> str:
     return summary
 
 
-db = SqliteDb(
-    id="slack-hitl-incident-db",
-    db_file="tmp/slack_hitl_incident.db",
-)
+def app() -> FastAPI:
+    from agno.os.interfaces.slack import Slack
+    from agno.tools.websearch import WebSearchTools
 
-incident_commander = Agent(
-    id="slack-incident-commander",
-    name="Slack Incident Commander",
-    model="openai:gpt-6.1-terra",
-    db=db,
-    tools=[
-        UserFeedbackTools(),
-        lookup_service,
-        run_diagnostic,
-        restart_service,
-        file_incident_retro,
-        conclude_incident,
-        WebSearchTools(),
-    ],
-    instructions="""\
+    db = SqliteDb(
+        id="slack-hitl-incident-db",
+        db_file="tmp/slack_hitl_incident.db",
+    )
+
+    incident_commander = Agent(
+        id="slack-incident-commander",
+        name="Slack Incident Commander",
+        model="openai:gpt-6.1-terra",
+        db=db,
+        tools=[
+            UserFeedbackTools(),
+            lookup_service,
+            run_diagnostic,
+            restart_service,
+            file_incident_retro,
+            conclude_incident,
+            WebSearchTools(),
+        ],
+        instructions="""\
 Run an incident drill. Use one tool at a time.
 Ask for severity and affected systems with ask_user.
 Look up the affected service with lookup_service.
@@ -130,17 +134,18 @@ If the evidence supports a restart, propose restart_service. Respect a denial.
 Call file_incident_retro and leave priority and owner to the Slack form.
 Finish with conclude_incident. Identify all actions as simulated.
 """,
-    tool_choice="required",
-)
+        tool_choice="required",
+    )
 
-agent_os = AgentOS(
-    id="slack-hitl-incident-os",
-    description="AgentOS rendering all four run pause types through Slack.",
-    db=db,
-    agents=[incident_commander],
-    interfaces=[Slack(agent=incident_commander)],
-)
-app = agent_os.get_app()
+    agent_os = AgentOS(
+        id="slack-hitl-incident-os",
+        description="AgentOS rendering all four run pause types through Slack.",
+        db=db,
+        agents=[incident_commander],
+        interfaces=[Slack(agent=incident_commander)],
+    )
+    return agent_os.get_app()
+
 
 if __name__ == "__main__":
-    agent_os.serve(app=app, host="127.0.0.1", port=7777)
+    uvicorn.run(app, factory=True, host="127.0.0.1", port=7777)

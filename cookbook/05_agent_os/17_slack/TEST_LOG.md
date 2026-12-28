@@ -1,5 +1,169 @@
 # Test Log: 17_slack
 
+## 28 December 2026 · Webhook verification
+
+Ran the scripts with Uvicorn intercepted and test credentials. Sent URL verification challenges and invalid signatures to the local ASGI routes. No Slack workspace, model, CLI, database service or sandbox was contacted. These checks cover app construction and request verification only.
+
+### claude_harness.py
+
+**Status:** PASS (offline)
+
+**Description:** `cookbook/05_agent_os/17_slack/claude_harness.py`
+
+**Result:** The /slack/events challenge succeeded. Invalid signatures on events and interactions returned 403.
+
+---
+
+### codex_harness.py
+
+**Status:** PASS (offline)
+
+**Description:** `cookbook/05_agent_os/17_slack/codex_harness.py`
+
+**Result:** The /slack/events challenge succeeded. Invalid signatures on events and interactions returned 403.
+
+---
+
+### hitl_confirmation.py
+
+**Status:** PASS (offline)
+
+**Description:** `cookbook/05_agent_os/17_slack/hitl_confirmation.py`
+
+**Result:** The /slack/events challenge succeeded. Invalid signatures on events and interactions returned 403.
+
+---
+
+### hitl_external_execution.py
+
+**Status:** PASS (offline)
+
+**Description:** `cookbook/05_agent_os/17_slack/hitl_external_execution.py`
+
+**Result:** The /slack/events challenge succeeded. Invalid signatures on events and interactions returned 403.
+
+---
+
+### hitl_incident_commander.py
+
+**Status:** PASS (offline)
+
+**Description:** `cookbook/05_agent_os/17_slack/hitl_incident_commander.py`
+
+**Result:** The /slack/events challenge succeeded. Invalid signatures on events and interactions returned 403.
+
+---
+
+### hitl_user_input.py
+
+**Status:** PASS (offline)
+
+**Description:** `cookbook/05_agent_os/17_slack/hitl_user_input.py`
+
+**Result:** The /slack/events challenge succeeded. Invalid signatures on events and interactions returned 403.
+
+---
+
+### multiple_bots.py
+
+**Status:** PASS (offline)
+
+**Description:** `cookbook/05_agent_os/17_slack/multiple_bots.py`
+
+**Result:** Both /research and /analyst returned the signed challenge and rejected invalid signatures. Reusing a signing secret or token prevented startup.
+
+---
+
+### peer_agents.py
+
+**Status:** PASS (offline)
+
+**Description:** `cookbook/05_agent_os/17_slack/peer_agents.py`
+
+**Result:** Verified challenges and rejected invalid signatures on /coordinator and /researcher. Reusing either credential prevented startup.
+
+---
+
+### sandbox_review.py
+
+**Status:** PASS (offline)
+
+**Description:** `cookbook/05_agent_os/17_slack/sandbox_review.py`
+
+**Result:** The /slack/events challenge succeeded. Invalid signatures on events and interactions returned 403.
+
+---
+
+### slack_tools.py
+
+**Status:** PASS (offline)
+
+**Description:** `cookbook/05_agent_os/17_slack/slack_tools.py`
+
+**Result:** The /slack/events challenge succeeded. Invalid signatures on events and interactions returned 403.
+
+---
+
+### streaming_ux.py
+
+**Status:** PASS (offline)
+
+**Description:** `cookbook/05_agent_os/17_slack/streaming_ux.py`
+
+**Result:** The /slack/events challenge succeeded. Invalid signatures on events and interactions returned 403.
+
+---
+
+### team.py
+
+**Status:** PASS (offline)
+
+**Description:** `cookbook/05_agent_os/17_slack/team.py`
+
+**Result:** The /slack/events challenge succeeded. Invalid signatures on events and interactions returned 403.
+
+---
+
+### thread_followups.py
+
+**Status:** PASS (offline)
+
+**Description:** `cookbook/05_agent_os/17_slack/thread_followups.py`
+
+**Result:** The /slack/events challenge succeeded. Invalid signatures on events and interactions returned 403.
+
+---
+
+### thread_followups_decision_model.py
+
+**Status:** PASS (offline)
+
+**Description:** `cookbook/05_agent_os/17_slack/thread_followups_decision_model.py`
+
+**Result:** The /slack/events challenge succeeded. Invalid signatures on events and interactions returned 403. A credential-free import created no SQLite database. No decision model call.
+
+---
+
+### user_memory.py
+
+**Status:** PASS (offline)
+
+**Description:** `cookbook/05_agent_os/17_slack/user_memory.py`
+
+**Result:** The /slack/events challenge succeeded. Invalid signatures on events and interactions returned 403.
+
+---
+
+### workflow.py
+
+**Status:** PASS (offline)
+
+**Description:** `cookbook/05_agent_os/17_slack/workflow.py`
+
+**Result:** The /slack/events challenge succeeded. Invalid signatures on events and interactions returned 403.
+
+---
+
 ## 25 December 2026 · Local HTTP checks
 
 Ran in the demo and development environments with fresh temporary state. Invoked each script with Uvicorn startup intercepted, then exercised the FastAPI app in process. Outbound connections were blocked. Provider replies and external clients used fixtures.

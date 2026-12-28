@@ -140,7 +140,10 @@ uv run --isolated \
   cookbook/05_agent_os/20_remote/servers/adk_server.py
 ```
 
-Wait for the AgentOS health routes and the Google ADK Agent card before
+The ADK server imports Google ADK and builds its agent card when Uvicorn calls
+`app()`. Use the isolated command above to keep its dependencies separate.
+
+Wait for the AgentOS health routes and the Google ADK agent card before
 starting the gateway. Its `create_agent_os()` factory reads remote configuration
 and Agent cards. Check each upstream from a separate terminal.
 

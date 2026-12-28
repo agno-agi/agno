@@ -4,6 +4,16 @@
 
 Used temporary storage, loopback or in-process HTTP and scripted provider responses where needed. No live provider calls.
 
+### servers/adk_server.py
+
+**Status:** PASS (offline, ADK fixture)
+
+**Description:** Loaded `cookbook/05_agent_os/20_remote/servers/adk_server.py` without Google ADK installed. Intercepted Uvicorn, the Google agent constructor and the ADK adapter.
+
+**Result:** The A2A card advertised streaming on `http://127.0.0.1:8001`. The adapter and Uvicorn received port 8001. No live ADK or Gemini request.
+
+---
+
 ### servers/agentos_server.py
 
 **Status:** PASS (offline)

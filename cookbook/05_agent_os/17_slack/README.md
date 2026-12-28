@@ -536,11 +536,10 @@ for sources, then send those notes to Analyst for a brief. The bots share
 `tmp/slack_multiple_bots.db` but use distinct thread sessions. Moving the
 notes between them is an explicit step.
 
-Bot-authored messages are dropped by default. `respond_to_other_apps=True` opts
-one interface into messages from peer apps; its own messages are still dropped.
-`peer_agents.py` uses an asymmetric topology: the coordinator keeps
-`respond_to_other_apps=False`, and the researcher sets it to `True`. That allows
-one-way delegation without a ping-pong loop.
+By default, a bot ignores messages from other apps. In [peer_agents.py](peer_agents.py),
+the researcher sets `respond_to_other_apps=True` so it can answer the coordinator.
+The coordinator ignores bot messages, so the researcher's reply ends the exchange.
+Both apps ignore their own messages.
 
 ```bash
 export COORDINATOR_SLACK_TOKEN="xoxb-..."
@@ -550,7 +549,8 @@ export RESEARCHER_SLACK_SIGNING_SECRET="..."
 export RESEARCHER_SLACK_USER_ID="U..."  # researcher bot user's member ID: its profile > Copy member ID
 ```
 
-Set `OPENAI_API_KEY` and invite both apps into the same test channel.
+Use a different bot token and signing secret for each app. The server stops
+if either value is shared. Set `OPENAI_API_KEY` and invite both apps into the same test channel.
 This demo posts messages to that channel thread and can make paid model
 requests and web searches. It stores sessions in `tmp/slack_peer_agents.db`.
 

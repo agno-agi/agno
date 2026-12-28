@@ -1,5 +1,39 @@
 # Test Log: 18_telegram
 
+## 28 December 2026 · Webhook verification
+
+Used local ASGI requests, synthetic tokens and the Telegram extra. All three factories rejected development mode and missing webhook secrets. No message, media or model requests.
+
+### basic.py
+
+**Status:** PASS (offline)
+
+**Description:** `cookbook/05_agent_os/18_telegram/basic.py`
+
+**Result:** The status route returned 200. A missing or incorrect secret returned 403. The server ignored a verified update without a message.
+
+---
+
+### media.py
+
+**Status:** PASS (offline)
+
+**Description:** `cookbook/05_agent_os/18_telegram/media.py`
+
+**Result:** The same checks passed on /telegram with an ElevenLabs client fixture. Startup also rejected a missing bot token.
+
+---
+
+### multiple_instances.py
+
+**Status:** PASS (offline)
+
+**Description:** `cookbook/05_agent_os/18_telegram/multiple_instances.py`
+
+**Result:** Both /assistant and /research handled the status and verification checks. Reusing a bot token stopped startup.
+
+---
+
 Tested on 2026-07-24 against Agno source commit
 `a7ffb023da5f99a1c43fe28a181e379d855831ba`.
 

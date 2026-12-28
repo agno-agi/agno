@@ -14,11 +14,12 @@ Slack scopes: app_mentions:read, assistant:write, chat:write, im:history
 from typing import Literal
 from uuid import uuid4
 
+import uvicorn
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
 from agno.os import AgentOS
-from agno.os.interfaces.slack import Slack
 from agno.tools import tool
+from fastapi import FastAPI
 
 tickets = [
     {
@@ -56,33 +57,37 @@ def create_support_ticket(
     )
 
 
-db = SqliteDb(
-    id="slack-hitl-user-input-db",
-    db_file="tmp/slack_hitl_user_input.db",
-)
+def app() -> FastAPI:
+    from agno.os.interfaces.slack import Slack
 
-support_agent = Agent(
-    id="slack-support-intake-agent",
-    name="Slack Support Intake",
-    model="openai:gpt-6.1-terra",
-    db=db,
-    tools=[search_existing_tickets, create_support_ticket],
-    instructions="""\
+    db = SqliteDb(
+        id="slack-hitl-user-input-db",
+        db_file="tmp/slack_hitl_user_input.db",
+    )
+
+    support_agent = Agent(
+        id="slack-support-intake-agent",
+        name="Slack Support Intake",
+        model="openai:gpt-6.1-terra",
+        db=db,
+        tools=[search_existing_tickets, create_support_ticket],
+        instructions="""\
 Search for a duplicate before filing a ticket.
 If a ticket matches, return its ID and stop.
 Otherwise call create_support_ticket with a concise title and description.
 Let the requester choose the priority and component in the Slack form.
 """,
-)
+    )
 
-agent_os = AgentOS(
-    id="slack-hitl-user-input-os",
-    description="AgentOS collecting required tool fields through a Slack form.",
-    db=db,
-    agents=[support_agent],
-    interfaces=[Slack(agent=support_agent)],
-)
-app = agent_os.get_app()
+    agent_os = AgentOS(
+        id="slack-hitl-user-input-os",
+        description="AgentOS collecting required tool fields through a Slack form.",
+        db=db,
+        agents=[support_agent],
+        interfaces=[Slack(agent=support_agent)],
+    )
+    return agent_os.get_app()
+
 
 if __name__ == "__main__":
-    agent_os.serve(app=app, host="127.0.0.1", port=7777)
+    uvicorn.run(app, factory=True, host="127.0.0.1", port=7777)

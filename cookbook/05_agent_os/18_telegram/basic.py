@@ -13,49 +13,59 @@ Try in Telegram: Send /start, ask "Remember that my project is Cedar", then ask 
 
 from os import getenv
 
+import uvicorn
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
 from agno.os import AgentOS
-from agno.os.interfaces.telegram import Telegram
+from fastapi import FastAPI
 
-if getenv("APP_ENV", "").lower() == "development":
-    raise ValueError("Unset APP_ENV so Telegram verifies webhook requests.")
-if not getenv("TELEGRAM_WEBHOOK_SECRET_TOKEN"):
-    raise ValueError("Set TELEGRAM_WEBHOOK_SECRET_TOKEN and register it with Telegram.")
 
-db = SqliteDb(
-    id="telegram-basic-db",
-    db_file="tmp/telegram_basic.db",
-)
+def app() -> FastAPI:
+    if getenv("APP_ENV", "").lower() == "development":
+        raise ValueError("Unset APP_ENV so Telegram verifies webhook requests.")
+    if not getenv("TELEGRAM_WEBHOOK_SECRET_TOKEN"):
+        raise ValueError(
+            "Set TELEGRAM_WEBHOOK_SECRET_TOKEN and register it with Telegram."
+        )
+    if not getenv("TELEGRAM_TOKEN"):
+        raise ValueError("Set TELEGRAM_TOKEN before starting the bot.")
 
-telegram_assistant = Agent(
-    id="telegram-assistant",
-    name="Telegram Assistant",
-    model="openai:gpt-6.1-terra",
-    db=db,
-    instructions="""\
+    from agno.os.interfaces.telegram import Telegram
+
+    db = SqliteDb(
+        id="telegram-basic-db",
+        db_file="tmp/telegram_basic.db",
+    )
+
+    telegram_assistant = Agent(
+        id="telegram-assistant",
+        name="Telegram Assistant",
+        model="openai:gpt-6.1-terra",
+        db=db,
+        instructions="""\
 You are a helpful assistant on Telegram.
 Keep responses concise, friendly, and easy to read in a chat.
 Remember facts from earlier messages in the same conversation.
 """,
-    add_history_to_context=True,
-    num_history_runs=3,
-)
+        add_history_to_context=True,
+        num_history_runs=3,
+    )
 
-agent_os = AgentOS(
-    id="telegram-basic-os",
-    description="AgentOS serving one persistent Telegram assistant.",
-    agents=[telegram_assistant],
-    interfaces=[
-        Telegram(
-            agent=telegram_assistant,
-            prefix="/telegram",
-            reply_to_mentions_only=True,
-            reply_to_bot_messages=True,
-        )
-    ],
-)
-app = agent_os.get_app()
+    agent_os = AgentOS(
+        id="telegram-basic-os",
+        description="AgentOS serving one persistent Telegram assistant.",
+        agents=[telegram_assistant],
+        interfaces=[
+            Telegram(
+                agent=telegram_assistant,
+                prefix="/telegram",
+                reply_to_mentions_only=True,
+                reply_to_bot_messages=True,
+            )
+        ],
+    )
+    return agent_os.get_app()
+
 
 if __name__ == "__main__":
-    agent_os.serve(app=app, host="127.0.0.1", port=7777)
+    uvicorn.run(app, factory=True, host="127.0.0.1", port=7777)

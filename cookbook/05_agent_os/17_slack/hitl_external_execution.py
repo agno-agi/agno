@@ -13,12 +13,12 @@ Slack scopes: app_mentions:read, assistant:write, chat:write, im:history
 
 from typing import Literal
 
+import uvicorn
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
 from agno.os import AgentOS
-from agno.os.interfaces.slack import Slack
 from agno.tools import tool
-from agno.tools.websearch import WebSearchTools
+from fastapi import FastAPI
 
 runbooks = {
     "CrashLoopBackOff": "Inspect lastState, then check previous logs and memory limits.",
@@ -39,33 +39,38 @@ def lookup_runbook(symptom: str) -> str:
     return runbooks.get(symptom, f"No internal runbook found for {symptom}.")
 
 
-db = SqliteDb(
-    id="slack-hitl-external-db",
-    db_file="tmp/slack_hitl_external.db",
-)
+def app() -> FastAPI:
+    from agno.os.interfaces.slack import Slack
+    from agno.tools.websearch import WebSearchTools
 
-devops_agent = Agent(
-    id="slack-devops-agent",
-    name="Slack DevOps Agent",
-    model="openai:gpt-6.1-terra",
-    db=db,
-    tools=[run_kubectl, lookup_runbook, WebSearchTools()],
-    instructions="""\
+    db = SqliteDb(
+        id="slack-hitl-external-db",
+        db_file="tmp/slack_hitl_external.db",
+    )
+
+    devops_agent = Agent(
+        id="slack-devops-agent",
+        name="Slack DevOps Agent",
+        model="openai:gpt-6.1-terra",
+        db=db,
+        tools=[run_kubectl, lookup_runbook, WebSearchTools()],
+        instructions="""\
 For pod health, call run_kubectl with the sample command kubectl get pods -n demo.
 Ask for simulated output only. Never ask someone to run a command.
 Analyze the submitted output and count healthy and unhealthy pods.
 Try lookup_runbook first. Search only for public error names when needed.
 """,
-)
+    )
 
-agent_os = AgentOS(
-    id="slack-hitl-external-os",
-    description="AgentOS resuming an externally executed tool through Slack.",
-    db=db,
-    agents=[devops_agent],
-    interfaces=[Slack(agent=devops_agent)],
-)
-app = agent_os.get_app()
+    agent_os = AgentOS(
+        id="slack-hitl-external-os",
+        description="AgentOS resuming an externally executed tool through Slack.",
+        db=db,
+        agents=[devops_agent],
+        interfaces=[Slack(agent=devops_agent)],
+    )
+    return agent_os.get_app()
+
 
 if __name__ == "__main__":
-    agent_os.serve(app=app, host="127.0.0.1", port=7777)
+    uvicorn.run(app, factory=True, host="127.0.0.1", port=7777)

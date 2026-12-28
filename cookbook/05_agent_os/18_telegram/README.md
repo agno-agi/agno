@@ -32,7 +32,7 @@ import is supplied by the `pyTelegramBotAPI` package.
 
 Set a private `TELEGRAM_WEBHOOK_SECRET_TOKEN` and register the same value
 as the webhook's `secret_token`. Keep `APP_ENV` unset or set it to production.
-The two text examples stop at startup if this secret is missing or if
+All three servers stop at startup if this secret is missing or if
 development mode would skip verification. Each server posts real replies,
 registers commands and may incur model charges. Use sample data. Text
 sessions persist in `tmp/telegram_basic.db` or `tmp/telegram_multiple.db`.
@@ -58,6 +58,15 @@ Start the basic server:
 ```bash
 .venvs/demo/bin/python cookbook/05_agent_os/18_telegram/basic.py
 ```
+
+Before connecting Telegram, check the server from another terminal.
+
+```bash
+curl -fsS http://127.0.0.1:7777/telegram/status
+curl -i -X POST http://127.0.0.1:7777/telegram/webhook -H 'Content-Type: application/json' -d '{}'
+```
+
+Expect 200 for status and 403 for the unsigned request. Neither command sends a chat message.
 
 Forward only `/telegram/webhook` to port 7777 through a public HTTPS proxy.
 Set `PUBLIC_URL` to its origin. In another terminal with the same credentials,

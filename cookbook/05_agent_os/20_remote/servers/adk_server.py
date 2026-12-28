@@ -12,61 +12,53 @@ Run from the repository root:
 Try: fetch GET http://127.0.0.1:8001/.well-known/agent-card.json
 """
 
-from a2a.types import AgentCapabilities, AgentCard, AgentInterface
-from google.adk import Agent
-from google.adk.a2a.utils.agent_to_a2a import to_a2a
+import uvicorn
+from starlette.applications import Starlette
 
 PORT = 8001
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
 
-facts_agent = Agent(
-    name="facts_agent",
-    model="gemini-3.5-flash",
-    description="A Google ADK Agent that explains durable scientific facts.",
-    instruction=(
-        "Answer with one accurate scientific fact. Keep the answer to two sentences."
-    ),
-)
+def app() -> Starlette:
+    from a2a.types import AgentCapabilities, AgentCard, AgentInterface
+    from google.adk import Agent
+    from google.adk.a2a.utils.agent_to_a2a import to_a2a
 
-# ---------------------------------------------------------------------------
-# Create A2A Application
-# ---------------------------------------------------------------------------
+    facts_agent = Agent(
+        name="facts_agent",
+        model="gemini-3.5-flash",
+        description="A Google ADK Agent that explains durable scientific facts.",
+        instruction=(
+            "Answer with one accurate scientific fact. Keep the answer to two sentences."
+        ),
+    )
 
-agent_card = AgentCard(
-    name="facts_agent",
-    description="A Google ADK Agent that explains durable scientific facts.",
-    supported_interfaces=[
-        AgentInterface(
-            url=f"http://127.0.0.1:{PORT}",
-            protocol_binding="JSONRPC",
-            protocol_version="1.0",
-        )
-    ],
-    version="1.0.0",
-    capabilities=AgentCapabilities(
-        streaming=True,
-        push_notifications=False,
-    ),
-    skills=[],
-    default_input_modes=["text/plain"],
-    default_output_modes=["text/plain"],
-)
+    agent_card = AgentCard(
+        name="facts_agent",
+        description="A Google ADK Agent that explains durable scientific facts.",
+        supported_interfaces=[
+            AgentInterface(
+                url=f"http://127.0.0.1:{PORT}",
+                protocol_binding="JSONRPC",
+                protocol_version="1.0",
+            )
+        ],
+        version="1.0.0",
+        capabilities=AgentCapabilities(
+            streaming=True,
+            push_notifications=False,
+        ),
+        skills=[],
+        default_input_modes=["text/plain"],
+        default_output_modes=["text/plain"],
+    )
 
-app = to_a2a(
-    facts_agent,
-    host="127.0.0.1",
-    port=PORT,
-    agent_card=agent_card,
-)
+    return to_a2a(
+        facts_agent,
+        host="127.0.0.1",
+        port=PORT,
+        agent_card=agent_card,
+    )
 
-# ---------------------------------------------------------------------------
-# Run A2A Server
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    import uvicorn
-
-    uvicorn.run(app, host="127.0.0.1", port=PORT)
+    uvicorn.run(app, factory=True, host="127.0.0.1", port=PORT)

@@ -13,47 +13,47 @@ Slack scopes: app_mentions:read, assistant:write, chat:write, im:history
 
 from pathlib import Path
 
-from agno.agents.claude import ClaudeAgent
+import uvicorn
 from agno.db.sqlite import SqliteDb
 from agno.os import AgentOS
-from agno.os.interfaces.slack import Slack
+from fastapi import FastAPI
 
-# ---------------------------------------------------------------------------
-# Create Claude Slack AgentOS
-# ---------------------------------------------------------------------------
 
-workspace = Path(__file__).resolve().parents[2] / "06_coding_agents" / "sample_project"
+def app() -> FastAPI:
+    from agno.agents.claude import ClaudeAgent
+    from agno.os.interfaces.slack import Slack
 
-db = SqliteDb(
-    id="slack-claude-harness-db",
-    db_file="tmp/slack_claude_harness.db",
-)
+    workspace = (
+        Path(__file__).resolve().parents[2] / "06_coding_agents" / "sample_project"
+    )
 
-claude_agent = ClaudeAgent(
-    id="slack-claude-harness",
-    name="Claude Shipping Reviewer",
-    db=db,
-    model="claude-sonnet-5-5",
-    cwd=str(workspace),
-    allowed_tools=["Read"],
-    permission_mode="default",
-    tools=["Read", "Bash"],
-    setting_sources=[],
-    strict_mcp_config=True,
-)
+    db = SqliteDb(
+        id="slack-claude-harness-db",
+        db_file="tmp/slack_claude_harness.db",
+    )
 
-agent_os = AgentOS(
-    id="slack-claude-harness-os",
-    description="AgentOS serving a Claude Code harness in Slack with native approvals.",
-    db=db,
-    agents=[claude_agent],
-    interfaces=[Slack(agent=claude_agent)],
-)
-app = agent_os.get_app()
+    claude_agent = ClaudeAgent(
+        id="slack-claude-harness",
+        name="Claude Shipping Reviewer",
+        db=db,
+        model="claude-sonnet-5-5",
+        cwd=str(workspace),
+        allowed_tools=["Read"],
+        permission_mode="default",
+        tools=["Read", "Bash"],
+        setting_sources=[],
+        strict_mcp_config=True,
+    )
 
-# ---------------------------------------------------------------------------
-# Run Claude Slack AgentOS
-# ---------------------------------------------------------------------------
+    agent_os = AgentOS(
+        id="slack-claude-harness-os",
+        description="AgentOS serving a Claude Code harness in Slack with native approvals.",
+        db=db,
+        agents=[claude_agent],
+        interfaces=[Slack(agent=claude_agent)],
+    )
+    return agent_os.get_app()
+
 
 if __name__ == "__main__":
-    agent_os.serve(app=app)
+    uvicorn.run(app, factory=True, host="127.0.0.1", port=7777)
