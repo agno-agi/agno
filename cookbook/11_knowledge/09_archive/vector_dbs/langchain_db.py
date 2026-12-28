@@ -22,9 +22,7 @@ from langchain_openai import OpenAIEmbeddings
 # Setup
 # ---------------------------------------------------------------------------
 chroma_db_dir = pathlib.Path("./chroma_db")
-state_of_the_union = pathlib.Path(
-    "cookbook/11_knowledge/assets/state_of_the_union.txt"
-)
+state_of_the_union = pathlib.Path("cookbook/11_knowledge/assets/state_of_the_union.txt")
 
 
 # ---------------------------------------------------------------------------
