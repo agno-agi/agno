@@ -20,9 +20,10 @@ local 14_memory/00_quickstart/edit_profile.py In-memory SQLite with a sample pro
 local 14_memory/03_memory_manager/search_memories.py In-memory SQLite and chronological search without --agentic
 local 17_skills/00_quickstart/inspect_skills.py Read bundled skill metadata and instructions without running helpers
 local 20_evals/00_quickstart/score_answer.py Check the return window and link in two sample answers
+local 22_environments/00_quickstart/inspect_rollouts.py Inspect four saved attempts and a mixed outcome without a model
 local 06_coding_agents/06_sandbox/docker/checkpoint_files.py Temporary filesystem checkpoint and restore without Docker
 model 02_agents/00_quickstart/agent_with_instructions.py OpenAI response
 model 02_agents/00_quickstart/basic_agent.py OpenAI response
 model 11_knowledge/01_getting_started/basic_rag.py In-memory Qdrant, OpenAI embeddings and response
 model 11_knowledge/01_getting_started/agentic_rag.py In-memory Qdrant, OpenAI embeddings and response
-model 22_environments/_00_quickstart/_01_first_env.py OpenAI rollouts (16 attempts)
+model 22_environments/00_quickstart/first_environment.py OpenAI rollouts (16 attempts)

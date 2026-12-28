@@ -8,8 +8,9 @@ docs/examples/
 
 # environments numbered folders commit hand-written task fixtures in data/;
 # rollout exports and saved baselines stay ignored via data/generated/
-!22_environments/_*/data/
-22_environments/_*/data/generated/
+!22_environments/data/
+!22_environments/[0-9][0-9]_*/data/
+22_environments/[0-9][0-9]_*/data/generated/
 
 # quickstart commits its small, versioned knowledge fixture.
 !00_quickstart/data/
