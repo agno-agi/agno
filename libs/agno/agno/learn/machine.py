@@ -1184,10 +1184,27 @@ class LearningMachine:
                 continue
             if key == "schema" and isinstance(value, str):
                 module_path, _, attr_path = value.rpartition(".")
+                if (
+                    not module_path
+                    or not attr_path
+                    or (module_path != "agno.learn.schemas" and not module_path.startswith("agno.learn.schemas."))
+                    or any(part.startswith("_") for part in attr_path.split("."))
+                ):
+                    log_warning(
+                        f"LearningMachine.from_dict: rejected untrusted schema {value!r} on {store_name}; "
+                        f"falling back to default schema."
+                    )
+                    continue
                 try:
                     target: Any = importlib.import_module(module_path)
                     for part in attr_path.split("."):
                         target = getattr(target, part)
+                    if not isinstance(target, type):
+                        log_warning(
+                            f"LearningMachine.from_dict: schema {value!r} on {store_name} is not a class; "
+                            f"falling back to default schema."
+                        )
+                        continue
                     kwargs["schema"] = target
                 except Exception as e:
                     if module_path == "__main__":
