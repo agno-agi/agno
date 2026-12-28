@@ -20,7 +20,7 @@ async def main() -> None:
         instructions=files.instructions(),
     )
     await agent.aprint_response(
-        "Read README.md and 10_custom_provider.py in this folder. "
+        "Read README.md and faq.py in this folder. "
         "How do I give an agent a new context provider? Cite both files.",
         stream=True,
     )

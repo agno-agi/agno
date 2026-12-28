@@ -1,44 +1,62 @@
 # Context Cookbook Test Log
 
+## 28 December 2026 · Seven sections
+
+### Context provider examples
+
+**Status:** PASS (offline)
+
+**Description:** Check all 28 scripts in isolation and inspect the new chapter paths. Run the local examples and simulate external tools and model responses.
+
+**Result:** All imports and pattern checks passed. Nine regression cases covered FAQ behavior and Slack posting controls. No provider request, account change or external publication occurred. See the section logs for setup-only checks and simulated services.
+
+- [00_quickstart](00_quickstart/TEST_LOG.md)
+- [01_local_sources](01_local_sources/TEST_LOG.md)
+- [02_web_and_mcp](02_web_and_mcp/TEST_LOG.md)
+- [03_slack](03_slack/TEST_LOG.md)
+- [04_google_workspace](04_google_workspace/TEST_LOG.md)
+- [05_wikis](05_wikis/TEST_LOG.md)
+- [06_streaming](06_streaming/TEST_LOG.md)
+
 ## 25 December 2026 · Local execution
 
 Development and demo interpreters ran these examples in isolated directories. Model and external service responses were simulated. No live provider behavior was tested.
 
-### 06_mcp_server.py
+### 02_web_and_mcp/time_server.py
 
 **Status:** PASS (offline)
 
-**Description:** Run `python cookbook/12_context/06_mcp_server.py` from the repository root.
+**Description:** Run `python cookbook/12_context/02_web_and_mcp/time_server.py` from the repository root.
 
 **Result:** The local MCP session fixture exposed get_current_time directly to the agent. The Tokyo request reached it. A failed connection stopped before calling OpenAI. The uvx download was not tested.
 
 ---
 
-### 02_web_exa_mcp.py
+### 02_web_and_mcp/exa_mcp.py
 
 **Status:** PASS (offline)
 
-**Description:** Run `python cookbook/12_context/02_web_exa_mcp.py` from the repository root.
+**Description:** Run `python cookbook/12_context/02_web_and_mcp/exa_mcp.py` from the repository root.
 
 **Result:** The agent called query_web, the provider used web_search_exa and the parent received a summary. The session was closed.
 
 ---
 
-### 11_web_parallel_mcp.py
+### 02_web_and_mcp/parallel_mcp.py
 
 **Status:** PASS (offline)
 
-**Description:** Run `python cookbook/12_context/11_web_parallel_mcp.py` from the repository root.
+**Description:** Run `python cookbook/12_context/02_web_and_mcp/parallel_mcp.py` from the repository root.
 
 **Result:** The agent called query_web, the provider used web_search and the parent received a summary. The session was closed.
 
 ---
 
-### 10_custom_provider.py
+### 00_quickstart/faq.py
 
 **Status:** PASS (offline)
 
-**Description:** Run `python cookbook/12_context/10_custom_provider.py` from the repository root.
+**Description:** Run `python cookbook/12_context/00_quickstart/faq.py` from the repository root.
 
 **Result:** The query tool returned the local return policy, shipping information and the no-match reply in three separate runs.
 
@@ -52,23 +70,23 @@ Network access was blocked. For 10, 15, 15a and 25, scripted model responses exe
 
 | Script | Offline status | Observation |
 |---|---|---|
-| [00_filesystem.py](00_filesystem.py) | PASS | Configured a reader scoped to the cookbook folder. |
-| [01_web_exa.py](01_web_exa.py) | PASS | Exposed `query_web` with Exa. |
-| [03_web_parallel.py](03_web_parallel.py) | PASS | Exposed `query_web` with Parallel. |
-| [05_slack.py](05_slack.py) | PASS | Exposed `query_slack` by default and `update_slack` only with a destination. |
-| [06_slack_search_media.py](06_slack_search_media.py) | PASS | Configured read-only Gemini Slack tools with media enabled. |
-| [07_google_drive.py](07_google_drive.py) | PASS | Configured a read-only Drive agent. |
-| [09_web_plus_slack.py](09_web_plus_slack.py) | PASS | Combined `query_slack` and `query_web` without a writer. |
-| [10_custom_provider.py](10_custom_provider.py) | PASS | Called `query_faq` through the agent and read the 30-day return policy. |
-| [12_engineering_briefing.py](12_engineering_briefing.py) | PASS | Combined Slack, workspace and web readers. Verified the optional Slack writer. |
-| [13_workspace.py](13_workspace.py) | PASS | Configured the Agno workspace reader. |
-| [15_wiki_git.py](15_wiki_git.py) | PASS | Skipped without opt-in or credentials. With a simulated remote, wrote and read the onboarding page, then removed the clone directory. |
-| [15a_wiki_notion.py](15a_wiki_notion.py) | PASS | Skipped without opt-in or credentials. Refused a populated mirror. Created and read a local page, checked a simulated Notion URL and removed the mirror. |
-| [18_gmail.py](18_gmail.py) | PASS | Exposed the Gmail reader by default. The optional writer had only `create_draft_email`. |
-| [19_calendar.py](19_calendar.py) | PASS | Exposed the Calendar reader by default. The optional writer had only `create_event`. |
-| [20_google_workspace.py](20_google_workspace.py) | PASS | Checked that all three tasks expose only the Calendar, Drive and Gmail query tools. |
-| [21_gdrive_office.py](21_gdrive_office.py) | PASS | Configured a read-only Drive agent. Office parsing remains untested. |
-| [25_write_tools_restriction.py](25_write_tools_restriction.py) | PASS | Appended a row using `record_event`, then read it from the temporary SQLite database. |
+| [00_quickstart/filesystem.py](00_quickstart/filesystem.py) | PASS | Configured a reader scoped to the cookbook folder. |
+| [02_web_and_mcp/exa_search.py](02_web_and_mcp/exa_search.py) | PASS | Exposed `query_web` with Exa. |
+| [02_web_and_mcp/parallel_search.py](02_web_and_mcp/parallel_search.py) | PASS | Exposed `query_web` with Parallel. |
+| [03_slack/channel_summary.py](03_slack/channel_summary.py) | PASS | Exposed `query_slack` by default and `update_slack` only with a destination. |
+| [03_slack/search_media.py](03_slack/search_media.py) | PASS | Configured read-only Gemini Slack tools with media enabled. |
+| [04_google_workspace/drive_document.py](04_google_workspace/drive_document.py) | PASS | Configured a read-only Drive agent. |
+| [03_slack/web_research.py](03_slack/web_research.py) | PASS | Combined `query_slack` and `query_web` without a writer. |
+| [00_quickstart/faq.py](00_quickstart/faq.py) | PASS | Called `query_faq` through the agent and read the 30-day return policy. |
+| [03_slack/engineering_briefing.py](03_slack/engineering_briefing.py) | PASS | Combined Slack, workspace and web readers. Verified the optional Slack writer. |
+| [01_local_sources/project_workspace.py](01_local_sources/project_workspace.py) | PASS | Configured the Agno workspace reader. |
+| [05_wikis/git_wiki.py](05_wikis/git_wiki.py) | PASS | Skipped without opt-in or credentials. With a simulated remote, wrote and read the onboarding page, then removed the clone directory. |
+| [05_wikis/notion_wiki.py](05_wikis/notion_wiki.py) | PASS | Skipped without opt-in or credentials. Refused a populated mirror. Created and read a local page, checked a simulated Notion URL and removed the mirror. |
+| [04_google_workspace/gmail_draft.py](04_google_workspace/gmail_draft.py) | PASS | Exposed the Gmail reader by default. The optional writer had only `create_draft_email`. |
+| [04_google_workspace/calendar_event.py](04_google_workspace/calendar_event.py) | PASS | Exposed the Calendar reader by default. The optional writer had only `create_event`. |
+| [04_google_workspace/daily_briefing.py](04_google_workspace/daily_briefing.py) | PASS | Checked that all three tasks expose only the Calendar, Drive and Gmail query tools. |
+| [04_google_workspace/office_files.py](04_google_workspace/office_files.py) | PASS | Configured a read-only Drive agent. Office parsing remains untested. |
+| [01_local_sources/restricted_writes.py](01_local_sources/restricted_writes.py) | PASS | Appended a row using `record_event`, then read it from the temporary SQLite database. |
 
 ## 2026-12-24 · Offline checks
 
@@ -82,7 +100,7 @@ python -m pytest -q libs/agno/tests/unit/context/test_wiki_provider.py -k 'test_
 
 All 27 selected tests passed. Live model behavior, public web access and connections from an external client remain unverified.
 
-### 04_database_read_write.py
+### 01_local_sources/database_read_write.py
 
 **Status:** PASS (offline)
 
@@ -92,7 +110,7 @@ All 27 selected tests passed. Live model behavior, public web access and connect
 
 ---
 
-### 08_multi_provider.py
+### 02_web_and_mcp/release_research.py
 
 **Status:** PASS (offline)
 
@@ -102,7 +120,7 @@ All 27 selected tests passed. Live model behavior, public web access and connect
 
 ---
 
-### 14_wiki_filesystem.py
+### 05_wikis/filesystem_wiki.py
 
 **Status:** PASS (offline)
 
@@ -112,7 +130,7 @@ All 27 selected tests passed. Live model behavior, public web access and connect
 
 ---
 
-### 16_wiki_with_web.py
+### 05_wikis/web_ingestion.py
 
 **Status:** PASS (offline)
 
@@ -122,7 +140,7 @@ All 27 selected tests passed. Live model behavior, public web access and connect
 
 ---
 
-### 17_wiki_dual.py
+### 05_wikis/two_wikis.py
 
 **Status:** PASS (offline)
 
@@ -132,7 +150,7 @@ All 27 selected tests passed. Live model behavior, public web access and connect
 
 ---
 
-### 22_wiki_streaming_events.py
+### 06_streaming/wiki_events.py
 
 **Status:** PASS (offline)
 
@@ -142,7 +160,7 @@ All 27 selected tests passed. Live model behavior, public web access and connect
 
 ---
 
-### 23_wiki_agentos_streaming.py
+### 06_streaming/wiki_agent_os.py
 
 **Status:** PASS (offline)
 
@@ -152,7 +170,7 @@ All 27 selected tests passed. Live model behavior, public web access and connect
 
 ---
 
-### 24_multi_context_streaming.py
+### 06_streaming/multiple_wikis.py
 
 **Status:** PASS (offline)
 
@@ -168,7 +186,7 @@ The following results used the demo environment and live OpenAI models.
 
 ## 2026-05-14
 
-### 15a_wiki_notion.py
+### 05_wikis/notion_wiki.py
 
 **Status:** PASS
 
@@ -192,7 +210,7 @@ verified.
 
 ## 2026-04-28
 
-### 16_wiki_with_web.py
+### 05_wikis/web_ingestion.py
 
 **Status:** PASS
 
@@ -208,7 +226,7 @@ Direct filesystem assertion confirmed at least one page under `papers/`.
 
 ---
 
-### 17_wiki_dual.py
+### 05_wikis/two_wikis.py
 
 **Status:** PASS
 
@@ -226,7 +244,7 @@ assertion confirmed the absent update tool.
 
 ---
 
-### 14_wiki_filesystem.py
+### 05_wikis/filesystem_wiki.py
 
 **Status:** PASS
 
@@ -243,7 +261,7 @@ file landed on disk (493 bytes).
 
 ---
 
-### 15_wiki_git.py
+### 05_wikis/git_wiki.py
 
 **Status:** Skipped (no `WIKI_REPO_URL` / `WIKI_GITHUB_TOKEN` available locally)
 
@@ -260,7 +278,7 @@ re-clone safety are covered by the unit tests.
 
 ## 2026-04-27
 
-### 12_engineering_briefing.py
+### 03_slack/engineering_briefing.py
 
 **Status:** Smoke-only (live Slack + Parallel credentials not
 exercised locally)
@@ -280,7 +298,7 @@ when Slack interface metadata provides an action token.
 
 ## 2026-04-22
 
-### 00_filesystem.py
+### 00_quickstart/filesystem.py
 
 **Status:** PASS
 
@@ -293,7 +311,7 @@ the files it pulled from.
 
 ---
 
-### 01_web_exa.py
+### 02_web_and_mcp/exa_search.py
 
 **Status:** Smoke-only (no EXA_API_KEY available locally)
 
@@ -305,7 +323,7 @@ the files it pulled from.
 
 ---
 
-### 02_web_exa_mcp.py
+### 02_web_and_mcp/exa_mcp.py
 
 **Status:** PASS
 
@@ -320,7 +338,7 @@ python.org URLs; session closed cleanly.
 
 ---
 
-### 03_web_parallel.py
+### 02_web_and_mcp/parallel_search.py
 
 **Status:** Smoke-only (no PARALLEL_API_KEY available locally)
 
@@ -332,7 +350,7 @@ python.org URLs; session closed cleanly.
 
 ---
 
-### 04_database_read_write.py
+### 01_local_sources/database_read_write.py
 
 **Status:** PASS
 
@@ -346,7 +364,7 @@ both rows; direct SQL check passed.
 
 ---
 
-### 05_slack.py
+### 03_slack/channel_summary.py
 
 **Status:** PASS (read path); write path not E2E tested to avoid
 posting to a real workspace — unit test covers routing.
@@ -363,7 +381,7 @@ opt-in hint and exits — no side effects.
 
 ---
 
-### 06_mcp_server.py
+### 02_web_and_mcp/time_server.py
 
 **Status:** PASS
 
@@ -377,7 +395,7 @@ correctly; `aclose()` closed cleanly.
 
 ---
 
-### 07_google_drive.py
+### 04_google_workspace/drive_document.py
 
 **Status:** PASS
 
@@ -390,7 +408,7 @@ test workspace; agent reported "none visible" correctly.
 
 ---
 
-### 08_multi_provider.py
+### 02_web_and_mcp/release_research.py
 
 **Status:** PASS
 
@@ -409,7 +427,7 @@ and saw an empty database. Switched to a temp-file SQLite DB.
 
 ---
 
-### 10_custom_provider.py
+### 00_quickstart/faq.py
 
 **Status:** PASS
 

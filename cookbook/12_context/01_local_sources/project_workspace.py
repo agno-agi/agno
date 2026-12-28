@@ -12,7 +12,7 @@ async def main() -> None:
     project = WorkspaceContextProvider(
         id="agno",
         name="Agno Project",
-        root=Path(__file__).resolve().parents[2],
+        root=Path(__file__).resolve().parents[3],
         model=OpenAIResponses(id="gpt-6.1-terra"),
     )
     agent = Agent(

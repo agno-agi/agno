@@ -35,8 +35,8 @@ python cookbook/99_docs/tutorials/product_agents/remember_preferences.py
 
 ## Read a local FAQ
 
-[Custom context provider](../../../12_context/10_custom_provider.py) · The agent asks a local FAQ about a return window. Compare the reply with the `return` entry in the source. Try replacing the question with one about shipping.
+[Custom context provider](../../../12_context/00_quickstart/faq.py) · The agent asks a local FAQ about a return window. Compare the reply with the `return` entry in the source. Try replacing the question with one about shipping.
 
 ```bash
-python cookbook/12_context/10_custom_provider.py
+python cookbook/12_context/00_quickstart/faq.py --agent
 ```

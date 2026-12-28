@@ -12,6 +12,6 @@ Development and demo Python ran the linked scripts in isolated temporary folders
 
 **PASS** · Repeated the conversation in two fresh stores. A scripted memory update reached Maya’s second thread. Leo had no saved memory and no preference in his request.
 
-### [10_custom_provider.py](../../../12_context/10_custom_provider.py)
+### [00_quickstart/faq.py](../../../12_context/00_quickstart/faq.py)
 
 **PASS** · The agent called query_faq, received the local 30-day policy and returned the answer.

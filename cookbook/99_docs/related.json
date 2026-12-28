@@ -647,7 +647,7 @@
     "cookbook/02_agents/02_context_management/count_tokens.py"
   ],
   "context-providers/custom-providers": [
-    "cookbook/12_context/10_custom_provider.py"
+    "cookbook/12_context/00_quickstart/faq.py"
   ],
   "context-providers/overview": [
     "cookbook/99_docs/context/refund_policy.py"
@@ -656,7 +656,7 @@
     "cookbook/99_docs/context/github_mcp.py"
   ],
   "context-providers/providers/wiki": [
-    "cookbook/12_context/22_wiki_streaming_events.py"
+    "cookbook/12_context/06_streaming/wiki_events.py"
   ],
   "context-providers/using-providers": [
     "cookbook/99_docs/context/refund_policy.py"
@@ -4507,7 +4507,7 @@
     "cookbook/99_docs/tutorials/knowledge/knowledge_agent.py"
   ],
   "tutorials/product-agents/connecting-your-data": [
-    "cookbook/12_context/10_custom_provider.py"
+    "cookbook/12_context/00_quickstart/faq.py"
   ],
   "tutorials/product-agents/interfaces": [
     "cookbook/99_docs/agent_os/support_interfaces.py"

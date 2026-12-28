@@ -17,4 +17,4 @@ Use Python 3.11 or newer for the query timeout. Set `GITHUB_TOKEN` with read acc
 python cookbook/99_docs/context/github_mcp.py
 ```
 
-Look for three recent open pull requests with titles and links. Try asking for a single pull request. For direct access to a server's tools, see the [time server example](../../12_context/06_mcp_server.py).
+Look for three recent open pull requests with titles and links. Try asking for a single pull request. For direct access to a server's tools, see the [time server example](../../12_context/02_web_and_mcp/time_server.py).

@@ -1,8 +1,8 @@
-"""Expose a local FAQ as a query tool without calling a second model."""
+"""Query a local FAQ directly or give the same tool to an agent."""
 
+import argparse
 import asyncio
 
-from agno.agent import Agent
 from agno.context import Answer, ContextProvider, Status
 from agno.run import RunContext
 
@@ -31,15 +31,29 @@ class FAQContextProvider(ContextProvider):
 
 
 async def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("question", nargs="?", default="What is the return policy?")
+    parser.add_argument(
+        "--agent", action="store_true", help="Send the question to OpenAI."
+    )
+    args = parser.parse_args()
     faq = FAQContextProvider(id="faq")
+
+    if not args.agent:
+        print("FAQ:", faq.status().detail)
+        answer = await faq.aquery(args.question)
+        print(answer.text)
+        return
+
+    from agno.agent import Agent
+
     agent = Agent(
         model="openai:gpt-6.1-terra",
         tools=faq.get_tools(),
         instructions=faq.instructions(),
     )
     await agent.aprint_response(
-        "Use query_faq to look up the return policy. How long do I have?",
-        stream=True,
+        f"Use query_faq to answer: {args.question}", stream=True
     )
 
 
