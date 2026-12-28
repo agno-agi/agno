@@ -1,24 +1,10 @@
-"""
-Research Team - Coordinated, Parallel-Powered Agents
-====================================================
-
-One agent can research a topic. A team can divide and conquer: a web
-researcher gathers live sources while a deep researcher runs cited Task-API
-research, and the team lead synthesizes a single answer.
-
-Each member is backed by a different slice of the Parallel API.
-
-Prerequisites:
-- pip install parallel-web
-- Set PARALLEL_API_KEY and OPENAI_API_KEY.
-"""
+"""Delegate a market briefing to a web researcher and a report writer."""
 
 if __name__ == "__main__":
     from agno.agent import Agent
     from agno.team import Team
     from agno.tools.parallel import ParallelTools
 
-    # Fast web researcher - Search and Extract for breadth and recency.
     web_researcher = Agent(
         name="Web Researcher",
         role="Find recent, relevant sources on the web using Parallel Search.",
@@ -26,7 +12,6 @@ if __name__ == "__main__":
         tools=[ParallelTools(enable_search=True, enable_extract=True)],
     )
 
-    # Deep researcher - Task API for cited, in-depth findings.
     deep_researcher = Agent(
         name="Deep Researcher",
         role="Run deep research with citations using the Parallel Task API.",

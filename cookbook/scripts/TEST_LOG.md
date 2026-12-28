@@ -1,5 +1,9 @@
 # Cookbook tooling checks
 
+## 28 December 2026 · Parallel monitor preview
+
+**PASS** All six tests in [test_integration_examples.py](tests/test_integration_examples.py) passed. Preview made no client even with a key. Each explicit action selected only the requested toolkit method. A recursive batch preview selected only the local [monitor preview](../92_integrations/parallel/competitive_intel_monitor.py).
+
 ## 28 December 2026 · SurrealDB examples
 
 **PASS** The two [embedded memory tests](tests/test_integration_examples.py) passed with the cached SurrealDB 2.0.0 client in development Python. Both ran with no model credentials.

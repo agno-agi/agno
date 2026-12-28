@@ -33,3 +33,39 @@ def test_embedded_memories(script, expected, monkeypatch, capsys, tmp_path):
     output = capsys.readouterr().out
     for line in expected:
         assert line in output
+
+
+def test_monitor_preview_never_starts_a_job(monkeypatch, capsys):
+    path = INTEGRATIONS / "parallel/competitive_intel_monitor.py"
+    monkeypatch.setenv("PARALLEL_API_KEY", "fixture")
+    monkeypatch.setitem(sys.modules, "agno.tools.parallel", None)
+    monkeypatch.setattr(sys, "argv", [str(path)])
+    with pytest.raises(SystemExit) as result:
+        runpy.run_path(str(path), run_name="__main__")
+    assert result.value.code == 0
+    assert "No request made" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("flags", "method"),
+    [
+        (["--list"], "list_monitors"),
+        (["--events", "sample"], "get_monitor_events"),
+        (["--create"], "create_monitor"),
+    ],
+)
+def test_monitor_executes_only_the_selected_action(flags, method, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    path = INTEGRATIONS / "parallel/competitive_intel_monitor.py"
+    tools = Mock()
+    getattr(tools, method).return_value = "{}"
+    provider = SimpleNamespace(ParallelTools=Mock(return_value=tools))
+    monkeypatch.setenv("PARALLEL_API_KEY", "fixture")
+    monkeypatch.setitem(sys.modules, "agno.tools.parallel", provider)
+    monkeypatch.setattr(sys, "argv", [str(path), *flags])
+    runpy.run_path(str(path), run_name="__main__")
+    assert [call[0] for call in tools.method_calls] == [method]
+    if method == "get_monitor_events":
+        tools.get_monitor_events.assert_called_once_with(monitor_id="sample")

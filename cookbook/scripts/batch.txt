@@ -24,6 +24,7 @@ local 22_environments/00_quickstart/inspect_rollouts.py Inspect four saved attem
 local 06_coding_agents/06_sandbox/docker/checkpoint_files.py Temporary filesystem checkpoint and restore without Docker
 local 23_data_labeling/00_quickstart/review_labels.py Route three saved sentiment labels by confidence
 local 91_tools/building_tools/direct_invocation.py Fixed weather data with synchronous and asynchronous tool calls
+local 92_integrations/parallel/competitive_intel_monitor.py Preview only, no API call or scheduled job
 model 02_agents/00_quickstart/agent_with_instructions.py OpenAI response
 model 02_agents/00_quickstart/basic_agent.py OpenAI response
 model 11_knowledge/01_getting_started/basic_rag.py In-memory Qdrant, OpenAI embeddings and response

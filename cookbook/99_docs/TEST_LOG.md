@@ -1,5 +1,9 @@
 # Documentation guide runs
 
+## 28 December 2026 · Parallel script paths
+
+**PASS** Checked the pinned index. Nine former numbered Parallel scripts now point to their corresponding research, monitor and server examples. The original documentation pages are unchanged.
+
 ## 28 December 2026 · URL elicitation
 
 **PASS** The pinned index check passed with six exact moves to [URL elicitation](../91_tools/mcp/url_elicitation/) and updated links on the MCP overview.
