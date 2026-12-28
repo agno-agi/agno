@@ -9,7 +9,7 @@ Hosted models send the sample text to a provider and can incur charges. Use a de
 From the repository root with the demo environment activated, try FastEmbed locally.
 
 ```bash
-uv pip install -U agno fastembed
+uv pip install fastembed
 python cookbook/11_knowledge/05_integrations/embedders/fastembed_embedder.py
 ```
 
@@ -41,3 +41,13 @@ Look for five sample values and a vector length of 384. Change the sentence and 
 - With OpenAI, the script also embeds two documents and a question. It uses four embedding requests in total. Look for the jumping fox ahead of the sleeping cat. The in-memory Qdrant collection closes when the example finishes.
 - With Azure, point the deployment at the same model as the script. With Nebius, set the model ID and vector width together.
 - With vLLM, use `--server` to connect to an existing server at `http://localhost:8000/v1` serving `sentence-transformers/all-MiniLM-L6-v2`. The adapter imports vLLM in both modes.
+
+## Compare the two vLLM modes
+
+Run [vllm_embedder.py](vllm_embedder.py) on a machine with vLLM installed and compatible hardware, or pass `--server` to use a running OpenAI-compatible embeddings server. Both paths use `sentence-transformers/all-MiniLM-L6-v2`. For server mode, serve that model at `http://localhost:8000/v1`.
+
+```bash
+python cookbook/11_knowledge/05_integrations/embedders/vllm_embedder.py --server
+```
+
+Look for the first five values and a vector length of 384. Check the model name and endpoint if the server returns a different length.

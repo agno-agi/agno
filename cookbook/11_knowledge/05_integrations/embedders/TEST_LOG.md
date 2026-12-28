@@ -1,5 +1,15 @@
 # Embedding model checks
 
+## 28 December 2026 · Provider entry points
+
+### All 17 embedding examples
+
+**Status:** PASS (offline)
+
+**Description:** Run each script with synthetic vectors. Check both the local client and server branches of `vllm_embedder.py`. Send empty responses to the 16 examples using provider stand-ins.
+
+**Result:** Each example displayed the expected dimensions. Empty results stopped the corresponding examples. The OpenAI example used fixed embeddings and real in-memory Qdrant search to retrieve the fox sentence. These checks did not exercise provider authentication, SDK compatibility, model downloads or hardware.
+
 25 December 2026 · Development and demo environments · Offline
 
 Ran each linked script with `python cookbook/11_knowledge/05_integrations/embedders/<filename>` from the repository root. Provider requests used HTTP or SDK fixtures. FastEmbed, Sentence Transformers, Voyage AI and vLLM used substitute packages. No live credentials, model downloads, model quality or hosted model availability were tested.
