@@ -1,5 +1,9 @@
 # Cookbook tooling checks
 
+### [Model catalog](tests/test_model_examples.py) · 2026-12-28
+
+**PASS** — The catalog links to each guide and a first script for each runnable folder. Six Groq and Mistral commands printed help with their provider modules unavailable. Both runner previews used `--dry-run` and selected [basic.py](../90_models/openai/responses/basic.py) only with `--include-models`. No live requests.
+
 ### [cookbook_runner.py](cookbook_runner.py) · 2026-12-25
 
 **Status:** PASS in development and demo Python 3.12.

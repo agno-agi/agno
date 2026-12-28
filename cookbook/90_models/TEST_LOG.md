@@ -1,4 +1,12 @@
-# TEST_LOG
+# Model provider test log
+
+## 2026-12-28 · Provider catalog
+
+**PASS** — Checked the links in all 60 [catalog entries](README.md#providers), including the first script in each of the 59 runnable folders. The Vercel entry points to an archive. Checked local README links and script paths throughout the chapter.
+
+All 581 Python files passed the cookbook pattern checker and imported without a model request in both development and demo. Imports used temporary working directories and blocked network access. This checks setup only. It does not execute each example.
+
+For offline runs with simulated provider replies, see [OpenAI](openai/TEST_LOG.md), [HTTP clients](clients/TEST_LOG.md), [Google](google/TEST_LOG.md), [Groq](groq/TEST_LOG.md), [Mistral](mistral/TEST_LOG.md), [Azure](azure/TEST_LOG.md), [IBM](ibm/TEST_LOG.md), [Vertex AI](vertexai/TEST_LOG.md), [OpenRouter](openrouter/TEST_LOG.md), [FlexAI](flexai/TEST_LOG.md) and [Y-API](yapi/TEST_LOG.md). Live model access and response quality remain unverified.
 
 ## 2026-12-24 · Retry checks
 

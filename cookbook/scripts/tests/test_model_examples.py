@@ -1,5 +1,6 @@
 """Exercise model examples without installing provider SDKs or making requests."""
 
+import re
 import runpy
 import sys
 from pathlib import Path
@@ -32,3 +33,18 @@ def test_help_before_provider_setup(script, monkeypatch, capsys, tmp_path):
 
     assert result.value.code == 0
     assert path.name in capsys.readouterr().out
+
+
+def test_model_catalog_links_to_each_guide_and_a_first_script():
+    readme = (MODELS / "README.md").read_text()
+    catalog = readme.split("## Providers\n", 1)[1].split("\n## ", 1)[0]
+    for guide in sorted(MODELS.glob("*/README.md")):
+        folder = guide.parent
+        rows = [line for line in catalog.splitlines() if f"]({folder.name}/)" in line]
+        assert len(rows) == 1, guide
+        if any(folder.rglob("*.py")):
+            scripts = re.findall(r"\]\(([^)]+\.py)\)", rows[0])
+            assert any(
+                (MODELS / path).is_file() and folder in (MODELS / path).parents
+                for path in scripts
+            ), guide

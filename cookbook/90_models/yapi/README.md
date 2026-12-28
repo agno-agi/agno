@@ -1,78 +1,38 @@
-# Y-API Cookbook
+# Y-API
 
-This cookbook demonstrates how to use Y-API with the Agno framework. Y-API is an
-OpenAI-compatible gateway that serves models from several vendors behind a single endpoint,
-with org-prefixed model ids (`deepseek/deepseek-v4-flash`, `z-ai/glm-5.3`, `openai/gpt-5.6-sol`, ...).
+Set [YAPI_API_KEY](https://y-api.bestvirtualgoods.com/app/keys) in your shell. The examples use `deepseek/deepseek-v4-flash` through Y-API’s OpenAI-compatible endpoint. Check model access and pricing before running either command from the repository root in an active Python environment.
 
-> **Prerequisites**: Fork and clone this repository if needed
+## Explain a concept
 
-## Quick Start
-
-### 1. Create and activate a virtual environment
-
-```shell
-python3 -m venv ~/.venvs/aienv
-source ~/.venvs/aienv/bin/activate
-```
-
-### 2. Export your `YAPI_API_KEY`
-
-Get your API key from: https://y-api.bestvirtualgoods.com/app/keys
-
-```shell
-export YAPI_API_KEY="your-api-key"
-```
-
-### 3. Install libraries
-
-```shell
-uv pip install -U openai ddgs agno
-```
-
-### 4. Ask a question
-
-Both examples run one prompt. Add `--stream`, `--async` or both to change modes. Check model access and pricing before running.
-
-```shell
+```bash
+uv pip install agno openai
 python cookbook/90_models/yapi/basic.py
 ```
 
-### 5. Search for recent research
+Look for a concrete example of quantum computing. Change the prompt to ask about a topic you know. Add `--stream` to see the answer as it arrives, `--async` to use the async client or both flags together.
 
-Check the dates and cited sources. Web search can send queries to external providers and trigger additional model requests.
+## Check a recent claim
 
-```shell
-python cookbook/90_models/yapi/tool_use.py
+```bash
+uv pip install ddgs
+python cookbook/90_models/yapi/tool_use.py --stream
 ```
 
-## Model Ids
+The agent can send queries to a search provider and make additional paid model requests. Check the dates on both sources and whether they support the claims in the answer.
 
-The endpoint reports its current catalogue at `GET /v1/models`, and the ids are org-prefixed
-(`<org>/<model>`). A few examples:
+## Choose a model
 
-- `deepseek/deepseek-v4-flash` (default) — the cheapest option, and it supports tool calls
-- `deepseek/deepseek-v4-pro`
-- `z-ai/glm-5.3`, `z-ai/glm-5.2`
-- `moonshotai/kimi-k3`
-- `openai/gpt-5.6-sol`, `openai/gpt-5.6-terra`, `openai/gpt-5.6-luna`, `openai/gpt-6-astra`
-- `qwen/qwen3.8-flash`, `tencent/hy3`, `xiaomi/mimo-v2.5`
+Y-API uses organization-prefixed IDs. Keep the prefix when choosing a model from the [catalog](https://y-api.bestvirtualgoods.com/models). For GPT-5.6 and GPT-6 Astra routes that require an explicit reasoning effort with tools, set `reasoning_effort="low"` on the model.
 
-The catalogue changes, so read it from `/v1/models` rather than hardcoding it.
+## Resources
 
-> **Note**: The four `openai/gpt-5.6-*` and `openai/gpt-6-astra` ids require an explicit
-> `reasoning_effort` when `tools` are sent — without it the endpoint answers
-> `Function tools with reasoning_effort are not supported`. If you hit that with an agent,
-> pass `reasoning_effort="low"` on the model, or use one of the other ids above.
-
-## Resources & Support
-
-### 🔗 Official Links
 - [Website](https://y-api.bestvirtualgoods.com)
 - [Documentation](https://y-api.bestvirtualgoods.com/docs)
 - [Model List](https://y-api.bestvirtualgoods.com/models)
 - [Pricing](https://y-api.bestvirtualgoods.com/pricing)
 - [Get API Key](https://y-api.bestvirtualgoods.com/app/keys)
 
-### 📖 API Reference
+### API reference
+
 - **Base URL**: `https://api.y-api.bestvirtualgoods.com/v1`
 - **Models Endpoint**: `https://api.y-api.bestvirtualgoods.com/v1/models`

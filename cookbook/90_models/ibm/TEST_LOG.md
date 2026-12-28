@@ -1,5 +1,9 @@
 # TEST_LOG
 
+## 2026-12-28 · Provider guide
+
+**PASS** — [watsonx/basic.py](watsonx/basic.py) selected the expected adapter in all four combinations of sync, async and streaming. The model override reached the request. [watsonx/tool_use.py](watsonx/tool_use.py) sent the scripted search result back to the model. Used installed or locally cached SDKs with simulated requests in development and demo. No live services.
+
 ### 2026-12-24 · `retry.py`
 
 **PASS** for [offline retry checks](../TEST_LOG.md). Import made no request. HTTP 400 and 404 stopped immediately, transient failures recovered, and repeated 503s exhausted three retries. The optional SDK was unavailable, so a substitute model class used the same Agno retry loop. No live calls.

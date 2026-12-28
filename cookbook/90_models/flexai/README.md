@@ -1,73 +1,31 @@
-# FlexAI Cookbook
+# FlexAI
 
-This cookbook demonstrates how to use FlexAI with the Agno framework. FlexAI serves open-weight
-models (DeepSeek, Qwen, GLM, Gemma, gpt-oss, Llama, MiniMax, ...) behind an OpenAI-compatible
-Inference API.
+Set [FLEXAI_API_KEY](https://platform.flex.ai) in your shell. The examples use `DeepSeek-V4-Flash-0731` through FlexAI’s OpenAI-compatible endpoint. Check model access and pricing before running either command from the repository root in an active Python environment.
 
-> **Prerequisites**: Fork and clone this repository if needed
+## Explain a concept
 
-## Quick Start
-
-### 1. Create and activate a virtual environment
-
-```shell
-python3 -m venv ~/.venvs/aienv
-source ~/.venvs/aienv/bin/activate
-```
-
-### 2. Export your `FLEXAI_API_KEY`
-
-Get your API key from: https://platform.flex.ai
-
-```shell
-export FLEXAI_API_KEY="your-api-key"
-```
-
-### 3. Install libraries
-
-```shell
-uv pip install -U openai ddgs agno
-```
-
-### 4. Ask a question
-
-Both examples run one prompt. Add `--stream`, `--async` or both to change modes. Check model access and pricing before running.
-
-```shell
+```bash
+uv pip install agno openai
 python cookbook/90_models/flexai/basic.py
 ```
 
-### 5. Search for recent research
+Look for a concrete example of quantum computing. Change the prompt to ask about a topic you know. Add `--stream` to see the answer as it arrives, `--async` to use the async client or both flags together.
 
-Check the dates and cited sources. Web search can send queries to external providers and trigger additional model requests.
+## Check a recent claim
 
-```shell
-python cookbook/90_models/flexai/tool_use.py
+```bash
+uv pip install ddgs
+python cookbook/90_models/flexai/tool_use.py --stream
 ```
 
-## Model Ids
+The agent can send queries to a search provider and make additional paid model requests. Check the dates on both sources and whether they support the claims in the answer.
 
-The endpoint reports its current catalogue, with served context lengths and pricing, at
-`GET /v1/models`. A few examples:
+## Choose a model
 
-- `DeepSeek-V4-Flash-0731` (default) — 1M context, supports tool calls
-- `GLM-5.3-Flash`, `GLM-5.2`
-- `Qwen3.8-27B`, `Qwen3.8-Flash-Next`, `Qwen3-Coder-30B-A3B-Instruct-FP8`
-- `gemma-4-31b-it`, `gpt-oss-120b`, `MiniMax-M2.7`
+FlexAI uses the model name as served. Keep the capitalization and version suffix when choosing a model from the [catalog](https://flex.ai/models). For reasoning models, look for `reasoning_content` in the provider response. Check the [OpenAI compatibility guide](https://docs.flex.ai/inference-api/reference/openai-compatibility) before adding options such as `verbosity` or requesting multiple completions.
 
-Tool calling works on every text chat model except `PaddleOCR-VL`. Image input works on
-`DeepSeek-V4.1-Flash-1017`, `gemma-4-26B-A4B-it`, `gemma-4-31b-it`, `GLM-5.3-Flash`, `Muse-Glimmer-30B`,
-`Qwen3.5-9B`, `Qwen3.6-27B-FP8`, `Qwen3.6-35B-A3B-FP8`, `Qwen3.8-27B`, `Qwen3.8-Flash-Next` and
-`Step-3.7-Flash`.
+## Resources
 
-The catalogue changes, so read it from `/v1/models` rather than hardcoding it.
-
-> **Note**: The chat endpoint rejects `n` greater than 1 and the `verbosity` parameter. Reasoning
-> models return their reasoning in `reasoning_content`.
-
-## Resources & Support
-
-### 🔗 Official Links
 - [Website](https://flex.ai)
 - [Documentation](https://docs.flex.ai/inference-api/quickstart)
 - [OpenAI Compatibility](https://docs.flex.ai/inference-api/reference/openai-compatibility)
@@ -75,6 +33,7 @@ The catalogue changes, so read it from `/v1/models` rather than hardcoding it.
 - [Pricing](https://flex.ai/pricing)
 - [Get API Key](https://platform.flex.ai)
 
-### 📖 API Reference
+### API reference
+
 - **Base URL**: `https://api.flex.ai/v1`
 - **Models Endpoint**: `https://api.flex.ai/v1/models`

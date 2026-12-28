@@ -1,5 +1,9 @@
 # TEST_LOG
 
+## 2026-12-28 · Provider guide
+
+**PASS** — [claude/basic.py](claude/basic.py) selected the Vertex AI adapter in all four combinations of sync, async and streaming. [claude/tool_use.py](claude/tool_use.py) sent the scripted search result back to the model. Used installed or locally cached SDKs with simulated requests in development and demo. No live services.
+
 ### 2026-12-24 · [Retry limits](retry.py)
 
 **Status:** PASS (offline, development and demo)

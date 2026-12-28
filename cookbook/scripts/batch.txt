@@ -29,3 +29,4 @@ model 11_knowledge/01_getting_started/basic_rag.py In-memory Qdrant, OpenAI embe
 model 11_knowledge/01_getting_started/agentic_rag.py In-memory Qdrant, OpenAI embeddings and response
 model 22_environments/00_quickstart/first_environment.py OpenAI rollouts (16 attempts)
 model 23_data_labeling/01_text_classification/review_sentiment.py OpenAI classification of three reviews
+model 90_models/openai/responses/basic.py OpenAI Responses request for one short story

@@ -1,4 +1,11 @@
-# TEST_LOG
+# FlexAI test log
+
+## 2026-12-28 · Offline provider checks
+
+**PASS** — Ran both scripts in the development and demo environments with synthetic credentials and intercepted SDK requests. Each passed in sync and async modes, with and without streaming. No live model or search requests.
+
+- [basic.py](basic.py) sent one prompt to the FlexAI endpoint with `DeepSeek-V4-Flash-0731` and printed the scripted reply.
+- [tool_use.py](tool_use.py) called web search once and included the fixture result in the second model request.
 
 ## Offline checks on 25 December 2026
 
@@ -8,7 +15,3 @@ Imported each example below without credentials from an empty directory. Checked
 | --- | --- | --- | --- |
 | [basic.py](basic.py) | PASS | `DeepSeek-V4-Flash-0731` | Verified the endpoint and a single prompt for each sync, async and streaming combination. |
 | [tool_use.py](tool_use.py) | PASS | `DeepSeek-V4-Flash-0731` | The web search function was declared in all four modes. No external search ran. |
-
----
-
-No cookbook tests have been recorded for this directory yet.
