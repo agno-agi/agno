@@ -2,6 +2,31 @@
 
 Search AgentOS sessions with nested AND/OR/NOT filters, sorting, and pagination.
 
+## Run
+
+Start the server from the repository root. The SQLite database lives in memory,
+so a restart recreates the same six sessions. This local example uses one
+process and needs no model credentials.
+
+```bash
+uv pip install -e 'libs/agno[os,sqlite]' openai
+python cookbook/05_agent_os/31_session_filters/server.py
+```
+
+In a second terminal, run the client.
+
+```bash
+python cookbook/05_agent_os/31_session_filters/search_sessions.py
+```
+
+Alice has two sessions with the support agent. Including the support team
+brings her total to three. The name search finds three billing sessions
+across both users. Try the JSON filter below in [the API explorer](http://127.0.0.1:7779/docs) and send it to
+`POST /sessions/search`. Expect Billing escalation followed by Billing question.
+Set `limit` to 1 and compare pages 1 and 2. Stop the server with Ctrl+C.
+
+## Filter reference
+
 AgentOS exposes two endpoints for this:
 
 | Endpoint | Purpose |
@@ -45,26 +70,4 @@ A request body looks like this (`limit` is at most 100):
 ## Files
 
 - `server.py` - An AgentOS on port 7779 with sample sessions for two agents, a team, and two users. No model calls are made.
-- `search_sessions.py` - Searches with `AgentOSClient.asearch_sessions` and `search_sessions`: one agent for one user, a name substring, a date range, negation, and pagination.
-
-## Run
-
-Start the server from the repository root. The SQLite database lives in memory,
-so a restart recreates the same six sessions. This local example uses one
-process and needs no model credentials.
-
-```bash
-.venvs/demo/bin/python cookbook/05_agent_os/31_session_filters/server.py
-```
-
-In a second terminal, run the client.
-
-```bash
-.venvs/demo/bin/python cookbook/05_agent_os/31_session_filters/search_sessions.py
-```
-
-Look for two support sessions for Alice, three billing sessions across both
-users and one result from the support team. To try the JSON filter above,
-open [the API explorer](http://127.0.0.1:7779/docs) and send it to
-`POST /sessions/search`. Expect Billing escalation followed by Billing question.
-Set `limit` to 1 and compare pages 1 and 2. Stop the server with Ctrl+C.
+- `search_sessions.py` - Searches with `AgentOSClient.asearch_sessions` and `search_sessions`: an agent or team for one user, a name substring, a date range, negation, and pagination.

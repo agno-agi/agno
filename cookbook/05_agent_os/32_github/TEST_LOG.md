@@ -1,5 +1,9 @@
 # Test Log: 32_github
 
+## 28 December 2026 · basic.py signed deliveries
+
+**PASS** In both environments the local status endpoint worked. The README payload returned 202, a replay was marked duplicate and a form delivery incremented the count once. Missing and invalid signatures returned 400 and 403. Other repositories, closed issues and bot events were ignored. No real webhook or installation token was used.
+
 ### basic.py (2026-12-24)
 
 **PASS offline** — Started the [documented example](README.md) twice on isolated loopback ports with external connections blocked. A signed sample issue and comment reached the handler. A duplicate, another repository and a bot did not increment the count. A bad signature returned HTTP 403. No GitHub account or live installation was used.

@@ -1,12 +1,4 @@
-"""Search AgentOS sessions with nested AND/OR/NOT filters from the Python client.
-
-Each search combines conditions on session fields and returns one page of
-matching sessions together with the total match count.
-
-Prerequisites: start ``server.py`` in this folder.
-Run: .venvs/demo/bin/python cookbook/05_agent_os/31_session_filters/search_sessions.py
-Try: change a filter, or ask for page 2 with a smaller limit.
-"""
+"""Search the six sessions in server.py by owner, source, name and date."""
 
 import asyncio
 
@@ -24,14 +16,7 @@ def show(title: str, result) -> None:
     print(f"{title}: {result.meta.total_count} match(es) -> {names}")
 
 
-# ---------------------------------------------------------------------------
-# Create the Client and Search Sessions
-# ---------------------------------------------------------------------------
-
-
-async def search_sessions() -> None:
-    client = AgentOSClient(base_url=BASE_URL)
-
+async def search_sessions(client: AgentOSClient) -> None:
     # One agent for one user
     result = await client.asearch_sessions(
         filter_expr={
@@ -40,6 +25,24 @@ async def search_sessions() -> None:
         }
     )
     show("Support sessions for alice", result)
+
+    # Keep Alice's user filter outside the OR so it applies to both sources.
+    result = await client.asearch_sessions(
+        filter_expr={
+            "op": "AND",
+            "conditions": [
+                eq("user_id", "alice"),
+                {
+                    "op": "OR",
+                    "conditions": [
+                        eq("agent_id", "support"),
+                        eq("team_id", "support-team"),
+                    ],
+                },
+            ],
+        }
+    )
+    show("Alice support including teams", result)
 
     # Case-insensitive substring match on the session name
     result = await client.asearch_sessions(
@@ -76,14 +79,11 @@ async def search_sessions() -> None:
     )
     show(f"Alice, page 2 of {result.meta.total_pages}", result)
 
+
+if __name__ == "__main__":
+    client = AgentOSClient(base_url=BASE_URL)
+    asyncio.run(search_sessions(client))
+
     # The sync client exposes the same search
     result = client.search_sessions(filter_expr=eq("team_id", "support-team"))
     show("Support team sessions (sync)", result)
-
-
-# ---------------------------------------------------------------------------
-# Run the Example
-# ---------------------------------------------------------------------------
-
-if __name__ == "__main__":
-    asyncio.run(search_sessions())

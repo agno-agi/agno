@@ -1,5 +1,9 @@
 # Test Log: 33_msteams
 
+## 28 December 2026 · authorize_senders.py
+
+**PASS** In the development environment a locally signed RS256 admin token opened the configuration endpoint and an invalid token was refused. The demo interpreter reported its missing Teams extra. No Teams connection was made.
+
 ## 28 December 2026 · Local status and synthetic messages
 
 **PASS** With sample settings and no model key, basic.py mounted the local interface and returned available. Replayed synthetic Bot Framework requests for basic.py, multiple_bots.py, reasoning_agent.py, team.py and workflow.py. Checked invalid tokens, roster lookup, replies and session reset in both interpreters using cached optional packages. No live bot registration, provider calls or delivery.

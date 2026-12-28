@@ -6,6 +6,42 @@ interfaces, it doesn't run an agent itself: the handler decides what an event
 becomes, for example a Company Task. AgentOS still needs an agent, team,
 workflow, knowledge base or database to start; `basic.py` passes a database.
 
+## Prerequisites
+
+```bash
+uv pip install -e 'libs/agno[os,sqlite]' httpx 'pyjwt[crypto]'
+```
+
+The local exercise needs curl and OpenSSL. Serving for a real repository needs ngrok
+(`brew install ngrok`) and a GitHub App, set up below.
+
+## Try a local delivery
+
+No GitHub account is needed. Use a fresh terminal with no tunnel running. This starts a loopback server for a fictional repository and disables GitHub App read-back. The handler keeps events in memory. AgentOS uses `tmp/github_events.db` for local storage.
+
+```bash
+demo_secret="$(openssl rand -hex 32)"
+GITHUB_APP_ID="" GITHUB_REPOSITORY=example/project GITHUB_WEBHOOK_SECRET="$demo_secret" \
+  python cookbook/05_agent_os/32_github/basic.py &
+```
+
+Once the server starts, send the same signed JSON twice in that terminal. Sign the exact bytes that curl sends.
+
+```bash
+body='{"action":"opened","repository":{"full_name":"example/project"},"sender":{"login":"alex","type":"User"},"issue":{"number":1,"title":"Export fails","body":"Steps...","user":{"login":"alex"}}}'
+signature="$(printf '%s' "$body" | openssl dgst -sha256 -hmac "$demo_secret" | awk '{print $NF}')"
+for attempt in 1 2; do
+  curl -i http://127.0.0.1:7777/github/events \
+    -H 'Content-Type: application/json' -H 'X-GitHub-Event: issues' \
+    -H 'X-GitHub-Delivery: sample-1' -H "X-Hub-Signature-256: sha256=$signature" \
+    --data-binary "$body"
+done
+```
+
+Expect a count of one on the first delivery and `"duplicate":true` on the second. Change the delivery ID to see the handler run again. Bring the server to the foreground with `fg` and press Ctrl+C. Clear the local values with `unset demo_secret signature body`.
+
+## How delivery works
+
 What the interface does before calling the handler:
 
 - Refuses deliveries without a valid `X-Hub-Signature-256` signature for the
@@ -60,40 +96,6 @@ repository from it, revokes that access.
 |---|---|
 | [basic.py](basic.py) | Receive signed events for one repository and optionally read each issue with the App’s installation token. |
 
-## Prerequisites
-
-```bash
-./scripts/demo_setup.sh
-```
-
-The local exercise needs curl and OpenSSL. Serving for a real repository needs ngrok
-(`brew install ngrok`) and a GitHub App, set up below.
-
-## Try a local delivery
-
-No GitHub account is needed. Use a fresh terminal with no tunnel running. This starts a loopback server for a fictional repository and leaves your GitHub App credentials out of the process. The handler keeps events in memory. AgentOS uses `tmp/github_events.db` for local storage.
-
-```bash
-demo_secret="$(openssl rand -hex 32)"
-GITHUB_APP_ID="" GITHUB_REPOSITORY=example/project GITHUB_WEBHOOK_SECRET="$demo_secret" \
-  .venvs/demo/bin/python cookbook/05_agent_os/32_github/basic.py &
-```
-
-Once the server starts, send the same signed JSON twice in that terminal. Sign the exact bytes that curl sends.
-
-```bash
-body='{"action":"opened","repository":{"full_name":"example/project"},"sender":{"login":"alex","type":"User"},"issue":{"number":1,"title":"Export fails","body":"Steps...","user":{"login":"alex"}}}'
-signature="$(printf '%s' "$body" | openssl dgst -sha256 -hmac "$demo_secret" | awk '{print $NF}')"
-for attempt in 1 2; do
-  curl -i http://127.0.0.1:7777/github/events \
-    -H 'Content-Type: application/json' -H 'X-GitHub-Event: issues' \
-    -H 'X-GitHub-Delivery: sample-1' -H "X-Hub-Signature-256: sha256=$signature" \
-    --data-binary "$body"
-done
-```
-
-Expect a count of one on the first delivery and `"duplicate":true` on the second. Change the delivery ID to see the handler run again. Bring the server to the foreground with `fg` and press Ctrl+C. Clear the local values with `unset demo_secret signature body`.
-
 ## Set up a GitHub App on a private repository
 
 1. **Start ngrok** and copy the `https://….ngrok-free.app` forwarding URL it
@@ -133,22 +135,19 @@ Expect a count of one on the first delivery and `"duplicate":true` on the second
 5. **Install the App**: on the App's page, **Install App** → your account →
    **Only select repositories** → your private repository → **Install**.
 
-6. **Remove any repository webhook** you created earlier for the same events, or
-   each event arrives twice:
+6. Check the repository's webhook settings. If your own test webhook already
+   sends these events to the same endpoint, disable it to avoid duplicate deliveries.
 
-   ```bash
-   gh api repos/<owner>/<repo>/hooks --jq '.[] | "\(.id) \(.config.url)"'
-   gh api -X DELETE repos/<owner>/<repo>/hooks/<id>
-   ```
+## Run with a GitHub App
 
-## Run
+Replace the sample values with your App ID, key path and repository.
 
 ```bash
 export GITHUB_WEBHOOK_SECRET=$(cat ~/.agno_github_webhook_secret)
-export GITHUB_APP_ID=<App ID>
-export GITHUB_APP_PRIVATE_KEY_PATH=<path to the .pem>
-export GITHUB_REPOSITORY=<owner>/<repo>
-.venvs/demo/bin/python cookbook/05_agent_os/32_github/basic.py
+export GITHUB_APP_ID=123456
+export GITHUB_APP_PRIVATE_KEY_PATH="$HOME/path/to/app.pem"
+export GITHUB_REPOSITORY=example/project
+python cookbook/05_agent_os/32_github/basic.py
 ```
 
 Open an issue on the repository. The server prints the event, then reads the

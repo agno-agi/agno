@@ -1,5 +1,9 @@
 # Test Log -- 31_session_filters
 
+## 28 December 2026 · search_sessions.py with server.py
+
+**PASS** In both environments the loopback client returned two Alice support sessions, three with the team included, three billing names and three dates in range. Pagination and the synchronous team lookup also passed. Temporary database only.
+
 ## 28 December 2026 · Local checks
 
 Used temporary storage, loopback or in-process HTTP and scripted provider responses where needed. No live provider calls.
