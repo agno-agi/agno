@@ -1,5 +1,9 @@
 # Framework cookbook test log
 
+## 28 December 2026 · Standalone DSPy programs
+
+**PASS** The [three standalone examples](dspy/TEST_LOG.md) passed with scripted predictions and streaming events. The trip planner now uses local SQLite. The search server retains PostgreSQL.
+
 Earlier entries preserve the paths and filenames used during each test run.
 See the final section for validation of the consolidated framework paths.
 

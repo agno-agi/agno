@@ -1,58 +1,28 @@
-"""
-DSPy agent with session persistence.
+"""Check which details a DSPy program recalls from a saved conversation."""
 
-Demonstrates multi-turn conversations where chat history is persisted
-to Agno's DB. Runs share one session with its messages, so you
-can resume conversations and see history in the AgentOS UI.
-
-Requirements:
-    pip install dspy sqlalchemy "psycopg[binary]"
-    ./cookbook/scripts/run_pgvector.sh
-
-Usage:
-    python cookbook/93_frameworks/dspy/dspy_session.py
-"""
+from uuid import uuid4
 
 import dspy
 from agno.agents.dspy import DSPyAgent
-from agno.db.postgres import PostgresDb
+from agno.db.sqlite import SqliteDb
 
 if __name__ == "__main__":
-    # ----- Configure DSPy -----
-    lm = dspy.LM("openai/gpt-5.4")
-    dspy.configure(lm=lm)
-
-    # ----- Create agent with Postgres persistence -----
-    db = PostgresDb(db_url="postgresql+psycopg://ai:ai@localhost:5532/ai")
-
     agent = DSPyAgent(
-        name="DSPy Chat",
+        name="Trip planner",
         program=dspy.ChainOfThought("question -> answer"),
-        db=db,
+        lm=dspy.LM("openai/gpt-6.1-terra"),
+        db=SqliteDb(db_file="tmp/dspy_trips.db"),
     )
 
-    SESSION_ID = "demo-session-1"
+    session_id = str(uuid4())
+    for question in [
+        "We have three days in Kyoto. Suggest a morning walk.",
+        "Which city are we visiting and how long will we stay?",
+    ]:
+        reply = agent.run(question, session_id=session_id)
+        reply.raise_for_status()
+        print(reply.content)
 
-    # Turn 1
-    agent.print_response(
-        "What is quantum computing?",
-        stream=True,
-        session_id=SESSION_ID,
-    )
-
-    # Turn 2 — same session, history is persisted
-    agent.print_response(
-        "How is it different from classical computing?",
-        stream=True,
-        session_id=SESSION_ID,
-    )
-
-    # Turn 3
-    agent.print_response(
-        "What are some real-world applications?",
-        stream=True,
-        session_id=SESSION_ID,
-    )
-
-    print(f"\n--- Session {SESSION_ID} persisted to Postgres ---")
-    print("You can inspect the DB to see all runs and messages stored.")
+    session = agent.get_session(session_id=session_id)
+    if session and session.runs:
+        print("Saved runs:", len(session.runs))

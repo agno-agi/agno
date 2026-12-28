@@ -33,8 +33,8 @@ Compare a regular response with a streamed one. Then try a
 
 ## Persistence and servers
 
-The [DSPy](dspy/dspy_session.py) and [LangGraph](langgraph/langgraph_session.py)
-session scripts use PostgreSQL. Install `psycopg[binary]` and `sqlalchemy`
+The [DSPy trip planner](dspy/dspy_session.py) uses SQLite. See the [DSPy guide](dspy/) for setup.
+The [LangGraph session](langgraph/langgraph_session.py) uses PostgreSQL. Install `psycopg[binary]` and `sqlalchemy`
 and check the database URL in the script before running it. The
 [quickstart](00_quickstart/README.md) uses local SQLite instead.
 

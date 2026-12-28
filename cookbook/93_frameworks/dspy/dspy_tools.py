@@ -1,53 +1,22 @@
-"""
-DSPy ReAct agent with tools, wrapped in Agno's DSPyAgent.
-
-DSPy's ReAct module supports tool use via plain Python functions.
-The agent will reason, call tools, observe results, and produce a final answer.
-
-Requirements:
-    pip install dspy
-
-Usage:
-    .venvs/demo/bin/python cookbook/93_frameworks/dspy/dspy_tools.py
-"""
+"""Choose a cycling destination using a DSPy ReAct program and sample forecasts."""
 
 import dspy
 from agno.agents.dspy import DSPyAgent
 
 
-# ----- Define tools as plain Python functions -----
-def get_weather(city: str) -> str:
-    """Get the current weather for a city."""
-    weather_data = {
-        "new york": "72F, partly cloudy",
-        "london": "58F, rainy",
-        "tokyo": "80F, sunny",
-        "paris": "65F, overcast",
-    }
-    return weather_data.get(city.lower(), f"Weather data not available for {city}")
-
-
-def search_web(query: str) -> str:
-    """Search the web for information."""
-    return f"Search results for '{query}': This is a mock search result with relevant information."
+def forecast(city: str) -> str:
+    """Look up a sample forecast for London or Tokyo."""
+    forecasts = {"london": "14 C, rain", "tokyo": "22 C, sunny"}
+    return forecasts.get(city.strip().lower(), "No sample forecast for that city.")
 
 
 if __name__ == "__main__":
-    # ----- Configure DSPy (must be set on the main thread) -----
-    lm = dspy.LM("openai/gpt-5.4")
-    dspy.configure(lm=lm)
-
-    # ----- ReAct agent with tools -----
-    react_program = dspy.ReAct(
-        signature="question -> answer",
-        tools=[get_weather, search_web],
-        max_iters=5,
-    )
-
     agent = DSPyAgent(
-        name="DSPy ReAct Agent",
-        program=react_program,
+        name="Cycling guide",
+        program=dspy.ReAct("question -> answer", tools=[forecast], max_iters=4),
+        lm=dspy.LM("openai/gpt-6.1-terra"),
     )
-
-    # Run with tools
-    agent.print_response("What's the weather in Tokyo and London?", stream=True)
+    agent.print_response(
+        "Check both sample forecasts. Would you cycle in Tokyo or London to avoid rain?",
+        stream=False,
+    )
