@@ -1460,6 +1460,12 @@ class AgentOS:
                 )
             self._add_router(app, interface_router)
         if self.a2a_interface and not has_a2a_interface:
+            if not self._auth_configured():
+                log_warning(
+                    "AgentOS A2A interface is enabled without authentication configured "
+                    "(authorization=False and no os_security_key or JWT env). "
+                    "A2A discovery and invocation endpoints are exposed unauthenticated."
+                )
             from agno.os.interfaces.a2a import A2A
 
             a2a_interface = A2A(
