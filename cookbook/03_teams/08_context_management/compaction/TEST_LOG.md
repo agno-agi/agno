@@ -1,5 +1,9 @@
 # Team compaction checks
 
+## 28 December 2026 · Replay four ways to compact history
+
+**PASS** Checked manual compaction, events, member history, archive search and failure paths with temporary databases and scripted responses in both environments. Live generation and tokenizer downloads were excluded.
+
 ## 27 December 2026 · Local checks
 
 Temporary data and scripted model responses. No live provider calls.

@@ -1,15 +1,17 @@
-# Team context management
+# Choose what a team sees
 
-Give the team leader fresh information with `context`. In [turn_context.py](turn_context.py), the leader reads the blocker count from the current session and includes it in the task it gives the writer.
+[Draft a release update](turn_context.py) with a team leader and a writer. The question leaves out the project name and the number of blockers. A function supplies those facts from session state.
 
-```python
-def project_status(session_state):
-    return f"Atlas has {session_state['blockers']} open release blockers."
+Set `OPENAI_API_KEY` and run from the repository root in an activated environment. Leader and member calls can incur charges. Use fictional data.
 
-
-team = Team(members=[writer], context=project_status)
-team.print_response("Write a release update.", session_state={"blockers": 3})
+```bash
+uv pip install -e libs/agno openai tzdata
+python cookbook/03_teams/08_context_management/turn_context.py
 ```
+
+Look for Atlas and three blockers in the task sent to Writer. Compare the task with the final answer. If the leader answers directly, the script says so. Change `blockers` in `session_state` and try again.
+
+## Supply context for the current turn
 
 The context message belongs to the leader's run. Members can have their own context. Include relevant details in a delegated task when a member needs them.
 
@@ -17,19 +19,9 @@ Use a string, a synchronous function, or an async function with `arun()`. A func
 
 If a tool pauses for confirmation, Agno leaves the context message out of the saved run. When you resume it with `continue_run()` or `acontinue_run()`, Agno runs the lookup again and sends the result before the original message. If that lookup fails, the call raises and the run stays paused. Other continuations, such as a follow-up `input` on a finished run or a retry of a failed one, send no context message. A provider that manages conversation history is not sent the new message and may still have the earlier context.
 
-To try the blocker lookup, set `OPENAI_API_KEY` in an activated environment and run the example from the repository root. Leader and member calls can incur charges.
-
-```bash
-uv pip install -e libs/agno openai
-python cookbook/03_teams/08_context_management/turn_context.py
-```
-
 ## Set the time or introduce the team
 
-Run these examples from the repository root in an activated virtual environment. Set `OPENAI_API_KEY` privately. Use fictional data. OpenAI calls, including delegations and summaries, can incur charges.
-
 ```bash
-uv pip install -e libs/agno openai tzdata
 python cookbook/03_teams/08_context_management/datetime_format.py
 python cookbook/03_teams/08_context_management/introduction.py
 ```
@@ -43,12 +35,6 @@ python cookbook/03_teams/08_context_management/introduction.py
 [Compare four compaction examples](compaction/). Summarize earlier turns, follow compaction events, set a separate limit for one member or search the original messages.
 
 ## Compare examples with earlier tool calls
-
-Run from the Agno repository root in an activated environment with `OPENAI_API_KEY` set. Each script below can make multiple paid model requests. Use sample data. Any session data here lasts only for the current process.
-
-```bash
-uv pip install -e libs/agno openai
-```
 
 [few_shot_learning.py](few_shot_learning.py) · Give a support team examples of when to troubleshoot and when to escalate. Compare a first request with a follow-up that names a troubleshooting step. Change the sample replies and look for the new style.
 
@@ -64,10 +50,9 @@ python cookbook/03_teams/08_context_management/filter_tool_calls_from_history.py
 
 ## Compare ways to guide the leader
 
-Run from the repository root in an activated virtual environment. Set `OPENAI_API_KEY` privately. Model requests can incur charges, including member calls. Use fictional data.
+The location example uses a city from the prompt by default. Read the privacy note below before trying `--detect`.
 
 ```bash
-uv pip install -e libs/agno openai
 python cookbook/03_teams/08_context_management/additional_context.py
 python cookbook/03_teams/08_context_management/custom_system_message.py
 python cookbook/03_teams/08_context_management/location_context.py

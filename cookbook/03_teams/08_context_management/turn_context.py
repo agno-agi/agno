@@ -26,7 +26,15 @@ Return the writer's update.
 )
 
 if __name__ == "__main__":
-    team.print_response(
+    result = team.run(
         "Ask the writer for a one-sentence release update.",
         session_state={"blockers": 3},
     )
+    result.raise_for_status()
+    for call in result.tools or []:
+        if call.tool_name == "delegate_task_to_member":
+            print("Task for Writer:", (call.tool_args or {}).get("task"))
+            break
+    else:
+        print("The leader answered without delegating.")
+    print(result.content)

@@ -1,5 +1,9 @@
 # Team reasoning test log
 
+## 28 December 2026 · Calculate credits from the workshop policy
+
+**PASS** Both sync and async paths passed in both interpreters with scripted responses and embeddings. Used temporary LanceDB and real calculator calls. The policy excluded instructors, multiplication returned 36 and Writer received both pieces of information. The demo replay used the development LanceDB package.
+
 ## 2026-12-24 · Offline team checks
 
 Both development and demo environments imported the examples in this check without credentials. No agents or indexes were created at import. In the development environment, an offline harness ran the scripts listed in this table twice with network access blocked, fixed embeddings and scripted model responses. Each run used a real temporary LanceDB table and removed it on exit. Live provider behavior and model decisions remain unverified.

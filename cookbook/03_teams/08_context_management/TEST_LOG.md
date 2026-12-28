@@ -1,5 +1,9 @@
 # Test log
 
+## 28 December 2026 · Inspect a delegated task
+
+**PASS** Both interpreters checked the Atlas context, the text passed to Writer, the direct answer path, and a rejected request. The scripted model saw three blockers, Writer received the sample task and the leader received the draft. Also checked clock, introduction, examples, shared member interactions and tool history with local fixtures. No live location lookup.
+
 ## 27 December 2026 · Offline replay
 
 **PASS** · All 9 scripts in this section passed offline checks.

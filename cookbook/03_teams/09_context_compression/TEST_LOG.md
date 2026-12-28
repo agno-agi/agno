@@ -1,5 +1,9 @@
 # Validation run 2026-02-15T00:39:42
 
+## 28 December 2026 · Check both compression triggers
+
+**PASS** Replayed all four commands in both environments with scripted model replies and local quotes. Default sync and async runs compressed three results including delegation. The two-call trigger compressed two and the low token trigger compressed three using a character estimate. All four no-tool controls skipped compression.
+
 ## 25 December 2026 · Compression checks
 
 Development and demo interpreters ran these examples in isolated directories. Model and external service responses were simulated. No live provider behavior was tested.
