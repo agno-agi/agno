@@ -822,9 +822,7 @@ def attach_routes(
                 turn = turns.get(scope)
                 text = _WAITING_TURN_MESSAGE if personal and turn is not None and turn.locked() else _CONTINUING_MESSAGE
                 response = _invoke_reply(text)
-                background_tasks.add_task(
-                    _continue_after_submit, app, activity, submit, waiting, answers, principal, authority
-                )
+                background_tasks.add_task(_continue_after_submit, app, activity, submit, answers, principal, authority)
                 handed_off = True
                 log_debug(f"MSTeams: card submitted: run_id={plain_code(submit.run_id)}")
                 return response
@@ -839,7 +837,6 @@ def attach_routes(
         app: FastAPI,
         activity: dict,
         submit: hitl.SubmitData,
-        run: RunOutput,
         answers: hitl.Answers,
         principal: str,
         authority: Optional[RunAuthorization],
