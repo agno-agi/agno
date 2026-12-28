@@ -49,6 +49,12 @@ Run [manage_tasks.py](03_tasks/manage_tasks.py) separately. It registers a write
 python cookbook/scripts/cookbook_runner.py cookbook/08_company_os -r --batch
 ```
 
+## Run a server
+
+Start one server at a time. Each example listens on `127.0.0.1:7777` by default. Stop it with Ctrl+C. The examples with a scheduler use that same port for callbacks. To change it, set `AGENT_OS_PORT` and use the new port in your requests. [Customer feedback](09_examples/customer_feedback/) also accepts `FEEDBACK_PORT`, which takes precedence.
+
+A saved schedule can resume when you restart the server. Use a separate development database for exercises that accept work automatically.
+
 ## Reference
 
 | Topic | Details |

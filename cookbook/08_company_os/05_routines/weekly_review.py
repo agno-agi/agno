@@ -3,10 +3,12 @@
 from os import getenv
 from pathlib import Path
 
+import uvicorn
 from agno.db.sqlite import SqliteDb
 from agno.goals import Goal, GoalsConfig, Routine, Source
 from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS
+from fastapi import FastAPI
 
 notes = Path(__file__).with_name("release_notes.md").resolve()
 
@@ -33,14 +35,21 @@ documentation = Goal(
     routines=[weekly_review],
 )
 
-# With no executor selected, the Routine uses Mini Agent.
-agent_os = AgentOS(
-    db=SqliteDb(db_file="tmp/weekly-review.db"),
-    goals=GoalsConfig(model=OpenAIResponses(id="gpt-6.1-terra"), goals=[documentation]),
-    scheduler=True,
-    scheduler_base_url=f"http://127.0.0.1:{getenv('AGENT_OS_PORT', '7777')}",
-)
-app = agent_os.get_app()
+
+def app(port: int = 7777) -> FastAPI:
+    # With no executor selected, the Routine uses Mini Agent.
+    agent_os = AgentOS(
+        telemetry=False,
+        db=SqliteDb(db_file="tmp/weekly-review.db"),
+        goals=GoalsConfig(
+            model=OpenAIResponses(id="gpt-6.1-terra"), goals=[documentation]
+        ),
+        scheduler=True,
+        scheduler_base_url=f"http://127.0.0.1:{port}",
+    )
+    return agent_os.get_app()
+
 
 if __name__ == "__main__":
-    agent_os.serve(app=app, host="127.0.0.1")
+    port = int(getenv("AGENT_OS_PORT", "7777"))
+    uvicorn.run(app(port=port), host="127.0.0.1", port=port)

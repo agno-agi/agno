@@ -1,5 +1,14 @@
 # Task chat checks
 
+## 28 December 2026 · Offline server checks
+
+Used temporary SQLite, including a stand-in for PostgreSQL where needed. External requests were blocked and queue workers and scheduled runs were disabled.
+
+| Example | Status | Result |
+| --- | --- | --- |
+| [investigate_export.py](investigate_export.py) | PASS | Verified the billing Goal, investigator and workflow registrations. The sample role preview returned AccessDenied for the previous role and 200 OK for the new one. |
+| [release_notes.py](release_notes.py) | PASS | Verified the writer and manager registrations and that the Goals endpoint started empty. No live draft generation. |
+
 ## 24 December 2026
 
 ### release_notes.py

@@ -81,10 +81,11 @@ and everyone who can read the task board.
 
 Post “The export button returns a 500” as a new message. Reply with
 “It only happens for large CSV files.” Start [the server](slack_threads.py)
-using your channel name.
+with `SLACK_CHANNEL` set to its name. The server requires an explicit
+channel before it opens the database.
 
 ```bash
-SLACK_CHANNEL='#demo-bugs' .venv/bin/python cookbook/08_company_os/04_sources/slack_threads.py
+SLACK_CHANNEL='#demo-bugs' python cookbook/08_company_os/04_sources/slack_threads.py
 ```
 
 Run `product-quality.slack-intake` below. Check for a proposal that

@@ -1,5 +1,13 @@
 # Customer feedback cookbook test log
 
+## 28 December 2026 · Offline server checks
+
+Used temporary SQLite, including a stand-in for PostgreSQL where needed. External requests were blocked and queue workers and scheduled runs were disabled.
+
+| Example | Status | Result |
+| --- | --- | --- |
+| [company_os.py](company_os.py) | PASS | Checked the registered analyst, Goal and daily Routine. FEEDBACK_PORT controlled both the listener and scheduler callback. |
+
 ## 24 December 2026
 
 ### company_os.py

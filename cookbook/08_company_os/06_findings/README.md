@@ -64,10 +64,12 @@ in the destination channel. Use a dedicated test workspace. Install
 `slack-bolt` in the environment you run, set `SLACK_TOKEN` and
 `SLACK_SIGNING_SECRET`, and invite the bot to the test channel.
 Grant the app permission to read channel info and history and post messages.
+Set `AGENTOS_PROACTIVE_CHANNEL` to the destination. Without it the server
+stops before creating a database or starting a schedule.
 Start with the two Markdown files as input.
 
 ```bash
-AGENTOS_PROACTIVE_CHANNEL='#pilot-demo' .venv/bin/python cookbook/08_company_os/06_findings/slack_findings.py
+AGENTOS_PROACTIVE_CHANNEL='#pilot-demo' python cookbook/08_company_os/06_findings/slack_findings.py
 ```
 
 List and trigger the Routine as above. Leave the Finding pending. Super
@@ -88,7 +90,7 @@ choose channels whose contents can be shared with the whole destination
 audience and the model provider. The destination cannot be a Source.
 
 ```bash
-PILOT_CHANNELS='#demo-sales #demo-engineering' AGENTOS_PROACTIVE_CHANNEL='#pilot-demo' .venv/bin/python cookbook/08_company_os/06_findings/slack_findings.py
+PILOT_CHANNELS='#demo-sales #demo-engineering' AGENTOS_PROACTIVE_CHANNEL='#pilot-demo' python cookbook/08_company_os/06_findings/slack_findings.py
 ```
 
 See [the Findings reference](reference.md) for access, history and delivery rules.

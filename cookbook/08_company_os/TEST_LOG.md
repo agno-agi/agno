@@ -2,6 +2,14 @@
 
 [Earlier checks](HISTORY.md) use the previous AgentOS filenames. They describe the versions tested at the time.
 
+## 28 December 2026 · Server checks
+
+**Status:** PASS (offline)
+
+**Description:** Imported all 30 Python files without credentials. Compared registered agents, teams, workflows, interfaces and Goals before and after deferring startup. Inspected local endpoints, the release workflow and both Findings scopes.
+
+**Result:** All 30 imported in isolation. The 14 server configurations after the quickstart retained their registrations. Checked the two quickstart servers through restart. All ten Company OS cookbook tests passed. See the section logs for simulations and limits. No live model, Slack, GitHub, Docker, PostgreSQL, Redis or queue worker ran.
+
 ## 28 December 2026
 
 **Status:** PASS (quickstart and local exercises)

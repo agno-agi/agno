@@ -1,5 +1,14 @@
 # Sources checks
 
+## 28 December 2026 · Offline server checks
+
+Used temporary SQLite, including a stand-in for PostgreSQL where needed. External requests were blocked and queue workers and scheduled runs were disabled.
+
+| Example | Status | Result |
+| --- | --- | --- |
+| [github_issues.py](github_issues.py) | PASS | Verified the SDK bugs Goal and its review Routine. The separate --chat database started without either record. No requests to GitHub. |
+| [slack_threads.py](slack_threads.py) | PASS | Missing and blank channels were rejected before creating storage. A configured channel became the Slack Source. No Slack traffic. |
+
 ## 28 December 2026
 
 Ran with temporary SQLite and outbound connections blocked.

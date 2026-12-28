@@ -1,5 +1,6 @@
 """Record an interview insight and a separate Finding about a customer pilot."""
 
+from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -60,8 +61,5 @@ Only acknowledge Findings when asked.
 
 if __name__ == "__main__":
     with TemporaryDirectory() as directory:
-        db = SqliteDb(db_file=str(Path(directory) / "findings.db"))
-        try:
+        with closing(SqliteDb(db_file=str(Path(directory) / "findings.db"))) as db:
             review(db)
-        finally:
-            db.close()

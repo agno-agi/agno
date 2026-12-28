@@ -1,12 +1,14 @@
 """Read recent GitHub bug reports and propose tasks for a person to review."""
 
-import sys
+from argparse import ArgumentParser
 from os import getenv
 
+import uvicorn
 from agno.db.sqlite import SqliteDb
 from agno.goals import Goal, GoalsConfig, Routine, Source
 from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS, OSManager
+from fastapi import FastAPI
 
 issues = Source(
     id="issues",
@@ -34,17 +36,29 @@ bugs = Goal(
     routines=[triage],
 )
 
-# In chat mode, ask Super Agent to create the monitor in a separate database.
-from_chat = __name__ == "__main__" and "--chat" in sys.argv
-model = OpenAIResponses(id="gpt-6.1-terra")
-agent_os = AgentOS(
-    db=SqliteDb(db_file="tmp/github-chat.db" if from_chat else "tmp/github-issues.db"),
-    goals=GoalsConfig(model=model, goals=[] if from_chat else [bugs]),
-    manager=OSManager(model=model, access_docs=False),
-    scheduler=True,
-    scheduler_base_url=f"http://127.0.0.1:{getenv('AGENT_OS_PORT', '7777')}",
-)
-app = agent_os.get_app()
+
+def app(port: int = 7777, from_chat: bool = False) -> FastAPI:
+    model = OpenAIResponses(id="gpt-6.1-terra")
+    agent_os = AgentOS(
+        telemetry=False,
+        db=SqliteDb(
+            db_file="tmp/github-chat.db" if from_chat else "tmp/github-issues.db"
+        ),
+        goals=GoalsConfig(model=model, goals=[] if from_chat else [bugs]),
+        manager=OSManager(model=model, access_docs=False),
+        scheduler=True,
+        scheduler_base_url=f"http://127.0.0.1:{port}",
+    )
+    return agent_os.get_app()
+
 
 if __name__ == "__main__":
-    agent_os.serve(app=app, host="127.0.0.1")
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--chat",
+        action="store_true",
+        help="Start with a separate database and create the monitor in chat.",
+    )
+    args = parser.parse_args()
+    port = int(getenv("AGENT_OS_PORT", "7777"))
+    uvicorn.run(app(port=port, from_chat=args.chat), host="127.0.0.1", port=port)

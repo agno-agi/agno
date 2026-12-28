@@ -1,5 +1,15 @@
 # Findings checks
 
+## 28 December 2026 · Offline server checks
+
+Used temporary SQLite, including a stand-in for PostgreSQL where needed. External requests were blocked and queue workers and scheduled runs were disabled.
+
+| Example | Status | Result |
+| --- | --- | --- |
+| [agent_findings.py](agent_findings.py) | PASS | A scripted model used the real company tools to record two Findings. The pilot cited engineering.md. Sam acknowledged only the pilot, leaving the company-wide interview open. |
+| [pilot_review.py](pilot_review.py) | PASS | The Goals and Routines endpoints returned the pilot and review. Both Markdown Sources were present. |
+| [slack_findings.py](slack_findings.py) | PASS | Checked rejection without a destination and registration with both local files and two sample channel names. No Slack delivery. |
+
 ## 24 December 2026
 
 ### agent_findings.py

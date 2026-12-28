@@ -1,5 +1,7 @@
 """Tell Super Agent what your company does and ask again in a new chat."""
 
+from os import getenv
+
 import uvicorn
 from agno.db.sqlite import SqliteDb
 from agno.goals import GoalsConfig
@@ -20,4 +22,6 @@ def app() -> FastAPI:
 
 
 if __name__ == "__main__":
-    uvicorn.run(app, factory=True, host="127.0.0.1", port=7777)
+    uvicorn.run(
+        app, factory=True, host="127.0.0.1", port=int(getenv("AGENT_OS_PORT", "7777"))
+    )

@@ -1,4 +1,16 @@
-# 24 December 2026
+# Routines checks
+
+## 28 December 2026 · Offline server checks
+
+Used temporary SQLite, including a stand-in for PostgreSQL where needed. External requests were blocked and queue workers and scheduled runs were disabled.
+
+| Example | Status | Result |
+| --- | --- | --- |
+| [custom_routine.py](custom_routine.py) | PASS | Read the registered on-demand review and checked the local release notes Source. |
+| [weekly_review.py](weekly_review.py) | PASS | New storage started with a paused Monday review. Resuming it survived restart with the same ID. Paused it again without running a model. |
+| [bounded_intake.py](bounded_intake.py) | PASS | Ran the review step against bundled Markdown. The evidence produced one proposal. The edit step returned the Python version update. No queue worker or live automatic acceptance. |
+
+## 24 December 2026
 
 ### custom_routine.py
 

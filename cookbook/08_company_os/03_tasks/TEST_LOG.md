@@ -1,5 +1,15 @@
 # Tasks checks
 
+## 28 December 2026 · Offline server checks
+
+Used temporary SQLite, including a stand-in for PostgreSQL where needed. External requests were blocked and queue workers and scheduled runs were disabled.
+
+| Example | Status | Result |
+| --- | --- | --- |
+| [execute_tasks.py](execute_tasks.py) | PASS | Passed the brief and reference into the draft step. With automation enabled, the scheduler callback matched the custom listener port. |
+| [task_session_ownership.py](task_session_ownership.py) | PASS | The anonymous Goals request returned 401. The same request with a local collaborator token returned 200. Also exercised the draft step. |
+| [sandboxed_engineers.py](sandboxed_engineers.py) | PASS | Checked both engineer registrations, the inspection Goal and a custom loopback port. No container or remote checkout. |
+
 ## 28 December 2026
 
 Ran with temporary SQLite and outbound connections blocked.

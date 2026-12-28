@@ -1,4 +1,14 @@
-# 24 December 2026
+# Automatic feedback checks
+
+## 28 December 2026 · Offline server checks
+
+Used temporary SQLite, including a stand-in for PostgreSQL where needed. External requests were blocked and queue workers and scheduled runs were disabled.
+
+| Example | Status | Result |
+| --- | --- | --- |
+| [automatic_feedback.py](automatic_feedback.py) | PASS | Checked the feedback Routine with and without --authorization. The signed server rejected anonymous discovery and accepted its temporary demo token. |
+
+## 24 December 2026
 
 ### automatic_feedback.py
 
