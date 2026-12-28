@@ -459,6 +459,9 @@ tests = [
     "agno[dev]",
     "agno[models]",
     "agno[tools]",
+    # Newer Crawl4AI releases pull in unclecode-litellm, which overwrites
+    # files in the same litellm package that the model tests import.
+    "crawl4ai<=0.8.5",
     "agno[storage]",
     "agno[vectordbs]",
     # The full set: CI exercises docling, OCR and unstructured too.
