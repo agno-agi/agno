@@ -1,5 +1,13 @@
 # Test Log
 
+## 28 December 2026 · [Calendar Agent in AgentOS](link_agentos.py)
+
+**Status:** PASS (local)
+
+**Description:** Started the AgentOS app with a real stdio MCP server, a temporary SQLite database, a custom loopback port and scripted model replies in both development and demo Python.
+
+**Result:** The agent paused with a calendar link. Continuing early returned the same URL with a new pause ID. Answering the earlier pause left the run paused. Submitting the local form and confirming the current tool call completed the original run. A separate run declined successfully. The previous documentation path resolved to this script. No live OpenAI call, browser UI or external calendar was used.
+
 ## 28 December 2026 · [Calendar link checks](_calendar_link.py)
 
 **PASS** Replayed all five [calendar clients](README.md) in development and demo Python. With scripted model replies and an in-memory server, early acceptance showed the same link again. Submitting the local form completed the connection. Decline, unexpected links, skipped calls and missing tools were covered. No browser, network connection or external calendar was used.
