@@ -1,4 +1,11 @@
-# TEST_LOG
+# Perplexity test log
+
+## 2026-12-28 · Decision requests
+
+**PASS** — Used both development and demo interpreters. Verified request construction and result handling with scripted HTTP responses. No live service calls.
+
+- [decisions.py](decisions.py) sent one request with three questions and printed the urgency probability, team distribution and severity label.
+- [decisions_agent.py](decisions_agent.py) routed a duplicate charge to billing and printed the typed ticket and decisions.
 
 ### 2026-12-24 · [Retry limits](retry.py)
 

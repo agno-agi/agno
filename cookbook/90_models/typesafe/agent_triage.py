@@ -1,13 +1,7 @@
-"""
-Jev Triage Agent
-================
-
-An Agent whose model is a decision model. Each field of `output_schema` becomes
-one typed question, all answered in a single request: `run.content` is the
-filled `Ticket`, and `run.decisions` holds the probabilities behind each field.
-"""
+"""Use a Jev agent to fill a support ticket and inspect the underlying decisions."""
 
 import asyncio
+from argparse import ArgumentParser
 from typing import Literal
 
 from agno.agent import Agent
@@ -15,10 +9,6 @@ from agno.models.decision import Choice, Score
 from agno.models.typesafe import Jev
 from pydantic import BaseModel, Field
 from typing_extensions import Annotated
-
-# ---------------------------------------------------------------------------
-# Define the Output
-# ---------------------------------------------------------------------------
 
 
 class Ticket(BaseModel):
@@ -49,24 +39,22 @@ class Ticket(BaseModel):
     ] = Field(description="How badly the product is affected")
 
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
 agent = Agent(model=Jev(), output_schema=Ticket)
 
 ticket = "Checkout has returned 500 errors for an hour and our sale launches tomorrow morning."
 
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Sync ---
-    run = agent.run(ticket)
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--async", dest="use_async", action="store_true", help="Use the async client."
+    )
+    args = parser.parse_args()
+
+    if args.use_async:
+        run = asyncio.run(agent.arun(ticket))
+    else:
+        run = agent.run(ticket)
+    run.raise_for_status()
     print(run.content)
     for name, answer in (run.decisions or {}).items():
         print(f"{name}: {answer}")
-
-    # --- Async ---
-    run = asyncio.run(agent.arun(ticket))
-    print(run.content)

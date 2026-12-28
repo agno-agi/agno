@@ -12,3 +12,4 @@ Watch the two-sentence mystery appear, then change the prompt or remove `--strea
 
 - [Chat examples](chat/) include Responses, audio through Chat Completions and an OpenAI-compatible endpoint. Check the model in each script when choosing an API.
 - [Responses examples](responses/) cover conversation state, structured data, image and PDF inputs, search and other tools.
+- [Decisions](decisions/) turns a support ticket into a set of typed answers with probabilities.

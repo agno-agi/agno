@@ -1,19 +1,10 @@
-"""
-Gemini Decisions
-================
-
-Ticket triage on Google's Gemini Decisions API: a yes/no, a pick-one and a
-rating answered in one request, each with probabilities instead of text.
-"""
+"""Ask Gemini to rate a checkout outage and choose the team to handle it."""
 
 import asyncio
+from argparse import ArgumentParser
 
 from agno.models.decision import Choice, Noul, Score
 from agno.models.google import GeminiDecisions
-
-# ---------------------------------------------------------------------------
-# Create Model
-# ---------------------------------------------------------------------------
 
 model = GeminiDecisions(id="gemini-decision-1")
 
@@ -35,18 +26,22 @@ questions = {
 
 ticket = "Checkout has returned 500 errors for an hour and our sale launches tomorrow morning."
 
-# ---------------------------------------------------------------------------
-# Run Model
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Sync ---
-    result = model.decide(state=ticket, questions=questions)
-    print(f"Urgent: {result['urgent'].value} (p={result['urgent'].probability:.2f})")
-    print(f"Area: {result['area'].value} {result['area'].probabilities}")
-    print(
-        f"Severity: {result['severity'].label} (score={result['severity'].value:.2f})"
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--async", dest="use_async", action="store_true", help="Use the async client."
     )
+    args = parser.parse_args()
 
-    # --- Async ---
-    result = asyncio.run(model.adecide(state=ticket, questions=questions))
-    print(f"Area (async): {result['area'].value}")
+    if args.use_async:
+        result = asyncio.run(model.adecide(state=ticket, questions=questions))
+    else:
+        result = model.decide(state=ticket, questions=questions)
+
+    for name, answer in result.items():
+        if answer.type == "choice":
+            print(f"{name}: {answer.value} {answer.probabilities}")
+        elif answer.type == "score":
+            print(f"{name}: {answer.label} (score={answer.value:.2f})")
+        else:
+            print(f"{name}: {answer.value} (p={answer.probability:.2f})")

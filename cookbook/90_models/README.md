@@ -140,6 +140,10 @@ Each example prints a validated movie pitch. Install the provider client and set
 | [Nebius](nebius/structured_output.py) and [Together](together/structured_output.py) | Set `NEBIUS_MODEL_ID` for a model with schema support or `TOGETHER_STRUCTURED_MODEL_ID` for JSON object mode. |
 | [Portkey](portkey/structured_output.py) | Set `PORTKEY_API_KEY` and choose your account’s model route with `PORTKEY_MODEL_ID`. |
 
+## Classify a support ticket
+
+Ask three questions in a single decision request. Is the ticket urgent? Which team owns it? How severe is the impact? Compare the probabilities from [Gemini](google/gemini_decisions/), [OpenAI](openai/decisions/), [Perplexity](perplexity/README.md#decisions-api) or [TypeSafe](typesafe/). Check the provider setup before running a script.
+
 ## Try chat history and retrieval
 
 The OpenAI Responses examples below need `OPENAI_API_KEY` and make paid model or embedding requests. Run each from the repository root.

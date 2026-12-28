@@ -1,21 +1,12 @@
-# Gemini Decisions Cookbook
+# Gemini Decisions
 
-Google's Gemini Decisions API answers typed questions with probabilities instead of generating text.
+Use a single Gemini request to classify a checkout outage. Set `GOOGLE_API_KEY` and check access to `gemini-decision-1`. Run from the repository root in an active environment. The request can incur charges.
 
-### 1. Export your `GOOGLE_API_KEY`
-
-```shell
-export GOOGLE_API_KEY=***
-```
-
-### 2. Install libraries
-
-```shell
-uv pip install -U google-genai agno
-```
-
-### 3. Ask typed questions
-
-```shell
+```bash
+uv pip install agno
 python cookbook/90_models/google/gemini_decisions/basic.py
 ```
+
+Look for an urgency probability, a team and a severity rating. Change the [ticket](basic.py) to a question about a discount and compare the probabilities. Add `--async` to try the asynchronous client.
+
+Compare the same task with [OpenAI Decisions](../../openai/decisions/) or [TypeSafe Jev](../../typesafe/).

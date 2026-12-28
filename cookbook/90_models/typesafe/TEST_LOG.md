@@ -1,44 +1,13 @@
-# TEST_LOG
+# TypeSafe test log
 
-### self_hosted.py
+## 2026-12-28 · Decision requests
 
-**Status:** PASS (local mock)
+**PASS** — Used both development and demo interpreters. Verified request construction and result handling with scripted HTTP responses. No live service calls.
 
-**Description:** `DecisionModel` against a local mock of the System One API at `http://localhost:30000/v1/systemone`, asking one `Noul` question.
-
-**Result:** Printed the mocked probability. Exercises the real HTTP path; not yet run against an SGLang server.
-
----
-
-### basic.py
-
-**Status:** NOT RUN
-
-**Description:** Three question types against Jev.
-
-**Result:** Needs `TYPESAFE_API_KEY`; the request and response handling is covered by unit tests with a mocked transport.
-
----
-
-### async_basic.py
-
-**Status:** NOT RUN
-
-**Description:** Concurrent `adecide` calls against Jev.
-
-**Result:** Needs `TYPESAFE_API_KEY`.
-
----
-
-### agent_triage.py
-
-**Status:** PASS (local mock)
-
-**Description:** `Agent(model=Jev(), output_schema=Ticket)` with `Choice`, `Noul` and `Score` fields, sync and async, against a local mock of the System One API.
-
-**Result:** Returned a filled `Ticket` and per-field answers in `run.decisions`. Not yet run against the live Jev API.
-
----
+- [basic.py](basic.py) sent three questions together and printed the urgency, team, severity and token count.
+- [async_basic.py](async_basic.py) sent three requests and printed the billing, technical and sales decisions in input order.
+- [agent_triage.py](agent_triage.py) returned the typed ticket and decisions with one request on each of the sync and async paths.
+- [self_hosted.py](self_hosted.py) sent a single question to the loopback System One endpoint without authentication and printed the simulated probability. No server was started.
 
 ### [agent_with_guardrail.py](agent_with_guardrail.py) · 2026-12-28
 

@@ -48,13 +48,13 @@ python cookbook/90_models/perplexity/memory.py
 
 ## Decisions API
 
-Ask typed questions and get probabilities back with Perplexity's Decisions API.
+Choose an account with access to `pplx-decider-latest`. The [first example](decisions.py) sends three questions about a checkout outage in a single request. Compare the urgency probability, team and severity rating.
 
 ```shell
 python cookbook/90_models/perplexity/decisions.py
 ```
 
-Run an Agent on Perplexity's Decisions API, filling an `output_schema`:
+The [agent example](decisions_agent.py) routes a duplicate charge. Compare the fields on the filled ticket with the probabilities in `run.decisions`.
 
 ```shell
 python cookbook/90_models/perplexity/decisions_agent.py

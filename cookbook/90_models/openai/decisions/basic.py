@@ -1,19 +1,10 @@
-"""
-OpenAI Decisions
-================
-
-The same ticket triage as `typesafe/basic.py`, on OpenAI's Decisions API.
-Agno translates the questions into OpenAI's format and the answers back.
-"""
+"""Ask OpenAI to rate a checkout outage and choose the team to handle it."""
 
 import asyncio
+from argparse import ArgumentParser
 
 from agno.models.decision import Choice, Noul, Score
 from agno.models.openai import OpenAIDecisions
-
-# ---------------------------------------------------------------------------
-# Create Model
-# ---------------------------------------------------------------------------
 
 model = OpenAIDecisions(id="gpt-6-luna")
 
@@ -35,15 +26,22 @@ questions = {
 
 ticket = "Checkout has returned 500 errors for an hour and our sale launches tomorrow morning."
 
-# ---------------------------------------------------------------------------
-# Run Model
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Sync ---
-    result = model.decide(state=ticket, questions=questions)
-    for name, answer in result.items():
-        print(f"{name}: {answer.value}")
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--async", dest="use_async", action="store_true", help="Use the async client."
+    )
+    args = parser.parse_args()
 
-    # --- Async ---
-    result = asyncio.run(model.adecide(state=ticket, questions=questions))
-    print(f"Area probabilities: {result['area'].probabilities}")
+    if args.use_async:
+        result = asyncio.run(model.adecide(state=ticket, questions=questions))
+    else:
+        result = model.decide(state=ticket, questions=questions)
+
+    for name, answer in result.items():
+        if answer.type == "choice":
+            print(f"{name}: {answer.value} {answer.probabilities}")
+        elif answer.type == "score":
+            print(f"{name}: {answer.label} (score={answer.value:.2f})")
+        else:
+            print(f"{name}: {answer.value} (p={answer.probability:.2f})")
