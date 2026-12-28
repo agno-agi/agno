@@ -1,5 +1,9 @@
 # Fallback model checks
 
+## 28 December 2026 · Exercise backup selection
+
+**PASS** Ran all four scripts with scripted provider replies in both interpreters. The primary answered normally, a 401 stopped the run, a 429 selected the smaller OpenAI model, context overflow selected Sonnet and a service error selected Haiku in error_specific_fallbacks.py. Checked the streamed callback and that the backup received the Room 8 result after a single lookup.
+
 ## 27 December 2026 · Local checks
 
 Temporary data and scripted model responses. No live provider calls.

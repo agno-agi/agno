@@ -26,7 +26,10 @@ def export_roster() -> str:
 
 if __name__ == "__main__":
     # Use a disposable database. This example creates tables in ai and fs.
-    db = PostgresDb(db_url=environ["OFFLOAD_DB_URL"], db_schema="ai")
+    db_url = environ.get("OFFLOAD_DB_URL")
+    if not db_url:
+        raise SystemExit("Set OFFLOAD_DB_URL to a disposable PostgreSQL database.")
+    db = PostgresDb(db_url=db_url, db_schema="ai")
     agent = Agent(
         model="openai:gpt-6.1-terra",
         db=db,

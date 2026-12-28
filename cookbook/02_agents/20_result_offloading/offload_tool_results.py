@@ -34,11 +34,15 @@ if __name__ == "__main__":
     output.raise_for_status()
     print(output.content)
 
-    print("\nSaved tool message")
     for message in output.messages or []:
         if message.role == "tool" and message.tool_name == "fetch_catalog":
+            print("\nSaved tool message")
             print(
                 f"tool message length: {len(str(message.content))} chars (the full result was {len(CATALOG)})"
             )
             print(str(message.content)[:400])
             break
+    else:
+        raise RuntimeError(
+            "No catalog to inspect. Check whether the agent called fetch_catalog."
+        )

@@ -2,30 +2,35 @@
 
 When a worker stops after a tool call, a new worker needs to know what the tool returned. Set `checkpoint="tool-batch"` to save each completed tool batch. The agent can then resume from the saved result. This costs one extra database write per batch.
 
-Start with [crash recovery](crash_recovery.py). The script starts a child process, stops it after a shipment lookup and continues the run from a temporary SQLite file. Set `OPENAI_API_KEY` and run from the repository root. Model requests can incur charges.
+Start with [crash recovery](crash_recovery.py). The script starts a child process, stops it after a shipment lookup and continues the run from a temporary SQLite file. Set `OPENAI_API_KEY` and run from the repository root in an activated environment. Model requests can incur charges.
 
 ```bash
-.venvs/demo/bin/python cookbook/02_agents/16_checkpointing/crash_recovery.py
+uv pip install -e 'libs/agno[sqlite]' openai
+python cookbook/02_agents/16_checkpointing/crash_recovery.py
 ```
 
 Look for the same run ID, `delivery`, first in the running state and then completed. The shipment lookup should appear in the saved checkpoint.
 
 ## Recover a question after an outage
 
-Install `openai` and `sqlalchemy` and set `OPENAI_API_KEY` for GPT-6.1 Terra. Run `python cookbook/02_agents/16_checkpointing/tool_error_persistence.py` from the repository root. The departure board raises an error on purpose. Look for the saved tool error and the agent’s advice. If the model skips the lookup, the script says so.
+The departure board raises an error on purpose. Look for the saved tool error and the agent’s advice. If the model skips the lookup, the script says so.
 
 The next question goes to a simulated unavailable model. That call stays local and leaves your credentials alone. The initial inquiry and the retry use OpenAI and can incur charges. Compare the interrupted and resumed run IDs. The second session should contain one completed run in `tmp/agent_departures.db`.
 
-## Inspect a checkpoint through AgentOS
-
-Start the [local server](checkpoint_endpoints.py) and keep the terminal open.
-
 ```bash
-.venvs/demo/bin/python cookbook/02_agents/16_checkpointing/checkpoint_endpoints.py
+python cookbook/02_agents/16_checkpointing/tool_error_persistence.py
 ```
 
-The server listens
-on `127.0.0.1:7777` and keeps runs in `tmp/agent_checkpoint_endpoints.db`.
+## Inspect a checkpoint through AgentOS
+
+Start the [local server](checkpoint_endpoints.py) and keep the terminal open. Each run adds records to `tmp/agent_checkpoint_endpoints.db`.
+
+```bash
+uv pip install -e 'libs/agno[os,sqlite]'
+python cookbook/02_agents/16_checkpointing/checkpoint_endpoints.py
+```
+
+The server listens on `127.0.0.1:7777`.
 The sample population figures are illustrative. Creating and continuing runs
 can incur model charges. In another terminal with `curl` and `jq`, ask for a comparison and list the checkpoints.
 

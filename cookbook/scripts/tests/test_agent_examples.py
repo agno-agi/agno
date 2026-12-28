@@ -270,3 +270,21 @@ def test_empty_media_stops_before_request(
         runpy.run_path(str(path), run_name="__main__")
     assert error.value.code == 2
     assert "nonempty" in capsys.readouterr().err
+
+
+def test_catalog_requires_lookup(monkeypatch, capsys):
+    pytest.importorskip("sqlalchemy")
+    model = pytest.importorskip("agno.models.openai").OpenAIResponses
+    from agno.models.response import ModelResponse
+
+    def skip_tool(self, *args, **kwargs):
+        return ModelResponse(role="assistant", content="I have no catalog.")
+
+    monkeypatch.setenv("AGNO_TELEMETRY", "false")
+    monkeypatch.setattr(model, "invoke", skip_tool)
+    with pytest.raises(RuntimeError, match="fetch_catalog"):
+        runpy.run_path(
+            str(AGENTS / "20_result_offloading/offload_tool_results.py"),
+            run_name="__main__",
+        )
+    assert "Saved tool message" not in capsys.readouterr().out

@@ -1,5 +1,11 @@
 # Test Log
 
+## 28 December 2026 · Follow stored results
+
+**PASS** Imported eight files and ran the seven SQLite examples twice in each interpreter. Used scripted provider responses for real tool calls. Verified warehouse C, order 777, inventory expiry, file cleanup, session ownership, report pagination and both JSON excerpts. A skipped catalog lookup now reports the missing tool. The missing OFFLOAD_DB_URL check stops before connecting.
+
+**Blocked** The disposable PostgreSQL server could not start because the host had no available shared memory segment. The database queries in postgres_layout.py were not exercised in this pass.
+
 ## 27 December 2026 · Local checks
 
 Temporary data and scripted model responses. No live provider calls.

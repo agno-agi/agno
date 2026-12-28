@@ -1,5 +1,9 @@
 # Fork Session — Test Log
 
+## 28 December 2026 · Separate two afternoons
+
+**PASS** Ran fork_session.py with in-memory SQLite and scripted replies in both interpreters. Checked four distinct run IDs across two sessions. The original history contained the morning plan and excluded the Osaka afternoon.
+
 ## 27 December 2026 · Local checks
 
 Temporary data and scripted model responses. No live provider calls.

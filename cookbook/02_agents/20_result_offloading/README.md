@@ -1,98 +1,62 @@
-# Result Offloading
+# Search large tool results
 
-A single large search result can fill the conversation. Sending it back to
-the model on every turn takes up context and increases the cost of the run.
+Read five lines from a 2,000-line report, then find a sentence inside a single line of JSON. Both examples use temporary SQLite storage and run without an API key.
 
-`Agent(offload_tool_results=True)` makes the transcript hold a pointer instead
-of a payload. A result longer than 16,000 characters is written to the database
-and the message gets an envelope:
-
-```
-<result id="res_a91c4f20b3" tool="fetch_catalog" lines="4000" size="142.9KB">
-{first 20 lines / 1200 chars of the result}
-</result>
-Full result stored; read with read_result("res_a91c4f20b3") or search_result("res_a91c4f20b3", pattern).
-```
-
-The agent gets `read_result` and `search_result` to go back for the rest.
-Nothing is summarized away, there is no model call on the write path, and
-every read back is capped. Substitution happens before the tool message is
-built, so the persisted session row carries the envelope too.
-
-Search returns multiple matches even when a JSON response occupies one line.
-Use a match's line number and `start_char` with `read_result(max_chars=2000)`
-to retrieve a focused passage. The same parameter is available on
-`ResultStore.read` and `aread`; it is clamped to 1–16,000 characters and
-defaults to 16,000. The full stored payload remains unchanged.
-
-Pass a `ResultStore` to change the defaults:
-
-```python
-from agno.offload import ResultStore
-
-Agent(offload_tool_results=ResultStore(threshold_chars=8000, ttl_seconds=86400))
-```
-
-`threshold_chars` defaults to 16,000, which is one `read_result` page. Below
-that a stored result costs more to read back than it did inline.
-
-**Never offloaded:** failed tool calls (the model needs the error text verbatim
-to self-correct), results under the threshold, `read_result` /
-`search_result`'s own output, a result that ends the run, and media. Only the
-message text is replaced; images, videos, audio and files come through
-untouched.
-
-**Failure is loud, never silent.** If the write is refused or the backend
-errors, the envelope says so and carries a head and tail preview instead of a
-pointer, and the run continues.
-
-**Requirements.** Offloading needs `SqliteDb` or `PostgresDb`; stored payloads
-go through the sync filesystem backend. On any other database the setting is
-honoured as off, with one warning naming the database.
-
-**Where it is stored.** The session row holds the envelope only. The full text
-goes to AgentFS (`agno_fs`: the same SQLite file as the sessions, or the
-schema `fs` on PostgreSQL, shared by every `db_schema`), and one index row per
-result goes to `agno_tool_results` in your schema, with the payload's
-namespace and path, its size, a preview and an optional expiry. `ResultStore`
-sets the threshold, the preview, the lifetime, and with `fs=` any AgentFS
-backend for payloads. Deleting a session removes its index rows and payloads.
-
-Teams offload member answers the same way: see
-[`../../03_teams/28_result_offloading/`](../../03_teams/28_result_offloading/).
-
-| Example | What it shows |
-|---|---|
-| [`offload_tool_results.py`](./offload_tool_results.py) | Find SKU-00042 in a 4,000-row catalog and compare the original size with the saved preview. |
-| [`result_store.py`](./result_store.py) | `ResultStore` used directly: offload, read a page, search, `live_ids()`, paging through a whole payload, cleanup. |
-| [`where_results_live.py`](./where_results_live.py) | The three places a result lands: the envelope in the session row, the index row in `agno_tool_results`, the payload in AgentFS (`agno_fs`), counted with plain SQL. |
-| [`custom_store_settings.py`](./custom_store_settings.py) | Threshold, preview size and a one-hour lifetime through `ResultStore(...)`; the bound copy on `agent.result_store`; the expiry sweep. |
-| [`payloads_on_disk.py`](./payloads_on_disk.py) | `ResultStore(fs=...)` sends payloads to a local directory while the index stays on the db; the delete cascade removes the files. |
-| [`postgres_layout.py`](./postgres_layout.py) | PostgreSQL: the index in your `db_schema`, the payload table in the shared `fs` schema, queried side by side. Set `OFFLOAD_DB_URL` as described below. |
-| [`delete_session_cascade.py`](./delete_session_cascade.py) | Two users, two sessions: a delete as the wrong user removes nothing, the right user's delete takes session, index row and payload together. |
-| [`focused_readback.py`](./focused_readback.py) | Model-free sync/async search and small excerpts from a large single-line JSON response, using a temporary database. |
-
-## Run an example
-
-Start with the two model-free examples. Run these commands from the repository root with the demo environment installed.
+From the repository root in an activated environment, run
 
 ```bash
-.venvs/demo/bin/python cookbook/02_agents/20_result_offloading/result_store.py
-.venvs/demo/bin/python cookbook/02_agents/20_result_offloading/focused_readback.py
+uv pip install -e 'libs/agno[sqlite]'
+python cookbook/02_agents/20_result_offloading/result_store.py
+python cookbook/02_agents/20_result_offloading/focused_readback.py
 ```
 
-For the other examples, set `OPENAI_API_KEY`. Model calls can incur charges.
-The SQLite examples use temporary storage. `payloads_on_disk.py` also writes a file in a temporary directory.
+- [Page through the report](result_store.py). The first page ends on line 5. Follow `next_start_line` from 6 until it becomes `None`. After cleanup the list of live IDs should be empty.
+- [Read a search hit](focused_readback.py). Both matches are on line 1 at different character offsets. The sync and async excerpts should both include `AGENTIC`. Change `matches[-1]` to `matches[0]` in both places to read the introduction.
+
+## Give an agent a catalog
+
+Set `OPENAI_API_KEY` for the remaining examples. Model requests can incur charges. The catalog and other datasets are generated locally. The model receives previews and any passages it requests.
 
 ```bash
-.venvs/demo/bin/python cookbook/02_agents/20_result_offloading/offload_tool_results.py
+uv pip install openai
+python cookbook/02_agents/20_result_offloading/offload_tool_results.py
 ```
 
-For [the PostgreSQL example](postgres_layout.py), install `psycopg[binary]` and set `OFFLOAD_DB_URL` to a SQLAlchemy URL starting with
-`postgresql+psycopg://` for a disposable PostgreSQL database. The script creates tables in
-`ai` and `fs`. It gives each run a unique session ID and deletes that session after the lookup.
-Tables remain in place. Discard the test database when you finish.
+[Find SKU-00042](offload_tool_results.py) in warehouse C. The catalog has 4,000 rows. Compare the size of the saved tool message with the original. The answer is outside the preview, so the agent needs to search the saved result.
 
-### Follow a search match
+With `offload_tool_results=True`, Agno stores eligible text longer than 16,000 characters and puts a preview and result ID in the conversation. The agent can use `search_result` to find matches and `read_result` to fetch a passage. To read a small excerpt, pass the match's line number and character offset as `start_line` and `start_char`. Both `ResultStore.read` and `aread` accept `max_chars` from 1 to 16,000, with 16,000 as the default.
 
-Run [the focused readback example](focused_readback.py) without credentials. The two offsets refer to different hits on the same JSON line. Both excerpts should include `AGENTIC`. Change `matches[-1]` to `matches[0]` in both places to read the introduction instead.
+Errors, results that end the run and the read and search tools' own replies stay in the conversation. Only text is replaced. Media stays attached. If a write fails, the message reports the failure with samples from the start and end of the result. The run can continue.
+
+## Inspect storage and cleanup
+
+Run any of these independently. They use in-memory SQLite. The shipping example also creates a temporary directory.
+
+```bash
+python cookbook/02_agents/20_result_offloading/where_results_live.py
+python cookbook/02_agents/20_result_offloading/custom_store_settings.py
+python cookbook/02_agents/20_result_offloading/payloads_on_disk.py
+python cookbook/02_agents/20_result_offloading/delete_session_cascade.py
+```
+
+| Example | What to check |
+| --- | --- |
+| [Find a failed request](where_results_live.py) | Order 777 returned status 500. The session holds the preview, `agno_tool_results` holds the index and `agno_fs` holds the full log. Check that the recovered log matches the original. |
+| [Expire inventory data](custom_store_settings.py) | A custom `ResultStore` lowers the threshold to 4,000 characters and limits the preview to three lines and 200 characters. The agent binds a copy to its database. The sweep uses a timestamp 61 minutes in the future to expire the one-hour result. |
+| [Keep files on disk](payloads_on_disk.py) | Shipment 00942 needs cold storage. Deleting the session removes both the index row and the file. |
+| [Delete one user's results](delete_session_cascade.py) | Bob's attempt leaves Alice's tickets intact. After Alice deletes her session, Bob still has one index row and one file. |
+
+## Compare PostgreSQL schemas
+
+Offloading needs `SqliteDb` or `PostgresDb`. With an unsupported database Agno issues a warning and leaves offloading disabled.
+
+Set `OFFLOAD_DB_URL` to a SQLAlchemy URL starting with `postgresql+psycopg://` for a **disposable PostgreSQL database**. The example creates tables in the `ai` and `fs` schemas. It deletes its own session after the lookup. Tables and interrupted runs can remain, so discard the database when finished.
+
+```bash
+uv pip install 'psycopg[binary]'
+python cookbook/02_agents/20_result_offloading/postgres_layout.py
+```
+
+[Locate employee-1200](postgres_layout.py) in the sales department working remotely. The index lives in `ai.agno_tool_results`. The payload lives in `fs.agno_fs`, shared across database schemas. Look for zero matching payload rows after deletion.
+
+For large member responses, see [Team result offloading](../../03_teams/28_result_offloading/).

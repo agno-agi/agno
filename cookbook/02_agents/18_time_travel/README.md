@@ -1,38 +1,32 @@
-# Time Travel
+# Continue from a point in a run
 
-Rewind a run to an earlier point and resume from there. The boundary is chosen
-with `continue_from`:
+Ask about Paris, then change the question while keeping different amounts of history. Both scripts use sample data and in-memory SQLite. They set `store=False` so the agent builds each request from the selected local messages.
 
-- `"end"` — keep the whole transcript (a normal follow-up)
-- `"last_user"` — keep through the last user message, drop the post-user tail (tools re-invoke)
-- `K` (int) — keep `messages[:K]`, an exact message-index boundary
-
-For a `COMPLETED` run, `/continue` **auto-forks** into a new sibling run so the
-"1 run = 1 model loop" contract holds — the source stays intact. Passing
-`fork=True` makes that explicit and also works on non-completed runs: it creates
-a sibling instead of resuming in place. So run-level fork is just time-travel
-that **keeps both** the original and the new line, side by side in one session.
-
-Boundaries are snapped to a tool-call-safe index automatically: a cut that would
-orphan an assistant tool_call from its result is moved back to the start of that
-exchange, so the resumed transcript is always valid.
-
-| Example | What it shows |
-|---|---|
-| [`continue_from.py`](./continue_from.py) | `continue_from="end"`, `"last_user"`, and the numeric `K` form. COMPLETED runs auto-fork. |
-| [`fork_run.py`](./fork_run.py) | `fork=True` + a boundary to create an explicit non-destructive sibling run — for evals / A-B exploration from a known state. |
-
-Install `"agno[sqlite]"` and `openai`, then set `OPENAI_API_KEY`. Both examples make several model requests that can incur charges. They use fictional data and keep the session in memory. Provider storage is disabled so each branch reads just the selected history.
-
-The first script counts messages through the first tool result. Compare that count with the two named boundaries. In the second, both new forecasts should name the same parent run and the session should contain three runs.
+Set `OPENAI_API_KEY` in an activated environment. Each script makes several model requests that can incur charges. Run from the repository root.
 
 ```bash
-.venvs/demo/bin/python cookbook/02_agents/18_time_travel/continue_from.py
-.venvs/demo/bin/python cookbook/02_agents/18_time_travel/fork_run.py
+uv pip install -e 'libs/agno[sqlite]' openai
+python cookbook/02_agents/18_time_travel/continue_from.py
 ```
 
-## Related
+## Choose how much to keep
 
-- Redo just the last answer (keep tool exchanges): [`../17_regenerate/`](../17_regenerate/)
-- Copy a whole session instead of one run: [`../19_fork_session/`](../19_fork_session/)
-- The persistence layer this resumes from: [`../16_checkpointing/`](../16_checkpointing/)
+[Compare three starting points](continue_from.py) in the same completed run. Match the printed message numbers to the count beside each boundary. The original stays intact and each continuation gets a new run ID in the same session.
+
+| `continue_from` | What the model receives from the original run |
+| --- | --- |
+| `"end"` | All messages, including the answer about Paris. The next question asks about Lagos. |
+| `"last_user"` | Everything through the original user question. The Tokyo request leaves out the Paris lookup and answer. |
+| A count of messages | The first `count` messages. The script counts through the first tool result, so the model can answer about Paris using that figure. |
+
+Try passing `after_tool - 1`. A cut between a tool call and its result moves back to the start of the exchange. Check the actual number of messages kept.
+
+## Keep both alternatives
+
+```bash
+python cookbook/02_agents/18_time_travel/fork_run.py
+```
+
+[Compare two forecasts](fork_run.py). The Tokyo and Lagos runs should name the same Paris run as their parent. Look for three runs in the session. Setting `fork=True` explicitly creates a new run even when the original is unfinished.
+
+To replace just the answer, [regenerate a response](../17_regenerate/). For separate conversation histories, [fork a session](../19_fork_session/). To restart a worker after an interruption, [recover from a checkpoint](../16_checkpointing/).

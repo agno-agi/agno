@@ -1,5 +1,9 @@
 # Time Travel — Test Log
 
+## 28 December 2026 · Compare saved messages
+
+**PASS** Ran both scripts in each interpreter with scripted replies. The original run had five messages. The end, last user and first tool result kept five, two and four messages respectively. Moving the cut to message three kept two and dropped the entire exchange. Both forecast branches shared the original session.
+
 ## 27 December 2026 · Local checks
 
 Temporary data and scripted model responses. No live provider calls.

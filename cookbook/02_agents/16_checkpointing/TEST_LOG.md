@@ -1,5 +1,9 @@
 # Checkpointing & Crash Recovery — Test Log
 
+## 28 December 2026 · Inspect and resume a saved run
+
+**PASS** Both interpreters recovered a tool result from a temporary SQLite file after a worker exited with code 70. The departure board failure was stored and a separate interrupted run resumed. In-process AgentOS requests returned a checkpoint and continued it as a new run without changing the original timeline. Replies were scripted.
+
 ## 27 December 2026 · Local checks
 
 Temporary data and scripted model responses. No live provider calls.

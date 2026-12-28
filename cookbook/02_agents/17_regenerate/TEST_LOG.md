@@ -1,5 +1,9 @@
 # Regenerate — Test Log
 
+## 28 December 2026 · Compare three drafts
+
+**PASS** Ran regenerate.py in both interpreters against in-memory SQLite with scripted replies. Checked three distinct run IDs, one REGENERATED draft and two COMPLETED drafts.
+
 ## 27 December 2026 · Local checks
 
 Temporary data and scripted model responses. No live provider calls.
