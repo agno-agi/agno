@@ -200,8 +200,13 @@ include guidance to resume over the REST API or enable lifecycle tools.
 
 ## Sharing tool results
 
-Run `python cookbook/05_agent_os/14_mcp/shared_tool_result.py` with the MCP
-dependencies installed. It uses a local catalog and an in-memory client.
+[Find a book](shared_tool_result.py) through an in-memory MCP client. The agent and team share the tool definition. The client calls it directly, so you need no model key or running server.
+
+```bash
+python cookbook/05_agent_os/14_mcp/shared_tool_result.py
+```
+
+Look for World Atlas on shelf 4 in both the text and the structured result. The second lookup asks for Almanac, which is missing. The tool returns an error the caller can handle.
 
 Use `from agno.tools import ToolResult, tool` and annotate the function with
 `-> ToolResult`. Agents and teams read `content`. MCP clients get that text

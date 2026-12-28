@@ -1,5 +1,19 @@
 # Test Log: 14_mcp
 
+## 28 December 2026 · Local checks
+
+Temporary data and scripted model responses. No live provider calls.
+
+### shared_tool_result.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/05_agent_os/14_mcp/shared_tool_result.py` from the repository root.
+
+**Result:** The example imported silently and ran twice without a key. The in-memory FastMCP client received both the shelf number and a structured book. Looking up Almanac returned an MCP error. No model was invoked.
+
+---
+
 ## Offline checks, 2026-12-25
 
 Development and demo Python both passed. Imports were silent with optional SDKs hidden. Direct launches reached loopback app factories with Uvicorn intercepted. All checks ran in temporary directories with networking blocked. No live services or model calls.
