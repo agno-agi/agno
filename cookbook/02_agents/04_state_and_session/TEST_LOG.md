@@ -1,5 +1,9 @@
 # Test Log -- 04_state_and_session
 
+## 28 December 2026 · State and history
+
+**PASS** Both interpreters ran all 18 scripts with scripted responses and temporary stores. Checked shopping list edits, hooks, user and trip isolation, metadata precedence, history with and without copies, the two-turn search window, corrected budgets and separate past-session results for Maya and Leo. [session_summary.py](session_summary.py) reused the tutor model and sent the saved summary on the next request. The research scripts restored their SQLite data on a second launch. No live model calls.
+
 ## 27 December 2026 · Local checks
 
 Temporary data and scripted model responses. No live provider calls.

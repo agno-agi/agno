@@ -1,10 +1,13 @@
 # Agent state and sessions
 
+Use session state for values your application can read and change, such as a shopping list. Use history to carry an earlier question into the next turn. To recall a preference across sessions, see [memory and learning](../05_memory_and_learning/).
+
+Run from the repository root in an activated environment. Set `OPENAI_API_KEY` and use fictional details. OpenAI receives the prompts and tool results. Responses and summaries can incur charges. Only the [research examples](#keep-research-notes-between-runs) keep local data after the program exits.
+
 ## Keep a shopping list
 
-Use a virtual environment with `agno`, `openai` and `sqlalchemy` installed. Set `OPENAI_API_KEY` and run from the repository root. Model requests can incur charges. Use sample information. These examples keep state in memory for one script invocation.
-
 ```bash
+uv pip install -e libs/agno openai sqlalchemy
 python cookbook/02_agents/04_state_and_session/session_state_basic.py
 ```
 
@@ -30,40 +33,7 @@ python cookbook/02_agents/04_state_and_session/session_state_events.py
 python cookbook/02_agents/04_state_and_session/session_state_manual_update.py
 ```
 
-## Find a past conversation
-
-Set `OPENAI_API_KEY` and use the [demo environment](../../../scripts/demo_setup.sh). Each example makes paid model requests. Both use SQLite in memory and discard the sample notes on exit.
-
-```bash
-.venvs/demo/bin/python cookbook/02_agents/04_state_and_session/search_past_sessions.py
-.venvs/demo/bin/python cookbook/02_agents/04_state_and_session/last_n_session_messages.py
-```
-
-[Search and read](search_past_sessions.py) shows how a preview differs from a full conversation. Compare Maya’s tool calls with Leo’s. Maya needs the full pasta conversation to find the second detail. Leo should see no previous notes. Try setting `num_past_session_runs_in_search` to 2 to expand each preview.
-
-[Limit search](last_n_session_messages.py) sets the number of previous sessions to search. Look for two session previews from three travel notes. Change `num_past_sessions_to_search` to 1. Sessions saved in the same second can tie, so compare the number of previews rather than the city order.
-
-## Search within one session
-
-Both agents see the last two turns and can search older messages by literal text.
-SQLite keeps this conversation in memory until the script exits. The model receives
-each message and any search results. These examples make several paid requests.
-
-```bash
-python cookbook/02_agents/04_state_and_session/search_chat_history.py
-python cookbook/02_agents/04_state_and_session/search_chat_history_corrections.py
-```
-
-- [Find a database name](search_chat_history.py). Look for the staging name from turn one in the search result. Try changing the name.
-- [Find the latest budget](search_chat_history_corrections.py). Look for both values in turn order. The correction to 6,000 dollars should take precedence over 4,200.
-
-## Override session metadata
-
-[Session metadata](metadata_resolution.py) compares agent defaults, saved settings and a request override. Run `python cookbook/02_agents/04_state_and_session/metadata_resolution.py`. Look for free, premium and enterprise in that order.
-
 ## Read and reopen a conversation
-
-Run from the repository root in the demo environment with `OPENAI_API_KEY` set. Use fictional details. These scripts call OpenAI and may incur charges. The SQLite examples use memory or temporary storage. A new invocation starts fresh. Summaries require additional requests.
 
 [chat_history.py](chat_history.py) · Look for the first question about mint in both transcripts. The second transcript adds the follow-up and the reply. The SQLite database lives in memory.
 
@@ -83,15 +53,47 @@ python cookbook/02_agents/04_state_and_session/persistent_session.py
 python cookbook/02_agents/04_state_and_session/session_options.py
 ```
 
-[session_summary.py](session_summary.py) · Read the saved study summary after each answer. The tutor gets the summary on the next turn. The summary manager considers up to three recent runs. Summaries can omit details, so compare them with the original requests.
+[session_summary.py](session_summary.py) · Read the saved study summary after each answer. The tutor gets the summary on the next turn. The summary manager uses the tutor’s model and considers up to three recent runs. Summaries can omit details, so compare them with the original requests.
 
 ```bash
 python cookbook/02_agents/04_state_and_session/session_summary.py
 ```
 
+## Search within one session
+
+Both agents see the last two turns and can search older messages by literal text.
+SQLite keeps this conversation in memory until the script exits. The model receives
+each message and any search results. These examples make several paid requests.
+
+```bash
+python cookbook/02_agents/04_state_and_session/search_chat_history.py
+python cookbook/02_agents/04_state_and_session/search_chat_history_corrections.py
+```
+
+- [Find a database name](search_chat_history.py). Look for the staging name from turn one in the search result. Try changing the name.
+- [Find the latest budget](search_chat_history_corrections.py). Look for both values in turn order. The correction to 6,000 dollars should take precedence over 4,200.
+
+## Find a past conversation
+
+Install the async SQLite driver for these examples. Compare what two different users can retrieve, then change the number of earlier sessions the agent can see.
+
+```bash
+uv pip install aiosqlite
+python cookbook/02_agents/04_state_and_session/search_past_sessions.py
+python cookbook/02_agents/04_state_and_session/last_n_session_messages.py
+```
+
+[Search and read](search_past_sessions.py) shows how a preview differs from a full conversation. Compare Maya’s tool calls with Leo’s. Maya needs the full pasta conversation to find the second detail. Leo should see no previous notes. Try setting `num_past_session_runs_in_search` to 2 to expand each preview.
+
+[Limit search](last_n_session_messages.py) sets the number of previous sessions to search. Look for two session previews from three travel notes. Change `num_past_sessions_to_search` to 1. Sessions saved in the same second can tie, so compare the number of previews rather than the city order.
+
+## Override session metadata
+
+[Session metadata](metadata_resolution.py) compares agent defaults, saved settings and a request override. Run `python cookbook/02_agents/04_state_and_session/metadata_resolution.py`. Look for free, premium and enterprise in that order.
+
 ## Keep research notes between runs
 
-Run each script twice from the same directory. SQLite keeps the data in `tmp/research/`. The [research session](research_session.py) recalls the original question. The [watchlist](watchlist.py) restores the saved symbols before editing them.
+Run each script twice from the same directory. SQLite keeps the data in `tmp/research/`. The [research session](research_session.py) recalls the original question from `storage.db`. The [watchlist](watchlist.py) restores the saved symbols from `state.db` before editing them. Change the file names to try a fresh run without overwriting earlier results.
 
 ```bash
 python cookbook/02_agents/04_state_and_session/research_session.py

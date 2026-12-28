@@ -2,7 +2,6 @@
 
 from agno.agent import Agent
 from agno.db.in_memory import InMemoryDb
-from agno.models.openai import OpenAIResponses
 from agno.session.summary import SessionSummaryManager
 
 if __name__ == "__main__":
@@ -12,10 +11,7 @@ if __name__ == "__main__":
         session_id="study-plan",
         enable_session_summaries=True,
         add_session_summary_to_context=True,
-        session_summary_manager=SessionSummaryManager(
-            model=OpenAIResponses(id="gpt-6.1-terra"),
-            last_n_runs=3,
-        ),
+        session_summary_manager=SessionSummaryManager(last_n_runs=3),
         instructions="Suggest one exercise that fits the student's available time.",
     )
     for question in (

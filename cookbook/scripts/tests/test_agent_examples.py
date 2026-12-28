@@ -53,3 +53,42 @@ def test_support_replays_the_first_turn(monkeypatch, tmp_path):
         "Phone",
         "What other option do I have?",
     ]
+
+
+def test_profile_without_preferred_name_stops_before_badge(monkeypatch, tmp_path):
+    pytest.importorskip("sqlalchemy")
+    model = pytest.importorskip("agno.models.openai").OpenAIResponses
+    from agno.agent import Agent
+    from agno.models.response import ModelResponse
+
+    replies = iter(
+        [
+            ModelResponse(
+                role="assistant",
+                tool_calls=[
+                    {
+                        "id": "save_name",
+                        "type": "function",
+                        "function": {
+                            "name": "update_profile",
+                            "arguments": '{"name":"Alexandra"}',
+                        },
+                    }
+                ],
+            ),
+            ModelResponse(role="assistant", content="Saved your name."),
+        ]
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("AGNO_TELEMETRY", "false")
+    monkeypatch.setattr(model, "invoke", lambda *args, **kwargs: next(replies))
+    monkeypatch.setattr(
+        Agent,
+        "print_response",
+        lambda *args, **kwargs: pytest.fail("Asked for a badge"),
+    )
+    with pytest.raises(RuntimeError, match="did not save a preferred name"):
+        runpy.run_path(
+            str(AGENTS / "05_memory_and_learning/learning_machine.py"),
+            run_name="__main__",
+        )

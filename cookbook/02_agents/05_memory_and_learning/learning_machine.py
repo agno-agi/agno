@@ -27,9 +27,13 @@ if __name__ == "__main__":
     first.raise_for_status()
 
     store = learning.user_profile_store
-    if not isinstance(store, UserProfileStore) or not store.get(user_id=user_id):
-        raise RuntimeError("The agent did not save a profile.")
-    store.print(user_id=user_id)
+    if not isinstance(store, UserProfileStore):
+        raise RuntimeError("Enable the user profile store to save a name.")
+    profile = store.get(user_id=user_id)
+    if not profile or not profile.preferred_name:
+        raise RuntimeError("The agent did not save a preferred name.")
+    print("Saved preferred name:", profile.preferred_name)
+
     agent.print_response(
         "What should my name badge say?",
         user_id=user_id,

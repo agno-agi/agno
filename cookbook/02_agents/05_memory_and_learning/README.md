@@ -1,26 +1,24 @@
 # Remember user preferences
 
-Examples for persistent memory and learning behavior.
+Keep the user ID fixed and change the session ID. A second conversation can then use a fact saved during the first one. Compare a free-form memory with a field in a user profile.
 
-## Files
-- `learning_machine.py` - Demonstrates LearningMachine-based learning.
-- `memory_manager.py` - Save a preference and retrieve it in another session for the same user.
+Run from the repository root in an activated environment with `OPENAI_API_KEY` set. OpenAI receives the fictional details and questions. Answer and memory requests can incur charges. Both scripts use in-memory SQLite, so the data lasts for one run of the script.
 
-## Try the memory manager
-
-Set `OPENAI_API_KEY` privately in an activated environment. From the repository root, run the following commands.
+## Save a preference
 
 ```bash
 uv pip install -e libs/agno openai sqlalchemy
 python cookbook/02_agents/05_memory_and_learning/memory_manager.py
 ```
 
-[The memory manager](memory_manager.py) uses an in-memory SQLite database. Look for a saved preference, then a reply from a different session. The agent decides when to call its memory tool. The database closes at the end of the script. OpenAI receives the sample preference and questions. Answer and memory requests can incur charges.
+[Memory manager](memory_manager.py) asks the agent to remember a programming language. Look for Python in the saved memory, then in the answer from the next session.
 
-## Recall a name across sessions
-
-[Learning Machine](learning_machine.py) · Look for Alex in the saved profile, then check the reply in a fresh session for the same user. Try another nickname. The agent decides whether to call the profile tool. The in-memory SQLite database is discarded on exit.
+## Save a preferred name
 
 ```bash
 python cookbook/02_agents/05_memory_and_learning/learning_machine.py
 ```
+
+[Learning machine](learning_machine.py) asks the agent to save Alex as Alexandra’s preferred name. Compare the printed `preferred_name` field with the badge suggestion from the arrival session. Try another nickname.
+
+Both examples let the model decide when to save a fact. If it skips the write, the script stops before the second conversation. Explore [memory](../../14_memory/) and [learning](../../15_learning/) for more ways to control what the agent retains.

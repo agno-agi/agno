@@ -1,5 +1,9 @@
 # Test Log -- 05_memory_and_learning
 
+## 28 December 2026 · Cross-session recall
+
+**PASS** Both interpreters ran [memory_manager.py](memory_manager.py) and [learning_machine.py](learning_machine.py) with local SQLite and scripted model responses. Each second session received the saved preference or preferred name without using the earlier response ID. Skipped writes stopped both scripts. A profile containing only Alexandra now stops before the badge question. The partial profile has a regression test.
+
 ## 25 December 2026 · Local execution
 
 Development and demo interpreters ran these examples in isolated directories. Model and external service responses were simulated. No live provider behavior was tested.
