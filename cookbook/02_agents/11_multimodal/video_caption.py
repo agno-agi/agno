@@ -20,8 +20,12 @@ def main() -> None:
         Path(__file__).resolve().parents[2] / "11_knowledge/assets/agno_description.mp4"
     )
     video = video.resolve()
-    if not video.is_file() or video.suffix.lower() != ".mp4":
-        parser.error("Provide an existing MP4 file.")
+    if (
+        not video.is_file()
+        or not video.stat().st_size
+        or video.suffix.lower() != ".mp4"
+    ):
+        parser.error("Provide an existing, nonempty MP4 file.")
 
     from agno.tools.moviepy_video import MoviePyVideoTools
     from moviepy import VideoFileClip  # type: ignore[import-untyped]

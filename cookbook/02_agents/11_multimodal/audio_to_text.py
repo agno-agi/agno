@@ -15,14 +15,15 @@ def main() -> None:
         type=Path,
         help="Path to a short MP3 recording.",
     )
-    recording = parser.parse_args().recording
-    if recording is None:
-        recording = (
-            Path(__file__).resolve().parents[2]
-            / "11_knowledge/assets/agno_description.mp3"
-        )
-    if not recording.is_file() or recording.suffix.lower() != ".mp3":
-        parser.error("Provide a path to an existing MP3 file.")
+    recording = parser.parse_args().recording or (
+        Path(__file__).resolve().parents[2] / "11_knowledge/assets/agno_description.mp3"
+    )
+    if (
+        not recording.is_file()
+        or not recording.stat().st_size
+        or recording.suffix.lower() != ".mp3"
+    ):
+        parser.error("Provide an existing, nonempty MP3 file.")
 
     from agno.models.google import Gemini
 

@@ -1,5 +1,9 @@
 # Test Log -- 11_multimodal
 
+## 28 December 2026 · Check files before upload
+
+**PASS** All nine scripts that accept a local path rejected missing and empty files before creating an agent. In both interpreters, fixtures covered receipt detail settings, follow-up questions, local attachment counts, the $275 CSV result, typed output, a headline lookup and speech tool arguments. The audio fixtures exercised successful streams, empty and corrupt responses and provider failures. Gemini requests were inspected at the agent boundary. Fal was checked without a key. Video checks stopped at file validation. No live generation, transcription, rendering or uploads.
+
 ## 27 December 2026 · Local checks
 
 Temporary data and scripted model responses. No live provider calls.

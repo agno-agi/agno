@@ -1,5 +1,9 @@
 # Test Log -- 12_reasoning
 
+## 28 December 2026 · Native and separate reasoning requests
+
+**PASS** In both interpreters, [basic_reasoning.py](basic_reasoning.py) sent medium effort on a single request. [reasoning_with_model.py](reasoning_with_model.py) sent high effort to the preliminary model and passed its result to the final one. Replies were simulated. Live reasoning quality was not tested.
+
 ## 24 December 2026
 
 Ran twice in each of the development and demo environments with network access blocked. Model replies were scripted. The local tools and event handlers ran directly.

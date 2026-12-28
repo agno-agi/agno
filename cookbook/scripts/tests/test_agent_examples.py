@@ -236,3 +236,37 @@ def test_each_draft_requires_its_own_decision(monkeypatch, capsys):
         "Simulated publication of 'Second'" in str(result) for result in results
     )
     assert any("declined" in str(result) for result in results)
+
+
+@pytest.mark.parametrize(
+    "script, suffix",
+    [
+        ("audio_input_output", "wav"),
+        ("audio_sentiment_analysis", "wav"),
+        ("audio_to_text", "mp3"),
+        ("transcribe_with_tool", "wav"),
+        ("image_detail", "jpeg"),
+        ("image_to_audio", "jpg"),
+        ("image_to_structured_output", "png"),
+        ("image_to_text", "jpeg"),
+        ("video_caption", "mp4"),
+    ],
+)
+def test_empty_media_stops_before_request(
+    script, suffix, tmp_path, monkeypatch, capsys
+):
+    if script in {"audio_input_output", "image_to_audio"}:
+        pytest.importorskip("openai")
+    from agno.agent import Agent
+
+    path = AGENTS / "11_multimodal" / f"{script}.py"
+    empty = tmp_path / f"empty.{suffix}"
+    empty.touch()
+    monkeypatch.setattr(sys, "argv", [str(path), str(empty)])
+    monkeypatch.setattr(
+        Agent, "__init__", lambda *args, **kwargs: pytest.fail("Created an agent")
+    )
+    with pytest.raises(SystemExit) as error:
+        runpy.run_path(str(path), run_name="__main__")
+    assert error.value.code == 2
+    assert "nonempty" in capsys.readouterr().err

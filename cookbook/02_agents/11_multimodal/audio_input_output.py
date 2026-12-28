@@ -18,14 +18,15 @@ def main() -> None:
         type=Path,
         help="Path to a short WAV recording.",
     )
-    recording = parser.parse_args().recording
-    if recording is None:
-        recording = (
-            Path(__file__).resolve().parents[2]
-            / "11_knowledge/assets/agno_description.wav"
-        )
-    if not recording.is_file() or recording.suffix.lower() != ".wav":
-        parser.error("Provide a path to an existing WAV file.")
+    recording = parser.parse_args().recording or (
+        Path(__file__).resolve().parents[2] / "11_knowledge/assets/agno_description.wav"
+    )
+    if (
+        not recording.is_file()
+        or not recording.stat().st_size
+        or recording.suffix.lower() != ".wav"
+    ):
+        parser.error("Provide an existing, nonempty WAV file.")
 
     # Audio output with a voice and format requires the Chat Completions API.
     agent = Agent(
