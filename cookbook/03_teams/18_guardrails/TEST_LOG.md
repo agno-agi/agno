@@ -1,5 +1,9 @@
 # Team guardrails
 
+## 28 December 2026 · Stop before delegation
+
+**PASS** Reproduced a file error on a missing image. The example now exits with a usage message before creating the moderator. Both interpreters verified local rejections, email masking, an accepted question, default and focused category decisions and an unavailable moderation service with scripted replies. The focused suite passed 162 tests. No live moderation or image uploads.
+
 ## Offline checks on 24 December 2026
 
 The development and demo interpreters ran each example with simulated OpenAI responses in a temporary directory. Imports made no requests. Ruff, mypy and the cookbook pattern check passed. No live API calls were made.

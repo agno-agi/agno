@@ -1,5 +1,9 @@
 # Team fallback test log
 
+## 28 December 2026 · Route team leader failures
+
+**PASS** Both environments replayed the two leaders with scripted provider failures. A rate limit selected GPT-5.4 Mini, context overflow selected Sonnet and an outage selected Haiku with the error-specific configuration. A basic 503 selected Sonnet and a 401 stopped the run.
+
 ## 27 December 2026 · Offline replay
 
 **PASS** · All 2 scripts in this section passed offline checks.

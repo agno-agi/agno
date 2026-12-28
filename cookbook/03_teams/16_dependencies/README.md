@@ -1,6 +1,6 @@
 # Team dependencies
 
-## Compare three ways to use dependencies
+Choose where the data goes. You can fill a placeholder in the leader’s instructions, share a value with a member or let a tool read data privately. Use the tool example when the team needs only the calculated result.
 
 Run from the Agno repository root in an activated environment with `OPENAI_API_KEY` set. Each script below can make multiple paid model requests. Use sample data.
 
@@ -14,7 +14,7 @@ uv pip install -e libs/agno openai
 python cookbook/03_teams/16_dependencies/dependencies_in_context.py
 ```
 
-[dependencies_to_members.py](dependencies_to_members.py) · Compare a team's default context with an override for a single request. Compare the default first graders with the engineering students in the second run. The workshop stays the same. Change the audience override to another class.
+[dependencies_to_members.py](dependencies_to_members.py) · The workshop coach teaches first graders by default. The second run overrides the audience with engineering students. The workshop stays the same. Change the audience override to another class.
 
 ```bash
 python cookbook/03_teams/16_dependencies/dependencies_to_members.py

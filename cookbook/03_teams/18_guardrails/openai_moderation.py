@@ -54,6 +54,18 @@ async def main() -> None:
     )
     args = parser.parse_args()
 
+    question = "Why do shadows change length during the day?"
+    images = None
+    if args.image:
+        question = "What science question could we explore with this picture?"
+        try:
+            data = args.image.read_bytes()
+        except OSError:
+            parser.error("--image expects a readable JPEG file.")
+        if not data.startswith(b"\xff\xd8\xff"):
+            parser.error("--image expects a JPEG file.")
+        images = [Image(content=data, mime_type="image/jpeg")]
+
     moderation = RequiredModeration(
         raise_for_categories=["violence", "hate"] if args.focused else None,
     )
@@ -72,15 +84,6 @@ async def main() -> None:
 Ask the Science Teacher for an explanation.
 Use one simple analogy and keep the answer to three sentences.""",
     )
-
-    question = "Why do shadows change length during the day?"
-    images = None
-    if args.image:
-        question = "What science question could we explore with this picture?"
-        data = args.image.read_bytes()
-        if not data.startswith(b"\xff\xd8\xff"):
-            parser.error("--image expects a JPEG file.")
-        images = [Image(content=data, mime_type="image/jpeg")]
 
     answer = await team.arun(question, images=images)
     print("Run status:", answer.status.value)

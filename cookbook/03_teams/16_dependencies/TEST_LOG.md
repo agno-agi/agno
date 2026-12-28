@@ -1,5 +1,9 @@
 # Test log
 
+## 28 December 2026 · Pass values across a team
+
+**PASS** Replayed the agenda, school and college audience overrides, and completion rate with local data and scripted replies in both interpreters. No external model calls.
+
 ## 27 December 2026 · Local checks
 
 Temporary data and scripted model responses. No live provider calls.

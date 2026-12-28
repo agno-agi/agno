@@ -119,3 +119,30 @@ def test_remote_team_preserves_cancellation(monkeypatch):
     script = runpy.run_path(str(TEAMS / "13_run_control/remote_team.py"))
     with pytest.raises(RuntimeError, match="Stopped by the organizer"):
         asyncio.run(script["ask"](stream=True))
+
+
+@pytest.mark.parametrize("name", ["prompt_injection", "pii_detection"])
+def test_local_guardrails_stop_before_generation(monkeypatch, capsys, name):
+    model = pytest.importorskip("agno.models.openai").OpenAIResponses
+    path = TEAMS / "18_guardrails" / f"{name}.py"
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setenv("AGNO_TELEMETRY", "false")
+    monkeypatch.setattr(
+        model, "invoke", lambda *args, **kwargs: pytest.fail("Generated a reply")
+    )
+    monkeypatch.setattr(sys, "argv", [str(path)])
+    runpy.run_path(str(path), run_name="__main__")
+    assert "ERROR" in capsys.readouterr().out
+
+
+def test_missing_classroom_image_stops_before_moderation(monkeypatch, capsys, tmp_path):
+    pytest.importorskip("openai")
+    path = TEAMS / "18_guardrails/openai_moderation.py"
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setattr(
+        sys, "argv", [str(path), "--image", str(tmp_path / "missing.jpg")]
+    )
+    with pytest.raises(SystemExit) as exc:
+        runpy.run_path(str(path), run_name="__main__")
+    assert exc.value.code == 2
+    assert "readable JPEG" in capsys.readouterr().err
