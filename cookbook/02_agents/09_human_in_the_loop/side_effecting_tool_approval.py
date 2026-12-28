@@ -19,6 +19,33 @@ def publish_report(title: str) -> str:
     return f"Published {title!r}."
 
 
+def run_case(approve: bool) -> None:
+    agent = Agent(
+        model=DeterministicModel(),
+        tools=[publish_report],
+        db=InMemoryDb(),
+    )
+    response = agent.run("Publish the weekly status report.")
+    if not response.is_paused:
+        response.raise_for_status()
+        raise RuntimeError("The report was not submitted for review.")
+    print("Before review", published_reports)
+
+    for requirement in response.active_requirements:
+        if requirement.needs_confirmation:
+            if approve:
+                requirement.confirm()
+            else:
+                requirement.reject("The report is not ready to publish.")
+
+    response = agent.continue_run(
+        run_id=response.run_id,
+        requirements=response.requirements,
+    )
+    response.raise_for_status()
+    print("Approved" if approve else "Rejected", published_reports)
+
+
 class DeterministicModel(Model):
     """Return one tool call, then a final response, without network access."""
 
@@ -59,33 +86,6 @@ class DeterministicModel(Model):
 
     def _parse_provider_response_delta(self, response: Any) -> ModelResponse:
         return response
-
-
-def run_case(approve: bool) -> None:
-    agent = Agent(
-        model=DeterministicModel(),
-        tools=[publish_report],
-        db=InMemoryDb(),
-    )
-    response = agent.run("Publish the weekly status report.")
-    if not response.is_paused:
-        response.raise_for_status()
-        raise RuntimeError("The report was not submitted for review.")
-    print("Before review", published_reports)
-
-    for requirement in response.active_requirements:
-        if requirement.needs_confirmation:
-            if approve:
-                requirement.confirm()
-            else:
-                requirement.reject("The report is not ready to publish.")
-
-    response = agent.continue_run(
-        run_id=response.run_id,
-        requirements=response.requirements,
-    )
-    response.raise_for_status()
-    print("Approved" if approve else "Rejected", published_reports)
 
 
 if __name__ == "__main__":

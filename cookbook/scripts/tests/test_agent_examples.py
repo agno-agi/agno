@@ -186,3 +186,53 @@ def test_headline_approval_requires_one_call(asynchronous, monkeypatch, tmp_path
     name = "approval_async" if asynchronous else "approval_basic"
     with pytest.raises(RuntimeError, match="exactly one tool call"):
         runpy.run_path(str(AGENTS / "10_approvals" / f"{name}.py"), run_name="__main__")
+
+
+def test_each_draft_requires_its_own_decision(monkeypatch, capsys):
+    model = pytest.importorskip("agno.models.openai").OpenAIResponses
+    from agno.models.response import ModelResponse
+
+    def draft(title):
+        return ModelResponse(
+            role="assistant",
+            tool_calls=[
+                {
+                    "id": title,
+                    "type": "function",
+                    "function": {
+                        "name": "publish_research_brief",
+                        "arguments": json.dumps(
+                            {"title": title, "summary": "Pilot data"}
+                        ),
+                    },
+                }
+            ],
+        )
+
+    decisions = iter(("y", ""))
+    replies = iter(
+        (
+            draft("First"),
+            draft("Second"),
+            ModelResponse(role="assistant", content="Done"),
+        )
+    )
+    results = []
+
+    def next_reply(self, messages, **kwargs):
+        results.extend(m.content for m in messages if m.role == "tool")
+        return next(replies)
+
+    monkeypatch.setenv("AGNO_TELEMETRY", "false")
+    monkeypatch.setattr(model, "invoke", next_reply)
+    monkeypatch.setattr("builtins.input", lambda prompt: next(decisions))
+    runpy.run_path(
+        str(AGENTS / "09_human_in_the_loop/approve_research_brief.py"),
+        run_name="__main__",
+    )
+    assert capsys.readouterr().out.count("Review this draft") == 2
+    assert any("Simulated publication of 'First'" in str(result) for result in results)
+    assert not any(
+        "Simulated publication of 'Second'" in str(result) for result in results
+    )
+    assert any("declined" in str(result) for result in results)

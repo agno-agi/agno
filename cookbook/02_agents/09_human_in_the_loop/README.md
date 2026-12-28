@@ -1,22 +1,44 @@
 # Human review and input
 
-Start with [the local approval example](side_effecting_tool_approval.py). Its fixed model requests the same action twice. The first request is rejected and the second adds one item to an in-memory list. No credentials are needed.
+Run [the local approval example](side_effecting_tool_approval.py) from the repository root in an activated environment. The example uses a fixed model so you can compare two decisions without credentials or network access.
 
 ```bash
-.venvs/demo/bin/python cookbook/02_agents/09_human_in_the_loop/side_effecting_tool_approval.py
+uv pip install -e libs/agno
+python cookbook/02_agents/09_human_in_the_loop/side_effecting_tool_approval.py
 ```
 
-## Try a decision
+Look for an empty list before each review. Only the second decision adds the report.
 
-Run the examples from the repository root in the demo environment. For the remaining scripts set `OPENAI_API_KEY`. Model calls can incur charges. Use sample answers because the model can see the values you provide. Each run starts a new in-memory SQLite database.
+```text
+Before review []
+Rejected []
+Before review []
+Approved ['Weekly status']
+```
+
+## Review a research brief
+
+Set `OPENAI_API_KEY` for the remaining examples. Model calls can incur charges. Use sample answers because the model can see the values you provide.
+
+```bash
+uv pip install openai
+python cookbook/02_agents/09_human_in_the_loop/approve_research_brief.py
+```
+
+[Inspect the draft](approve_research_brief.py) before a simulated publication. Type `y` to approve or press Enter to decline. Each new tool request needs its own decision. Nothing is published. This script passes the paused run directly to `continue_run`.
+
+## Try a decision with a saved run
+
+The following examples use in-memory SQLite to resume by run and session ID. The database lasts for one invocation.
 
 Confirmation defaults to **no**. Enter `y` to allow one call. The Hacker News and web search examples contact their services only after approval. The MCP example connects to the Agno documentation server at startup to discover tools and asks before searching.
 
 ```bash
-.venvs/demo/bin/python cookbook/02_agents/09_human_in_the_loop/confirmation_required.py
+uv pip install sqlalchemy httpx
+python cookbook/02_agents/09_human_in_the_loop/confirmation_required.py
 ```
 
-Use the same command with a filename below. Install `httpx` for Hacker News, `ddgs` for web search and `mcp` and `fastmcp` for MCP.
+Use the same command with a filename below. Install `ddgs` for web search and both `mcp` and `fastmcp` for MCP.
 
 | Example | What to try |
 | --- | --- |
@@ -34,11 +56,3 @@ Use the same command with a filename below. Install `httpx` for Hacker News, `dd
 The draft tools return previews without sending mail. The external file example uses the [bundled sample folder](../../99_docs/sdk/setup/data/). It shares filenames with the model.
 
 See [approvals](../10_approvals/) to store a decision for a separate reviewer.
-
-## Review a research brief
-
-[Inspect a draft](approve_research_brief.py) before a simulated publication. Type `y` to approve or press Enter to decline. Nothing is published.
-
-```bash
-python cookbook/02_agents/09_human_in_the_loop/approve_research_brief.py
-```

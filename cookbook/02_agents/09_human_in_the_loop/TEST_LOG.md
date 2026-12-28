@@ -1,5 +1,9 @@
 # Human review and input tests
 
+## 28 December 2026 · Decisions across pauses
+
+**PASS** All 12 scripts ran offline in both environments. Forty cases exercised the first eleven examples, including both MCP tool names, mixed decisions, application-supplied results, user selections and the local report list. [approve_research_brief.py](approve_research_brief.py) handled approval, rejection, a second pause and no publication request. A regression test checked that approving the first draft and declining the second produced only one simulated publication. HTTP, MCP and provider responses used fixtures. Nothing was posted or sent.
+
 ## 28 December 2026 · Shared sample files
 
 **PASS** external_tool_execution.py paused, supplied all three filenames from the setup guide and resumed with a scripted response naming receipts.csv in development and demo.
