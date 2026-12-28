@@ -136,7 +136,6 @@ async def _answer(
     pc = RTCPeerConnection(RTCConfiguration(iceServers=[]))
     assert agent.voice is not None
     mode = agent.voice.mode
-    typed: asyncio.Queue[str] = asyncio.Queue(1)
     output = _Playback()
     closed = asyncio.Event()
     ready = asyncio.Event()
@@ -182,19 +181,13 @@ async def _answer(
                 send("interrupted")
             elif command == f"commit:{generation}" and not commit.done():
                 commit.set_result(None)
-            elif mode == "tts" and isinstance(command, str) and command.startswith("text:"):
-                text = command[5:].strip()
-                if text and len(text) <= 8000 and typed.empty() and (not turn or turn.done()):
-                    typed.put_nowait(text)
-                else:
-                    send("error")
             elif command == "stop":
                 closed.set()
 
         debug("Control channel open")
         ready.set()
 
-    async def respond(pcm: Union[str, bytes], token: int, target: Union[Agent, Team] = agent) -> None:
+    async def respond(pcm: bytes, token: int, target: Union[Agent, Team] = agent) -> None:
         nonlocal playback_turn
         stream = voice_turn(target, pcm, session_id=session_id, user_id=user_id, **context)
         started = asyncio.get_running_loop().time()
@@ -343,14 +336,6 @@ async def _answer(
             await listen_live(track, provider)
             return
         send("listening")
-        if mode == "tts":
-            while True:
-                text = await typed.get()
-                generation += 1
-                output.reset()
-                send("processing")
-                turn = asyncio.create_task(respond(text, generation))
-                await asyncio.gather(turn, return_exceptions=True)
         vad = _Detector()
         resampler = AudioResampler(format="s16", layout="mono", rate=16000, frame_size=320)
         received = False
@@ -432,14 +417,10 @@ async def _answer(
             raise ValueError("Expected one microphone and one control channel")
         await pc.setRemoteDescription(RTCSessionDescription(sdp=sdp, type="offer"))
         track = pc.getReceivers()[0].track
-        if mode != "tts" and (not track or track.kind != "audio"):
+        if not track or track.kind != "audio":
             raise ValueError("Missing microphone")
         if mode != "stt":
             pc.addTrack(output)
-        if mode == "tts":
-            if track is not None:
-                raise ValueError("Expected receive-only offer")
-            pc.getTransceivers()[0].direction = "sendonly"
         await pc.setLocalDescription(await pc.createAnswer())
         if mode in ("cascade", "realtime") and pc.getTransceivers()[0].currentDirection != "sendrecv":
             raise ValueError("Voice requires bidirectional audio")

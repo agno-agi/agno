@@ -7,7 +7,6 @@ Run one example at a time from the SDK repository root. Each script starts its o
 | [voice_realtime.py](voice_realtime.py) | Realtime Assistant | Start realtime voice and ask for the UTC time. Ask for the time ten minutes later to test tool use and history. |
 | [voice_gemini_realtime.py](voice_gemini_realtime.py) | Gemini Realtime | Try the same conversation with Gemini Live. |
 | [voice_stt.py](voice_stt.py) | Dictation | Click **Dictate**, speak and pause. The reply is text only. |
-| [voice_tts.py](voice_tts.py) | Spoken Replies | Click **Start spoken replies** and type a question. Listen without granting microphone access. |
 | [voice_agent.py](voice_agent.py) | Voice Assistant | Click **Start voice** to test STT → chat model → TTS. |
 | [voice_team.py](voice_team.py) | Teams → Trip Planners | Speak directly to the realtime team leader. |
 | [voice_super_agent.py](voice_super_agent.py) | Super Agent | Test OS Manager, Company tasks and delegation to a text-only Trip Planners team. |
@@ -38,7 +37,7 @@ Each example stores history under `tmp/<script-name>.db`. OS Manager keeps the o
 - In **Chat → Teams → Trip Planners**, choose **Start realtime voice**. Ask “Plan an afternoon in Kyoto with a vegetarian dinner.” Follow up with “Can we do that in two hours?” The leader uses OpenAI Realtime and can delegate to the itinerary planner and food guide. The specialists keep their text models. Only the leader speaks.
 - Open **Super Agent** and choose **Start realtime voice**. Ask “Which teams are available?” Follow up with “What does Trip Planners do?” Disconnect and continue by typing in the same session.
 
-Teams opt in with `Team(..., voice=VoiceConfig(realtime=OpenAIRealtime()))`. All four voice modes work on a team with a database. AgentOS uses `POST /teams/{team_id}/voice` for both teams and Super Agent. The caller needs team run access and must own the saved session. Starting voice from a new chat creates that session automatically.
+Teams opt in with `Team(..., voice=VoiceConfig(realtime=OpenAIRealtime()))`. All three voice modes work on a team with a database. AgentOS uses `POST /teams/{team_id}/voice` for both teams and Super Agent. The caller needs team run access and must own the saved session. Starting voice from a new chat creates that session automatically.
 
 Super Agent has voice disabled by default. To enable it, pass a `VoiceConfig` to `OSManager`. The regular model still handles typed messages.
 
@@ -50,7 +49,7 @@ from agno.voice.realtime import OpenAIRealtime
 manager = OSManager(model=model, voice=VoiceConfig(realtime=OpenAIRealtime()))
 ```
 
-Omit `voice` or pass `None` to disable speech. The Super Agent cookbook opts into OpenAI Realtime and accepts `SUPER_AGENT_VOICE` set to `realtime` (default), `gemini`, `cascade`, `stt`, `tts` or `off`. Restart the cookbook and refresh Chat after changing it. For example, to dictate requests and receive text replies, run
+Omit `voice` or pass `None` to disable speech. The Super Agent cookbook opts into OpenAI Realtime and accepts `SUPER_AGENT_VOICE` set to `realtime` (default), `gemini`, `cascade`, `stt` or `off`. Restart the cookbook and refresh Chat after changing it. For example, to dictate requests and receive text replies, run
 
 ```sh
 SUPER_AGENT_VOICE=stt .venv/bin/python cookbook/05_agent_os/35_voice/voice_super_agent.py
@@ -75,7 +74,7 @@ Open **Primitives** and select an agent or team. The **Model** section describes
 
 ## Voice modes
 
-You can start any mode from a new chat. Disconnect to return to regular text chat. For direct SDK calls, pass a string to `voice_turn` in TTS-only mode and mono 16 kHz signed 16-bit little-endian PCM in the other modes. Omit the voice configuration entirely for text-only chat.
+You can start any mode from a new chat. Disconnect to return to regular text chat. For direct SDK calls, pass mono 16 kHz signed 16-bit little-endian PCM bytes to `voice_turn`. Use `VoiceConfig(stt=OpenAISTT())` for dictation or add `tts=OpenAITTS()` for spoken replies. TTS requires STT. Omit the voice configuration entirely for text-only chat.
 
 ### Provider classes
 

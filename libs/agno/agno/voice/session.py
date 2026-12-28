@@ -41,8 +41,10 @@ class VoiceConfig:
     def __post_init__(self) -> None:
         if self.realtime is not None and (self.stt is not None or self.tts is not None):
             raise ValueError("Use realtime separately from stt and tts")
-        if self.realtime is None and self.stt is None and self.tts is None:
-            raise ValueError("Configure stt, tts or realtime")
+        if self.tts is not None and self.stt is None:
+            raise ValueError("tts requires stt. Configure both for spoken replies.")
+        if self.realtime is None and self.stt is None:
+            raise ValueError("Configure stt or realtime")
 
     @property
     def continuous_input(self) -> bool:
@@ -52,8 +54,6 @@ class VoiceConfig:
     def mode(self) -> str:
         if self.realtime is not None:
             return "realtime"
-        if self.stt is None:
-            return "tts"
         return "cascade" if self.tts is not None else "stt"
 
 
@@ -104,14 +104,14 @@ def _voice_target(component: Union[Agent, Team]) -> Union[Agent, Team]:
 
 
 async def voice_turn(
-    agent: Union[Agent, Team], pcm: Union[bytes, str], *, session_id: str, user_id: str, **context: Any
+    agent: Union[Agent, Team], pcm: bytes, *, session_id: str, user_id: str, **context: Any
 ) -> AsyncGenerator[VoiceEvent, None]:
-    """Accept typed input for TTS-only agents and 16 kHz PCM for other modes."""
+    """Process a voice turn from 16 kHz mono PCM audio."""
     config = agent.voice
     if config is None:
         raise ValueError("Voice is disabled")
-    if isinstance(pcm, str) != (config.mode == "tts"):
-        raise ValueError("TTS-only requires text, other voice modes require PCM")
+    if not isinstance(pcm, bytes):
+        raise ValueError("Voice input must be PCM audio bytes")
     run_id = str(uuid4())
     # The caller can discard a transcript before starting the agent run.
     acknowledged = asyncio.Event()
@@ -139,9 +139,7 @@ async def voice_turn(
         async with AsyncExitStack() as stack:
             await stack.enter_async_context(_client_scope())
             target = agent
-            if isinstance(pcm, str):
-                transcript = pcm
-            elif config.realtime is not None:
+            if config.realtime is not None:
                 transcript, model = await stack.enter_async_context(config.realtime.connect(pcm, audio))
                 target = _voice_target(agent)
                 target.model = model

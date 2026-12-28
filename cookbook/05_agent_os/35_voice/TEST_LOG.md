@@ -1,3 +1,13 @@
+## Voice input required
+
+**Status:** PASS
+
+**Description:** Ran `--check` on all six server scripts listed below after removing standalone speech synthesis.
+
+**Result:** All six passed. The SDK voice suite passed 41 tests, including rejection of TTS without STT and typed voice input, plus ordered speech synthesis after transcription.
+
+---
+
 ## Independent voice cookbooks
 
 Checked the scripts from temporary working directories with isolated databases. Each server ran on its own loopback port. These tests used no microphone or live model calls.
@@ -32,16 +42,6 @@ Checked the scripts from temporary working directories with isolated databases. 
 
 ---
 
-### cookbook/05_agent_os/35_voice/voice_tts.py
-
-**Status:** PASS
-
-**Description:** Spoken Replies with text input and speech output.
-
-**Result:** `--check` passed and `/health` returned OK with `tmp/voice_tts.db`.
-
----
-
 ### cookbook/05_agent_os/35_voice/voice_agent.py
 
 **Status:** PASS
@@ -68,7 +68,7 @@ Checked the scripts from temporary working directories with isolated databases. 
 
 **Description:** OS Manager with Company enabled and a text-only Trip Planners team.
 
-**Result:** `--check` passed and `/health` returned OK with `tmp/voice.db`. All six SUPER_AGENT_VOICE settings passed --check (realtime, gemini, cascade, stt, tts and off). The server used the default realtime setting.
+**Result:** `--check` passed and `/health` returned OK with `tmp/voice.db`. All five supported SUPER_AGENT_VOICE settings passed --check (realtime, gemini, cascade, stt and off). The retired tts option was rejected. The server used the default realtime setting.
 
 ---
 

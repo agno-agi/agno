@@ -340,7 +340,7 @@ class VoiceModelResponse(BaseModel):
 
 
 class VoiceConfigResponse(BaseModel):
-    mode: Literal["stt", "tts", "cascade", "realtime"]
+    mode: Literal["stt", "cascade", "realtime"]
     continuous_input: bool
     stt: Optional[VoiceModelResponse] = None
     tts: Optional[VoiceModelResponse] = None

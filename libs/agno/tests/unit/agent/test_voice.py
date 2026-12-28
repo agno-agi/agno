@@ -127,7 +127,7 @@ def test_access(agent):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("endpoint", ["silence", "commit", "gap", "noise_during_request", "stt", "tts"])
+@pytest.mark.parametrize("endpoint", ["silence", "commit", "gap", "noise_during_request", "stt"])
 async def test_loopback(agent, endpoint, monkeypatch):
     rtc = pytest.importorskip("aiortc")
     pytest.importorskip("webrtcvad")
@@ -169,10 +169,7 @@ async def test_loopback(agent, endpoint, monkeypatch):
 
     pc = rtc.RTCPeerConnection(rtc.RTCConfiguration(iceServers=[]))
     mic = Microphone()
-    if endpoint == "tts":
-        agent.voice = VoiceConfig(tts=speak)
-        pc.addTransceiver("audio", direction="recvonly")
-    elif endpoint == "stt":
+    if endpoint == "stt":
         agent.voice = VoiceConfig(stt=agent.voice.stt)
         pc.addTransceiver(mic, direction="sendonly")
     else:
@@ -204,11 +201,6 @@ async def test_loopback(agent, endpoint, monkeypatch):
         await pc.setRemoteDescription(rtc.RTCSessionDescription(**answer))
         assert (await asyncio.wait_for(events.get(), 5))["type"] == "listening"
         for method in ("silence", endpoint):
-            if endpoint == "tts":
-                ch.send("text:hello")
-                for kind in ("processing", "transcript", "text", "speaking", "done"):
-                    assert (await asyncio.wait_for(events.get(), 4))["type"] == kind
-                continue
             mic.frames = 25
             speech = await asyncio.wait_for(events.get(), 4)
             assert speech["type"] == "speech"
@@ -356,6 +348,15 @@ def test_invalid_config():
         VoiceConfig()
     with pytest.raises(ValueError):
         VoiceConfig(tts=speak, realtime=object())
+    with pytest.raises(ValueError, match="tts requires stt"):
+        VoiceConfig(tts=speak)
+
+
+@pytest.mark.asyncio
+async def test_voice_turn_rejects_typed_input(agent):
+    with pytest.raises(ValueError, match="PCM audio bytes"):
+        await voice_turn(agent, "hello", session_id="s", user_id="alice").__anext__()
+    agent.voice.stt.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -378,8 +379,8 @@ async def test_ordered_lookahead(agent, monkeypatch):
             await asyncio.wait_for(ready.wait(), 1)
             yield b"first"
 
-    agent.voice = VoiceConfig(tts=synth)
-    events = [e async for e in voice_turn(agent, "hello", session_id="s", user_id="alice")]
+    agent.voice = VoiceConfig(stt=agent.voice.stt, tts=synth)
+    events = [e async for e in voice_turn(agent, b"pcm", session_id="s", user_id="alice")]
     assert [e.audio for e in events if e.type == "audio"] == [b"first", b"second"]
     assert "".join(e.text for e in events if e.type == "text") == first + " " + second
 

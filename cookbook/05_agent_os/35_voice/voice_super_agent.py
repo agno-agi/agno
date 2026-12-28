@@ -20,17 +20,17 @@ def manager_voice(mode: str) -> Optional[VoiceConfig]:
         from agno.voice.realtime import GeminiRealtime
 
         return VoiceConfig(realtime=GeminiRealtime())
-    if mode in {"stt", "tts", "cascade"}:
+    if mode in {"stt", "cascade"}:
         from agno.voice.openai import OpenAISTT, OpenAITTS
 
         return VoiceConfig(
-            stt=OpenAISTT() if mode != "tts" else None,
-            tts=OpenAITTS() if mode != "stt" else None,
+            stt=OpenAISTT(),
+            tts=OpenAITTS() if mode == "cascade" else None,
         )
     if mode == "off":
         return None
     raise ValueError(
-        "Choose realtime, gemini, cascade, stt, tts or off for SUPER_AGENT_VOICE"
+        "Choose realtime, gemini, cascade, stt or off for SUPER_AGENT_VOICE"
     )
 
 

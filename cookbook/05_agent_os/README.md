@@ -61,7 +61,7 @@ pass `docs_enabled=False` to `AgentOS`.
 | [28_compaction](./28_compaction/) | Keep long sessions inside the context window, and fold a session on demand over the `/compact` route. |
 | [32_github](./32_github/) | Receive a GitHub App's signed deliveries for chosen repositories, hand each new issue or comment to a handler, and act with the App's installation token. |
 | [33_msteams](./33_msteams/) | Serve Microsoft Teams agents, teams, and workflows in personal chats, group chats, and channels, with inbound media. |
-| [35_voice](./35_voice/) | Test realtime speech, dictation, spoken replies, cascaded voice, teams and Super Agent independently. |
+| [35_voice](./35_voice/) | Test realtime speech, dictation, cascaded voice, teams and Super Agent independently. |
 
 ## Canonical ports
 
