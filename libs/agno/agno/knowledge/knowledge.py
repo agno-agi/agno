@@ -134,9 +134,9 @@ class Knowledge(RemoteKnowledge):
     def __init__(
         self,
         *,
+        db: Optional[Union[BaseDb, AsyncBaseDb]] = cast(Any, _DATABASE_UNSET),
         name: Optional[str] = None,
         description: Optional[str] = None,
-        content_db: Optional[Union[BaseDb, AsyncBaseDb]] = cast(Any, _DATABASE_UNSET),
         vector_db: Optional[Any] = None,
         page_store: Optional[Any] = None,
         readers: Optional[Dict[str, Reader]] = None,
@@ -149,21 +149,27 @@ class Knowledge(RemoteKnowledge):
         embedding_retry_backoff: float = 1.0,
         reranker: Optional[Reranker] = None,
         query_transformer: Optional[QueryTransformer] = None,
+        content_db: Optional[Union[BaseDb, AsyncBaseDb]] = cast(Any, _DATABASE_UNSET),
         contents_db: Optional[Union[BaseDb, AsyncBaseDb]] = cast(Any, _DATABASE_UNSET),
     ):
         """Configure Knowledge using keyword arguments.
 
-        content_db is preferred; contents_db remains a supported read/write alias.
+        Use db for content records and vector_db for vector storage.
+        content_db and contents_db remain supported read/write aliases for db.
         Dataclass fields, serialization and replace retain the contents_db spelling.
-        Supplying both keywords requires the same object, including explicit None.
+        Multiple database aliases must refer to the same object, including explicit None.
         """
-        if content_db is not _DATABASE_UNSET and contents_db is not _DATABASE_UNSET and content_db is not contents_db:
-            raise ValueError("content_db and contents_db must refer to the same database object")
-        database = content_db if content_db is not _DATABASE_UNSET else contents_db
+        for alias in (content_db, contents_db):
+            if alias is _DATABASE_UNSET:
+                continue
+            if db is not _DATABASE_UNSET and db is not alias:
+                raise ValueError("db, content_db and contents_db must refer to the same database object")
+            db = alias
+
         self.name = name
         self.description = description
         self.vector_db = vector_db
-        self.contents_db = None if database is _DATABASE_UNSET else database
+        self.contents_db = None if db is _DATABASE_UNSET else db
         self.max_results = max_results
         self.readers = readers
         self.content_sources = content_sources
@@ -194,6 +200,14 @@ class Knowledge(RemoteKnowledge):
                 "so remove it and keep the reranker on Knowledge."
             )
         self.__post_init__()
+
+    @property
+    def db(self) -> Optional[Union[BaseDb, AsyncBaseDb]]:
+        return self.contents_db
+
+    @db.setter
+    def db(self, value: Optional[Union[BaseDb, AsyncBaseDb]]) -> None:
+        self.contents_db = value
 
     @property
     def content_db(self) -> Optional[Union[BaseDb, AsyncBaseDb]]:

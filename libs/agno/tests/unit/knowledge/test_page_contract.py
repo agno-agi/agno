@@ -410,9 +410,10 @@ async def test_sync_progress_client_needs_the_sync_token_before_it_calls_the_ser
 
 def test_constructor_is_keyword_only_and_preserves_dataclass_database_field():
     first, second = SqliteDb(), SqliteDb()
-    knowledge = Knowledge(name="docs", content_db=first, max_results=5)
+    knowledge = Knowledge(db=first, name="docs", max_results=5)
     assert knowledge.contents_db is first and knowledge.max_results == 5
-    assert dataclasses.replace(knowledge, contents_db=second).content_db is second
+    assert knowledge.vector_db is None
+    assert dataclasses.replace(knowledge, contents_db=second).db is second
     assert copy.copy(knowledge).contents_db is first
     assert Knowledge(**{f.name: getattr(knowledge, f.name) for f in dataclasses.fields(knowledge)}).contents_db is first
     assert all(p.kind is inspect.Parameter.KEYWORD_ONLY for p in inspect.signature(Knowledge).parameters.values())
@@ -421,24 +422,40 @@ def test_constructor_is_keyword_only_and_preserves_dataclass_database_field():
     with pytest.raises(ValueError, match="same database object"):
         dataclasses.replace(knowledge, content_db=second)
     fields = {f.name for f in dataclasses.fields(knowledge)}
-    assert "contents_db" in fields and "content_db" not in fields
+    assert fields.intersection({"db", "content_db", "contents_db"}) == {"contents_db"}
 
 
 def test_database_constructor_aliases_and_assignment_share_one_value():
     first, second = SqliteDb(), SqliteDb()
-    for kwargs in ({"content_db": first}, {"contents_db": first}, {"content_db": first, "contents_db": first}):
-        knowledge = Knowledge(**kwargs)
-        assert knowledge.content_db is knowledge.contents_db is first
-        knowledge.content_db = second
-        assert knowledge.contents_db is second
-        knowledge.contents_db = first
-        assert knowledge.content_db is first
-        knowledge.content_db = None
-        assert knowledge.contents_db is None
-        assert set(vars(knowledge)).intersection({"content_db", "contents_db"}) == {"contents_db"}
-    for kwargs in ({}, {"content_db": None}, {"contents_db": None}, {"content_db": None, "contents_db": None}):
-        assert Knowledge(**kwargs).content_db is None
     for kwargs in (
+        {"db": first},
+        {"content_db": first},
+        {"contents_db": first},
+        {"content_db": first, "contents_db": first},
+        {"db": first, "content_db": first, "contents_db": first},
+    ):
+        knowledge = Knowledge(**kwargs)
+        assert knowledge.db is knowledge.content_db is knowledge.contents_db is first
+        knowledge.content_db = second
+        assert knowledge.db is knowledge.contents_db is second
+        knowledge.contents_db = first
+        assert knowledge.db is knowledge.content_db is first
+        knowledge.db = None
+        assert knowledge.content_db is knowledge.contents_db is None
+        assert set(vars(knowledge)).intersection({"db", "content_db", "contents_db"}) == {"contents_db"}
+    for kwargs in (
+        {},
+        {"db": None},
+        {"content_db": None},
+        {"contents_db": None},
+        {"db": None, "content_db": None, "contents_db": None},
+    ):
+        assert Knowledge(**kwargs).db is None
+    for kwargs in (
+        {"db": first, "content_db": second},
+        {"db": first, "contents_db": second},
+        {"db": None, "content_db": first},
+        {"db": first, "contents_db": None},
         {"content_db": first, "contents_db": second},
         {"content_db": None, "contents_db": first},
         {"content_db": first, "contents_db": None},
@@ -450,7 +467,7 @@ def test_database_constructor_aliases_and_assignment_share_one_value():
 def test_dataclass_serialization_and_copy_keep_the_legacy_spelling():
     knowledge = Knowledge(name="docs", description="Reference", max_results=4, max_embedding_retries=2)
     serialized = dataclasses.asdict(knowledge)
-    assert "contents_db" in serialized and "content_db" not in serialized
+    assert set(serialized).intersection({"db", "content_db", "contents_db"}) == {"contents_db"}
     restored = Knowledge(**serialized)
     assert restored.name == "docs" and restored.max_results == 4 and restored.max_embedding_retries == 2
     assert dataclasses.asdict(restored) == serialized
