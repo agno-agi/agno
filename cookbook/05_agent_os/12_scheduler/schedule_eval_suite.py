@@ -1,31 +1,18 @@
-"""
-Schedule an Eval Suite in AgentOS
-=================================
+"""Preview a disabled eval schedule locally or run a paid suite every minute with --minute."""
 
-Serve a Postgres-backed AgentOS scheduler with a registered eval suite, seed a
-one-minute schedule that runs the suite, and observe the schedule run and the
-suite's eval run it points to.
-
-Prerequisites: OPENAI_API_KEY and ./cookbook/scripts/run_pgvector.sh
-Run: .venvs/demo/bin/python cookbook/05_agent_os/12_scheduler/schedule_eval_suite.py
-Try: Run this file with --demo in another terminal and wait for the next minute
-"""
-
+import argparse
 import os
-import sys
 import time
+from contextlib import closing
 
 import httpx
 from agno.agent import Agent
-from agno.db.postgres import PostgresDb
+from agno.db.schemas.scheduler import Schedule
+from agno.db.sqlite import SqliteDb
 from agno.eval import Case, EvalSuite
 from agno.os import AgentOS
 from agno.scheduler import ScheduleManager
 from agno.tools.calculator import CalculatorTools
-
-# ---------------------------------------------------------------------------
-# Create Scheduled AgentOS
-# ---------------------------------------------------------------------------
 
 BASE_URL = "http://127.0.0.1:7777"
 DATABASE_URL = os.getenv(
@@ -47,18 +34,21 @@ OBSERVER_TIMEOUT_SECONDS = (
 )
 
 
-def seed_schedule(manager: ScheduleManager) -> str:
+def seed_schedule(manager: ScheduleManager, *, enabled: bool) -> Schedule:
     """Create a fresh schedule whose first due time follows server startup."""
     if manager.list(limit=1):
         raise RuntimeError(
             "This demo needs an empty schedule table. Use a fresh development database."
         )
 
-    seconds_to_next_minute = 60 - (int(time.time()) % 60)
-    if seconds_to_next_minute < 12:
-        time.sleep(seconds_to_next_minute + 1)
+    if enabled:
+        # Leave time for the server to start before the first dispatch.
+        seconds_to_next_minute = 60 - (int(time.time()) % 60)
+        if seconds_to_next_minute < 12:
+            time.sleep(seconds_to_next_minute + 1)
 
-    schedule = manager.create(
+    return manager.create(
+        enabled_on_create=enabled,
         name=SCHEDULE_NAME,
         cron="* * * * *",
         endpoint=f"/eval-suites/{SUITE_ID}/runs",
@@ -66,9 +56,6 @@ def seed_schedule(manager: ScheduleManager) -> str:
         timezone="UTC",
         timeout_seconds=SCHEDULE_TIMEOUT_SECONDS,
     )
-    print(f"Seeded schedule: {schedule.id}")
-    print(f"First due time: {schedule.next_run_at}")
-    return schedule.id
 
 
 def watch_natural_run() -> None:
@@ -91,7 +78,7 @@ def watch_natural_run() -> None:
             None,
         )
         if schedule is None:
-            raise RuntimeError(f"Schedule not found: {SCHEDULE_NAME}")
+            raise RuntimeError("Start schedule_eval_suite.py with --minute first.")
 
         runs_path = f"/schedules/{schedule['id']}/runs"
         initial_response = client.get(runs_path, params={"limit": 100, "page": 1})
@@ -147,21 +134,35 @@ def watch_natural_run() -> None:
     )
 
 
-# ---------------------------------------------------------------------------
-# Run Scheduled AgentOS or Observer
-# ---------------------------------------------------------------------------
+def preview() -> None:
+    with (
+        closing(SqliteDb(db_url="sqlite:///:memory:")) as db,
+        closing(ScheduleManager(db)) as manager,
+    ):
+        schedule = seed_schedule(manager, enabled=False)
+        print("Endpoint:", schedule.endpoint)
+        print("Cron:", schedule.cron, schedule.timezone)
+        print("Enabled", schedule.enabled)
+        print("Runs", len(manager.get_runs(schedule.id)))
 
-if __name__ == "__main__":
-    if "--demo" in sys.argv:
-        watch_natural_run()
-    else:
-        db = PostgresDb(
-            id="scheduler-eval-suite-os-db",
-            db_url=DATABASE_URL,
-            schedules_table="eval_suite_scheduler_schedules",
-            schedule_runs_table="eval_suite_scheduler_runs",
-        )
 
+def serve() -> None:
+    if not os.getenv("OPENAI_API_KEY"):
+        raise SystemExit("Set OPENAI_API_KEY to run the suite every minute.")
+
+    from agno.db.postgres import PostgresDb
+
+    with (
+        closing(
+            PostgresDb(
+                id="scheduler-eval-suite-os-db",
+                db_url=DATABASE_URL,
+                schedules_table="eval_suite_scheduler_schedules",
+                schedule_runs_table="eval_suite_scheduler_runs",
+            )
+        ) as db,
+        closing(ScheduleManager(db)) as manager,
+    ):
         math_tutor = Agent(
             id=AGENT_ID,
             name="Scheduled Math Tutor",
@@ -202,11 +203,32 @@ if __name__ == "__main__":
         )
         app = agent_os.get_app()
 
-        manager = ScheduleManager(db)
-        schedule_id = seed_schedule(manager)
+        schedule = seed_schedule(manager, enabled=True)
+        print("Seeded schedule:", schedule.id)
+        print("First due time:", schedule.next_run_at)
         try:
             agent_os.serve(app=app, host="127.0.0.1", port=7777)
         finally:
-            # A normal shutdown retires only the schedule created above.
-            manager.delete(schedule_id)
-            manager.close()
+            manager.delete(schedule.id)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--minute",
+        action="store_true",
+        help="Run a paid evaluation every minute until stopped.",
+    )
+    mode.add_argument(
+        "--demo",
+        action="store_true",
+        help="Observe the next suite run on the local server.",
+    )
+    args = parser.parse_args()
+    if args.demo:
+        watch_natural_run()
+    elif args.minute:
+        serve()
+    else:
+        preview()

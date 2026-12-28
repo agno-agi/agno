@@ -90,7 +90,7 @@ Stop a server with Ctrl+C before starting another on the same port.
 | `09_serving_workflows` | No key for the input form. `OPENAI_API_KEY` for model calls. | Local workflow server on port 7777 |
 | `10_knowledge` | `OPENAI_API_KEY` | Local SQLite and Chroma |
 | `11_learnings` | No key for `--manual`. `OPENAI_API_KEY` for the agent. | Local SQLite |
-| `12_scheduler` | `OPENAI_API_KEY` | `agno[scheduler]` and `./cookbook/scripts/run_pgvector.sh` |
+| `12_scheduler` | No key for local previews. `OPENAI_API_KEY` for model calls. | SQLite for previews and PostgreSQL for recurring work |
 | `13_observability` | `OPENAI_API_KEY` | Local SQLite and OpenTelemetry. The split trace store also needs a development ClickHouse instance. |
 | `14_mcp` | `OPENAI_API_KEY`; `OS_SECURITY_KEY` for PAT security; provider values for AuthKit OAuth | Local SQLite and an MCP client |
 | `15_a2a` | `OPENAI_API_KEY`; `OPENWEATHER_API_KEY` for the weather specialist | Standalone servers on ports 7779, 7782, and 7783; Node.js, `npx`, and internet access for OpenBNB |

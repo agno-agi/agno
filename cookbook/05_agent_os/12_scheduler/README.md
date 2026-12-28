@@ -1,9 +1,116 @@
-# Scheduler
+# Schedule work in AgentOS
 
-AgentOS can persist cron schedules, claim due work, call an AgentOS endpoint,
-and store each execution attempt. This lesson covers the five ways operators
-usually meet that surface: natural execution, REST, direct Python management,
-an agentic `SchedulerTools` path, and a scheduled eval suite.
+## Preview a schedule locally
+
+Start in an activated environment at the repository root. These two commands use in-memory SQLite. Neither starts a worker or needs a model key.
+
+```bash
+uv pip install -e "libs/agno[os,sqlite,scheduler]" httpx
+python cookbook/05_agent_os/12_scheduler/preview_schedule.py
+python cookbook/05_agent_os/12_scheduler/schedule_eval_suite.py
+```
+
+- [Move a weekday report](preview_schedule.py) from 09:00 to 08:30 London time. Compare the two cron expressions.
+- [Preview an eval schedule](schedule_eval_suite.py). Look for `/eval-suites/nightly-math-quality/runs` with a one-minute interval in UTC.
+
+Both print `Enabled False` and `Runs 0`. The schedules disappear on exit.
+
+## Set up a development database
+
+For the greeting, Python management and recurring evaluation examples, use a **dedicated PostgreSQL database**. The default connection uses port 5532 from [run_pgvector.sh](../../scripts/run_pgvector.sh). To use a different database, set `SCHEDULER_DEMO_DB_URL` for synchronous commands and `SCHEDULER_DEMO_ASYNC_DB_URL` for async management.
+
+```bash
+uv pip install -e "libs/agno[postgres,async-postgres]" openai
+```
+
+Keep the server on `127.0.0.1:7777` private and start only one at a time. Use empty schedule tables. Set `OPENAI_API_KEY` on the server for greetings and eval runs. The `--minute` commands can incur charges every minute until you stop the server with Ctrl+C. Normal shutdown removes the recurring schedule. After an interruption, check for a remaining schedule before starting another worker.
+
+## Trigger one greeting
+
+Start the scheduler with no recurring work. Keep this server running only for the walkthrough.
+
+```bash
+python cookbook/05_agent_os/12_scheduler/run_in_agentos.py
+```
+
+In another terminal, create an on-demand schedule and trigger a single paid greeting.
+
+```bash
+python cookbook/05_agent_os/12_scheduler/rest_api.py
+```
+
+The client omits `cron`, so the poller leaves this schedule idle. Look for one successful run ID and its attempt number. The client removes its schedule and history after the request. Agent session data may remain in PostgreSQL. Stop the server before switching modes.
+
+## Watch a recurring greeting
+
+The following option starts a paid call every minute until you stop the server.
+
+```bash
+python cookbook/05_agent_os/12_scheduler/run_in_agentos.py --minute
+```
+
+In another terminal, wait for the next completed run.
+
+```bash
+python cookbook/05_agent_os/12_scheduler/run_in_agentos.py --demo
+```
+
+Look for the schedule run ID and the underlying agent run ID. The observer ignores earlier runs and waits up to 200 seconds. Stop the server with Ctrl+C. It removes its own minute schedule on normal shutdown.
+
+## Python management
+
+Use a dedicated PostgreSQL database without a scheduler polling it. These commands create temporary schedules and leave the tables in place. No API key is needed.
+
+```bash
+python cookbook/05_agent_os/12_scheduler/manage_with_python.py
+python cookbook/05_agent_os/12_scheduler/manage_with_python.py --async --cron "30 11 * * 1-5"
+```
+
+The first command lists two pages and moves a weekday digest from 07:00 to 08:00 New York time. The second uses the asynchronous driver and moves a new digest to 11:30. Both disable the digest before changing its cron expression, then enable it to compute the next run. Each command uses a fresh owner and deletes only its own IDs, even if you try an invalid cron expression.
+
+## SchedulerTools
+
+Set `OPENAI_API_KEY` to preview a 09:00 UTC team brief with one paid agent run. This example uses temporary SQLite and needs no PostgreSQL or running server. Use the preview dependencies and install `openai`.
+
+```bash
+python cookbook/05_agent_os/12_scheduler/scheduler_tools_agent.py
+```
+
+Look for `0 9 * * * UTC -> /agents/daily-brief/runs`. The model supplies only the cron expression. The tool fixes the name, endpoint and message. Change the requested time and run it again. The old `--demo` command runs the same preview.
+
+Use `--serve` to explore the two agents at `http://127.0.0.1:7777/docs`. Submit a message to `scheduler-tools-agent` and inspect `GET /schedules`. Each request updates the same preview. The separate `daily-brief` agent has no scheduling tools. Model requests can incur charges.
+
+The preview has no dispatcher. Even an enabled row cannot run automatically in this example. The temporary database goes away on exit. Stop the server with Ctrl+C.
+
+## Run the eval suite every minute
+
+Stop the other servers. The following command starts **recurring paid evaluations**. Each run asks a math tutor two questions and checks whether it used the expected calculator tools.
+
+```bash
+python cookbook/05_agent_os/12_scheduler/schedule_eval_suite.py --minute
+```
+
+In a second terminal, wait for the next run and compare the schedule run ID, eval run ID and number of cases that passed.
+
+```bash
+python cookbook/05_agent_os/12_scheduler/schedule_eval_suite.py --demo
+```
+
+Stop the server with Ctrl+C when you have a result. Exiting the observer alone leaves the scheduler running.
+
+The schedule calls `POST /eval-suites/{suite_id}/runs`. The executor starts the
+suite as a background run and polls its eval run: PASS records a `success`
+schedule run, FAIL records `failed` with "N of M cases failed", and a
+cancelled suite run records `cancelled`, which is not retried. The schedule
+run's `run_id` is the eval run id, so the observer reads the suite summary from
+`GET /eval-runs/{run_id}`. On an AgentOS with more than one database, put the
+database on the endpoint, for example `/eval-suites/{suite_id}/runs?db_id=...`
+(and `&table=...`): the executor keeps them on the run and on the poll.
+
+A schedule can also run the suite in its payload with `POST /eval-suites`; it
+runs in the background and is polled the same way. The cases name their agent
+or team in the payload, so only an admin can schedule that endpoint, as for any
+endpoint that is not a run endpoint.
 
 ## Scheduler permissions
 
@@ -68,121 +175,6 @@ FastAPI apps, and on the app returned by `get_app()`. For an endpoint without a 
 apply to the in-process checks. The automatic Task dispatch can also submit
 the Task it is processing to its run endpoint.
 
-## Files
-
-| File | What it teaches |
-|---|---|
-| `run_in_agentos.py` | Serve an idle scheduler or opt into a recurring greeting with `--minute`. |
-| `rest_api.py` | Trigger a single on-demand greeting over HTTP and show its history. |
-| `manage_with_python.py` | Use sync and async `ScheduleManager` APIs, including `page`, `cron`, validation, retry, and timeout settings. |
-| `scheduler_tools_agent.py` | Let an agent create a schedule while preserving a configured default endpoint and payload. |
-| `schedule_eval_suite.py` | Schedule a registered eval suite and read the suite's eval run from the schedule run. |
-
-## Prerequisites
-
-Skip PostgreSQL for the SchedulerTools preview. For the other examples, use a dedicated local PostgreSQL database. They default to the
-development database on port 5532. To use another test database, set
-`SCHEDULER_DEMO_DB_URL` and, for the async Python walkthrough,
-`SCHEDULER_DEMO_ASYNC_DB_URL`. The API examples use loopback port 7777.
-
-Start Postgres and export an OpenAI key:
-
-```bash
-./cookbook/scripts/run_pgvector.sh
-export OPENAI_API_KEY=...
-```
-
-`manage_with_python.py` does not call a model and only needs Postgres.
-The other examples make paid OpenAI calls. Stop each server with Ctrl+C when
-you finish. The minute examples repeat until stopped and remove their own schedule on
-normal shutdown. Use empty schedule tables for the PostgreSQL servers. After an
-interrupted run inspect your development database before restarting.
-
-## Trigger one greeting
-
-Start the scheduler with no recurring work. Keep this server running only for the walkthrough.
-
-```bash
-python cookbook/05_agent_os/12_scheduler/run_in_agentos.py
-```
-
-In another terminal, create an on-demand schedule and trigger a single paid greeting.
-
-```bash
-python cookbook/05_agent_os/12_scheduler/rest_api.py
-```
-
-The client omits `cron`, so the poller leaves this schedule idle. Look for one successful run ID and its attempt number. The client removes its schedule and history after the request. Agent session data may remain in PostgreSQL. Stop the server before switching modes.
-
-## Watch a recurring greeting
-
-The following option starts a paid call every minute until you stop the server.
-
-```bash
-python cookbook/05_agent_os/12_scheduler/run_in_agentos.py --minute
-```
-
-In another terminal, wait for the next completed run.
-
-```bash
-python cookbook/05_agent_os/12_scheduler/run_in_agentos.py --demo
-```
-
-Look for the schedule run ID and the underlying agent run ID. The observer ignores earlier runs and waits up to 200 seconds. Stop the server with Ctrl+C. It removes its own minute schedule on normal shutdown.
-
-## Python management
-
-Use a dedicated PostgreSQL database without a scheduler polling it. These commands create temporary schedules and leave the tables in place. No API key is needed.
-
-```bash
-python cookbook/05_agent_os/12_scheduler/manage_with_python.py
-python cookbook/05_agent_os/12_scheduler/manage_with_python.py --async --cron "30 11 * * 1-5"
-```
-
-The first command lists two pages and moves a weekday digest from 07:00 to 08:00 New York time. The second uses the asynchronous driver and moves a new digest to 11:30. Both disable the digest before changing its cron expression, then enable it to compute the next run. Each command uses a fresh owner and deletes only its own IDs, even if you try an invalid cron expression.
-
-## SchedulerTools
-
-Preview a 09:00 UTC team brief with one paid agent run. This example uses temporary SQLite and needs no PostgreSQL or running server. Install `agno[scheduler]`, `sqlalchemy`, `openai` and `fastapi[standard]`.
-
-```bash
-python cookbook/05_agent_os/12_scheduler/scheduler_tools_agent.py
-```
-
-Look for `0 9 * * * UTC -> /agents/daily-brief/runs`. The model supplies only the cron expression. The tool fixes the name, endpoint and message. Change the requested time and run it again. The old `--demo` command runs the same preview.
-
-Use `--serve` to explore the two agents at `http://127.0.0.1:7777/docs`. Submit a message to `scheduler-tools-agent` and inspect `GET /schedules`. Each request updates the same preview. The separate `daily-brief` agent has no scheduling tools. Model requests can incur charges.
-
-The preview has no dispatcher. Even an enabled row cannot run automatically in this example. The temporary database goes away on exit. Stop the server with Ctrl+C.
-
-## Scheduled eval suites
-
-Stop the other servers, then start the suite example:
-
-```bash
-.venvs/demo/bin/python cookbook/05_agent_os/12_scheduler/schedule_eval_suite.py
-```
-
-In another terminal:
-
-```bash
-.venvs/demo/bin/python cookbook/05_agent_os/12_scheduler/schedule_eval_suite.py --demo
-```
-
-The schedule calls `POST /eval-suites/{suite_id}/runs`. The executor starts the
-suite as a background run and polls its eval run: PASS records a `success`
-schedule run, FAIL records `failed` with "N of M cases failed", and a
-cancelled suite run records `cancelled`, which is not retried. The schedule
-run's `run_id` is the eval run id, so the observer reads the suite summary from
-`GET /eval-runs/{run_id}`. On an AgentOS with more than one database, put the
-database on the endpoint, for example `/eval-suites/{suite_id}/runs?db_id=...`
-(and `&table=...`): the executor keeps them on the run and on the poll.
-
-A schedule can also run the suite in its payload with `POST /eval-suites`; it
-runs in the background and is polled the same way. The cases name their agent
-or team in the payload, so only an admin can schedule that endpoint, as for any
-endpoint that is not a run endpoint.
-
 ## Deployment notes
 
 - `scheduler_base_url` is the URL the in-process executor calls. It defaults to
@@ -199,13 +191,3 @@ endpoint that is not a run endpoint.
   payload. The executor forces scheduled Agent, Team, and Workflow calls to
   `stream=false` and `background=true`, then polls the persisted run until it
   reaches a terminal state.
-
-## Preview a schedule locally
-
-Install `sqlalchemy` and the `scheduler` extra. [preview_schedule.py](preview_schedule.py) creates a disabled schedule in an in-memory SQLite database and changes its weekday start from 9 to 8:30 in London.
-
-```bash
-.venv/bin/python cookbook/05_agent_os/12_scheduler/preview_schedule.py
-```
-
-Look for `Enabled False` and `Runs 0`. The script never starts a worker or calls the agent endpoint.

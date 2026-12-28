@@ -1,5 +1,9 @@
 # Test Log: 12_scheduler
 
+## 28 December 2026 · Preview before starting recurring work
+
+**PASS** The report and evaluation previews showed disabled rows and zero runs without PostgreSQL or a worker. Both interpreters passed sync and async Python management, invalid cron cleanup, simulated on-demand dispatch and recurrence, tool previews and observer checks. Replaced PostgreSQL with temporary SQLite, intercepted server startup and inspected the one-minute evaluation row twice. Verified cleanup after a simulated shutdown, refusal with an existing schedule, and scripted success, failure, missing schedule and timeout responses. No live dispatcher, provider or PostgreSQL service.
+
 ## 28 December 2026 · Local checks
 
 Used temporary storage, loopback or in-process HTTP and scripted provider responses where needed. No live provider calls.

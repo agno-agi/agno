@@ -1,4 +1,4 @@
-"""A preview must not leave a live recurring job when a response is lost."""
+"""Verify that local scheduler previews stay isolated from recurring work."""
 
 import runpy
 import sys
@@ -41,3 +41,27 @@ def test_scheduler_preview_is_disposable(args, monkeypatch, tmp_path):
         runpy.run_path(str(EXAMPLE), run_name="__main__")
     assert len(databases) == 1
     assert not databases[0].exists()
+
+
+@pytest.mark.parametrize("script", ["schedule_eval_suite.py", "preview_schedule.py"])
+def test_local_preview_never_dispatches(script, monkeypatch, tmp_path, capsys):
+    path = EXAMPLE.with_name(script)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setitem(sys.modules, "agno.db.postgres", None)
+    monkeypatch.setenv("OPENAI_API_KEY", "unused")
+    monkeypatch.setattr(AgentOS, "serve", lambda *args, **kwargs: pytest.fail("Started a worker"))
+    monkeypatch.setattr(sys, "argv", [str(path)])
+    runpy.run_path(str(path), run_name="__main__")
+    output = capsys.readouterr().out
+    assert "Enabled False" in output and "Runs 0" in output
+    if script == "schedule_eval_suite.py":
+        assert "/eval-suites/nightly-math-quality/runs" in output
+    assert not list(tmp_path.rglob("*.db"))
+
+
+def test_eval_recurrence_needs_server_key(monkeypatch):
+    path = EXAMPLE.with_name("schedule_eval_suite.py")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setattr(sys, "argv", [str(path), "--minute"])
+    with pytest.raises(SystemExit, match="OPENAI_API_KEY"):
+        runpy.run_path(str(path), run_name="__main__")
