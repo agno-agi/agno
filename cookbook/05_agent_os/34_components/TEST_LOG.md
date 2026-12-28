@@ -1,5 +1,9 @@
 # AgentOS component checks
 
+## 28 December 2026 · SQLite component round trips
+
+**PASS** In both environments each get script reported the missing save first. The agent, team and workflow then loaded after saves of versions 1 and 2. The registry restored eight notebooks, discovered the weather tool and listed explicit tools over HTTP. Claude and Codex configurations reloaded without starting either SDK. No PostgreSQL, sandbox or live model runs.
+
 ## 28 December 2026 · Local checks
 
 Used temporary storage, loopback or in-process HTTP and scripted provider responses where needed. No live provider calls.

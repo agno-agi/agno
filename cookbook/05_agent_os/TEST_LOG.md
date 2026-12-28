@@ -1,5 +1,9 @@
 # AgentOS checks
 
+## 28 December 2026 · Chapter review
+
+**PASS** Checked all 276 Python files against the cookbook pattern, verified guide coverage, local links and referenced scripts, and checked the pinned documentation index. The focused reader, pattern, index, database, remote and compaction tests passed (186). See section logs for offline runtime coverage. Live provider, messaging, frontend and production database behavior requires separate verification.
+
 ## 28 December 2026
 
 **Status:** PASS for the local walkthroughs below. External services and live models were excluded.

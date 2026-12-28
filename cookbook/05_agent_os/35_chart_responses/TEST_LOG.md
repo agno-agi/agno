@@ -1,5 +1,9 @@
 # Test Log — 35_chart_responses
 
+## 28 December 2026 · agentos_platform_dashboard.py startup and --seed
+
+**PASS** In both environments default startup served an empty database without calling a worker. With scripted responses, --seed saved twelve sessions across seven dates and skipped existing activity. A failed worker surfaced its run ID. The dashboard configuration returned HTTP 200. No live model or UI check.
+
 ## 28 December 2026 · Local checks
 
 Used temporary storage, loopback or in-process HTTP and scripted provider responses where needed. No live provider calls.

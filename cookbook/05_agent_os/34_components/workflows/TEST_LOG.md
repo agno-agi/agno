@@ -1,5 +1,9 @@
 # Workflow component checks
 
+## 28 December 2026 · Stored steps and code-defined agents
+
+**PASS** In both environments all eight save scripts completed their previews using fresh SQLite files without provider keys. The registry endpoint included the research agent. No live research, human review or provider calls.
+
 ## 2026-12-24
 
 Use `.venvs/demo/bin/python cookbook/05_agent_os/34_components/workflows/<file>` from the repository root. The offline checks used the demo interpreter and a disposable working directory with network connections blocked and no provider credentials. All nine files imported. Each save script ran twice, restoring versions 1 and 2. The extra checks used the reloaded workflows.

@@ -79,6 +79,7 @@ Stop a server with Ctrl+C before starting another on the same port.
 | `00_quickstart` | `OPENAI_API_KEY` for agent runs | Internet access to `https://docs.agno.com/mcp` |
 | `01_getting_started` | `OPENAI_API_KEY` | Local SQLite and Chroma |
 | `02_databases/basic.py` | `OPENAI_API_KEY` for agent runs | Local SQLite |
+| [Session media](./02_databases/) | `OPENAI_API_KEY` for agent runs | Local files by default. Use `--s3` only with a disposable prefix. |
 | `02_databases/postgres.py` | `OPENAI_API_KEY`; optional `AGENTOS_USE_ASYNC_POSTGRES=true` | `./cookbook/scripts/run_pgvector.sh` |
 | `02_databases/surreal.py` | `OPENAI_API_KEY`; optional `SURREALDB_*` overrides | `agno[surrealdb]` and `./cookbook/scripts/run_surrealdb.sh` |
 | `03_python_client` | `OPENAI_API_KEY`; optional `OS_SECURITY_KEY` | In-folder server on port 7778 |
@@ -90,7 +91,7 @@ Stop a server with Ctrl+C before starting another on the same port.
 | `09_serving_workflows` | No key for the input form. `OPENAI_API_KEY` for model calls. | Local workflow server on port 7777 |
 | `10_knowledge` | `OPENAI_API_KEY` | Local SQLite and Chroma |
 | `11_learnings` | No key for `--manual`. `OPENAI_API_KEY` for the agent. | Local SQLite |
-| `12_scheduler` | No key for local previews. `OPENAI_API_KEY` for model calls. | SQLite for previews and PostgreSQL for recurring work |
+| `12_scheduler` | No key for local previews. `--minute` can bill every minute until stopped. | SQLite for previews and PostgreSQL for recurring work |
 | `13_observability` | No key for `filtering.py --request`. Set `OPENAI_API_KEY` for model calls. | Local SQLite and OpenTelemetry. The split trace store also needs a development ClickHouse instance. |
 | `14_mcp` | `OPENAI_API_KEY`; `OS_SECURITY_KEY` for PAT security; provider values for AuthKit OAuth | Local SQLite and an MCP client |
 | `15_a2a` | `OPENAI_API_KEY`; `OPENWEATHER_API_KEY` for the weather specialist | Standalone servers on ports 7779, 7782, and 7783; Node.js, `npx`, and internet access for OpenBNB |
@@ -98,22 +99,22 @@ Stop a server with Ctrl+C before starting another on the same port.
 | `17_slack` | Slack bot tokens and signing secrets; provider keys used by each served entity | Slack app configuration and a public HTTPS callback; construction smoke is valid without a live workspace |
 | `18_telegram` | Bot tokens, `TELEGRAM_WEBHOOK_SECRET_TOKEN` and provider keys | `agno[telegram]` and a public HTTPS callback; construction smoke is valid without live bots |
 | `19_whatsapp` | Meta access, phone-number, verify-token, and app-secret values; provider keys used by each served entity | A Meta app and public HTTPS callback; construction smoke is valid without live phone numbers |
-| `20_remote` | `OPENAI_API_KEY`; `GOOGLE_API_KEY` for ADK; `OS_SECURITY_KEY` for the auth example | AgentOS on 7780, Agno A2A on 7781, Google ADK on 8001, and gateway on 7777 |
-| `21_factories` | `OPENAI_API_KEY`, optional `FACTORY_DEMO_DATABASE_URL` for `durable_queue.py` | SQLite or PostgreSQL for the durable queue |
+| `20_remote` | Use `remote_agent.py --describe` without a model key. Set `OPENAI_API_KEY` for model calls, `GOOGLE_API_KEY` for ADK and `OS_SECURITY_KEY` for auth. | AgentOS on 7780, Agno A2A on 7781, Google ADK on 8001 and gateway on 7777 |
+| `21_factories` | No key for `agent_factory.py --preview mira`. Set `OPENAI_API_KEY` for model calls. | SQLite or PostgreSQL via `FACTORY_DEMO_DATABASE_URL` for the durable queue |
 | `22_studio` | `OPENAI_API_KEY`; `ANTHROPIC_API_KEY` for Claude-backed runs | Local synchronous SQLite for Registry and components CRUD |
 | `23_skills` | `OPENAI_API_KEY` | Local sample-skill files with executable Python scripts |
-| `24_showcase` | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `OS_SECURITY_KEY` | `./cookbook/scripts/run_pgvector.sh`, internet access, and tracing |
-| `25_agentos_tools` | `OPENAI_API_KEY` | Local SQLite with tracing enabled |
+| `24_showcase` | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `OS_SECURITY_KEY` | PostgreSQL with pgvector. `--prepare` indexes content and runs a paid evaluation. |
+| `25_agentos_tools` | No key for `--report`. Set `OPENAI_API_KEY` to generate activity. | Local SQLite with tracing enabled |
 | `26_authorization` | None for the terminal examples, a temporary JWT key for the API exercises | Disposable SQLite and local issuers. See the [server commands](./26_authorization/README.md). |
 | `27_public_pages` | `OPENAI_API_KEY` and `PAGE_DEMO_SYNC_TOKEN` for the protected workflow | A dedicated pgvector database and a public HTTPS page index |
-| `28_compaction` | `OPENAI_API_KEY` | `./cookbook/scripts/run_pgvector.sh`; AgentOS on 7777 for the REST script |
+| `28_compaction` | `OPENAI_API_KEY` | SQLite by default, optional PostgreSQL via `COMPACTION_DB_URL`. AgentOS on 7777 for REST. |
 | `29_filesystem` | No key for browsing local files | SQLite for the shared store, PostgreSQL for production examples |
-| `30_background_tasks` | `OPENAI_API_KEY` for the durable agent | A dedicated PostgreSQL database for the queue |
+| `30_background_tasks` | `OPENAI_API_KEY` and `DATABASE_URL` for the durable agent | An empty, dedicated PostgreSQL database for the queue |
 | `31_session_filters` | None | In-memory SQLite and a local server on port 7779 |
-| `32_github` | `GITHUB_WEBHOOK_SECRET`, `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY_PATH`, `GITHUB_REPOSITORY` for serving; none for `--check` | A GitHub App installed on the repository and ngrok; `--check` needs neither |
+| `32_github` | Use a temporary webhook secret and a fictional repository for [local delivery](./32_github/#try-a-local-delivery). | curl and OpenSSL locally. GitHub App credentials and a tunnel for live read-back. |
 | `33_msteams` | Microsoft app IDs, passwords, and tenant IDs; provider keys used by each served entity | `agno[msteams]`, a Teams bot (Azure Bot or Teams Developer Portal), and a public HTTPS callback; live checks need a Teams tenant |
 | `34_components` | `OPENAI_API_KEY` for model runs, `JWT_VERIFICATION_KEY` for user isolation | Local SQLite, PostgreSQL for the PgVector demo and optional sandbox configuration |
-| `35_chart_responses` | `OPENAI_API_KEY` for model runs | Local SQLite and Agno OS to view interactive charts |
+| `35_chart_responses` | `OPENAI_API_KEY` for model runs. The optional dashboard `--seed` runs twelve prompts. | Local SQLite and Agno OS to view interactive charts |
 
 ## One agent, several interfaces
 

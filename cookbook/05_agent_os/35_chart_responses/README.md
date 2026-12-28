@@ -23,9 +23,10 @@ Supported chart types: `bar`, `line`, `area`, `pie`, `bar-horizontal`,
 ## Prerequisites
 
 ```bash
-./scripts/demo_setup.sh
-export OPENAI_API_KEY=...
+uv pip install -e 'libs/agno[os,sqlite]' openai
 ```
+
+Set `OPENAI_API_KEY` before starting the server to send prompts or seed the dashboard. You can inspect [the server configuration](http://127.0.0.1:7777/config) without sending a prompt.
 
 ## Run
 
@@ -33,9 +34,9 @@ Run one server at a time on port 7777. Stop it with Ctrl+C. Model calls can incu
 pick a quick prompt, or send one of the prompts listed below.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/35_chart_responses/agentos_chart_responses.py
-.venvs/demo/bin/python cookbook/05_agent_os/35_chart_responses/agentos_chart_team.py
-.venvs/demo/bin/python cookbook/05_agent_os/35_chart_responses/agentos_platform_dashboard.py
+python cookbook/05_agent_os/35_chart_responses/agentos_chart_responses.py
+python cookbook/05_agent_os/35_chart_responses/agentos_chart_team.py
+python cookbook/05_agent_os/35_chart_responses/agentos_platform_dashboard.py
 ```
 
 ### agentos_chart_responses.py
@@ -60,15 +61,23 @@ Try: "Review the last 30 days of usage and cost."
 
 ### agentos_platform_dashboard.py
 
-On first script execution against an empty database, three worker agents on different models and tools run twelve
-prompts for three users, and their sessions are backdated across the last seven
-days. The Platform Dashboard agent then reads the deployment's own metrics with
+By default the dashboard uses existing activity. To populate an empty
+database, stop the server and start it with `--seed` before the first chat.
+This sends **twelve billable prompts** to OpenAI and can trigger extra model
+calls for tool use.
+
+```bash
+python cookbook/05_agent_os/35_chart_responses/agentos_platform_dashboard.py --seed
+```
+
+Three workers run prompts for three users. The script backdates their
+sessions across the last seven days. The Platform Dashboard agent then reads the deployment's own metrics with
 `AgentOSTools` and charts them with `ChartTools`: tokens per day, model mix,
 runs and latency per agent, and tool usage. The instructions require a data
 fetch before every chart and map data shapes to chart types. Check the chart against the returned metrics.
 
 Only the dashboard agent is served. The workers are plain agents used for
-seeding; tracing is process-wide, so their runs are recorded without being
+seeding. Process-wide tracing records their runs without them being
 registered. Seeding is skipped when the database already has sessions. Sessions and traces persist under `35_chart_responses/tmp/agentos_platform_dashboard.db`. A failed worker stops seeding and any earlier sessions remain. Running `uvicorn agentos_platform_dashboard:app --app-dir cookbook/05_agent_os/35_chart_responses --port 7777` with your environment active serves the dashboard without seeding. Use a local test database and keep the server private.
 
 Try: "Chart token usage by day and the model mix."

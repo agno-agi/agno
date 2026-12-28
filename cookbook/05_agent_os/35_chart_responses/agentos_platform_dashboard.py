@@ -1,10 +1,10 @@
 """Ask the dashboard to chart daily token usage and the model mix.
 
-Running this file against an empty database makes twelve worker runs. Serving
-the ASGI app directly uses existing activity without making seed requests.
+Add --seed to run twelve worker prompts against an empty database.
 """
 
 import time
+from argparse import ArgumentParser
 from functools import cache
 from pathlib import Path
 from uuid import uuid4
@@ -189,6 +189,15 @@ def seed_activity() -> None:
 
 
 if __name__ == "__main__":
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--seed",
+        action="store_true",
+        help="Generate a week of activity with twelve billable OpenAI runs.",
+    )
+    args = parser.parse_args()
+
     agent_os = build_agent_os()
-    seed_activity()
+    if args.seed:
+        seed_activity()
     agent_os.serve(app=agent_os.get_app(), host="127.0.0.1", port=7777)

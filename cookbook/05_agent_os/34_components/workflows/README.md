@@ -1,9 +1,9 @@
 # Save and restore workflow steps
 
-Each save example writes to its own SQLite file under `tmp/`, reloads that exact version and prints the restored steps. Reruns add versions. Use the demo environment from the repository root.
+Each save example writes to its own SQLite file under `tmp/`, reloads that exact version and prints the restored steps. Reruns add versions. Activate the [demo environment](../../../../scripts/demo_setup.sh) from the repository root.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/34_components/workflows/save_custom_steps.py
+python cookbook/05_agent_os/34_components/workflows/save_custom_steps.py
 ```
 
 Look for `[TRANSFORMED] Release notes [END]`. The registry supplies the executor by name after loading. Change the example text in the preview and rerun it. The saved version number should increase.
@@ -33,7 +33,7 @@ Run these scripts without arguments to inspect the restored configuration. To tr
 [Serve two code-defined agents](registry_agents_in_workflow.py) on localhost. Start only one AgentOS server at a time.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/34_components/workflows/registry_agents_in_workflow.py
+python cookbook/05_agent_os/34_components/workflows/registry_agents_in_workflow.py
 ```
 
 Open [the agent registry](http://localhost:7777/registry?resource_type=agent) and look for `research-agent` and `writer-agent`. Keep these IDs stable across restarts. An unpinned workflow step resolves its agent from the registry first. A step pinned to a saved version checks the database first. Stop the server with Ctrl+C.
