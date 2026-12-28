@@ -203,9 +203,11 @@ def get_json_schema(
 ) -> Dict[str, Any]:
     """Build a JSON schema for a function's parameters.
 
-    Optional parameters are unwrapped to the non-None type's schema for both
-    ``typing.Optional[T]`` and PEP 604 ``T | None``. When ``strict`` is true,
-    the object schema sets ``additionalProperties`` to false.
+    Top-level optional parameters are unwrapped to the non-None type's schema
+    for ``typing.Optional[T]``, PEP 604 ``T | None``, and ``Annotated``
+    wrappers of either. Nested optionals (for example ``list[int | None]``)
+    keep their ``anyOf`` branch with ``null``. When ``strict`` is true, the
+    object schema sets ``additionalProperties`` to false.
     """
     json_schema: Dict[str, Any] = {
         "type": "object",
@@ -221,9 +223,16 @@ def get_json_schema(
             continue
 
         try:
-            # Check if type is Optional (typing.Union or PEP 604 UnionType with NoneType)
+            # Unwrap Annotated[T, ...] first so Annotated[int | None, ...] and
+            # Annotated[Optional[int], ...] also go through the optional path.
             type_origin = get_origin(type_hint)
             type_args = get_args(type_hint)
+            if type_origin is Annotated and type_args:
+                type_hint = type_args[0]
+                type_origin = get_origin(type_hint)
+                type_args = get_args(type_hint)
+
+            # Check if type is Optional (typing.Union or PEP 604 UnionType with NoneType)
             is_optional = (
                 is_origin_union_type(type_origin)
                 and len(type_args) == 2

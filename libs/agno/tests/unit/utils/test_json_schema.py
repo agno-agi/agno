@@ -353,6 +353,30 @@ def test_get_json_schema_multi_member_union_with_none_stays_anyof():
     assert {branch["type"] for branch in branches} == {"integer", "string", "null"}
 
 
+def test_get_json_schema_annotated_optional_unwraps_like_optional():
+    """Annotated-wrapped optionals must unwrap like the plain spellings."""
+    schema = get_json_schema(
+        {
+            "pep604": Annotated[int | None, "PEP 604 optional"],
+            "typing": Annotated[Optional[int], "typing optional"],
+            "plain": int | None,
+        }
+    )
+
+    assert schema["properties"]["pep604"] == {"type": "integer"}
+    assert schema["properties"]["typing"] == {"type": "integer"}
+    assert schema["properties"]["plain"] == {"type": "integer"}
+
+
+def test_get_json_schema_nested_optional_keeps_anyof():
+    """Nested optionals stay nullable; only top-level optionals are unwrapped."""
+    schema = get_json_schema({"values": list[int | None]})
+
+    items = schema["properties"]["values"]["items"]
+    branches = items["anyOf"]
+    assert {branch["type"] for branch in branches} == {"integer", "null"}
+
+
 # Test cases for nested structures
 def test_get_json_schema_with_nested_pydantic_models():
     type_hints = {"user_profile": UserProfileModel}
