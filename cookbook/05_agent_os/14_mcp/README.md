@@ -402,7 +402,7 @@ task id from `run_agent`, `run_team` or `run_workflow` (or a component's own too
 | `tools/call` asking for a task | Checks the caller, starts a background run, returns its task id |
 | `tasks/get` | Reports the stored run: `working`, `completed` with the result, `failed`, `cancelled`, or `input_required` with its questions |
 | `tasks/update` | Applies the answers and continues the run |
-| `tasks/cancel` | Cancels the run; a finished task keeps its final status |
+| `tasks/cancel` | Cancels a working run; a finished task keeps its final status, and a paused one stays paused (see below) |
 
 ```python
 agent_os = AgentOS(agents=[agent], db=db, mcp=MCPConfig(default_tools=True, enable_tasks=True))
@@ -445,16 +445,19 @@ AGENTOS_MCP_URL=http://localhost:7778/mcp .venvs/demo/bin/python cookbook/05_age
   ticket, so a repeated or concurrent answer continues the run once on any worker. Without
   one, a worker continues the run once: a repeated answer waits for the first, and the task
   reports `working` meanwhile; answers on two workers at the same moment can both continue
-  it. A declined or dismissed question is declined, not asked again. A pause the task cannot
-  ask about (an admin approval, an external tool result) keeps the task `working`, naming
-  the run for `continue_run`; once the run is continued, the task completes with its result.
+  it. A declined or dismissed question is declined: an agent's or team's call is rejected and
+  the run goes on. A pause the task cannot ask about (an admin approval, an external tool
+  result) keeps the task `working`, naming the run for `continue_run`; once the run is
+  continued, the task completes with its result.
 - A workflow step's form or route pick has no decline of its own: declining it leaves the run
-  paused, and the task reports `working`, naming the run for `continue_run`, instead of asking
-  again. The worker remembers the decline in memory only, by run and pause, and never writes it
-  to the run, so a continue on another worker is never overwritten. A poll served by another
-  worker, or one after a restart, asks the question once more.
+  paused, and every worker asks the question again, so `tasks/get` reports `input_required`
+  until it is answered, through `tasks/update` or `continue_run`.
 - A cancel is cooperative: the run stops at its next checkpoint, such as the end of the
   current model call, and `tasks/get` says `working` until it has.
+- A paused run is not cancelled yet: `tasks/cancel` returns without an error, but the run stays
+  `PAUSED` and the task keeps its status (`input_required`, or `working` for a pause it cannot
+  ask about). Answer it, or continue it, to end the task. REST and `cancel_run` behave the same
+  on a paused run.
 - Agents, teams and workflows, and only those with a database. A client that does not ask for a
   task, or a component without a database, gets the ordinary blocking call. A team's task asks
   about its members' pauses too, each question naming the member, and a workflow's task about
