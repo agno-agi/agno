@@ -2,46 +2,15 @@
 
 import asyncio
 import os
-import re
 import sys
 from pathlib import Path
 
+from _calendar_link import answer_link
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.run.requirement import RunRequirement
 from agno.team import Team
 from agno.tools.mcp import MCPTools
 from mcp import StdioServerParameters
-
-
-def ask_continue(url: str) -> bool:
-    """Show only this demo server's local page. Let the user open it."""
-    port = int(os.getenv("LINK_SERVER_PORT", "8765"))
-    if not re.fullmatch(
-        rf"http://127\.0\.0\.1:{port}/connect\?token=[A-Za-z0-9_-]+", url
-    ):
-        print("Declined an unexpected calendar link.")
-        return False
-
-    print(f"Open {url} and press Connect.")
-    while True:
-        choice = input("Type 'continue' when done, or 'decline': ").strip().lower()
-        if choice in ("continue", "decline"):
-            return choice == "continue"
-
-
-def answer(requirement: RunRequirement) -> None:
-    call = requirement.tool_execution
-    if not requirement.needs_url_action or not call or not call.url_requests:
-        raise RuntimeError("Expected a calendar link.")
-
-    for link in call.url_requests:
-        print(link["message"])
-        if not ask_continue(link["url"]):
-            requirement.reject()
-            return
-    # The server checks whether Connect was pressed. It can ask again.
-    requirement.confirm()
 
 
 async def main() -> None:
@@ -83,7 +52,7 @@ Let the member's tool ask for details and relay its result.""",
         while response.is_paused:
             for requirement in response.active_requirements:
                 print(f"{requirement.member_agent_name or team.name} asks:")
-                answer(requirement)
+                answer_link(requirement)
             response = await team.acontinue_run(
                 run_id=response.run_id,
                 session_id=response.session_id,

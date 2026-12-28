@@ -5,37 +5,12 @@ import os
 import sys
 from pathlib import Path
 
+from _booking import ask_for_booking
 from agno.agent import Agent
 from agno.run.agent import RunOutput
 from agno.tools.mcp import MCPTools
 from agno.workflow import Step, Workflow
-from fastmcp.client.elicitation import ElicitResult
 from mcp import StdioServerParameters
-from mcp_types import ElicitRequestFormParams
-
-
-def ask_user(message, response_type, params, context):
-    """Return booking details or an explicit refusal while the call is open."""
-    if not isinstance(params, ElicitRequestFormParams):
-        return ElicitResult(action="decline")
-
-    print(message)
-    answers = {}
-    for field, spec in params.requested_schema.get("properties", {}).items():
-        while True:
-            value = input(f"{field} (blank to decline, 'cancel' to cancel): ").strip()
-            if not value:
-                return ElicitResult(action="decline")
-            if value.lower() == "cancel":
-                return ElicitResult(action="cancel")
-            if spec.get("type") != "integer":
-                answers[field] = value
-                break
-            if value.isdecimal() and int(value) > 0:
-                answers[field] = int(value)
-                break
-            print("Enter a positive whole number.")
-    return answers
 
 
 async def main() -> None:
@@ -48,7 +23,7 @@ async def main() -> None:
         server_params=server,
         include_tools=["book_table"],
         protocol_mode="legacy",
-        elicitation_handler=ask_user,
+        elicitation_handler=ask_for_booking,
         # Allow time for a person to answer in the terminal.
         timeout_seconds=300,
     ) as tools:

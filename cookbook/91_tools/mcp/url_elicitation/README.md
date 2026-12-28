@@ -5,15 +5,15 @@ The [local server](link_server.py) asks you to finish one step on a web page. Pr
 Run one client at a time from the repository root in a virtual environment with `OPENAI_API_KEY` set. The Python client starts the server over stdio. Model calls can incur charges.
 
 ```bash
-uv pip install "agno[mcp]" openai
-python cookbook/91_tools/mcp/elicitation/url_mode/link_run.py
+uv pip install "agno[mcp,sqlite]" openai
+python cookbook/91_tools/mcp/url_elicitation/link_run.py
 ```
 
 1. At the first prompt, type `continue` before opening the page. The server sees that the sign-in is incomplete and asks again.
 2. Open the printed link yourself. It uses `http://127.0.0.1:8765/connect` and a temporary token. Press **Connect**, return to the terminal and type `continue`. Look for the calendar connection confirmation.
 3. On another run, type `decline` to skip the sign-in. The server should report that the user declined.
 
-Keep the client running while using the page. Set `LINK_SERVER_PORT` to an unused local port such as `9876` before running if port 8765 is busy. The client passes the port to its child server. It displays only this demo’s loopback link format and never launches a browser. Keep the token private. Paused runs store link details in separate SQLite files under `tmp/` in your working directory. The server forgets its tokens when it stops.
+Keep the client running while using the page. Set `LINK_SERVER_PORT` to an unused local port such as `9876` before running if port 8765 is busy. The client passes the port to its child server. The [shared link handler](_calendar_link.py) displays only this demo’s loopback link format and never launches a browser. Keep the token private. Paused runs store link details in separate SQLite files under `tmp/` in your working directory. The server forgets its tokens when it stops.
 
 ## Choose how to reply
 
@@ -31,4 +31,4 @@ Substitute a filename in the command above. The team delegates to the Calendar A
 
 Both versions use `protocol_mode="auto"` and a server that supports the 2026-07-28 protocol. A legacy server’s `-32042` URL error cannot trigger this flow. A round can contain several links in one requirement. A mixed form and link in the same round or a non-HTTP(S) link causes an error. A link followed by a separate form works.
 
-For forms, validation and request-state expiry, see the [elicitation guide](../README.md).
+For forms, validation and request-state expiry, see the [elicitation guide](../elicitation/README.md).

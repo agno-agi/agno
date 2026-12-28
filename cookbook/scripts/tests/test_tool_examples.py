@@ -92,3 +92,33 @@ def test_customer_hooks(use_async, operation, customer):
         assert json.loads(outcome.result) == {"customer_id": "456", "plan": "Basic"}
     else:
         assert outcome.result == "Preview only. No data changed for 456."
+
+
+def test_trip_forms_request_a_city_and_positive_nights():
+    pytest.importorskip("fastmcp")
+    from types import SimpleNamespace
+
+    server = runpy.run_path(str(TOOLS / "mcp/elicitation/pause_server.py"))
+    plan_trip = server["plan_trip"]
+    context = SimpleNamespace(request_state=None, input_responses={})
+    departure = asyncio.run(plan_trip("Lisbon", context))
+    form = departure.input_requests["origin"].params.requested_schema
+    assert form["properties"]["city"]["minLength"] == 1
+
+    context.request_state = departure.request_state
+    context.input_responses = {
+        "origin": SimpleNamespace(action="accept", content={"city": "Madrid"})
+    }
+    stay = asyncio.run(plan_trip("Lisbon", context))
+    form = stay.input_requests["stay"].params.requested_schema
+    assert form["properties"]["nights"]["minimum"] == 1
+
+    context.request_state = stay.request_state
+    context.input_responses = {
+        "stay": SimpleNamespace(action="accept", content={"nights": 3})
+    }
+    assert asyncio.run(plan_trip("Lisbon", context)) == (
+        "Planned 3 nights in Lisbon, flying from Madrid."
+    )
+    context.input_responses = {"stay": SimpleNamespace(action="decline")}
+    assert "declined" in asyncio.run(plan_trip("Lisbon", context))

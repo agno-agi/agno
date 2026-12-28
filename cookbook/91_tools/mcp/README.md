@@ -128,7 +128,7 @@ Read a video title and duration or check the status of an existing metadata job.
 
 ### Elicitation (`elicitation/`)
 
-See [elicitation](elicitation/README.md) for console answers and AgentOS forms. A local server's `book_table` tool asks for a party size and time, and the `elicitation_handler` passed to `MCPTools` answers on the console, or declines.
+See [elicitation](elicitation/README.md) for console answers and AgentOS forms. Try [URL elicitation](url_elicitation/) to finish a step on a local page. A local server's `book_table` tool asks for a party size and time, and the `elicitation_handler` passed to `MCPTools` answers on the console, or declines.
 
 ### Tasks (`tasks/`)
 

@@ -5,7 +5,7 @@ A restaurant tool asks for a party size and a time while its call stays open. A 
 Use a virtual environment with `OPENAI_API_KEY` set. Run from the repository root. Each client starts its sibling Python server over stdio and closes the connection when it finishes. No reservation or travel service is involved. Model calls can incur charges, and answers can appear in model input and saved runs.
 
 ```bash
-uv pip install "agno[mcp]" openai
+uv pip install "agno[mcp,sqlite]" openai
 python cookbook/91_tools/mcp/elicitation/agent.py
 ```
 
@@ -15,7 +15,7 @@ Enter `3` and `19:00`. Look for a table for three at Luigi’s. Try a blank answ
 python cookbook/91_tools/mcp/elicitation/pause_run.py
 ```
 
-Enter `Madrid` and `3`. Look for three nights in Lisbon with a flight from Madrid. Try `2.5` to see why the second question repeats. Type `decline` at either prompt to stop planning.
+Enter `Madrid` and `3`. Look for three nights in Lisbon with a flight from Madrid. Try an empty city, then enter `Madrid`. Try `0` or `2.5` for nights. Each form repeats until it has a nonempty city or a positive whole number. Type `decline` at either prompt to stop planning.
 
 ## Compare the same interaction across runs
 
@@ -28,11 +28,11 @@ Replace the filename in the command above. In the team examples, the member owns
 | Workflow step’s agent | [workflow_agent.py](workflow_agent.py) | [workflow_pause_run.py](workflow_pause_run.py) |
 | Workflow step’s team member | — | [workflow_team_pause_run.py](workflow_team_pause_run.py) |
 
-For a tool that asks the user to visit a local page, try [URL elicitation](url_mode/README.md).
+For a tool that asks the user to visit a local page, try [URL elicitation](../url_elicitation/README.md).
 
 ## Answer during the call
 
-[server.py](server.py) calls `ctx.elicit()` on the legacy protocol. The client passes `elicitation_handler=ask_user` to `MCPTools`. The handler receives `message`, `response_type`, `params` and FastMCP’s `context`. Check for `ElicitRequestFormParams` before reading `requested_schema`. A URL request has no form.
+[server.py](server.py) calls `ctx.elicit()` on the legacy protocol. The client passes [the booking callback](_booking.py) to `MCPTools` as `elicitation_handler=ask_for_booking`. The handler receives `message`, `response_type`, `params` and FastMCP’s `context`. Check for `ElicitRequestFormParams` before reading `requested_schema`. A URL request has no form.
 
 - Return a dictionary or an instance of `response_type` to accept.
 - Return `ElicitResult(action="decline")` or `ElicitResult(action="cancel")` to refuse. The server chooses how to respond.
@@ -44,7 +44,7 @@ A handler can accept an optional fifth, keyword-compatible `run_context=None` pa
 
 ## Pause and continue
 
-[pause_server.py](pause_server.py) returns an `InputRequiredResult` on the 2026-07-28 protocol. With `pause_on_elicitation=True`, Agno uses `protocol_mode="auto"`. It pauses the run with a user input requirement and saves the request state. The terminal examples use separate SQLite files under `tmp/` in your working directory.
+[pause_server.py](pause_server.py) returns an `InputRequiredResult` on the 2026-07-28 protocol. With `pause_on_elicitation=True`, Agno uses `protocol_mode="auto"`. It pauses the run with a user input requirement and saves the request state. The [terminal form handler](_trip_form.py) collects one round of answers at a time. The examples use separate SQLite files under `tmp/` in your working directory.
 
 1. Inspect each active requirement. A workflow nests the executor’s questions in `step_requirements`. A team records which member asked.
 2. Pass answers to `provide_user_input()`, or call `reject()` to decline every question in the current round. A REST client can send `"confirmation": false`.

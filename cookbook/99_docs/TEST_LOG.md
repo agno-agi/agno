@@ -1,5 +1,9 @@
 # Documentation guide runs
 
+## 28 December 2026 · URL elicitation
+
+**PASS** The pinned index check passed with six exact moves to [URL elicitation](../91_tools/mcp/url_elicitation/) and updated links on the MCP overview.
+
 ## 28 December 2026 · Toolkit hooks
 
 **PASS** The pinned documentation check resolved all four toolkit-hook pages to the two updated examples, including both former nested filenames.

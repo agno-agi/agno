@@ -1,5 +1,9 @@
 # Test Log
 
+## 28 December 2026 · [Booking](_booking.py) and [trip](_trip_form.py) forms
+
+**PASS** Replayed all seven console clients from the [guide](README.md) with scripted model replies, in-memory MCP servers and temporary SQLite files in development and demo Python. A blank city, fractional nights, zero and a negative stay all repeated the question. A corrected answer kept the departure city. Declining either form ended the trip. Also ran nine sessions across the three AgentOS apps through an in-process test client in each interpreter. No live bookings or model calls.
+
 ### agent.py
 
 **Status:** PASS

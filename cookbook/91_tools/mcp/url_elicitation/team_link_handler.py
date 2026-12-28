@@ -2,40 +2,14 @@
 
 import asyncio
 import os
-import re
 import sys
 from pathlib import Path
 
+from _calendar_link import confirm_link
 from agno.agent import Agent
 from agno.team import Team
 from agno.tools.mcp import MCPTools
-from fastmcp.client.elicitation import ElicitResult
 from mcp import StdioServerParameters
-from mcp_types import ElicitRequestURLParams
-
-
-def ask_continue(url: str) -> bool:
-    """Show only this demo server's local page. Let the user open it."""
-    port = int(os.getenv("LINK_SERVER_PORT", "8765"))
-    if not re.fullmatch(
-        rf"http://127\.0\.0\.1:{port}/connect\?token=[A-Za-z0-9_-]+", url
-    ):
-        print("Declined an unexpected calendar link.")
-        return False
-
-    print(f"Open {url} and press Connect.")
-    while True:
-        choice = input("Type 'continue' when done, or 'decline': ").strip().lower()
-        if choice in ("continue", "decline"):
-            return choice == "continue"
-
-
-def open_link(message, response_type, params, context):
-    """Return a decision to the server without pausing the run."""
-    if not isinstance(params, ElicitRequestURLParams):
-        return ElicitResult(action="decline")
-    print(message)
-    return ElicitResult(action="accept" if ask_continue(str(params.url)) else "decline")
 
 
 async def main() -> None:
@@ -49,7 +23,7 @@ async def main() -> None:
         server_params=server,
         include_tools=["connect_calendar"],
         protocol_mode="auto",
-        elicitation_handler=open_link,
+        elicitation_handler=confirm_link,
         # Allow time for a person to answer in the terminal.
         timeout_seconds=300,
     ) as tools:

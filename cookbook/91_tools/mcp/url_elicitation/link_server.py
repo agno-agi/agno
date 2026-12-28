@@ -1,18 +1,4 @@
-"""
-Link Server
-=============================
-
-A local MCP server whose tool asks the user to finish a step on a web page.
-
-On the 2026-07-28 protocol a tool can ask for a link to be opened instead of a
-form (URL elicitation): sign-in, payment, or anything the client must not see.
-The client replies accept or decline and calls the tool again.
-
-The server, not the client, decides whether the step is done. This one serves
-its own sign-in page on http://127.0.0.1:8765 (LINK_SERVER_PORT to change it)
-and reports the calendar connected only once that page was submitted. A reply
-of accept before then asks the user again.
-"""
+"""Serve a local calendar connection page and check the result inside an MCP tool."""
 
 import html
 import os
@@ -32,16 +18,12 @@ completed: set = set()
 
 mcp = FastMCP("calendar")
 
-# ---------------------------------------------------------------------------
-# Sign-in Page
-# ---------------------------------------------------------------------------
-
 
 class SignInPage(BaseHTTPRequestHandler):
-    """GET shows the sign-in page; POST completes the sign-in for its token."""
+    """Show a local form on GET and record its completion on POST."""
 
     def _token(self) -> str:
-        """The request's sign-in token, or "" when the path or token is not one this server issued."""
+        """Return an issued token for the connection page or an empty string."""
         url = urlparse(self.path)
         token = parse_qs(url.query).get("token", [""])[0]
         return token if url.path == "/connect" and token in issued else ""
@@ -87,11 +69,6 @@ def serve_sign_in_page() -> None:
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
 
-# ---------------------------------------------------------------------------
-# Tools
-# ---------------------------------------------------------------------------
-
-
 def ask_to_sign_in(token: str, message: str) -> InputRequiredResult:
     sign_in = ElicitRequestURLParams(
         message=message,
@@ -123,11 +100,6 @@ async def connect_calendar(ctx: Context):
     return "Calendar connected."
 
 
-# ---------------------------------------------------------------------------
-# Run Server
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
     serve_sign_in_page()
-    # The banner goes to stderr, which the agent's terminal shares
-    mcp.run(show_banner=False)
+    mcp.run(transport="stdio", show_banner=False)

@@ -5,26 +5,11 @@ import os
 import sys
 from pathlib import Path
 
+from _quarter import ask_for_quarter
 from agno.agent import Agent
 from agno.team import Team
 from agno.tools.mcp import MCPTools
-from fastmcp.client.elicitation import ElicitResult
 from mcp import StdioServerParameters
-from mcp_types import ElicitRequestFormParams
-
-
-def ask_user(message, response_type, params, context):
-    """Accept a quarter or decline the request."""
-    if not isinstance(params, ElicitRequestFormParams):
-        return ElicitResult(action="decline")
-    print(message)
-    while True:
-        quarter = input("Q1, Q2, Q3 or Q4 (Enter to decline): ").strip().upper()
-        if not quarter:
-            return ElicitResult(action="decline")
-        if quarter in {"Q1", "Q2", "Q3", "Q4"}:
-            return {"quarter": quarter}
-        print("Choose a quarter from Q1 to Q4.")
 
 
 async def main() -> None:
@@ -37,7 +22,7 @@ async def main() -> None:
         server_params=server,
         enable_tasks=True,
         include_tools=["quarterly_report"],
-        elicitation_handler=ask_user,
+        elicitation_handler=ask_for_quarter,
         timeout_seconds=10,
         task_timeout_seconds=300,
     ) as reports:

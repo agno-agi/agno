@@ -1,14 +1,4 @@
-"""
-Tasks Server
-=============================
-
-A local MCP server with slow tools that run as tasks.
-
-task=True lets the server run a tool in the background and hand the client a
-task id, which the client polls until the result is ready.
-
-quarterly_report also asks the user which quarter to cover before it starts.
-"""
+"""Serve two sample reports as background MCP tasks over standard I/O."""
 
 import asyncio
 
@@ -17,13 +7,8 @@ from fastmcp_tasks import TasksExtension
 from mcp_types import ElicitRequest, ElicitRequestFormParams, InputRequiredResult
 
 mcp = FastMCP("reports")
-# memory:// backend by default: single process, no Redis needed
+# Keep the task queue in this server process.
 mcp.add_extension(TasksExtension())
-
-
-# ---------------------------------------------------------------------------
-# Tools
-# ---------------------------------------------------------------------------
 
 
 @mcp.tool(task=True)
@@ -36,7 +21,7 @@ async def generate_report(topic: str) -> str:
 @mcp.tool(task=True)
 async def quarterly_report(ctx: Context):
     """Generate the quarterly sales report. Asks the user which quarter, then takes about 15 seconds."""
-    # A task cannot call ctx.elicit(): it returns InputRequiredResult and reads the answer when it re-runs
+    # The task returns a form first and receives the answer on its next run.
     responses = ctx.input_responses
     if not responses:
         return InputRequiredResult(
@@ -66,9 +51,5 @@ async def quarterly_report(ctx: Context):
     return f"{quarter} sales report: revenue $4.2M, up 8% on the previous quarter; top region EMEA."
 
 
-# ---------------------------------------------------------------------------
-# Run Server
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
-    mcp.run(show_banner=False)
+    mcp.run(transport="stdio", show_banner=False)

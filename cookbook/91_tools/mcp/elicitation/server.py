@@ -1,12 +1,4 @@
-"""
-Elicitation Server
-=============================
-
-A local MCP server whose tool asks the user for input mid-call.
-
-book_table needs a party size and time the model may not have, so it asks
-the user through ctx.elicit() instead of guessing.
-"""
+"""Ask the reader for the missing details of a fictional restaurant booking."""
 
 from dataclasses import dataclass
 
@@ -19,11 +11,6 @@ mcp = FastMCP("restaurant")
 class Booking:
     party_size: int
     time: str
-
-
-# ---------------------------------------------------------------------------
-# Tools
-# ---------------------------------------------------------------------------
 
 
 @mcp.tool
@@ -41,10 +28,5 @@ async def book_table(restaurant: str, ctx: Context) -> str:
     return "The user cancelled the booking."
 
 
-# ---------------------------------------------------------------------------
-# Run Server
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
-    # The banner goes to stderr, which the agent's terminal shares
-    mcp.run(show_banner=False)
+    mcp.run(transport="stdio", show_banner=False)

@@ -1,5 +1,9 @@
 # Test Log
 
+## 28 December 2026 · [Calendar link checks](_calendar_link.py)
+
+**PASS** Replayed all five [calendar clients](README.md) in development and demo Python. With scripted model replies and an in-memory server, early acceptance showed the same link again. Submitting the local form completed the connection. Decline, unexpected links, skipped calls and missing tools were covered. No browser, network connection or external calendar was used.
+
 ### link_run.py
 
 **Status:** PASS
@@ -60,7 +64,7 @@ The replay called the local page’s GET and POST handlers directly with a synth
 
 **Status:** PASS (offline)
 
-**Description:** `python cookbook/91_tools/mcp/elicitation/url_mode/link_run.py` · Confirmed or rejected an agent’s pending calendar link.
+**Description:** `python cookbook/91_tools/mcp/url_elicitation/link_run.py` · Confirmed or rejected an agent’s pending calendar link.
 
 **Result:** Early confirmation paused the same run again. Simulated submission allowed completion. Rejection returned the server’s decline.
 
@@ -70,7 +74,7 @@ The replay called the local page’s GET and POST handlers directly with a synth
 
 **Status:** PASS (offline)
 
-**Description:** `python cookbook/91_tools/mcp/elicitation/url_mode/team_link_handler.py` · Handled a team member’s link while the team stayed active.
+**Description:** `python cookbook/91_tools/mcp/url_elicitation/team_link_handler.py` · Handled a team member’s link while the team stayed active.
 
 **Result:** The server asked again after early acceptance. The team relayed completion and decline without a paused run.
 
@@ -80,7 +84,7 @@ The replay called the local page’s GET and POST handlers directly with a synth
 
 **Status:** PASS (offline)
 
-**Description:** `python cookbook/91_tools/mcp/elicitation/url_mode/team_link_run.py` · Continued a paused team through the Calendar Agent.
+**Description:** `python cookbook/91_tools/mcp/url_elicitation/team_link_run.py` · Continued a paused team through the Calendar Agent.
 
 **Result:** The requirement identified the correct member. Early confirmation paused again. Confirmation after simulated submission and rejection both reached the member.
 
@@ -90,7 +94,7 @@ The replay called the local page’s GET and POST handlers directly with a synth
 
 **Status:** PASS (offline)
 
-**Description:** `python cookbook/91_tools/mcp/elicitation/url_mode/workflow_link_handler.py` · Answered the Connect step’s link through a callback.
+**Description:** `python cookbook/91_tools/mcp/url_elicitation/workflow_link_handler.py` · Answered the Connect step’s link through a callback.
 
 **Result:** The workflow completed without pausing for both acceptance and decline. Early acceptance prompted again for the same token.
 
@@ -100,7 +104,7 @@ The replay called the local page’s GET and POST handlers directly with a synth
 
 **Status:** PASS (offline)
 
-**Description:** `python cookbook/91_tools/mcp/elicitation/url_mode/workflow_link_run.py` · Resolved the workflow’s Connect step requirement and continued the same run.
+**Description:** `python cookbook/91_tools/mcp/url_elicitation/workflow_link_run.py` · Resolved the workflow’s Connect step requirement and continued the same run.
 
 **Result:** Early confirmation produced another step requirement. A simulated page submission completed the workflow. Rejection returned the server’s decline.
 

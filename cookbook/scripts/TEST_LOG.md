@@ -1,5 +1,9 @@
 # Cookbook tooling checks
 
+## 28 December 2026 · Trip forms
+
+**PASS** [test_tool_examples.py](tests/test_tool_examples.py) checked the two required fields, the minimum stay, continued state and refusal. All 112 focused tool and documentation index tests passed in development Python.
+
 ## 28 December 2026 · Toolkit hooks
 
 **PASS** The eight new cases in [test_tool_examples.py](tests/test_tool_examples.py) exercised protected and allowed IDs for both toolkit operations with synchronous and asynchronous hooks. All passed along with the index checks and argument-rewrite caching regression.

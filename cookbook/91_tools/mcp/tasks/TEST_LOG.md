@@ -1,5 +1,9 @@
 # Test Log
 
+## 28 December 2026 · Background reports and the [quarter prompt](_quarter.py)
+
+**PASS** Ran 35 offline cases in each interpreter with simulated model output and in-memory FastMCP servers. All six [report clients](README.md) completed with the original 15- or 20-second task durations. Other cases covered an invalid quarter followed by Q3, decline, skipped or failed calls, timeout and cancellation of the parent run. Demo Python used a temporary import path for the matching FastMCP and FastMCP Tasks 4.2.11 packages. No live provider calls.
+
 ### agent.py
 
 **Status:** PASS
