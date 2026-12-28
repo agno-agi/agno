@@ -1,5 +1,9 @@
 # TEST_LOG
 
+## 2026-12-28 · First request
+
+**PASS** — [basic.py](basic.py) sent the library prompt once and printed the scripted reply in all four combinations of sync, async and streaming. Used the development and demo environments with network access blocked.
+
 ## Offline checks on 25 December 2026
 
 In development and demo environments, imported each script from an empty folder with no credentials. Ran the scripts using the checked-out Agno code and Google Gen AI SDKs 3.12.0 and 2.20.0 with intercepted HTTP requests. The checks used synthetic responses, blocked network access and left live availability, billing and answer quality untested. The thinking and technology evaluation scripts also surfaced simulated request failures.

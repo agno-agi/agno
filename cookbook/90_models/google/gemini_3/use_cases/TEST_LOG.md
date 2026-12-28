@@ -1,8 +1,8 @@
 # Gemini projects test log
 
-## 2026-12-24 · Offline checks
+## 2026-12-28 · Offline checks
 
-Ran the [project commands](README.md) with placeholder inputs and simulated Gemini responses. No live calls, generation, online research or playback. The team checks covered configuration and leader output. Real delegation remains unverified.
+Ran the [project commands](README.md) in both the development and demo environments with placeholder inputs and simulated Gemini responses. No live calls, generation, online research or playback. The team checks covered configuration and leader output. Real delegation remains unverified.
 
 | Script | Status | Observed offline |
 | --- | --- | --- |

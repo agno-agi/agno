@@ -1,40 +1,45 @@
 """Serve the earlier agents, content team and research workflow together."""
 
 from argparse import ArgumentParser
-from pathlib import Path
-from runpy import run_path
 
 from agno.db.sqlite import SqliteDb
 from agno.os import AgentOS
-
-
-def lesson(filename: str, name: str):
-    """Load a numbered lesson by path without running its main block."""
-    return run_path(str(Path(__file__).with_name(filename)))[name]
+from annual_reports import finance_agent
+from city_itinerary import chat_agent
+from content_team import build_content_team
+from google_search import news_agent
+from image_input import image_agent
+from movie_review import critic_agent
+from pdf_input import doc_reader
+from research_workflow import build_research_pipeline
+from tutor_memory import build_tutor
+from url_context import url_agent
 
 
 def build_agent_os(
     db: SqliteDb, *, load_recipes: bool = False, trace: bool = False
 ) -> AgentOS:
     agents = [
-        lesson("1_basic.py", "chat_agent"),
-        lesson("2_tools.py", "finance_agent"),
-        lesson("3_structured_output.py", "critic_agent"),
-        lesson("4_search.py", "news_agent"),
-        lesson("6_url_context.py", "url_agent"),
-        lesson("8_image_input.py", "image_agent"),
-        lesson("13_pdf_input.py", "doc_reader"),
-        lesson("18_memory.py", "build_tutor")(db),
+        chat_agent,
+        finance_agent,
+        critic_agent,
+        news_agent,
+        url_agent,
+        image_agent,
+        doc_reader,
+        build_tutor(db),
     ]
     # Indexing the two notes makes paid embedding requests at startup.
     if load_recipes:
-        agents.append(lesson("17_knowledge.py", "build_recipe_agent")(db))
+        from recipe_knowledge import build_recipe_agent
+
+        agents.append(build_recipe_agent(db))
 
     return AgentOS(
         id="gemini-agent-os",
         agents=agents,
-        teams=[lesson("19_team.py", "build_content_team")(db)],
-        workflows=[lesson("20_workflow.py", "build_research_pipeline")(db)],
+        teams=[build_content_team(db)],
+        workflows=[build_research_pipeline(db)],
         db=db,
         tracing=trace,
     )
