@@ -1,20 +1,11 @@
 """Add, delete and replace sample memories in an embedded SurrealDB database."""
 
-if __name__ == "__main__":
-    from agno.db.surrealdb import SurrealDb
-    from agno.memory import MemoryManager, UserMemory
-    from surrealdb import Surreal
+from _store import memory_store
+from agno.memory import MemoryManager, UserMemory
 
+if __name__ == "__main__":
     user = "jane"
-    with Surreal("mem://") as client:
-        client.use("agno", "memories")
-        db = SurrealDb(
-            client=client,
-            db_url="mem://",
-            db_creds={},
-            db_ns="agno",
-            db_db="memories",
-        )
+    with memory_store() as db:
         manager = MemoryManager(db=db)
         name_id = manager.add_user_memory(
             memory=UserMemory(memory="Jane Doe", topics=["name"]), user_id=user

@@ -1,95 +1,42 @@
+"""Compare two memory policies on the same note using separate user IDs."""
+
+from argparse import ArgumentParser
+
+from _store import memory_store
+from agno.memory import MemoryManager
+
+NOTE = """\
+I want to study astronomy and the history of the universe.
+I also play chess on weekends and collect postcards.
 """
-SurrealDB Custom Memory Instructions
-"""
-
-
-def run_example() -> None:
-    from agno.db.surrealdb import SurrealDb
-    from agno.memory import MemoryManager
-    from agno.models.anthropic.claude import Claude
-    from agno.models.message import Message
-    from rich.pretty import pprint
-
-    SURREALDB_URL = "ws://localhost:8000"
-    SURREALDB_USER = "root"
-    SURREALDB_PASSWORD = "root"
-    SURREALDB_NAMESPACE = "agno"
-    SURREALDB_DATABASE = "memories"
-
-    creds = {"username": SURREALDB_USER, "password": SURREALDB_PASSWORD}
-    memory_db = SurrealDb(
-        None, SURREALDB_URL, creds, SURREALDB_NAMESPACE, SURREALDB_DATABASE
-    )
-
-    john_doe_id = "john_doe@example.com"
-    custom_memory_manager = MemoryManager(
-        model="openai:gpt-6.1-terra",
-        memory_capture_instructions="""\
-Only record the academic subjects the user is interested in.
-Ignore names, hobbies and other personal interests.
-""",
-        db=memory_db,
-    )
-
-    # Use default memory manager
-    jane_memory_manager = MemoryManager(
-        model=Claude(id="claude-sonnet-4-6"),
-        db=memory_db,
-    )
-
-    custom_memory_manager.create_user_memories(
-        message="""\
-My name is John Doe.
-
-I enjoy hiking in the mountains on weekends,
-reading science fiction novels before bed,
-cooking new recipes from different cultures,
-playing chess with friends.
-
-I am interested to learn about the history of the universe and other astronomical topics.
-""",
-        user_id=john_doe_id,
-    )
-
-    memories = custom_memory_manager.get_user_memories(user_id=john_doe_id)
-    print("John Doe's memories:")
-    pprint(memories)
-
-    jane_doe_id = "jane_doe@example.com"
-
-    # Send a history of messages and add memories
-    jane_memory_manager.create_user_memories(
-        messages=[
-            Message(role="user", content="Hi, how are you?"),
-            Message(role="assistant", content="I'm good, thank you!"),
-            Message(role="user", content="What are you capable of?"),
-            Message(
-                role="assistant",
-                content="I can help you with your homework and answer questions about the universe.",
-            ),
-            Message(role="user", content="My name is Jane Doe"),
-            Message(role="user", content="I like to play chess"),
-            Message(
-                role="user",
-                content="Actually, forget that I like to play chess. I more enjoy playing table top games like dungeons and dragons",
-            ),
-            Message(
-                role="user",
-                content="I'm also interested in learning about the history of the universe and other astronomical topics.",
-            ),
-            Message(role="assistant", content="That is great!"),
-            Message(
-                role="user",
-                content="I am really interested in physics. Tell me about quantum mechanics?",
-            ),
-        ],
-        user_id=jane_doe_id,
-    )
-
-    memories = jane_memory_manager.get_user_memories(user_id=jane_doe_id)
-    print("Jane Doe's memories:")
-    pprint(memories)
-
 
 if __name__ == "__main__":
-    run_example()
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--claude", action="store_true", help="Use Claude for the default policy."
+    )
+    args = parser.parse_args()
+
+    with memory_store() as db:
+        academic = MemoryManager(
+            db=db,
+            model="openai:gpt-6.1-terra",
+            memory_capture_instructions="""\
+Save only academic subjects the user wants to study.
+Leave out hobbies and other personal interests.
+""",
+        )
+        general = MemoryManager(
+            db=db,
+            model="anthropic:claude-sonnet-4-6"
+            if args.claude
+            else "openai:gpt-6.1-terra",
+        )
+        for user, manager in [("academic", academic), ("general", general)]:
+            manager.create_user_memories(message=NOTE, user_id=user)
+            notes = manager.get_user_memories(user_id=user)
+            if not notes:
+                raise SystemExit(
+                    f"No memories were saved for {user}. Check the model output."
+                )
+            print(user, [note.memory for note in notes])

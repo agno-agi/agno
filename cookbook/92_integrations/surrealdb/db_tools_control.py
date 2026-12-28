@@ -1,62 +1,40 @@
-"""
-SurrealDB Memory DB Tools Control
-"""
+"""Let an agent save, recall and update a hiking partner's hobbies."""
 
-
-def run_example() -> None:
-    from agno.agent import Agent
-    from agno.db.surrealdb import SurrealDb
-    from agno.memory.manager import MemoryManager
-    from rich.pretty import pprint
-
-    SURREALDB_URL = "ws://localhost:8000"
-    SURREALDB_USER = "root"
-    SURREALDB_PASSWORD = "root"
-    SURREALDB_NAMESPACE = "agno"
-    SURREALDB_DATABASE = "memories"
-
-    creds = {"username": SURREALDB_USER, "password": SURREALDB_PASSWORD}
-    memory_db = SurrealDb(
-        None, SURREALDB_URL, creds, SURREALDB_NAMESPACE, SURREALDB_DATABASE
-    )
-
-    john_doe_id = "john_doe@example.com"
-
-    memory_manager_full = MemoryManager(
-        model="openai:gpt-6.1-terra",
-        db=memory_db,
-        add_memories=True,
-        update_memories=True,
-    )
-
-    agent_full = Agent(
-        model="openai:gpt-6.1-terra",
-        memory_manager=memory_manager_full,
-        enable_agentic_memory=True,
-        db=memory_db,
-    )
-
-    # Add initial memory
-    agent_full.print_response(
-        "My name is John Doe and I like to hike in the mountains on weekends. I also enjoy photography.",
-        stream=True,
-        user_id=john_doe_id,
-    )
-
-    # Test memory recall
-    agent_full.print_response("What are my hobbies?", stream=True, user_id=john_doe_id)
-
-    # Test memory update
-    agent_full.print_response(
-        "I no longer enjoy photography. Instead, I've taken up rock climbing.",
-        stream=True,
-        user_id=john_doe_id,
-    )
-
-    print("\nMemories after update:")
-    memories = memory_manager_full.get_user_memories(user_id=john_doe_id)
-    pprint([m.memory for m in memories] if memories else [])
-
+from _store import memory_store
+from agno.agent import Agent
+from agno.memory import MemoryManager
 
 if __name__ == "__main__":
-    run_example()
+    with memory_store() as db:
+        manager = MemoryManager(
+            db=db,
+            model="openai:gpt-6.1-terra",
+            add_memories=True,
+            update_memories=True,
+            delete_memories=False,
+        )
+        agent = Agent(
+            model="openai:gpt-6.1-terra",
+            db=db,
+            memory_manager=manager,
+            enable_agentic_memory=True,
+            instructions="""\
+Use the memory tool to save or correct a hobby when asked.
+When recalling hobbies, report only the current ones.
+""",
+        )
+        agent.print_response(
+            "Remember that I enjoy hiking and photography.", user_id="john", stream=True
+        )
+        agent.print_response("What are my hobbies?", user_id="john", stream=True)
+        agent.print_response(
+            "Replace photography with rock climbing. I still enjoy hiking.",
+            user_id="john",
+            stream=True,
+        )
+        notes = manager.get_user_memories(user_id="john")
+        if not notes:
+            raise SystemExit(
+                "No hobbies were stored. Check whether the agent used the memory tool."
+            )
+        print("After the update:", [note.memory for note in notes])

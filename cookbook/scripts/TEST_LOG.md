@@ -1,5 +1,9 @@
 # Cookbook tooling checks
 
+## 28 December 2026 · SurrealDB examples
+
+**PASS** The two [embedded memory tests](tests/test_integration_examples.py) passed with the cached SurrealDB 2.0.0 client in development Python. Both ran with no model credentials.
+
 ## 28 December 2026 · MCP service previews
 
 **PASS** [test_tool_examples.py](tests/test_tool_examples.py) verified that the Magic Hour preview works even with credentials set and no MCP client. Four invalid flag combinations failed before connection. A simulated x402scan session checked that discovery requires explicit opt-in. All 118 focused tool and documentation index tests passed.

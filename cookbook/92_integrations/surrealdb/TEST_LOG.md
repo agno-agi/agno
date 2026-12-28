@@ -1,5 +1,15 @@
 # Verification
 
+## 28 December 2026 · Embedded memory examples
+
+**PASS** Ran all five [examples](README.md) against real embedded SurrealDB 2.0.0 in development and demo Python. Development used a cached client on the test import path. All model responses were simulated, and network access was blocked.
+
+- [Manual changes](standalone_memory_surreal.py) returned only Jane Mary Doe across fresh runs. A missing ID stopped the script before deletion.
+- [Memory search](memory_search_surreal.py) returned hiking first and reading last. The optional weekend question selected hiking.
+- [Memory creation](memory_creation.py) kept John’s note separate from Jane’s extracted chess preference. Checked server selection with a blocked connection. No Docker server was started.
+- [Custom instructions](custom_memory_instructions.py) kept the two policies separate and routed the optional comparison to Claude.
+- [Agent memory tools](db_tools_control.py) stored and recalled hiking and photography, then replaced photography with rock climbing.
+
 ## 2026-12-25 · Embedded memory checks
 
 Both development and demo environments imported the scripts without credentials. Runs used an embedded SurrealDB 2.0.0 client in place of the server and simulated model decisions. Development loaded the client from a local wheel cache. No external database or live model was contacted.
