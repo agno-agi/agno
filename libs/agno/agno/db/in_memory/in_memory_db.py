@@ -399,7 +399,7 @@ class InMemoryDb(BaseDb):
             raise e
 
     def upsert_session(
-        self, session: Session, deserialize: Optional[bool] = True
+        self, session: Session, deserialize: Optional[bool] = True, preserve_updated_at: bool = False
     ) -> Optional[Union[Session, Dict[str, Any]]]:
         try:
             # Serialize without runs: the runs list on the stored row is
@@ -428,7 +428,8 @@ class InMemoryDb(BaseDb):
                 existing_uid = existing_session.get("user_id")
                 if existing_uid is not None and existing_uid != session_dict.get("user_id"):
                     return None
-                session_dict["updated_at"] = int(time.time())
+                if not preserve_updated_at or session_dict.get("updated_at") is None:
+                    session_dict["updated_at"] = int(time.time())
                 # The stored created_at, which a session keeps
                 if existing_session.get("created_at") is not None:
                     session_dict["created_at"] = existing_session["created_at"]
@@ -438,7 +439,8 @@ class InMemoryDb(BaseDb):
                 runs_for_store = existing_session.get("runs")
             else:
                 session_dict["created_at"] = session_dict.get("created_at", int(time.time()))
-                session_dict["updated_at"] = session_dict.get("created_at")
+                if not preserve_updated_at or session_dict.get("updated_at") is None:
+                    session_dict["updated_at"] = session_dict.get("created_at")
                 # A delete + re-insert under the same id must not serve the
                 # deleted session's cached run objects.
                 self._run_object_cache.pop(session_id, None)
@@ -503,7 +505,9 @@ class InMemoryDb(BaseDb):
             results = []
             for session in sessions:
                 if session is not None:
-                    result = self.upsert_session(session, deserialize=deserialize)
+                    result = self.upsert_session(
+                        session, deserialize=deserialize, preserve_updated_at=preserve_updated_at
+                    )
                     if result is not None:
                         results.append(result)
             return results

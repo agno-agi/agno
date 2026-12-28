@@ -854,7 +854,7 @@ class JsonDb(BaseDb):
             raise e
 
     def upsert_session(
-        self, session: Session, deserialize: Optional[bool] = True
+        self, session: Session, deserialize: Optional[bool] = True, preserve_updated_at: bool = False
     ) -> Optional[Union[Session, Dict[str, Any]]]:
         """Insert or update a session in the JSON file."""
         try:
@@ -885,7 +885,8 @@ class JsonDb(BaseDb):
                     # history that lives only in the legacy blob (upgrade-without-migration
                     # data loss). Only cleanup_legacy_runs_field() should drop it, explicitly.
                     legacy_runs = existing_session.get("runs")
-                    session_dict["updated_at"] = int(time.time())
+                    if not preserve_updated_at or session_dict.get("updated_at") is None:
+                        session_dict["updated_at"] = int(time.time())
                     if legacy_runs is not None:
                         session_dict["runs"] = legacy_runs
                     # The stored created_at, which a session keeps
@@ -898,7 +899,8 @@ class JsonDb(BaseDb):
             if not session_updated:
                 # Add new session
                 session_dict["created_at"] = session_dict.get("created_at", int(time.time()))
-                session_dict["updated_at"] = session_dict.get("created_at")
+                if not preserve_updated_at or session_dict.get("updated_at") is None:
+                    session_dict["updated_at"] = session_dict.get("created_at")
                 sessions.append(session_dict)
 
             self._write_json_file(self.session_table_name, sessions)
@@ -946,7 +948,9 @@ class JsonDb(BaseDb):
             results = []
             for session in sessions:
                 if session is not None:
-                    result = self.upsert_session(session, deserialize=deserialize)
+                    result = self.upsert_session(
+                        session, deserialize=deserialize, preserve_updated_at=preserve_updated_at
+                    )
                     if result is not None:
                         results.append(result)
             return results
