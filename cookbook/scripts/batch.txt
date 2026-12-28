@@ -1,17 +1,17 @@
 # Mode, path relative to cookbook/, and expected effects. Review before adding.
 local 07_super_agent/00_quickstart/diagnostics.py Temporary SQLite database and environment key presence check
-local 08_company_os/01_getting_started/company_details/company_details.py Temporary SQLite database
-local 08_company_os/01_getting_started/plan_release.py Temporary SQLite database and local declarations only
-local 08_company_os/02_goals/manage_goals.py Temporary SQLite database
-local 08_company_os/02_goals/cascading_archive.py Temporary SQLite database
-local 08_company_os/03_projects/manage_projects.py Temporary SQLite database
-local 08_company_os/04_tasks/task_handoff.py Temporary SQLite database with local task files
-local 08_company_os/04_tasks/work_without_a_goal.py Temporary SQLite database
-local 08_company_os/05_sources/heartbeat.py Temporary SQLite database and Markdown file
-local 08_company_os/08_attention/review_proposals.py Temporary SQLite database
-local 08_company_os/09_files/company_file_tree.py Temporary SQLite database
-local 08_company_os/09_files/manage_playbook.py Temporary SQLite database
-local 08_company_os/09_files/resolve_edit_conflict.py Temporary SQLite database with aiosqlite
+local 08_company_os/00_quickstart/company_details/company_details.py Temporary SQLite database
+local 08_company_os/00_quickstart/plan_release.py Temporary SQLite database and local declarations only
+local 08_company_os/01_goals/manage_goals.py Temporary SQLite database
+local 08_company_os/01_goals/cascading_archive.py Temporary SQLite database
+local 08_company_os/02_projects/manage_projects.py Temporary SQLite database
+local 08_company_os/03_tasks/task_handoff.py Temporary SQLite database with local task files
+local 08_company_os/03_tasks/work_without_a_goal.py Temporary SQLite database
+local 08_company_os/04_sources/heartbeat.py Temporary SQLite database and Markdown file
+local 08_company_os/07_attention/review_proposals.py Temporary SQLite database
+local 08_company_os/08_files/company_file_tree.py Temporary SQLite database
+local 08_company_os/08_files/manage_playbook.py Temporary SQLite database
+local 08_company_os/08_files/resolve_edit_conflict.py Temporary SQLite database with aiosqlite
 local 14_memory/memory_manager/01_standalone_memory.py In-memory SQLite with a sample profile
 local 14_memory/memory_manager/04_memory_search.py In-memory SQLite and chronological search without --agentic
 local 06_coding_agents/06_sandbox/docker/checkpoint_files.py Temporary filesystem checkpoint and restore without Docker

@@ -19,7 +19,7 @@ agent_os = AgentOS(
 
 Ask Super Agent to "Create a Goal to improve our documentation." Start a new
 chat and ask which Goals you're working on. On SQLite and PostgreSQL, Goals
-use the AgentOS database by default. You can also [declare Goals in code](../08_company_os/02_goals/reference.md).
+use the AgentOS database by default. You can also [declare Goals in code](../08_company_os/01_goals/reference.md).
 
 **Upgrading an existing manager?** By default, your deployment now serves
 `/company` routes and gives Super Agent tools for Goals, Tasks and shared files.

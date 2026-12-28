@@ -44,24 +44,32 @@
     "cookbook/05_agent_os/15_a2a/client.py"
   ],
   "agent-os/company/automation": [
+    "cookbook/08_company_os/05_routines/bounded_intake.py",
     "cookbook/99_docs/agent_os/company_os/company_app.py",
     "cookbook/99_docs/agent_os/company_os/preview_policies.py"
   ],
   "agent-os/company/configuration": [
+    "cookbook/08_company_os/04_sources/github_issues.py",
     "cookbook/99_docs/agent_os/company_os/company_app.py"
   ],
   "agent-os/company/products-and-projects": [
+    "cookbook/08_company_os/01_goals/manage_goals.py",
+    "cookbook/08_company_os/02_projects/manage_projects.py",
     "cookbook/99_docs/agent_os/company_os/company_app.py",
     "cookbook/99_docs/agent_os/company_os/preview_sources.py"
   ],
   "agent-os/company/routines": [
+    "cookbook/08_company_os/05_routines/custom_routine.py",
     "cookbook/99_docs/agent_os/company_os/company_app.py"
   ],
   "agent-os/company/sources": [
+    "cookbook/08_company_os/04_sources/heartbeat.py",
+    "cookbook/08_company_os/04_sources/slack_threads.py",
     "cookbook/99_docs/agent_os/company_os/preview_sources.py"
   ],
   "agent-os/company/tasks": [
-    "cookbook/08_company_os/07_findings/pilot_review.py",
+    "cookbook/08_company_os/03_tasks/task_handoff.py",
+    "cookbook/08_company_os/06_findings/pilot_review.py",
     "cookbook/99_docs/agent_os/company_os/company_app.py"
   ],
   "agent-os/components": [
@@ -1166,6 +1174,7 @@
     "cookbook/06_coding_agents/06_sandbox/docker/checkpoint_files.py"
   ],
   "features/company-os/overview": [
+    "cookbook/08_company_os/00_quickstart/plan_release.py",
     "cookbook/99_docs/agent_os/company_os/company_app.py"
   ],
   "features/company-os/sources-and-routines": [

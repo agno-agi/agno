@@ -19,7 +19,7 @@ python cookbook/scripts/cookbook_runner.py cookbook/02_agents/00_quickstart --ba
 For a single reviewed script, pass its path directly. This bypasses the batch list and can make paid calls or change data. Run interactive examples directly with Python because the runner closes standard input.
 
 ~~~bash
-python cookbook/scripts/cookbook_runner.py cookbook/08_company_os/02_goals/manage_goals.py
+python cookbook/scripts/cookbook_runner.py cookbook/08_company_os/01_goals/manage_goals.py
 ~~~
 
 ## Results
