@@ -1162,26 +1162,22 @@ class Claude(Model):
                     "signature": response.delta.signature,
                 }
 
-        elif isinstance(response, (ContentBlockStopEvent, ParsedBetaContentBlockStopEvent)):
-            if response.content_block.type == "tool_use":  # type: ignore
-                tool_use = response.content_block  # type: ignore
-                tool_name = tool_use.name  # type: ignore
-                tool_input = tool_use.input  # type: ignore
-
-                function_def = {"name": tool_name, "arguments": json.dumps(tool_input)}
-
-                model_response.extra = model_response.extra or {}
-
-                model_response.tool_calls = [
-                    {
-                        "id": tool_use.id,  # type: ignore
-                        "type": "function",
-                        "function": function_def,
-                    }
-                ]
-
         # Capture citations from the final response and handle structured outputs
         elif isinstance(response, (MessageStopEvent, ParsedBetaMessageStopEvent)):
+            # Tool calls are taken from the final message, not from each content_block_stop: only now is
+            # stop_reason known, and a turn cut off by max_tokens can end in a tool_use block whose input
+            # is incomplete. Like _parse_provider_response, only a "tool_use" turn has calls to run.
+            if getattr(response.message, "stop_reason", None) == "tool_use":  # type: ignore
+                for block in response.message.content:  # type: ignore
+                    if block.type == "tool_use":
+                        model_response.tool_calls.append(
+                            {
+                                "id": block.id,  # type: ignore
+                                "type": "function",
+                                "function": {"name": block.name, "arguments": json.dumps(block.input)},  # type: ignore
+                            }
+                        )
+
             # In streaming mode, content has already been emitted via ContentBlockDeltaEvent chunks
             # Setting content here would cause duplication since _populate_stream_data accumulates with +=
             # Keep content empty to avoid duplication
