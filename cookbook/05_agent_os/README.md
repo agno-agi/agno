@@ -87,7 +87,7 @@ Stop a server with Ctrl+C before starting another on the same port.
 | `06_customize` | `OPENAI_API_KEY` for agent runs and `OS_SECURITY_KEY` for the CORS example | Local FastAPI app on port 7777 |
 | `07_security` | Local signing keys. WorkOS needs a trusted JWKS file, issuer and audience. | [Local requests](./07_security/README.md#run-locally) use no model key. |
 | `08_os_config` | `OPENAI_API_KEY` for agent runs | Python or YAML configuration on port 7777 |
-| `09_serving_workflows` | `OPENAI_API_KEY` | Local workflow server on port 7777 |
+| `09_serving_workflows` | No key for the input form. `OPENAI_API_KEY` for model calls. | Local workflow server on port 7777 |
 | `10_knowledge` | `OPENAI_API_KEY` | Local SQLite and Chroma |
 | `11_learnings` | `OPENAI_API_KEY` | Local SQLite |
 | `12_scheduler` | `OPENAI_API_KEY` | `agno[scheduler]` and `./cookbook/scripts/run_pgvector.sh` |

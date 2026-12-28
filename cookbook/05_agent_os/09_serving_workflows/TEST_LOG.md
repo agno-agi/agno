@@ -1,5 +1,9 @@
 # Test Log: 09_serving_workflows
 
+## 28 December 2026 · Keep follow-ups in one session
+
+**PASS** Both interpreters served the release workflow on loopback and exercised HTTP, SSE and WebSocket delivery with scripted models. Checked the input form without a model key. Ran the WorkflowAgent client twice against a local app with scripted replies. The first request called both workflow steps and the follow-up saw the saved recommendation. The two turns used separate run IDs in one session. A second invocation started without the prior brief. Importing the client created no SQLite file. The regression test also checked the submitted session IDs. Live model choices remain unverified.
+
 Offline recheck on 24 December 2026 passed in both environments. The WebSocket parser also accepted binary frames carrying both JSON and SSE messages.
 
 ### basic.py
