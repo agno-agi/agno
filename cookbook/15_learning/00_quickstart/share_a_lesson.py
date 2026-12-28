@@ -24,15 +24,20 @@ if __name__ == "__main__":
     agent = Agent(
         model="openai:gpt-6.1-terra",
         db=db,
+        instructions="""\
+Save only reusable engineering lessons. Leave personal information out.
+Search saved lessons before recommending a cloud provider.
+""",
         learning=LearningMachine(
             knowledge=knowledge,
             learned_knowledge=LearnedKnowledgeConfig(mode=LearningMode.AGENTIC),
         ),
     )
 
-    print("Session 1: User 1 saves a learning")
+    print("First engineer: save a lesson")
     agent.print_response(
-        "We're trying to reduce our cloud egress costs. Remember this.",
+        "Save this lesson: before choosing a cloud provider, estimate the "
+        "cost of moving data out of its network.",
         user_id="engineer_1@example.com",
         session_id="session_1",
         stream=True,
@@ -40,7 +45,7 @@ if __name__ == "__main__":
     lm = agent.learning_machine
     lm.learned_knowledge_store.print(query="cloud")
 
-    print("Session 2: User 2 asks a related question")
+    print("Second engineer: apply the lesson")
     agent.print_response(
         "I'm picking a cloud provider for a data pipeline. Give me 2 key considerations.",
         user_id="engineer_2@example.com",

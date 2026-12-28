@@ -1,10 +1,44 @@
 # 02_user_profile test log
 
+## 28 December 2026 · Offline execution
+
+Ran in isolated directories with simulated model responses. PostgreSQL and PgVector examples used SQLite and local Chroma with synthetic embeddings.
+
+### custom_schema.py
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/15_learning/02_user_profile/custom_schema.py` offline.
+
+**Result:** Replayed the lesson twice, checked the saved state and verified that a rejected model request surfaced.
+
+---
+
+### profile_tools.py
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/15_learning/02_user_profile/profile_tools.py` offline.
+
+**Result:** Completed the scripted conversation. Live tool selection and extraction quality remain unverified.
+
+---
+
+### update_profile.py
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/15_learning/02_user_profile/update_profile.py` offline.
+
+**Result:** Completed the scripted conversation. Live tool selection and extraction quality remain unverified.
+
+---
+
 ## 25 December 2026 · Offline learning checks
 
 Both development and demo environments passed. Each script imported without credentials, ran twice against isolated data and stopped on a simulated provider error. OpenAI responses were scripted. Tests used real SQLite in temporary folders. These checks cover storage and control flow. Model decisions can vary.
 
-### [03_custom_schema.py](03_custom_schema.py)
+### [custom_schema.py](custom_schema.py)
 
 **Status:** PASS
 
@@ -18,52 +52,14 @@ Both development and demo environments passed. Each script imported without cred
 
 Ran each script in an isolated working directory with network access blocked and temporary SQLite storage. Used model response fixtures, SQLite in place of PostgreSQL, stubbed vector search and an in-process app in place of the server. No live provider, web search or vector service calls.
 
-### [01_always_extraction.py](01_always_extraction.py)
+### [update_profile.py](update_profile.py)
 
 **PASS** Saved four fixture profile updates.
 
-### [02_agentic_mode.py](02_agentic_mode.py)
+### [profile_tools.py](profile_tools.py)
 
 **PASS** Used the profile tool on three turns.
 
-### [03_custom_schema.py](03_custom_schema.py)
+### [custom_schema.py](custom_schema.py)
 
 **PASS** The custom schema initialized and the extraction requests offered the profile tool.
-
----
-
-## Earlier results
-
-These runs used earlier versions. Paths reflect the current layout.
-
-> Tests not yet run. Run each file and update this log.
-
-### 01_always_extraction.py
-
-**Status:** PENDING
-
-**Description:** Run and validate `01_always_extraction.py` example behavior.
-
-**Result:** Not run yet.
-
----
-
-### 02_agentic_mode.py
-
-**Status:** PENDING
-
-**Description:** Run and validate `02_agentic_mode.py` example behavior.
-
-**Result:** Not run yet.
-
----
-
-### 03_custom_schema.py
-
-**Status:** PENDING
-
-**Description:** Run and validate `03_custom_schema.py` example behavior.
-
-**Result:** Not run yet.
-
----

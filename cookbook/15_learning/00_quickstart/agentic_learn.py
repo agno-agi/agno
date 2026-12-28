@@ -23,10 +23,10 @@ agent = Agent(
 if __name__ == "__main__":
     user_id = "alice2@example.com"
 
-    print("Session 1: Agent uses tools to save profile and memories")
+    print("First session: share a preference")
     agent.print_response(
-        "Hi! I'm Alice. I work at Anthropic as a research scientist. "
-        "I prefer concise responses without too much explanation.",
+        "My name is Alice Chen. Please call me Ali. I work as a research scientist. "
+        "I prefer concise answers.",
         user_id=user_id,
         session_id="session_1",
         stream=True,
@@ -35,7 +35,7 @@ if __name__ == "__main__":
     lm.user_profile_store.print(user_id=user_id)
     lm.user_memory_store.print(user_id=user_id)
 
-    print("Session 2: Agent remembers across sessions")
+    print("Second session: check what was saved")
     agent.print_response(
         "What do you know about me?",
         user_id=user_id,

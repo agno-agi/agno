@@ -4,18 +4,18 @@ The first store follows keywords in messages. Compare its in-memory state with t
 
 From the repository root, follow the [setup guide](../README.md#setup) and set `OPENAI_API_KEY`. Pick a script to run.
 
-### [01_minimal_custom_store.py](01_minimal_custom_store.py)
+### [project_context.py](project_context.py)
 
 Add an in-memory project store that identifies goals and blockers by keyword.
 
 ```bash
-.venvs/demo/bin/python cookbook/15_learning/08_custom_stores/01_minimal_custom_store.py
+.venvs/demo/bin/python cookbook/15_learning/08_custom_stores/project_context.py
 ```
 
-### [02_custom_store_with_db.py](02_custom_store_with_db.py)
+### [project_notes.py](project_notes.py)
 
 Use agent tools to save structured project notes and reload them from SQLite.
 
 ```bash
-.venvs/demo/bin/python cookbook/15_learning/08_custom_stores/02_custom_store_with_db.py
+.venvs/demo/bin/python cookbook/15_learning/08_custom_stores/project_notes.py
 ```

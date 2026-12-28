@@ -1,10 +1,104 @@
 # 01_basics test log
 
+## 28 December 2026 · Offline execution
+
+Ran in isolated directories with simulated model responses. PostgreSQL and PgVector examples used SQLite and local Chroma with synthetic embeddings.
+
+### entity_memory.py
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/15_learning/01_basics/entity_memory.py` offline.
+
+**Result:** Replayed the lesson twice, checked the saved state and verified that a rejected model request surfaced.
+
+---
+
+### extraction_limits.py
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/15_learning/01_basics/extraction_limits.py` offline.
+
+**Result:** The profile inherited the global limit of five. The memory store used its explicit limit of three.
+
+---
+
+### session_context_planning.py
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/15_learning/01_basics/session_context_planning.py` offline.
+
+**Result:** Replayed the lesson twice, checked the saved state and verified that a rejected model request surfaced.
+
+---
+
+### session_context_summary.py
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/15_learning/01_basics/session_context_summary.py` offline.
+
+**Result:** Replayed the lesson twice, checked the saved state and verified that a rejected model request surfaced.
+
+---
+
+### shared_knowledge.py
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/15_learning/01_basics/shared_knowledge.py` offline.
+
+**Result:** Replayed the lesson twice, checked the saved state and verified that a rejected model request surfaced.
+
+---
+
+### user_memory_agentic.py
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/15_learning/01_basics/user_memory_agentic.py` offline.
+
+**Result:** Replayed the lesson twice, checked the saved state and verified that a rejected model request surfaced.
+
+---
+
+### user_memory_always.py
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/15_learning/01_basics/user_memory_always.py` offline.
+
+**Result:** Replayed the lesson twice, checked the saved state and verified that a rejected model request surfaced.
+
+---
+
+### user_profile_agentic.py
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/15_learning/01_basics/user_profile_agentic.py` offline.
+
+**Result:** Replayed the lesson twice, checked the saved state and verified that a rejected model request surfaced.
+
+---
+
+### user_profile_always.py
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/15_learning/01_basics/user_profile_always.py` offline.
+
+**Result:** Replayed the lesson twice, checked the saved state and verified that a rejected model request surfaced.
+
+---
+
 ## 25 December 2026 · Offline learning checks
 
 Both development and demo environments passed. Each script imported without credentials, ran twice against isolated data and stopped on a simulated provider error. OpenAI responses were scripted. For the shared knowledge lesson, SQLite and in-memory Chroma stood in for PostgreSQL and PgVector. Embeddings were synthetic. No real PostgreSQL or hybrid search was tested. These checks cover storage and control flow. Model decisions can vary.
 
-### [1a_user_profile_always.py](1a_user_profile_always.py)
+### [user_profile_always.py](user_profile_always.py)
 
 **Status:** PASS
 
@@ -14,7 +108,7 @@ Both development and demo environments passed. Each script imported without cred
 
 ---
 
-### [1b_user_profile_agentic.py](1b_user_profile_agentic.py)
+### [user_profile_agentic.py](user_profile_agentic.py)
 
 **Status:** PASS
 
@@ -24,7 +118,7 @@ Both development and demo environments passed. Each script imported without cred
 
 ---
 
-### [2a_user_memory_always.py](2a_user_memory_always.py)
+### [user_memory_always.py](user_memory_always.py)
 
 **Status:** PASS
 
@@ -34,7 +128,7 @@ Both development and demo environments passed. Each script imported without cred
 
 ---
 
-### [2b_user_memory_agentic.py](2b_user_memory_agentic.py)
+### [user_memory_agentic.py](user_memory_agentic.py)
 
 **Status:** PASS
 
@@ -44,7 +138,7 @@ Both development and demo environments passed. Each script imported without cred
 
 ---
 
-### [3a_session_context_summary.py](3a_session_context_summary.py)
+### [session_context_summary.py](session_context_summary.py)
 
 **Status:** PASS
 
@@ -54,7 +148,7 @@ Both development and demo environments passed. Each script imported without cred
 
 ---
 
-### [3b_session_context_planning.py](3b_session_context_planning.py)
+### [session_context_planning.py](session_context_planning.py)
 
 **Status:** PASS
 
@@ -64,7 +158,7 @@ Both development and demo environments passed. Each script imported without cred
 
 ---
 
-### [4_learned_knowledge.py](4_learned_knowledge.py)
+### [shared_knowledge.py](shared_knowledge.py)
 
 **Status:** PASS
 
@@ -74,7 +168,7 @@ Both development and demo environments passed. Each script imported without cred
 
 ---
 
-### [5_entity_memory.py](5_entity_memory.py)
+### [entity_memory.py](entity_memory.py)
 
 **Status:** PASS
 
@@ -88,39 +182,39 @@ Both development and demo environments passed. Each script imported without cred
 
 Ran each script in an isolated working directory with network access blocked and temporary SQLite storage. Used model response fixtures, SQLite in place of PostgreSQL, stubbed vector search and an in-process app in place of the server. No live provider, web search or vector service calls.
 
-### [1a_user_profile_always.py](1a_user_profile_always.py)
+### [user_profile_always.py](user_profile_always.py)
 
 **PASS** Automatic extraction offered the profile update tool.
 
-### [1b_user_profile_agentic.py](1b_user_profile_agentic.py)
+### [user_profile_agentic.py](user_profile_agentic.py)
 
 **PASS** Both turns exposed the profile update tool.
 
-### [2a_user_memory_always.py](2a_user_memory_always.py)
+### [user_memory_always.py](user_memory_always.py)
 
 **PASS** Saved a preference using the bound memory tool.
 
-### [2b_user_memory_agentic.py](2b_user_memory_agentic.py)
+### [user_memory_agentic.py](user_memory_agentic.py)
 
 **PASS** Both turns exposed the user memory tool.
 
-### [3a_session_context_summary.py](3a_session_context_summary.py)
+### [session_context_summary.py](session_context_summary.py)
 
 **PASS** Saved the session summary three times.
 
-### [3b_session_context_planning.py](3b_session_context_planning.py)
+### [session_context_planning.py](session_context_planning.py)
 
 **PASS** The plan updates exposed the session context tool.
 
-### [4_learned_knowledge.py](4_learned_knowledge.py)
+### [shared_knowledge.py](shared_knowledge.py)
 
 **PASS** Search and save tools reached both turns with a vector store substitute.
 
-### [5_entity_memory.py](5_entity_memory.py)
+### [entity_memory.py](entity_memory.py)
 
 **PASS** Both turns exposed all four entity tools.
 
-### [6_extraction_limits.py](6_extraction_limits.py)
+### [extraction_limits.py](extraction_limits.py)
 
 **PASS** The conversation triggered profile and memory extraction. The fixture did not exhaust either limit.
 
@@ -130,85 +224,13 @@ Ran each script in an isolated working directory with network access blocked and
 
 These runs used earlier versions. Paths reflect the current layout.
 
-> 2026-07-25 (feat/entity-memory-revamp): 5a/5b replaced by 5_entity_memory.py -
+> 2026-07-25 (feat/entity-memory-revamp): 5a/5b replaced by entity_memory.py -
 > entity memory is AGENTIC-only on the four-tool surface. Ran live against gpt-5.5:
 > PASS (Acme Corp captured with properties + CTO edge in s1; s2 answered from the
-> injected block with no tool call). 6_extraction_limits.py no longer includes
+> injected block with no tool call). extraction_limits.py no longer includes
 > entity memory (it has no extraction pass to limit).
 
-> Tests not yet run. Run each file and update this log.
-
-### 1a_user_profile_always.py
-
-**Status:** PENDING
-
-**Description:** Run and validate `1a_user_profile_always.py` example behavior.
-
-**Result:** Not run yet.
-
----
-
-### 1b_user_profile_agentic.py
-
-**Status:** PENDING
-
-**Description:** Run and validate `1b_user_profile_agentic.py` example behavior.
-
-**Result:** Not run yet.
-
----
-
-### 2a_user_memory_always.py
-
-**Status:** PENDING
-
-**Description:** Run and validate `2a_user_memory_always.py` example behavior.
-
-**Result:** Not run yet.
-
----
-
-### 2b_user_memory_agentic.py
-
-**Status:** PENDING
-
-**Description:** Run and validate `2b_user_memory_agentic.py` example behavior.
-
-**Result:** Not run yet.
-
----
-
-### 3a_session_context_summary.py
-
-**Status:** PENDING
-
-**Description:** Run and validate `3a_session_context_summary.py` example behavior.
-
-**Result:** Not run yet.
-
----
-
-### 3b_session_context_planning.py
-
-**Status:** PENDING
-
-**Description:** Run and validate `3b_session_context_planning.py` example behavior.
-
-**Result:** Not run yet.
-
----
-
-### 4_learned_knowledge.py
-
-**Status:** PENDING
-
-**Description:** Run and validate `4_learned_knowledge.py` example behavior.
-
-**Result:** Not run yet.
-
----
-
-### 5_entity_memory.py
+### entity_memory.py
 
 **Status:** PASS
 
@@ -216,16 +238,5 @@ These runs used earlier versions. Paths reflect the current layout.
 
 **Result:** Run live 2026-07-25 (gpt-5.5): Acme Corp captured with properties and the CTO
 edge in s1; s2 answered from the injected block with no tool call.
-
----
-
-### 6_extraction_limits.py
-
-**Status:** PENDING
-
-**Description:** max_updates_per_run caps for user_profile/user_memory (entity memory
-removed - it has no extraction pass to limit).
-
-**Result:** Not re-run in this pass.
 
 ---

@@ -1,5 +1,13 @@
 # Learning test log
 
+## 28 December 2026 · Offline execution
+
+**Status:** PASS (39 scripts)
+
+**Description:** Exercised each entry point with local fixtures. Eleven examples ran twice with scripted model transports and an injected failure. The quickstart stored and recalled a profile, a preference and a shared lesson. The two-user comparison ran without model calls.
+
+**Result:** Checked learning across sessions, isolation by user, the possibility of a save before confirmation, decision outcomes and the AgentOS routes. The first server fixture blocked a telemetry lookup. The rerun stubbed launch telemetry and verified the local routes. These checks used temporary SQLite, local Chroma and simulated model and embedding responses. Live providers, web search and PostgreSQL remain unverified for this revision.
+
 ## 2026-12-24 · Offline checks
 
 Ran each script in an isolated working directory with network access blocked and temporary SQLite storage. Used model response fixtures, SQLite in place of PostgreSQL, stubbed vector search and an in-process app in place of the server. No live provider, web search or vector service calls.
@@ -20,7 +28,7 @@ Ran each script in an isolated working directory with network access blocked and
 - [07_patterns](07_patterns/TEST_LOG.md)
 - [08_custom_stores](08_custom_stores/TEST_LOG.md)
 - [09_decision_logs](09_decision_logs/TEST_LOG.md)
-- [10_demo](10_demo/TEST_LOG.md)
+- [10_agent_os](10_agent_os/TEST_LOG.md)
 - [11_composition](11_composition/TEST_LOG.md)
 
 ---
@@ -37,11 +45,11 @@ Changes in this pass:
 1. Unified all examples on `gpt-5.5` (was `gpt-5.2`, plus two `OpenAIChat`/`gpt-5.6-luna` stragglers in `09_decision_logs/`)
 2. Bumped the Claude quick test to `claude-sonnet-4-6`
 3. README: complete structure tree (was missing 4 folders), added Decision Log store section, added "View Learnings in AgentOS" section
-4. Added `10_demo/`: AgentOS demo with all six learning stores enabled on Postgres + pgvector, a seed script, and the Learning UI walkthrough
+4. Added `10_agent_os/`: AgentOS demo with all six learning stores enabled on Postgres + pgvector, a seed script, and the Learning UI walkthrough
 
 Verified in this pass:
 
-### 10_demo (agents.py / run.py)
+### 10_agent_os (ops_assistant.py / serve.py)
 
 **Status:** PASS
 
@@ -70,7 +78,7 @@ Verified in this pass:
 
 ## Priority 1: Directly Affected by Recent Changes
 
-### 05_learned_knowledge/01_agentic_mode.py
+### 05_learned_knowledge/save_and_search.py
 
 **Status:** PASS
 
@@ -83,7 +91,7 @@ Verified in this pass:
 
 ---
 
-### 05_learned_knowledge/02_propose_mode.py
+### 05_learned_knowledge/confirm_before_saving.py
 
 **Status:** PASS
 
@@ -96,7 +104,7 @@ Verified in this pass:
 
 ---
 
-### 06_variations/02_learning_true_shorthand.py
+### 00_quickstart/compare_users.py
 
 **Status:** PASS
 
@@ -112,7 +120,7 @@ Verified in this pass:
 
 ## Priority 2: Smoke Tests
 
-### 00_quickstart/01_always_learn.py
+### 00_quickstart/always_learn.py
 
 **Status:** PASS
 
@@ -122,7 +130,7 @@ Verified in this pass:
 
 ---
 
-### 00_quickstart/02_agentic_learn.py
+### 00_quickstart/agentic_learn.py
 
 **Status:** PASS
 
@@ -132,7 +140,7 @@ Verified in this pass:
 
 ---
 
-### 00_quickstart/03_learned_knowledge.py
+### 00_quickstart/share_a_lesson.py
 
 **Status:** PASS
 
@@ -146,7 +154,7 @@ Verified in this pass:
 
 ## Priority 3: User Profile/Memory
 
-### 01_basics/1a_user_profile_always.py
+### 01_basics/user_profile_always.py
 
 **Status:** PASS
 
@@ -156,7 +164,7 @@ Verified in this pass:
 
 ---
 
-### 01_basics/2a_user_memory_always.py
+### 01_basics/user_memory_always.py
 
 **Status:** PASS
 
@@ -168,7 +176,7 @@ Verified in this pass:
 
 ## Priority 4: Other Stores
 
-### 01_basics/3a_session_context_summary.py
+### 01_basics/session_context_summary.py
 
 **Status:** PASS
 
@@ -178,7 +186,7 @@ Verified in this pass:
 
 ---
 
-### 01_basics/4_learned_knowledge.py
+### 01_basics/shared_knowledge.py
 
 **Status:** PASS
 

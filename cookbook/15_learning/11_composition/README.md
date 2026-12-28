@@ -12,12 +12,12 @@ Capture a profile and preferences with a post-run hook.
 .venvs/demo/bin/python cookbook/15_learning/11_composition/always_capture.py
 ```
 
-### [basic.py](basic.py)
+### [learning_tools.py](learning_tools.py)
 
 Give the agent learning tools directly and inspect the resulting context.
 
 ```bash
-.venvs/demo/bin/python cookbook/15_learning/11_composition/basic.py
+.venvs/demo/bin/python cookbook/15_learning/11_composition/learning_tools.py
 ```
 
 ### [context_block.py](context_block.py)

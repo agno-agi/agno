@@ -1,29 +1,49 @@
 # Learning across sessions
 
-Look for Alice’s name and preferred name in the profile and her preference for concise answers in memory. The first script keeps SQLite data in `tmp/learning.db`. Try changing the user ID for the second conversation. The third script uses local Chroma and sends text to OpenAI for embeddings.
+Give Alice a name and an answer preference, then ask what the agent remembers
+in a new conversation. Follow the [setup guide](../README.md#setup) from
+the repository root.
 
-From the repository root, follow the [setup guide](../README.md#setup) and set `OPENAI_API_KEY`. Pick a script to run.
+## Start with automatic learning
 
-### [01_always_learn.py](01_always_learn.py)
-
-Share a preference in one session and see what the agent recalls in another.
+Set `OPENAI_API_KEY`. These conversations and background extraction can incur
+charges. [always_learn.py](always_learn.py) uses `learning=True` and keeps its
+database in `tmp/learning.db`.
 
 ```bash
-.venvs/demo/bin/python cookbook/15_learning/00_quickstart/01_always_learn.py
+python cookbook/15_learning/00_quickstart/always_learn.py
 ```
 
-### [02_agentic_learn.py](02_agentic_learn.py)
+Look for Ali in the profile and concise answers in the saved memories. The
+follow-up has a new session ID and the same user ID. Change just the second
+user ID to see what a different user receives.
 
-Let the agent choose which profile fields and preferences to save.
+## Inspect the context offline
+
+[compare_users.py](compare_users.py) writes one fact directly into an in-memory
+store. It prints a preference for diagrams for Charlie and an empty context
+for Sam. It needs no API key.
 
 ```bash
-.venvs/demo/bin/python cookbook/15_learning/00_quickstart/02_agentic_learn.py
+python cookbook/15_learning/00_quickstart/compare_users.py
 ```
 
-### [03_learned_knowledge.py](03_learned_knowledge.py)
+## Let the agent choose
 
-Teach one user’s lesson to another using local Chroma storage and OpenAI embeddings.
+[agentic_learn.py](agentic_learn.py) gives the agent tools to decide what to
+save. Compare the profile and memories with automatic learning. A model can
+skip a tool call.
 
 ```bash
-.venvs/demo/bin/python cookbook/15_learning/00_quickstart/03_learned_knowledge.py
+python cookbook/15_learning/00_quickstart/agentic_learn.py
+```
+
+## Share a lesson across users
+
+[share_a_lesson.py](share_a_lesson.py) uses local Chroma and OpenAI embeddings.
+Check the saved lesson, then see whether the second engineer's answer mentions
+data transfer costs. Use public sample data because the store spans users.
+
+```bash
+python cookbook/15_learning/00_quickstart/share_a_lesson.py
 ```

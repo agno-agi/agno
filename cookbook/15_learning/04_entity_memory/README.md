@@ -4,20 +4,20 @@ Check whether a corrected fact supersedes the old one. In the second example, lo
 
 From the repository root, follow the [setup guide](../README.md#setup) and set `OPENAI_API_KEY`. Pick a script to run.
 
-### [01_the_four_tools.py](01_the_four_tools.py)
+### [entity_tools.py](entity_tools.py)
 
 Follow the Radar project from its first blocker to release.
 
 ```bash
-.venvs/demo/bin/python cookbook/15_learning/04_entity_memory/01_the_four_tools.py
+.venvs/demo/bin/python cookbook/15_learning/04_entity_memory/entity_tools.py
 ```
 
-### [02_links_and_forget.py](02_links_and_forget.py)
+### [links_and_forget.py](links_and_forget.py)
 
 Link people to projects and inspect an archived project in a fresh namespace.
 
 ```bash
-.venvs/demo/bin/python cookbook/15_learning/04_entity_memory/02_links_and_forget.py
+.venvs/demo/bin/python cookbook/15_learning/04_entity_memory/links_and_forget.py
 ```
 
 ## The four tools

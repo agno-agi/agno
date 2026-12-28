@@ -939,7 +939,7 @@
     "cookbook/99_docs/agent_os/agentos_knowledge.py"
   ],
   "demo-os/learning": [
-    "cookbook/15_learning/00_quickstart/01_always_learn.py"
+    "cookbook/15_learning/00_quickstart/always_learn.py"
   ],
   "demo-os/mcp": [
     "cookbook/99_docs/agent_os/docs_search.py"
@@ -1923,40 +1923,40 @@
     "cookbook/11_knowledge/05_integrations/vector_dbs/weaviate_search.py"
   ],
   "learning/custom-schemas": [
-    "cookbook/15_learning/02_user_profile/03_custom_schema.py"
+    "cookbook/15_learning/02_user_profile/custom_schema.py"
   ],
   "learning/learning-modes": [
-    "cookbook/15_learning/01_basics/1a_user_profile_always.py",
-    "cookbook/15_learning/01_basics/1b_user_profile_agentic.py",
-    "cookbook/15_learning/05_learned_knowledge/02_propose_mode.py"
+    "cookbook/15_learning/01_basics/user_profile_always.py",
+    "cookbook/15_learning/01_basics/user_profile_agentic.py",
+    "cookbook/15_learning/05_learned_knowledge/confirm_before_saving.py"
   ],
   "learning/overview": [
-    "cookbook/15_learning/00_quickstart/01_always_learn.py"
+    "cookbook/15_learning/00_quickstart/always_learn.py"
   ],
   "learning/quickstart": [
-    "cookbook/15_learning/00_quickstart/01_always_learn.py"
+    "cookbook/15_learning/00_quickstart/always_learn.py"
   ],
   "learning/stores/decision-log": [
-    "cookbook/15_learning/09_decision_logs/02_record_outcomes.py"
+    "cookbook/15_learning/09_decision_logs/record_outcomes.py"
   ],
   "learning/stores/entity-memory": [
-    "cookbook/15_learning/01_basics/5_entity_memory.py"
+    "cookbook/15_learning/01_basics/entity_memory.py"
   ],
   "learning/stores/learned-knowledge": [
-    "cookbook/15_learning/01_basics/4_learned_knowledge.py",
-    "cookbook/15_learning/05_learned_knowledge/02_propose_mode.py"
+    "cookbook/15_learning/01_basics/shared_knowledge.py",
+    "cookbook/15_learning/05_learned_knowledge/confirm_before_saving.py"
   ],
   "learning/stores/session-context": [
-    "cookbook/15_learning/01_basics/3a_session_context_summary.py",
-    "cookbook/15_learning/01_basics/3b_session_context_planning.py"
+    "cookbook/15_learning/01_basics/session_context_summary.py",
+    "cookbook/15_learning/01_basics/session_context_planning.py"
   ],
   "learning/stores/user-memory": [
-    "cookbook/15_learning/01_basics/2a_user_memory_always.py",
-    "cookbook/15_learning/01_basics/2b_user_memory_agentic.py"
+    "cookbook/15_learning/01_basics/user_memory_always.py",
+    "cookbook/15_learning/01_basics/user_memory_agentic.py"
   ],
   "learning/stores/user-profile": [
-    "cookbook/15_learning/01_basics/1a_user_profile_always.py",
-    "cookbook/15_learning/01_basics/1b_user_profile_agentic.py"
+    "cookbook/15_learning/01_basics/user_profile_always.py",
+    "cookbook/15_learning/01_basics/user_profile_agentic.py"
   ],
   "memory/agent/agent-with-memory": [
     "cookbook/14_memory/01_agents/automatic_memory.py"

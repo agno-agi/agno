@@ -1,9 +1,9 @@
 """Build the local AgentOS app and open http://localhost:7777/learnings."""
 
 if __package__:
-    from .agents import create_ops_assistant
+    from .ops_assistant import create_ops_assistant
 else:
-    from agents import create_ops_assistant
+    from ops_assistant import create_ops_assistant
 from agno.os import AgentOS
 
 

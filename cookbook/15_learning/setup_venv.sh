@@ -14,4 +14,4 @@ fi
 uv pip install --python "$python_bin" -r cookbook/15_learning/requirements.txt
 
 echo "Run from the repository root after setting OPENAI_API_KEY"
-echo "$python_bin cookbook/15_learning/00_quickstart/01_always_learn.py"
+echo "$python_bin cookbook/15_learning/00_quickstart/always_learn.py"

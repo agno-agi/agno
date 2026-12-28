@@ -1,18 +1,52 @@
-# 10_demo test log
+# 10_agent_os test log
+
+## 28 December 2026 · Offline execution
+
+Ran in isolated directories with simulated model responses. PostgreSQL and PgVector examples used SQLite and local Chroma with synthetic embeddings.
+
+### ops_assistant.py
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/15_learning/10_agent_os/ops_assistant.py` offline.
+
+**Result:** The assistant initialized all six stores with substitute databases.
+
+---
+
+### seed_conversations.py
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/15_learning/10_agent_os/seed_conversations.py` offline.
+
+**Result:** Two sample users completed the conversation sequence. The printed command points to serve.py.
+
+---
+
+### serve.py
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/15_learning/10_agent_os/serve.py` offline.
+
+**Result:** An in-process app returned HTTP 200 for /config and /learnings with launch telemetry stubbed. No port was opened.
+
+---
 
 ## 2026-12-24 · Offline checks
 
 Ran each script in an isolated working directory with network access blocked and temporary SQLite storage. Used model response fixtures, SQLite in place of PostgreSQL, stubbed vector search and an in-process app in place of the server. No live provider, web search or vector service calls.
 
-### [agents.py](agents.py)
+### [ops_assistant.py](ops_assistant.py)
 
 **PASS** The factory printed six learning stores.
 
-### [run.py](run.py)
+### [serve.py](serve.py)
 
 **PASS** The in-process app returned HTTP 200 for GET /learnings. The server did not bind a port.
 
-### [seed.py](seed.py)
+### [seed_conversations.py](seed_conversations.py)
 
 **PASS** Seed conversations ran with 32 model fixture invocations including extraction.
 
@@ -24,7 +58,7 @@ These runs used earlier versions. Paths reflect the current layout.
 
 ## 2026-06-12
 
-### seed.py
+### seed_conversations.py
 
 **Status:** PASS
 
@@ -34,7 +68,7 @@ These runs used earlier versions. Paths reflect the current layout.
 
 ---
 
-### run.py (live server)
+### serve.py (live server)
 
 **Status:** PASS
 
@@ -44,7 +78,7 @@ These runs used earlier versions. Paths reflect the current layout.
 
 ---
 
-### agents.py / run.py (offline smoke)
+### ops_assistant.py / serve.py (offline smoke)
 
 **Status:** PASS
 

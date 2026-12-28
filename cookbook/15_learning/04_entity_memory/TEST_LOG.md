@@ -1,14 +1,38 @@
 # 04_entity_memory test log
 
+## 28 December 2026 · Offline execution
+
+Ran in isolated directories with simulated model responses. PostgreSQL and PgVector examples used SQLite and local Chroma with synthetic embeddings.
+
+### entity_tools.py
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/15_learning/04_entity_memory/entity_tools.py` offline.
+
+**Result:** Completed the scripted conversation. Live tool selection and extraction quality remain unverified.
+
+---
+
+### links_and_forget.py
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/15_learning/04_entity_memory/links_and_forget.py` offline.
+
+**Result:** Completed the scripted conversation. Live tool selection and extraction quality remain unverified.
+
+---
+
 ## 2026-12-24 · Offline checks
 
 Ran each script in an isolated working directory with network access blocked and temporary SQLite storage. Used model response fixtures, SQLite in place of PostgreSQL, stubbed vector search and an in-process app in place of the server. No live provider, web search or vector service calls.
 
-### [01_the_four_tools.py](01_the_four_tools.py)
+### [entity_tools.py](entity_tools.py)
 
 **PASS** Created the Radar project and recorded a fact.
 
-### [02_links_and_forget.py](02_links_and_forget.py)
+### [links_and_forget.py](links_and_forget.py)
 
 **PASS** All four tools were available in the fresh namespace. No archive action was simulated.
 
@@ -21,7 +45,7 @@ These runs used earlier versions. Paths reflect the current layout.
 > Tested 2026-07-25 against gpt-5.5 (OpenAIResponses), branch feat/entity-memory-revamp,
 > Postgres (pgvector container on 5532). Rebuilt on the four-tool surface.
 
-### 01_the_four_tools.py
+### entity_tools.py
 
 **Status:** PASS
 
@@ -42,7 +66,7 @@ conservatism; the demo now uses the unambiguous blocked->shipped correction.
 
 ---
 
-### 02_links_and_forget.py
+### links_and_forget.py
 
 **Status:** PASS
 

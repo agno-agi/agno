@@ -1,9 +1,9 @@
 """Run sample conversations for two users and inspect the stores that received updates."""
 
 if __package__:
-    from .agents import create_ops_assistant
+    from .ops_assistant import create_ops_assistant
 else:
-    from agents import create_ops_assistant
+    from ops_assistant import create_ops_assistant
 
 ALICE = "alice@vantagelabs.dev"
 BEN = "ben@northwind.io"
@@ -100,4 +100,4 @@ if __name__ == "__main__":
 
     print()
     print("Seed complete. Start the server and explore the Learning pages:")
-    print("    .venvs/demo/bin/python cookbook/15_learning/10_demo/run.py")
+    print("    .venvs/demo/bin/python cookbook/15_learning/10_agent_os/serve.py")

@@ -1,5 +1,49 @@
 # 11_composition test log
 
+## 28 December 2026 · Offline execution
+
+Ran in isolated directories with simulated model responses. PostgreSQL and PgVector examples used SQLite and local Chroma with synthetic embeddings.
+
+### always_capture.py
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/15_learning/11_composition/always_capture.py` offline.
+
+**Result:** Completed the scripted conversation. Live tool selection and extraction quality remain unverified.
+
+---
+
+### context_block.py
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/15_learning/11_composition/context_block.py` offline.
+
+**Result:** The read-only context passed the seeded preference to the model.
+
+---
+
+### learning_tools.py
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/15_learning/11_composition/learning_tools.py` offline.
+
+**Result:** Completed the scripted conversation. Live tool selection and extraction quality remain unverified.
+
+---
+
+### with_filesystem.py
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/15_learning/11_composition/with_filesystem.py` offline.
+
+**Result:** Completed the scripted conversation. Live tool selection and extraction quality remain unverified.
+
+---
+
 ## 2026-12-24 · Offline checks
 
 Ran each script in an isolated working directory with network access blocked and temporary SQLite storage. Used model response fixtures, SQLite in place of PostgreSQL, stubbed vector search and an in-process app in place of the server. No live provider, web search or vector service calls.
@@ -8,7 +52,7 @@ Ran each script in an isolated working directory with network access blocked and
 
 **PASS** The capture hook saved a profile and a memory before the script exited.
 
-### [basic.py](basic.py)
+### [learning_tools.py](learning_tools.py)
 
 **PASS** The composed tool set exposed memory and entity tools.
 
@@ -29,7 +73,7 @@ These runs used earlier versions. Paths reflect the current layout.
 > Tested 2026-07-25 against gpt-5.5 (OpenAIResponses), branch feat/entity-memory-revamp,
 > Postgres (pgvector container on 5532). Re-tested 2026-07-26 after the missing-model fix.
 
-### basic.py
+### learning_tools.py
 
 **Status:** PASS
 

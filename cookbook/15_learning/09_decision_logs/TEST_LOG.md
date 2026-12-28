@@ -1,10 +1,34 @@
 # 09_decision_logs test log
 
+## 28 December 2026 · Offline execution
+
+Ran in isolated directories with simulated model responses. PostgreSQL and PgVector examples used SQLite and local Chroma with synthetic embeddings.
+
+### log_decision.py
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/15_learning/09_decision_logs/log_decision.py` offline.
+
+**Result:** Completed the scripted conversation. Live tool selection and extraction quality remain unverified.
+
+---
+
+### record_outcomes.py
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/15_learning/09_decision_logs/record_outcomes.py` offline.
+
+**Result:** Recorded and retrieved an outcome. Checked a skipped decision and a rejected model request.
+
+---
+
 ## 25 December 2026 · Offline learning checks
 
 Both development and demo environments passed. Each script imported without credentials, ran twice against isolated data and stopped on a simulated provider error. OpenAI responses were scripted. Tests used real SQLite in temporary folders. These checks cover storage and control flow. Model decisions can vary.
 
-### [02_record_outcomes.py](02_record_outcomes.py)
+### [record_outcomes.py](record_outcomes.py)
 
 **Status:** PASS
 
@@ -18,11 +42,11 @@ Both development and demo environments passed. Each script imported without cred
 
 Ran each script in an isolated working directory with network access blocked and temporary SQLite storage. Used model response fixtures, SQLite in place of PostgreSQL, stubbed vector search and an in-process app in place of the server. No live provider, web search or vector service calls.
 
-### [01_basic_decision_log.py](01_basic_decision_log.py)
+### [log_decision.py](log_decision.py)
 
 **PASS** The decision tool returned a saved decision ID.
 
-### [02_record_outcomes.py](02_record_outcomes.py)
+### [record_outcomes.py](record_outcomes.py)
 
 **PASS** Both sessions exposed the search and outcome tools. No outcome was simulated.
 
@@ -34,20 +58,9 @@ These runs used earlier versions. Paths reflect the current layout.
 
 > Tested 2026-07-25 against gpt-5.5 (OpenAIResponses), branch feat/entity-memory-revamp.
 > Decision logging is AGENTIC-only in 2.8.4; the old 02_decision_log_always.py showcased
-> the deleted contentless-row extraction and is replaced by 02_record_outcomes.py.
+> the deleted contentless-row extraction and is replaced by record_outcomes.py.
 
-### 01_basic_decision_log.py
-
-**Status:** PENDING
-
-**Description:** Basic log_decision / search_decisions flow.
-
-**Result:** Not re-run in this pass (unchanged API surface; the store default is now
-AGENTIC, which this file already used implicitly through LearningMachine).
-
----
-
-### 02_record_outcomes.py
+### record_outcomes.py
 
 **Status:** PASS
 

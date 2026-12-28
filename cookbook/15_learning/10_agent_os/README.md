@@ -4,28 +4,28 @@ Set up [PostgreSQL with pgvector](../README.md#shared-knowledge) first. Use a pr
 
 From the repository root, follow the [setup guide](../README.md#setup) and set `OPENAI_API_KEY`. Run these commands in order.
 
-### [agents.py](agents.py)
+### [ops_assistant.py](ops_assistant.py)
 
 Build an operations assistant with six learning stores, including shared PgVector knowledge.
 
 ```bash
-.venvs/demo/bin/python cookbook/15_learning/10_demo/agents.py
+.venvs/demo/bin/python cookbook/15_learning/10_agent_os/ops_assistant.py
 ```
 
-### [seed.py](seed.py)
+### [seed_conversations.py](seed_conversations.py)
 
 Run sample conversations for two users and inspect the stores that received updates.
 
 ```bash
-.venvs/demo/bin/python cookbook/15_learning/10_demo/seed.py
+.venvs/demo/bin/python cookbook/15_learning/10_agent_os/seed_conversations.py
 ```
 
-### [run.py](run.py)
+### [serve.py](serve.py)
 
 Build the local AgentOS app and open http://localhost:7777/learnings.
 
 ```bash
-.venvs/demo/bin/python cookbook/15_learning/10_demo/run.py
+.venvs/demo/bin/python cookbook/15_learning/10_agent_os/serve.py
 ```
 
 ## Inspect the results
