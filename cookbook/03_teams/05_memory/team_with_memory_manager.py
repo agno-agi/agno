@@ -27,7 +27,10 @@ When asked for ideas, give the planner the visitor's interests.
 
 if __name__ == "__main__":
     team.print_response("I like mountain hikes.", user_id="sam", session_id="intro")
-    for memory in team.get_user_memories(user_id="sam") or []:
+    memories = team.get_user_memories(user_id="sam")
+    if not memories:
+        print("No preference was saved.")
+    for memory in memories or []:
         print("Saved", memory.memory)
 
     team.print_response(

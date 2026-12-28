@@ -1,5 +1,7 @@
 """Use runtime dependencies to choose the right release checklist for a team."""
 
+from argparse import ArgumentParser
+
 from agno.agent import Agent
 from agno.run import RunContext
 from agno.team import Team
@@ -24,6 +26,24 @@ def knowledge_retriever(
 
 
 def main() -> None:
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--search",
+        metavar="PROJECT",
+        help="Look up a checklist without calling a model.",
+    )
+    args = parser.parse_args()
+    question = "Which release steps should I follow?"
+    if args.search is not None:
+        context = RunContext(
+            run_id="preview",
+            session_id="release",
+            dependencies={"project_id": args.search},
+        )
+        matches = knowledge_retriever(question, context)
+        print(matches[0]["content"] if matches else "No checklist for this project.")
+        return
+
     planner = Agent(
         name="Planner",
         role="Turn the supplied checklist into numbered release steps.",
@@ -42,7 +62,6 @@ Give the retrieved checklist to the Planner and report which checklist you used.
 """,
     )
 
-    question = "Which release steps should I follow?"
     print("General release")
     team.print_response(question, stream=True)
     print("Mobile release")

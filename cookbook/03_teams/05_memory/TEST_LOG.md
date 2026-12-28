@@ -1,5 +1,9 @@
 # Test log
 
+## 28 December 2026 · Compare saved and missing preferences
+
+**PASS** Checked all four scripts in both interpreters using temporary state and scripted responses. Verified the new session received the saved hobby with both automatic extraction and the memory tool. The no-write case in each in-memory example printed a notice. Replayed SQLite preferences and the profile and memory tools. Live extraction choices remain unverified.
+
 ## 27 December 2026 · Offline replay
 
 **PASS** · Checked the following scripts offline.

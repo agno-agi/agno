@@ -1,5 +1,9 @@
 # Knowledge test log
 
+## 28 December 2026 · Preview and search local knowledge
+
+**PASS** Ran all five scripts twice in both interpreters with temporary indexes and scripted model, embedding and search responses. The demo checks used the development LanceDB package. Confirmed fixed and model-selected filters excluded the other profile. A second session retrieved the new time and existing lead. The release checklists stayed separate. Three --search tests covered two named projects and a miss without creating a team.
+
 ## 27 December 2026 · Offline replay
 
 **PASS** · Checked the following scripts offline.

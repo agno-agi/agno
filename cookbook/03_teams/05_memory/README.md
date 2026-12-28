@@ -2,7 +2,7 @@
 
 ## Compare two ways to save a preference
 
-Run from the Agno repository root in an activated environment with `OPENAI_API_KEY` set. Each script below can make multiple paid model requests. Use sample data. Any session data here lasts only for the current process. These two examples use an in-memory database.
+Run from the Agno repository root in an activated environment with `OPENAI_API_KEY` set. Each script below can make multiple paid model requests. Use sample data. The first two examples store data in memory for this process. Watch for a saved preference after the first turn. If neither script saves anything, try a more specific preference. A plausible second answer alone does not show that the team remembered the hobby.
 
 ```bash
 uv pip install -e libs/agno openai
@@ -22,10 +22,10 @@ python cookbook/03_teams/05_memory/team_with_memory_manager.py
 
 ## Inspect context in a new session
 
-Run from the repository root in an activated virtual environment. Set `OPENAI_API_KEY` privately. Model requests can incur charges, including member calls. Use fictional data. Both scripts below remove their temporary SQLite files on exit.
+Use the same environment and key. Both scripts remove their temporary SQLite files on exit. Check what was saved before comparing the next answer.
 
 ```bash
-uv pip install -e libs/agno openai sqlalchemy
+uv pip install sqlalchemy
 python cookbook/03_teams/05_memory/memories_in_context.py
 python cookbook/03_teams/05_memory/learning_machine.py
 ```

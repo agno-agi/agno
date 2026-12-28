@@ -28,3 +28,27 @@ def test_research_brief_before_search(monkeypatch, capsys, limit):
         brief = json.loads(capsys.readouterr().out)
         assert brief["max_sources"] == limit
         assert brief["include_recent_only"] is True
+
+
+@pytest.mark.parametrize(
+    "project, expected, excluded",
+    [
+        ("general", "release owner", "store review"),
+        ("mobile", "store review", "release owner"),
+        ("desktop", "No checklist", "store review"),
+    ],
+)
+def test_release_preview_without_a_team(
+    monkeypatch, capsys, project, expected, excluded
+):
+    from agno.team import Team
+
+    path = TEAMS / "04_knowledge/team_with_custom_retriever.py"
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setattr(
+        Team, "__init__", lambda *a, **kw: pytest.fail("Created a team")
+    )
+    monkeypatch.setattr(sys, "argv", [str(path), "--search", project])
+    runpy.run_path(str(path), run_name="__main__")
+    output = capsys.readouterr().out
+    assert expected in output and excluded not in output
