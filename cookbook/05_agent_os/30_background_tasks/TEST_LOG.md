@@ -1,5 +1,9 @@
 # Test Log: 30_background_tasks
 
+## 28 December 2026 · Queue a job and continue the same run
+
+**PASS** Replayed all seven examples with scripted models, temporary SQLite, an in-memory queue and simulated Redis where needed. The first two workers stopped on missing settings. Checked PENDING and completion, paused the simulated deletion, ran the documented decision snippet and verified the same job reached COMPLETED with the tool result. Rejected an unexpected directory and a non-paused run. Checked ordering, edits, cancellation, evals, replay and checkpoint recovery. No external job, Redis service or real PostgreSQL durability test.
+
 ## Offline checks, 2026-12-25
 
 Development and demo Python both passed. Imports were silent with optional SDKs hidden. Direct launches reached loopback app factories with Uvicorn intercepted. All checks ran in temporary directories with networking blocked. No live services or model calls.

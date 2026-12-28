@@ -10,14 +10,15 @@
 
 ## Try a durable background run
 
-Use a dedicated PostgreSQL database for this demo. Set `DATABASE_URL` to
-its SQLAlchemy URL, or use the local development database on port 5532.
-Check your environment before starting. The worker can claim existing jobs.
-The agent uses `OPENAI_API_KEY` and model calls can incur charges. The database
-keeps the job records, sessions and results after shutdown.
+Activate a virtual environment at the repository root. Set `DATABASE_URL` to
+the SQLAlchemy URL of an empty, dedicated PostgreSQL database. Workers can
+claim existing jobs from that database. Set `OPENAI_API_KEY` in the server
+terminal. Model calls can incur charges. The database keeps job records,
+sessions and results after shutdown.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/30_background_tasks/durable_queue.py
+uv pip install -e 'libs/agno[os,postgres]' openai
+python cookbook/05_agent_os/30_background_tasks/durable_queue.py
 ```
 
 Submit a request in a second terminal.
@@ -47,7 +48,7 @@ Stop the server with Ctrl+C when done.
 Use the dedicated database described above. Stop the previous demo with Ctrl+C before starting [durable_continue.py](durable_continue.py). This tool simulates cleanup. It never changes files.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/30_background_tasks/durable_continue.py
+python cookbook/05_agent_os/30_background_tasks/durable_continue.py
 ```
 
 Submit a background request in a second terminal.
@@ -65,12 +66,27 @@ curl "http://127.0.0.1:7777/agents/hitl-agent/runs/$RUN_ID?session_id=$SESSION_I
 curl "http://127.0.0.1:7777/queue/jobs/$RUN_ID"
 ```
 
-To approve the simulation, replace `CALL_ID` with the pending tool's `tool_call_id` and send the decision to the queue.
+After reviewing the request, run the following block only if you want to
+approve the simulation for `/tmp/scratch`. Send back the full pending tool,
+including its arguments and confirmation requirement. Sending just the
+name, ID and decision can resume the run without executing the tool.
 
 ```bash
-curl "http://127.0.0.1:7777/agents/hitl-agent/runs/$RUN_ID/continue" \
+run_url="http://127.0.0.1:7777/agents/hitl-agent/runs/$RUN_ID"
+tools="$(curl -fsS "$run_url?session_id=$SESSION_ID" | python -c '
+import json, sys
+run = json.load(sys.stdin)
+calls = [tool for tool in run["tools"] if tool.get("requires_confirmation")]
+if run["status"] != "PAUSED" or len(calls) != 1:
+    sys.exit("Expected one pending request.")
+call = calls[0]
+if call["tool_name"] != "delete_temp_files" or call["tool_args"] != {"directory": "/tmp/scratch"}:
+    sys.exit("Unexpected tool or directory. Review the pending request.")
+call["confirmed"] = True
+print(json.dumps(calls))
+')" && curl -fsS "$run_url/continue" \
   -F "session_id=$SESSION_ID" -F background=true -F stream=false \
-  -F 'tools=[{"tool_call_id":"CALL_ID","tool_name":"delete_temp_files","confirmed":true}]'
+  --form-string "tools=$tools"
 ```
 
 Poll the same run and job again. Look for `COMPLETED` and the simulation result. A continuation grants one more attempt on the same job. If the worker crashes after claiming it, check what happened before requeuing. Stop with Ctrl+C.
@@ -102,7 +118,7 @@ PostgreSQL database so the worker cannot pick up anyone else's jobs. Set
 `OPENAI_API_KEY` for paid model calls. Both billing tools are simulations.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/30_background_tasks/resume_from_checkpoint.py
+python cookbook/05_agent_os/30_background_tasks/resume_from_checkpoint.py
 ```
 
 Submit a single job from a second terminal. Save both IDs in the response.
@@ -140,7 +156,7 @@ examples use an `app()` factory. Stop with Ctrl+C between examples.
 ### Run two turns in order
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/30_background_tasks/queue_per_session.py
+python cookbook/05_agent_os/30_background_tasks/queue_per_session.py
 ```
 
 In a second terminal, submit both requests together. Use a fresh session ID
@@ -177,7 +193,7 @@ replicas. Earlier tickets keep their original behavior.
 ### Change a waiting message
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/30_background_tasks/edit_queued_run.py
+python cookbook/05_agent_os/30_background_tasks/edit_queued_run.py
 ```
 
 In another terminal, repeat the two-turn commands above with
@@ -209,7 +225,7 @@ the running worker to stop. Teams and workflows have corresponding routes.
 ### Follow a queued math evaluation
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/30_background_tasks/durable_queue_eval_suite.py
+python cookbook/05_agent_os/30_background_tasks/durable_queue_eval_suite.py
 ```
 
 In another terminal, submit the suite. Save its response `id` as `EVAL_ID`.
@@ -241,11 +257,11 @@ model charges. Redis holds sample session data and event buffers.
 Start one server in each terminal.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/30_background_tasks/redis_event_stream.py
+python cookbook/05_agent_os/30_background_tasks/redis_event_stream.py
 ```
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/30_background_tasks/redis_event_stream.py --port 7778
+python cookbook/05_agent_os/30_background_tasks/redis_event_stream.py --port 7778
 ```
 
 In a third terminal, submit a streaming request to the first server.
