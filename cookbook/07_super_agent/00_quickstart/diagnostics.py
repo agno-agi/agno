@@ -5,7 +5,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS, OSManager
 
 
@@ -17,7 +16,7 @@ def main() -> None:
             manager=OSManager(
                 access_docs=False,
                 required_env=("OPENAI_API_KEY",),
-                model=OpenAIResponses(id="gpt-6.1-terra"),
+                model="openai:gpt-6.1-terra",
             ),
             telemetry=False,
         )

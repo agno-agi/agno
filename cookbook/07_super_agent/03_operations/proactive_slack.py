@@ -6,19 +6,23 @@ from uuid import uuid4
 import uvicorn
 from agno.company import CompanyManager
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS, OSManager
 from fastapi import FastAPI
 
 
 def create_os() -> AgentOS:
+    if not getenv("AGENTOS_PROACTIVE_CHANNEL", "").strip():
+        raise ValueError(
+            "Set AGENTOS_PROACTIVE_CHANNEL to a test channel before starting Slack."
+        )
+
     from agno.os.interfaces.slack import Slack
 
     # Give each channel exercise its own database and delivery receipts.
     agent_os = AgentOS(
         db=SqliteDb(db_file=f"tmp/proactive-{uuid4().hex}.db"),
         manager=OSManager(
-            model=OpenAIResponses(id="gpt-6.1-terra"),
+            model="openai:gpt-6.1-terra",
             access_docs=False,
             proactive=True,
         ),

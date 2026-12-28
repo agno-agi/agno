@@ -49,29 +49,10 @@ with a separate database.
 
 ## Run Claude and Codex engineers
 
-Register external agents in `AgentOS(agents=[...])` to let Super Agent discover
-and run them by name or ID. For example:
-
-```python
-from pathlib import Path
-
-from agno.agents.claude import ClaudeAgent
-from agno.agents.codex import CodexAgent
-from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
-from agno.os import AgentOS, OSManager
-
-db = SqliteDb(db_file="tmp/engineers.db")
-claude = ClaudeAgent(id="claude-engineer", name="Claude Engineer", cwd=str(Path.cwd()), db=db)
-codex = CodexAgent(id="codex-engineer", name="Codex Engineer", cwd=str(Path.cwd()), db=db)
-agent_os = AgentOS(
-    db=db,
-    agents=[claude, codex],
-    manager=OSManager(model=OpenAIResponses(id="gpt-6.1-terra")),
-)
-agent_os.manager.print_response("List the available agents.")
-agent_os.manager.print_response("Ask Codex Engineer to explain this repository without changing files.")
-```
+Register external agents in `AgentOS(agents=[...])` so Super Agent can discover
+and run them by name or ID. [Delegate a shipping review](01_building/README.md#delegate-a-shipping-review)
+uses a temporary copy of the sample project and limits Claude to reads and Codex to read-only commands.
+See [delegate_review.py](01_building/delegate_review.py) for the complete script.
 
 Install and authenticate the corresponding harness SDKs before running an
 engineer. These calls spend model usage and execute in the configured workspace.
@@ -96,12 +77,12 @@ persisted team/workflow members.
 | `member_tool_call_limit` | `96` | Ordinary tool executions per Platform Builder invocation. `None` disables the limit. |
 | `num_history_runs` | `5` | Super Agent history depth. Platform Builder keeps five runs. |
 | `compaction` | Off | `True` compacts on context overflow. A `Compaction` threshold keeps all turns since the last summary and folds older messages as the conversation grows. Requires SQLite or PostgreSQL. Only Super Agent uses it. |
-| `report_finished_work` | `True` | Let Super Agent report completed work in a new model turn. See [background runs](background_runs.md). |
-| `proactive` | Off | Check for decisions and Findings to share in Slack. See [proactive posts](README.md#share-a-decision-in-slack). |
+| `report_finished_work` | `True` | Let Super Agent report completed work in a new model turn. See [background runs](03_operations/background_runs.md). |
+| `proactive` | Off | Check for decisions and Findings to share in Slack. See [proactive posts](03_operations/README.md#share-a-decision-in-slack). |
 | `offload_tool_results` | `True` | Stores large tool results on supported databases; accepts `False` or a `ResultStore`. |
 
 `root` is resolved relative to the process working directory. Use a path based on
-`__file__`, as in [source_and_docs.py](source_and_docs.py), for the same root regardless of where you
+`__file__`, as in [source_and_docs.py](01_building/source_and_docs.py), for the same root regardless of where you
 launch the server. Setting `root` does not enable file writes or shell execution.
 
 Super Agent is instructed to do the work itself, stay within the question and

@@ -322,7 +322,14 @@
   "agent-os/studio/workflows": [
     "cookbook/99_docs/agent_os/studio_review.py"
   ],
+  "agent-os/super-agent/access": [
+    "cookbook/07_super_agent/03_operations/managed_access.py"
+  ],
+  "agent-os/super-agent/company-work": [
+    "cookbook/07_super_agent/00_quickstart/goals.py"
+  ],
   "agent-os/super-agent/configuration": [
+    "cookbook/07_super_agent/03_operations/proactive_slack.py",
     "cookbook/99_docs/agent_os/company_os/manager_app.py"
   ],
   "agent-os/super-agent/slack": [
@@ -1219,6 +1226,8 @@
     "cookbook/99_docs/agent_os/support_server.py"
   ],
   "features/super-agent": [
+    "cookbook/07_super_agent/00_quickstart/goals.py",
+    "cookbook/07_super_agent/03_operations/proactive_slack.py",
     "cookbook/99_docs/agent_os/company_os/manager_app.py"
   ],
   "filesystem/overview": [

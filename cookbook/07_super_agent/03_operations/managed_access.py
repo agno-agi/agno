@@ -16,7 +16,10 @@ def create_os() -> AgentOS:
         id="math-helper",
         name="Math Helper",
         model=model,
-        instructions="Help with arithmetic.",
+        instructions="""\
+Calculate the requested result.
+Show the calculation on one line.
+""",
     )
 
     authorization = Authorization(

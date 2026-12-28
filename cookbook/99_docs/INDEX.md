@@ -20,7 +20,7 @@ The docs declare a source for each example unless marked *related*.
 - [Teams](#teams) (166)
 - [Tools](#tools) (274)
 - [Workflows](#workflows) (139)
-- [Related guides](#related-guides) (1540)
+- [Related guides](#related-guides) (1542)
 - [Historical scripts](#historical-scripts) (16)
 
 ## AgentOS
@@ -2109,7 +2109,9 @@ These guides refer to scripts or illustrate the same task. Their snippets can di
 - [Teams](https://docs.agno.com/agent-os/studio/teams) · [`studio_research.py`](agent_os/studio_research.py)
 - [StudioTools](https://docs.agno.com/agent-os/studio/tools) · [`studio_hitl_agent_os.py`](../05_agent_os/22_studio/studio_hitl_agent_os.py)
 - [Workflows](https://docs.agno.com/agent-os/studio/workflows) · [`studio_review.py`](agent_os/studio_review.py)
-- [Configure Super Agent](https://docs.agno.com/agent-os/super-agent/configuration) · [`manager_app.py`](agent_os/company_os/manager_app.py)
+- [Super Agent permissions](https://docs.agno.com/agent-os/super-agent/access) · [`managed_access.py`](../07_super_agent/03_operations/managed_access.py)
+- [Company work](https://docs.agno.com/agent-os/super-agent/company-work) · [`goals.py`](../07_super_agent/00_quickstart/goals.py)
+- [Configure Super Agent](https://docs.agno.com/agent-os/super-agent/configuration) · [`proactive_slack.py`](../07_super_agent/03_operations/proactive_slack.py), [`manager_app.py`](agent_os/company_os/manager_app.py)
 - [Super Agent in Slack](https://docs.agno.com/agent-os/super-agent/slack) · [`super_agent.py`](../05_agent_os/17_slack/super_agent.py)
 - [Tracing](https://docs.agno.com/agent-os/tracing/overview) · [`trace_databases.py`](../05_agent_os/13_observability/trace_databases.py), [`trace_pricing.py`](../05_agent_os/13_observability/trace_pricing.py)
 - [Agent with Knowledge Tracing](https://docs.agno.com/agent-os/tracing/usage/agent-with-knowledge-tracing) · [`trace_knowledge.py`](../05_agent_os/13_observability/trace_knowledge.py)
@@ -2383,7 +2385,7 @@ These guides refer to scripts or illustrate the same task. Their snippets can di
 - [Workflows](https://docs.agno.com/features/sdk/workflows) · [`summarize_logs.py`](sdk/summarize_logs.py)
 - [Security and Auth](https://docs.agno.com/features/security) · [`issue_access.py`](agent_os/issue_access.py)
 - [Agent Storage](https://docs.agno.com/features/storage) · [`support_server.py`](agent_os/support_server.py)
-- [Super Agent](https://docs.agno.com/features/super-agent) · [`manager_app.py`](agent_os/company_os/manager_app.py)
+- [Super Agent](https://docs.agno.com/features/super-agent) · [`goals.py`](../07_super_agent/00_quickstart/goals.py), [`proactive_slack.py`](../07_super_agent/03_operations/proactive_slack.py), [`manager_app.py`](agent_os/company_os/manager_app.py)
 - [FileSystem](https://docs.agno.com/filesystem/overview) · [`basic.py`](../13_filesystem/01_getting_started/basic.py)
 - [OpenAI Moderation Guardrail](https://docs.agno.com/guardrails/included/openai-moderation) · [`02_agents/07_guardrails/openai_moderation.py`](../02_agents/07_guardrails/openai_moderation.py), [`03_teams/18_guardrails/openai_moderation.py`](../03_teams/18_guardrails/openai_moderation.py)
 - [PII Detection Guardrail](https://docs.agno.com/guardrails/included/pii) · [`02_agents/07_guardrails/pii_detection.py`](../02_agents/07_guardrails/pii_detection.py), [`03_teams/18_guardrails/pii_detection.py`](../03_teams/18_guardrails/pii_detection.py)

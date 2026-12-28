@@ -9,8 +9,9 @@ from fastapi import FastAPI
 
 def app() -> FastAPI:
     agent_os = AgentOS(
-        name="Manager demo",
+        name="Documentation goals",
         db=SqliteDb(db_file="tmp/manager.db"),
+        # Passing a model instance also registers it for Platform Builder.
         manager=OSManager(model=OpenAIResponses(id="gpt-6.1-terra"), access_docs=False),
     )
     return agent_os.get_app()

@@ -676,7 +676,7 @@ def test_regular_user_cookbook_permissions_and_session_history(tmp_path, monkeyp
     from agno.models.openai import OpenAIResponses
     from agno.os import create_dev_token
 
-    example = Path(__file__).resolve().parents[5] / "cookbook/07_super_agent/managed_access.py"
+    example = Path(__file__).resolve().parents[5] / "cookbook/07_super_agent/03_operations/managed_access.py"
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("JWT_VERIFICATION_KEY", SECRET)
     monkeypatch.delenv("AGNO_API_KEY", raising=False)

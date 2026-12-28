@@ -5,7 +5,6 @@ from tempfile import TemporaryDirectory
 
 from agno.compaction import Compaction
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS, OSManager
 
 NOTE = " ".join(
@@ -20,7 +19,7 @@ def main() -> None:
         agent_os = AgentOS(
             db=db,
             manager=OSManager(
-                model=OpenAIResponses(id="gpt-6.1-terra"),
+                model="openai:gpt-6.1-terra",
                 access_docs=False,
                 # Fold earlier messages into a summary, keeping the latest run intact.
                 compaction=Compaction(compact_at_tokens=25_000, uncompacted_runs=1),

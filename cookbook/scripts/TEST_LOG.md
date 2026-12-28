@@ -20,7 +20,7 @@ results. Each lesson's own test log covers its behavior.
 
 | Script | Development | Demo |
 | --- | --- | --- |
-| [07_super_agent/diagnostics.py](../07_super_agent/diagnostics.py) | PASS | PASS |
+| [07_super_agent/00_quickstart/diagnostics.py](../07_super_agent/00_quickstart/diagnostics.py) | PASS | PASS |
 | [08_company_os/01_getting_started/company_details/company_details.py](../08_company_os/01_getting_started/company_details/company_details.py) | PASS | PASS |
 | [08_company_os/01_getting_started/plan_release.py](../08_company_os/01_getting_started/plan_release.py) | PASS | PASS |
 | [08_company_os/02_goals/manage_goals.py](../08_company_os/02_goals/manage_goals.py) | PASS | PASS |
