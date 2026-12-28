@@ -1,5 +1,9 @@
 # Documentation guide runs
 
+## OpenAI model examples · 28 December 2026
+
+**PASS** — The pinned index resolved the former Chat paths to the new agent, audio, Responses and compatible endpoint examples. Checked that exact aliases for the first request and service tier apply only when the original script is absent. The old reasoning example still resolves directly to the current constraints lesson.
+
 ### Documentation path moves · 27 December 2026
 
 **Status:** PASS (offline)

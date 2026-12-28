@@ -40,3 +40,13 @@ python cookbook/90_models/openai_like/open_responses.py
 The adapter requests `store=False` and omits `previous_response_id` by default. Each run starts fresh. If you started the server, stop it with Ctrl+C. The downloaded model stays on disk.
 
 Check the length and setting of each story. Change the setting in the prompt and try again. For Ollama-specific configuration, see the [Ollama Responses examples](../ollama/responses/README.md).
+
+## Map a developer instruction to a system message
+
+Set `MISTRAL_API_KEY` for the [Mistral example](custom_role_map.py). This request goes to Mistral and can incur charges.
+
+```bash
+python cookbook/90_models/openai_like/custom_role_map.py
+```
+
+The role map sends the developer instruction as a system message. Look for a one-sentence answer that includes Friday and the Oak room.

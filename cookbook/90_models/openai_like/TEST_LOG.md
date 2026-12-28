@@ -1,5 +1,9 @@
 # TEST_LOG
 
+## 2026-12-28 · Custom role mapping
+
+**PASS** — [custom_role_map.py](custom_role_map.py) stopped without a key. With a fixture key, it mapped the developer message to a system message on the Mistral endpoint and surfaced a simulated provider error. Used intercepted requests in development and demo. No live service calls.
+
 ## 2026-12-24 · Offline request checks
 
 **Status:** PASS in development and demo environments.

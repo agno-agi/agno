@@ -1,5 +1,9 @@
 # TEST_LOG
 
+## 2026-12-28 · First request, service tier and retry controls
+
+**PASS** — [basic.py](basic.py) sent one request in each of four modes. [agent_flex_tier.py](agent_flex_tier.py) sent the selected Flex or default tier with buffered or streamed output and storage disabled. [retry.py](retry.py) stopped on a terminal error. [with_retries.py](with_retries.py) recovered from simulated temporary errors and stopped on exhaustion. Used intercepted requests in development and demo. No live service calls.
+
 ## 2026-12-24 — Native OpenAI guides
 
 Offline checks used the development and demo environments. Each listed script imported without a key. Runs used temporary storage, real Agno and SDK request construction, and simulated provider transports. No live model, search, price or media service was called. File and media tests used inert placeholders. No media was generated or played.

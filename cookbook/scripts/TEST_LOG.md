@@ -1,5 +1,9 @@
 # Cookbook tooling checks
 
+### [OpenAI documentation links](tests/test_generate_docs_index.py) · 2026-12-28
+
+**PASS** — Checked the exact file aliases for the merged first request and service tier, the older reasoning path and the pinned index.
+
 ### [Model catalog](tests/test_model_examples.py) · 2026-12-28
 
 **PASS** — The catalog links to each guide and a first script for each runnable folder. Six Groq and Mistral commands printed help with their provider modules unavailable. OpenAI Decisions accepted a refused optional field only when requested and used one request per mode. A Jev guardrail blocked a blank post before the model request, stored all three attempts and removed its temporary session directory. Both runner previews used `--dry-run` and selected [basic.py](../90_models/openai/responses/basic.py) only with `--include-models`. No live requests.

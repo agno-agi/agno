@@ -540,8 +540,10 @@ def test_retired_integration_is_not_reported_as_a_folder_move(
     assert index.main() == 1
 
 
-@pytest.mark.parametrize("name", ["metrics.py", "basic_stream_metrics.py"])
-def test_metrics_moves_only_match_explicit_files(
+@pytest.mark.parametrize(
+    "name", ["metrics.py", "basic_stream_metrics.py", "basic.py", "agent_flex_tier.py"]
+)
+def test_openai_responses_moves_only_match_explicit_files(
     cookbook: Path, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
     old = f"90_models/openai/chat/{name}"
@@ -572,7 +574,7 @@ def test_metrics_moves_only_match_explicit_files(
 def test_legacy_reasoning_link_points_to_constraints_example(
     cookbook: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    target = cookbook / "90_models/openai/chat/reasoning_with_constraints.py"
+    target = cookbook / "90_models/openai/agents/reasoning_with_constraints.py"
     target.parent.mkdir(parents=True)
     target.touch()
     stub_archive(
@@ -583,7 +585,7 @@ def test_legacy_reasoning_link_points_to_constraints_example(
     )
     assert index.main() == 0
     assert (
-        "](../90_models/openai/chat/reasoning_with_constraints.py)"
+        "](../90_models/openai/agents/reasoning_with_constraints.py)"
         in index.INDEX.read_text()
     )
 

@@ -1,16 +1,20 @@
 # Model provider test log
 
+## 2026-12-28 · OpenAI catalog
+
+**PASS** — After merging the duplicate first request and service tier scripts, checked all 579 Python files for import behavior, formatting and cookbook patterns. All 29 former Chat paths have explicit destinations. See the [OpenAI test log](openai/TEST_LOG.md) for the offline runs.
+
 ## 2026-12-28 · Provider catalog
 
 **PASS** — Checked the links in all 60 [catalog entries](README.md#providers), including the first script in each of the 59 runnable folders. The Vercel entry points to an archive. Checked local README links and script paths throughout the chapter.
 
-All 581 Python files passed the cookbook pattern checker and imported without a model request in both development and demo. Imports used temporary working directories and blocked network access. This checks setup only. It does not execute each example.
+Before merging the two duplicate OpenAI scripts, all 581 Python files passed the cookbook pattern checker and imported without a model request in both development and demo. Imports used temporary working directories and blocked network access. This checks setup only. It does not execute each example.
 
 For offline runs with simulated provider replies, see [OpenAI](openai/TEST_LOG.md), [HTTP clients](clients/TEST_LOG.md), [Google](google/TEST_LOG.md), [Groq](groq/TEST_LOG.md), [Mistral](mistral/TEST_LOG.md), [Azure](azure/TEST_LOG.md), [IBM](ibm/TEST_LOG.md), [Vertex AI](vertexai/TEST_LOG.md), [OpenRouter](openrouter/TEST_LOG.md), [FlexAI](flexai/TEST_LOG.md) and [Y-API](yapi/TEST_LOG.md). Live model access and response quality remain unverified.
 
 ## 2026-12-24 · Retry checks
 
-**PASS** for offline checks on 38 `retry.py` scripts and `openai/chat/with_retries.py`. No live provider requests.
+**PASS** for offline checks on 38 `retry.py` scripts and `openai/responses/with_retries.py`. No live provider requests.
 
 - `python -m pytest -q -p no:cacheprovider libs/agno/tests/unit/models/test_retry_error_classification.py` passed all 50 tests.
 - Ruff, mypy and the cookbook pattern checker passed for the 39 scripts.

@@ -38,11 +38,22 @@ python cookbook/90_models/openai/responses/background.py
 python cookbook/90_models/openai/responses/structured_output.py
 ```
 
+## Choose a service tier
+
+```bash
+python cookbook/90_models/openai/responses/agent_flex_tier.py
+```
+
+The [service tier example](agent_flex_tier.py) requests Flex and streams a story. Check that your project and model support Flex. Add `--tier default` to select the default tier, `--model` followed by an enabled model ID to switch models, or `--no-stream` for a complete reply.
+
+## Retry temporary errors
+
+The [retry walkthrough](../../README.md#try-a-request-with-retries) compares a [normal request](with_retries.py) with an [intentional invalid model error](retry.py). An HTTP 400 or 404 stops the request immediately.
+
 ## Try another request
 
 | Example | What to look for |
 | --- | --- |
-| [Service tier](agent_flex_tier.py) | See a streamed story with the Flex tier. This requires a model and project that support Flex. |
 | [Reasoning effort](reasoning_effort.py) | The bulb’s temperature helps identify the switch. Compare `xhigh` with `high`. |
 | [Cited research](deep_research_agent.py) | Inspect the dates and sources. The built-in web search has a one-call budget. Use `--model` to select a Responses model available to your project. For model IDs containing `deep-research`, Agno supplies the search tool automatically. |
 | [Save a web report](websearch_builtin_tool.py) | Open the printed path to `news.md` under a new temporary folder. The file remains after exit. |

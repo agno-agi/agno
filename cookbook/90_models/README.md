@@ -88,7 +88,7 @@ Set `OPENAI_API_KEY` in your environment. Both examples below use OpenAI Respons
 
 ```bash
 uv pip install agno openai
-python cookbook/90_models/openai/chat/with_retries.py
+python cookbook/90_models/openai/responses/with_retries.py
 ```
 
 The agent should answer the question on the first attempt. If the provider reports temporary failures such as HTTP 429 or 503, Agno can retry three times. With exponential backoff and a one-second starting delay, the waits are one, two and four seconds. Set `retries=0` to disable model retries in Agno.
@@ -108,10 +108,10 @@ python cookbook/90_models/anthropic/retry.py claude-sonnet-4-6 --no-retries
 
 ## Try an intentional error
 
-The [OpenAI example](openai/chat/retry.py) deliberately sends an invalid ID. Set `OPENAI_API_KEY` before running it.
+The [OpenAI example](openai/responses/retry.py) deliberately sends an invalid ID. Set `OPENAI_API_KEY` before running it.
 
 ```bash
-python cookbook/90_models/openai/chat/retry.py
+python cookbook/90_models/openai/responses/retry.py
 ```
 
 You can also pass an invalid ID to the Claude example. Look for a model error. Agno stops when the adapter reports HTTP 400 or 404. Some services return different statuses or check the model name before making a request.

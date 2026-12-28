@@ -1156,7 +1156,7 @@
     "cookbook/02_agents/13_advanced/interchange_model/openai_gemini.py"
   ],
   "faq/tpm-issues": [
-    "cookbook/90_models/openai/chat/with_retries.py"
+    "cookbook/90_models/openai/responses/with_retries.py"
   ],
   "features/api": [
     "cookbook/99_docs/agent_os/reference_api/run_api.py"
@@ -1446,8 +1446,8 @@
     "cookbook/02_agents/11_multimodal/image_to_text.py",
     "cookbook/90_models/anthropic/pdf_input_local.py",
     "cookbook/90_models/google/gemini/video_input_bytes_content.py",
-    "cookbook/90_models/openai/chat/audio_input_agent.py",
-    "cookbook/90_models/openai/chat/audio_output_agent.py",
+    "cookbook/90_models/openai/audio/audio_input_agent.py",
+    "cookbook/90_models/openai/audio/audio_output_agent.py",
     "cookbook/90_models/openai/responses/image_generation_agent.py"
   ],
   "input-output/output-model": [
@@ -3205,10 +3205,10 @@
     "cookbook/99_docs/models/openai_completion/basic.py"
   ],
   "models/providers/native/openai/completion/usage/audio-input-agent": [
-    "cookbook/90_models/openai/chat/audio_input_agent.py"
+    "cookbook/90_models/openai/audio/audio_input_agent.py"
   ],
   "models/providers/native/openai/completion/usage/audio-output-agent": [
-    "cookbook/90_models/openai/chat/audio_output_agent.py"
+    "cookbook/90_models/openai/audio/audio_output_agent.py"
   ],
   "models/providers/native/openai/completion/usage/basic": [
     "cookbook/99_docs/models/openai_completion/basic.py"
@@ -3267,14 +3267,14 @@
     "cookbook/90_models/openai/responses/deep_research_agent.py"
   ],
   "models/providers/native/openai/responses/usage/image-agent": [
-    "cookbook/90_models/openai/chat/image_agent.py",
+    "cookbook/90_models/openai/agents/image_agent.py",
     "cookbook/90_models/openai/responses/image_agent.py"
   ],
   "models/providers/native/openai/responses/usage/image-agent-bytes": [
     "cookbook/90_models/openai/responses/image_agent_bytes.py"
   ],
   "models/providers/native/openai/responses/usage/image-agent-with-memory": [
-    "cookbook/90_models/openai/chat/image_agent_with_memory.py",
+    "cookbook/90_models/openai/agents/image_agent_with_memory.py",
     "cookbook/90_models/openai/responses/image_agent_with_memory.py"
   ],
   "models/providers/native/openai/responses/usage/image-generation-agent": [
@@ -3423,7 +3423,7 @@
     "cookbook/02_agents/11_multimodal/audio_input_output.py"
   ],
   "multimodal/agent/usage/audio-multi-turn": [
-    "cookbook/90_models/openai/chat/audio_input_and_output_multi_turn.py"
+    "cookbook/90_models/openai/audio/audio_input_and_output_multi_turn.py"
   ],
   "multimodal/agent/usage/audio-sentiment-analysis": [
     "cookbook/02_agents/11_multimodal/audio_sentiment_analysis.py"
@@ -3438,11 +3438,11 @@
     "cookbook/91_tools/elevenlabs_tools.py"
   ],
   "multimodal/agent/usage/audio_input": [
-    "cookbook/90_models/openai/chat/audio_input_agent.py"
+    "cookbook/90_models/openai/audio/audio_input_agent.py"
   ],
   "multimodal/agent/usage/audio_output": [
     "cookbook/02_agents/11_multimodal/audio_input_output.py",
-    "cookbook/90_models/openai/chat/audio_output_agent.py"
+    "cookbook/90_models/openai/audio/audio_output_agent.py"
   ],
   "multimodal/agent/usage/blog-to-podcast": [
     "cookbook/99_docs/multimodal/blog_to_podcast.py"
@@ -4228,7 +4228,7 @@
     "cookbook/91_tools/models/nebius_tools.py"
   ],
   "tools/toolkits/models/openai": [
-    "cookbook/90_models/openai/chat/text_to_speech_agent.py"
+    "cookbook/90_models/openai/audio/text_to_speech_agent.py"
   ],
   "tools/toolkits/others/apify": [
     "cookbook/91_tools/apify_tools.py",

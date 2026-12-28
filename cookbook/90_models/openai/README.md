@@ -10,6 +10,11 @@ Run from the repository root after [setting up the demo environment](../../READM
 
 Watch the two-sentence mystery appear, then change the prompt or remove `--stream`. Add `--async` to try the asynchronous API.
 
-- [Chat examples](chat/) include Responses, audio through Chat Completions and an OpenAI-compatible endpoint. Check the model in each script when choosing an API.
-- [Responses examples](responses/) cover conversation state, structured data, image and PDF inputs, search and other tools.
-- [Decisions](decisions/) turns a support ticket into a set of typed answers with probabilities.
+## Choose an example
+
+- [Agents](agents/) covers a movie pitch, museum search, memory, PDF questions and image attachments.
+- [Responses](responses/) covers the API options, service tiers, retries, tools and conversation storage.
+- [Audio](audio/) covers recorded speech, spoken replies and streaming transcripts.
+- [Decisions](decisions/) classifies a support ticket and shows the probabilities behind each answer.
+
+For a different provider with an OpenAI-compatible endpoint, see [compatible protocols and role mapping](../openai_like/).
