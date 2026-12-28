@@ -1,5 +1,9 @@
 ## 24 December 2026 · Factory request examples
 
+## 28 December 2026 · Preview and resolve per-request settings
+
+**PASS** Ran agent_factory.py --preview for two names with no model key or SQLite file. Both environments exercised all seven SQLite examples through in-process HTTP with scripted model replies. Checked two tenants, draft handoff, input validation, guest refusal, role-specific tools, tier-specific reasoning and returning versus new users. Confirmed loopback startup and validated the two writing styles in durable_queue.py without PostgreSQL or a live worker.
+
 ## 28 December 2026 · Local checks
 
 Used temporary storage, loopback or in-process HTTP and scripted provider responses where needed. No live provider calls.

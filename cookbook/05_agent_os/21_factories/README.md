@@ -4,23 +4,37 @@ Use a factory when the caller changes which tools, model settings, or steps
 a run needs. Register an `AgentFactory`, `TeamFactory`, or `WorkflowFactory`
 with AgentOS and call its ID through the usual run endpoint.
 
+## Preview a factory without a model key
+
+From the repository root, install the local SDK in your active environment.
+Build the same assistant for two callers.
+
+```bash
+uv pip install -e 'libs/agno[os,sqlite]' openai pyjwt
+python cookbook/05_agent_os/21_factories/agent_factory.py --preview mira
+python cookbook/05_agent_os/21_factories/agent_factory.py --preview sol
+```
+
+Compare the first line of each instruction string. The preview passes the
+name in a `RequestContext`, just as AgentOS does for an incoming request.
+It skips the server, database and model call.
+
 ## Run an example
 
-From the repository root, run `./scripts/demo_setup.sh` and set
-`OPENAI_API_KEY`. Start one server at a time on port 7777. Leave it running
+Set `OPENAI_API_KEY` in the server terminal. Start one server at a time on port 7777. Leave it running
 and send the matching request from another terminal. Successful requests
 make paid OpenAI calls. Stop the server with Ctrl+C before switching examples.
 
-The first seven examples store sessions in SQLite under `tmp/`.
+The first seven examples store sessions in SQLite under `tmp/`. Use fictional names and sample messages. Keep these servers on loopback.
 For `durable_queue.py`, set
 `FACTORY_DEMO_DATABASE_URL` to an isolated PostgreSQL database before
-starting the server. The default is `postgresql+psycopg://ai:ai@localhost:5532/ai`.
+starting the server. Install `uv pip install -e "libs/agno[postgres]"`. The default is `postgresql+psycopg://ai:ai@localhost:5532/ai`.
 The durable queue creates tables and runs a worker in the server process.
 
 ### 01. Start a project
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/21_factories/agent_factory.py
+python cookbook/05_agent_os/21_factories/agent_factory.py
 ```
 
 ```bash
@@ -37,7 +51,7 @@ for personalization only.
 ### 02. Choose a research perspective
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/21_factories/with_input_schema.py
+python cookbook/05_agent_os/21_factories/with_input_schema.py
 ```
 
 ```bash
@@ -54,7 +68,7 @@ inspect the schema at `GET /agents`.
 ### 03. Grant tools by role
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/21_factories/with_jwt_rbac.py
+python cookbook/05_agent_os/21_factories/with_jwt_rbac.py
 ```
 
 Replace `TOKEN` with the viewer token printed by the server. Each local
@@ -73,7 +87,7 @@ The tool sends no email. The guest token returns HTTP 403 before a model runs.
 ### 04. Compare subscription tiers
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/21_factories/tiered_model.py
+python cookbook/05_agent_os/21_factories/tiered_model.py
 ```
 
 Replace `TOKEN` with the standard token printed by the server. Repeat
@@ -92,7 +106,7 @@ standard and high effort for enterprise. Both use the same model.
 ### 05. Ask two specialists
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/21_factories/team_factory.py
+python cookbook/05_agent_os/21_factories/team_factory.py
 ```
 
 ```bash
@@ -108,7 +122,7 @@ The support team coordinates the two specialists.
 ### 06. Draft and edit a release note
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/21_factories/workflow_factory.py
+python cookbook/05_agent_os/21_factories/workflow_factory.py
 ```
 
 ```bash
@@ -124,7 +138,7 @@ the first step’s draft before the workflow returns it.
 ### 07. Recognize a returning user
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/21_factories/async_factory.py
+python cookbook/05_agent_os/21_factories/async_factory.py
 ```
 
 ```bash
@@ -148,7 +162,7 @@ to get a first-time greeting.
 ### 08. Queue a writing request
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/21_factories/durable_queue.py
+python cookbook/05_agent_os/21_factories/durable_queue.py
 ```
 
 ```bash
