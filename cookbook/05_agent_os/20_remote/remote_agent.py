@@ -8,10 +8,15 @@ from agno.agent import RemoteAgent
 from agno.run.agent import RunCompletedEvent, RunContentEvent, RunErrorEvent
 
 
-async def main(base_url: str) -> None:
+async def main(base_url: str, describe: bool = False) -> None:
     assistant = RemoteAgent(base_url=base_url, agent_id="assistant-agent")
     config = await assistant.get_agent_config()
     print("Connected to", config.name)
+
+    if describe:
+        print("Agent ID", config.id)
+        print(config.description)
+        return
 
     user_id = f"reader-{uuid4()}"
     response = await assistant.arun(
@@ -49,5 +54,11 @@ if __name__ == "__main__":
     parser.add_argument(
         "--gateway", action="store_true", help="Use the gateway on port 7777."
     )
-    port = 7777 if parser.parse_args().gateway else 7780
-    asyncio.run(main(f"http://127.0.0.1:{port}"))
+    parser.add_argument(
+        "--describe",
+        action="store_true",
+        help="Read the agent configuration without running it.",
+    )
+    args = parser.parse_args()
+    port = 7777 if args.gateway else 7780
+    asyncio.run(main(f"http://127.0.0.1:{port}", describe=args.describe))

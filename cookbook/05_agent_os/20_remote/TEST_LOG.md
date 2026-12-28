@@ -1,5 +1,9 @@
 # Test log for remote components
 
+## 28 December 2026 · Discover the calculator without running it
+
+**PASS** On loopback remote_agent.py --describe made one GET to /agents/assistant-agent and no model request. Verified native, authenticated, gateway and A2A requests with scripted provider responses, SQLite session counts, calculator follow-up, streaming failure and completion. Regression tests cover both ports. Simulated both peer calls twice without fixed session IDs and checked hybrid team success and missing responses. Both interpreters passed with a cached A2A SDK for the demo process. No live ADK or model service.
+
 ## 28 December 2026 · Local checks
 
 Used temporary storage, loopback or in-process HTTP and scripted provider responses where needed. No live provider calls.

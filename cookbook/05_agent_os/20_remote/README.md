@@ -4,28 +4,37 @@ Run the native examples first. One local AgentOS hosts two agents, a team and
 a workflow. The client sends a request to a component by ID and gets back a
 complete result or a stream. The server holds the model key and persists runs.
 
-## Start the server
+## Discover an agent without a model key
 
-Run these commands from the Agno repository root. Set `OPENAI_API_KEY` privately
-in the server terminal. Model calls can incur charges. Use a trusted local
-machine, keep these examples on loopback and send only sample data. Anyone
-with access to the unsecured port can make calls using the server’s key.
-Leave `OS_SECURITY_KEY` unset for the first run.
+Activate a virtual environment in each terminal at the repository root.
+Use a trusted machine and leave `OS_SECURITY_KEY` unset for this first run.
+The server listens on loopback and stores runs in `tmp/remote_agentos.db`.
 
 ```bash
-./scripts/demo_setup.sh
-.venvs/demo/bin/python cookbook/05_agent_os/20_remote/servers/agentos_server.py
+uv pip install -e 'libs/agno[os,sqlite]' openai
+python cookbook/05_agent_os/20_remote/servers/agentos_server.py
 ```
 
-Wait for startup to finish. The server listens on port 7780 and writes to
-`tmp/remote_agentos.db`. No search or database service is required.
-Leave the server running and use a second terminal for the clients.
+In the second terminal, read the agent configuration.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/20_remote/remote_agent.py
-.venvs/demo/bin/python cookbook/05_agent_os/20_remote/remote_team_and_workflow.py
-.venvs/demo/bin/python cookbook/05_agent_os/20_remote/remote_team.py
-.venvs/demo/bin/python cookbook/05_agent_os/20_remote/remote_workflow.py
+python cookbook/05_agent_os/20_remote/remote_agent.py --describe
+```
+
+Look for `Remote Assistant`, its ID `assistant-agent` and its description.
+The client exits before starting a run.
+
+## Run the calculator and follow up
+
+Stop the server with Ctrl+C, set `OPENAI_API_KEY` in its terminal and restart
+`servers/agentos_server.py`. Anyone with access to the unsecured port can use
+the server’s key. Use sample data. The following clients can incur charges.
+
+```bash
+python cookbook/05_agent_os/20_remote/remote_agent.py
+python cookbook/05_agent_os/20_remote/remote_team_and_workflow.py
+python cookbook/05_agent_os/20_remote/remote_team.py
+python cookbook/05_agent_os/20_remote/remote_workflow.py
 ```
 
 | Client | What to look for |
@@ -47,13 +56,13 @@ Keep the unsecured server running. In a second terminal with its own
 `OPENAI_API_KEY` for the gateway’s local agent, start [native_gateway.py](native_gateway.py).
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/20_remote/native_gateway.py
+python cookbook/05_agent_os/20_remote/native_gateway.py
 ```
 
 Once port 7777 is ready, run the same assistant client in a third terminal.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/20_remote/remote_agent.py --gateway
+python cookbook/05_agent_os/20_remote/remote_agent.py --gateway
 ```
 
 The gateway serves `gateway-agent` locally with `tmp/native_gateway.db`.
@@ -68,7 +77,7 @@ Stop the unsecured server. Set the same private development key in
 Restart the [server](servers/agentos_server.py) in the first terminal.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/20_remote/servers/agentos_server.py
+python cookbook/05_agent_os/20_remote/servers/agentos_server.py
 ```
 
 In the second terminal, [remote_auth.py](remote_auth.py) authenticates
@@ -77,9 +86,9 @@ to a separate `RemoteAgent.arun` call. The team and workflow clients do both
 when started with `--auth`. Pass the raw key to `auth_token` on every call.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/20_remote/remote_auth.py
-.venvs/demo/bin/python cookbook/05_agent_os/20_remote/remote_team.py --auth
-.venvs/demo/bin/python cookbook/05_agent_os/20_remote/remote_workflow.py --auth
+python cookbook/05_agent_os/20_remote/remote_auth.py
+python cookbook/05_agent_os/20_remote/remote_team.py --auth
+python cookbook/05_agent_os/20_remote/remote_workflow.py --auth
 ```
 
 A shared key protects the demo service. For deployments use HTTPS and enforce
@@ -110,7 +119,7 @@ server before starting another process on port 7780.
 ## Combine Agno and Google ADK peers
 
 Use an environment with A2A 1.x for the Agno processes below. If needed,
-substitute `.venvs/remote/bin/python` for `.venvs/demo/bin/python`.
+activate `.venvs/remote` in each Agno terminal.
 Set `GOOGLE_API_KEY` in the ADK terminal. Use `OPENAI_API_KEY` in the Agno
 server, hybrid team and gateway terminals. Keep Google ADK and its dependencies
 in a separate environment.
@@ -125,11 +134,11 @@ in a separate environment.
 Start the three upstream servers in this order, one terminal per command:
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/20_remote/servers/agentos_server.py
+python cookbook/05_agent_os/20_remote/servers/agentos_server.py
 ```
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/20_remote/servers/a2a_server.py
+python cookbook/05_agent_os/20_remote/servers/a2a_server.py
 ```
 
 ```bash
@@ -153,13 +162,13 @@ curl -fsS http://127.0.0.1:7781/a2a/agents/a2a-assistant/.well-known/agent-card.
 curl -fsS http://127.0.0.1:8001/.well-known/agent-card.json
 ```
 
-Run these clients when their dependencies are ready. The first compares two
+Run these clients when their dependencies are ready. Each run uses fresh conversations. The first compares two
 A2A peers on 7781 and 8001. The second delegates to the native and Agno A2A
 agents on 7780 and 7781.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/20_remote/remote_via_a2a.py
-.venvs/demo/bin/python cookbook/05_agent_os/20_remote/remote_as_team_member.py
+python cookbook/05_agent_os/20_remote/remote_via_a2a.py
+python cookbook/05_agent_os/20_remote/remote_as_team_member.py
 ```
 
 ### Run the multi-protocol gateway
@@ -167,7 +176,7 @@ agents on 7780 and 7781.
 After all three upstreams are ready:
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/20_remote/gateway.py
+python cookbook/05_agent_os/20_remote/gateway.py
 ```
 
 The gateway exposes one normal AgentOS API at `http://127.0.0.1:7777`. Its
