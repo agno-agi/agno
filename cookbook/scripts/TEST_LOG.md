@@ -1,5 +1,9 @@
 # Cookbook tooling checks
 
+## 28 December 2026 · Integration previews
+
+**PASS** 133 integration, documentation index and runner tests passed with embedded SurrealDB 2.0.0. The local batch selects the Parallel preview. The Notary preview is tested directly because the same script also contains a paid model call behind --publish.
+
 ## 28 December 2026 · Parallel monitor preview
 
 **PASS** All six tests in [test_integration_examples.py](tests/test_integration_examples.py) passed. Preview made no client even with a key. Each explicit action selected only the requested toolkit method. A recursive batch preview selected only the local [monitor preview](../92_integrations/parallel/competitive_intel_monitor.py).

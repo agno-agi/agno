@@ -1,5 +1,9 @@
 # AgentSystems Notary checks
 
+## 28 December 2026 · Preview and publication guards
+
+**PASS** Both interpreters exercised record_run.py in preview, eight setup failures and two simulated hook paths. No live model, wallet, signing or storage operations.
+
 ## 25 December 2026 · Local execution
 
 Development and demo interpreters ran these examples in isolated directories. Model and external service responses were simulated. No live provider behavior was tested.

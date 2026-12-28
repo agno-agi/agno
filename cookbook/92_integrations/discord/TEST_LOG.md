@@ -1,5 +1,9 @@
 # Test Log: Discord Integration
 
+## 28 December 2026 · Thread, memory and media replay
+
+**PASS** Both interpreters ran all three scripts with intercepted Discord delivery and simulated model responses. Checked thread history, user preferences and media dispatch. No live bot login or messages.
+
 ## 25 December 2026 · Local execution
 
 Development and demo interpreters ran these examples in isolated directories. Model and external service responses were simulated. Both used a temporary copy of discord.py 2.7.1 with login and delivery intercepted. Discord permissions, live delivery and model behavior remain unverified.

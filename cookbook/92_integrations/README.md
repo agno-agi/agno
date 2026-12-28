@@ -1,29 +1,25 @@
 # Integrations
 
-Choose a script by the service you want to connect. Run commands from the
-repository root after [setting up the demo environment](../../scripts/demo_setup.sh).
-
-| Goal | Start here | What it does |
-| --- | --- | --- |
-| Research a question | [Parallel](parallel/) | Searches the web, extracts pages and builds a cited report |
-| Store memories | [SurrealDB](surrealdb/) | Writes and retrieves sample user memories in a local database |
-| Answer messages | [Discord](discord/) | Replies in threads or direct messages, even without a mention |
-| Preview a run audit | [AgentSystems Notary](agentsystems_notary/) | Shows the destinations before optional permanent publication |
-| Test a conversation | [Scenario](testing/) | Simulates a diner and checks the chef’s vegetarian recipe across turns |
-
-Start with [manual memory operations](surrealdb/standalone_memory_surreal.py)
-using [embedded SurrealDB](surrealdb/#try-a-manual-update).
-This example adds, deletes and replaces sample records in memory without
-a separate server, credentials or model calls.
+Try storing a name and a hobby in an embedded SurrealDB database. Run these commands from the repository root in an activated environment. You can follow along without credentials, a server or a model.
 
 ```bash
-uv pip install --python .venvs/demo/bin/python surrealdb==2.0.0
-.venvs/demo/bin/python cookbook/92_integrations/surrealdb/standalone_memory_surreal.py
+uv pip install agno surrealdb==2.0.0
+python cookbook/92_integrations/surrealdb/standalone_memory_surreal.py
 ```
 
-Look for Jane's updated name. Change the sample hobby and check which memory
-the script removes. Other examples can incur model or service charges, post
-messages or create scheduled monitors. Read the service-specific setup first.
+The script deletes the hobby and updates the name. Look for `After: ['Jane Mary Doe']`. Change the hobby and run it again. Each run starts with an empty database.
+
+## Choose an integration
+
+Read the guide for setup and costs before running a script.
+
+| Guide | First script | What to try |
+| --- | --- | --- |
+| [AgentSystems Notary](agentsystems_notary/) | [record_run.py](agentsystems_notary/record_run.py) | Preview where a run summary and its receipt go. Only `--publish` writes data and publishes a permanent receipt. |
+| [Discord](discord/) | [basic.py](discord/basic.py) | Ask a follow-up in a thread. Use a private test channel because the bot can reply without a mention. |
+| [Parallel](parallel/) | [competitive_intel_monitor.py](parallel/competitive_intel_monitor.py) | Preview a competitor monitor for free. Only `--create` schedules recurring work. |
+| [Scenario](scenario/) | [vegetarian_recipe.py](scenario/vegetarian_recipe.py) | Let a simulated diner and a judge test a chef over multiple turns. All three roles use paid model calls. |
+| [SurrealDB](surrealdb/) | [standalone_memory_surreal.py](surrealdb/standalone_memory_surreal.py) | Update a sample profile, then try searching memories by date. |
 
 ## Related examples
 

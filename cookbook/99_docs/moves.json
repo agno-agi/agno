@@ -1000,6 +1000,7 @@
     "cookbook/integrations/parallel/07_research_workflow.py": "cookbook/92_integrations/parallel/research_workflow.py",
     "cookbook/integrations/parallel/08_competitive_intel_monitor.py": "cookbook/92_integrations/parallel/competitive_intel_monitor.py",
     "cookbook/integrations/parallel/09_agent_os_app.py": "cookbook/92_integrations/parallel/agent_os_app.py",
+    "cookbook/integrations/testing/vegetarian_recipe.py": "cookbook/92_integrations/scenario/vegetarian_recipe.py",
     "cookbook/observability/agent_ops.py": "cookbook/24_observability/01_agent_sdks/agent_ops.py",
     "cookbook/observability/arize_phoenix_moving_traces_to_different_projects.py": "cookbook/24_observability/02_openinference/phoenix_projects.py",
     "cookbook/observability/arize_phoenix_via_openinference.py": "cookbook/24_observability/02_openinference/phoenix_cloud.py",

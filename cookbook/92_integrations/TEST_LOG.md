@@ -1,5 +1,28 @@
 # Integrations — Test Log
 
+## 28 December 2026 · Five integration guides
+
+**PASS** All 20 Python files passed the pattern check, Ruff and import checks in development and demo with network access blocked. The five guides cover every script. Seven regression tests passed in development with SurrealDB 2.0.0. See the service logs for simulated providers and live checks still outstanding.
+
+## How to repeat the checks
+
+Run from the repository root with the development environment activated.
+
+```bash
+python cookbook/scripts/check_cookbook_pattern.py --base-dir cookbook/92_integrations --recursive
+ruff check cookbook/92_integrations
+ruff format --check cookbook/92_integrations
+python -m pytest -q cookbook/scripts/tests/test_integration_examples.py
+```
+
+The embedded database tests require `surrealdb==2.0.0`. The preview tests run without provider clients. Record any live checks separately in the service’s test log.
+
+- Use a private Discord channel. Check a reply and a follow-up in the same thread, then stop the bot.
+- For Parallel, check AgentOS at `/config` before asking a question. Cancel any recurring monitor you create for a test.
+- Use sample profiles in an isolated database when testing SurrealDB with `--server`.
+- Keep Notary in preview mode unless you intend to publish permanently.
+- Use fictional requests with Scenario and check the judge’s feedback.
+
 ## 2026-12-24 provider configuration
 
 **Status:** PASS for offline checks.

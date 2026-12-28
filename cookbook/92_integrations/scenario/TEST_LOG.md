@@ -1,5 +1,9 @@
 # Scenario testing log
 
+## 28 December 2026 · Vegetarian dinner
+
+**PASS** Both interpreters ran vegetarian_recipe.py with a simulated Scenario adapter and scripted model replies. Verified passing and failing verdicts, history within a thread, isolation across threads, provider errors and empty replies. The Scenario package and live judge were not exercised.
+
 ## 2026-12-25 · [vegetarian_recipe.py](vegetarian_recipe.py)
 
 **Status:** PASS with offline fixtures in both development and demo environments.

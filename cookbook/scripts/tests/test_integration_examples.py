@@ -69,3 +69,13 @@ def test_monitor_executes_only_the_selected_action(flags, method, monkeypatch):
     assert [call[0] for call in tools.method_calls] == [method]
     if method == "get_monitor_events":
         tools.get_monitor_events.assert_called_once_with(monitor_id="sample")
+
+
+def test_notary_preview_works_without_provider(monkeypatch, capsys):
+    path = INTEGRATIONS / "agentsystems_notary/record_run.py"
+    monkeypatch.setitem(sys.modules, "agentsystems_notary", None)
+    monkeypatch.setattr(sys, "argv", [str(path)])
+    runpy.run_path(str(path), run_name="__main__")
+    output = capsys.readouterr().out
+    assert "S3" in output and "Arweave" in output
+    assert "Preview only. No requests made." in output

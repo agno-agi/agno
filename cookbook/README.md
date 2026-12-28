@@ -91,7 +91,7 @@ Try the [metrics desk](./01_examples/metrics_desk), give an agent
 [93_frameworks](./93_frameworks) — Run LangGraph and DSPy components through Agno and AgentOS.
 
 ### Integrations
-[92_integrations](./92_integrations) — Partner integrations. [Parallel](https://parallel.ai) for web-scale search, extraction, and deep research; SurrealDB for agent memory.
+[92_integrations](./92_integrations) — Store memories in SurrealDB, research with Parallel, answer Discord messages, evaluate a conversation with Scenario or preview a run receipt with AgentSystems Notary.
 
 ### Gemini 3
 [Gemini 3](./90_models/google/gemini_3) — Start with a streaming response and build up to an AgentOS with Gemini agents.

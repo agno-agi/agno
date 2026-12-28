@@ -1,5 +1,9 @@
 # Documentation guide runs
 
+## 28 December 2026 · Scenario provider folder
+
+**PASS** The pinned index check and generator tests passed. Both Scenario guide pages link to the moved vegetarian recipe. The old source path resolves through the file map.
+
 ## 28 December 2026 · Parallel script paths
 
 **PASS** Checked the pinned index. Nine former numbered Parallel scripts now point to their corresponding research, monitor and server examples. The original documentation pages are unchanged.

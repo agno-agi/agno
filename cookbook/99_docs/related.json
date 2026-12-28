@@ -1496,10 +1496,10 @@
     "cookbook/14_memory/05_integrations/memori_integration.py"
   ],
   "integrations/testing/overview": [
-    "cookbook/92_integrations/testing/vegetarian_recipe.py"
+    "cookbook/92_integrations/scenario/vegetarian_recipe.py"
   ],
   "integrations/testing/usage/basic": [
-    "cookbook/92_integrations/testing/vegetarian_recipe.py"
+    "cookbook/92_integrations/scenario/vegetarian_recipe.py"
   ],
   "knowledge/agents/agentic-rag-lancedb": [
     "cookbook/11_knowledge/05_integrations/rag/recipe_search.py"

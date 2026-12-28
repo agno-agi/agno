@@ -11,7 +11,7 @@ enable LangWatch monitoring.
 
 ```bash
 uv pip install -U agno openai langwatch-scenario
-python cookbook/92_integrations/testing/vegetarian_recipe.py
+python cookbook/92_integrations/scenario/vegetarian_recipe.py
 ```
 
 The adapter passes the newest user message and the Scenario thread ID to
