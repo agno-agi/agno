@@ -6,10 +6,10 @@ and execute generated code with the host process's permissions.
 
 ## Compute in Python
 
-Run [basic.py](basic.py) from the repository root.
+Run [fibonacci.py](fibonacci.py) from the repository root.
 
 ```bash
-.venvs/demo/bin/python cookbook/18_code_mode/01_basics/basic.py
+.venvs/demo/bin/python cookbook/18_code_mode/01_basics/fibonacci.py
 ```
 
 The first 200 Fibonacci numbers starting at zero include 67 even values.
@@ -18,12 +18,12 @@ and print only those two statistics. Try changing the length to 100.
 
 ## Inspect a directory with Bash
 
-[with_shell.py](with_shell.py) needs Bash and `python3` on the shell's path.
+[count_files.py](count_files.py) needs Bash and `python3` on the shell's path.
 The agent starts in the Code Mode directory, which contains six Python files.
 The working directory does not restrict which files a command can access.
 
 ```bash
-.venvs/demo/bin/python cookbook/18_code_mode/01_basics/with_shell.py
+.venvs/demo/bin/python cookbook/18_code_mode/01_basics/count_files.py
 ```
 
 Compare the count and Python version with your checkout. Each `%%bash`

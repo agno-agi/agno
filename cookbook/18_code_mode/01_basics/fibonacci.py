@@ -3,18 +3,18 @@
 from agno.agent import Agent
 from agno.tools.code import CodeMode
 
-code = CodeMode()
+if __name__ == "__main__":
+    code = CodeMode()
 
-agent = Agent(
-    model="openai:gpt-6.1-terra",
-    tools=[code],
-    instructions="""\
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        tools=[code],
+        instructions="""\
 Compute the answer in Python and keep the list in a variable.
 Print only the two statistics.
 """,
-)
+    )
 
-if __name__ == "__main__":
     try:
         agent.print_response(
             "Build the first 200 Fibonacci numbers starting with 0 and 1. "

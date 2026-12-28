@@ -30,18 +30,18 @@ class InventoryTools(Toolkit):
         return sorted(self._STOCK)
 
 
-code = CodeMode(tools=[InventoryTools()])
+if __name__ == "__main__":
+    code = CodeMode(tools=[InventoryTools()])
 
-agent = Agent(
-    model="openai:gpt-6.1-terra",
-    tools=[code],
-    instructions="""\
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        tools=[code],
+        instructions="""\
 Get the parts with await inventory.list_parts().
 Loop over them in the same cell and await inventory.stock_level(part) for each one.
 """,
-)
+    )
 
-if __name__ == "__main__":
     try:
         agent.print_response(
             "Which parts are out of stock? How many units do we have in total?",

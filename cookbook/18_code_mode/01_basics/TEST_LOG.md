@@ -1,8 +1,36 @@
 # Test Log - 01_basics
 
+## 28 December 2026
+
+The checks used local kernels with scripted model responses. The commands below make paid model calls and execute generated code.
+
+### fibonacci.py
+
+**Status:** PASS (offline)
+
+**Description:** Ran the agent with a scripted request to calculate the first 200 Fibonacci numbers in IPython.
+
+**Result:** The cell returned 67 even numbers and 42 digits for the largest number.
+
+**Run command:** `.venvs/demo/bin/python cookbook/18_code_mode/01_basics/fibonacci.py`
+
+---
+
+### count_files.py
+
+**Status:** PASS (offline)
+
+**Description:** Sent a fixed read-only Bash cell through the actual Code Mode tool.
+
+**Result:** The shell counted six Python files in this chapter and reported Python 3.12.8.
+
+**Run command:** `.venvs/demo/bin/python cookbook/18_code_mode/01_basics/count_files.py`
+
+---
+
 ## 2026-12-24
 
-### basic.py and with_shell.py
+### fibonacci.py and count_files.py
 
 **Status:** PASS for offline construction.
 
@@ -22,7 +50,7 @@ Tested 2026-08-21 against `gpt-5.5` (OpenAIResponses), ipykernel 7.3.0, jupyter_
 
 Every run prints one ipykernel line on stderr, `[IPKernelApp] WARNING | Kernel is running over TCP without encryption...`. It comes from ipykernel 7 at kernel start, does not apply to the loopback-only kernel CodeMode runs, and is not something this branch changes.
 
-### basic.py
+### fibonacci.py
 
 **Status:** PASS
 
@@ -32,7 +60,7 @@ Every run prints one ipykernel line on stderr, `[IPKernelApp] WARNING | Kernel i
 
 ---
 
-### with_shell.py
+### count_files.py
 
 **Status:** PASS
 

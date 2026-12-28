@@ -16,7 +16,8 @@ if __name__ == "__main__":
         max_file_bytes=2_000_000,
         max_namespace_bytes=64_000_000,
     )
-    code = CodeMode(fs=snapshots)
+    # Save after each cell in this short, two-turn example.
+    code = CodeMode(fs=snapshots, snapshot_debounce=0.0)
 
     agent = Agent(
         model="openai:gpt-6.1-terra",
@@ -36,25 +37,25 @@ Keep working state in named variables and inspect existing variables before usin
             stream=True,
         )
 
-        code.close()  # Flush the snapshot before discarding the live kernel.
-        code.shutdown(SESSION_ID)
+        code.shutdown(SESSION_ID)  # Flush the snapshot and discard the kernel.
 
         output = agent.run(
             "Read the restored variables without redefining them. "
             "Report the sum of readings and the text of notes.",
             session_id=SESSION_ID,
         )
-        print(output.content)
 
-        # The first cell result includes the restore notice sent to the model.
+        # Check this turn's tool output before trusting the answer.
         for message in output.messages or []:
-            if message.role == "tool" and "<code_mode_restored>" in str(
-                message.content
-            ):
-                print(
-                    str(message.content).split("</code_mode_restored>")[0]
-                    + "</code_mode_restored>"
-                )
+            if message.role != "tool" or message.from_history:
+                continue
+            notice, end, _ = str(message.content).partition("</code_mode_restored>")
+            if notice.startswith("<code_mode_restored>") and end:
+                print(notice + end)
                 break
+        else:
+            raise SystemExit("No restore notice. Check that both turns ran a cell.")
+
+        print(output.content)
     finally:
         code.shutdown()

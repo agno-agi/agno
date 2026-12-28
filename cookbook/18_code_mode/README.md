@@ -21,16 +21,16 @@ and add the Code Mode dependencies.
 uv pip install --python .venvs/demo/bin/python -e './libs/agno[code]'
 ```
 
-[Run the developer example](03_persistence/developer_surface.py) first.
+Start with the [quickstart](00_quickstart/).
 It executes fixed cells without a model or API key.
 
 ```bash
-.venvs/demo/bin/python cookbook/18_code_mode/03_persistence/developer_surface.py
+.venvs/demo/bin/python cookbook/18_code_mode/00_quickstart/run_cells.py
 ```
 
 Look for eight readings and a mean of `3.875`. A deliberate division by zero
 returns a traceback. The next cell can still read the mean. Change one reading
-to see how the result changes.
+in [run_cells.py](00_quickstart/run_cells.py) to see how the result changes.
 
 ## Try an agent
 

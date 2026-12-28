@@ -1,25 +1,24 @@
 # Test Log - 03_persistence
 
-## 2026-12-24
+## 28 December 2026
 
-### developer_surface.py
+The checks used local kernels with scripted model responses. The commands below make paid model calls and execute generated code.
 
-**Status:** PASS for two local runs after the move.
+### restore_variables.py
 
-**Description:** Ran `python cookbook/18_code_mode/03_persistence/developer_surface.py`
-using the absolute script path from a temporary working directory with a
-clean environment. IPython needed loopback sockets, which the first restricted
-baseline attempt could not open. The original script passed with local sockets
-enabled. Both runs of the moved script used the same arrangement.
+**Status:** PASS (offline)
 
-**Result:** Both runs matched the original. The first cell returned 8, the
-second printed and returned 3.875, and the host retrieved the original list.
-The third cell returned a `ZeroDivisionError`. The following cell still
-returned 3.875. Both processes exited successfully.
+**Description:** Saved two variables, stopped the kernel and resumed the same session with a scripted model. Also tried a second answer without a cell.
+
+**Result:** The new kernel restored both variables, returned 31 and first pass, and reported the restore. The missing cell caused an explicit exit. Scheduling the snapshot immediately removed a pending timer warning seen in the first short run.
+
+**Run command:** `.venvs/demo/bin/python cookbook/18_code_mode/03_persistence/restore_variables.py`
 
 ---
 
-### basic.py
+## 2026-12-24
+
+### restore_variables.py
 
 **Status:** PASS for offline construction.
 
@@ -38,22 +37,12 @@ Tested 2026-08-21 against `gpt-5.5` (OpenAIResponses), ipykernel 7.3.0, jupyter_
 
 Every run prints one ipykernel line on stderr, `[IPKernelApp] WARNING | Kernel is running over TCP without encryption...`. It comes from ipykernel 7 at kernel start, does not apply to the loopback-only kernel CodeMode runs, and is not something this branch changes.
 
-### basic.py
+### restore_variables.py
 
 **Status:** PASS
 
 **Description:** Variables survive a deliberate kernel kill. The example stores `readings` and `notes`, flushes a snapshot, kills the kernel, then asks again; it also prints the in-band `<code_mode_restored>` notice the model received.
 
 **Result:** The second run answered sum 31 and note text "first pass" from the restored state, and printed `<code_mode_restored> Restored 2 variables: notes, readings. </code_mode_restored>` as the tool message the model was given. Exit 0, no traceback.
-
----
-
-### developer_surface.py
-
-**Status:** PASS
-
-**Description:** The developer-facing surface: `run`, `variables`, `value`, `shutdown`, with no model.
-
-**Result:** Ran clean three times with deterministic, correct output at all five print sites. Exit 0, no traceback.
 
 ---

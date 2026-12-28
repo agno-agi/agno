@@ -6,13 +6,13 @@ execute generated code. Run them from the repository root.
 
 ## Count inventory
 
-[InventoryTools](basic.py) exposes the handle `inventory` because CodeMode
+[InventoryTools](count_inventory.py) exposes the handle `inventory` because CodeMode
 removes the trailing `_tools` from `inventory_tools`. The agent can await
 `inventory.list_parts()` and loop over `inventory.stock_level(part)` in
 the same cell, even though both methods are synchronous.
 
 ```bash
-.venvs/demo/bin/python cookbook/18_code_mode/02_tools_in_code/basic.py
+.venvs/demo/bin/python cookbook/18_code_mode/02_tools_in_code/count_inventory.py
 ```
 
 Look for 197 units in total and one missing part, the flange. Change the
@@ -20,13 +20,13 @@ flange stock to 10 and run again to see both answers change.
 
 ## Append a note
 
-[with_filesystem.py](with_filesystem.py) also needs SQLAlchemy. It uses SQLite
+[append_statistics.py](append_statistics.py) also needs SQLAlchemy. It uses SQLite
 at `tmp/code_mode.db` for agent sessions and stores `stats/summary.md` in the
 `notes` namespace. A second run appends another line to the same note. Keep
 this writable namespace separate from [kernel snapshots](../03_persistence/).
 
 ```bash
-.venvs/demo/bin/python cookbook/18_code_mode/02_tools_in_code/with_filesystem.py
+.venvs/demo/bin/python cookbook/18_code_mode/02_tools_in_code/append_statistics.py
 ```
 
 The agent should report the line it wrote through the `filesystem` handle.
