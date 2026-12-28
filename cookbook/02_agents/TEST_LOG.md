@@ -1,5 +1,9 @@
 # Agent example checks
 
+## 28 December 2026 · First seven sections
+
+**PASS** After moving the callable team roster to Teams, 193 scripts passed the pattern and guide checks. The tests for agent examples, knowledge imports, memory, learning and Quickstart passed (233 cases). See the section logs for offline behavior checks and limits.
+
 ## 27 December 2026 · Import and behavior checks
 
 **Status:** PASS (offline)

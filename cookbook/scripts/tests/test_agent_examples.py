@@ -1,6 +1,7 @@
 """Check agent cookbook behavior with local fixtures."""
 
 import runpy
+import sys
 from pathlib import Path
 
 import pytest
@@ -92,3 +93,20 @@ def test_profile_without_preferred_name_stops_before_badge(monkeypatch, tmp_path
             str(AGENTS / "05_memory_and_learning/learning_machine.py"),
             run_name="__main__",
         )
+
+
+@pytest.mark.parametrize(
+    "query, expected",
+    [("pYtHon", "list comprehension"), ("Rust", "iterator"), ("Ruby", "Matches: []")],
+)
+def test_search_articles_locally(query, expected, monkeypatch, capsys):
+    from agno.agent import Agent
+
+    script = AGENTS / "06_knowledge/custom_retriever.py"
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setattr(sys, "argv", [str(script), "--search", query])
+    monkeypatch.setattr(
+        Agent, "__init__", lambda *args, **kwargs: pytest.fail("Created an agent")
+    )
+    runpy.run_path(str(script), run_name="__main__")
+    assert expected in capsys.readouterr().out

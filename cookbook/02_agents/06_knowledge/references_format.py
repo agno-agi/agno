@@ -33,6 +33,7 @@ def main() -> None:
             instructions="Search the recipe index and cite the recipe by name.",
         )
         response = agent.run("When should I add lime juice to tom kha gai?")
+        response.raise_for_status()
         for tool in response.tools or []:
             if tool.tool_name == "search_knowledge_base":
                 print("References sent to the model")

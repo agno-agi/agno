@@ -8,7 +8,7 @@ Set `OPENAI_API_KEY` in your shell. Model calls can cost money. With the [demo e
 .venvs/demo/bin/python cookbook/02_agents/00_quickstart/basic_agent.py
 ```
 
-Look for Room 8 and the unchanged 10 AM start. For a local example without a model key, [read part of a saved report](20_result_offloading/result_store.py).
+Look for Room 8 and the unchanged 10 AM start. Without a model key, [search two local articles](06_knowledge/#try-the-retriever-without-a-model) or [read part of a saved report](20_result_offloading/result_store.py).
 
 ## Choose a capability
 

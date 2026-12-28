@@ -1,5 +1,11 @@
 # Test Log -- 06_knowledge
 
+## 28 December 2026 · Local search and retrieval
+
+**PASS** [custom_retriever.py](custom_retriever.py) initially required OpenAI on the local path. After deferring agent creation, `--search` found Python and Rust and returned an empty list for Ruby with the provider and LanceDB imports disabled. The model path received the Python article. [references_format.py](references_format.py) returned the recipe and raised on a simulated provider failure.
+
+Both interpreters ran all eight scripts offline with scripted model responses, fixture embeddings and simulated rankings. The demo interpreter used the development installation for missing LanceDB dependencies. Checked tool retrieval versus up-front context, both cuisine filters, support article selection and multilingual notes. External provider behavior, model downloads and ranking quality remain unverified.
+
 ## 25 December 2026 · Local execution
 
 Development and demo interpreters ran these examples in isolated directories. Model and external service responses were simulated. No live provider behavior was tested.
