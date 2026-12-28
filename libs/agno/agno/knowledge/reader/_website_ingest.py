@@ -1,0 +1,365 @@
+"""Bounded site discovery and extraction for Knowledge.ingest.
+
+The discovery budget is independent of the (much smaller) indexing budget.
+All built-in requests use the same DNS-pinned, same-origin transport, including
+the indexes linked by robots.txt and llms.txt.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import re
+from collections import deque
+from dataclasses import dataclass, field
+from typing import List, Optional
+from urllib.parse import urljoin, urlsplit
+
+import httpx
+
+from agno.knowledge.ingestion import Candidate
+from agno.knowledge.page._source import is_non_page_file
+from agno.knowledge.reader.llms_txt_reader import LLMsTxtReader
+from agno.knowledge.reader.page_fetcher import FetchedPage, PageFetcher
+from agno.knowledge.reader.sitemap_reader import SitemapReader
+from agno.knowledge.reader.utils.mdx import DocumentationMarkdown
+from agno.knowledge.reader.utils.public_fetch import (
+    PublicFetchError,
+    PublicRedirectError,
+    afetch_public_page,
+    public_url,
+)
+from agno.knowledge.reader.utils.url_validation import is_host_allowed, validate_allowed_hosts
+from agno.knowledge.reader.utils.urls import canonical_page_url, is_sitemap_url
+from agno.utils.markdown import advance_code_fence
+
+_MAX_CANDIDATES = 10_000
+_MAX_INDEXES = 16
+_MAX_BYTES = 2 * 1024 * 1024
+_MAX_CHARS = 64_000
+_PASSWORD_FIELD = 'form input[type="password" i]'
+_MARKDOWN = DocumentationMarkdown(profile="fumadocs", strip_esm=False)
+
+
+@dataclass
+class Discovery:
+    pages: List[Candidate] = field(default_factory=list)
+    sources: List[str] = field(default_factory=list)
+    warnings: List[str] = field(default_factory=list)
+
+
+def _validate(url: str, hosts: Optional[List[str]]) -> str:
+    if len(url) > 2048 or "\\" in url or any(ord(c) < 33 for c in url):
+        raise ValueError("Invalid page URL")
+    parts = public_url(url)
+    if parts.query or "@" in parts.netloc or not is_host_allowed(url, hosts):
+        raise ValueError("Page URL must be on an allowed host without credentials or a query string")
+    return parts._replace(fragment="").geturl()
+
+
+def _rendered_url(url: str) -> str:
+    parts = urlsplit(url)
+    path = parts.path.removesuffix("/index.md") if parts.path.endswith("/index.md") else parts.path.removesuffix(".md")
+    return canonical_page_url(parts._replace(path=path).geturl())
+
+
+def _candidate(url: str, title: str = "", section: str = "", description: str = "") -> Candidate:
+    return Candidate(canonical_page_url(url), title[:256], section[:128], description[:512], url)
+
+
+def _links(html: bytes) -> List[tuple[str, str]]:
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup(html, "html.parser")
+    return [
+        (str(a["href"]), a.get_text(" ", strip=True)[:256])
+        for a in soup.find_all("a", href=True, limit=_MAX_CANDIDATES)
+    ]
+
+
+def _error(exc: Exception) -> str:
+    # Provider and transport errors can include credentials or private redirect targets.
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"HTTP {exc.response.status_code}"
+    if isinstance(exc, (asyncio.TimeoutError, httpx.TimeoutException)):
+        return "timeout"
+    if isinstance(exc, UnicodeDecodeError):
+        return "Page text must be UTF-8"
+    if isinstance(exc, PublicFetchError):
+        return str(exc)
+    if isinstance(exc, ValueError):
+        return "Invalid URL or response"
+    return type(exc).__name__
+
+
+def _is_markdown_index(url: str) -> bool:
+    return url.endswith(("/llms.txt", "/sitemap.md")) or "/_llms/" in urlsplit(url).path
+
+
+async def _discover(url: str, allowed_hosts: Optional[List[str]] = None, *, single_page: bool = False) -> Discovery:
+    hosts = validate_allowed_hosts(allowed_hosts)
+    url = _validate(url, hosts)
+    parts = urlsplit(url)
+    if hosts is None:
+        hosts = [parts.hostname or ""]
+    if single_page:
+        return Discovery([_candidate(url)], [url])
+
+    root = f"{parts.scheme}://{parts.netloc}"
+    report = Discovery()
+    pages: dict[str, Candidate] = {}
+    markdown_pages: dict[str, Candidate] = {}
+    queue: deque[tuple[str, int]] = deque()
+    scheduled: set[str] = set()
+    reader = LLMsTxtReader()
+    explicit_index = is_sitemap_url(url) or _is_markdown_index(url)
+    seed = _candidate(url)
+    section_url = seed.url if not explicit_index and urlsplit(seed.url).path else None
+    seed_urls = {seed.url, seed.url + ".md", seed.url + "/index.md"}
+    limited = False
+
+    def schedule(target: str, depth: int) -> None:
+        nonlocal limited
+        if target in scheduled:
+            return
+        if len(scheduled) >= _MAX_INDEXES or depth > 3:
+            limited = True
+            return
+        scheduled.add(target)
+        queue.append((target, depth))
+
+    def add(target: str, title: str = "", section: str = "", description: str = "", *, index: bool = False) -> None:
+        nonlocal limited
+        try:
+            target = _validate(urljoin(current, target), hosts)
+        except ValueError:
+            return
+        if parts.scheme == "https" and not target.startswith("https://"):
+            return
+        if index or _is_markdown_index(target):
+            schedule(target, depth + 1)
+        elif not is_non_page_file(target) and not target.endswith("/llms-full.txt") and "/_snippets/" not in target:
+            if len(pages) >= _MAX_CANDIDATES:
+                limited = True
+                return
+            page = _candidate(target, title, section, description)
+            markdown_index = _is_markdown_index(requested)
+            # Fumadocs publishes the Markdown for /guide as /llms.mdx/guide.
+            if markdown_index and "/llms.mdx/" in page.url:
+                path = page.url.replace("/llms.mdx/", "/").removesuffix(".md")
+                page = _candidate(path + ".md", title, section, description)
+                page.fallback_url = _rendered_url(page.url)
+            # Filter before applying the discovery budget and the navigation fallback.
+            if (
+                section_url
+                and page.url not in (section_url, section_url + ".md")
+                and not page.url.startswith(section_url + "/")
+            ):
+                return
+            if markdown_index and page.markdown_url:
+                markdown_pages.setdefault(page.url, page)
+            pages.setdefault(page.url, page)
+
+    if explicit_index:
+        schedule(url, 0)
+    else:
+        if parts.path.strip("/"):
+            schedule(url.rstrip("/") + "/llms.txt", 0)
+        for path in ("/llms.txt", "/robots.txt", "/sitemap.xml"):
+            schedule(root + path, 0)
+
+    def parse(raw: bytes) -> None:
+        if requested == url and not explicit_index:
+            for href, title in _links(raw):
+                add(href, title)
+        elif requested.endswith("/robots.txt"):
+            for target in SitemapReader._robots_sitemap_lines(raw.decode(errors="replace"))[:_MAX_INDEXES]:
+                add(target, index=True)
+            return
+        elif _is_markdown_index(requested):
+            # A leading section lets the reader handle flat lists as well as grouped indexes.
+            _, entries = reader.parse_llms_txt("## Pages\n" + raw.decode(), current)
+            if not entries:
+                if depth or explicit_index:
+                    report.warnings.append(f"No links found in {requested}")
+                return
+            for entry in entries:
+                add(entry.url, entry.title, entry.section, entry.description)
+                if len(pages) >= _MAX_CANDIDATES:
+                    break
+        else:
+            # Reject compression and declarations before delegating to the XML parser.
+            if b"\x00" in raw or b"<!DOCTYPE" in raw or raw.startswith(b"\x1f\x8b"):
+                raise ValueError("Unsupported XML response")
+            sitemap = SitemapReader._parse_sitemap(raw)
+            if not sitemap:
+                if depth or explicit_index:
+                    report.warnings.append(f"Invalid sitemap at {requested}")
+                return
+            is_index, locs = sitemap
+            for target in locs:
+                add(target, index=is_index)
+                if len(pages) >= _MAX_CANDIDATES or (is_index and limited):
+                    break
+        report.sources.append(requested)
+
+    while True:
+        if not queue and not explicit_index:
+            if not pages:
+                schedule(root + "/sitemap_index.xml", 0)
+            # Versioned sitemaps sometimes list only the landing page.
+            if not queue and pages.keys() <= seed_urls:
+                schedule(url, 0)
+        if not queue or len(pages) >= _MAX_CANDIDATES:
+            break
+        requested, depth = queue.popleft()
+        try:
+            current, raw = await afetch_public_page(requested, max_bytes=_MAX_BYTES, deadline=10)
+            # Parse and validate a whole index off-loop. Only one worker touches the queue at a time.
+            await asyncio.to_thread(parse, raw)
+        except PublicRedirectError as exc:
+            # The same redirect often applies to every index on the host.
+            if str(exc) not in report.warnings:
+                report.warnings.append(str(exc))
+        except Exception as exc:
+            if depth or explicit_index or _error(exc) != "HTTP 404":
+                report.warnings.append(f"Could not read {requested} ({_error(exc)})")
+
+    if queue or limited or len(pages) >= _MAX_CANDIDATES:
+        report.warnings.append("Discovery limit reached")
+    # A directory can have indexed children without a landing page of its own.
+    if not explicit_index and (not section_url or not pages or (url in report.sources and seed_urls.isdisjoint(pages))):
+        if len(pages) < _MAX_CANDIDATES:
+            pages.setdefault(seed.url, seed)
+    # Prefer the exact rendered URL from discovery over a Fumadocs default.
+    # A standalone .md file keeps its own identity.
+    for markdown, page in markdown_pages.items():
+        rendered = _rendered_url(markdown)
+        if rendered in pages:
+            # The canonical ID drops trailing slashes and index.html. Fetch the advertised URL.
+            page.fallback_url = pages[rendered].fetch_url
+            pages.pop(markdown, None)
+            pages[rendered] = page
+        if page.fallback_url:
+            page.url = rendered
+    report.pages = list(pages.values())
+    if not pages:
+        report.warnings.append("No eligible pages found")
+    elif section_url and len(report.pages) == 1 and report.pages[0].url in seed_urls:
+        report.warnings.append(
+            f"Only this page was found. To discover the whole site, start at the site root ({root})."
+        )
+    return report
+
+
+def _looks_like_html(text: str) -> bool:
+    # Gateways may prepend a BOM or comments to a sign-in page served at a Markdown URL.
+    start = re.sub(r"\A(?:[\s\ufeff]+|<!--.*?-->)+", "", text, flags=re.DOTALL)
+    return re.match(r"<(?:!doctype|html|head|body|main|form|noscript)\b", start, re.IGNORECASE) is not None
+
+
+def _markdown_has_sign_in_form(text: str) -> bool:
+    # A login fragment can start with any tag. Ignore example forms inside fenced code.
+    from bs4 import BeautifulSoup
+
+    prose = []
+    fence = None
+    for line in text.splitlines():
+        fence, delimiter = advance_code_fence(line, fence)
+        if fence is None and not delimiter:
+            prose.append(line)
+    return BeautifulSoup("\n".join(prose), "html.parser").select_one(_PASSWORD_FIELD) is not None
+
+
+def _html(page: Candidate, text: str) -> FetchedPage:
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup(text, "html.parser")
+    title = (soup.title.get_text(strip=True) if soup.title else "") or page.title
+    for element in soup(["script", "noscript", "style", "nav", "header", "footer", "aside", "head"]):
+        element.decompose()
+    main = soup.find("main") or soup.find("article") or soup.find(role="main") or soup.body or soup
+    # Some sites return the sign-in form with HTTP 200 at the requested URL.
+    if main.select_one(_PASSWORD_FIELD):
+        return FetchedPage(page.url, error="Page requires sign-in")
+    # Syntax highlighters split tokens across spans. Preserve whitespace inside code.
+    for block in main.find_all("pre"):
+        block.replace_with("```\n" + block.get_text().rstrip() + "\n```")
+    for heading in main.find_all(["h1", "h2", "h3", "h4", "h5", "h6"]):
+        heading.replace_with("#" * int(heading.name[1]) + " " + heading.get_text(" ", strip=True))
+    return FetchedPage(page.url, main.get_text(separator="\n", strip=True), title[:256])
+
+
+async def _fetch(page: Candidate) -> FetchedPage:
+    target = page.fetch_url or page.url
+    try:
+        try:
+            final, raw = await afetch_public_page(target, max_bytes=_MAX_BYTES, deadline=15)
+        except httpx.HTTPStatusError as exc:
+            # A missing Markdown export can still have a working rendered page.
+            # Only discovery establishes a fallback. Direct requests stay exact.
+            if exc.response.status_code not in (404, 410) or not page.fallback_url or not page.alternate_url:
+                raise
+            target = page.fallback_url
+            final, raw = await afetch_public_page(target, max_bytes=_MAX_BYTES, deadline=15)
+            page.fetch_url = target
+        final = _validate(final, None)
+        if canonical_page_url(final) not in (canonical_page_url(target), page.url):
+            return FetchedPage(page.url, error=f"Redirected to a different page. Use {final} directly.")
+        text = raw.decode()
+        if "\x00" in text:
+            return FetchedPage(page.url, error="binary content")
+        if page.markdown_url and not _looks_like_html(text):
+            if len(text) > _MAX_CHARS:
+                return FetchedPage(page.url, error="page exceeds character limit")
+            if "<form" in text.lower() and await asyncio.to_thread(_markdown_has_sign_in_form, text):
+                return FetchedPage(page.url, error="Page requires sign-in")
+            content = await asyncio.to_thread(_MARKDOWN, text, path=urlsplit(target).path)
+            from agno.knowledge.chunking.page import clean_heading
+
+            first_line = content.split("\n", 1)[0]
+            title = clean_heading(first_line[2:], page_title=True) if first_line.startswith("# ") else page.title
+            return FetchedPage(page.url, content, title[:256], "markdown")
+        result = await asyncio.to_thread(_html, page, text)
+        if result.content and len(result.content) > _MAX_CHARS:
+            return FetchedPage(page.url, error="page exceeds character limit")
+        return result
+    except Exception as exc:
+        return FetchedPage(page.url, error=_error(exc))
+
+
+async def _extract(
+    pages: List[Candidate], allowed_hosts: Optional[List[str]] = None, page_fetcher: Optional[PageFetcher] = None
+) -> List[FetchedPage]:
+    if not pages:
+        return []
+    hosts = validate_allowed_hosts(allowed_hosts)
+    if hosts is None:
+        hosts = [urlsplit(pages[0].url).hostname or ""]
+    urls = [_validate(page.fetch_url or page.url, hosts) for page in pages]
+    if page_fetcher is not None:
+        # Explicitly supplied providers own their transport. Do not trust them to
+        # introduce new URLs or associate content with a different source.
+        try:
+            results = await asyncio.wait_for(page_fetcher.afetch_many(urls, allowed_hosts=hosts), timeout=60)
+        except Exception as exc:
+            return [FetchedPage(url, error=_error(exc)) for url in urls]
+        by_url = {page.url: page for page in results}
+        fetched = [by_url.get(url, FetchedPage(url, error="not fetched")) for url in urls]
+    else:
+        limit = asyncio.Semaphore(4)
+
+        async def read(page: Candidate) -> FetchedPage:
+            async with limit:
+                return await _fetch(page)
+
+        fetched = list(await asyncio.gather(*(read(page) for page in pages)))
+
+    for item, candidate in zip(fetched, pages):
+        item.url = candidate.url
+        item.title = (item.title or candidate.title)[:256]
+        if not item.error and not (item.content or "").strip():
+            item.error = "empty page"
+        if item.content and len(item.content) > _MAX_CHARS:
+            item.error = "page exceeds character limit"
+            item.content = None
+    return fetched

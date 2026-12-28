@@ -19,6 +19,7 @@ class HuggingfaceCustomEmbedder(Embedder):
     id: str = "intfloat/multilingual-e5-large"
     api_key: Optional[str] = getenv("HUGGINGFACE_API_KEY")
     client_params: Optional[Dict[str, Any]] = None
+    _client_fields = ("huggingface_client", "async_client")
     huggingface_client: Optional[InferenceClient] = None
     async_client: Optional[AsyncInferenceClient] = None
 
@@ -37,6 +38,7 @@ class HuggingfaceCustomEmbedder(Embedder):
         if self.client_params:
             _client_params.update(self.client_params)
         self.huggingface_client = InferenceClient(**_client_params)
+        self._default_client = self.huggingface_client
         return self.huggingface_client
 
     @property
@@ -49,6 +51,7 @@ class HuggingfaceCustomEmbedder(Embedder):
         if self.client_params:
             _client_params.update(self.client_params)
         self.async_client = AsyncInferenceClient(**_client_params)
+        self._default_async_client = self.async_client
         return self.async_client
 
     def _response(self, text: str):

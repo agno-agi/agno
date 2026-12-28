@@ -42,6 +42,7 @@ class OllamaEmbedder(Embedder):
     timeout: Optional[Any] = None
     options: Optional[Any] = None
     client_kwargs: Optional[Dict[str, Any]] = None
+    _client_fields = ("ollama_client", "async_client")
     ollama_client: Optional[OllamaClient] = None
     async_client: Optional[AsyncOllamaClient] = None
 
@@ -63,6 +64,7 @@ class OllamaEmbedder(Embedder):
         if self.client_kwargs:
             _ollama_params.update(self.client_kwargs)
         self.ollama_client = OllamaClient(**_ollama_params)
+        self._default_client = self.ollama_client
         return self.ollama_client
 
     @property
@@ -78,6 +80,7 @@ class OllamaEmbedder(Embedder):
         if self.client_kwargs:
             _ollama_params.update(self.client_kwargs)
         self.async_client = AsyncOllamaClient(**_ollama_params)
+        self._default_async_client = self.async_client
         return self.async_client
 
     def _response(self, text: str) -> Dict[str, Any]:
