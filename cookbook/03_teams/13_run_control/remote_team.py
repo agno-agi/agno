@@ -6,7 +6,12 @@ from argparse import ArgumentParser
 from agno.agent import Agent
 from agno.exceptions import RemoteServerUnavailableError
 from agno.os import AgentOS
-from agno.run.team import RunCompletedEvent, RunContentEvent, RunErrorEvent
+from agno.run.team import (
+    RunCancelledEvent,
+    RunCompletedEvent,
+    RunContentEvent,
+    RunErrorEvent,
+)
 from agno.team import RemoteTeam, Team
 
 TEAM_ID = "research-team"
@@ -40,7 +45,7 @@ async def ask(stream: bool) -> None:
         print(result.content)
         return
 
-    # Print only the coordinator's text, not the member's intermediate answer.
+    # Drain the stream. Cleanup can emit completion after cancellation.
     completed = False
     error = None
     async for event in team.arun(question, stream=True, stream_events=True):
@@ -48,6 +53,8 @@ async def ask(stream: bool) -> None:
             print(event.content, end="", flush=True)
         elif isinstance(event, RunErrorEvent):
             error = event.content or "Remote team failed."
+        elif isinstance(event, RunCancelledEvent):
+            error = event.reason or "Remote team cancelled."
         elif isinstance(event, RunCompletedEvent):
             completed = True
     print()

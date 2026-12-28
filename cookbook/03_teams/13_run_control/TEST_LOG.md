@@ -1,5 +1,9 @@
 # Test log
 
+## 28 December 2026 · Keep cancellation visible to clients
+
+**PASS** Reproduced a remote cancellation being treated as successful when a completion event followed it. The regression test now preserves the reason. Tested both client modes against the app in process with scripted replies, plus unavailable server, immediate timer cancellation, normal completion and saved SQLite cancellation in both environments. Also replayed model inheritance, retries, background polling and cancellation, usage, caching and member cancellation. No external server, provider or PostgreSQL requests.
+
 ## 27 December 2026 · Offline replay
 
 **PASS** · Checked the following scripts offline.

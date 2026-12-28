@@ -7,6 +7,12 @@ uv pip install -e libs/agno openai sqlalchemy
 python cookbook/03_teams/13_run_control/model_inheritance.py
 ```
 
+Researcher and Writer inherit the leader’s `gpt-6.1-terra`. Editor keeps its own `gpt-5.4-mini`. Analyst inherits `gpt-5-mini` from the nested Analysis team. To generate a workshop update, run the following command with your key set.
+
+```bash
+python cookbook/03_teams/13_run_control/model_inheritance.py --run
+```
+
 For a pause that waits for approval, see [human review](../20_human_in_the_loop/). To control a run through HTTP, see [the AgentOS run lifecycle](../../05_agent_os/04_run_lifecycle/).
 
 ## Retry a failed run
@@ -19,7 +25,7 @@ python cookbook/03_teams/13_run_control/retries.py
 
 ## Cancel from a timer
 
-[Interrupt a story](cancel_run.py) after two seconds. Compare the cancellation request with the final run event. A short answer may finish before the timer fires.
+[Interrupt a story](cancel_run.py) after two seconds. Compare the cancellation request with the final run event. A short answer may finish before the timer fires. The script keeps the first terminal event, even when cleanup emits a later completion event.
 
 ```bash
 python cookbook/03_teams/13_run_control/cancel_run.py
@@ -56,14 +62,7 @@ python cookbook/03_teams/13_run_control/team_cancel_while_member_runs.py
 
 Compare the printed text with both saved statuses and the member’s parent ID. The texts can differ. In route mode the saved team answer can repeat the last visible fragment, and the member may retain a further fragment. Treat both as partial drafts. Raise the threshold to let a short answer finish. If the team does not delegate, the cancellation trigger never fires.
 
-## Inspect model inheritance and background usage
-
-Use the same setup above. [Inspect model inheritance](model_inheritance.py) to see which agents inherit a model and which choose their own. The inspection makes no provider requests. Add `--run` to generate an update. The leader uses `gpt-6.1-terra`, Editor uses `gpt-5.4-mini` and the Analysis team uses `gpt-5-mini`. The run can involve multiple paid calls.
-
-```bash
-python cookbook/03_teams/13_run_control/model_inheritance.py
-python cookbook/03_teams/13_run_control/model_inheritance.py --run
-```
+## Inspect background usage
 
 [Read background usage](background_execution_metrics.py) for a fictional quote. Only the model calls use a provider. A local tool supplies the price. Watch the status change, then compare the leader, analyst and session token counts. The process polls up to 60 times. A timeout stops polling without requesting cancellation. The in-memory database lasts until the script exits.
 
@@ -87,13 +86,13 @@ python cookbook/03_teams/13_run_control/remote_team.py
 python cookbook/03_teams/13_run_control/remote_team.py --stream
 ```
 
-The first command prints a complete explanation. The second makes a new request and prints only the coordinator's text as it arrives. Change the question in the client to try another material. Stop the server with Ctrl+C.
+The first command prints a complete explanation. The second makes a new request and prints the coordinator’s text as it arrives. If the stream is cancelled, the client reports the reason even if a completion event follows. Change the question in the client to try another material. Stop the server with Ctrl+C.
 
 ## Cache a repeated request
 
 ### [response_caching.py](response_caching.py)
 
-Compare the file counts on the two identical requests. Each role uses a separate temporary folder. Editing the prompt can cause a new request. The leader and writer each save replies in a separate temporary folder. Both folders are removed on exit.
+Compare the file counts for two identical requests. The leader and writer cache their replies in separate temporary folders that are removed on exit. Change the question on the second attempt and check which role needs another request.
 
 ```bash
 python cookbook/03_teams/13_run_control/response_caching.py

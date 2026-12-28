@@ -4,20 +4,29 @@ Share a fact in one session. Start a new one with the same user ID and inspect w
 
 ## Start with automatic learning
 
-Run `./scripts/demo_setup.sh` from the repository root and set `OPENAI_API_KEY` privately. Model requests, including delegation and learning, can incur charges. Use fictional input. The team may make different decisions each time it runs.
+Set `OPENAI_API_KEY` in an activated environment and run from the repository root. Model requests, including delegation and learning, can incur charges. Use fictional input. The team may make different decisions each time it runs.
 
 These eight examples use a temporary SQLite file. The team and its learning stores share the file for the duration of the script. The script removes it on exit.
 
 ```bash
-uv pip install --python .venvs/demo/bin/python openai sqlalchemy
-.venvs/demo/bin/python cookbook/03_teams/11_learning/team_always_learn.py
-.venvs/demo/bin/python cookbook/03_teams/11_learning/team_configured_learning.py
-.venvs/demo/bin/python cookbook/03_teams/11_learning/team_entity_memory.py
-.venvs/demo/bin/python cookbook/03_teams/11_learning/team_session_planning.py
-.venvs/demo/bin/python cookbook/03_teams/11_learning/team_decision_log.py
-.venvs/demo/bin/python cookbook/03_teams/11_learning/team_user_profile.py
-.venvs/demo/bin/python cookbook/03_teams/11_learning/team_user_memory.py
-.venvs/demo/bin/python cookbook/03_teams/11_learning/team_agentic_learning.py
+uv pip install -e 'libs/agno[sqlite]' openai
+python cookbook/03_teams/11_learning/team_always_learn.py
+```
+
+Check the saved profile and preferences after the first turn. Does the explanation of transformers in the next session reflect those preferences? Try changing the requested explanation style.
+
+## Choose what to remember
+
+Run one script at a time.
+
+```bash
+python cookbook/03_teams/11_learning/team_configured_learning.py
+python cookbook/03_teams/11_learning/team_entity_memory.py
+python cookbook/03_teams/11_learning/team_session_planning.py
+python cookbook/03_teams/11_learning/team_decision_log.py
+python cookbook/03_teams/11_learning/team_user_profile.py
+python cookbook/03_teams/11_learning/team_user_memory.py
+python cookbook/03_teams/11_learning/team_agentic_learning.py
 ```
 
 | Example | What to look for |
@@ -36,8 +45,8 @@ uv pip install --python .venvs/demo/bin/python openai sqlalchemy
 [Save operating practices](team_learned_knowledge.py) uses in-memory sessions and a temporary LanceDB index. OpenAI embedding requests can incur additional charges. The script removes its index on exit.
 
 ```bash
-uv pip install --python .venvs/demo/bin/python openai lancedb pyarrow
-.venvs/demo/bin/python cookbook/03_teams/11_learning/team_learned_knowledge.py
+uv pip install lancedb pyarrow
+python cookbook/03_teams/11_learning/team_learned_knowledge.py
 ```
 
 The launch review should reflect two earlier lessons, one about PgBouncer and another about resource limits. Try omitting one lesson.
@@ -47,8 +56,8 @@ The launch review should reflect two earlier lessons, one about PgBouncer and an
 [Learn with async PostgreSQL](team_async_learning.py) requires a disposable PostgreSQL database. Set `COOKBOOK_DB_URL` privately to its SQLAlchemy connection URL using `postgresql+psycopg://`. The example writes sessions and learning records, which remain in the database. Each run uses a fresh reader ID to avoid reusing earlier data.
 
 ```bash
-uv pip install --python .venvs/demo/bin/python openai sqlalchemy "psycopg[binary]"
-.venvs/demo/bin/python cookbook/03_teams/11_learning/team_async_learning.py
+uv pip install sqlalchemy "psycopg[binary]"
+python cookbook/03_teams/11_learning/team_async_learning.py
 ```
 
 The team awaits each run and reads the saved profile and preferences with `arecall`. The second question uses a new session for the same reader. Look for a systems explanation that reflects the reader's background.

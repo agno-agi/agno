@@ -1,5 +1,6 @@
 """Offline checks for the Team cookbook."""
 
+import asyncio
 import json
 import runpy
 import sys
@@ -81,3 +82,40 @@ def test_team_compares_local_history(monkeypatch, tmp_path, capsys):
         "Which planet did I choose?",
     ]
     assert capsys.readouterr().out.count("Saved messages:") == 2
+
+
+@pytest.mark.parametrize("text", ["", "   ", None])
+def test_empty_contribution_cannot_earn_credit(text):
+    from agno.exceptions import OutputCheckError
+    from agno.run import RunStatus
+    from agno.run.agent import RunOutput
+    from agno.run.team import TeamRunOutput
+
+    hooks = runpy.run_path(str(TEAMS / "12_hooks/post_hook_output.py"))
+    engineer = RunOutput(
+        agent_id="engineer", status=RunStatus.completed, content="Start a pilot."
+    )
+    designer = RunOutput(agent_id="designer", status=RunStatus.completed, content=text)
+    result = TeamRunOutput(
+        member_responses=[engineer, designer],
+        content="Compare two font sizes with ten readers. " * 3,
+    )
+    with pytest.raises(OutputCheckError, match="Both specialists"):
+        hooks["check_contributions"](result)
+    designer.content = "Measure reading speed."
+    hooks["check_contributions"](result)
+
+
+def test_remote_team_preserves_cancellation(monkeypatch):
+    pytest.importorskip("fastapi")
+    from agno.run.team import RunCancelledEvent, RunCompletedEvent
+    from agno.team import RemoteTeam
+
+    async def cancelled(self, *args, **kwargs):
+        yield RunCancelledEvent(reason="Stopped by the organizer")
+        yield RunCompletedEvent()
+
+    monkeypatch.setattr(RemoteTeam, "arun", cancelled)
+    script = runpy.run_path(str(TEAMS / "13_run_control/remote_team.py"))
+    with pytest.raises(RuntimeError, match="Stopped by the organizer"):
+        asyncio.run(script["ask"](stream=True))

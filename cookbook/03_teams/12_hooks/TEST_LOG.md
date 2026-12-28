@@ -1,5 +1,9 @@
 # Team hooks
 
+## 28 December 2026 · Require contributions from both members
+
+**PASS** Reproduced a whitespace-only answer earning credit before the fix. Both interpreters passed 14 offline cases across the three scripts, including a shared brief, rejected intake, an empty contribution, missing members, short plans, rejected reviews and a local notification preview. Regression tests cover empty, blank and missing text.
+
 ## 27 December 2026 · Offline replay
 
 **PASS** · Checked the following scripts offline.

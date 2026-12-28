@@ -22,14 +22,19 @@ class Review(BaseModel):
     actions: list[str]
 
 
-def check_contributions(run_output: TeamRunOutput) -> None:
-    contributors = {
-        run.agent_id
+def completed_contributions(run_output: TeamRunOutput) -> list[RunOutput]:
+    return [
+        run
         for run in run_output.member_responses
         if isinstance(run, RunOutput)
         and run.status == RunStatus.completed
-        and run.content
-    }
+        and isinstance(run.content, str)
+        and run.content.strip()
+    ]
+
+
+def check_contributions(run_output: TeamRunOutput) -> None:
+    contributors = {run.agent_id for run in completed_contributions(run_output)}
     if not {"engineer", "designer"}.issubset(contributors):
         raise OutputCheckError("Both specialists must contribute to the plan.")
     if not isinstance(run_output.content, str) or len(run_output.content.strip()) < 100:
@@ -41,10 +46,8 @@ def credit_team(run_output: TeamRunOutput, team: Team) -> None:
         sorted(
             {
                 run.agent_name
-                for run in run_output.member_responses
-                if isinstance(run, RunOutput)
-                and run.status == RunStatus.completed
-                and run.agent_name
+                for run in completed_contributions(run_output)
+                if run.agent_name
             }
         )
     )

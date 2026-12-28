@@ -1,5 +1,9 @@
 # Team learning test log
 
+## 28 December 2026 · Compare team learning stores
+
+**PASS** Exercised all ten scripts with scripted models in both interpreters. Verified profile and memory recall, planning turns, project facts, decision logs, preferences, isolated failures and lookup in a temporary LanceDB index. Checked missing PostgreSQL configuration and the async dialect. The async replay substituted temporary SQLite. No live PostgreSQL or provider requests.
+
 ## 27 December 2026 · Offline replay
 
 **PASS** · All 10 scripts in this section passed offline checks.

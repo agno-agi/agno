@@ -13,7 +13,7 @@ python cookbook/03_teams/12_hooks/pre_hook_input.py
 python cookbook/03_teams/12_hooks/pre_hook_input.py --simple
 ```
 
-The intake agent checks whether a request needs both a designer and an engineer. On approval, both receive the rewritten brief. Compare the printed brief and plan with the short question about fonts. That question may stop at intake with `ERROR`. The intake call itself uses a model, and its decisions can vary.
+The [intake agent](pre_hook_input.py) checks whether a request needs both a designer and an engineer. On approval, both receive the rewritten brief. Compare the printed brief and plan with the short question about fonts. That question may stop at intake with `ERROR`. The intake call itself uses a model, and its decisions can vary.
 
 ## Check who contributed before sharing a plan
 
@@ -22,7 +22,7 @@ python cookbook/03_teams/12_hooks/post_hook_output.py
 python cookbook/03_teams/12_hooks/post_hook_output.py --review
 ```
 
-The post-hook requires completed responses from both specialists and a plan of at least 100 characters. Look for both names beneath the plan. The `--review` option adds a model check and replaces an accepted plan with a summary and action list. Check the run status before displaying content. Model reviews can miss problems.
+The [post-hook](post_hook_output.py) requires both specialists to finish with nonblank text and the leader to produce a plan of at least 100 characters. Look for both names beneath the plan. The `--review` option adds a model check and replaces an accepted plan with a summary and action list. Check the run status before displaying content. Model reviews can miss problems.
 
 ## Preview a notification after a stream
 
