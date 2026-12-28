@@ -413,6 +413,8 @@ def test_reject_invalid_source(
         ("09_evals", "20_evals"),
         ("10_reasoning", "16_reasoning"),
         ("11_memory", "14_memory"),
+        ("11_memory/integrations", "14_memory/05_integrations"),
+        ("14_memory/integrations", "14_memory/05_integrations"),
         ("93_components", "05_agent_os/34_components"),
         ("data_labeling", "23_data_labeling"),
         ("frameworks/00_quickstart", "93_frameworks/00_quickstart"),

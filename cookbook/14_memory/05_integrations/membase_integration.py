@@ -32,7 +32,9 @@ if __name__ == "__main__":
         )
     agent = Agent(
         model="openai:gpt-6.1-terra",
-        instructions="When you use a fact from memory, name the Memory it came from.",
+        instructions="""\
+When you use a fact from memory, name the Memory it came from.
+""",
         dependencies={"memory": facts},
         add_dependencies_to_context=True,
     )

@@ -15,11 +15,15 @@ if __name__ == "__main__":
 
     from inspeximus import Inspeximus
 
-    agent = Agent(
-        model="openai:gpt-6.1-terra",
-        instructions="Answer using only the remembered facts in the current request.",
-        add_dependencies_to_context=True,
-    )
+    if args.run:
+        agent = Agent(
+            model="openai:gpt-6.1-terra",
+            instructions="""\
+Answer using only the remembered facts in the current request.
+""",
+            add_dependencies_to_context=True,
+        )
+
     with TemporaryDirectory() as directory:
         store = Inspeximus(str(Path(directory) / "memory.json"))
         store.remember("The staging database is db-3.example", key="staging-db")

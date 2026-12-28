@@ -14,7 +14,9 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     db = SqliteDb(db_url="sqlite:///:memory:")
-    manager = MemoryManager(model="openai:gpt-6.1-terra", db=db)
+    manager = MemoryManager(
+        model="openai:gpt-6.1-terra" if args.agentic else None, db=db
+    )
     now = int(time())
     # Preserve distinct timestamps even when both records are inserted together.
     db.upsert_memories(

@@ -33,8 +33,8 @@ results. Each lesson's own test log covers its behavior.
 | [08_company_os/08_files/company_file_tree.py](../08_company_os/08_files/company_file_tree.py) | PASS | PASS |
 | [08_company_os/08_files/manage_playbook.py](../08_company_os/08_files/manage_playbook.py) | PASS | PASS |
 | [08_company_os/08_files/resolve_edit_conflict.py](../08_company_os/08_files/resolve_edit_conflict.py) | PASS | PASS |
-| [14_memory/memory_manager/01_standalone_memory.py](../14_memory/memory_manager/01_standalone_memory.py) | PASS | PASS |
-| [14_memory/memory_manager/04_memory_search.py](../14_memory/memory_manager/04_memory_search.py) | PASS | PASS |
+| [14_memory/00_quickstart/edit_profile.py](../14_memory/00_quickstart/edit_profile.py) | PASS | PASS |
+| [14_memory/03_memory_manager/search_memories.py](../14_memory/03_memory_manager/search_memories.py) | PASS | PASS |
 | [06_coding_agents/06_sandbox/docker/checkpoint_files.py](../06_coding_agents/06_sandbox/docker/checkpoint_files.py) | PASS | PASS |
 
 ---

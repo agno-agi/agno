@@ -1492,7 +1492,7 @@
     "cookbook/92_integrations/agentsystems_notary/record_run.py"
   ],
   "integrations/memory/memori": [
-    "cookbook/14_memory/integrations/memori_integration.py"
+    "cookbook/14_memory/05_integrations/memori_integration.py"
   ],
   "integrations/testing/overview": [
     "cookbook/92_integrations/testing/vegetarian_recipe.py"
@@ -1959,36 +1959,36 @@
     "cookbook/15_learning/01_basics/1b_user_profile_agentic.py"
   ],
   "memory/agent/agent-with-memory": [
-    "cookbook/14_memory/01_agent_with_memory.py"
+    "cookbook/14_memory/01_agents/automatic_memory.py"
   ],
   "memory/agent/agentic-memory": [
-    "cookbook/14_memory/02_agentic_memory.py"
+    "cookbook/14_memory/01_agents/agentic_memory.py"
   ],
   "memory/agent/agents-share-memory": [
-    "cookbook/14_memory/03_agents_share_memory.py"
+    "cookbook/14_memory/02_shared_memory/research_preferences.py"
   ],
   "memory/agent/custom-memory-manager": [
-    "cookbook/14_memory/04_custom_memory_manager.py"
+    "cookbook/14_memory/01_agents/sports_preferences.py"
   ],
   "memory/agent/multi-user-multi-session-chat": [
-    "cookbook/14_memory/05_multi_user_multi_session_chat.py"
+    "cookbook/14_memory/02_shared_memory/user_profiles.py"
   ],
   "memory/agent/multi-user-multi-session-chat-concurrent": [
-    "cookbook/14_memory/06_multi_user_multi_session_chat_concurrent.py"
+    "cookbook/14_memory/02_shared_memory/concurrent_profiles.py"
   ],
   "memory/agent/overview": [
-    "cookbook/14_memory/01_agent_with_memory.py",
-    "cookbook/14_memory/02_agentic_memory.py"
+    "cookbook/14_memory/01_agents/automatic_memory.py",
+    "cookbook/14_memory/01_agents/agentic_memory.py"
   ],
   "memory/agent/share-memory-and-history-between-agents": [
-    "cookbook/14_memory/07_share_memory_and_history_between_agents.py"
+    "cookbook/14_memory/02_shared_memory/shared_trip_plan.py"
   ],
   "memory/best-practices": [
-    "cookbook/14_memory/memory_manager/03_custom_memory_instructions.py"
+    "cookbook/14_memory/03_memory_manager/academic_interests.py"
   ],
   "memory/overview": [
-    "cookbook/14_memory/01_agent_with_memory.py",
-    "cookbook/14_memory/memory_manager/01_standalone_memory.py"
+    "cookbook/14_memory/01_agents/automatic_memory.py",
+    "cookbook/14_memory/00_quickstart/edit_profile.py"
   ],
   "memory/team/overview": [
     "cookbook/03_teams/05_memory/team_with_memory_manager.py",
@@ -2001,41 +2001,41 @@
     "cookbook/03_teams/05_memory/team_with_memory_manager.py"
   ],
   "memory/working-with-memories/custom-memory-instructions": [
-    "cookbook/14_memory/memory_manager/03_custom_memory_instructions.py"
+    "cookbook/14_memory/03_memory_manager/academic_interests.py"
   ],
   "memory/working-with-memories/memory-creation": [
-    "cookbook/14_memory/memory_manager/02_memory_creation.py"
+    "cookbook/14_memory/03_memory_manager/extract_facts.py"
   ],
   "memory/working-with-memories/memory-optimization": [
-    "cookbook/14_memory/optimize_memories/01_memory_summarize_strategy.py",
-    "cookbook/14_memory/optimize_memories/02_custom_memory_strategy.py"
+    "cookbook/14_memory/04_optimization/summarize_preferences.py",
+    "cookbook/14_memory/04_optimization/recent_facts.py"
   ],
   "memory/working-with-memories/memory-search": [
-    "cookbook/14_memory/memory_manager/04_memory_search.py"
+    "cookbook/14_memory/03_memory_manager/search_memories.py"
   ],
   "memory/working-with-memories/mongodb-memory": [
-    "cookbook/14_memory/09_persistent_memory.py"
+    "cookbook/14_memory/00_quickstart/reopen_profile.py"
   ],
   "memory/working-with-memories/overview": [
-    "cookbook/14_memory/01_agent_with_memory.py",
-    "cookbook/14_memory/03_agents_share_memory.py",
-    "cookbook/14_memory/04_custom_memory_manager.py",
-    "cookbook/14_memory/08_memory_tools.py",
-    "cookbook/14_memory/memory_manager/01_standalone_memory.py",
-    "cookbook/14_memory/memory_manager/04_memory_search.py",
-    "cookbook/14_memory/optimize_memories/01_memory_summarize_strategy.py"
+    "cookbook/14_memory/01_agents/automatic_memory.py",
+    "cookbook/14_memory/02_shared_memory/research_preferences.py",
+    "cookbook/14_memory/01_agents/sports_preferences.py",
+    "cookbook/14_memory/01_agents/travel_tools.py",
+    "cookbook/14_memory/00_quickstart/edit_profile.py",
+    "cookbook/14_memory/03_memory_manager/search_memories.py",
+    "cookbook/14_memory/04_optimization/summarize_preferences.py"
   ],
   "memory/working-with-memories/postgres-memory": [
-    "cookbook/14_memory/09_persistent_memory.py"
+    "cookbook/14_memory/00_quickstart/reopen_profile.py"
   ],
   "memory/working-with-memories/redis-memory": [
-    "cookbook/14_memory/09_persistent_memory.py"
+    "cookbook/14_memory/00_quickstart/reopen_profile.py"
   ],
   "memory/working-with-memories/sqlite-memory": [
-    "cookbook/14_memory/09_persistent_memory.py"
+    "cookbook/14_memory/00_quickstart/reopen_profile.py"
   ],
   "memory/working-with-memories/standalone-memory": [
-    "cookbook/14_memory/memory_manager/01_standalone_memory.py"
+    "cookbook/14_memory/00_quickstart/edit_profile.py"
   ],
   "models/cache-response": [
     "cookbook/99_docs/models/response_cache.py"

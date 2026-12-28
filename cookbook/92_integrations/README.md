@@ -28,6 +28,6 @@ messages or create scheduled monitors. Read the service-specific setup first.
 ## Related examples
 
 - [Observability](../24_observability/) traces agent, team and workflow runs.
-- [Memory providers](../14_memory/integrations/) covers Mem0, Memori and Zep.
+- [Memory providers](../14_memory/05_integrations/) covers Mem0, Memori and Zep.
 - [Knowledge integrations](../11_knowledge/05_integrations/rag/) covers retrieval and reranking.
 - [A2A](../05_agent_os/15_a2a/) shows how to serve and call remote agents.

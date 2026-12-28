@@ -24,7 +24,9 @@ if __name__ == "__main__":
 
     agent = Agent(
         model=model,
-        instructions="Use saved programming and scheduling preferences when relevant.",
+        instructions="""\
+Use saved programming and scheduling preferences when relevant.
+""",
     )
     print("Conversation database:", path)
     for message in (

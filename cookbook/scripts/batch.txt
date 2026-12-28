@@ -16,8 +16,8 @@ local 11_knowledge/00_quickstart/inspect_passages.py Read the bundled coffee gui
 local 13_filesystem/00_quickstart/track_links.py Check exact URLs and append only new links in SQLite
 local 13_filesystem/05_operations/inspect_files.py Inspect a sample SQLite store and seed IDs
 local 13_filesystem/05_operations/quota_recovery.py Retire expired sample records in a fresh SQLite store
-local 14_memory/memory_manager/01_standalone_memory.py In-memory SQLite with a sample profile
-local 14_memory/memory_manager/04_memory_search.py In-memory SQLite and chronological search without --agentic
+local 14_memory/00_quickstart/edit_profile.py In-memory SQLite with a sample profile
+local 14_memory/03_memory_manager/search_memories.py In-memory SQLite and chronological search without --agentic
 local 06_coding_agents/06_sandbox/docker/checkpoint_files.py Temporary filesystem checkpoint and restore without Docker
 model 02_agents/00_quickstart/agent_with_instructions.py OpenAI response
 model 02_agents/00_quickstart/basic_agent.py OpenAI response

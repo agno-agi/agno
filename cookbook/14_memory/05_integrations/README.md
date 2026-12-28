@@ -11,21 +11,42 @@ Use the [demo environment](../../../scripts/demo_setup.sh) and install the SDK f
 | [Zep](zep_integration.py) | `zep-cloud`, `ZEP_API_KEY` | Initializing the toolkit can create a user and thread. `--seed` adds two messages. The agent can read context and search |
 | [Memori](memori_integration.py) | `memori`, `sqlalchemy`, `OPENAI_API_KEY` | Makes two model requests and stores conversation data in `tmp/memori_agno.db` or `DATABASE_PATH`. Background processing can delay recall |
 
+## Try a temporary store
+
+With `inspeximus` installed, run this from the repository root. Look for
+`db-7.example` after the correction and `db-3.example` after the revert.
+Only add `--run` if you want to send the recalled facts to OpenAI.
+
+```bash
+python cookbook/14_memory/05_integrations/inspeximus_integration.py
+```
+
 ## Try Mem0
 
 Run from the repository root. The first command writes to Mem0. Records persist and repeating the command may add duplicate facts.
 
 ```bash
-.venvs/demo/bin/python cookbook/14_memory/integrations/mem0_integration.py --seed
+.venvs/demo/bin/python cookbook/14_memory/05_integrations/mem0_integration.py --seed
 ```
 
 Wait for the service to process the sample. Set `OPENAI_API_KEY`, then run the script without the flag. Look for the city and concert preference in the answer. Repeat the read to check recall without submitting the sample again.
 
 ```bash
-.venvs/demo/bin/python cookbook/14_memory/integrations/mem0_integration.py
+.venvs/demo/bin/python cookbook/14_memory/05_integrations/mem0_integration.py
 ```
 
-Membase, Mnemoverse and Zep use the same two commands with their own filenames. In the Mnemoverse prompt, leave the selection blank to skip feedback.
+## Try another provider
+
+Choose one script and follow its setup in the table. Add `--seed` on the first
+run to write the sample. Wait for processing, then run the command below to
+read it with `OPENAI_API_KEY` set. In the Mnemoverse prompt, leave the selection
+blank to skip feedback.
+
+```bash
+python cookbook/14_memory/05_integrations/membase_integration.py
+python cookbook/14_memory/05_integrations/mnemoverse_integration.py
+python cookbook/14_memory/05_integrations/zep_integration.py
+```
 
 ## Try Memori
 
@@ -33,11 +54,11 @@ Set `OPENAI_API_KEY` and choose an unused SQLite file with `DATABASE_PATH` to is
 
 ```bash
 uv pip install --python .venvs/demo/bin/python memori openai sqlalchemy
-.venvs/demo/bin/python cookbook/14_memory/integrations/memori_integration.py
+.venvs/demo/bin/python cookbook/14_memory/05_integrations/memori_integration.py
 ```
 
 The same OpenAI client handles both calls. Check that the second reply mentions Python and the morning. Change the sample schedule, then try a new database. Local conversation history can supply the answer before background fact extraction finishes. The database persists after exit.
 
 ## Historical example
 
-The [archived Dakera client](https://github.com/agno-agi/agno/blob/8f36eaf2d18e91afa7b327eec66a3cd3685dcb87/cookbook/11_memory/integrations/dakera_integration.py) predates the server's authentication, storage and recall API changes. Its self-hosted store still sent recalled facts to OpenAI. For a runnable local alternative, try [direct memory operations](../memory_manager/01_standalone_memory.py). See [other integrations](../../92_integrations/README.md) for the SurrealDB examples.
+The [archived Dakera client](https://github.com/agno-agi/agno/blob/8f36eaf2d18e91afa7b327eec66a3cd3685dcb87/cookbook/11_memory/integrations/dakera_integration.py) predates the server's authentication, storage and recall API changes. Its self-hosted store still sent recalled facts to OpenAI. For a runnable local alternative, try [direct memory operations](../00_quickstart/edit_profile.py). See [other integrations](../../92_integrations/README.md) for the SurrealDB examples.
