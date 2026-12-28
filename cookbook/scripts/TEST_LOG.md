@@ -1,5 +1,9 @@
 # Cookbook tooling checks
 
+## 28 December 2026 · Clean checkout and CLI error messages
+
+**PASS** Ran `ruff check .` and `python -m pytest -q scripts/tests` from a clean export of the staged cookbook on Python 3.10 with GitHub Actions terminal settings. 595 tests passed and 8 skipped for optional dependencies. The shipping project and SDK setup samples were present. The runner reported the preview option and rejected malformed batches without executing a script. All 156 tests in the four affected test files passed on Python 3.12.
+
 ## 28 December 2026 · Guide path changes
 
 **PASS** 137 documentation, runner and index tests passed. The local batch selected the relocated role example. All 174 non-initializer documentation scripts passed pattern checks.

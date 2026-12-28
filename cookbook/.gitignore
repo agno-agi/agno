@@ -15,3 +15,18 @@ docs/examples/
 # quickstart commits its small, versioned knowledge fixture.
 !00_quickstart/data/
 !00_quickstart/data/agno_overview.md
+
+# Ship only the sample inputs used by coding agents and the SDK setup guide.
+!06_coding_agents/data/
+06_coding_agents/data/*
+!06_coding_agents/data/sample_project/
+06_coding_agents/data/sample_project/*
+!06_coding_agents/data/sample_project/README.md
+!06_coding_agents/data/sample_project/TEST_LOG.md
+!06_coding_agents/data/sample_project/orders.json
+!06_coding_agents/data/sample_project/shipping.py
+!99_docs/sdk/setup/data/
+99_docs/sdk/setup/data/*
+!99_docs/sdk/setup/data/ideas.md
+!99_docs/sdk/setup/data/itinerary.md
+!99_docs/sdk/setup/data/receipts.csv

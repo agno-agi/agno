@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from rich.text import Text
 from typer.testing import CliRunner
 
 from cookbook.scripts import cookbook_runner as runner
@@ -45,7 +46,7 @@ def test_checked_in_batch_matches_runnable_scripts() -> None:
 def test_folder_requires_opt_in_even_with_pattern(examples: Path) -> None:
     result = cli.invoke(runner.app, [str(examples), "--pattern", "local.py"])
     assert result.exit_code == 2
-    assert "--dry-run" in result.output
+    assert "--dry-run" in Text.from_ansi(result.output).plain
     assert not list(examples.glob("*.ran"))
 
 
@@ -207,12 +208,17 @@ def test_intentional_errors_and_explanations_still_pass(tmp_path: Path) -> None:
     "extra",
     ["local local.py Duplicate", "model ../other.py Outside", "typo script.py Unknown"],
 )
-def test_malformed_batch_stops_before_execution(examples: Path, extra: str) -> None:
+def test_malformed_batch_stops_before_execution(
+    examples: Path, extra: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Keep the filename on one line even when pytest uses a long temporary path.
+    monkeypatch.chdir(examples)
+    monkeypatch.setattr(runner, "BATCH_FILE", Path("batch.txt"))
     with (examples / "batch.txt").open("a") as batch:
         batch.write(extra + "\n")
     result = cli.invoke(runner.app, [str(examples), "--batch"])
     assert result.exit_code == 2
-    assert "batch.txt" in result.output
+    assert "batch.txt" in Text.from_ansi(result.output).plain
     assert not list(examples.glob("*.ran"))
 
 
