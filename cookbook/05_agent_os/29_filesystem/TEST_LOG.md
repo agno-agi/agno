@@ -1,5 +1,9 @@
 # Test Log
 
+## 28 December 2026 · Read three stores by ID
+
+**PASS** With no model key, multiple_type_filesystem.py returned three IDs for analyst/drafts. Reading q3-review.md by namespace gave HTTP 409. The three explicit IDs returned distinct active, archived and alternate copies. Empty mode returned no stores. Ran the local and multi-store fixtures with SQLite and temporary folders in both environments, including restart checks. Tested managed stores, two isolated subjects and denied access with a substituted SQLite database. No hosted storage, page sync or live model.
+
 ## 28 December 2026 · Local checks
 
 Used temporary storage, loopback or in-process HTTP and scripted provider responses where needed. No live provider calls.

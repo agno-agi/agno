@@ -1,22 +1,7 @@
-"""AgentOS File System - Config Coverage
-=====================================
+"""Read three versions of q3-review.md from stores with the same namespace.
 
-A seeded app for inspecting /config and exercising the File System UI. Covers
-the supported filesystem attachment forms, shared stores, access levels,
-backend metadata, quotas, empty stores, and namespace resolution.
-
-Run: .venvs/demo/bin/python cookbook/05_agent_os/29_filesystem/multiple_type_filesystem.py
-Open: http://localhost:7777/config, or connect Agno OS to http://localhost:7777
-
-Optional environment:
-  FILESYSTEM_CONFIG_MODE=empty     Only agents without filesystems.
-  JWT_VERIFICATION_KEY             Enable HS256 auth and managed user isolation.
-  FILESYSTEM_POSTGRES_URL          Add a PostgreSQL store with a custom schema.
-
-For JWT requests, use sub=alice or sub=bob, aud=filesystem-config-os, a short
-expiry, and scopes=["config:read", "agents:read"]. No model call is needed to
-browse files; OPENAI_API_KEY is needed only when running an agent.
-See README.md for expected config shapes and requests to try.
+Start this file, then list /filesystem/namespaces?query=analyst/drafts.
+Use each returned ID to read q3-review.md. See the guide for the requests.
 """
 
 from os import getenv
@@ -244,7 +229,7 @@ if verification_key:
 
 agent_os = AgentOS(
     id="filesystem-config-os",
-    name="Filesystem Config Coverage",
+    name="Shared and Archived Drafts",
     db=db,
     agents=disabled_agents if mode == "empty" else agents,
     authorization=bool(verification_key),
@@ -277,7 +262,7 @@ if __name__ == "__main__":
                     (managed_files, "notes.md", "Shared managed notes.\n")
                 )
 
-        # Re-running the cookbook preserves edits made during manual testing.
+        # Re-running the cookbook preserves changes to the sample files.
         # The single-list agent's namespace intentionally starts empty.
         for filesystem, path, content in seed_files:
             if filesystem.read(path) is None:

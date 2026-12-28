@@ -37,15 +37,43 @@ on loopback. A read-only agent toolset does not protect the API from callers
 who can run a different agent. Set `OPENAI_API_KEY` only for model runs,
 which can incur charges. Stop with Ctrl+C before switching examples.
 
-## Compare storage backends
+## Find a file in three stores
 
-Start [multiple_type_filesystem.py](multiple_type_filesystem.py) to see how AgentOS distinguishes stores with the same namespace. Leave `JWT_VERIFICATION_KEY` and `FILESYSTEM_POSTGRES_URL` unset for the local example.
+Stop the previous server. Leave `JWT_VERIFICATION_KEY`, `FILESYSTEM_CONFIG_MODE`
+and `FILESYSTEM_POSTGRES_URL` unset for this local example.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/29_filesystem/multiple_type_filesystem.py
+python cookbook/05_agent_os/29_filesystem/multiple_type_filesystem.py
 ```
 
-Inspect [the namespaces](http://127.0.0.1:7777/filesystem/namespaces) and find `analyst/drafts`. Compare the database ID and table for each occurrence. Restart with `FILESYSTEM_CONFIG_MODE=empty` to see what the API returns when the agents have no stores.
+In another terminal, ask for the stores named `analyst/drafts`. All three
+contain `q3-review.md`. The namespace alone is ambiguous, so the second
+request returns HTTP 409.
+
+```bash
+base=http://127.0.0.1:7777/filesystem
+curl -fsS "$base/namespaces?query=analyst/drafts"
+curl -i "$base/content?filesystem_id=analyst/drafts&path=q3-review.md"
+```
+
+Use each returned `id` as the `filesystem_id` to read the three versions.
+
+```bash
+curl -fsS "$base/content?filesystem_id=analyst/drafts:filesystem-db:agno_fs&path=q3-review.md"
+curl -fsS "$base/content?filesystem_id=analyst/drafts:archive-db&path=q3-review.md"
+curl -fsS "$base/content?filesystem_id=analyst/drafts:filesystem-db:alternate_fs&path=q3-review.md"
+```
+
+Compare the draft, the archived copy in a second database and the alternate
+copy in a different table of the first database. The server keeps edits across
+restarts. Stop with Ctrl+C. Set `FILESYSTEM_CONFIG_MODE=empty` and restart
+to see an empty namespace list.
+
+Set `FILESYSTEM_POSTGRES_URL` to add a PostgreSQL store. For the optional
+user isolation example, set `JWT_VERIFICATION_KEY` to a disposable HS256
+secret and use a short-lived token with subject `alice` or `bob`, audience
+`filesystem-config-os` and scopes `config:read`, `agents:read` and
+`filesystem:read`.
 
 ## Postgres and managed stores
 
@@ -57,7 +85,7 @@ since AgentOS can create tables and persist conversations and files.
 Set `OPENAI_API_KEY` before running an agent. Model calls can incur charges.
 
 ```bash
-uv pip install --python .venvs/demo/bin/python -e 'libs/agno[os,pages]' cryptography openai
+uv pip install -e 'libs/agno[os,pages]' cryptography openai
 ```
 
 Use `basic.py` for an agent-managed namespace or `postgres_filesystem.py` for
@@ -67,8 +95,8 @@ namespace is shared by users of that example. Changing the namespace does
 not migrate earlier notes.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/29_filesystem/basic.py
-.venvs/demo/bin/python cookbook/05_agent_os/29_filesystem/postgres_filesystem.py
+python cookbook/05_agent_os/29_filesystem/basic.py
+python cookbook/05_agent_os/29_filesystem/postgres_filesystem.py
 ```
 
 `basic.py` enables durable files with one agent setting.
@@ -99,7 +127,7 @@ can update or remove previously mirrored pages. Use a disposable database.
 A partial sync stops startup. Inspect the report before retrying.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/29_filesystem/knowledge_fs.py --sync-pages
+python cookbook/05_agent_os/29_filesystem/knowledge_fs.py --sync-pages
 ```
 
 Ask "How do I run an agent? Cite your source and save a short note."
@@ -115,7 +143,7 @@ private key with the issuer. Use two short-lived RS256 tokens with different
 [local issuer example](../07_security/asymmetric_keys.py) for token creation.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/29_filesystem/with_user_isolation.py
+python cookbook/05_agent_os/29_filesystem/with_user_isolation.py
 ```
 
 Ask the personal assistant to save `notes/preferences.md` for one user.
