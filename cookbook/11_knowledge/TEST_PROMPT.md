@@ -6,10 +6,11 @@ Choose the lesson you changed. Read [the overview](README.md), its folder's setu
 
 ```bash
 .venv/bin/python -m pytest -q cookbook/scripts/tests/test_knowledge_imports.py
-.venv/bin/python cookbook/11_knowledge/02_building_blocks/01_chunking_strategies.py
+.venv/bin/python cookbook/11_knowledge/00_quickstart/inspect_passages.py
+.venv/bin/python cookbook/11_knowledge/02_building_blocks/chunking_strategies.py
 ```
 
-The tests stand in for providers to check imports, selected script behavior and cleanup. The second command runs three real chunking strategies on the bundled coffee guide. Look for a chunk count and sample text for each. The default run needs neither a database nor a model key.
+The tests stand in for providers to check imports, selected script behavior and cleanup. Look for the cold brew time in the larger matching passage only. The last command runs three real chunking strategies on the bundled coffee guide. Look for a chunk count and sample text for each. The default run needs neither a database nor a model key.
 
 ## Verify the selected lesson
 

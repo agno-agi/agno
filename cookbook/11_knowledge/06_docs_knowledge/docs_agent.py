@@ -1,4 +1,4 @@
-"""Let an agent search the index built in 01_index.py."""
+"""Let an agent search the index built in index_pages.py."""
 
 from os import environ
 

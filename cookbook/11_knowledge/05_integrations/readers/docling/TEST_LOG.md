@@ -1,3 +1,15 @@
+# Docling checks
+
+## 28 December 2026 · Named lessons
+
+### check_formats.py and six preview examples
+
+**Status:** PASS (offline)
+
+**Description:** Check dependency reporting, preview imports and input paths with a stand-in Docling reader.
+
+**Result:** The examples found the slides, documents, images, audio, markup and PDF. The preview helper rejected empty results. The input example handled a path, string, memory buffer and simulated URL. No OCR or transcription model ran.
+
 ## 2026-12-24 · Offline verification
 
 ### docling_input_types.py
@@ -16,7 +28,7 @@ Run `.venv/bin/python -m pytest -q cookbook/scripts/tests/test_knowledge_imports
 
 Docling was unavailable in the test environments. These checks used a stand-in reader and checked local paths and script flow. Actual conversion, remote downloads, transcription and model output remain unverified.
 
-### utils.py
+### check_formats.py
 
 **Status:** PASS (offline)
 

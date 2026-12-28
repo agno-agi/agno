@@ -93,7 +93,7 @@ Make sure all tests pass before submitting your pull request. If you add new fea
    - Import your `VectorDb` Class in `libs/agno/agno/vectordb/<your_db>/__init__.py`.
    - Checkout the [`libs/agno/agno/vectordb/pgvector/pgvector`](https://github.com/agno-agi/agno/blob/main/libs/agno/agno/vectordb/pgvector/pgvector.py) file for an example.
 4. Add a runnable example to [the vector database cookbook](cookbook/11_knowledge/05_integrations/vector_dbs/README.md).
-   - See the [PgVector example](cookbook/11_knowledge/05_integrations/vector_dbs/04_pgvector.py) for setup, search and cleanup.
+   - See the [PgVector example](cookbook/11_knowledge/05_integrations/vector_dbs/pgvector_comparison.py) for setup, search and cleanup.
 5. Important: Format and validate your code by running `./scripts/format.sh` and `./scripts/validate.sh`.
 6. Submit a pull request.
 

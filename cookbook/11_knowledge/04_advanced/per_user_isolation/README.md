@@ -8,7 +8,7 @@ Run `./scripts/demo_setup.sh` from the repository root and set `OPENAI_API_KEY`.
 
 ```bash
 uv pip install --python .venvs/demo/bin/python openai chromadb
-.venvs/demo/bin/python cookbook/11_knowledge/04_advanced/07_per_user_isolation/chroma_db.py
+.venvs/demo/bin/python cookbook/11_knowledge/04_advanced/per_user_isolation/chroma_db.py
 ```
 
 Check the search results before reading the answer.
@@ -29,8 +29,8 @@ Each file is standalone. Install the package for your backend in the same enviro
 
 ```bash
 uv pip install --python .venvs/demo/bin/python qdrant-client lancedb pyarrow
-.venvs/demo/bin/python cookbook/11_knowledge/04_advanced/07_per_user_isolation/qdrant_db.py
-.venvs/demo/bin/python cookbook/11_knowledge/04_advanced/07_per_user_isolation/lance_db.py
+.venvs/demo/bin/python cookbook/11_knowledge/04_advanced/per_user_isolation/qdrant_db.py
+.venvs/demo/bin/python cookbook/11_knowledge/04_advanced/per_user_isolation/lance_db.py
 ```
 
 Chroma uses a separate collection per owner and a base collection for shared notes. LanceDB filters the owner column before ranking. Qdrant checks the owner in each point's payload. It can warn that payload indexes have no effect in local mode. The ownership filter still applies. To try a Qdrant server, replace `location=":memory:"` with `location="http://localhost:6333"`.
@@ -43,7 +43,7 @@ For PostgreSQL with pgvector, start a development instance on port 5532 with the
 
 ```bash
 uv pip install --python .venvs/demo/bin/python "psycopg[binary]" pgvector sqlalchemy
-.venvs/demo/bin/python cookbook/11_knowledge/04_advanced/07_per_user_isolation/pgvector_db.py
+.venvs/demo/bin/python cookbook/11_knowledge/04_advanced/per_user_isolation/pgvector_db.py
 ```
 
 | Example | Python packages | Setup and ownership |

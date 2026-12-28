@@ -21,6 +21,9 @@ if __name__ == "__main__":
         agent = Agent(
             model="openai:gpt-6.1-terra",
             knowledge=knowledge,
-            instructions="Search the documentation and answer only from the retrieved page.",
+            instructions="""\
+Search the documentation and answer only from the retrieved page.
+If the page does not answer the question, say so.
+""",
         )
         agent.print_response("What is Agno?", stream=True)

@@ -1,3 +1,15 @@
+# Getting started checks
+
+## 28 December 2026 · Named lessons
+
+### basic_rag.py, agentic_rag.py, gemini_knowledge.py
+
+**Status:** PASS (offline)
+
+**Description:** Use real in-memory retrieval with simulated embedding vectors and model responses. Exercise empty stores separately.
+
+**Result:** The first prompt included the cold brew time. The agentic search returned both cup sizes. Both examples stopped before agent creation when the index was empty. The Gemini example retrieved the introduction through Chroma hybrid search. The PDF, Wikipedia and website sources were checked with provider substitutes only.
+
 ## 2026-12-25 · In-memory retrieval
 
 Both Python 3.12 environments passed the focused import and pattern
@@ -5,11 +17,11 @@ checks. Ruff, formatting and mypy checks were run in development.
 These runs used actual in-memory vector search and simulated model
 responses and remote inputs. No live service was tested.
 
-### 04_gemini_knowledge.py
+### gemini_knowledge.py
 
 **Status:** PASS (offline)
 
-**Command:** `.venv/bin/python cookbook/11_knowledge/01_getting_started/04_gemini_knowledge.py`
+**Command:** `.venv/bin/python cookbook/11_knowledge/01_getting_started/gemini_knowledge.py`
 
 **Description:** Tested Gemini embeddings and a streamed tool call followed by a final answer.
 
@@ -21,10 +33,10 @@ responses and remote inputs. No live service was tested.
 
 **Status:** PASS (offline imports)
 
-- `01_basic_rag.py`
-- `02_agentic_rag.py`
-- `03_loading_content.py`
-- `05_website_per_page.py`
+- `basic_rag.py`
+- `agentic_rag.py`
+- `loading_content.py`
+- `website_per_page.py`
 
 **Description:** Imported each file from a temporary working directory in both development and demo environments with no credentials and network calls blocked.
 
@@ -40,21 +52,21 @@ Used the demo environment, in-memory Qdrant, real OpenAI embeddings and the
 Terra model. The local client warned that payload indexes have no effect in
 memory. Both scripts read one document from the bundled coffee guide.
 
-### 01_basic_rag.py
+### basic_rag.py
 
 **Status:** PASS
 
-**Description:** Ran `.venvs/demo/bin/python cookbook/11_knowledge/01_getting_started/01_basic_rag.py` twice in disposable working directories.
+**Description:** Ran `.venvs/demo/bin/python cookbook/11_knowledge/01_getting_started/basic_rag.py` twice in disposable working directories.
 
 **Result:** The cold brew response gave the guide's 12–24 hour range.
 
 ---
 
-### 02_agentic_rag.py
+### agentic_rag.py
 
 **Status:** PASS
 
-**Description:** Ran `.venvs/demo/bin/python cookbook/11_knowledge/01_getting_started/02_agentic_rag.py` in a disposable working directory.
+**Description:** Ran `.venvs/demo/bin/python cookbook/11_knowledge/01_getting_started/agentic_rag.py` in a disposable working directory.
 
 **Result:** The answer correctly identified the smaller cup as a 6 oz cappuccino and compared it with an 8–12 oz latte.
 
@@ -72,7 +84,7 @@ access blocked, fixed embedding vectors and intercepted model responses.
 The first two scripts ran with `.venvs/demo/bin/python` and the installed
 Qdrant client. Its local payload index warning was expected.
 
-### 01_basic_rag.py
+### basic_rag.py
 
 **Status:** PASS (offline)
 
@@ -82,7 +94,7 @@ Qdrant client. Its local payload index warning was expected.
 
 ---
 
-### 02_agentic_rag.py
+### agentic_rag.py
 
 **Status:** PASS (offline)
 
@@ -92,7 +104,7 @@ Qdrant client. Its local payload index warning was expected.
 
 ---
 
-### 03_loading_content.py
+### loading_content.py
 
 **Status:** PASS (offline)
 
@@ -102,7 +114,7 @@ Qdrant client. Its local payload index warning was expected.
 
 ---
 
-### 05_website_per_page.py
+### website_per_page.py
 
 **Status:** PASS (offline)
 

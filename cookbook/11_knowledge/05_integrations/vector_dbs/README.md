@@ -7,7 +7,7 @@ script you choose.
 ## Try embedded search
 
 ```bash
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/02_local.py
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/local_stores.py
 ```
 
 With `chromadb`, `lancedb`, `pyarrow` and `openai` installed, compare the top
@@ -17,7 +17,7 @@ runs in memory and LanceDB uses a temporary directory.
 
 ## Ask an agent to find a recipe
 
-[Search a local index](06_local_agent.py) uses two sample notes. Choose one
+[Search a local index](local_agent.py) uses two sample notes. Choose one
 store and install its packages alongside `openai` in the Agno environment.
 
 | Store | Packages | Local index |
@@ -29,9 +29,9 @@ store and install its packages alongside `openai` in the Agno environment.
 Run one command from the repository root.
 
 ```bash
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/06_local_agent.py chroma
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/06_local_agent.py lancedb --hybrid
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/06_local_agent.py qdrant --async
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/local_agent.py chroma
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/local_agent.py lancedb --hybrid
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/local_agent.py qdrant --async
 ```
 
 Look for the search query, the Massaman curry source and an ingredient list.
@@ -50,13 +50,13 @@ to the model.
 
 ## Remove draft recipes
 
-[Remove vectors](07_remove_vectors.py) builds a fresh three-recipe index
+[Remove vectors](remove_vectors.py) builds a fresh three-recipe index
 and a temporary SQLite catalog. Install `sqlalchemy` alongside `openai` and
 your chosen store's packages. This lesson calls only the embedding model.
 
 ```bash
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/07_remove_vectors.py chroma
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/07_remove_vectors.py chroma --by-metadata
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/remove_vectors.py chroma
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/remove_vectors.py chroma --by-metadata
 ```
 
 Substitute `lancedb` or `qdrant` for `chroma` to try another store. The first
@@ -66,7 +66,7 @@ until the temporary directory closes.
 
 ## Ask a PgVector agent
 
-Use a disposable PostgreSQL server for examples 08 and 09. Install
+Use a disposable PostgreSQL server for PgVector search and history. Install
 `openai`, `pgvector`, `sqlalchemy` and `psycopg[binary]`. Start the server in a
 separate terminal with port 5532 free. Wait until it accepts connections.
 Stop it with Ctrl+C after the examples. This removes its temporary data.
@@ -77,15 +77,15 @@ docker run --rm --tmpfs /var/lib/postgresql:rw \
   -p 127.0.0.1:5532:5432 agnohq/pgvector:18
 ```
 
-Run [PgVector search](08_pgvector_search.py) from the repository root.
+Run [PgVector search](pgvector_search.py) from the repository root.
 Start with the first command and choose a variation.
 
 ```bash
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/08_pgvector_search.py
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/08_pgvector_search.py --async
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/08_pgvector_search.py --hybrid
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/08_pgvector_search.py --remove-by name
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/08_pgvector_search.py --remove-by metadata
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/pgvector_search.py
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/pgvector_search.py --async
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/pgvector_search.py --hybrid
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/pgvector_search.py --remove-by name
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/pgvector_search.py --remove-by metadata
 ```
 
 Look for the search query and the ingredients for Massaman curry.
@@ -99,18 +99,17 @@ To replace the curry note, install `pypdf` and add `--pdf recipes.pdf` with
 a text PDF containing a Massaman curry recipe. Use a file you can share
 with OpenAI.
 
-[Recall the first question](09_pgvector_history.py) uses the same PostgreSQL
+[Recall the first question](pgvector_history.py) uses the same PostgreSQL
 server for hybrid retrieval and two agent runs. Look for a recipe answer,
 then the earlier question from the `soup` session.
 
 ```bash
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/09_pgvector_history.py
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/pgvector_history.py
 ```
 
 Both examples create a separate vector table per run and try to remove
 it on exit. A failed setup or cleanup can leave a table behind. On a
-persistent server, the vector extension and schemas can remain. **Example
-09 retains the conversation and run records** in the printed schema until
+persistent server, the vector extension and schemas can remain. **The history example retains the conversation and run records** in the printed schema until
 the disposable server stops. Use a dedicated development database.
 
 ## Query a retriever built outside Agno
@@ -122,12 +121,12 @@ search query and the years 1923 and 1947. OpenAI receives the text and query.
 
 | Example | Additional packages | What owns the index |
 | --- | --- | --- |
-| [LangChain](10_langchain_retriever.py) | `langchain-chroma`, `langchain-openai`, `langchain-text-splitters` | LangChain builds and reopens a temporary Chroma collection. |
-| [LlamaIndex](11_llamaindex_retriever.py) | `llama-index-core`, `llama-index-embeddings-openai` | LlamaIndex splits a text file and builds an in-memory index. |
+| [LangChain](langchain_retriever.py) | `langchain-chroma`, `langchain-openai`, `langchain-text-splitters` | LangChain builds and reopens a temporary Chroma collection. |
+| [LlamaIndex](llamaindex_retriever.py) | `llama-index-core`, `llama-index-embeddings-openai` | LlamaIndex splits a text file and builds an in-memory index. |
 
 ```bash
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/10_langchain_retriever.py
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/11_llamaindex_retriever.py
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/langchain_retriever.py
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/llamaindex_retriever.py
 ```
 
 Both wrappers use synchronous retrieval even when you add `--async` to await
@@ -147,12 +146,12 @@ sample. Install `pypdf` for this option. Use a document you can send to OpenAI.
 
 ### SurrealDB
 
-Install `surrealdb==2.0.0` and `openai`. [SurrealDB search](12_surrealdb.py)
+Install `surrealdb==2.0.0` and `openai`. [SurrealDB search](surrealdb_search.py)
 creates an in-memory database. Both connections close after the run.
 
 ```bash
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/12_surrealdb.py
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/12_surrealdb.py --async
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/surrealdb_search.py
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/surrealdb_search.py --async
 ```
 
 The async path supplies a sync client for the initial schema check and
@@ -169,12 +168,12 @@ returned hits with no recipe text in our checks.
 
 ```bash
 uv pip install openai pymilvus==2.6.9 milvus-lite==2.5.1 setuptools==80.10.2
-python cookbook/11_knowledge/05_integrations/vector_dbs/13_milvus.py
-python cookbook/11_knowledge/05_integrations/vector_dbs/13_milvus.py --async --hybrid
-python cookbook/11_knowledge/05_integrations/vector_dbs/13_milvus.py --remove
+python cookbook/11_knowledge/05_integrations/vector_dbs/milvus_search.py
+python cookbook/11_knowledge/05_integrations/vector_dbs/milvus_search.py --async --hybrid
+python cookbook/11_knowledge/05_integrations/vector_dbs/milvus_search.py --remove
 ```
 
-[Milvus Lite search](13_milvus.py) creates a temporary database and closes
+[Milvus Lite search](milvus_search.py) creates a temporary database and closes
 its local server on exit. `--hybrid` combines dense embeddings with sparse
 word matches. Indexing and search happen in the same process because the
 adapter hashes words with Python's process-specific hash. `--remove`
@@ -184,16 +183,16 @@ as a JSON string.
 
 ## Search an Upstash development index
 
-[Upstash search](14_upstash.py) writes to a serverless index. Create a
+[Upstash search](upstash_search.py) writes to a serverless index. Create a
 development index with a hosted embedding model in the
 [Upstash Console](https://console.upstash.com). Install `upstash-vector==0.8.0`
 and `openai`. Set `UPSTASH_VECTOR_REST_URL`, `UPSTASH_VECTOR_REST_TOKEN`
 and `OPENAI_API_KEY`. Both providers receive recipe text and can charge for use.
 
 ```bash
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/14_upstash.py
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/14_upstash.py --async
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/14_upstash.py --remove-by metadata
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/upstash_search.py
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/upstash_search.py --async
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/upstash_search.py --remove-by metadata
 ```
 
 Look for a generated namespace, query and ingredients. The script waits
@@ -210,7 +209,7 @@ and add `--pdf recipes.pdf`.
 
 ## Compare Redis and Valkey
 
-[Redis](15_redis.py) and [Valkey](16_valkey.py) both search for the ingredients
+[Redis](redis_search.py) and [Valkey](valkey_search.py) both search for the ingredients
 of Massaman curry. Each run writes to a fresh index on `127.0.0.1:6379`.
 Use one disposable server at a time. Start it in a separate terminal and
 stop it with Ctrl+C after the example. Docker may download an image.
@@ -232,10 +231,10 @@ docker run --rm -p 127.0.0.1:6379:6379 redis:8.4
 From the repository root in your other terminal, run one command.
 
 ```bash
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/15_redis.py
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/15_redis.py --async
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/15_redis.py --hybrid
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/15_redis.py --remove
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/redis_search.py
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/redis_search.py --async
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/redis_search.py --hybrid
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/redis_search.py --remove
 ```
 
 Look for the search query and ingredients. `--hybrid` combines keyword
@@ -256,8 +255,8 @@ docker run --rm -p 127.0.0.1:6379:6379 valkey/valkey-bundle
 From the repository root in your other terminal, run one command.
 
 ```bash
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/16_valkey.py
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/16_valkey.py --async
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/valkey_search.py
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/valkey_search.py --async
 ```
 
 Look for the same ingredients returned by nearest-neighbor search. The
@@ -267,7 +266,7 @@ small text PDF containing a Massaman curry recipe you can send to OpenAI.
 
 ## Inspect LightRAG references
 
-[LightRAG](17_lightrag.py) queries an existing graph by default. Start a
+[LightRAG](lightrag_search.py) queries an existing graph by default. Start a
 dedicated development server on `http://localhost:9621` or set
 `LIGHTRAG_SERVER_URL` to a trusted server. Set `LIGHTRAG_API_KEY` for
 servers that require it. The server and its model providers can retain
@@ -279,7 +278,7 @@ Install `openai` and `httpx`. With an indexed graph, replace the question
 below with one your documents can answer.
 
 ```bash
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/17_lightrag.py --question "What skills does Jordan Mitchell have?"
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/lightrag_search.py --question "What skills does Jordan Mitchell have?"
 ```
 
 To start with the [sample CV](../../testing_resources/cv_1.pdf), use
@@ -288,11 +287,11 @@ until you remove it on the server. Check the returned document ID on the
 server and wait for indexing before asking a question.
 
 ```bash
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/17_lightrag.py --upload-pdf cookbook/11_knowledge/testing_resources/cv_1.pdf
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/lightrag_search.py --upload-pdf cookbook/11_knowledge/testing_resources/cv_1.pdf
 ```
 
 ```bash
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/17_lightrag.py --async
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/lightrag_search.py --async
 ```
 
 Look for the answer, search query and any references the server returned.
@@ -302,13 +301,13 @@ install `wikipedia` and use the article title. This reads from Wikipedia
 and stores the summary on LightRAG.
 
 ```bash
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/17_lightrag.py --upload-topic "Manchester United F.C."
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/lightrag_search.py --upload-topic "Manchester United F.C."
 ```
 
 Once the summary is indexed, ask about it.
 
 ```bash
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/17_lightrag.py --question "In what year did Manchester United change their name?"
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/lightrag_search.py --question "In what year did Manchester United change their name?"
 ```
 
 For a separate example of `Knowledge.ainsert`, see the
@@ -316,7 +315,7 @@ For a separate example of `Knowledge.ainsert`, see the
 
 ## Search ClickHouse and recall a question
 
-[ClickHouse search](18_clickhouse.py) writes a generated table in the
+[ClickHouse search](clickhouse_search.py) writes a generated table in the
 `ai` database. It asks OpenAI for embeddings and an answer, which can incur
 charges. The script tries to remove just its table on exit. An interruption
 can leave data behind. Use a disposable development server.
@@ -335,11 +334,11 @@ In the other terminal, install `clickhouse-connect[async]>=1.7.2,<2`,
 `sqlalchemy` and `openai`. Run one command from the repository root.
 
 ```bash
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/18_clickhouse.py
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/18_clickhouse.py --history
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/18_clickhouse.py --async
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/18_clickhouse.py --remove-by name
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/18_clickhouse.py --remove-by metadata
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/clickhouse_search.py
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/clickhouse_search.py --history
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/clickhouse_search.py --async
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/clickhouse_search.py --remove-by name
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/clickhouse_search.py --remove-by metadata
 ```
 
 Look for the table name, search query and Massaman curry ingredients.
@@ -354,14 +353,14 @@ To ask about Agno instead, save the [agent guide](https://docs.agno.com/agents/o
 as a local UTF-8 file. Use content you can send to OpenAI.
 
 ```bash
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/18_clickhouse.py --async --agent-guide agents.md
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/clickhouse_search.py --async --agent-guide agents.md
 ```
 
 Stop the server with Ctrl+C when finished.
 
 ## Compare vector and hybrid search on MongoDB Atlas
 
-[Atlas search](19_mongodb.py) needs Atlas Search and Vector Search.
+[Atlas search](mongodb_search.py) needs Atlas Search and Vector Search.
 Every run writes a new collection and indexes to the `agno` database.
 The script drops only that collection on exit. A failed cleanup can
 leave the collection and indexes behind. The database can persist.
@@ -383,9 +382,9 @@ Wait for Atlas to start. Install `pymongo>=4.17,<5` and `openai`. Run one
 command from the repository root.
 
 ```bash
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/19_mongodb.py
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/19_mongodb.py --async
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/19_mongodb.py --hybrid --question "Does Massaman curry contain peanuts?"
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/mongodb_search.py
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/mongodb_search.py --async
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/mongodb_search.py --hybrid --question "Does Massaman curry contain peanuts?"
 ```
 
 Look for the generated collection, search query and recipe answer.
@@ -422,11 +421,11 @@ Press Ctrl+C in the server terminal when finished. For [Weaviate Cloud](https://
 
 ```bash
 uv pip install weaviate-client==4.22.0 openai
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/20_weaviate.py
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/20_weaviate.py --hybrid-alpha 0.6
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/20_weaviate.py --async --hybrid-alpha 0.6
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/20_weaviate.py --remove-by name
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/20_weaviate.py --remove-by metadata
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/weaviate_search.py
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/weaviate_search.py --hybrid-alpha 0.6
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/weaviate_search.py --async --hybrid-alpha 0.6
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/weaviate_search.py --remove-by name
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/weaviate_search.py --remove-by metadata
 ```
 
 The default search uses only vectors. Hybrid alpha sets the vector weight
@@ -453,9 +452,9 @@ Stop the disposable container with `docker stop recipes-singlestore` when finish
 
 ```bash
 uv pip install PyMySQL sqlalchemy openai
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/21_singlestore.py
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/21_singlestore.py --async
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/21_singlestore.py --remove
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/singlestore_search.py
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/singlestore_search.py --async
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/singlestore_search.py --remove
 ```
 
 SingleStore orders matches by dot product. The async example awaits
@@ -470,10 +469,10 @@ The adapter targets Pinecone SDK 5.4.2. Version 6 is unsupported here. Each run 
 
 ```bash
 uv pip install pinecone==5.4.2 openai
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/22_pinecone.py
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/22_pinecone.py --async
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/22_pinecone.py --remove-by name
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/22_pinecone.py --remove-by metadata
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/pinecone_search.py
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/pinecone_search.py --async
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/pinecone_search.py --remove-by name
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/pinecone_search.py --remove-by metadata
 ```
 
 The filtered deletion commands resolve matching IDs before requesting
@@ -483,7 +482,7 @@ Hybrid search adds BM25 sparse vectors to dense embeddings with equal weights. T
 
 ```bash
 uv pip install pinecone-text==0.11.0
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/22_pinecone.py --hybrid
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/pinecone_search.py --hybrid
 ```
 
 ## Reserve temporary data for Cassandra and Couchbase
@@ -509,10 +508,10 @@ The example reserves a new keyspace for one local node before constructing the a
 
 ```bash
 uv pip install cassio==0.1.10 cassandra-driver==3.30.1 openai
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/23_cassandra.py
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/23_cassandra.py --pdf recipes.pdf
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/23_cassandra.py --remove-by name
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/23_cassandra.py --remove-by metadata
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/cassandra_search.py
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/cassandra_search.py --pdf recipes.pdf
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/cassandra_search.py --remove-by name
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/cassandra_search.py --remove-by metadata
 ```
 
 For Mistral, set `MISTRAL_API_KEY` and add `--mistral`. This switches both
@@ -522,8 +521,8 @@ the embedder and agent. Both configurations use 1,024 dimensions. Try the
 
 ```bash
 uv pip install "mistralai>=2.0.0" "httpx2!=2.16.1"
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/23_cassandra.py --mistral
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/23_cassandra.py --async --mistral --agent-guide agents.md
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/cassandra_search.py --mistral
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/cassandra_search.py --async --mistral --agent-guide agents.md
 ```
 
 ### Couchbase
@@ -542,10 +541,10 @@ Grant permission to manage scopes, collections and scoped search indexes, query 
 
 ```bash
 uv pip install couchbase==4.6.2 openai
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/24_couchbase.py
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/24_couchbase.py --async --large
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/24_couchbase.py --remove-by name
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/24_couchbase.py --remove-by metadata
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/couchbase_search.py
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/couchbase_search.py --async --large
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/couchbase_search.py --remove-by name
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/couchbase_search.py --remove-by metadata
 ```
 
 The search index uses the embedder's dimension, normally 1,536. With
@@ -555,16 +554,16 @@ the first indexed document. More PDF chunks can arrive later.
 In both examples, each removal command requests filtered deletion
 before cleanup. A successful Couchbase request can match zero rows.
 For a second question that reads chat history, see
-[the ClickHouse example](18_clickhouse.py).
+[the ClickHouse example](clickhouse_search.py).
 
 ## Try another server
 
 | Script | Setup and behavior |
 | --- | --- |
-| [Qdrant](01_qdrant.py) | Start `./cookbook/scripts/run_qdrant.sh`. Install `qdrant-client`, `fastembed` and `cohere`. The first hybrid search downloads a sparse model. |
-| [Pinecone](03_managed.py) | Install `pinecone` and set `PINECONE_API_KEY`. Uses a fresh namespace in `knowledge-demo`. The script can create a 1,536-dimension serverless index in AWS us-east-1. This index persists and can incur charges. |
-| [PgVector](04_pgvector.py) | Start `./cookbook/scripts/run_pgvector.sh`. Install `pgvector`, `sqlalchemy`, `psycopg[binary]` and `cohere`. |
-| [ScyllaDB](05_scylladb.py) | Use a local node on port 9042 with vector search and CassIO compatibility enabled. Install `scylla-driver` and `cassio`. The `agno_knowledge` keyspace persists. |
+| [Qdrant](qdrant_comparison.py) | Start `./cookbook/scripts/run_qdrant.sh`. Install `qdrant-client`, `fastembed` and `cohere`. The first hybrid search downloads a sparse model. |
+| [Pinecone](managed_stores.py) | Install `pinecone` and set `PINECONE_API_KEY`. Uses a fresh namespace in `knowledge-demo`. The script can create a 1,536-dimension serverless index in AWS us-east-1. This index persists and can incur charges. |
+| [PgVector](pgvector_comparison.py) | Start `./cookbook/scripts/run_pgvector.sh`. Install `pgvector`, `sqlalchemy`, `psycopg[binary]` and `cohere`. |
+| [ScyllaDB](scylladb_search.py) | Use a local node on port 9042 with vector search and CassIO compatibility enabled. Install `scylla-driver` and `cassio`. The `agno_knowledge` keyspace persists. |
 | [Elasticsearch](elasticsearch/README.md) | Try vector, asynchronous and hybrid search against a disposable local index. |
 
 Set `COHERE_API_KEY` for the Qdrant and PgVector comparisons. Each prints
@@ -574,7 +573,7 @@ reranking. The order may be identical for this small sample.
 The server examples attempt to remove just their generated collection,
 namespace or table after the demo. A failed setup or cleanup can leave data behind.
 
-## [Search a Cosmos DB MongoDB vCore index](25_cosmos_mongodb.py)
+## [Search a Cosmos DB MongoDB vCore index](cosmos_mongodb_search.py)
 
 Use a dedicated test collection named `recipes` in an existing database. Each record needs a `name`, `content` and an `embedding` computed with `text-embedding-3-small` at 1,536 dimensions. Create the vector index on `embedding` before running the example.
 
@@ -584,5 +583,5 @@ The script queries the existing index through PyMongo with TLS enabled. It never
 
 ```bash
 uv pip install agno pymongo openai
-python cookbook/11_knowledge/05_integrations/vector_dbs/25_cosmos_mongodb.py
+python cookbook/11_knowledge/05_integrations/vector_dbs/cosmos_mongodb_search.py
 ```

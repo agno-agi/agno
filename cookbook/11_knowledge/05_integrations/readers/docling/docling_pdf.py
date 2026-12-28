@@ -11,7 +11,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     from agno.knowledge.reader.docling_reader import DoclingReader
-    from utils import preview
+    from check_formats import preview
 
     pdf = Path(__file__).resolve().parents[3] / "testing_resources/cv_1.pdf"
     for output in ("markdown", "json", "html", "doctags"):

@@ -1,28 +1,40 @@
-### 01_chunking_strategies.py
+# Building blocks checks
+
+## 28 December 2026 · Named lessons
+
+### chunking_strategies.py, csv_rows.py, code_chunking.py, metadata_filters.py, agentic_filtering.py, reranking.py, knowledge_level_reranking.py, mmr_diverse_results.py
+
+**Status:** PASS (offline)
+
+**Description:** Compare three chunk sizes, two code splitting modes and a multiline CSV row. Use in-memory Qdrant with simulated embeddings, reranking and responses.
+
+**Result:** The CSV kept its quoted line break. Filtering separated draft and published policies. The two reranking examples passed three and six candidates respectively. MMR ran with fixed vectors, so this check does not assess ranking quality. Code splitting used locally cached grammars.
+
+### chunking_strategies.py
 
 **Status:** PASS (offline, 24 December 2026)
 
-**Description:** Compare chunk boundaries in the coffee guide. Entry point `python cookbook/11_knowledge/02_building_blocks/01_chunking_strategies.py`.
+**Description:** Compare chunk boundaries in the coffee guide. Entry point `python cookbook/11_knowledge/02_building_blocks/chunking_strategies.py`.
 
 **Result:** Both environments produced 6 fixed, 7 recursive and 6 document chunks at the default size. A target of 150 produced 11, 14 and 14. A target of 600 produced 3 of each. Simulated agentic breakpoints and invalid-response fallback passed. Markdown and semantic dependencies were unavailable. No live calls.
 
 ---
 
-### 14_csv_rows.py
+### csv_rows.py
 
 **Status:** PASS (offline, 24 December 2026)
 
-**Description:** Keep a quoted multiline field together. Entry point `python cookbook/11_knowledge/02_building_blocks/14_csv_rows.py`.
+**Description:** Keep a quoted multiline field together. Entry point `python cookbook/11_knowledge/02_building_blocks/csv_rows.py`.
 
 **Result:** The demo environment read two records at logical rows 2 and 3. The unmodified development environment failed to import `aiofiles`. Replaying with the demo environment’s `aiofiles` on the search path produced the same two records. Neither contained the header. No provider calls.
 
 ---
 
-### 07_knowledge_level_reranking.py
+### knowledge_level_reranking.py
 
 **Status:** PASS (offline, 24 December 2026)
 
-**Description:** Inspect a candidate pool before and after reranking. Entry point `python cookbook/11_knowledge/02_building_blocks/07_knowledge_level_reranking.py`.
+**Description:** Inspect a candidate pool before and after reranking. Entry point `python cookbook/11_knowledge/02_building_blocks/knowledge_level_reranking.py`.
 
 **Result:** With local Qdrant, synthetic OpenAI responses and a stand-in for the missing Cohere SDK, both direct and agentic searches reranked six candidates and returned two. Missing scores stopped the script before the agent ran. The development interpreter borrowed the demo Qdrant package. No live services.
 
@@ -32,13 +44,13 @@
 
 **Status:** PASS (offline imports)
 
-- `02_hybrid_search.py`
-- `03_reranking.py`
-- `05_agentic_filtering.py`
-- `06_embedders.py`
-- `07_knowledge_level_reranking.py`
-- `08_mmr_diverse_results.py`
-- `10_mmr_with_elasticsearch.py`
+- `hybrid_search.py`
+- `reranking.py`
+- `agentic_filtering.py`
+- `embedders.py`
+- `knowledge_level_reranking.py`
+- `mmr_diverse_results.py`
+- `mmr_with_elasticsearch.py`
 
 **Description:** Imported each file from a temporary working directory in both development and demo environments with no credentials and network calls blocked.
 
@@ -46,7 +58,7 @@
 
 Ran 03 and 07 twice each against in-memory Qdrant with fixed embeddings and a simulated Cohere client. The client received three desserts and six coffee passages respectively. Both printed scores. Agent output was intercepted.
 
-### 01_chunking_strategies.py
+### chunking_strategies.py
 
 **Status:** PASS (local run)
 
@@ -63,7 +75,7 @@ checks that the examples below do no work on import. Separate local checks used
 intercepted model calls. Live services and generated answers remain unverified.
 Paths below are relative to this folder.
 
-### 01_chunking_strategies.py
+### chunking_strategies.py
 
 **Status:** PASS (offline)
 
@@ -73,7 +85,7 @@ Paths below are relative to this folder.
 
 ---
 
-### 02_hybrid_search.py
+### hybrid_search.py
 
 **Status:** PASS (offline)
 
@@ -83,7 +95,7 @@ Paths below are relative to this folder.
 
 ---
 
-### 03_reranking.py
+### reranking.py
 
 **Status:** PASS (offline)
 
@@ -93,7 +105,7 @@ Paths below are relative to this folder.
 
 ---
 
-### 04_filtering.py
+### filtering.py
 
 **Status:** PASS (offline)
 
@@ -103,7 +115,7 @@ Paths below are relative to this folder.
 
 ---
 
-### 05_agentic_filtering.py
+### agentic_filtering.py
 
 **Status:** PASS (offline)
 
@@ -113,17 +125,17 @@ Paths below are relative to this folder.
 
 ---
 
-### 06_embedders.py
+### embedders.py
 
 **Status:** PASS (offline)
 
 **Description:** Checked import behavior and the script pattern.
 
-**Result:** The initial import used stand-ins. On 25 December 2026, ran `python cookbook/11_knowledge/02_building_blocks/06_embedders.py` twice in each environment using the cached Ollama SDK, local Qdrant and intercepted HTTP requests. Both collections returned the cold brew passage for the no-heat query. Each run used six fixture responses. No live model or download was involved.
+**Result:** The initial import used stand-ins. On 25 December 2026, ran `python cookbook/11_knowledge/02_building_blocks/embedders.py` twice in each environment using the cached Ollama SDK, local Qdrant and intercepted HTTP requests. Both collections returned the cold brew passage for the no-heat query. Each run used six fixture responses. No live model or download was involved.
 
 ---
 
-### 07_knowledge_level_reranking.py
+### knowledge_level_reranking.py
 
 **Status:** PASS (offline)
 
@@ -133,7 +145,7 @@ Paths below are relative to this folder.
 
 ---
 
-### 08_mmr_diverse_results.py
+### mmr_diverse_results.py
 
 **Status:** PASS (offline)
 
@@ -143,7 +155,7 @@ Paths below are relative to this folder.
 
 ---
 
-### 09_mmr_with_pgvector.py
+### mmr_with_pgvector.py
 
 **Status:** PASS (offline)
 
@@ -153,7 +165,7 @@ Paths below are relative to this folder.
 
 ---
 
-### 10_mmr_with_elasticsearch.py
+### mmr_with_elasticsearch.py
 
 **Status:** PASS (offline)
 
@@ -170,7 +182,7 @@ from the repository root. These checks use stand-ins for providers. They verify
 script behavior without running a live database, embedding or model request.
 Paths below are relative to this folder.
 
-### 11_recency_boost.py
+### recency_boost.py
 
 **Status:** PASS (offline)
 
@@ -180,7 +192,7 @@ Paths below are relative to this folder.
 
 ---
 
-### 12_hyde_query_transformer.py
+### hyde_query_transformer.py
 
 **Status:** PASS (offline)
 
@@ -190,7 +202,7 @@ Paths below are relative to this folder.
 
 ---
 
-### 13_hyde_with_hybrid_search.py
+### hyde_with_hybrid_search.py
 
 **Status:** PASS (offline)
 
@@ -204,57 +216,57 @@ Paths below are relative to this folder.
 
 Development and demo interpreters ran the commands in [README.md](README.md) with isolated inputs. All imports were quiet. For the PgVector examples, SQLAlchemy compiled inserts and searches against a session fixture. Table operations and OpenAI responses were simulated. Each example refused a simulated table collision and ran cleanup on a skipped search. No PostgreSQL connection, live model, hosted data or ranking quality check.
 
-### 04_filtering.py
+### filtering.py
 
 **Status:** PASS (offline)
 
-**Description:** `python cookbook/11_knowledge/02_building_blocks/04_filtering.py` and the variations above.
+**Description:** `python cookbook/11_knowledge/02_building_blocks/filtering.py` and the variations above.
 
 **Result:** Six searches compiled with real PgVector. Dictionary matches were evaluated locally. The four expression predicates ran against SQLite JSON. The agent received mango rice only.
 
 ---
 
-### 12_hyde_query_transformer.py
+### hyde_query_transformer.py
 
 **Status:** PASS (offline)
 
-**Description:** `python cookbook/11_knowledge/02_building_blocks/12_hyde_query_transformer.py` and the variations above.
+**Description:** `python cookbook/11_knowledge/02_building_blocks/hyde_query_transformer.py` and the variations above.
 
 **Result:** The first search used the original question. The comparison and agent tool used the generated passage. Empty model output fell back to the original question.
 
 ---
 
-### 13_hyde_with_hybrid_search.py
+### hyde_with_hybrid_search.py
 
 **Status:** PASS (offline)
 
-**Description:** `python cookbook/11_knowledge/02_building_blocks/13_hyde_with_hybrid_search.py` and the variations above.
+**Description:** `python cookbook/11_knowledge/02_building_blocks/hyde_with_hybrid_search.py` and the variations above.
 
 **Result:** The printed search text matched the question and passage used for the hybrid retrieval. Both full-text and vector operations were present in the compiled SQL. Empty output fell back to the original query.
 
 ---
 
-### 15_code_chunking.py
+### code_chunking.py
 
 **Status:** PASS (offline)
 
-**Description:** `python cookbook/11_knowledge/02_building_blocks/15_code_chunking.py` and the variations above.
+**Description:** `python cookbook/11_knowledge/02_building_blocks/code_chunking.py` and the variations above.
 
 **Result:** Chonkie 1.7.0 parsed the actual Workflow.run source with locally cached Tree-sitter 1.14.3 grammars. Character and line modes produced 20 and 13 chunks. The custom tokenizer preserved blank lines and line endings. No downloads.
 
 ---
 
-### 16_pdf_chunking.py
+### pdf_chunking.py
 
 **Status:** PASS (offline)
 
-**Description:** `python cookbook/11_knowledge/02_building_blocks/16_pdf_chunking.py recipes.pdf` and the variations above.
+**Description:** `python cookbook/11_knowledge/02_building_blocks/pdf_chunking.py recipes.pdf` and the variations above.
 
 **Result:** A two-page pypdf fixture produced 3 fixed, 3 document, 4 recursive and 3 agentic chunks. All four strategies retrieved a Thai curry passage with a simulated agent. Split positions for agentic mode used a model fixture.
 
 ---
 
-### 17_metadata_filters.py
+### metadata_filters.py
 
 **Status:** PASS (local, 2026-12-25)
 
@@ -264,7 +276,7 @@ Development and demo interpreters ran the commands in [README.md](README.md) wit
 
 ---
 
-### 02_hybrid_search.py
+### hybrid_search.py
 
 **Status:** PASS (local, 2026-12-25)
 
@@ -274,7 +286,7 @@ Development and demo interpreters ran the commands in [README.md](README.md) wit
 
 ---
 
-### 08_mmr_diverse_results.py
+### mmr_diverse_results.py
 
 **Status:** PASS (local, 2026-12-25)
 

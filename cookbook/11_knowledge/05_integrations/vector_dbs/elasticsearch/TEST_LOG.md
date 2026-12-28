@@ -6,7 +6,7 @@ Each script ran twice with network access blocked in both the development and de
 
 In both environments all three scripts imported without the Elasticsearch package. A simulated existing index stopped each run before indexing or deletion. Empty ingestion prevented the model call. Injected failures during ingestion, response streaming and cleanup still closed the clients.
 
-### 01_vector_search.py
+### vector_search.py
 
 **Status:** PASS (offline)
 
@@ -14,7 +14,7 @@ In both environments all three scripts imported without the Elasticsearch packag
 
 **Result:** A real PDF reader extracted text from a synthetic one-page recipe. Both sources reached the search tool and a streamed response. The missing path stopped execution before a client was created.
 
-### 02_async_search.py
+### async_search.py
 
 **Status:** PASS (offline)
 
@@ -22,7 +22,7 @@ In both environments all three scripts imported without the Elasticsearch packag
 
 **Result:** The tool returned the lime juice passage. Index removal ran before the async and sync clients closed.
 
-### 03_hybrid_search.py
+### hybrid_search.py
 
 **Status:** PASS (offline)
 

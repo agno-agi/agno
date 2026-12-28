@@ -1,5 +1,15 @@
 # Per-user retrieval test log
 
+## 28 December 2026 · Named lessons
+
+### All 18 database examples
+
+**Status:** PASS (offline)
+
+**Description:** Compare the two user views and unscoped results. Supply unexpected rows and invalid or missing agent sources.
+
+**Result:** Qdrant, Chroma and LanceDB ran locally with fixed embeddings. Other services used fixtures. The 180 negative cases passed. No external tenant data was accessed.
+
 ## 2026-12-24 · Retrieval and source checks
 
 The development and demo interpreters each imported all 18 scripts with credentials removed and network access blocked. Every script ran twice through an offline harness. Chroma ran twice in each environment. The harness used fixed embeddings and scripted model responses, with a real Agno search tool. It checked both users' private notes, the shared entrance, the three-note unscoped search and the sources returned to Alice's agent.

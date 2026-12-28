@@ -28,7 +28,10 @@ async def main(upload: bool) -> None:
     agent = Agent(
         model="openai:gpt-6.1-terra",
         knowledge=knowledge,
-        instructions="Search the coffee guide and summarize the relationships between drinks and ingredients.",
+        instructions="""\
+Search the coffee guide for drinks made with espresso.
+Compare their ingredients and milk ratios using the guide.
+""",
     )
     await agent.aprint_response(
         "Which drinks use espresso, and how do their milk ratios differ?", stream=True

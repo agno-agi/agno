@@ -1,3 +1,15 @@
+# RAG checks
+
+## 28 December 2026 · Named lessons
+
+### agentic_rag_cohere.py, agentic_rag_with_lightrag.py
+
+**Status:** PASS (offline)
+
+**Description:** Verify hybrid search with simulated Cohere responses. Check upload and search modes separately with LightRAG substitutes.
+
+**Result:** Reranked results reached the tool output. A skipped tool stopped the answer. The upload path finished without asking the model a question.
+
 ### recipe_search.py with local PostgreSQL · 24 December 2026
 
 **Status:** PASS (offline, simulated model and embeddings)

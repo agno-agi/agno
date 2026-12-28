@@ -38,7 +38,10 @@ if __name__ == "__main__":
     agent = Agent(
         model="openai:gpt-6.1-terra",
         knowledge_retriever=company_retriever,
-        instructions="Search the staff handbook and cite the matching department.",
+        instructions="""\
+Search the staff handbook for the requested policy or figure.
+Name the department that provided it.
+""",
     )
     agent.print_response("What is our PTO policy?", stream=True)
     agent.print_response("How did sales do in Q4?", stream=True)

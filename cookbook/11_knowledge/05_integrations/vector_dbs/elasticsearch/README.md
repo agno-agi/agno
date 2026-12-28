@@ -22,26 +22,26 @@ From the Agno repository root, activate your environment and set `OPENAI_API_KEY
 
 ```bash
 uv pip install -e libs/agno "elasticsearch[async]>=9,<10" openai sqlalchemy pypdf
-python cookbook/11_knowledge/05_integrations/vector_dbs/elasticsearch/01_vector_search.py
+python cookbook/11_knowledge/05_integrations/vector_dbs/elasticsearch/vector_search.py
 ```
 
-The [vector search example](01_vector_search.py) indexes a short recipe. Look for **Thai basil after the pan comes off the heat**. To index your own recipe book instead, add `--pdf /path/to/recipes.pdf`. A large PDF can cost more to embed.
+The [vector search example](vector_search.py) indexes a short recipe. Look for **Thai basil after the pan comes off the heat**. To index your own recipe book instead, add `--pdf /path/to/recipes.pdf`. A large PDF can cost more to embed.
 
 ### Try async ingestion
 
 ```bash
-python cookbook/11_knowledge/05_integrations/vector_dbs/elasticsearch/02_async_search.py
+python cookbook/11_knowledge/05_integrations/vector_dbs/elasticsearch/async_search.py
 ```
 
-The [async example](02_async_search.py) moves the synchronous index setup to a worker thread and awaits insertion and the streamed response. The agent should suggest adding lime juice off the heat. The script removes the temporary index and calls `async_close()` to close both clients, including on a failed request.
+The [async example](async_search.py) moves the synchronous index setup to a worker thread and awaits insertion and the streamed response. The agent should suggest adding lime juice off the heat. The script removes the temporary index and calls `async_close()` to close both clients, including on a failed request.
 
 ### Combine text and vector search
 
 ```bash
-python cookbook/11_knowledge/05_integrations/vector_dbs/elasticsearch/03_hybrid_search.py
+python cookbook/11_knowledge/05_integrations/vector_dbs/elasticsearch/hybrid_search.py
 ```
 
-The [hybrid example](03_hybrid_search.py) uses a menu code and a description. Look for **TK17** and coconut milk. The follow-up asks the agent to recall the first question from its in-memory SQLite session. Change the first question to ask about the broth in TY29 and compare both turns.
+The [hybrid example](hybrid_search.py) uses a menu code and a description. Look for **TK17** and coconut milk. The follow-up asks the agent to recall the first question from its in-memory SQLite session. Change the first question to ask about the broth in TY29 and compare both turns.
 
 The default hybrid strategy combines vector and keyword scores with weights of 0.7 and 0.3. To try reciprocal rank fusion, import `HybridStrategy` from `agno.vectordb.elasticsearch` and set `hybrid_strategy=HybridStrategy.rrf`. It requires a supporting license. Check for a warning if the adapter falls back to weighted scores.
 

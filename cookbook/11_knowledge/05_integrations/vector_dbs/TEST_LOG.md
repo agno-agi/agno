@@ -1,10 +1,22 @@
-## 25 December 2026 · Search a Cosmos DB MongoDB vCore index
+# Vector database checks
 
-### 25_cosmos_mongodb.py
+## 28 December 2026 · Named lessons
+
+### local_agent.py, remove_vectors.py
 
 **Status:** PASS (offline)
 
-**Description:** `python cookbook/11_knowledge/05_integrations/vector_dbs/25_cosmos_mongodb.py` — Read three nearby recipes from an existing vector index and pass their names and contents to the agent.
+**Description:** Run sync and async searches, missing-source cases and scoped removals with the local Chroma, LanceDB and Qdrant adapters.
+
+**Result:** All 40 scenarios passed with simulated embeddings and model output. All 39 temporary directories were removed. The missing PDF input was rejected before setup.
+
+## 25 December 2026 · Search a Cosmos DB MongoDB vCore index
+
+### cosmos_mongodb_search.py
+
+**Status:** PASS (offline)
+
+**Description:** `python cookbook/11_knowledge/05_integrations/vector_dbs/cosmos_mongodb_search.py` — Read three nearby recipes from an existing vector index and pass their names and contents to the agent.
 
 **Result:** Both interpreters ran against a simulated PyMongo client and embedding with a streamed model fixture. Verified the search pipeline, field projection, TLS settings, timeout and connection cleanup. A missing host, a URI supplied in place of the host, an incorrect vector length, an empty collection and a database failure all stopped before the answer. Live Cosmos DB, index compatibility and model quality remain unverified.
 
@@ -18,11 +30,11 @@ each. SDKs were loaded from cached wheels. Database operations and
 OpenAI and Mistral HTTP responses were simulated. No network, Docker
 server, remote document or paid model was used.
 
-### 23_cassandra.py
+### cassandra_search.py
 
 **Status:** PASS (92 offline scenarios per environment)
 
-**Command:** `.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/23_cassandra.py --async --mistral --agent-guide agents.md`
+**Command:** `.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/cassandra_search.py --async --mistral --agent-guide agents.md`
 
 **Description:** Exercised sync and async OpenAI and Mistral ingestion,
 a local Markdown guide, generated PDF and built-in text. Captured CassIO
@@ -38,11 +50,11 @@ remain unverified.
 
 ---
 
-### 24_couchbase.py
+### couchbase_search.py
 
 **Status:** PASS (82 offline scenarios per environment)
 
-**Command:** `.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/24_couchbase.py --async --large`
+**Command:** `.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/couchbase_search.py --async --large`
 
 **Description:** Exercised sync and async ingestion, local and Capella
 settings, both embedding sizes, generated PDF and sample text. Inspected
@@ -68,11 +80,11 @@ mocked async upsert. The script scenarios exercised real async upsert.
 Provider SDKs came from the local wheel cache. All OpenAI and database
 responses were simulated. No network, Docker, live database or model was used.
 
-### 20_weaviate.py
+### weaviate_search.py
 
 **Status:** PASS (63 offline scenarios per environment)
 
-**Command:** `.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/20_weaviate.py --async --hybrid-alpha 0.6`
+**Command:** `.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/weaviate_search.py --async --hybrid-alpha 0.6`
 
 **Description:** Exercised sync and async vector and hybrid retrieval on a
 built-in note and generated PDF, local and cloud settings, questions and
@@ -85,11 +97,11 @@ were handled. Server-side metadata matching and deletion remain unverified.
 
 ---
 
-### 21_singlestore.py
+### singlestore_search.py
 
 **Status:** PASS (25 offline scenarios per environment)
 
-**Command:** `.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/21_singlestore.py --remove`
+**Command:** `.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/singlestore_search.py --remove`
 
 **Description:** Checked the SQLAlchemy MySQL dialect against a simulated
 PyMySQL connection, with local and cloud settings, CA configuration,
@@ -103,11 +115,11 @@ server, certificate handshake or live deletion was tested.
 
 ---
 
-### 22_pinecone.py
+### pinecone_search.py
 
 **Status:** PASS (73 offline scenarios per environment)
 
-**Command:** `.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/22_pinecone.py --hybrid`
+**Command:** `.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/pinecone_search.py --hybrid`
 
 **Description:** Tested sync and async upserts, dense and hybrid search,
 PDF and sample input, index checks, polling and both deletion filters.
@@ -128,11 +140,11 @@ checks and 110 focused adapter tests with offline fixtures. Development used
 cached driver wheels. Server calls and OpenAI responses were simulated.
 No external database, model, Docker image or remote file was used.
 
-### 18_clickhouse.py
+### clickhouse_search.py
 
 **Status:** PASS (47 offline scenarios per environment)
 
-**Command:** `.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/18_clickhouse.py --history`
+**Command:** `.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/clickhouse_search.py --history`
 
 **Description:** Checked sync and async ingestion, L2 query parameters,
 recipe and guide text, a generated PDF, optional session recall and
@@ -146,11 +158,11 @@ model errors, name collisions and refused deletion were exercised. The
 table cleanup request was scoped and the temporary SQLite file disappeared.
 Live SQL execution and removal remain unverified.
 
-### 19_mongodb.py
+### mongodb_search.py
 
 **Status:** PASS (32 offline scenarios per environment)
 
-**Command:** `.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/19_mongodb.py --hybrid`
+**Command:** `.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/mongodb_search.py --hybrid`
 
 **Description:** Checked sync and async vector search, synchronous hybrid
 search, index readiness, a custom question, a generated recipe PDF and
@@ -174,11 +186,11 @@ The commands below use the development environment. Repeated with
 servers, Wikipedia and OpenAI used offline fixtures. No live service,
 credential, remote upload, model response or Docker image was tested.
 
-### 15_redis.py
+### redis_search.py
 
 **Status:** PASS (22 offline scenarios per environment)
 
-**Command:** `.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/15_redis.py --hybrid`
+**Command:** `.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/redis_search.py --hybrid`
 
 **Description:** Exercised vector and hybrid queries, sync and async ingestion,
 a local PDF, name deletion, index collisions and missing input.
@@ -189,11 +201,11 @@ prefixed keys. A control key survived. Missing results, skipped searches and
 model errors withheld the answer and the script requested scoped cleanup.
 The server's search and index lifecycle remain unverified.
 
-### 16_valkey.py
+### valkey_search.py
 
 **Status:** PASS (14 offline scenarios per environment)
 
-**Command:** `.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/16_valkey.py --async`
+**Command:** `.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/valkey_search.py --async`
 
 **Description:** Checked both agent modes with a sample note and a generated
 text PDF. Exercised a name collision, missing PDF, missing results, skipped
@@ -203,11 +215,11 @@ search and model failure.
 The fixture returned the recipe and observed cleanup limited to the
 generated index and key prefix. Live indexing and removal remain unverified.
 
-### 17_lightrag.py
+### lightrag_search.py
 
 **Status:** PASS (24 offline scenarios per environment)
 
-**Command:** `.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/17_lightrag.py --async`
+**Command:** `.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/lightrag_search.py --async`
 
 **Description:** Checked sync and async queries, optional API-key headers,
 PDF and Wikipedia uploads, missing input, pending indexing, server errors,
@@ -229,7 +241,7 @@ OpenAI requests used synthetic HTTP responses. Optional SDKs missing from
 the environments were loaded from cached wheels. No live model, remote
 service or external PDF was used.
 
-### 12_surrealdb.py
+### surrealdb_search.py
 
 **Status:** PASS (embedded SurrealDB 2.0.0)
 
@@ -242,7 +254,7 @@ The initial upsert probe failed on record conversion. Inserting into a fresh
 index with `upsert=False` worked. The async client needed its own schema.
 All three failure paths stopped without printing an answer.
 
-### 13_milvus.py
+### milvus_search.py
 
 **Status:** PASS (PyMilvus 2.6.9, Milvus Lite 2.5.1)
 
@@ -256,7 +268,7 @@ requires awaiting `close()`. Temporary files and local servers were released.
 Separate probes found empty text with Lite 3.0 and inconsistent metadata
 deletion with 2.5.1. This example checks removal by name only.
 
-### 14_upstash.py
+### upstash_search.py
 
 **Status:** PASS (simulated Upstash HTTP transport)
 
@@ -280,7 +292,7 @@ development and demo. The checks used simulated OpenAI HTTP responses and
 disabled outbound access. No live model, embedding quality, remote data or
 hosted database was tested.
 
-### 08_pgvector_search.py
+### pgvector_search.py
 
 **Status:** PASS (isolated PostgreSQL 18)
 
@@ -294,7 +306,7 @@ left none. Six failure checks covered missing input, an existing table,
 missing indexed content, refused removal, a skipped search and a model error.
 The existing table and its row survived all cases. Each new index was removed.
 
-### 09_pgvector_history.py
+### pgvector_history.py
 
 **Status:** PASS (isolated PostgreSQL 18)
 
@@ -306,7 +318,7 @@ original question. PostgreSQL retained both matching run IDs in one session
 after the vector table was removed. Failure cases stopped without printing
 a history answer. Each interpreter used a separate disposable cluster.
 
-### 10_langchain_retriever.py
+### langchain_retriever.py
 
 **Status:** PASS (local Chroma, cached optional packages)
 
@@ -318,7 +330,7 @@ broadcast dates and the source filename. Both agent modes used synchronous
 retrieval. All temporary collections were removed. The replay loaded
 LangChain Chroma and text splitters from the local wheel cache.
 
-### 11_llamaindex_retriever.py
+### llamaindex_retriever.py
 
 **Status:** PASS (in memory, cached optional packages)
 
@@ -341,7 +353,7 @@ adding the other environment's installed packages as a fallback. The checks
 used real local indexes, simulated OpenAI HTTP responses and a substitute
 sparse encoder. No live model, sparse download or hosted service was tested.
 
-### 06_local_agent.py
+### local_agent.py
 
 **Status:** PASS (offline)
 
@@ -355,7 +367,7 @@ An initial async Qdrant run had no collection. Explicitly creating it on
 the separate in-memory async client fixed the issue. Missing input, skipped
 search and simulated model errors stopped the example.
 
-### 07_remove_vectors.py
+### remove_vectors.py
 
 **Status:** PASS (offline)
 
@@ -372,11 +384,11 @@ both cases. A refusal raised an error. Temporary folders were removed.
 
 **Status:** PASS (offline imports)
 
-- `01_qdrant.py`
-- `02_local.py`
-- `03_managed.py`
-- `04_pgvector.py`
-- `05_scylladb.py`
+- `qdrant_comparison.py`
+- `local_stores.py`
+- `managed_stores.py`
+- `pgvector_comparison.py`
+- `scylladb_search.py`
 
 **Description:** Imported each file from a temporary working directory in both development and demo environments with no credentials and network calls blocked.
 
@@ -398,7 +410,7 @@ access blocked, fixed embedding vectors and intercepted model responses.
 The embedded comparison ran with `.venv/bin/python` and the installed
 Chroma and LanceDB clients.
 
-### 01_qdrant.py
+### qdrant_comparison.py
 
 **Status:** PASS (offline)
 
@@ -408,7 +420,7 @@ Chroma and LanceDB clients.
 
 ---
 
-### 02_local.py
+### local_stores.py
 
 **Status:** PASS (offline)
 
@@ -418,7 +430,7 @@ Chroma and LanceDB clients.
 
 ---
 
-### 03_managed.py
+### managed_stores.py
 
 **Status:** PASS (offline)
 
@@ -428,7 +440,7 @@ Chroma and LanceDB clients.
 
 ---
 
-### 04_pgvector.py
+### pgvector_comparison.py
 
 **Status:** PASS (offline)
 
@@ -438,7 +450,7 @@ Chroma and LanceDB clients.
 
 ---
 
-### 05_scylladb.py
+### scylladb_search.py
 
 **Status:** PASS (offline)
 

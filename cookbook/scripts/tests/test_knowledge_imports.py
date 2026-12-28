@@ -11,11 +11,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 ROOT = Path(__file__).parents[2] / "11_knowledge"
-ISOLATION = ROOT / "04_advanced/07_per_user_isolation"
+ISOLATION = ROOT / "04_advanced/per_user_isolation"
 ARCHIVE = ROOT / "09_archive/vector_dbs"
 ASYNC_EXAMPLES = [
     *sorted(ISOLATION.glob("*_db.py")),
-    *sorted((ROOT / "02_building_blocks").glob("1[123]_*.py")),
+    ROOT / "02_building_blocks/recency_boost.py",
+    ROOT / "02_building_blocks/hyde_query_transformer.py",
+    ROOT / "02_building_blocks/hyde_with_hybrid_search.py",
 ]
 PIXELTABLE = ROOT / "05_integrations/rag/local_rag_langchain_pixeltable.py"
 ELASTIC = ROOT / "09_archive/filters/filtering_elasticsearch.py"
@@ -26,8 +28,8 @@ CHROMA = ARCHIVE / "chroma_db_batch_size_limit.py"
 GETTING_STARTED = ROOT / "01_getting_started"
 VECTOR_DBS = ROOT / "05_integrations/vector_dbs"
 RAG = ROOT / "05_integrations/rag"
-PINECONE = VECTOR_DBS / "03_managed.py"
-SCYLLA = VECTOR_DBS / "05_scylladb.py"
+PINECONE = VECTOR_DBS / "managed_stores.py"
+SCYLLA = VECTOR_DBS / "scylladb_search.py"
 BUILDING_BLOCKS = ROOT / "02_building_blocks"
 PRODUCTION = ROOT / "03_production"
 ADVANCED = ROOT / "04_advanced"
@@ -120,7 +122,7 @@ def vector_store(providers):
 
 @pytest.mark.parametrize(
     "path",
-    [VECTOR_DBS / "01_qdrant.py", VECTOR_DBS / "04_pgvector.py"],
+    [VECTOR_DBS / "qdrant_comparison.py", VECTOR_DBS / "pgvector_comparison.py"],
     ids=lambda p: p.stem,
 )
 def test_comparison_reranks_only_hybrid_search(path, providers, monkeypatch):
@@ -141,9 +143,9 @@ def test_comparison_reranks_only_hybrid_search(path, providers, monkeypatch):
 
 
 PGVECTOR_LESSONS = [
-    BUILDING_BLOCKS / "04_filtering.py",
-    BUILDING_BLOCKS / "12_hyde_query_transformer.py",
-    BUILDING_BLOCKS / "13_hyde_with_hybrid_search.py",
+    BUILDING_BLOCKS / "filtering.py",
+    BUILDING_BLOCKS / "hyde_query_transformer.py",
+    BUILDING_BLOCKS / "hyde_with_hybrid_search.py",
 ]
 
 
@@ -167,11 +169,11 @@ def test_existing_knowledge_table_is_left_untouched(path, providers):
         WEAVIATE,
         PINECONE,
         SCYLLA,
-        VECTOR_DBS / "01_qdrant.py",
-        VECTOR_DBS / "04_pgvector.py",
-        BUILDING_BLOCKS / "04_filtering.py",
-        BUILDING_BLOCKS / "09_mmr_with_pgvector.py",
-        BUILDING_BLOCKS / "10_mmr_with_elasticsearch.py",
+        VECTOR_DBS / "qdrant_comparison.py",
+        VECTOR_DBS / "pgvector_comparison.py",
+        BUILDING_BLOCKS / "filtering.py",
+        BUILDING_BLOCKS / "mmr_with_pgvector.py",
+        BUILDING_BLOCKS / "mmr_with_elasticsearch.py",
     ],
     ids=lambda p: p.stem,
 )
@@ -269,6 +271,19 @@ def test_in_memory_examples_leave_local_data_alone(path, providers):
 
 
 @pytest.mark.parametrize(
+    "path",
+    [GETTING_STARTED / "basic_rag.py", GETTING_STARTED / "agentic_rag.py"],
+    ids=lambda p: p.stem,
+)
+def test_empty_coffee_index_stops_before_the_agent(path, providers):
+    store = providers["agno.vectordb.qdrant"].Qdrant.return_value
+    store.get_count.return_value = 0
+    with pytest.raises(SystemExit, match="guide was not indexed"):
+        runpy.run_path(str(path), run_name="__main__")
+    providers["agno.agent"].Agent.assert_not_called()
+
+
+@pytest.mark.parametrize(
     "path", sorted(GETTING_STARTED.glob("*.py")), ids=lambda p: p.stem
 )
 def test_getting_started_sources_and_retrieval_modes(path, providers):
@@ -279,7 +294,7 @@ def test_getting_started_sources_and_retrieval_modes(path, providers):
     runpy.run_path(str(path), run_name="__main__")
     config = agent.call_args.kwargs
     assert config["knowledge"] is knowledge
-    if path.name == "04_gemini_knowledge.py":
+    if path.name == "gemini_knowledge.py":
         db, options = vector_store(providers)
         assert not options.get("persistent_client")
         assert (
@@ -297,7 +312,7 @@ def test_getting_started_sources_and_retrieval_modes(path, providers):
         agent.return_value.print_response.assert_called_once()
         return
     db = providers["agno.vectordb.qdrant"].Qdrant.call_args.kwargs
-    if path.name == "05_website_per_page.py":
+    if path.name == "website_per_page.py":
         assert db["url"] == "http://localhost:6333"
         knowledge.ainsert.assert_awaited_once()
         agent.return_value.aprint_response.assert_awaited_once()
@@ -307,11 +322,11 @@ def test_getting_started_sources_and_retrieval_modes(path, providers):
     source = Path(knowledge.insert.call_args_list[0].kwargs["path"])
     assert source.is_file() and "Cold Brew" in source.read_text(encoding="utf-8")
     agent.return_value.print_response.assert_called_once()
-    if path.name == "03_loading_content.py":
+    if path.name == "loading_content.py":
         assert knowledge.insert.call_count == 4
         knowledge.insert_many.assert_called_once()
     else:
-        basic = path.name == "01_basic_rag.py"
+        basic = path.name == "basic_rag.py"
         assert config.get("add_knowledge_to_context", False) is basic
         assert config["search_knowledge"] is not basic
 
@@ -364,11 +379,11 @@ def test_infinity_does_not_claim_success_when_scoring_fails(path, providers):
 
 @pytest.mark.parametrize(
     "path",
-    [PRODUCTION / "04_agent_os.py", PRODUCTION / "03_multi_tenant.py"],
+    [PRODUCTION / "tenant_agent_os.py", PRODUCTION / "multi_tenant.py"],
     ids=lambda p: p.stem,
 )
 def test_separate_views_of_shared_collection(path, providers):
-    if path.name == "04_agent_os.py":
+    if path.name == "tenant_agent_os.py":
         app = runpy.run_path(str(path))["app"]
         app()
     else:
@@ -381,7 +396,7 @@ def test_separate_views_of_shared_collection(path, providers):
 
 
 @pytest.mark.parametrize(
-    "path", [PRODUCTION / "02_knowledge_lifecycle.py"], ids=lambda p: p.stem
+    "path", [PRODUCTION / "knowledge_lifecycle.py"], ids=lambda p: p.stem
 )
 def test_lifecycle_replaces_old_vectors_before_revising_price(path, providers):
     knowledge = providers["agno.knowledge.knowledge"].Knowledge.return_value
@@ -398,9 +413,7 @@ def test_lifecycle_replaces_old_vectors_before_revising_price(path, providers):
     assert replacement.kwargs["text_content"] != first.kwargs["text_content"]
 
 
-@pytest.mark.parametrize(
-    "path", [ADVANCED / "06_prefix_search.py"], ids=lambda p: p.stem
-)
+@pytest.mark.parametrize("path", [ADVANCED / "prefix_search.py"], ids=lambda p: p.stem)
 def test_prefix_search_compares_keyword_modes_on_the_same_table(path, providers):
     runpy.run_path(str(path), run_name="__main__")
     backend = providers["agno.vectordb.pgvector"].PgVector
@@ -411,7 +424,7 @@ def test_prefix_search_compares_keyword_modes_on_the_same_table(path, providers)
 
 
 @pytest.mark.parametrize(
-    "path", [BUILDING_BLOCKS / "05_agentic_filtering.py"], ids=lambda p: p.stem
+    "path", [BUILDING_BLOCKS / "agentic_filtering.py"], ids=lambda p: p.stem
 )
 def test_agent_can_discover_filter_keys(path, providers):
     runpy.run_path(str(path), run_name="__main__")
@@ -428,7 +441,7 @@ def test_agent_can_discover_filter_keys(path, providers):
 
 
 @pytest.mark.parametrize(
-    "path", [CLOUD / "01_aws.py", CLOUD / "06_multi_source.py"], ids=lambda p: p.stem
+    "path", [CLOUD / "aws_s3.py", CLOUD / "multi_source.py"], ids=lambda p: p.stem
 )
 def test_s3_download_failures_leave_local_files_untouched(
     path, providers, monkeypatch, tmp_path
@@ -461,7 +474,17 @@ def test_s3_download_failures_leave_local_files_untouched(
     assert not staged[0].exists()
 
 
-@pytest.mark.parametrize("path", sorted(CLOUD.glob("0[1-4]*.py")), ids=lambda p: p.stem)
+@pytest.mark.parametrize(
+    "path",
+    [
+        CLOUD / "aws_s3.py",
+        CLOUD / "azure_blob.py",
+        CLOUD / "azure_sas.py",
+        CLOUD / "google_cloud_storage.py",
+        CLOUD / "sharepoint_files.py",
+    ],
+    ids=lambda p: p.stem,
+)
 def test_cloud_requires_a_nonempty_path_before_setup(path, providers, monkeypatch):
     for args in ([], ["--folder", "/"]):
         monkeypatch.setattr(sys, "argv", [str(path), *args])
@@ -472,7 +495,7 @@ def test_cloud_requires_a_nonempty_path_before_setup(path, providers, monkeypatc
 
 
 @pytest.mark.parametrize(
-    "path", [DOCS / "03_agent_os.py", DOCS / "11_shared_tools.py"], ids=lambda p: p.stem
+    "path", [DOCS / "docs_agent_os.py", DOCS / "shared_tools.py"], ids=lambda p: p.stem
 )
 def test_docs_server_reuses_the_index(path, providers, monkeypatch):
     monkeypatch.setenv("DB_URL", "offline")
@@ -482,14 +505,14 @@ def test_docs_server_reuses_the_index(path, providers, monkeypatch):
     assert app() is agent_os.AgentOS.return_value.get_app.return_value
     docs = providers["agno.knowledge"].DocsKnowledge.return_value
     docs.refresh.assert_not_called()
-    if path.name == "11_shared_tools.py":
+    if path.name == "shared_tools.py":
         tools = providers["agno.agent"].Agent.call_args.kwargs["tools"]
         assert agent_os.MCPConfig.call_args.kwargs["tools"] is tools
     else:
         assert agent_os.AgentOS.call_args.kwargs["knowledge"] == [docs]
 
 
-@pytest.mark.parametrize("path", [DOCS / "11_shared_tools.py"], ids=lambda p: p.stem)
+@pytest.mark.parametrize("path", [DOCS / "shared_tools.py"], ids=lambda p: p.stem)
 def test_shared_tools_refuses_to_refresh_during_check(path, providers, monkeypatch):
     monkeypatch.setattr(
         sys, "argv", [str(path), "--check", "question", "/start", "--refresh"]

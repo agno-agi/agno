@@ -1,6 +1,8 @@
 # Archive
 
-Knowledge cookbooks preserved for reference and quick testing.
+These examples record earlier APIs and provider configurations. Some execute code on import, send data to external services or change database contents. Review a file and its configuration before running it.
+
+Start with the [current examples](../README.md) for a runnable lesson. For local or server-based vLLM embeddings, try [the current vLLM example](../05_integrations/embedders/vllm_embedder.py). The older vLLM examples below also demonstrate batching and insertion into PgVector.
 
 ## Quick Reference
 

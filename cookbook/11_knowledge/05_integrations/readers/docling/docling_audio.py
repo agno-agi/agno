@@ -4,7 +4,7 @@ from pathlib import Path
 
 if __name__ == "__main__":
     from agno.knowledge.reader.docling_reader import DoclingReader
-    from utils import preview
+    from check_formats import preview
 
     missing = DoclingReader.get_missing_read_time_packages()
     if missing:

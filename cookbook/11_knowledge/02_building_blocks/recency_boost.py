@@ -22,7 +22,7 @@ same name makes it fresh again. Stores reporting no timestamp leave ordering unt
 Setup:
     ./cookbook/scripts/run_pgvector.sh
 
-See also: 08_mmr_diverse_results.py for diversity reranking.
+See also: mmr_diverse_results.py for diversity reranking.
 """
 
 import asyncio

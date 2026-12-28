@@ -1,10 +1,22 @@
+# Cloud checks
+
+## 28 December 2026 · Named lessons
+
+### aws_s3.py, azure_blob.py, azure_sas.py, google_cloud_storage.py, sharepoint_files.py, multi_source.py
+
+**Status:** PASS (offline)
+
+**Description:** Exercise missing paths, empty folder requests and temporary S3 staging with provider stand-ins.
+
+**Result:** All five path guards ran and the temporary staging checks passed without touching the original input. No cloud API was called.
+
 ## 2026-12-24 · Offline checks
 
 Run `.venv/bin/python -m pytest -q cookbook/scripts/tests/test_knowledge_imports.py` from the repository root to check safe imports. Paths below are relative to this folder.
 
 Checks used the actual loaders and in-memory Qdrant with simulated downloads and fixed embeddings. No live providers, credentials or paid calls were used.
 
-### 01_aws.py
+### aws_s3.py
 
 **Status:** PASS (offline)
 
@@ -14,7 +26,7 @@ Checks used the actual loaders and in-memory Qdrant with simulated downloads and
 
 ---
 
-### 02_azure.py
+### azure_blob.py
 
 **Status:** PASS (offline)
 
@@ -24,7 +36,7 @@ Checks used the actual loaders and in-memory Qdrant with simulated downloads and
 
 ---
 
-### 02_azure_sas.py
+### azure_sas.py
 
 **Status:** PASS (offline)
 
@@ -34,7 +46,7 @@ Checks used the actual loaders and in-memory Qdrant with simulated downloads and
 
 ---
 
-### 03_gcp.py
+### google_cloud_storage.py
 
 **Status:** PASS (offline)
 
@@ -44,7 +56,7 @@ Checks used the actual loaders and in-memory Qdrant with simulated downloads and
 
 ---
 
-### 04_sharepoint.py
+### sharepoint_files.py
 
 **Status:** PASS (offline)
 
@@ -54,7 +66,7 @@ Checks used the actual loaders and in-memory Qdrant with simulated downloads and
 
 ---
 
-### 05_github_dynamic_repo.py
+### github_repository.py
 
 **Status:** PASS (offline)
 
@@ -64,7 +76,7 @@ Checks used the actual loaders and in-memory Qdrant with simulated downloads and
 
 ---
 
-### 06_multi_source.py
+### multi_source.py
 
 **Status:** PASS (offline)
 

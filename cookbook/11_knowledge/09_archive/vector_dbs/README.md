@@ -1,7 +1,7 @@
 # Archived vector database examples
 
 These examples illustrate backend-specific behavior. For a comparison across
-backends, see [per-user isolation](../../04_advanced/07_per_user_isolation/).
+backends, see [per-user isolation](../../04_advanced/per_user_isolation/).
 Use development services and check each archived script's storage settings.
 
 ## Try an example

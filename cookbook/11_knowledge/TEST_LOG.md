@@ -1,5 +1,15 @@
 # Knowledge checks
 
+## 28 December 2026 · Named lessons
+
+### Active Knowledge examples
+
+**Status:** PASS (offline)
+
+**Description:** Import every active script separately without credentials. Verify links, run commands, the pinned documentation index and older cookbook paths.
+
+**Result:** All 139 active scripts passed import, pattern and Ruff checks. All 278 active paths from both chapter numbers resolve. The cookbook suite passed 387 tests. The section logs describe runtime coverage. No live providers were contacted. Historical scripts in the [archive](09_archive/) were excluded from this pass.
+
 ## 28 December 2026
 
 ### 00_quickstart/inspect_passages.py
@@ -88,13 +98,13 @@
 
 ---
 
-## 04_advanced/07_per_user_isolation
+## 04_advanced/per_user_isolation
 
 ### check_cookbook_pattern.py
 
 **Status:** PASS
 
-**Description:** `python cookbook/scripts/check_cookbook_pattern.py --base-dir cookbook/11_knowledge/04_advanced/07_per_user_isolation`.
+**Description:** `python cookbook/scripts/check_cookbook_pattern.py --base-dir cookbook/11_knowledge/04_advanced/per_user_isolation`.
 
 **Result:** Checked 17 file(s). Violations: 0. `ruff format` and `ruff check` clean over the folder.
 

@@ -1,3 +1,15 @@
+# Advanced retrieval checks
+
+## 28 December 2026 · Named lessons
+
+### custom_retriever.py, custom_chunking.py, knowledge_protocol.py, knowledge_tools.py, qdrant_retriever.py
+
+**Status:** PASS (offline)
+
+**Description:** Exercise tool calls with scripted replies and local retrieval.
+
+**Result:** The handbook matched leave and sales requests and returned no result for an unrelated term. Expenses traced to HR paragraph two. The glossary supported both sync and async retrieval. The coffee search returned the low-acid passage and Qdrant returned the recipe. See [per-user checks](per_user_isolation/TEST_LOG.md).
+
 ## 2026-12-25 · In-memory retrieval
 
 Both Python 3.12 environments passed the focused import and pattern
@@ -5,11 +17,11 @@ checks. Ruff, formatting and mypy checks were run in development.
 These runs used actual in-memory vector search and simulated model
 responses and remote inputs. No live service was tested.
 
-### 08_qdrant_retriever.py
+### qdrant_retriever.py
 
 **Status:** PASS (offline)
 
-**Command:** `.venv/bin/python cookbook/11_knowledge/04_advanced/08_qdrant_retriever.py`
+**Command:** `.venv/bin/python cookbook/11_knowledge/04_advanced/qdrant_retriever.py`
 
 **Description:** Embedded and upserted a recipe, queried Qdrant directly and returned its payload through the custom retriever.
 
@@ -17,11 +29,11 @@ responses and remote inputs. No live service was tested.
 
 ---
 
-### 02_custom_chunking.py
+### custom_chunking.py
 
 **Status:** PASS (offline, 24 December 2026)
 
-**Description:** Search a handbook split by paragraph. Entry point `python cookbook/11_knowledge/04_advanced/02_custom_chunking.py`.
+**Description:** Search a handbook split by paragraph. Entry point `python cookbook/11_knowledge/04_advanced/custom_chunking.py`.
 
 **Result:** Both interpreters returned the expense rule with HR and paragraph 2 in the printed output. Used in-memory Qdrant and deterministic OpenAI embedding fixtures. The development interpreter used the demo Qdrant package. No live services.
 
@@ -31,8 +43,8 @@ responses and remote inputs. No live service was tested.
 
 **Status:** PASS (offline imports)
 
-- `02_custom_chunking.py`
-- `04_knowledge_tools.py`
+- `custom_chunking.py`
+- `knowledge_tools.py`
 
 **Description:** Imported each file from a temporary working directory in both development and demo environments with no credentials and network calls blocked.
 
@@ -49,7 +61,7 @@ checks that the examples below do no work on import. Separate local checks used
 intercepted model calls. Live services and generated answers remain unverified.
 Paths below are relative to this folder.
 
-### 01_custom_retriever.py
+### custom_retriever.py
 
 **Status:** PASS (offline)
 
@@ -59,7 +71,7 @@ Paths below are relative to this folder.
 
 ---
 
-### 02_custom_chunking.py
+### custom_chunking.py
 
 **Status:** PASS (offline)
 
@@ -69,7 +81,7 @@ Paths below are relative to this folder.
 
 ---
 
-### 03_graph_rag.py
+### graph_rag.py
 
 **Status:** PASS (offline)
 
@@ -79,7 +91,7 @@ Paths below are relative to this folder.
 
 ---
 
-### 04_knowledge_tools.py
+### knowledge_tools.py
 
 **Status:** PASS (offline)
 
@@ -89,7 +101,7 @@ Paths below are relative to this folder.
 
 ---
 
-### 05_knowledge_protocol.py
+### knowledge_protocol.py
 
 **Status:** PASS (offline)
 
@@ -99,7 +111,7 @@ Paths below are relative to this folder.
 
 ---
 
-### 06_prefix_search.py
+### prefix_search.py
 
 **Status:** PASS (offline)
 

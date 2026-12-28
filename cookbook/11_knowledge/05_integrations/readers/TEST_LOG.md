@@ -1,3 +1,15 @@
+# Readers checks
+
+## 28 December 2026 · Named lessons
+
+### read_documents.py, read_structured_data.py, search_markdown.py, search_pdf.py, read_llms_txt.py, read_youtube.py
+
+**Status:** PASS (offline)
+
+**Description:** Read the bundled PDF and workbook using a cached openpyxl package. Compare CSV and JSON. Use synthetic PDF, web pages, transcripts and model responses for search.
+
+**Result:** Local text and rows were present. PDF sync, async, semantic and simulated Docling paths passed. Markdown heading splitting, llms.txt navigation and missing captions were exercised offline.
+
 ## 2026-12-25 · In-memory retrieval
 
 Both Python 3.12 environments passed the focused import and pattern
@@ -5,11 +17,11 @@ checks. Ruff, formatting and mypy checks were run in development.
 These runs used actual in-memory vector search and simulated model
 responses and remote inputs. No live service was tested.
 
-### 04_pdf.py
+### search_pdf.py
 
 **Status:** PASS (offline)
 
-**Command:** `.venv/bin/python cookbook/11_knowledge/05_integrations/readers/04_pdf.py recipes.pdf --async`
+**Command:** `.venv/bin/python cookbook/11_knowledge/05_integrations/readers/search_pdf.py recipes.pdf --async`
 
 **Description:** Ingested a generated recipe PDF with sync and async PDFReader, semantic splitting and Docling. Checked missing files and incompatible switches.
 
@@ -17,11 +29,11 @@ responses and remote inputs. No live service was tested.
 
 ---
 
-### 05_markdown.py
+### search_markdown.py
 
 **Status:** PASS (offline)
 
-**Command:** `.venv/bin/python cookbook/11_knowledge/05_integrations/readers/05_markdown.py --headings`
+**Command:** `.venv/bin/python cookbook/11_knowledge/05_integrations/readers/search_markdown.py --headings`
 
 **Description:** Read the bundled coffee guide in the default and heading modes.
 
@@ -29,11 +41,11 @@ responses and remote inputs. No live service was tested.
 
 ---
 
-### 06_llms_txt.py
+### read_llms_txt.py
 
 **Status:** PASS (offline)
 
-**Command:** `.venv/bin/python cookbook/11_knowledge/05_integrations/readers/06_llms_txt.py`
+**Command:** `.venv/bin/python cookbook/11_knowledge/05_integrations/readers/read_llms_txt.py`
 
 **Description:** Parsed a synthetic llms.txt response with a local guide, an external link and an optional section.
 
@@ -41,11 +53,11 @@ responses and remote inputs. No live service was tested.
 
 ---
 
-### 07_youtube.py
+### read_youtube.py
 
 **Status:** PASS (offline)
 
-**Command:** `.venv/bin/python cookbook/11_knowledge/05_integrations/readers/07_youtube.py`
+**Command:** `.venv/bin/python cookbook/11_knowledge/05_integrations/readers/read_youtube.py`
 
 **Description:** Extracted the video ID and indexed synthetic captions from a transcript API fixture.
 
@@ -59,7 +71,7 @@ Run `.venv/bin/python -m pytest -q cookbook/scripts/tests/test_knowledge_imports
 
 The local file checks used cached openpyxl, aiofiles and pypdf. The web check used local fixtures with network access blocked.
 
-### 01_documents.py
+### read_documents.py
 
 **Status:** PASS (offline)
 
@@ -69,7 +81,7 @@ The local file checks used cached openpyxl, aiofiles and pypdf. The web check us
 
 ---
 
-### 02_data.py
+### read_structured_data.py
 
 **Status:** PASS (offline)
 
@@ -79,7 +91,7 @@ The local file checks used cached openpyxl, aiofiles and pypdf. The web check us
 
 ---
 
-### 03_web.py
+### read_web_sources.py
 
 **Status:** PASS (offline)
 
@@ -89,7 +101,7 @@ The local file checks used cached openpyxl, aiofiles and pypdf. The web check us
 
 ---
 
-### 08_website.py
+### read_website.py
 
 **Status:** PASS (local, 2026-12-25)
 
@@ -99,7 +111,7 @@ The local file checks used cached openpyxl, aiofiles and pypdf. The web check us
 
 ---
 
-### 02_data.py
+### read_structured_data.py
 
 **Status:** PASS (local, 2026-12-25)
 

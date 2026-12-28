@@ -2,44 +2,33 @@
 
 Use `DocsKnowledge` to search sections of a documentation site, read the pages they came from and browse the site as Markdown files.
 
-```python
-from os import environ
-
-from agno.db.postgres import PostgresDb, create_postgres_engine
-from agno.knowledge import DocsKnowledge
-
-engine = create_postgres_engine(environ["DB_URL"])
-db = PostgresDb(id="docs-agent-db", db_engine=engine)
-docs = DocsKnowledge(db=db, url="https://docs.agno.com")
-report = docs.refresh()
-print(report)
-```
-
 ## Run the examples
 
 Install the local checkout with `pip install -e 'libs/agno[pages,openai,os]'`. Use PostgreSQL with pgvector and a synchronous psycopg or psycopg2 driver. For a local database you can use `./cookbook/scripts/run_pgvector.sh`. The setup role needs permission to create the tables and indexes. Have an administrator install the vector extension first if necessary.
 
-Set `OPENAI_API_KEY` before running. **The first refresh embeds the entire site.** Start with a small site you control to limit cost. Searches also call the embedder. The two custom vector examples each build a separate index. Use a dedicated database. A successful refresh can remove pages missing from the site. The conversation in `10_page_context.py` also saves the two turns in PostgreSQL.
+Set `OPENAI_API_KEY` before running. **The first refresh embeds the entire site.** Start with a small site you control to limit cost. Searches also call the embedder. The two custom vector examples each build a separate index. Use a dedicated database. A successful refresh can remove pages missing from the site. The conversation in `page_context.py` also saves the two turns in PostgreSQL.
 
 ```bash
 export DB_URL=postgresql+psycopg://ai:ai@localhost:5532/ai
-export DOCS_URL=https://docs.agno.com
-python cookbook/11_knowledge/06_docs_knowledge/01_index.py
+export DOCS_URL=https://docs.agno.com  # Replace with the site you want to index.
+python cookbook/11_knowledge/06_docs_knowledge/index_pages.py
 ```
+
+Check the refresh report for indexed pages and failures. Then run [docs_agent.py](docs_agent.py) with the same database and site URL to search the saved pages.
 
 | Example | What to try |
 | --- | --- |
-| [01_index.py](01_index.py) | Create the index from the site's `llms.txt`. |
-| [02_agent.py](02_agent.py) | Let an agent decide when to search. |
-| [03_agent_os.py](03_agent_os.py) | Expose the indexed site through AgentOS. |
-| [04_refresh.py](04_refresh.py) | Check for changes asynchronously and report progress. |
-| [05_embedding.py](05_embedding.py) | Pick an embedding model and dimensions. |
-| [06_pgvector.py](06_pgvector.py) | Supply a PgVector table and HNSW configuration. |
-| [07_full_page.py](07_full_page.py) | Read the exact revision that produced a hit. |
-| [08_filesystem.py](08_filesystem.py) | Browse files and give an agent read-only tools. |
-| [09_local.py](09_local.py) | Index a development server and cite its browser URL. |
-| [10_page_context.py](10_page_context.py) | Share compact search between a tool and conversation-aware context. |
-| [11_shared_tools.py](11_shared_tools.py) | Register the same search and filesystem tools with an Agent and MCP. |
+| [index_pages.py](index_pages.py) | Create the index from the site's `llms.txt`. |
+| [docs_agent.py](docs_agent.py) | Let an agent decide when to search. |
+| [docs_agent_os.py](docs_agent_os.py) | Expose the indexed site through AgentOS. |
+| [refresh_pages.py](refresh_pages.py) | Check for changes asynchronously and report progress. |
+| [custom_embeddings.py](custom_embeddings.py) | Pick an embedding model and dimensions. |
+| [custom_pgvector.py](custom_pgvector.py) | Supply a PgVector table and HNSW configuration. |
+| [read_full_page.py](read_full_page.py) | Read the exact revision that produced a hit. |
+| [page_filesystem.py](page_filesystem.py) | Browse files and give an agent read-only tools. |
+| [local_pages.py](local_pages.py) | Index a development server and cite its browser URL. |
+| [page_context.py](page_context.py) | Share compact search between a tool and conversation-aware context. |
+| [shared_tools.py](shared_tools.py) | Register the same search and filesystem tools with an Agent and MCP. |
 
 ## PostgreSQL connections
 
@@ -109,7 +98,7 @@ Construction validates configuration without opening a connection. Run `refresh(
 
 Concurrent callers on the same instance share setup. Setup runs separately from refresh jobs. Up to two collections can initialize at once per process. Time spent waiting for a setup worker counts toward the 60-second setup timeout. The read timeout starts after setup finishes. If setup fails, the next request can retry. You can call `setup()` or `await asetup()` at startup to catch a mismatched source or schema before accepting traffic.
 
-After running `01_index.py`, start the AgentOS example with Python or run `uvicorn 03_agent_os:app --factory --port 7777` from this directory. Check [the server configuration](http://127.0.0.1:7777/config) for Docs Agent. Stop the server with Ctrl+C.
+After running `index_pages.py`, start the AgentOS example with Python or run `uvicorn docs_agent_os:app --factory --port 7777` from this directory. Check [the server configuration](http://127.0.0.1:7777/config) for Docs Agent. Stop the server with Ctrl+C.
 
 ```python
 def check_index(discovered: int, published: int) -> None:
@@ -145,19 +134,19 @@ The default tool transport is chat. The adapter caches bounded bodies per instan
 
 ## Share tools with Agent, Team and MCP
 
-[11_shared_tools.py](11_shared_tools.py) uses its own named storage. Install the MCP extra
+[shared_tools.py](shared_tools.py) uses its own named storage. Install the MCP extra
 with `pip install -e 'libs/agno[pages,openai,os,mcp]'`. Set `DB_URL`, `DOCS_URL` and
 `OPENAI_API_KEY` as above. To publish a small site and serve it, run these commands
 from this directory. The first command embeds the site. Starting the server alone
 leaves the index untouched.
 
 ```bash
-python 11_shared_tools.py --refresh
-python 11_shared_tools.py --check "How do I create an agent?" /first-agent
-python 11_shared_tools.py
+python shared_tools.py --refresh
+python shared_tools.py --check "How do I create an agent?" /first-agent
+python shared_tools.py
 ```
 
-The server also starts with `uvicorn 11_shared_tools:app --factory --port 7777`. Look for Manual Assistant at [the configuration endpoint](http://127.0.0.1:7777/config) and stop with Ctrl+C.
+The server also starts with `uvicorn shared_tools:app --factory --port 7777`. Look for Manual Assistant at [the configuration endpoint](http://127.0.0.1:7777/config) and stop with Ctrl+C.
 
 Choose a question and an indexed site path for `--check`. It prints a direct search
 and page read, then runs one separate evaluation search for the same question.
@@ -254,7 +243,7 @@ and both questions together become alternatives when `include_previous_query=Tru
 Agno uses the previous run's original input so dependencies added to the model message
 stay out of the search query.
 Give the agent a database for conversation history. Leave automatic knowledge retrieval off
-when using this provider. The [example](10_page_context.py) adds a tool for further searches.
+when using this provider. The [example](page_context.py) adds a tool for further searches.
 
 By default each page is read once at its search revision, in order of first appearance.
 Changed, missing or unavailable pages keep their retrieved sections. Each complete page

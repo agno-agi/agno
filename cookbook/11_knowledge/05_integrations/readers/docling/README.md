@@ -2,10 +2,10 @@
 
 Install the local Agno checkout and `docling`. Docling may download models and cache them on the first conversion. The audio example also needs `ffmpeg` on your path and a speech backend such as `openai-whisper`.
 
-Run from the repository root. Check [available formats and audio dependencies](utils.py), then compare Markdown, JSON, HTML and DocTags previews of the same PDF.
+Run from the repository root. Check [available formats and audio dependencies](check_formats.py), then compare Markdown, JSON, HTML and DocTags previews of the same PDF.
 
 ```bash
-python cookbook/11_knowledge/05_integrations/readers/docling/utils.py
+python cookbook/11_knowledge/05_integrations/readers/docling/check_formats.py
 python cookbook/11_knowledge/05_integrations/readers/docling/docling_pdf.py
 ```
 

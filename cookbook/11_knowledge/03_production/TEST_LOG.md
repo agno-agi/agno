@@ -1,13 +1,25 @@
+# Production checks
+
+## 28 December 2026 · Named lessons
+
+### multi_tenant.py, knowledge_lifecycle.py, error_handling.py, tenant_agent_os.py
+
+**Status:** PASS (offline)
+
+**Description:** Run tenant retrieval, a price revision and a batch containing an empty policy in memory. Test the AgentOS factory with stand-ins.
+
+**Result:** Each agent received only its own database name. Updating and removing the price changed the search results. Shipping was skipped and the other policies were searchable. No persistent Qdrant server or public website was used.
+
 ## 2026-12-24 · Offline verification
 
 **Status:** PASS (offline imports)
 
-- `01_multi_source_rag.py`
-- `02_knowledge_lifecycle.py`
-- `03_multi_tenant.py`
-- `04_agent_os.py`
-- `04_error_handling.py`
-- `05_ssrf_allowed_hosts.py`
+- `multi_source_rag.py`
+- `knowledge_lifecycle.py`
+- `multi_tenant.py`
+- `tenant_agent_os.py`
+- `error_handling.py`
+- `allowed_hosts.py`
 
 **Description:** Imported each file from a temporary working directory in both development and demo environments with no credentials and network calls blocked.
 
@@ -26,7 +38,7 @@ checks that the examples below do no work on import. Separate local checks used
 intercepted model calls. Live services and generated answers remain unverified.
 Paths below are relative to this folder.
 
-### 01_multi_source_rag.py
+### multi_source_rag.py
 
 **Status:** PASS (offline)
 
@@ -36,7 +48,7 @@ Paths below are relative to this folder.
 
 ---
 
-### 02_knowledge_lifecycle.py
+### knowledge_lifecycle.py
 
 **Status:** PASS (offline)
 
@@ -46,7 +58,7 @@ Paths below are relative to this folder.
 
 ---
 
-### 03_multi_tenant.py
+### multi_tenant.py
 
 **Status:** PASS (offline)
 
@@ -56,7 +68,7 @@ Paths below are relative to this folder.
 
 ---
 
-### 04_agent_os.py
+### tenant_agent_os.py
 
 **Status:** PASS (offline)
 
@@ -66,7 +78,7 @@ Paths below are relative to this folder.
 
 ---
 
-### 04_error_handling.py
+### error_handling.py
 
 **Status:** PASS (offline)
 
@@ -76,7 +88,7 @@ Paths below are relative to this folder.
 
 ---
 
-### 05_ssrf_allowed_hosts.py
+### allowed_hosts.py
 
 **Status:** PASS (offline)
 
@@ -86,7 +98,7 @@ Paths below are relative to this folder.
 
 ---
 
-### 02_knowledge_lifecycle.py
+### knowledge_lifecycle.py
 
 **Status:** PASS (local, 2026-12-25)
 
@@ -96,7 +108,7 @@ Paths below are relative to this folder.
 
 ---
 
-### 03_multi_tenant.py
+### multi_tenant.py
 
 **Status:** PASS (local, 2026-12-25)
 
