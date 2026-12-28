@@ -1,10 +1,25 @@
 # Studio
 
-`StudioTools` lets an Agent compose persisted Agents, Teams, and Workflows from
-the live objects in an AgentOS `Registry`, and `StudioRunnerTools` dispatches
-what was built. This lesson separates five concerns: standalone composition,
-composition served by AgentOS, human-in-the-loop control, dispatch, and the
-Registry/Components HTTP contracts.
+Build and publish agents, teams and workflows with `StudioTools`. Use
+`StudioRunnerTools` to run the published components.
+
+## Build a coach without a model key
+
+Run this example in an active virtual environment from the repository root.
+It uses a temporary SQLite database and discards it when the script exits.
+
+```bash
+uv pip install -e 'libs/agno[os,sqlite]' openai
+python cookbook/05_agent_os/22_studio/registry_learning.py
+```
+
+Look for `Named machine shared-brain` and `Uses the registered machine True`.
+The coach keeps a reference to the registered learning machine. An unknown
+name produces `learning_not_found`. Compare the tools for Ash and an anonymous
+user, then look for the empty learning reference after the coach is updated.
+
+Next, [build a workflow and handle a conflicting edit](#run-standalone-composition)
+or [publish a component over HTTP](#registry-and-components-apis).
 
 ## Files
 
@@ -22,16 +37,16 @@ Registry/Components HTTP contracts.
 
 ## Prerequisites
 
-From the repository root, install the local checkout and provider libraries in the demo environment.
+From the repository root, install the local checkout and provider libraries in your active virtual environment.
 
 ```bash
-uv pip install --python .venvs/demo/bin/python -e "libs/agno[os]" anthropic openai
+uv pip install -e "libs/agno[os,sqlite]" anthropic openai httpx
 ```
 
 - `registry_and_components.py --demo` uses a running local server and requires no provider key. The default registry learning example also runs without a key.
 - Set `ANTHROPIC_API_KEY` for the Claude tutor in `standalone_studio_agent.py`. The `--workflow-only` option needs no key. Set `OPENAI_API_KEY` for the inline schema, Studio agent, dispatcher and HITL examples. Provider requests can incur charges.
 - Studio servers default to `http://127.0.0.1:7777`. Start one at a time. Run `--demo` in another terminal and stop the server with Ctrl+C. Keep these unauthenticated examples on your machine. Use fresh sample data.
-- The server and console examples keep SQLite databases beside the scripts under `22_studio/tmp/`. Each demo creates new component IDs. Importing a module or starting a client alone creates no local database. Registry learning and the two dispatcher examples use temporary databases.
+- The Studio agent and approval examples store SQLite files under `22_studio/tmp/`. The Registry API example writes to `tmp/registry_components.db` in the working directory. Each demo creates new component IDs. Importing a module or starting a client alone creates no local database. Registry learning and the two dispatcher examples use temporary databases.
 
 StudioTools persistence and the `/components` router require a synchronous
 `BaseDb`. If AgentOS receives an async database, it exposes a disabled
@@ -175,13 +190,11 @@ recall filters on the exact namespace, so those rows are not returned until
 their namespace is updated to `team_west` (or the machine is left on the
 default namespace).
 
-```bash
-.venvs/demo/bin/python cookbook/05_agent_os/22_studio/registry_learning.py
-```
-
-The default command builds two local agents without a provider key. Look for the coach's stored reference to `shared-brain`, the refusal code `learning_not_found` and the default stores `user_memory` and `user_profile` on the note taker. Compare the tool lists. Only Ash has `update_user_memory`. Both lists include the entity tools. Detaching the coach leaves no learning reference in its latest version.
-
-The script discards its SQLite database when it exits. To send Ash's sample preference to OpenAI, set `OPENAI_API_KEY` and add `--run` to the command. Model requests can incur charges.
+[Run the coach example](#build-a-coach-without-a-model-key) to compare the
+registered machine with the note taker's default stores, `user_memory` and
+`user_profile`. Only Ash gets `update_user_memory`. To send Ash's sample
+preference to OpenAI, set `OPENAI_API_KEY` and add `--run` to the command.
+Model requests can incur charges.
 
 ## Palette policy
 
@@ -197,7 +210,7 @@ row, and wiring a non-buildable name returns `tool_not_allowed` (distinct from
 ## Try an inline output schema
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/22_studio/inline_output_schema.py
+python cookbook/05_agent_os/22_studio/inline_output_schema.py
 ```
 
 Look for the stored schema title `Person`, a typed response for Dana and a refusal for the unsupported `uniqueItems` keyword.
@@ -211,7 +224,7 @@ It then simulates two editors saving changes from the same version. Look for
 components and leave the workflow ready to run.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/22_studio/standalone_studio_agent.py --workflow-only
+python cookbook/05_agent_os/22_studio/standalone_studio_agent.py --workflow-only
 ```
 
 Omit the flag to start with a builder powered by `claude-sonnet-4-6`. It gets
@@ -220,7 +233,7 @@ revise a math tutor. Compare the printed version history with the builder's
 summary. The direct workflow example runs next.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/22_studio/standalone_studio_agent.py
+python cookbook/05_agent_os/22_studio/standalone_studio_agent.py
 ```
 
 ## Run the AgentOS Studio Agent
@@ -228,13 +241,13 @@ summary. The direct workflow example runs next.
 Start the server:
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/22_studio/studio_tools_agent.py
+python cookbook/05_agent_os/22_studio/studio_tools_agent.py
 ```
 
 Then run its repeatable HTTP client from another terminal:
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/22_studio/studio_tools_agent.py --demo
+python cookbook/05_agent_os/22_studio/studio_tools_agent.py --demo
 ```
 
 Each server defaults to port 7777. Set the same `PORT` in both terminals to change it. An explicit `AGENT_OS_BASE_URL` overrides the client target. Only point the client at your own test server.
@@ -267,7 +280,7 @@ workflows are enabled), and the tool namespace is flat, so the toolkit listed
 first wins those names and the other is skipped with a warning.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/22_studio/studio_runner_dispatcher.py
+python cookbook/05_agent_os/22_studio/studio_runner_dispatcher.py
 ```
 
 The direct example calls the same tools as plain methods and shows the
@@ -276,7 +289,7 @@ whose stored configs reference registry-backed resources (tools, knowledge,
 code-defined members), because the rebuild would silently drop them.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/22_studio/studio_runner_direct.py
+python cookbook/05_agent_os/22_studio/studio_runner_direct.py
 ```
 
 Look for a greeting and a refusal for the calculator. Warnings about missing tools are expected for the runner without a registry. Pass `registry=registry` to that runner to let it resolve the calculator.
@@ -296,7 +309,7 @@ draft to see its ID and owner. The console resolves live `RunRequirement`
 objects and calls `Agent.continue_run()`.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/22_studio/studio_hitl_agent.py
+python cookbook/05_agent_os/22_studio/studio_hitl_agent.py
 ```
 
 The console's `--auto` mode and the HTTP client's `--demo` mode both use
@@ -307,7 +320,7 @@ model, tool list, instructions or request to publish stops the review. Both
 clients stop after at most six continuations.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/22_studio/studio_hitl_agent.py --auto
+python cookbook/05_agent_os/22_studio/studio_hitl_agent.py --auto
 ```
 
 The AgentOS lesson serializes paused executions in the run's `tools` array.
@@ -315,11 +328,11 @@ Start the local server, then run the client in another terminal. Leave
 `AGENT_OS_BASE_URL` unset. Stop the server with Ctrl+C when finished.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/22_studio/studio_hitl_agent_os.py
+python cookbook/05_agent_os/22_studio/studio_hitl_agent_os.py
 ```
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/22_studio/studio_hitl_agent_os.py --demo
+python cookbook/05_agent_os/22_studio/studio_hitl_agent_os.py --demo
 ```
 
 The client fills `selected_options` or user-input `value`, sets `answered`, and

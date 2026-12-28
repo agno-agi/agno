@@ -2,7 +2,17 @@
 
 Ask an agent to count support tickets. The agent reads [the skill instructions](sample_skills/ticket-summary/SKILL.md), runs [a small Python script](sample_skills/ticket-summary/scripts/count_tickets.py) and explains the result.
 
-## Run the example
+## Count the tickets directly
+
+The ticket counter works without AgentOS or an API key.
+
+```bash
+python cookbook/05_agent_os/23_skills/sample_skills/ticket-summary/scripts/count_tickets.py
+```
+
+Look for `{"open": 2, "closed": 1}`. The server uses this same script.
+
+## Ask the agent
 
 Start from the repository root in an activated virtual environment. Set `OPENAI_API_KEY` in the server terminal. Each question can incur model charges. Only the sample ticket skill is loaded. Review scripts before letting an agent execute them.
 
@@ -19,23 +29,17 @@ python cookbook/05_agent_os/23_skills/basic.py --demo
 
 Look for `get_skill_instructions`, then `get_skill_script` with `execute=True`. A successful script returns exit code zero and JSON in `stdout`. Compare the answer with the two open tickets and one closed ticket in the sample. With `execute=False` the tool returns the script source.
 
-Change T103 to closed, restart the server and try again. Use `AGENT_OS_PORT` in both terminals to change the default port of 7777. Use `AGENT_OS_BASE_URL` to override the client URL. Stop the server with Ctrl+C.
+Change T103 to closed, restart the server and try again. If the run fails, the client exits with the run status and message. Use `AGENT_OS_PORT` in both terminals to change the default port of 7777. Use `AGENT_OS_BASE_URL` to override the client URL. Stop the server with Ctrl+C.
 
-## Run the scripts locally
-
-The ticket counter works without AgentOS or an API key.
-
-```bash
-python cookbook/05_agent_os/23_skills/sample_skills/ticket-summary/scripts/count_tickets.py
-```
+## Inspect the separate system-info skill
 
 The separate [system-info skill](sample_skills/system-info/SKILL.md) reads actual host information or directory names. The example server does not load it. Run these scripts locally only if you want to inspect this information.
 
 ```bash
-.venvs/demo/bin/python \
+python \
   cookbook/05_agent_os/23_skills/sample_skills/system-info/scripts/get_system_info.py
 
-.venvs/demo/bin/python \
+python \
   cookbook/05_agent_os/23_skills/sample_skills/system-info/scripts/list_directory.py \
   cookbook/05_agent_os/23_skills/sample_skills/system-info
 ```

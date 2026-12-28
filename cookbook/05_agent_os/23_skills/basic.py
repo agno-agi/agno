@@ -1,10 +1,4 @@
-"""
-Serve an Agent with a Local Skill
-=================================
-
-Set OPENAI_API_KEY and run this file. In another terminal, run it with
---demo to count sample tickets using the bundled skill.
-"""
+"""Count sample tickets with a local skill. Use --demo to call the server."""
 
 import argparse
 import os
@@ -50,6 +44,10 @@ def run_demo() -> None:
         print(tool["tool_name"], tool.get("tool_args"))
         if tool["tool_name"] == "get_skill_script":
             print(tool["result"])
+    if run["status"] != "COMPLETED":
+        raise SystemExit(
+            f"Ticket summary ended with {run['status']}: {run.get('content')}"
+        )
     print(run["status"], run.get("content"))
 
 

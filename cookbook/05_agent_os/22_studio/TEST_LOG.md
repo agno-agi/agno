@@ -1,5 +1,9 @@
 # Test Log: 22_studio
 
+## 28 December 2026 · Local Studio lifecycle
+
+**PASS** Ran all nine examples with temporary databases and scripted provider replies as needed in both environments. Verified the keyless coach, unknown machine refusal, named and default learning, repeated HTTP creation and publication of version 1, registry refusal for the direct runner, dispatcher list/run tools, inline schema, workflow conflict and approval paths. No hosted model or remote Studio service.
+
 ## Studio review · 24 December 2026
 
 The six checks below passed in the development and demo environments with temporary SQLite databases, in-process HTTP clients and simulated model responses. Imports created no databases. No real provider or server was contacted. The focused Studio tests also passed in both environments (186 each).

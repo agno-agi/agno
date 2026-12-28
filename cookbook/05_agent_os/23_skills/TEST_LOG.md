@@ -1,5 +1,9 @@
 # Test Log: 23_skills
 
+## 28 December 2026 · Ticket counter and failed runs
+
+**PASS** Ran the bundled script and --demo against loopback with scripted replies in both environments. The execution path counted two open and one closed ticket. The read-only path returned the source. Simulated HTTP-success responses containing ERROR, CANCELLED or PAUSED each produced a nonzero exit and the run message. No external help desk or model calls.
+
 ### basic.py
 
 **Status:** PASS (offline, 24 December 2026)
