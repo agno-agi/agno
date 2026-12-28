@@ -1,5 +1,9 @@
 # Test Log -- 08_hooks
 
+## 28 December 2026 · Hook sequence and failure paths
+
+**PASS** All nine scripts ran in both Python environments with scripted provider responses. Checked the rewritten question, a rejected empty rewrite, a formatted checklist, fallback to the original plan, draft review, budget checks and topic deduplication. Verified the weather result, argument names, lookup timer and one notification preview. [background_hook.py](background_hook.py) returned a run ID matching the background log in an in-process AgentOS request. No live model or public server was used.
+
 ## 25 December 2026 · Local execution
 
 Development and demo interpreters ran these examples in isolated directories. Model and external service responses were simulated. No live provider behavior was tested.
