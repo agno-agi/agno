@@ -14,21 +14,29 @@ reads only from `db`.
 
 ## Prerequisites
 
-Set `OPENAI_API_KEY`. From the repository root, install the local checkout in the demo environment. The worker and summary requests can incur charges.
+Set `OPENAI_API_KEY`. From the repository root, install the local checkout in your active virtual environment. The worker and summary requests can incur charges.
 
 ```bash
-uv pip install --python .venvs/demo/bin/python -e "libs/agno[os]" openai
+uv pip install -e "libs/agno[os,sqlite]" openai
 ```
 
 ## Run platform_ops_agent.py
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/25_agentos_tools/platform_ops_agent.py
+python cookbook/05_agent_os/25_agentos_tools/platform_ops_agent.py
 ```
 
-The demo runs the worker agent twice, verifies the activity is visible through
-the toolkit (run counts, tool statistics, session metrics), then asks the ops
-agent for a platform summary. It runs in the terminal and exits. Each run adds activity to `25_agentos_tools/tmp/platform_ops.db` and reuses the worker session, so totals can grow.
+The worker multiplies 41 by 73 and adds 12 and 30 in a fresh session.
+Look for `research-worker` traces, the tools used and the daily session
+and token counts. The operations agent then summarizes platform activity.
+Each invocation adds records to `25_agentos_tools/tmp/platform_ops.db`.
+
+To inspect the aggregates again without a model key or another worker run,
+use the same database and run the report.
+
+```bash
+python cookbook/05_agent_os/25_agentos_tools/platform_ops_agent.py --report
+```
 
 For an ASGI server without the demo requests, run `uvicorn platform_ops_agent:app --app-dir cookbook/05_agent_os/25_agentos_tools --port 7777` with that environment active. Check `http://127.0.0.1:7777/config` for `platform-ops`. Stop with Ctrl+C. Keep this example local.
 

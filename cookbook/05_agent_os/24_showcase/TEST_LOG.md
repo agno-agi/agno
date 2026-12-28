@@ -1,5 +1,9 @@
 # Test Log: 24_showcase
 
+## 28 December 2026 · Separate setup from restart
+
+**PASS** With intercepted serving and simulated PostgreSQL, vector search and judge calls, the default command skipped indexing and evaluation. --prepare requested one insert with duplicate protection, searched and checked persistence of the result. Verified anonymous config refusal, authenticated discovery, missing matches and an unstored evaluation. Both environments passed. No live database, search, market data or provider calls.
+
 ## 28 December 2026 · Local checks
 
 Used temporary storage, loopback or in-process HTTP and scripted provider responses where needed. No live provider calls.

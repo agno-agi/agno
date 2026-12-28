@@ -1,16 +1,7 @@
-"""
-Run the Complete AgentOS Showcase
-=================================
-
-Load Agno documentation into pgvector, run and store one real AccuracyEval,
-then serve two Agents and one finance Team with authentication and tracing.
-
-Prerequisites: Postgres on port 5532, OPENAI_API_KEY, ANTHROPIC_API_KEY, and OS_SECURITY_KEY
-Run: .venvs/demo/bin/python cookbook/05_agent_os/24_showcase/demo.py
-Try: authenticate to GET /config, then run agno-assist, sage, or finance-team
-"""
+"""Serve a traced AgentOS with a documentation assistant and finance team."""
 
 import os
+from argparse import ArgumentParser
 
 from agno.agent import Agent
 from agno.db.postgres import PostgresDb
@@ -115,6 +106,13 @@ def create_agent_os(*, evaluate: bool = False) -> AgentOS:
 
 
 if __name__ == "__main__":
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--prepare",
+        action="store_true",
+        help="Index the docs and run a paid accuracy evaluation before serving.",
+    )
+    args = parser.parse_args()
     showcase_port = int(os.getenv("SHOWCASE_PORT", "7777"))
-    agent_os = create_agent_os(evaluate=True)
+    agent_os = create_agent_os(evaluate=args.prepare)
     agent_os.serve(app=agent_os.get_app(), host="127.0.0.1", port=showcase_port)

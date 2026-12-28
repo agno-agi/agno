@@ -4,7 +4,9 @@ AgentOSTools reads the same SQLite database that records the worker's runs.
 """
 
 import json
+from argparse import ArgumentParser
 from functools import cache
+from uuid import uuid4
 from pathlib import Path
 
 from agno.agent import Agent
@@ -67,41 +69,15 @@ async def app(scope: Scope, receive: Receive, send: Send) -> None:
 def run_demo() -> None:
     # Enable tracing for the worker without starting a server.
     build_agent_os()
-    # Generate traced activity for the ops agent to report on
+    session_id = str(uuid4())
     for question in ("What is 41 * 73?", "What is 12 + 30?"):
-        result = worker.run(
-            question, session_id="ops-demo-session", user_id="demo-user"
-        )
+        result = worker.run(question, session_id=session_id, user_id="demo-user")
         if result.status != RunStatus.completed:
             raise RuntimeError(
                 f"Worker run {result.run_id} ended with {result.status.value}"
             )
 
-    # Verify the platform data is visible through the toolkit before asking the agent
-    toolkit = AgentOSTools(db=db)
-
-    activity = json.loads(toolkit.get_run_activity(days=1))
-    worker_rows = [
-        row for row in activity["agents"] if row["agent_id"] == "research-worker"
-    ]
-    if not worker_rows or worker_rows[0]["total_traces"] < 2:
-        raise RuntimeError(
-            f"Expected at least 2 worker traces, got: {activity['agents']}"
-        )
-    print("Run activity:", worker_rows[0]["total_traces"], "worker traces,")
-    print("  avg duration:", worker_rows[0]["avg_duration_ms"], "ms")
-
-    tools = json.loads(toolkit.get_tool_activity(days=1))
-    tool_names = [row["name"] for row in tools["tools_most_used"]]
-    print("Tools used:", tool_names)
-
-    metrics = json.loads(toolkit.get_platform_metrics(days=1))
-    if metrics["totals"]["agent_sessions"] < 1:
-        raise RuntimeError(
-            f"Expected at least 1 agent session in metrics, got: {metrics['totals']}"
-        )
-    print("Sessions today:", metrics["totals"]["agent_sessions"])
-    print("Tokens today:", metrics["totals"]["total_tokens"])
+    show_activity()
 
     # Now let the ops agent answer from the same data
     ops_agent.print_response(
@@ -110,5 +86,41 @@ def run_demo() -> None:
     )
 
 
+def show_activity() -> None:
+    """Read aggregate activity from the local database without running an agent."""
+    toolkit = AgentOSTools(db=db)
+    activity = json.loads(toolkit.get_run_activity(days=1))
+    tools = json.loads(toolkit.get_tool_activity(days=1))
+    metrics = json.loads(toolkit.get_platform_metrics(days=1))
+    for result in (activity, tools, metrics):
+        if "error" in result:
+            raise RuntimeError(result["error"])
+
+    for row in activity["agents"]:
+        print(
+            row["agent_id"],
+            "traces:",
+            row["total_traces"],
+            "average ms:",
+            row["avg_duration_ms"],
+        )
+    print("Tools used:", [row["name"] for row in tools["tools_most_used"]])
+    print("Sessions today:", metrics["totals"]["agent_sessions"])
+    print("Tokens today:", metrics["totals"]["total_tokens"])
+
+
 if __name__ == "__main__":
-    run_demo()
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--report",
+        action="store_true",
+        help="Read existing activity without making model calls.",
+    )
+    if parser.parse_args().report:
+        if not (DB_DIR / "platform_ops.db").is_file():
+            raise SystemExit(
+                "No local activity yet. Run the demo first to record worker traces."
+            )
+        show_activity()
+    else:
+        run_demo()

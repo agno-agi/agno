@@ -1,5 +1,9 @@
 # Test Log — 25_agentos_tools
 
+## 28 December 2026 · Report from the saved database
+
+**PASS** Ran the demo against a temporary SQLite file with scripted model responses. The two real calculator calls produced two worker traces. A second --report invocation without a model key read both traces, tool usage, sessions and token totals with agent execution blocked. Also checked an absent database, failed worker and ASGI config in both interpreters.
+
 Tested 2026-07-27 on branch `feat/agentos-tools` (tip `567cbdaa0` plus the
 review-fix pass: schedule error redaction, page-scoped history summary,
 span-stats paging tiebreak, performance eval run times) with
