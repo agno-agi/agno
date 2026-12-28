@@ -25,9 +25,9 @@ from pathlib import Path
 from typing import Optional
 
 from agno.agent import Agent, RunOutput
-from verify_solutions import PROBLEMS
 from pydantic import BaseModel, Field
 from rich.pretty import pprint
+from verify_solutions import PROBLEMS
 
 # ---------------------------------------------------------------------------
 # Schema
