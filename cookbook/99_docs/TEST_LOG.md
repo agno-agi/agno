@@ -1,5 +1,9 @@
 # Documentation guide runs
 
+## 28 December 2026 · Team roster paths
+
+**PASS** Both historical Agents paths for the callable team roster resolve to [callable_members.py](../03_teams/02_tools/callable_members.py). The pinned index changed only for Team Callable Members and Building Teams. The generator and Agents tests passed.
+
 ## 28 December 2026 · Offline guide runs
 
 **PASS** [Supplier review](tutorials/deep_research/review.py) combined a 30% margin and 84% on-time delivery. [Session migration](reference/migrations.py) kept both drafts in order in memory. Both outcomes have regression tests. The 139 guide, index and runner tests passed.

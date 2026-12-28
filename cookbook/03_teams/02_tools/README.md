@@ -4,6 +4,16 @@
 
 From the repository root, install `agno` and `openai` and set `OPENAI_API_KEY`. Model calls can incur charges. These examples use fictional records.
 
+### [Choose members for each request](callable_members.py)
+
+```bash
+python cookbook/03_teams/02_tools/callable_members.py
+```
+
+The first request goes to a team with just a writer. The second also needs a researcher. Look for the printed list of available members before each answer. Change `needs_research` to `False` on the second request to keep the writer alone.
+
+With `cache_callables=False`, Agno evaluates `pick_members` for each run. Compare the same pattern for [choosing an agent’s tools](../../02_agents/03_tools/session_state_tools.py).
+
 ### [Use an async member tool](async_tools.py)
 
 Delegate two support ticket lookups to an analyst and stream the team’s answer. Look for a drop from 48 to 36 tickets, or 25 percent. Change this week’s count and compare the result.

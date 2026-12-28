@@ -4024,7 +4024,7 @@
     "cookbook/04_workflows/06_advanced_concepts/session_state/state_in_router.py"
   ],
   "teams/building-teams": [
-    "cookbook/02_agents/03_tools/team_callable_members.py",
+    "cookbook/03_teams/02_tools/callable_members.py",
     "cookbook/03_teams/01_modes/coordinate/with_tools.py"
   ],
   "teams/debugging-teams": [

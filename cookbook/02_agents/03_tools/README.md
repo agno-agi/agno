@@ -22,8 +22,16 @@ python cookbook/02_agents/03_tools/session_state_tools.py
 python cookbook/02_agents/03_tools/tools_with_literal_type_param.py
 ```
 
-## Related examples
+## Control which calls the model can make
 
-- [Choose team members](team_callable_members.py) based on the needs of each run.
-- [Limit an agent to one lookup](tool_call_limit.py) and check which answer is missing. Change `tool_call_limit` to 2 to allow both lookups.
-- [Tool choice](tool_choice.py) asks the same forecast question three times. Install `agno` and `openai`, set `OPENAI_API_KEY` and run `python cookbook/02_agents/03_tools/tool_choice.py`. Compare the printed calls for `none`, `auto` and the named function. The forecast is local and the three model requests can incur charges.
+```bash
+python cookbook/02_agents/03_tools/tool_choice.py
+python cookbook/02_agents/03_tools/tool_call_limit.py
+```
+
+- [Choose a tool](tool_choice.py). Compare the same forecast request with `none`, `auto` and a named function. With `auto`, the model decides whether to check the forecast. The example prints every call.
+- [Limit the number of calls](tool_call_limit.py). Check which order detail is missing after one lookup. Set `tool_call_limit` to 2 to allow both lookups.
+
+## Try the same idea with a team
+
+[Choose team members](../../03_teams/02_tools/callable_members.py) uses a function to select a writer or a researcher and writer for each request. Follow the [team tools guide](../../03_teams/02_tools/) to see how the roster changes.

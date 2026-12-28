@@ -1,5 +1,9 @@
 # Test Log -- 03_tools
 
+## 28 December 2026 · Callable tools and call limits
+
+**PASS** Both environments ran all five scripts with scripted provider replies. The organizer received the extra setup tool. Switching workshop mode changed the available tool. Checked the binding preview, order lookup and all three tool choices. The [callable members example](../../03_teams/02_tools/callable_members.py) now lives with team tools.
+
 ## 27 December 2026 · Local checks
 
 Temporary data and scripted model responses. No live provider calls.
@@ -28,7 +32,7 @@ Temporary data and scripted model responses. No live provider calls.
 
 **Status:** PASS (offline)
 
-**Description:** Run `python cookbook/02_agents/03_tools/team_callable_members.py` from the repository root.
+**Description:** Run `python cookbook/03_teams/02_tools/callable_members.py` from the repository root.
 
 **Result:** The second request added the researcher to the writer.
 
@@ -136,7 +140,7 @@ Each command below identifies an entry point replayed twice in both the developm
 
 **Description:** Choose a writer or a research and writing team from each run's state.
 
-`python cookbook/02_agents/03_tools/team_callable_members.py`
+`python cookbook/03_teams/02_tools/callable_members.py`
 
 **Result:** The factory exposed one member then two. The writer received the researcher's findings on the second request.
 

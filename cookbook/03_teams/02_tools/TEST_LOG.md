@@ -1,5 +1,9 @@
 # Test log
 
+## 28 December 2026 · Choose members for each run
+
+**PASS** [callable_members.py](callable_members.py) ran in both environments with scripted replies. The first request exposed the writer. The second added the researcher. The script moved unchanged and both earlier paths resolve to it. Live delegation was not tested.
+
 ## 27 December 2026 · Offline replay
 
 **PASS** · All 9 scripts in this section passed offline checks.
