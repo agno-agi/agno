@@ -1,9 +1,4 @@
-"""60db workspace voice synthesis.
-
-Set SIXTYDB_API_KEY and your agent model's credentials. Optionally set
-SIXTYDB_VOICE_ID; otherwise get_voices selects the first available workspace
-voice. The example saves generated audio to tmp/greeting.wav.
-"""
+"""Save a short greeting using a voice from your 60db workspace."""
 
 import base64
 import json
@@ -13,15 +8,8 @@ from agno.agent import Agent
 from agno.tools.sixtydb import SixtyDBTools
 from agno.utils.audio import write_audio_to_file
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-tools = SixtyDBTools(default_voice_id=getenv("SIXTYDB_VOICE_ID"))
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
+    tools = SixtyDBTools(default_voice_id=getenv("SIXTYDB_VOICE_ID"))
     if not tools.default_voice_id:
         # Workspace voices differ between accounts; get_voices lists valid IDs.
         voices = json.loads(tools.get_voices())
@@ -32,7 +20,8 @@ if __name__ == "__main__":
             raise SystemExit(1)
         tools.default_voice_id = voices[0]["voice_id"]
         print(f"Using workspace voice: {tools.default_voice_id}")
-    agent = Agent(name="Speech Agent", tools=[tools])
+
+    agent = Agent(model="openai:gpt-6.1-terra", tools=[tools], tool_call_limit=1)
     response = agent.run(
         "Use text_to_speech to say: Welcome. How can I help you today?"
     )

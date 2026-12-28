@@ -174,3 +174,16 @@ python magic_hour.py
 
 - [MCP](https://modelcontextprotocol.io/introduction)
 - [Agno MCP integration](https://docs.agno.com/tools/mcp/overview)
+
+## Connect a test account
+
+Review permissions before connecting to a service. Examples using OpenAI need `OPENAI_API_KEY` and send tool results to the model. Model calls can incur charges.
+
+### [x402scan MCP Tools](x402scan_mcp_tools.py)
+
+List the tools advertised by an installed x402scan MCP server. The default prints a startup notice. To inspect a trusted local installation of `@x402scan/mcp`, use Node.js and npm from that project and add `--connect`. Server startup may create a local wallet. Use a separate unfunded profile. Compare the count with the sorted function names. The script never calls a listed tool or hands payment access to a model.
+
+```bash
+uv pip install agno mcp
+python cookbook/91_tools/mcp/x402scan_mcp_tools.py
+```

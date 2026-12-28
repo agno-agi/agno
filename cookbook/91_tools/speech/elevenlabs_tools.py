@@ -4,11 +4,12 @@ from os import getenv
 from tempfile import NamedTemporaryFile
 
 from agno.agent import Agent
-from agno.tools.eleven_labs import ElevenLabsTools
 
 if __name__ == "__main__":
     if not getenv("ELEVEN_LABS_API_KEY"):
         raise SystemExit("Set ELEVEN_LABS_API_KEY for ElevenLabs.")
+
+    from agno.tools.eleven_labs import ElevenLabsTools
 
     agent = Agent(
         model="openai:gpt-6.1-terra",

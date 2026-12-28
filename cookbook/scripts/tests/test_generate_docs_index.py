@@ -61,7 +61,7 @@ def test_inline_guides_link_existing_scripts(route: str, source: str) -> None:
         (
             "tutorials/data-agents/querying-your-data",
             "cookbook/99_docs/tutorials/data_agents/query_warehouse.py",
-            "cookbook/91_tools/sql_tools.py",
+            "cookbook/91_tools/data_analysis/sql_tools.py",
         ),
         (
             "tutorials/document-processing/batch-and-durability",
@@ -137,7 +137,7 @@ def test_gemini_interactions_preserves_all_examples_when_one_is_linked() -> None
 def test_attaching_tools_links_both_agent_and_team_scripts() -> None:
     assert index.references("tools/attaching-tools", {}, "") == (
         [
-            "cookbook/91_tools/other/add_tool_after_initialization.py",
+            "cookbook/91_tools/tool_configuration/add_tool_after_initialization.py",
             "cookbook/99_docs/tools/replace_team_tools.py",
         ],
         "related",

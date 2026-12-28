@@ -4,32 +4,32 @@ Use the same tool names and result formats with different market data providers.
 
 ## Start with local prices
 
-Install `agno` in an activated environment and run the [fictional price table](06_custom_provider.py) from the repository root. The default run needs no credentials. Check the two registered tools and the changes from the previous close. ACME rises by 1.15 USD and GLOBX falls by 1.60 USD. Change a closing price and try again.
+Install `agno` in an activated environment and run the [fictional price table](custom_provider.py) from the repository root. The default run needs no credentials. Check the two registered tools and the changes from the previous close. ACME rises by 1.15 USD and GLOBX falls by 1.60 USD. Change a closing price and try again.
 
 ```bash
-python cookbook/91_tools/finance/06_custom_provider.py
+python cookbook/91_tools/finance/custom_provider.py
 ```
 
 ## Choose a model example
 
 Install `openai` and set `OPENAI_API_KEY`. The model receives your prompt and tool results. Requests can incur charges. Use public or fictional data and verify important figures against source records. Report and retrieval dates can differ.
 
-- [Summarize the sample table](06_custom_provider.py) with `--summarize`. This sends the fictional data to OpenAI.
-- [Build a brief](01_market_brief.py) with the seven standard Yahoo Finance tools. Check the timestamp and headline source.
-- [Read a quarterly statement](02_financial_datasets.py) with Financial Datasets. The script prints the nine registered methods. Provider status checks for a configured key locally. It cannot verify credits or permissions.
-- [Switch providers](03_swap_provider.py) with `--compare`. Yahoo Finance runs first. Financial Datasets runs second only with this flag. Compare the AAPL snapshots and check for differences in time, units and available fields.
-- [Inspect filings and earnings](04_analyst_mode.py) with all eleven Yahoo Finance tools enabled. Distinguish scheduled earnings from reported results.
-- [Run three questions concurrently](05_async.py) using one agent and a separate session ID for each ticker. This can increase cost and trigger rate limits. The Yahoo Finance adapter uses worker threads for synchronous data calls.
+- [Summarize the sample table](custom_provider.py) with `--summarize`. This sends the fictional data to OpenAI.
+- [Build a brief](market_brief.py) with the seven standard Yahoo Finance tools. Check the timestamp and headline source.
+- [Read a quarterly statement](financial_datasets.py) with Financial Datasets. The script prints the nine registered methods. Provider status checks for a configured key locally. It cannot verify credits or permissions.
+- [Switch providers](swap_provider.py) with `--compare`. Yahoo Finance runs first. Financial Datasets runs second only with this flag. Compare the AAPL snapshots and check for differences in time, units and available fields.
+- [Inspect filings and earnings](analyst_mode.py) with all eleven Yahoo Finance tools enabled. Distinguish scheduled earnings from reported results.
+- [Run three questions concurrently](async_snapshots.py) using one agent and a separate session ID for each ticker. This can increase cost and trigger rate limits. The Yahoo Finance adapter uses worker threads for synchronous data calls.
 
 ### Yahoo Finance
 
 Install `yfinance`. These scripts select Yahoo explicitly. Yahoo data access through this package requires no additional key. Choose one command at a time.
 
 ```bash
-python cookbook/91_tools/finance/01_market_brief.py
-python cookbook/91_tools/finance/03_swap_provider.py
-python cookbook/91_tools/finance/04_analyst_mode.py
-python cookbook/91_tools/finance/05_async.py
+python cookbook/91_tools/finance/market_brief.py
+python cookbook/91_tools/finance/swap_provider.py
+python cookbook/91_tools/finance/analyst_mode.py
+python cookbook/91_tools/finance/async_snapshots.py
 ```
 
 ### Financial Datasets
@@ -37,8 +37,8 @@ python cookbook/91_tools/finance/05_async.py
 Install `httpx` and set `FINANCIAL_DATASETS_API_KEY`. [API calls can consume credits](https://financialdatasets.ai/pricing). The comparison also requires `yfinance` and runs two prompts.
 
 ```bash
-python cookbook/91_tools/finance/02_financial_datasets.py
-python cookbook/91_tools/finance/03_swap_provider.py --compare
+python cookbook/91_tools/finance/financial_datasets.py
+python cookbook/91_tools/finance/swap_provider.py --compare
 ```
 
 ### Custom provider
@@ -46,7 +46,7 @@ python cookbook/91_tools/finance/03_swap_provider.py --compare
 The in-process registration binds the provider ID to a factory. Only symbol search and quote lookup are available. Unknown symbols produce a structured error.
 
 ```bash
-python cookbook/91_tools/finance/06_custom_provider.py --summarize
+python cookbook/91_tools/finance/custom_provider.py --summarize
 ```
 
 ## Overview
@@ -75,7 +75,7 @@ Every successful payload carries `provider` (which data source answered) and, wh
 |----------|-------------|-----|--------|-------|
 | Yahoo Finance (`yfinance`) | `YFinance()` (default) or `"yfinance"` | none | all 11 tools | `pip install yfinance`. Check provider terms and rate limits. |
 | financialdatasets.ai | `FinancialDatasets()` or `"financial_datasets"` | `FINANCIAL_DATASETS_API_KEY` | 9 tools (no `search_symbols`, no `get_analyst_recommendations`) | Install `httpx` and check your plan before running. |
-| Your own | `FinanceProvider` subclass | - | whatever it declares | See [the sample provider](06_custom_provider.py). |
+| Your own | `FinanceProvider` subclass | - | whatever it declares | See [the sample provider](custom_provider.py). |
 
 Providers live in `agno.tools.finance.providers` and are re-exported from `agno.tools.finance`. Pass an instance (recommended: constructor kwargs like `api_key`, `timeout`, `session` are explicit) or a registered id string (handy for env/config-driven setups). The toolkit registers only the tools the selected provider declares, so the model never sees a tool it cannot use.
 
@@ -100,4 +100,45 @@ from agno.tools.finance.providers import YFinance
 
 quote = YFinance().get_quote("NVDA")
 print(quote.price, quote.currency, quote.as_of)
+```
+
+## Check access before using a tool
+
+Permission checks run locally without credentials.
+
+### [Inspect EVM transfer permissions](evm_tools.py)
+
+The script creates a fresh unfunded account in memory and uses a placeholder endpoint. It converts 0.001 ETH to wei locally. No wallet settings or API keys are needed. Run again with `--disable` to remove the transfer function. The confirmation flag governs calls made through the agent. Direct Python calls would bypass that review.
+
+```bash
+uv pip install agno web3
+python cookbook/91_tools/finance/evm_tools.py
+```
+
+## Try one provider's toolkit
+
+From the repository root, install `agno openai` and the extra packages below in your activated environment. Set `OPENAI_API_KEY` and check access to your selected data source. The data provider receives lookup requests and OpenAI receives prompts and tool results. Both can incur charges. Use public tickers and verify dates, units and source records independently.
+
+| Script | Extra setup | What to try |
+| --- | --- | --- |
+| [OpenBB](openbb_tools.py) | Install `openbb openbb-yfinance polars`. Leave `OPENBB_PAT` unset unless you intend to sign in. | Get an AAPL quote. Try `--view search`, `--view profile` or `--view full`. Search uses OpenBB's default equity search provider. Check support and credentials for each endpoint. |
+| [Yahoo Finance](yfinance_tools.py) | Install `yfinance`. | Compare the latest NVDA price with its recent closes. Try `--view analysts`, `--view overview` or `--view full` for other tool selections. |
+| [Financial Datasets](financial_datasets_tools.py) | Install `requests`. Set `FINANCIAL_DATASETS_API_KEY`. Requests can use credits. | Get the latest annual AAPL income statement. Add `--balance` to compare three MSFT balance sheets. Each run exposes one statement method. Other methods in this older adapter can use outdated API contracts. |
+| [Adanos](adanos_tools.py) | Install `httpx`. Set `ADANOS_API_KEY`. | One tool call requests four sources over seven complete UTC days. Check the coverage of each source. |
+
+Run one command at a time.
+
+```bash
+python cookbook/91_tools/finance/openbb_tools.py
+python cookbook/91_tools/finance/yfinance_tools.py
+python cookbook/91_tools/finance/financial_datasets_tools.py
+python cookbook/91_tools/finance/adanos_tools.py
+```
+
+### [Combine a quote with news](multiple_tools.py)
+
+Install `agno openai yfinance ddgs` and set `OPENAI_API_KEY`. The agent can fetch a price and search news. It waits for both tools before streaming the answer. Compare the NVDA quote with the dates and links in the headlines. Quotes may be delayed. OpenAI receives both results and may charge for the request.
+
+```bash
+python cookbook/91_tools/finance/multiple_tools.py
 ```

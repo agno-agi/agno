@@ -6,10 +6,10 @@ After [setup](#setup), run either read-only example from the repository root.
 
 ```bash
 python cookbook/91_tools/google/gmail/basic.py
-python cookbook/91_tools/googlecalendar_tools.py
+python cookbook/91_tools/google/calendar/upcoming_events.py
 ```
 
-[Gmail](gmail/basic.py) prints up to five unread subjects. [Calendar](../googlecalendar_tools.py) prints up to five upcoming events. Both read the records locally. To group the results with OpenAI, install `openai`, set `OPENAI_API_KEY` and add `--summarize`. This sends subjects or event titles and start times to the model and can incur charges.
+[Gmail](gmail/basic.py) prints up to five unread subjects. [Calendar](calendar/upcoming_events.py) prints up to five upcoming events. Both read the records locally. To group the results with OpenAI, install `openai`, set `OPENAI_API_KEY` and add `--summarize`. This sends subjects or event titles and start times to the model and can incur charges.
 
 ## Setup
 

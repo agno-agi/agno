@@ -1,5 +1,9 @@
 # Cookbook tooling checks
 
+## 28 December 2026 · Tool catalog checks
+
+**PASS** The six tests in [test_tool_examples.py](tests/test_tool_examples.py) passed. The recursive tools batch dry run selected [direct_invocation.py](../91_tools/building_tools/direct_invocation.py) and skipped 308 other files. The documentation index checks and the updated 60db tests passed in development Python.
+
 ### [OpenAI documentation links](tests/test_generate_docs_index.py) · 2026-12-28
 
 **PASS** — Checked the exact file aliases for the merged first request and service tier, the older reasoning path and the pinned index.

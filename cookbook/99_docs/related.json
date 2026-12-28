@@ -3435,7 +3435,7 @@
     "cookbook/02_agents/11_multimodal/audio_to_text.py"
   ],
   "multimodal/agent/usage/audio_generation": [
-    "cookbook/91_tools/elevenlabs_tools.py"
+    "cookbook/91_tools/speech/elevenlabs_tools.py"
   ],
   "multimodal/agent/usage/audio_input": [
     "cookbook/90_models/openai/audio/audio_input_agent.py"
@@ -3451,7 +3451,7 @@
     "cookbook/02_agents/11_multimodal/media_input_for_tool.py"
   ],
   "multimodal/agent/usage/file_generation": [
-    "cookbook/91_tools/file_generation_tools.py"
+    "cookbook/91_tools/files/file_generation_tools.py"
   ],
   "multimodal/agent/usage/file_input": [
     "cookbook/90_models/anthropic/pdf_input_url.py"
@@ -3466,13 +3466,13 @@
     "cookbook/99_docs/multimodal/music_job_status.py"
   ],
   "multimodal/agent/usage/generate-video-using-models-lab": [
-    "cookbook/91_tools/models_lab_tools.py"
+    "cookbook/91_tools/media/models_lab_tools.py"
   ],
   "multimodal/agent/usage/generate-video-using-replicate": [
-    "cookbook/91_tools/replicate_tools.py"
+    "cookbook/91_tools/media/replicate_tools.py"
   ],
   "multimodal/agent/usage/image-generation": [
-    "cookbook/91_tools/openai_image_tools.py"
+    "cookbook/91_tools/media/openai_image_tools.py"
   ],
   "multimodal/agent/usage/image-input": [
     "cookbook/02_agents/11_multimodal/image_and_news.py"
@@ -3508,7 +3508,7 @@
     "cookbook/99_docs/multimodal/video_to_shorts.py"
   ],
   "multimodal/agent/usage/video_generation": [
-    "cookbook/91_tools/fal_tools.py"
+    "cookbook/91_tools/media/fal_tools.py"
   ],
   "multimodal/agent/usage/video_input": [
     "cookbook/90_models/google/gemini/video_input_bytes_content.py"
@@ -4065,19 +4065,19 @@
     "cookbook/99_docs/agent_os/support_mcp.py"
   ],
   "tools/agent": [
-    "cookbook/91_tools/hackernews_tools.py",
-    "cookbook/91_tools/python_function_as_tool.py"
+    "cookbook/91_tools/building_tools/python_function_as_tool.py",
+    "cookbook/91_tools/public_data/hackernews_tools.py"
   ],
   "tools/attaching-tools": [
-    "cookbook/91_tools/other/add_tool_after_initialization.py",
+    "cookbook/91_tools/tool_configuration/add_tool_after_initialization.py",
     "cookbook/99_docs/tools/replace_team_tools.py"
   ],
   "tools/caching": [
-    "cookbook/91_tools/other/cache_tool_calls.py",
+    "cookbook/91_tools/tool_configuration/cache_tool_calls.py",
     "cookbook/91_tools/tool_decorator/cache_tool_calls.py"
   ],
   "tools/creating-tools/python-functions": [
-    "cookbook/91_tools/python_function_as_tool.py",
+    "cookbook/91_tools/building_tools/python_function_as_tool.py",
     "cookbook/99_docs/tools/agent_parameter.py",
     "cookbook/99_docs/tools/confirm_headlines.py"
   ],
@@ -4194,26 +4194,26 @@
     "cookbook/16_reasoning/01_tools/workflow_tools.py"
   ],
   "tools/selecting-tools": [
-    "cookbook/91_tools/other/include_exclude_tools.py"
+    "cookbook/91_tools/tool_configuration/include_exclude_tools.py"
   ],
   "tools/tool-call-limit": [
     "cookbook/02_agents/03_tools/tool_call_limit.py"
   ],
   "tools/toolkits/agent-os/scheduler": [
     "cookbook/05_agent_os/12_scheduler/scheduler_tools_agent.py",
-    "cookbook/91_tools/scheduler_tools.py"
+    "cookbook/91_tools/productivity/scheduler_tools.py"
   ],
   "tools/toolkits/database/google-bigquery": [
-    "cookbook/91_tools/google_bigquery_tools.py"
+    "cookbook/91_tools/databases/google_bigquery_tools.py"
   ],
   "tools/toolkits/database/neo4j": [
-    "cookbook/91_tools/neo4j_tools.py"
+    "cookbook/91_tools/databases/neo4j_tools.py"
   ],
   "tools/toolkits/file-generation/file-generation": [
-    "cookbook/91_tools/file_generation_tools.py"
+    "cookbook/91_tools/files/file_generation_tools.py"
   ],
   "tools/toolkits/local/local-file-system": [
-    "cookbook/91_tools/local_file_system_tools.py"
+    "cookbook/91_tools/files/local_file_system_tools.py"
   ],
   "tools/toolkits/models/azure-openai": [
     "cookbook/91_tools/models/azure_openai_tools.py"
@@ -4231,59 +4231,59 @@
     "cookbook/90_models/openai/audio/text_to_speech_agent.py"
   ],
   "tools/toolkits/others/apify": [
-    "cookbook/91_tools/apify_tools.py",
-    "cookbook/91_tools/apify_tools_job_search.py"
+    "cookbook/91_tools/web_readers/apify_tools.py",
+    "cookbook/91_tools/web_readers/apify_tools_job_search.py"
   ],
   "tools/toolkits/others/aws-ses": [
-    "cookbook/91_tools/aws_ses_tools.py"
+    "cookbook/91_tools/messaging/aws_ses_tools.py"
   ],
   "tools/toolkits/others/bitbucket": [
-    "cookbook/91_tools/bitbucket_tools.py"
+    "cookbook/91_tools/code_hosting/bitbucket_tools.py"
   ],
   "tools/toolkits/others/brandfetch": [
-    "cookbook/91_tools/brandfetch_tools.py"
+    "cookbook/91_tools/business/brandfetch_tools.py"
   ],
   "tools/toolkits/others/cartesia": [
-    "cookbook/91_tools/cartesia_tools.py"
+    "cookbook/91_tools/speech/cartesia_tools.py"
   ],
   "tools/toolkits/others/clickup": [
-    "cookbook/91_tools/clickup_tools.py"
+    "cookbook/91_tools/productivity/clickup_tools.py"
   ],
   "tools/toolkits/others/confluence": [
-    "cookbook/91_tools/confluence_tools.py"
+    "cookbook/91_tools/productivity/confluence_tools.py"
   ],
   "tools/toolkits/others/desi-vocal": [
-    "cookbook/91_tools/desi_vocal_tools.py"
+    "cookbook/91_tools/speech/desi_vocal_tools.py"
   ],
   "tools/toolkits/others/docling": [
     "cookbook/91_tools/docling_tools/basic_examples.py"
   ],
   "tools/toolkits/others/evm": [
-    "cookbook/91_tools/evm_tools.py"
+    "cookbook/91_tools/finance/evm_tools.py"
   ],
   "tools/toolkits/others/giphy": [
-    "cookbook/91_tools/giphy_tools.py"
+    "cookbook/91_tools/public_data/giphy_tools.py"
   ],
   "tools/toolkits/others/google-slides": [
     "cookbook/91_tools/google/slides/basic.py"
   ],
   "tools/toolkits/others/googlecalendar": [
-    "cookbook/91_tools/googlecalendar_tools.py"
+    "cookbook/91_tools/google/calendar/upcoming_events.py"
   ],
   "tools/toolkits/others/knowledge": [
     "cookbook/16_reasoning/01_tools/knowledge_tools.py"
   ],
   "tools/toolkits/others/mem0": [
-    "cookbook/91_tools/mem0_tools.py"
+    "cookbook/91_tools/knowledge/mem0_tools.py"
   ],
   "tools/toolkits/others/moviepy": [
-    "cookbook/91_tools/moviepy_video_tools.py"
+    "cookbook/91_tools/media/moviepy_video_tools.py"
   ],
   "tools/toolkits/others/notion": [
-    "cookbook/91_tools/notion_tools.py"
+    "cookbook/91_tools/productivity/notion_tools.py"
   ],
   "tools/toolkits/others/opencv": [
-    "cookbook/91_tools/opencv_tools.py"
+    "cookbook/91_tools/media/opencv_tools.py"
   ],
   "tools/toolkits/others/reasoning": [
     "cookbook/16_reasoning/00_quickstart/river_crossing.py"
@@ -4292,17 +4292,17 @@
     "cookbook/02_agents/09_human_in_the_loop/user_input.py"
   ],
   "tools/toolkits/others/visualization": [
-    "cookbook/91_tools/visualization_tools.py"
+    "cookbook/91_tools/data_analysis/visualization_tools.py"
   ],
   "tools/toolkits/others/webtools": [
-    "cookbook/91_tools/web_tools.py"
+    "cookbook/91_tools/web_readers/web_tools.py"
   ],
   "tools/toolkits/search/duckduckgo": [
-    "cookbook/91_tools/duckduckgo_tools.py",
-    "cookbook/91_tools/duckduckgo_tools_advanced.py"
+    "cookbook/91_tools/search/duckduckgo_tools.py",
+    "cookbook/91_tools/search/duckduckgo_tools_advanced.py"
   ],
   "tools/toolkits/search/linkup": [
-    "cookbook/91_tools/linkup_tools.py"
+    "cookbook/91_tools/search/linkup_tools.py"
   ],
   "tools/toolkits/search/parallel": [
     "cookbook/91_tools/parallel/company_enrichment.py",
@@ -4314,52 +4314,52 @@
     "cookbook/91_tools/parallel/parallel_tools.py"
   ],
   "tools/toolkits/search/searchapi": [
-    "cookbook/91_tools/searchapi_tools.py"
+    "cookbook/91_tools/search/searchapi_tools.py"
   ],
   "tools/toolkits/search/seltz": [
-    "cookbook/91_tools/seltz_tools.py"
+    "cookbook/91_tools/search/seltz_tools.py"
   ],
   "tools/toolkits/search/valyu": [
-    "cookbook/91_tools/valyu_tools.py"
+    "cookbook/91_tools/search/valyu_tools.py"
   ],
   "tools/toolkits/social/gmail": [
     "cookbook/91_tools/google/gmail/basic.py"
   ],
   "tools/toolkits/social/plivo": [
-    "cookbook/91_tools/plivo_tools.py"
+    "cookbook/91_tools/messaging/plivo_tools.py"
   ],
   "tools/toolkits/social/reddit": [
-    "cookbook/91_tools/reddit_tools.py"
+    "cookbook/91_tools/public_data/reddit_tools.py"
   ],
   "tools/toolkits/social/slack": [
-    "cookbook/91_tools/slack_tools.py"
+    "cookbook/91_tools/messaging/slack_tools.py"
   ],
   "tools/toolkits/social/twilio": [
-    "cookbook/91_tools/twilio_tools.py"
+    "cookbook/91_tools/messaging/twilio_tools.py"
   ],
   "tools/toolkits/social/x": [
-    "cookbook/91_tools/x_tools.py"
+    "cookbook/91_tools/public_data/x_tools.py"
   ],
   "tools/toolkits/social/zoom": [
-    "cookbook/91_tools/zoom_tools.py"
+    "cookbook/91_tools/productivity/zoom_tools.py"
   ],
   "tools/toolkits/web-scrape/agentql": [
-    "cookbook/91_tools/agentql_tools.py"
+    "cookbook/91_tools/web_readers/agentql_tools.py"
   ],
   "tools/toolkits/web-scrape/brightdata": [
-    "cookbook/91_tools/brightdata_tools.py"
+    "cookbook/91_tools/web_readers/brightdata_tools.py"
   ],
   "tools/toolkits/web-scrape/crawl4ai": [
-    "cookbook/91_tools/crawl4ai_tools.py"
+    "cookbook/91_tools/web_readers/crawl4ai_tools.py"
   ],
   "tools/toolkits/web-scrape/firecrawl": [
-    "cookbook/91_tools/firecrawl_tools.py"
+    "cookbook/91_tools/web_readers/firecrawl_tools.py"
   ],
   "tools/toolkits/web-scrape/scrapegraph": [
-    "cookbook/91_tools/scrapegraph_tools.py"
+    "cookbook/91_tools/web_readers/scrapegraph_tools.py"
   ],
   "tools/toolkits/web-scrape/trafilatura": [
-    "cookbook/91_tools/trafilatura_tools.py"
+    "cookbook/91_tools/web_readers/trafilatura_tools.py"
   ],
   "tools/usage/async-team-with-tools": [
     "cookbook/03_teams/02_tools/async_tools.py"

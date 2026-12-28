@@ -1,5 +1,9 @@
 # Documentation guide runs
 
+## 28 December 2026 · Tools catalog paths
+
+**PASS** Checked the generated index against its pinned documentation revision after mapping 171 old tool paths. The MCP overview now links to the isolated filesystem example. The related guides and their tests use the new section paths directly.
+
 ## OpenAI model examples · 28 December 2026
 
 **PASS** — The pinned index resolved the former Chat paths to the new agent, audio, Responses and compatible endpoint examples. Checked that exact aliases for the first request and service tier apply only when the original script is absent. The old reasoning example still resolves directly to the current constraints lesson.

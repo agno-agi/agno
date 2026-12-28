@@ -1,5 +1,11 @@
 # Test Log
 
+## 28 December 2026 · Tool catalog
+
+**PASS** Checked the guide and first script in each of 29 sections. All 309 Python files passed the pattern check, Ruff and imports in development Python with outbound requests blocked. Demo Python imported 308. Its environment lacks the optional `fastmcp_tasks` extension for [the task server](mcp/tasks/server.py). The [filesystem example](mcp/filesystem.py) now covers the former root MCP lesson using an isolated project. Live providers were not exercised.
+
+The tests below record earlier checks. Follow the section guides for current commands.
+
 ## 2026-12-25 · Reader and action tools
 
 Checked in both development and demo Python. Each script imported in a fresh process without credentials. Runs used isolated temporary state and simulated model responses with outbound access blocked. The four previews ran without keys or optional SDKs. The opt-in paths used synthetic credentials and fixture services. Live provider behavior remains unverified.
@@ -8,7 +14,7 @@ Checked in both development and demo Python. Each script imported in a fresh pro
 
 **Status:** PASS (offline)
 
-**Description:** `python cookbook/91_tools/composio_tools.py` — Preview a GitHub star.
+**Description:** `python cookbook/91_tools/code_hosting/composio_tools.py` — Preview a GitHub star.
 
 **Result:** A stand-in for Composio’s legacy action exposed one tool. A request for another repository was rejected. Two requests for the approved repository in one response invoked the fixture once. No account was connected.
 
@@ -18,7 +24,7 @@ Checked in both development and demo Python. Each script imported in a fresh pro
 
 **Status:** PASS (offline)
 
-**Description:** `python cookbook/91_tools/gandr_tools.py` — Preview a speech request and its output path.
+**Description:** `python cookbook/91_tools/speech/gandr_tools.py` — Preview a speech request and its output path.
 
 **Result:** The simulated request used the MP3 setting. Inert text bytes exercised exclusive file creation in a temporary folder. A second run refused to overwrite the file. Failed, skipped and wrong-format replies created no output. No audio was generated.
 
@@ -28,7 +34,7 @@ Checked in both development and demo Python. Each script imported in a fresh pro
 
 **Status:** PASS (offline)
 
-**Description:** `python cookbook/91_tools/jinareader_tools.py` — Summarize Agno’s repository overview.
+**Description:** `python cookbook/91_tools/web_readers/jinareader_tools.py` — Summarize Agno’s repository overview.
 
 **Result:** Verified the fixed Jina Reader URL, requests with and without an API key, truncation at 4,000 characters and streaming. An HTTP error produced an unavailable-page notice for the model.
 
@@ -38,7 +44,7 @@ Checked in both development and demo Python. Each script imported in a fresh pro
 
 **Status:** PASS (offline)
 
-**Description:** `python cookbook/91_tools/newspaper_tools.py` — Explain a Wikipedia excerpt.
+**Description:** `python cookbook/91_tools/web_readers/newspaper_tools.py` — Explain a Wikipedia excerpt.
 
 **Result:** A stand-in for Newspaper3k exercised the article download and parse methods on a fixed URL. OpenAI received 4,000 characters. Blank text, a failed fetch and a skipped tool each stopped the script.
 
@@ -48,7 +54,7 @@ Checked in both development and demo Python. Each script imported in a fresh pro
 
 **Status:** PASS (offline)
 
-**Description:** `python cookbook/91_tools/resend_tools.py` — Preview an email greeting.
+**Description:** `python cookbook/91_tools/messaging/resend_tools.py` — Preview an email greeting.
 
 **Result:** A cached Resend 2.11.0 client sent a fixed greeting to a simulated transport. Two calls in a single model reply resulted in one request. A skipped or failed call stopped the script. No email was sent.
 
@@ -58,7 +64,7 @@ Checked in both development and demo Python. Each script imported in a fresh pro
 
 **Status:** PASS (offline)
 
-**Description:** `python cookbook/91_tools/whatsapp_tools.py` — Preview an approved template.
+**Description:** `python cookbook/91_tools/messaging/whatsapp_tools.py` — Preview an approved template.
 
 **Result:** A simulated Gemini reply requested the action twice. One intercepted request used the configured recipient and the English template. Skipped, failed and missing-ID responses stopped the script. No message was sent.
 
@@ -72,7 +78,7 @@ The development and demo interpreters used simulated model and service responses
 
 **Status:** PASS (offline)
 
-**Description:** `python cookbook/91_tools/sleep_tools.py` — Pause for a fixed interval with SleepTools.
+**Description:** `python cookbook/91_tools/building_tools/sleep_tools.py` — Pause for a fixed interval with SleepTools.
 
 **Result:** Simulated both durations in local and agent modes. An invalid duration was rejected before waiting, and the local runs made no model requests.
 
@@ -82,7 +88,7 @@ The development and demo interpreters used simulated model and service responses
 
 **Status:** PASS (offline)
 
-**Description:** `python cookbook/91_tools/searxng_tools.py` — Summarize web, news or science search results.
+**Description:** `python cookbook/91_tools/search/searxng_tools.py` — Summarize web, news or science search results.
 
 **Result:** Checked JSON searches in three categories and the five-result limit on eight fixtures. An empty response reached the model as a list. A simulated service error stopped the script.
 
@@ -92,7 +98,7 @@ The development and demo interpreters used simulated model and service responses
 
 **Status:** PASS (offline)
 
-**Description:** `python cookbook/91_tools/newspaper4k_tools.py` — Summarize the beginning of a travel article.
+**Description:** `python cookbook/91_tools/web_readers/newspaper4k_tools.py` — Summarize the beginning of a travel article.
 
 **Result:** The reader used the fixed address and passed only the first 4,000 characters to the model. A missing body and a fetch error both stopped the script.
 
@@ -106,7 +112,7 @@ Offline checks in both development and demo Python with simulated service and mo
 
 **Status:** PASS (offline)
 
-**Description:** `python cookbook/91_tools/atomic_mail_tools.py` — Check a workshop inbox and stop on the first failed step.
+**Description:** `python cookbook/91_tools/messaging/atomic_mail_tools.py` — Check a workshop inbox and stop on the first failed step.
 
 **Result:** Preview and missing arguments left registration untouched. Simulated registration, reuse and delivery preserved the recipient. Forced failures at each step stopped the workflow before any later action. No credentials were created.
 
@@ -116,7 +122,7 @@ Offline checks in both development and demo Python with simulated service and mo
 
 **Status:** PASS (offline)
 
-**Description:** `python cookbook/91_tools/discord_tools.py` — Read a Discord channel topic without reading message history.
+**Description:** `python cookbook/91_tools/messaging/discord_tools.py` — Read a Discord channel topic without reading message history.
 
 **Result:** The agent exposed only `get_channel_info`. One simulated GET returned the channel topic. A malformed ID stopped before the request.
 
@@ -126,27 +132,27 @@ Offline checks in both development and demo Python with simulated service and mo
 
 **Status:** PASS (offline)
 
-**Description:** `python cookbook/91_tools/email_tools.py` — Preview a workshop reminder before sending it through Gmail.
+**Description:** `python cookbook/91_tools/messaging/email_tools.py` — Preview a workshop reminder before sending it through Gmail.
 
 **Result:** The preview skipped SMTP. The explicit send passed one message to a simulated Gmail connection with the expected recipient and body. An empty app password stopped delivery.
 
 ---
 
-### google_drive.py
+### recent_spreadsheets.py
 
 **Status:** PASS (offline)
 
-**Description:** `python cookbook/91_tools/google_drive.py` — Find the five most recently edited spreadsheets by their metadata.
+**Description:** `python cookbook/91_tools/google/drive/recent_spreadsheets.py` — Find the five most recently edited spreadsheets by their metadata.
 
 **Result:** The agent exposed only search. A simulated ten-result request was capped at five, excluded trash and returned file metadata. Read-only scope and the separate Drive token path were verified.
 
 ---
 
-### googlesheets_tools.py
+### class_sample.py
 
 **Status:** PASS (offline)
 
-**Description:** `python cookbook/91_tools/googlesheets_tools.py` — Count majors in ten rows of a sample spreadsheet.
+**Description:** `python cookbook/91_tools/google/sheets/class_sample.py` — Count majors in ten rows of a sample spreadsheet.
 
 **Result:** Only `read_sheet` was exposed. The configured spreadsheet ID and range took precedence over different simulated tool arguments. Verified the read-only scope and separate Sheets token path.
 
@@ -156,7 +162,7 @@ Offline checks in both development and demo Python with simulated service and mo
 
 **Status:** PASS (offline)
 
-**Description:** `python cookbook/91_tools/salesforce_tools.py` — Inspect Contact field requirements without querying customer records.
+**Description:** `python cookbook/91_tools/business/salesforce_tools.py` — Inspect Contact field requirements without querying customer records.
 
 **Result:** Only `describe_object` reached the model. A simulated Contact schema with a required field was passed back through the agent. No customer records were requested.
 
@@ -166,7 +172,7 @@ Offline checks in both development and demo Python with simulated service and mo
 
 **Status:** PASS (offline)
 
-**Description:** `python cookbook/91_tools/shopify_tools.py` — Rank products by units in a sample of paid orders.
+**Description:** `python cookbook/91_tools/business/shopify_tools.py` — Rank products by units in a sample of paid orders.
 
 **Result:** Only the top-selling products function was available. The GraphQL fixture received the date bound. Three units at 5.25 produced an original-price value of 15.75.
 
@@ -176,7 +182,7 @@ Offline checks in both development and demo Python with simulated service and mo
 
 **Status:** PASS (offline)
 
-**Description:** `python cookbook/91_tools/telegram_tools.py` — Check the type and title of your bot’s configured chat.
+**Description:** `python cookbook/91_tools/messaging/telegram_tools.py` — Check the type and title of your bot’s configured chat.
 
 **Result:** A simulated group lookup returned the chat title. The agent received only `get_chat` and made one bot call.
 
@@ -186,7 +192,7 @@ Offline checks in both development and demo Python with simulated service and mo
 
 **Status:** PASS (offline)
 
-**Description:** `python cookbook/91_tools/webex_tools.py` — Find group spaces visible to a Webex bot.
+**Description:** `python cookbook/91_tools/messaging/webex_tools.py` — Find group spaces visible to a Webex bot.
 
 **Result:** Only `list_rooms` was available. The agent made one simulated room listing and received a read-only group space.
 
@@ -196,7 +202,7 @@ Offline checks in both development and demo Python with simulated service and mo
 
 **Status:** PASS (offline)
 
-**Description:** `python cookbook/91_tools/x402scan_mcp_tools.py` — List the tools advertised by an installed x402scan MCP server.
+**Description:** `python cookbook/91_tools/mcp/x402scan_mcp_tools.py` — List the tools advertised by an installed x402scan MCP server.
 
 **Result:** The default started no process. A simulated session received `npx --no-install @x402scan/mcp` and listed two names in order without invoking either. No server, wallet or payment service was used.
 
@@ -206,7 +212,7 @@ Offline checks in both development and demo Python with simulated service and mo
 
 **Status:** PASS (offline)
 
-**Description:** `python cookbook/91_tools/zep_tools.py demo-user demo-thread --save` — Recall a workshop preference from the same thread in two runs.
+**Description:** `python cookbook/91_tools/knowledge/zep_tools.py demo-user demo-thread --save` — Recall a workshop preference from the same thread in two runs.
 
 **Result:** Both sync and async paths used the 3.30.0 thread signatures. Each saved only when requested, supplied the simulated messages to the agent without tools and stopped before calling the model on a read error.
 
@@ -216,7 +222,7 @@ Offline checks in both development and demo Python with simulated service and mo
 
 Both interpreters ran with synthetic service and model responses. Optional dependencies came from demo packages and locally cached Python wheels. E2B used a recording SDK substitute. No live provider, browser, container or host command was exercised.
 
-### cookbook/91_tools/airflow_tools.py
+### cookbook/91_tools/execution/airflow_tools.py
 
 **Status:** PASS (offline, 2026-12-25)
 
@@ -226,7 +232,7 @@ Both interpreters ran with synthetic service and model responses. Optional depen
 
 ---
 
-### cookbook/91_tools/aws_lambda_tools.py
+### cookbook/91_tools/execution/aws_lambda_tools.py
 
 **Status:** PASS (offline, 2026-12-25)
 
@@ -236,7 +242,7 @@ Both interpreters ran with synthetic service and model responses. Optional depen
 
 ---
 
-### cookbook/91_tools/browserbase_tools.py
+### cookbook/91_tools/execution/browserbase_tools.py
 
 **Status:** PASS (offline, 2026-12-25)
 
@@ -246,7 +252,7 @@ Both interpreters ran with synthetic service and model responses. Optional depen
 
 ---
 
-### cookbook/91_tools/daytona_tools.py
+### cookbook/91_tools/execution/daytona_tools.py
 
 **Status:** PASS (offline, 2026-12-25)
 
@@ -256,7 +262,7 @@ Both interpreters ran with synthetic service and model responses. Optional depen
 
 ---
 
-### cookbook/91_tools/docker_tools.py
+### cookbook/91_tools/execution/docker_tools.py
 
 **Status:** PASS (offline, 2026-12-25)
 
@@ -266,7 +272,7 @@ Both interpreters ran with synthetic service and model responses. Optional depen
 
 ---
 
-### cookbook/91_tools/e2b_tools.py
+### cookbook/91_tools/execution/e2b_tools.py
 
 **Status:** PASS (offline, 2026-12-25)
 
@@ -276,7 +282,7 @@ Both interpreters ran with synthetic service and model responses. Optional depen
 
 ---
 
-### cookbook/91_tools/python_tools.py
+### cookbook/91_tools/execution/python_tools.py
 
 **Status:** PASS (offline, 2026-12-25)
 
@@ -286,7 +292,7 @@ Both interpreters ran with synthetic service and model responses. Optional depen
 
 ---
 
-### cookbook/91_tools/shell_tools.py
+### cookbook/91_tools/execution/shell_tools.py
 
 **Status:** PASS (offline, 2026-12-25)
 
@@ -296,7 +302,7 @@ Both interpreters ran with synthetic service and model responses. Optional depen
 
 ---
 
-### cookbook/91_tools/superserve_tools.py
+### cookbook/91_tools/execution/superserve_tools.py
 
 **Status:** PASS (offline, 2026-12-25)
 
@@ -306,7 +312,7 @@ Both interpreters ran with synthetic service and model responses. Optional depen
 
 ---
 
-### cookbook/91_tools/webbrowser_tools.py
+### cookbook/91_tools/execution/webbrowser_tools.py
 
 **Status:** PASS (offline, 2026-12-25)
 
@@ -324,7 +330,7 @@ Both development and demo Python passed eight silent imports and 75 offline case
 
 **Status** PASS offline
 
-`python cookbook/91_tools/lumalabs_tools.py`
+`python cookbook/91_tools/media/lumalabs_tools.py`
 
 Verified text, one and two keyframes, caller-only URLs, `ray-2`, rejection of invalid combinations and URLs, a failed job and a video URL. Repeated text and two-keyframe paths with Luma 1.21.0 against intercepted HTTP.
 
@@ -332,7 +338,7 @@ Verified text, one and two keyframes, caller-only URLs, `ray-2`, rejection of in
 
 **Status** PASS offline
 
-`python cookbook/91_tools/minimax_tools.py`
+`python cookbook/91_tools/media/minimax_tools.py`
 
 Verified H3 submission, task ID polling, the video URL, cancellation and a completed task with no URL. No actual wait or job.
 
@@ -340,7 +346,7 @@ Verified H3 submission, task ID polling, the video URL, cancellation and a compl
 
 **Status** PASS offline
 
-`python cookbook/91_tools/mlx_transcribe_tools.py ./talk.wav`
+`python cookbook/91_tools/speech/mlx_transcribe_tools.py ./talk.wav`
 
 The MLX stand-in received only the chosen path. The summarizer received its text. Missing files, a directory, empty text and transcription errors stopped before OpenAI. No real MLX, model download or audio processing.
 
@@ -348,7 +354,7 @@ The MLX stand-in received only the chosen path. The summarizer received its text
 
 **Status** PASS offline
 
-`python cookbook/91_tools/models_lab_tools.py mp4`
+`python cookbook/91_tools/media/models_lab_tools.py mp4`
 
 Checked MP4 future and immediate links, ETA handling, Flux PNG, WAV audio and empty output. The script leaves downloads and readiness checks to the caller.
 
@@ -356,7 +362,7 @@ Checked MP4 future and immediate links, ETA handling, Flux PNG, WAV audio and em
 
 **Status** PASS offline
 
-`python cookbook/91_tools/nano_banana_tools.py`
+`python cookbook/91_tools/media/nano_banana_tools.py`
 
 Checked three ratios, PNG and JPEG branches, rejected a non-PNG path and passed only the selected reference to the Google stand-in. Placeholder bytes went to fresh paths through a simulated image codec.
 
@@ -364,7 +370,7 @@ Checked three ratios, PNG and JPEG branches, rejected a non-PNG path and passed 
 
 **Status** PASS offline
 
-`python cookbook/91_tools/openai_image_tools.py cafe`
+`python cookbook/91_tools/media/openai_image_tools.py cafe`
 
 Checked the image-only tool, panorama settings, two-icon output, incomplete results and fresh PNG and WebP paths with inert bytes.
 
@@ -372,7 +378,7 @@ Checked the image-only tool, panorama settings, two-icon output, incomplete resu
 
 **Status** PASS offline
 
-`python cookbook/91_tools/replicate_tools.py image`
+`python cookbook/91_tools/media/replicate_tools.py image`
 
 Verified all three model IDs, single and list outputs, image and video URLs, unsupported extensions and mismatched media types with an SDK stand-in.
 
@@ -380,7 +386,7 @@ Verified all three model IDs, single and list outputs, image and video URLs, uns
 
 **Status** PASS offline
 
-`python cookbook/91_tools/wavespeed_tools.py`
+`python cookbook/91_tools/media/wavespeed_tools.py`
 
 Verified the prompt-only tool and caller-selected image and video models. Checked empty output and repeated both routes with WaveSpeed 2.0.3 and simulated submission and polling.
 
@@ -388,7 +394,7 @@ Verified the prompt-only tool and caller-selected image and video models. Checke
 
 Development and demo used temporary state with external connections blocked. Provider responses, where needed, were simulated. Development used the optional Cartesia, OpenCV and web3 packages from the demo environment.
 
-### cookbook/91_tools/evm_tools.py
+### cookbook/91_tools/finance/evm_tools.py
 
 **Status:** PASS
 
@@ -398,7 +404,7 @@ Development and demo used temporary state with external connections blocked. Pro
 
 ---
 
-### cookbook/91_tools/opencv_tools.py
+### cookbook/91_tools/media/opencv_tools.py
 
 **Status:** PASS
 
@@ -408,7 +414,7 @@ Development and demo used temporary state with external connections blocked. Pro
 
 ---
 
-### cookbook/91_tools/cartesia_tools.py
+### cookbook/91_tools/speech/cartesia_tools.py
 
 **Status:** PASS
 
@@ -418,7 +424,7 @@ Development and demo used temporary state with external connections blocked. Pro
 
 ---
 
-### cookbook/91_tools/desi_vocal_tools.py
+### cookbook/91_tools/speech/desi_vocal_tools.py
 
 **Status:** PASS
 
@@ -432,7 +438,7 @@ Development and demo used temporary state with external connections blocked. Pro
 
 Offline checks in development and demo with temporary working directories, dummy credentials and network access blocked. Each script imported without side effects in both environments. Runtime checks used intercepted OpenAI requests, including skipped tools and failed responses. Development also used demo packages for optional Qdrant and Redshift dependencies. No live service, account permissions or model answers were verified.
 
-### cookbook/91_tools/knowledge_management_tools.py
+### cookbook/91_tools/knowledge/knowledge_management_tools.py
 
 **Status:** PASS (offline)
 
@@ -442,7 +448,7 @@ Offline checks in development and demo with temporary working directories, dummy
 
 ---
 
-### cookbook/91_tools/knowledge_tool.py
+### cookbook/91_tools/knowledge/knowledge_tool.py
 
 **Status:** PASS (offline)
 
@@ -452,7 +458,7 @@ Offline checks in development and demo with temporary working directories, dummy
 
 ---
 
-### cookbook/91_tools/multiple_tools.py
+### cookbook/91_tools/finance/multiple_tools.py
 
 **Status:** PASS (offline)
 
@@ -462,7 +468,7 @@ Offline checks in development and demo with temporary working directories, dummy
 
 ---
 
-### cookbook/91_tools/postgres_tools.py
+### cookbook/91_tools/databases/postgres_tools.py
 
 **Status:** PASS (offline)
 
@@ -472,7 +478,7 @@ Offline checks in development and demo with temporary working directories, dummy
 
 ---
 
-### cookbook/91_tools/redshift_tools.py
+### cookbook/91_tools/databases/redshift_tools.py
 
 **Status:** PASS (offline)
 
@@ -482,7 +488,7 @@ Offline checks in development and demo with temporary working directories, dummy
 
 ---
 
-### cookbook/91_tools/keenable_tools.py
+### cookbook/91_tools/search/keenable_tools.py
 
 **Status:** PASS (offline)
 
@@ -498,13 +504,13 @@ From the repository root, use `python cookbook/91_tools/<script>` with the argum
 
 | Script under `cookbook/91_tools/` | Status | Observation |
 | --- | --- | --- |
-| [openweather_tools.py](openweather_tools.py) | PASS (offline) | Checked geocoding, metric and imperial requests, eight forecast intervals and air pollution. A simulated 401 kept the dummy key out of Agno logs and model input. |
-| [openrouteservice_tools.py](openrouteservice_tools.py) | PASS (offline) | Checked car and cycling profiles, longitude before latitude, conversion from meters to kilometers and a three-city matrix with second-based durations. |
-| [google_maps_tools.py](google_maps_tools.py) | PASS (offline) | Checked Places text search with anonymous test credentials and the Maps clients for geocoding and directions. Missing dependencies and credentials stopped early. A simulated transport error kept the key out of printed output. |
-| [youtube_tools.py](youtube_tools.py) `VIDEO_ID` | PASS (offline) | Used a synthetic talk ID and transcript objects. Checked language choice, the 4,000-character cutoff and rejection of a malformed ID. No real captions or media were retrieved. |
-| [spotify_tools.py](spotify_tools.py) | PASS (offline) | Only catalog search was requested. The intercepted Claude request contained names, artists and albums without preview URLs or track URIs. No playback or playlists. |
-| [custom_api_tools.py](custom_api_tools.py) | PASS (offline) | Checked the fixed GET path and TLS verification. Only the requested breed's entries reached the model. An unknown breed and an API error inside an HTTP 200 both stopped the run. |
-| [unsplash_tools.py](unsplash_tools.py) | PASS (offline) | Both orientations requested three metadata records. Photographer, profile and page links reached the model. Asset and download URLs stayed out. |
+| [openweather_tools.py](public_data/openweather_tools.py) | PASS (offline) | Checked geocoding, metric and imperial requests, eight forecast intervals and air pollution. A simulated 401 kept the dummy key out of Agno logs and model input. |
+| [openrouteservice_tools.py](public_data/openrouteservice_tools.py) | PASS (offline) | Checked car and cycling profiles, longitude before latitude, conversion from meters to kilometers and a three-city matrix with second-based durations. |
+| [google_maps_tools.py](public_data/google_maps_tools.py) | PASS (offline) | Checked Places text search with anonymous test credentials and the Maps clients for geocoding and directions. Missing dependencies and credentials stopped early. A simulated transport error kept the key out of printed output. |
+| [youtube_tools.py](public_data/youtube_tools.py) `VIDEO_ID` | PASS (offline) | Used a synthetic talk ID and transcript objects. Checked language choice, the 4,000-character cutoff and rejection of a malformed ID. No real captions or media were retrieved. |
+| [spotify_tools.py](public_data/spotify_tools.py) | PASS (offline) | Only catalog search was requested. The intercepted Claude request contained names, artists and albums without preview URLs or track URIs. No playback or playlists. |
+| [custom_api_tools.py](public_data/custom_api_tools.py) | PASS (offline) | Checked the fixed GET path and TLS verification. Only the requested breed's entries reached the model. An unknown breed and an API error inside an HTTP 200 both stopped the run. |
+| [unsplash_tools.py](public_data/unsplash_tools.py) | PASS (offline) | Both orientations requested three metadata records. Photographer, profile and page links reached the model. Asset and download URLs stayed out. |
 
 ---
 
@@ -514,15 +520,15 @@ Both development and demo passed cold imports in empty directories and 64 offlin
 
 | Script under `cookbook/91_tools/` | Status | Observation |
 | --- | --- | --- |
-| [calcom_tools.py](calcom_tools.py) | PASS (offline) | A 17:30 UTC December booking reached the model as 12:30 EST. Checked an empty schedule and an invalid event type. |
-| [github_tools.py](github_tools.py) | PASS (offline) | PyGithub returned seven fixture pull requests. The agent received five. Also checked the Enterprise API URL and a different repository. |
-| [gitlab_tools.py](gitlab_tools.py) | PASS (offline) | The sync and async requests included the encoded project path, opened state and a five-item page. The async client closed. |
-| [jira_tools.py](jira_tools.py) | PASS (offline) | The adapter used the supplied key and token credentials with a stand-in client. The model received the issue summary without the reporter or description. |
-| [linear_tools.py](linear_tools.py) | PASS (offline) | Captured a GraphQL query filtering priority at most two. The issue title reached the model. |
-| [redmine_tools.py](redmine_tools.py) | PASS (offline) | Tested token and password authentication, an invalid ID and 55 percent progress. The request omitted journals and the model received no author or description. |
-| [todoist_tools.py](todoist_tools.py) | PASS (offline) | The Todoist 4.0.1 client decoded dated and unscheduled tasks. Only title and scheduling information reached the Gemini request. |
-| [trello_tools.py](trello_tools.py) | PASS (offline) | Stand-in board, list and card objects exercised counting, including empty lists and an empty board. Card text and list IDs stayed local. |
-| [zendesk_tools.py](zendesk_tools.py) | PASS (offline) | Checked the encoded article query, token authentication, HTML removal, invalid subdomain and missing username suffix. |
+| [calcom_tools.py](productivity/calcom_tools.py) | PASS (offline) | A 17:30 UTC December booking reached the model as 12:30 EST. Checked an empty schedule and an invalid event type. |
+| [github_tools.py](code_hosting/github_tools.py) | PASS (offline) | PyGithub returned seven fixture pull requests. The agent received five. Also checked the Enterprise API URL and a different repository. |
+| [gitlab_tools.py](code_hosting/gitlab_tools.py) | PASS (offline) | The sync and async requests included the encoded project path, opened state and a five-item page. The async client closed. |
+| [jira_tools.py](productivity/jira_tools.py) | PASS (offline) | The adapter used the supplied key and token credentials with a stand-in client. The model received the issue summary without the reporter or description. |
+| [linear_tools.py](productivity/linear_tools.py) | PASS (offline) | Captured a GraphQL query filtering priority at most two. The issue title reached the model. |
+| [redmine_tools.py](productivity/redmine_tools.py) | PASS (offline) | Tested token and password authentication, an invalid ID and 55 percent progress. The request omitted journals and the model received no author or description. |
+| [todoist_tools.py](productivity/todoist_tools.py) | PASS (offline) | The Todoist 4.0.1 client decoded dated and unscheduled tasks. Only title and scheduling information reached the Gemini request. |
+| [trello_tools.py](productivity/trello_tools.py) | PASS (offline) | Stand-in board, list and card objects exercised counting, including empty lists and an empty board. Card text and list IDs stayed local. |
+| [zendesk_tools.py](business/zendesk_tools.py) | PASS (offline) | Checked the encoded article query, token authentication, HTML removal, invalid subdomain and missing username suffix. |
 
 ---
 
@@ -532,10 +538,10 @@ Run each example from the repository root with `python cookbook/91_tools/<filena
 
 | Example | Status | Observation |
 | --- | --- | --- |
-| [openbb_tools.py](openbb_tools.py) | PASS (offline) | Checked the quote, symbol search, profile and full views through the real Agno toolkit with a synthetic OpenBB client. Neither environment had OpenBB or Polars installed. The live integration remains unverified. |
-| [yfinance_tools.py](yfinance_tools.py) | PASS (offline) | Checked all four views with fixture tickers. They exposed two, three, two and nine tools respectively. Each used the default session with no TLS override. |
-| [financial_datasets_tools.py](financial_datasets_tools.py) | PASS (offline) | Both modes sent one intercepted request with the API key header. Checked one AAPL income period and three MSFT balance sheets. Missing credentials and a simulated HTTP 402 stopped the example. |
-| [adanos_tools.py](adanos_tools.py) | PASS (offline) | Checked four requests with the same inclusive seven-day UTC window. One failed source left the other results available. Missing credentials and failure of all four sources stopped the run. |
+| [openbb_tools.py](finance/openbb_tools.py) | PASS (offline) | Checked the quote, symbol search, profile and full views through the real Agno toolkit with a synthetic OpenBB client. Neither environment had OpenBB or Polars installed. The live integration remains unverified. |
+| [yfinance_tools.py](finance/yfinance_tools.py) | PASS (offline) | Checked all four views with fixture tickers. They exposed two, three, two and nine tools respectively. Each used the default session with no TLS override. |
+| [financial_datasets_tools.py](finance/financial_datasets_tools.py) | PASS (offline) | Both modes sent one intercepted request with the API key header. Checked one AAPL income period and three MSFT balance sheets. Missing credentials and a simulated HTTP 402 stopped the example. |
+| [adanos_tools.py](finance/adanos_tools.py) | PASS (offline) | Checked four requests with the same inclusive seven-day UTC window. One failed source left the other results available. Missing credentials and failure of all four sources stopped the run. |
 
 ---
 
@@ -545,14 +551,14 @@ Run from the repository root with `python cookbook/91_tools/<filename>`. Both de
 
 | Example | Status | Observed result |
 | --- | --- | --- |
-| [calculator_tools.py](calculator_tools.py) | PASS | Basic, exclusion and full modes exposed four, five and eight operations respectively. Both calculation paths yielded 2,500. |
-| [file_tools.py](file_tools.py) | PASS | Compared three filters in fresh temporary projects. Read both CSVs, matched the package text only when visible and confirmed no save, replace or delete tool reached the agent. |
-| [duckdb_tools.py](duckdb_tools.py) | PASS | Ran the fixed aggregate in DuckDB twice. Both runs returned three films and a mean of 8.5. |
-| [pandas_tools.py](pandas_tools.py) | PASS | Created a real DataFrame twice. The model received per-row totals, including the largest sale of 31,980 cents. |
-| [sql_tools.py](sql_tools.py) | PASS | Created, inspected and disposed of two temporary SQLite databases. Only list, describe and sample tools were exposed. Both titles reached the next request. |
-| [custom_tools.py](custom_tools.py) | PASS | Checked all seven result types in sync and async runs. The set removed duplicate names and both generators assembled all three greetings. |
-| [custom_tool_events.py](custom_tool_events.py) | PASS | Observed Ada’s event before the streamed response. An unknown ID produced no event and stopped the example with a clear error. |
-| [tool_calls_accesing_agent.py](tool_calls_accesing_agent.py) | PASS | Verified three default item requests, a one-item override, a missing item and an HTTP 503. Only titles and discussion links reached the next request. The model schema omitted the injected agent. |
+| [calculator_tools.py](building_tools/calculator_tools.py) | PASS | Basic, exclusion and full modes exposed four, five and eight operations respectively. Both calculation paths yielded 2,500. |
+| [file_tools.py](files/file_tools.py) | PASS | Compared three filters in fresh temporary projects. Read both CSVs, matched the package text only when visible and confirmed no save, replace or delete tool reached the agent. |
+| [duckdb_tools.py](data_analysis/duckdb_tools.py) | PASS | Ran the fixed aggregate in DuckDB twice. Both runs returned three films and a mean of 8.5. |
+| [pandas_tools.py](data_analysis/pandas_tools.py) | PASS | Created a real DataFrame twice. The model received per-row totals, including the largest sale of 31,980 cents. |
+| [sql_tools.py](data_analysis/sql_tools.py) | PASS | Created, inspected and disposed of two temporary SQLite databases. Only list, describe and sample tools were exposed. Both titles reached the next request. |
+| [custom_tools.py](building_tools/custom_tools.py) | PASS | Checked all seven result types in sync and async runs. The set removed duplicate names and both generators assembled all three greetings. |
+| [custom_tool_events.py](building_tools/custom_tool_events.py) | PASS | Observed Ada’s event before the streamed response. An unknown ID produced no event and stopped the example with a clear error. |
+| [agent_dependencies.py](building_tools/agent_dependencies.py) | PASS | Verified three default item requests, a one-item override, a missing item and an HTTP 503. Only titles and discussion links reached the next request. The model schema omitted the injected agent. |
 
 ---
 
@@ -563,7 +569,7 @@ access blocked. Missing optional dependencies came from the local wheel cache.
 Unflagged commands printed usage without starting a service. Flagged commands
 with missing credentials stopped early. No live service was used.
 
-### [apify_tools.py](apify_tools.py)
+### [apify_tools.py](web_readers/apify_tools.py)
 
 **Status:** PASS with simulated Apify responses.
 
@@ -574,7 +580,7 @@ Checked web, page, places, trends and the two-Actor trip.
 calls, empty data and Actor errors stopped the example. Live schemas, billing
 and returned data are unverified.
 
-### [apify_tools_job_search.py](apify_tools_job_search.py)
+### [apify_tools_job_search.py](web_readers/apify_tools_job_search.py)
 
 **Status:** PASS with a simulated jobs Actor.
 
@@ -583,7 +589,7 @@ and returned data are unverified.
 **Result:** Requested job counts of 900, -3 and 2 became 10, 1 and 2. Only the
 selected fields reached the summary. Failed and missing jobs stopped the run.
 
-### [aws_ses_tools.py](aws_ses_tools.py)
+### [aws_ses_tools.py](messaging/aws_ses_tools.py)
 
 **Status:** PASS with simulated headlines and model responses.
 
@@ -593,7 +599,7 @@ selected fields reached the summary. Failed and missing jobs stopped the run.
 agent paused before sending. The email method and AWS transport received zero
 calls. Missing headlines, skipped tools and failed requests stopped the script.
 
-### [mem0_tools.py](mem0_tools.py)
+### [mem0_tools.py](knowledge/mem0_tools.py)
 
 **Status:** PASS for isolated writes with intercepted Mem0 Platform responses.
 
@@ -613,7 +619,7 @@ Both environments used OpenAI response fixtures and intercepted search SDK calls
 
 **Status:** PASS (offline, 25 December 2026)
 
-**Description:** Run `python cookbook/91_tools/arxiv_tools.py`. Search arXiv abstracts.
+**Description:** Run `python cookbook/91_tools/search/arxiv_tools.py`. Search arXiv abstracts.
 
 **Result:** The toolkit requested the supplied query and returned the fixture abstract. Only the metadata search function was offered.
 
@@ -623,7 +629,7 @@ Both environments used OpenAI response fixtures and intercepted search SDK calls
 
 **Status:** PASS (offline, 25 December 2026)
 
-**Description:** Run `python cookbook/91_tools/exa_tools.py`. Filter news sources with Exa.
+**Description:** Run `python cookbook/91_tools/search/exa_tools.py`. Filter news sources with Exa.
 
 **Result:** Both searches requested three news results. Only the default sent a domain list.
 
@@ -633,7 +639,7 @@ Both environments used OpenAI response fixtures and intercepted search SDK calls
 
 **Status:** PASS (offline, 25 December 2026)
 
-**Description:** Run `python cookbook/91_tools/websearch_tools.py`. Choose a web search backend.
+**Description:** Run `python cookbook/91_tools/search/websearch_tools.py`. Choose a web search backend.
 
 **Result:** The default, four explicit backends and the news mode requested three results from the selected tool.
 
@@ -643,7 +649,7 @@ Both environments used OpenAI response fixtures and intercepted search SDK calls
 
 **Status:** PASS (offline, 25 December 2026)
 
-**Description:** Run `python cookbook/91_tools/scavio_tools.py`. Select a Scavio provider.
+**Description:** Run `python cookbook/91_tools/search/scavio_tools.py`. Select a Scavio provider.
 
 **Result:** The agent received one search tool in each mode. Google and YouTube received the expected query.
 
@@ -653,7 +659,7 @@ Both environments used OpenAI response fixtures and intercepted search SDK calls
 
 **Status:** PASS (offline, 25 December 2026)
 
-**Description:** Run `python cookbook/91_tools/sofya_tools.py`. Search or extract with Sofya.
+**Description:** Run `python cookbook/91_tools/search/sofya_tools.py`. Search or extract with Sofya.
 
 **Result:** The default called the search endpoint. Extraction called the fetch endpoint and returned the fixture text.
 
@@ -663,7 +669,7 @@ Both environments used OpenAI response fixtures and intercepted search SDK calls
 
 **Status:** PASS (offline, 25 December 2026)
 
-**Description:** Run `python cookbook/91_tools/tavily_tools.py`. Search or extract with Tavily.
+**Description:** Run `python cookbook/91_tools/search/tavily_tools.py`. Search or extract with Tavily.
 
 **Result:** The default requested basic search. Basic and advanced extraction passed the target URL, depth and text back through the toolkit.
 
@@ -679,7 +685,7 @@ key or a skipped search. Live accounts and result quality remain unverified.
 
 **Status:** PASS (offline, 25 December 2026)
 
-**Description:** Run `python cookbook/91_tools/bravesearch_tools.py`. Use Brave’s web endpoint with a fixed language and result limit.
+**Description:** Run `python cookbook/91_tools/search/bravesearch_tools.py`. Use Brave’s web endpoint with a fixed language and result limit.
 
 **Result:** Checked the actual Brave client request for English and four results and parsed a fixture response.
 
@@ -689,7 +695,7 @@ key or a skipped search. Live accounts and result quality remain unverified.
 
 **Status:** PASS (offline, 25 December 2026)
 
-**Description:** Run `python cookbook/91_tools/perplexity_tools.py`. Compare an unrestricted query with recent reporting from selected news domains.
+**Description:** Run `python cookbook/91_tools/search/perplexity_tools.py`. Compare an unrestricted query with recent reporting from selected news domains.
 
 **Result:** Checked the default and filtered POST bodies. A second requested search hit the tool limit without another provider call.
 
@@ -699,7 +705,7 @@ key or a skipped search. Live accounts and result quality remain unverified.
 
 **Status:** PASS (offline, 25 December 2026)
 
-**Description:** Run `python cookbook/91_tools/serpapi_tools.py`. Find tutorials through Google or YouTube with one tool available per run.
+**Description:** Run `python cookbook/91_tools/search/serpapi_tools.py`. Find tutorials through Google or YouTube with one tool available per run.
 
 **Result:** Verified mutually exclusive Google and YouTube tools and their query arguments with SDK substitutes. The real SerpApi package was unavailable.
 
@@ -709,7 +715,7 @@ key or a skipped search. Live accounts and result quality remain unverified.
 
 **Status:** PASS (offline, 25 December 2026)
 
-**Description:** Run `python cookbook/91_tools/serper_tools.py`. Select one of web, news and scholarly search with SerperTools.
+**Description:** Run `python cookbook/91_tools/search/serper_tools.py`. Select one of web, news and scholarly search with SerperTools.
 
 **Result:** Verified each source exposed only the selected tool and sent a US query to its matching endpoint. No scraping tool was exposed.
 
@@ -719,7 +725,7 @@ key or a skipped search. Live accounts and result quality remain unverified.
 
 **Status:** PASS (offline, 25 December 2026)
 
-**Description:** Run `python cookbook/91_tools/youcom_tools.py`. Compare a web search with results from three news domains.
+**Description:** Run `python cookbook/91_tools/search/youcom_tools.py`. Compare a web search with results from three news domains.
 
 **Result:** The default omitted the domain restriction. The filtered request sent the three domains. The returned link reached the next model request.
 
@@ -733,7 +739,7 @@ Both development and demo ran in isolated directories. External requests were bl
 
 **Status:** PASS (offline, 25 December 2026)
 
-**Description:** Run `python cookbook/91_tools/google_bigquery_tools.py`. Use Gemini on Vertex AI to list tables and inspect one table’s column names.
+**Description:** Run `python cookbook/91_tools/databases/google_bigquery_tools.py`. Use Gemini on Vertex AI to list tables and inspect one table’s column names.
 
 **Result:** Verified metadata-only registration and the fully qualified table name. The BigQuery client closed on success, an empty catalog and a simulated service failure. Google SDK calls used fixtures.
 
@@ -743,7 +749,7 @@ Both development and demo ran in isolated directories. External requests were bl
 
 **Status:** PASS (offline, 25 December 2026)
 
-**Description:** Run `python cookbook/91_tools/neo4j_tools.py`. Use schema information to explain one relationship in a graph.
+**Description:** Run `python cookbook/91_tools/databases/neo4j_tools.py`. Use schema information to explain one relationship in a graph.
 
 **Result:** The driver checked connectivity, ran the schema procedure in the requested database and closed for nonempty, empty and failed lookups. No user-supplied Cypher tool was available.
 
@@ -753,17 +759,17 @@ Both development and demo ran in isolated directories. External requests were bl
 
 **Status:** PASS (offline, 25 December 2026)
 
-**Description:** Run `python cookbook/91_tools/visualization_tools.py`. Create a chart from four sample values without a model or API key.
+**Description:** Run `python cookbook/91_tools/data_analysis/visualization_tools.py`. Create a chart from four sample values without a model or API key.
 
 **Result:** Rendered two bar charts and a line chart in separate temporary folders with Matplotlib. Verified four data points and nonblank PNGs. A simulated save error exited with the cause.
 
 ---
 
-### googlecalendar_tools.py
+### upcoming_events.py
 
 **Status:** PASS (offline, 25 December 2026)
 
-**Description:** Run `python cookbook/91_tools/googlecalendar_tools.py`. List all-day and timed events with read-only access. Check that only titles and start times reach the model with `--summarize`.
+**Description:** Run `python cookbook/91_tools/google/calendar/upcoming_events.py`. List all-day and timed events with read-only access. Check that only titles and start times reach the model with `--summarize`.
 
 **Result:** Both environments used a simulated browser, Google API and streamed model responses. Verified empty results, errors, removal of temporary credentials and preservation of an existing token file. No live authorization or model calls.
 
@@ -777,7 +783,7 @@ Both development and demo environments ran 51 offline scenarios across these ele
 
 **Status:** PASS (offline, 25 December 2026)
 
-**Description:** Run `python cookbook/91_tools/bitbucket_tools.py`. Find open pull requests in one Bitbucket repository.
+**Description:** Run `python cookbook/91_tools/code_hosting/bitbucket_tools.py`. Find open pull requests in one Bitbucket repository.
 
 **Result:** Only the pull request list was exposed. The request used the configured workspace and repository with the OPEN state.
 
@@ -787,7 +793,7 @@ Both development and demo environments ran 51 offline scenarios across these ele
 
 **Status:** PASS (offline, 25 December 2026)
 
-**Description:** Run `python cookbook/91_tools/brandfetch_tools.py`. Compare a domain lookup with a company name search.
+**Description:** Run `python cookbook/91_tools/business/brandfetch_tools.py`. Compare a domain lookup with a company name search.
 
 **Result:** Both async modes passed. The domain used a bearer key, name search used the client ID, and both forwarded missing-brand results.
 
@@ -797,7 +803,7 @@ Both development and demo environments ran 51 offline scenarios across these ele
 
 **Status:** PASS (offline, 25 December 2026)
 
-**Description:** Run `python cookbook/91_tools/clickup_tools.py`. Find a place to review documentation without creating a task.
+**Description:** Run `python cookbook/91_tools/productivity/clickup_tools.py`. Find a place to review documentation without creating a task.
 
 **Result:** Only the workspace space list was requested. No task creation endpoint was exposed.
 
@@ -807,7 +813,7 @@ Both development and demo environments ran 51 offline scenarios across these ele
 
 **Status:** PASS (offline, 25 December 2026)
 
-**Description:** Run `python cookbook/91_tools/confluence_tools.py`. Count the Confluence spaces visible to your account.
+**Description:** Run `python cookbook/91_tools/productivity/confluence_tools.py`. Count the Confluence spaces visible to your account.
 
 **Result:** Read two pages of spaces and an empty result with a simulated Confluence service.
 
@@ -817,7 +823,7 @@ Both development and demo environments ran 51 offline scenarios across these ele
 
 **Status:** PASS (offline, 25 December 2026)
 
-**Description:** Run `python cookbook/91_tools/giphy_tools.py`. Search for one birthday GIF and print its link.
+**Description:** Run `python cookbook/91_tools/public_data/giphy_tools.py`. Search for one birthday GIF and print its link.
 
 **Result:** The request asked for one result. Verified a synthetic GIF URL and an empty search. No images were retrieved.
 
@@ -827,7 +833,7 @@ Both development and demo environments ran 51 offline scenarios across these ele
 
 **Status:** PASS (offline, 25 December 2026)
 
-**Description:** Run `python cookbook/91_tools/reddit_tools.py`. Summarize the top posts from a public subreddit.
+**Description:** Run `python cookbook/91_tools/public_data/reddit_tools.py`. Summarize the top posts from a public subreddit.
 
 **Result:** Verified the weekly filter and five-post request with a fixture and an empty subreddit.
 
@@ -837,7 +843,7 @@ Both development and demo environments ran 51 offline scenarios across these ele
 
 **Status:** PASS (offline, 25 December 2026)
 
-**Description:** Run `python cookbook/91_tools/slack_tools.py`. Find a public channel for a documentation question.
+**Description:** Run `python cookbook/91_tools/messaging/slack_tools.py`. Find a public channel for a documentation question.
 
 **Result:** Only the channel list was exposed. Checked two cursors, public channels and the empty result.
 
@@ -847,7 +853,7 @@ Both development and demo environments ran 51 offline scenarios across these ele
 
 **Status:** PASS (offline, 25 December 2026)
 
-**Description:** Run `python cookbook/91_tools/web_tools.py`. Check the destination of a known Python documentation link.
+**Description:** Run `python cookbook/91_tools/web_readers/web_tools.py`. Check the destination of a known Python documentation link.
 
 **Result:** Followed a simulated redirect and reported an unchanged destination separately.
 
@@ -857,7 +863,7 @@ Both development and demo environments ran 51 offline scenarios across these ele
 
 **Status:** PASS (offline, 25 December 2026)
 
-**Description:** Run `python cookbook/91_tools/plivo_tools.py`. Look up a number you control without sending a message or starting a call.
+**Description:** Run `python cookbook/91_tools/messaging/plivo_tools.py`. Look up a number you control without sending a message or starting a call.
 
 **Result:** Only the lookup received the sample number. Rejected a malformed input before contacting the fixture.
 
@@ -867,7 +873,7 @@ Both development and demo environments ran 51 offline scenarios across these ele
 
 **Status:** PASS (offline, 25 December 2026)
 
-**Description:** Run `python cookbook/91_tools/twilio_tools.py`. Count delivery statuses in up to ten recent Twilio messages.
+**Description:** Run `python cookbook/91_tools/messaging/twilio_tools.py`. Count delivery statuses in up to ten recent Twilio messages.
 
 **Result:** The simulated SDK returned three records. Output contained only status counts, with a separate empty state.
 
@@ -877,7 +883,7 @@ Both development and demo environments ran 51 offline scenarios across these ele
 
 **Status:** PASS (offline, 25 December 2026)
 
-**Description:** Run `python cookbook/91_tools/zoom_tools.py`. Read one page of scheduled Zoom meetings for a specific user.
+**Description:** Run `python cookbook/91_tools/productivity/zoom_tools.py`. Read one page of scheduled Zoom meetings for a specific user.
 
 **Result:** Authentication preceded the scheduled meeting request. Verified the user ID, first-page count, missing token and rejection of the me alias.
 
@@ -887,7 +893,7 @@ Both development and demo environments ran 51 offline scenarios across these ele
 
 **Status:** PASS (offline, 24 December 2026)
 
-**Description:** Run `python cookbook/91_tools/local_file_system_tools.py`. Write meeting notes and read them back.
+**Description:** Run `python cookbook/91_tools/files/local_file_system_tools.py`. Write meeting notes and read them back.
 
 **Result:** Two runs per mode in each environment used scripted responses and real files. UTF-8 text survived the round trip, `--write-only` hid the read tool and temporary files were removed. A missing write stopped the example.
 
@@ -897,7 +903,7 @@ Both development and demo environments ran 51 offline scenarios across these ele
 
 **Status:** PASS (offline, 24 December 2026)
 
-**Description:** Run `python cookbook/91_tools/file_generation_tools.py`. Generate a PDF in memory and optionally keep a copy with `--save`.
+**Description:** Run `python cookbook/91_tools/files/file_generation_tools.py`. Generate a PDF in memory and optionally keep a copy with `--save`.
 
 **Result:** Two runs per mode in each environment used scripted model responses and real ReportLab output. The PDF bytes matched the saved files in separate directories. The missing dependency and missing artifact paths stopped with a message. Development used the demo ReportLab package.
 
@@ -911,7 +917,7 @@ In development and demo, the examples used real Agno toolkits with simulated ser
 
 **Status:** PASS (offline, 24 December 2026)
 
-**Description:** Run `python cookbook/91_tools/duckduckgo_tools.py`. Find the official Python tutorial with three DuckDuckGo results.
+**Description:** Run `python cookbook/91_tools/search/duckduckgo_tools.py`. Find the official Python tutorial with three DuckDuckGo results.
 
 **Result:** The web search kept the three-result limit even when asked for more.
 
@@ -921,7 +927,7 @@ In development and demo, the examples used real Agno toolkits with simulated ser
 
 **Status:** PASS (offline, 24 December 2026)
 
-**Description:** Run `python cookbook/91_tools/duckduckgo_tools_advanced.py`. Search UK news from the past week for rail projects.
+**Description:** Run `python cookbook/91_tools/search/duckduckgo_tools_advanced.py`. Search UK news from the past week for rail projects.
 
 **Result:** The news request used the UK region and weekly window and kept its four-result limit.
 
@@ -931,7 +937,7 @@ In development and demo, the examples used real Agno toolkits with simulated ser
 
 **Status:** PASS (offline, 24 December 2026)
 
-**Description:** Run `python cookbook/91_tools/linkup_tools.py`. Collect sources about swimming in the Seine.
+**Description:** Run `python cookbook/91_tools/search/linkup_tools.py`. Collect sources about swimming in the Seine.
 
 **Result:** The Linkup adapter received the key, standard depth and searchResults option. The Linkup SDK was simulated.
 
@@ -941,7 +947,7 @@ In development and demo, the examples used real Agno toolkits with simulated ser
 
 **Status:** PASS (offline, 24 December 2026)
 
-**Description:** Run `python cookbook/91_tools/searchapi_tools.py`. Compare a web guide with a YouTube tutorial on the same topic.
+**Description:** Run `python cookbook/91_tools/search/searchapi_tools.py`. Compare a web guide with a YouTube tutorial on the same topic.
 
 **Result:** The default used Google. With `--video` the YouTube tool returned three of five results. A request error reached the second model call.
 
@@ -951,7 +957,7 @@ In development and demo, the examples used real Agno toolkits with simulated ser
 
 **Status:** PASS (offline, 24 December 2026)
 
-**Description:** Run `python cookbook/91_tools/seltz_tools.py`. Compare museum opening hours using Seltz results.
+**Description:** Run `python cookbook/91_tools/search/seltz_tools.py`. Compare museum opening hours using Seltz results.
 
 **Result:** The Seltz request asked for five results. The model received the parsed document.
 
@@ -961,7 +967,7 @@ In development and demo, the examples used real Agno toolkits with simulated ser
 
 **Status:** PASS (offline, 24 December 2026)
 
-**Description:** Run `python cookbook/91_tools/valyu_tools.py`. Find research on attention or look inside a single paper.
+**Description:** Run `python cookbook/91_tools/search/valyu_tools.py`. Find research on attention or look inside a single paper.
 
 **Result:** Verified academic source filters and `--paper` with a single arXiv URL.
 
@@ -971,7 +977,7 @@ In development and demo, the examples used real Agno toolkits with simulated ser
 
 **Status:** PASS (offline, 24 December 2026)
 
-**Description:** Run `python cookbook/91_tools/agentql_tools.py`. Read the visible text on a sample page in Chromium.
+**Description:** Run `python cookbook/91_tools/web_readers/agentql_tools.py`. Read the visible text on a sample page in Chromium.
 
 **Result:** A simulated browser visited the requested page. The adapter extracted text and handled a navigation failure.
 
@@ -981,7 +987,7 @@ In development and demo, the examples used real Agno toolkits with simulated ser
 
 **Status:** PASS (offline, 24 December 2026)
 
-**Description:** Run `python cookbook/91_tools/brightdata_tools.py`. Fetch a single page as Markdown through a Bright Data Web Unlocker zone.
+**Description:** Run `python cookbook/91_tools/web_readers/brightdata_tools.py`. Fetch a single page as Markdown through a Bright Data Web Unlocker zone.
 
 **Result:** The request used the Markdown format and the default Web Unlocker zone. Only the Markdown tool was exposed.
 
@@ -991,7 +997,7 @@ In development and demo, the examples used real Agno toolkits with simulated ser
 
 **Status:** PASS (offline, 24 December 2026)
 
-**Description:** Run `python cookbook/91_tools/crawl4ai_tools.py`. Compare how much of a page reaches the model at two character limits.
+**Description:** Run `python cookbook/91_tools/web_readers/crawl4ai_tools.py`. Compare how much of a page reaches the model at two character limits.
 
 **Result:** A simulated crawler returned a real Crawl4AI result with nested Markdown. The adapter selected raw text and applied the 5,000 and 1,000 character limits. Also verified a failed request.
 
@@ -1001,7 +1007,7 @@ In development and demo, the examples used real Agno toolkits with simulated ser
 
 **Status:** PASS (offline, 24 December 2026)
 
-**Description:** Run `python cookbook/91_tools/firecrawl_tools.py`. Scrape a single page or opt in to a small crawl.
+**Description:** Run `python cookbook/91_tools/web_readers/firecrawl_tools.py`. Scrape a single page or opt in to a small crawl.
 
 **Result:** The default scraped a single page. With `--crawl` the fixture received a two-page limit.
 
@@ -1011,7 +1017,7 @@ In development and demo, the examples used real Agno toolkits with simulated ser
 
 **Status:** PASS (offline, 24 December 2026)
 
-**Description:** Run `python cookbook/91_tools/scrapegraph_tools.py`. Read the same heading from structured data, Markdown or HTML.
+**Description:** Run `python cookbook/91_tools/web_readers/scrapegraph_tools.py`. Read the same heading from structured data, Markdown or HTML.
 
 **Result:** Fields, Markdown and HTML exposed one tool each. The fields tool also reported a simulated failure.
 
@@ -1021,7 +1027,7 @@ In development and demo, the examples used real Agno toolkits with simulated ser
 
 **Status:** PASS (offline, 24 December 2026)
 
-**Description:** Run `python cookbook/91_tools/trafilatura_tools.py`. Compare clean article text with an extraction that includes metadata.
+**Description:** Run `python cookbook/91_tools/web_readers/trafilatura_tools.py`. Compare clean article text with an extraction that includes metadata.
 
 **Result:** The real parser processed local HTML. The `--metadata` run included the author and the text run omitted it.
 
@@ -1031,7 +1037,7 @@ In development and demo, the examples used real Agno toolkits with simulated ser
 
 **Status:** PASS (offline, 24 December 2026)
 
-**Description:** Run `python cookbook/91_tools/scheduler_tools.py`. Identify a paused routine with `list_schedules`.
+**Description:** Run `python cookbook/91_tools/productivity/scheduler_tools.py`. Identify a paused routine with `list_schedules`.
 
 **Result:** Two runs in development and two in demo read the disabled Friday recap from separate temporary databases. Only the list tool was exposed to the scripted model. No live OpenAI request or scheduled dispatch.
 
@@ -1045,7 +1051,7 @@ Each example imported without credentials and ran twice per scenario in both env
 
 **Status:** PASS (offline with a Tweepy stand-in)
 
-**Description:** Run `.venvs/demo/bin/python cookbook/91_tools/x_tools.py` to look up a public X profile. The optional `--home` sends timeline posts to the model.
+**Description:** Run `.venvs/demo/bin/python cookbook/91_tools/public_data/x_tools.py` to look up a public X profile. The optional `--home` sends timeline posts to the model.
 
 **Result:** Missing credentials stopped the script before a model call. Only the requested lookup was exposed. The profile returned a sample count of 174. The timeline requested five posts and returned the fixture text. Tweepy was unavailable. Client compatibility, authorization and live responses are unverified.
 
@@ -1055,7 +1061,7 @@ Each example imported without credentials and ran twice per scenario in both env
 
 **Status:** PASS (offline with notion-client 3.1.0)
 
-**Description:** Run `.venvs/demo/bin/python cookbook/91_tools/notion_tools.py` to search the travel tag. The optional `--add-sample` creates and extends a page.
+**Description:** Run `.venvs/demo/bin/python cookbook/91_tools/productivity/notion_tools.py` to search the travel tag. The optional `--add-sample` creates and extends a page.
 
 **Result:** The default sent only a query. HTTP fixtures covered a matching title, empty results and denied access. The optional path sent create, append to the returned page ID and search in order. Create and append errors each stopped later steps. Requests used the 2022-06-28 API. Workspace permissions and live API compatibility are unverified.
 
@@ -1069,7 +1075,7 @@ Imported without API keys and ran the following examples twice in both environme
 
 **Status:** PASS (offline)
 
-**Description:** Use a Python function as a tool. Run `.venvs/demo/bin/python cookbook/91_tools/python_function_as_tool.py`.
+**Description:** Use a Python function as a tool. Run `.venvs/demo/bin/python cookbook/91_tools/building_tools/python_function_as_tool.py`.
 
 **Result:** The tool skipped a missing story, included the other two titles and discussion links, and sent the result to the model.
 
@@ -1079,7 +1085,7 @@ Imported without API keys and ran the following examples twice in both environme
 
 **Status:** PASS (offline)
 
-**Description:** Use the Hacker News toolkit. Run `.venvs/demo/bin/python cookbook/91_tools/hackernews_tools.py`.
+**Description:** Use the Hacker News toolkit. Run `.venvs/demo/bin/python cookbook/91_tools/public_data/hackernews_tools.py`.
 
 **Result:** Only the stories function appeared on the request. Two fixture titles reached the model and a missing story was skipped.
 
@@ -1093,7 +1099,7 @@ Ran both environments with scripted responses and placeholder bytes. Each path r
 
 **Status:** PASS (offline)
 
-**Description:** Choose a Smallest voice for a greeting. Run `.venvs/demo/bin/python cookbook/91_tools/smallest_tools.py` from the repository root.
+**Description:** Choose a Smallest voice for a greeting. Run `.venvs/demo/bin/python cookbook/91_tools/speech/smallest_tools.py` from the repository root.
 
 **Result:** The catalog path used no model. The agent path passed the selected voice to the Pro endpoint and saved the exact test bytes. Both paths stopped on simulated HTTP errors.
 
@@ -1132,7 +1138,7 @@ provider requests were sent.
 
 **Status:** PASS
 
-**Description:** Ran `cookbook/91_tools/direct_invocation.py` without a model or provider key.
+**Description:** Ran `cookbook/91_tools/building_tools/direct_invocation.py` without a model or provider key.
 
 **Result:** Both calls to the decorated function printed the London forecast. Both toolkit implementations returned the same temperature dictionary.
 
@@ -1205,7 +1211,7 @@ those require service and model credentials.
 
 **Description:** Added three new examples (6-8) to the existing FileTools cookbook demonstrating the `exclude_patterns` parameter from PR #7618. Example 6 uses the default exclusion list (hides `.venv`, `.git`, `__pycache__`, etc.); Example 7 subtracts `.venv` from `DEFAULT_EXCLUDE_PATTERNS` so the agent can inspect installed packages while still filtering noise; Example 8 uses `exclude_patterns=[]` for full visibility. A `setup_exclusion_sandbox()` helper creates a deterministic fixture (real source + stub `.venv/lib/python3.12/site-packages/requests/` + `.git/HEAD`) so Examples 6-8 are reproducible. New examples use `model=OpenAIResponses(id="gpt-5.4")` per project convention.
 
-**Result:** Ran the three new agents end-to-end with `PYTHONPATH=/Users/coolm/Developer/agno-pr-7618/libs/agno timeout 120 .venvs/demo/bin/python cookbook/91_tools/file_tools.py` (PYTHONPATH needed because the demo venv's editable install resolves to main, but the PR's new `DEFAULT_EXCLUDE_PATTERNS` export lives on the PR branch). Default agent returned only `README.md` and `main.py`; the `.venv`-allowed agent read `__version__ = '2.31.0'` from `.venv/lib/python3.12/site-packages/requests/__init__.py`; the no-exclusions agent listed `.git/HEAD` and every `.venv` file. Module import also verified under importlib — all three agents wire up with the expected `exclude_patterns` lengths (47, 46, 0).
+**Result:** Ran the three new agents end-to-end with `PYTHONPATH=/Users/coolm/Developer/agno-pr-7618/libs/agno timeout 120 .venvs/demo/bin/python cookbook/91_tools/files/file_tools.py` (PYTHONPATH needed because the demo venv's editable install resolves to main, but the PR's new `DEFAULT_EXCLUDE_PATTERNS` export lives on the PR branch). Default agent returned only `README.md` and `main.py`; the `.venv`-allowed agent read `__version__ = '2.31.0'` from `.venv/lib/python3.12/site-packages/requests/__init__.py`; the no-exclusions agent listed `.git/HEAD` and every `.venv` file. Module import also verified under importlib — all three agents wire up with the expected `exclude_patterns` lengths (47, 46, 0).
 
 ---
 
@@ -1337,7 +1343,7 @@ those require service and model credentials.
 
 **Status:** PASS (offline, 2026-12-24)
 
-**Description:** Ran `cookbook/91_tools/moviepy_video_tools.py` twice in each environment with MoviePy 2.2.1 from the local cache and FFmpeg. Compared the supplied MP4 and a copy with spaces in the filename with each output.
+**Description:** Ran `cookbook/91_tools/media/moviepy_video_tools.py` twice in each environment with MoviePy 2.2.1 from the local cache and FFmpeg. Compared the supplied MP4 and a copy with spaces in the filename with each output.
 
 **Result:** Imports made no calls. Each run preserved the input, saved a distinct file with audio, and changed the bottom of the frame during the cue. Checked built-in cues and a UTF-8 SRT file. Missing input, untimed text, reversed times and nonfinite times produced no output.
 
@@ -1347,7 +1353,7 @@ those require service and model credentials.
 
 **Status:** PASS (offline, 2026-12-24)
 
-**Description:** Ran `cookbook/91_tools/async_generator_tool_with_pydantic_args.py` in development and demo with scripted model responses. Search a local book list using a Pydantic input and a custom progress event.
+**Description:** Ran `cookbook/91_tools/building_tools/async_generator_tool_with_pydantic_args.py` in development and demo with scripted model responses. Search a local book list using a Pydantic input and a custom progress event.
 
 **Result:** Both generators emitted a progress event. The ordinary coroutine skipped it. All three returned only the two matching titles.
 
@@ -1367,7 +1373,7 @@ and provider availability remain unverified.
 
 **Status:** PASS (offline, 2026-12-25)
 
-**Description:** Ran `cookbook/91_tools/baidusearch_tools.py` with controlled inputs.
+**Description:** Ran `cookbook/91_tools/search/baidusearch_tools.py` with controlled inputs.
 
 **Result:** Two calls forwarded distinct Chinese and English keywords, each with a five-result limit.
 
@@ -1377,7 +1383,7 @@ and provider availability remain unverified.
 
 **Status:** PASS (offline, 2026-12-25)
 
-**Description:** Ran `cookbook/91_tools/llms_txt_tools.py` with controlled inputs.
+**Description:** Ran `cookbook/91_tools/knowledge/llms_txt_tools.py` with controlled inputs.
 
 **Result:** The agent requested the index, then a single linked guide on the allowed host.
 
@@ -1387,7 +1393,7 @@ and provider availability remain unverified.
 
 **Status:** PASS (offline, 2026-12-25)
 
-**Description:** Ran `cookbook/91_tools/llms_txt_tools_knowledge.py` with controlled inputs.
+**Description:** Ran `cookbook/91_tools/knowledge/llms_txt_tools_knowledge.py` with controlled inputs.
 
 **Result:** Only the index and three eligible pages were requested. Retrieval returned indexed text. An empty index stopped the run.
 
@@ -1397,7 +1403,7 @@ and provider availability remain unverified.
 
 **Status:** PASS (offline, 2026-12-25)
 
-**Description:** Ran `cookbook/91_tools/oxylabs_tools.py` with controlled inputs.
+**Description:** Ran `cookbook/91_tools/web_readers/oxylabs_tools.py` with controlled inputs.
 
 **Result:** The selected operation ran in each of four modes. Page mode requested Markdown. Missing products, empty pages and a missing second market stopped the run.
 
@@ -1407,7 +1413,7 @@ and provider availability remain unverified.
 
 **Status:** PASS (offline, 2026-12-25)
 
-**Description:** Ran `cookbook/91_tools/pubmed_tools.py` with controlled inputs.
+**Description:** Ran `cookbook/91_tools/search/pubmed_tools.py` with controlled inputs.
 
 **Result:** Parsed NCBI search and article XML. Only the expanded response included the PMID link.
 
@@ -1417,7 +1423,7 @@ and provider availability remain unverified.
 
 **Status:** PASS (offline, 2026-12-25)
 
-**Description:** Ran `cookbook/91_tools/spider_tools.py` with controlled inputs.
+**Description:** Ran `cookbook/91_tools/web_readers/spider_tools.py` with controlled inputs.
 
 **Result:** Only the second mode scraped a page. Neither mode crawled, and a skipped read stopped the run.
 
@@ -1427,7 +1433,7 @@ and provider availability remain unverified.
 
 **Status:** PASS (offline, 2026-12-25)
 
-**Description:** Ran `cookbook/91_tools/website_tools.py` with controlled inputs.
+**Description:** Ran `cookbook/91_tools/knowledge/website_tools.py` with controlled inputs.
 
 **Result:** The no-argument tool fetched the fixed guide and forwarded extracted text to the agent.
 
@@ -1437,7 +1443,7 @@ and provider availability remain unverified.
 
 **Status:** PASS (offline, 2026-12-25)
 
-**Description:** Ran `cookbook/91_tools/website_tools_knowledge.py` with controlled inputs.
+**Description:** Ran `cookbook/91_tools/knowledge/website_tools_knowledge.py` with controlled inputs.
 
 **Result:** Retrieved passages with and without an extra local PDF. A missing file and empty web content stopped the run.
 
@@ -1447,7 +1453,7 @@ and provider availability remain unverified.
 
 **Status:** PASS (offline, 2026-12-25)
 
-**Description:** Ran `cookbook/91_tools/wikipedia_tools.py` with controlled inputs.
+**Description:** Ran `cookbook/91_tools/web_readers/wikipedia_tools.py` with controlled inputs.
 
 **Result:** Direct lookup and indexed retrieval both returned the fixture summary. Indexed mode stored chunks in memory.
 
@@ -1457,7 +1463,7 @@ and provider availability remain unverified.
 
 **Status:** PASS (offline, 2026-12-25)
 
-**Description:** Ran `cookbook/91_tools/serply_tools.py` with controlled inputs.
+**Description:** Ran `cookbook/91_tools/search/serply_tools.py` with controlled inputs.
 
 **Result:** The selected endpoint received a three-result limit in all three modes. Provider error data stopped the run.
 
@@ -1467,7 +1473,7 @@ and provider availability remain unverified.
 
 **Status:** PASS (offline, 2026-12-25)
 
-**Description:** Ran `cookbook/91_tools/tavily_tools_advanced.py` with controlled inputs.
+**Description:** Ran `cookbook/91_tools/search/tavily_tools_advanced.py` with controlled inputs.
 
 **Result:** The research request forwarded domain, country and monthly filters. News mode used a separate three-day window.
 
@@ -1477,7 +1483,7 @@ and provider availability remain unverified.
 
 **Status:** PASS (offline, 2026-12-25)
 
-**Description:** Ran `cookbook/91_tools/websearch_tools_advanced.py` with controlled inputs.
+**Description:** Ran `cookbook/91_tools/search/websearch_tools_advanced.py` with controlled inputs.
 
 **Result:** Verified request arguments for seven text backends and news. Empty results and incompatible news flags stopped the run.
 
@@ -1487,7 +1493,7 @@ and provider availability remain unverified.
 
 **Status:** PASS (offline, 2026-12-25)
 
-**Description:** Ran `cookbook/91_tools/anakin_tools.py` with controlled inputs.
+**Description:** Ran `cookbook/91_tools/web_readers/anakin_tools.py` with controlled inputs.
 
 **Result:** Search completed directly. Map and scrape submitted jobs and polled their IDs.
 

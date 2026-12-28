@@ -5,11 +5,12 @@ import json
 from os import environ
 
 from agno.agent import Agent
-from agno.tools.notion import NotionTools
-from notion_client import Client
 
 
 def add_sample() -> None:
+    from agno.tools.notion import NotionTools
+    from notion_client import Client
+
     # Match the single-source database API used by the search tool.
     writer = NotionTools(enable_search_pages=False)
     with Client(auth=environ["NOTION_API_KEY"], notion_version="2022-06-28") as client:
@@ -44,6 +45,8 @@ if __name__ == "__main__":
         help="Create a new travel page and append one paragraph before searching.",
     )
     args = parser.parse_args()
+    from agno.tools.notion import NotionTools
+
     if args.add_sample:
         add_sample()
 

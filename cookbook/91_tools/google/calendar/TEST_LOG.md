@@ -1,5 +1,11 @@
 # Test Log
 
+## 28 December 2026 · Catalog paths
+
+**PASS** Imported the following scripts with network access blocked and API keys unset in development and demo Python. Checked the guide links and command paths. No live services were tested.
+
+[upcoming_events.py](upcoming_events.py).
+
 ## Calendar examples
 
 Ran each command in development and demo with isolated data and network access blocked. Scripted OpenAI responses and synthetic Google SDK results exercised the real Agno code. The development environment used the optional Google packages from demo. All imports were quiet and required no credentials. Checked the default, declined and confirmed cases for each write mode. Only confirmed runs issued simulated write requests. No real authorization, external calls or account changes.

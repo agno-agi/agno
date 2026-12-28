@@ -1,6 +1,6 @@
 # Google Calendar
 
-Follow the [Google setup](../README.md#setup) with a test account. The event creator defaults to local preview. The scheduler checks Calendar. Only the briefing needs OpenAI.
+Follow the [Google setup](../README.md#setup) with a test account. The event creator defaults to local preview. The scheduler checks Calendar. The briefing needs OpenAI. The [upcoming events](upcoming_events.py) example prints up to five events locally unless you add `--summarize`.
 Creating an event requires both the flag and a confirmation. Use the same account for each consent prompt. Created events persist. Only share permitted data with OpenAI and set `OPENAI_API_KEY` for model calls, which can incur charges.
 
 | Example | What to try |
@@ -12,5 +12,6 @@ Creating an event requires both the flag and a confirmation. Use the same accoun
 Run from the repository root after setting any variables listed above.
 
 ```bash
+python cookbook/91_tools/google/calendar/upcoming_events.py
 python cookbook/91_tools/google/calendar/event_creator.py
 ```

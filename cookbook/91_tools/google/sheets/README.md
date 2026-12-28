@@ -13,3 +13,16 @@ Run from the repository root after setting any variables listed above.
 ```bash
 python cookbook/91_tools/google/sheets/sales_pipeline.py
 ```
+
+## Connect a test account
+
+Review permissions before connecting to a service. Examples using OpenAI need `OPENAI_API_KEY` and send tool results to the model. Model calls can incur charges.
+
+### [Google Sheets Tools](class_sample.py)
+
+Count majors in ten rows of a sample spreadsheet. Enable the Sheets API. Use `GOOGLE_SERVICE_ACCOUNT_FILE` or an OAuth client file named `~/.agno-google/credentials.json`. Interactive consent can cache `sheets-token.json` there. Keep both files private. The sample ID is the part of the URL between `/d/` and the next slash. Column E holds majors. Compare the counts with `Class Data!E1:E11`, then switch to column D and ask about home states.
+
+```bash
+uv pip install agno openai google-api-python-client google-auth-httplib2 google-auth-oauthlib
+python cookbook/91_tools/google/sheets/class_sample.py
+```

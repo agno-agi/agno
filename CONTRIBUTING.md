@@ -144,8 +144,8 @@ Make sure all tests pass before submitting your pull request. If you add new fea
    - Make sure to register all functions in your class via a flag.
    - Checkout the [`agno/tools/youtube.py`](https://github.com/agno-agi/agno/blob/main/libs/agno/agno/tools/youtube.py) file for an example.
    - If your tool requires an API key, checkout the [`agno/tools/serpapi.py`](https://github.com/agno-agi/agno/blob/main/libs/agno/agno/tools/serpapi.py) as well.
-4. Add a recipe for using your Tool under `cookbook/91_tools/<your_tool>`.
-   - Checkout [`agno/cookbook/91_tools/youtube_tools.py`](https://github.com/agno-agi/agno/blob/main/cookbook/91_tools/youtube_tools.py) for an example.
+4. Add a recipe for using your Tool under `cookbook/91_tools/<section>/<your_tool>.py`.
+   - See the [YouTube example](cookbook/91_tools/public_data/youtube_tools.py).
 5. Important: Format and validate your code by running `./scripts/format.sh` and `./scripts/validate.sh`.
 6. Submit a pull request.
 

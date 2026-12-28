@@ -1,17 +1,25 @@
 # Finance Tools - Test Log
 
+## 28 December 2026 · Catalog paths
+
+**PASS** Imported the following scripts with network access blocked and API keys unset in development and demo Python. Checked the guide links and command paths. No live services were tested.
+
+[adanos_tools.py](adanos_tools.py), [analyst_mode.py](analyst_mode.py), [async_snapshots.py](async_snapshots.py), [custom_provider.py](custom_provider.py), [evm_tools.py](evm_tools.py), [financial_datasets.py](financial_datasets.py), [financial_datasets_tools.py](financial_datasets_tools.py), [market_brief.py](market_brief.py), [multiple_tools.py](multiple_tools.py), [openbb_tools.py](openbb_tools.py), [swap_provider.py](swap_provider.py), [yfinance_tools.py](yfinance_tools.py).
+
+[custom_provider.py](custom_provider.py) returned both fictional quotes and changes of +1.15 and -1.60.
+
 ## 25 December 2026 · Offline market data checks
 
 Run each example from the repository root with `python cookbook/91_tools/finance/<filename>`. Both development and demo passed cold imports without credentials or files in the working directory. Tests used synthetic market data, dummy keys and blocked network access. All agent runs surfaced a simulated OpenAI error and a skipped lookup in separate checks. Yahoo Finance used synthetic ticker objects and Financial Datasets used intercepted HTTP requests. Live provider access, billing, real responses and model answers remain unverified.
 
 | Example | Status | Observation |
 | --- | --- | --- |
-| [01_market_brief.py](01_market_brief.py) | PASS (offline) | The default set offered seven Yahoo tools. A sample quote and headline reached the model. An injected quote failure stopped the run. |
-| [02_financial_datasets.py](02_financial_datasets.py) | PASS (offline) | Verified nine registered functions, the quarterly request and the normalized income statement. Missing credentials and a simulated HTTP 402 stopped the example. |
-| [03_swap_provider.py](03_swap_provider.py) | PASS (offline) | Both runs used the same two tools. The default made no Financial Datasets request even with a key. The comparison returned two distinct quotes and P/E values. A missing key stopped both runs before any request. |
-| [04_analyst_mode.py](04_analyst_mode.py) | PASS (offline) | Eleven tools were available. The fixture returned four income periods, an insider transaction, an earnings date and an 8-K link. |
-| [05_async.py](05_async.py) | PASS (offline) | Three initial requests overlapped. The Yahoo calls used worker threads and the three follow-up chains kept the tickers separate. |
-| [06_custom_provider.py](06_custom_provider.py) | PASS (offline) | Ran twice without credentials or requests. Checked two tools, both prices, symbol search and an unknown symbol. The optional summary used the fictional table. |
+| [market_brief.py](market_brief.py) | PASS (offline) | The default set offered seven Yahoo tools. A sample quote and headline reached the model. An injected quote failure stopped the run. |
+| [financial_datasets.py](financial_datasets.py) | PASS (offline) | Verified nine registered functions, the quarterly request and the normalized income statement. Missing credentials and a simulated HTTP 402 stopped the example. |
+| [swap_provider.py](swap_provider.py) | PASS (offline) | Both runs used the same two tools. The default made no Financial Datasets request even with a key. The comparison returned two distinct quotes and P/E values. A missing key stopped both runs before any request. |
+| [analyst_mode.py](analyst_mode.py) | PASS (offline) | Eleven tools were available. The fixture returned four income periods, an insider transaction, an earnings date and an 8-K link. |
+| [async_snapshots.py](async_snapshots.py) | PASS (offline) | Three initial requests overlapped. The Yahoo calls used worker threads and the three follow-up chains kept the tickers separate. |
+| [custom_provider.py](custom_provider.py) | PASS (offline) | Ran twice without credentials or requests. Checked two tools, both prices, symbol search and an unknown symbol. The optional summary used the fictional table. |
 
 ---
 
@@ -19,7 +27,7 @@ Run each example from the repository root with `python cookbook/91_tools/finance
 
 Environment: `.venvs/demo` (yfinance 1.6.0), `openai:gpt-5.6`, no `FINANCIAL_DATASETS_API_KEY` available.
 
-### 01_market_brief.py
+### market_brief.py
 
 **Status:** PASS
 
@@ -29,7 +37,7 @@ Environment: `.venvs/demo` (yfinance 1.6.0), `openai:gpt-5.6`, no `FINANCIAL_DAT
 
 ---
 
-### 02_financial_datasets.py
+### financial_datasets.py
 
 **Status:** PASS (live)
 
@@ -39,7 +47,7 @@ Environment: `.venvs/demo` (yfinance 1.6.0), `openai:gpt-5.6`, no `FINANCIAL_DAT
 
 ---
 
-### 03_swap_provider.py
+### swap_provider.py
 
 **Status:** PASS (yfinance branch)
 
@@ -49,7 +57,7 @@ Environment: `.venvs/demo` (yfinance 1.6.0), `openai:gpt-5.6`, no `FINANCIAL_DAT
 
 ---
 
-### 04_analyst_mode.py
+### analyst_mode.py
 
 **Status:** PASS
 
@@ -59,7 +67,7 @@ Environment: `.venvs/demo` (yfinance 1.6.0), `openai:gpt-5.6`, no `FINANCIAL_DAT
 
 ---
 
-### 05_async.py
+### async_snapshots.py
 
 **Status:** PASS
 
@@ -69,7 +77,7 @@ Environment: `.venvs/demo` (yfinance 1.6.0), `openai:gpt-5.6`, no `FINANCIAL_DAT
 
 ---
 
-### 06_custom_provider.py
+### custom_provider.py
 
 **Status:** PASS
 

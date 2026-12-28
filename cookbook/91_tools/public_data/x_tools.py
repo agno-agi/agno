@@ -4,7 +4,6 @@ import argparse
 from os import getenv
 
 from agno.agent import Agent
-from agno.tools.x import XTools
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
@@ -36,6 +35,8 @@ if __name__ == "__main__":
     missing = [name for name in required if not getenv(name)]
     if missing:
         parser.error("Set " + ", ".join(missing))
+
+    from agno.tools.x import XTools
 
     agent = Agent(
         model="openai:gpt-6.1-terra",
