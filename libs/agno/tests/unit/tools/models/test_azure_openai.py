@@ -73,7 +73,7 @@ def test_initialization_with_env_vars():
         assert tools.azure_endpoint == "https://env-endpoint.openai.azure.com/"
         assert tools.api_version == "2023-07-01-preview"
         assert tools.image_deployment == "env-deployment"
-        assert tools.image_model == "dall-e-3"  # Default value
+        assert tools.image_model == "gpt-image-1"  # Default value
 
 
 def test_tools_registration(azure_openai_tools):
@@ -107,7 +107,7 @@ def test_generate_image_success(mock_post, azure_openai_tools, mock_agent):
     assert kwargs["headers"]["api-key"] == "test_api_key"
 
     # Check the enforced parameters in the JSON payload
-    assert kwargs["json"]["model"] == "dall-e-3"
+    assert kwargs["json"]["model"] == "gpt-image-1"
     assert kwargs["json"]["size"] == "1024x1024"
     assert kwargs["json"]["style"] == "vivid"  # Default value
     assert kwargs["json"]["quality"] == "standard"  # Default value
@@ -150,7 +150,7 @@ def test_generate_image_with_custom_parameters(mock_post, azure_openai_tools, mo
 
     # Verify all parameters are correctly passed
     assert kwargs["json"]["prompt"] == "A test prompt"
-    assert kwargs["json"]["model"] == "dall-e-3"
+    assert kwargs["json"]["model"] == "gpt-image-1"
     assert kwargs["json"]["quality"] == "standard"
     assert kwargs["json"]["style"] == "vivid"
     assert kwargs["json"]["size"] == "1792x1024"
@@ -204,9 +204,29 @@ def test_invalid_parameters(azure_openai_tools, mock_agent):
         args, kwargs = mock_post.call_args
         assert kwargs["json"]["prompt"] == "A test prompt for size"
         assert kwargs["json"]["size"] == "1024x1024"
-        assert kwargs["json"]["model"] == "dall-e-3"  # Default model
+        assert kwargs["json"]["model"] == "gpt-image-1"  # Default model
 
         # Verify that it returns a ToolResult
         assert isinstance(result, ToolResult)
         assert result.images is not None
         assert len(result.images) == 1
+
+
+
+def test_gpt_image_models_supported_and_default():
+    tools = AzureOpenAITools(
+        api_key="test-key",
+        azure_endpoint="https://example.openai.azure.com",
+        image_deployment="img-dep",
+    )
+    assert tools.image_model == "gpt-image-1"
+    assert "generate_image" in tools.functions
+
+    for model_name in ("gpt-image-1", "gpt-image-1-mini", "gpt-image-1.5"):
+        t = AzureOpenAITools(
+            api_key="test-key",
+            azure_endpoint="https://example.openai.azure.com",
+            image_deployment="img-dep",
+            image_model=model_name,
+        )
+        assert "generate_image" in t.functions

@@ -19,7 +19,7 @@ class AzureOpenAITools(Toolkit):
     """
 
     # Define valid parameter options as class constants
-    VALID_MODELS = ["dall-e-3", "dall-e-2"]
+    VALID_MODELS = ["gpt-image-1", "gpt-image-1-mini", "gpt-image-1.5", "dall-e-3", "dall-e-2"]
     VALID_SIZES = ["256x256", "512x512", "1024x1024", "1792x1024", "1024x1792"]
     VALID_QUALITIES = ["standard", "hd"]
     VALID_STYLES = ["vivid", "natural"]
@@ -30,7 +30,7 @@ class AzureOpenAITools(Toolkit):
         azure_endpoint: Optional[str] = None,
         api_version: Optional[str] = None,
         image_deployment: Optional[str] = None,
-        image_model: str = "dall-e-3",
+        image_model: str = "gpt-image-1",
         image_quality: Literal["standard", "hd"] = "standard",  # Note: "hd" quality is only available for dall-e-3.
         enable_generate_image: bool = True,
         all: bool = False,
