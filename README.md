@@ -10,6 +10,7 @@
 
 <p align="center">
   The proactive agent platform<br/>
+  <a href="README.ja.md">日本語</a>
 </p>
 
 ## Introduction
