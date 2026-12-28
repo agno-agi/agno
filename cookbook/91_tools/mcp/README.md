@@ -9,6 +9,16 @@ python cookbook/91_tools/mcp/local_server/client.py
 
 Look for Friday rain in Lisbon and a temperature of 18 degrees Celsius. The weather comes from two sample tools. Try changing the city in the question.
 
+## Compare tool names without a model
+
+The [prefix example](tool_name_prefix.py) starts the same local weather server. Install `agno[mcp]` and `fastmcp`. No model or API key is needed.
+
+```bash
+python cookbook/91_tools/mcp/tool_name_prefix.py
+```
+
+The server lists `get_temperature` and `get_weather`. The agent sees `local_get_temperature` and `local_get_weather`. Change `tool_name_prefix` to distinguish these functions from another server’s weather tools.
+
 ## Choose a connection
 
 | Example | How to run it |

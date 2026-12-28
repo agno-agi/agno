@@ -1,5 +1,9 @@
 # Test Log
 
+## 28 December 2026 · [tool_name_prefix.py](tool_name_prefix.py)
+
+**PASS** Ran the bundled weather server over standard I/O in development and demo Python with credentials unset. The two server names were unchanged. Agno registered both with the local_ prefix. No model calls were made.
+
 ## 2026-12-25 · MCP tool names
 
 Checked in both development and demo Python. Each script imported in a fresh process without credentials. Runs used isolated temporary state and simulated model responses with outbound access blocked.
