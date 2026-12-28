@@ -3,15 +3,23 @@
 Start with Bob. As a viewer he can read the research agent. Change his role to
 member and he can run it. Remove the role and he loses both permissions.
 
-Run from the repository root with the demo environment activated, or install
-`agno[os]`, `openai` and `pyjwt[crypto]` in your Python environment. The examples below need no model key.
-Only a successful model run, such as a run from the browser console, needs
-`OPENAI_API_KEY` and can incur charges.
+Run from the repository root in your active virtual environment. The terminal
+examples use local data and need no model key. A successful model run from
+the browser console requires `OPENAI_API_KEY` and can incur charges.
 
 ```bash
+uv pip install -e 'libs/agno[os,sqlite]' openai 'pyjwt[crypto]'
 examples=cookbook/05_agent_os/26_authorization
 python "$examples/managed_roles.py"
 ```
+
+Follow the same subject through three decisions in an in-memory database.
+
+| Bob's role | Read the research agent | Run the research agent |
+|---|---|---|
+| Viewer | Allowed | Blocked |
+| Member | Allowed | Allowed |
+| No role | Blocked | Blocked |
 
 ## Try a policy in the terminal
 
@@ -32,10 +40,11 @@ new temporary SQLite database. Stop it before starting another. The database
 and any local audit file disappear on shutdown. Use a fresh shell with no
 existing AgentOS or JWT settings.
 
-Three examples have a self-contained mode. Run one command in the foreground.
+Three examples have a self-contained mode. Set the path in your new shell and run one server in the foreground.
 Use a second terminal for requests. Stop the server with Ctrl+C.
 
 ```bash
+examples=cookbook/05_agent_os/26_authorization
 python "$examples/directory_without_auth.py"
 python "$examples/manage_users_and_roles.py" --console
 python "$examples/idp_workos_auth0.py" --demo
@@ -47,6 +56,7 @@ python "$examples/idp_workos_auth0.py" --demo
   temporary token printed by the server. Try viewing the research agent as Bob,
   then give him the runner role. Only console mode mounts `POST /dev/mint`,
   and only an admin can issue a token. The browser forgets the token on reload.
+  In API mode, even an authenticated admin gets HTTP 404 on `/dev/console`.
 - `idp_workos_auth0.py` creates a temporary RSA key pair and a local public key set. The
   printed member token reads the agent and gets HTTP 403 for `/config`.
   To use an identity provider instead, omit `--demo` and set `JWT_JWKS_FILE`,
@@ -212,4 +222,4 @@ Authorization(
 ## Additional Resources
 
 - [AgentOS Security documentation](https://docs.agno.com/agent-os/security/overview)
-- `07_security` — authentication, JWT scopes, service accounts, user isolation
+- [Security](../07_security/) — authentication, JWT scopes, service accounts, user isolation

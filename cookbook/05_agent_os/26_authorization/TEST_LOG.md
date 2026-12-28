@@ -1,5 +1,9 @@
 # Test Log: 26_authorization
 
+## 28 December 2026 · Authorization walkthroughs
+
+**PASS** Exercised all 17 scripts locally in both environments. Checked Bob's three role states, the two-user inbox, the local issuer, console and API-only routes, admin-only token creation, scopes, disabled users, metrics, audit and session deletion. Reused the same token across changes to a role and a user's status. Used temporary SQLite databases and synthetic identities. No external identity provider, browser or model call.
+
 ## 28 December 2026 · Local checks
 
 Used temporary storage, loopback or in-process HTTP and scripted provider responses where needed. No live provider calls.
