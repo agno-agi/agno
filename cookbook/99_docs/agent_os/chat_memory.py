@@ -15,6 +15,11 @@ def create_app(channel: str) -> FastAPI:
     if channel not in {"telegram", "whatsapp"}:
         raise ValueError("Choose telegram or whatsapp.")
 
+    if channel == "telegram":
+        from _telegram import check_telegram_settings
+
+        check_telegram_settings()
+
     # Each platform has its own user identifiers and memory store.
     db = SqliteDb(db_file=f"tmp/{channel}_preferences.db")
     manager = MemoryManager(

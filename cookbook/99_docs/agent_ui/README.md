@@ -1,6 +1,6 @@
 # Connect Agent UI to two agents
 
-Use a trusted local machine. The demo has no application login. Keep the server on loopback, leave `AGENT_OS_HOST` and `AGENT_OS_PORT` unset and stop any other server using port 7777. Set `OPENAI_API_KEY` privately. Model calls can incur charges. Web searches and ticker lookups contact external services. Use only sample data.
+Start in a fresh terminal on a trusted machine. The demo expects no application login. If discovery returns 401, check whether this terminal inherited `OS_SECURITY_KEY`, `JWT_VERIFICATION_KEY` or `JWT_JWKS_FILE` from another server. Keep the server on loopback, leave `AGENT_OS_HOST` and `AGENT_OS_PORT` unset and stop any other server using port 7777. Set `OPENAI_API_KEY` privately. Model calls can incur charges. Web searches and ticker lookups contact external services. Use only sample data.
 
 Follow the [Agent UI setup](https://docs.agno.com/other/agent-ui) and open the UI at `http://localhost:3000`. In a second terminal, activate the Python environment at the Agno repository root and start [the server](agentos.py).
 

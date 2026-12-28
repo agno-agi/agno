@@ -1,5 +1,9 @@
 # Agent UI checks
 
+## 28 December 2026 · Two local agents
+
+**PASS** agentos.py started through an intercepted loopback launcher. In-process discovery returned 401 with an inherited JWT verification key. In a clean shell both agent IDs appeared. The UI origin received the expected CORS header, and a different origin did not. No web or price request was sent.
+
 ## 25 December 2026 · Local execution
 
 Development and demo interpreters ran these examples in isolated directories. Model and external service responses were simulated. No live provider behavior was tested.

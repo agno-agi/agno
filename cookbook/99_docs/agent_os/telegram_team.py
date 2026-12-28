@@ -4,12 +4,15 @@ import uvicorn
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
 from agno.os import AgentOS
-from agno.os.interfaces.telegram import Telegram
 from agno.team import Team
 from fastapi import FastAPI
 
 
 def create_app() -> FastAPI:
+    from _telegram import check_telegram_settings
+    from agno.os.interfaces.telegram import Telegram
+
+    check_telegram_settings()
     researcher = Agent(
         name="Researcher",
         role="Explain the facts behind a question and flag any uncertainty.",

@@ -1,5 +1,9 @@
 # Documentation guide runs
 
+## 28 December 2026 · Guide imports
+
+**PASS** All 175 Python files, including the package initializer, imported in both environments in temporary directories without credentials or network access. Initial imports failed on optional Telegram, Slack and A2A packages. The revised examples load those dependencies when constructing the relevant app. All 174 non-initializer scripts passed the pattern check.
+
 ## 28 December 2026 · Setup and local AgentOS
 
 **PASS** [Setup](sdk/setup/TEST_LOG.md) and [Agno Assist](../05_agent_os/00_quickstart/TEST_LOG.md) passed offline checks in both interpreters. The pinned index resolves both guide routes and changed only their two lines. Earlier test results below refer to the implementations at the time.

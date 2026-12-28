@@ -4,13 +4,14 @@ import uvicorn
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
 from agno.os import AgentOS
-from agno.os.interfaces.slack import Slack
-from agno.tools.slack import SlackTools
-from agno.tools.websearch import WebSearchTools
 from fastapi import FastAPI
 
 
 def create_app() -> FastAPI:
+    from agno.os.interfaces.slack import Slack
+    from agno.tools.slack import SlackTools
+    from agno.tools.websearch import WebSearchTools
+
     workspace = SlackTools(
         enable_search_workspace=True,
         enable_get_thread=True,

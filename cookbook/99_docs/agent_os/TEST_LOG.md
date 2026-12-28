@@ -1,5 +1,9 @@
 # AgentOS guide checks
 
+## 28 December 2026 · Server discovery and messaging
+
+**PASS** Both interpreters exercised the local HTTP health route for 55 guide launchers across AgentOS, Agent UI and SDK. Database and vector initialization used temporary SQLite or substitutes where needed. The shared client opened and closed with the app. Optional A2A, Telegram and Slack packages came from local caches where missing. Checked A2A and AG-UI against a sample quote, four Slack and four Telegram examples, chat preference memory, WhatsApp media and the research demo with scripted providers. The Telegram settings tests covered all six entry points. Live webhooks, model calls, persistent PostgreSQL and provider delivery remain unverified.
+
 ### support_role.py · 2026-12-25
 
 **Status:** PASS offline

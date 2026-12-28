@@ -1,7 +1,5 @@
 """Turn meeting notes in Telegram into action items and group them by owner."""
 
-from os import getenv
-
 import uvicorn
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
@@ -10,14 +8,10 @@ from fastapi import FastAPI
 
 
 def app() -> FastAPI:
+    from _telegram import check_telegram_settings
     from agno.os.interfaces.telegram import Telegram
 
-    if getenv("APP_ENV", "").lower() == "development":
-        raise ValueError("Unset APP_ENV to verify Telegram webhook requests.")
-    for key in ("TELEGRAM_TOKEN", "TELEGRAM_WEBHOOK_SECRET_TOKEN"):
-        if not getenv(key, "").strip():
-            raise ValueError(f"Set {key} before starting the bot.")
-
+    check_telegram_settings()
     notes = Agent(
         id="meeting-notes",
         model="openai:gpt-6.1-terra",

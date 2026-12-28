@@ -44,3 +44,52 @@ def test_setup_server_waits_for_launch(script, monkeypatch, tmp_path):
         runpy.run_path(str(script), run_name="__main__")
     serve.assert_called_once()
     assert serve.call_args.kwargs == {"host": "127.0.0.1", "port": 7777}
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "telegram_bot",
+        "telegram_draft",
+        "telegram_research",
+        "telegram_streaming",
+        "telegram_team",
+        "chat_memory",
+    ],
+)
+def test_telegram_checks_settings_before_opening_storage(name, monkeypatch, tmp_path):
+    import sys
+    from types import SimpleNamespace
+
+    pytest.importorskip("agno.os")
+    folder = DOCS / "agent_os"
+    monkeypatch.syspath_prepend(str(folder))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setitem(
+        sys.modules, "agno.os.interfaces.telegram", SimpleNamespace(Telegram=None)
+    )
+    script = runpy.run_path(str(folder / f"{name}.py"))
+    factory = script.get("create_app") or script["app"]
+    args = ["telegram"] if name == "chat_memory" else []
+    monkeypatch.setenv("APP_ENV", "development")
+    monkeypatch.delenv("TELEGRAM_WEBHOOK_SECRET_TOKEN", raising=False)
+    monkeypatch.delenv("TELEGRAM_TOKEN", raising=False)
+    with pytest.raises(ValueError, match="APP_ENV"):
+        factory(*args)
+    monkeypatch.delenv("APP_ENV")
+    with pytest.raises(ValueError, match="TELEGRAM_TOKEN"):
+        factory(*args)
+    monkeypatch.setenv("TELEGRAM_TOKEN", "fixture")
+    with pytest.raises(ValueError, match="TELEGRAM_WEBHOOK_SECRET_TOKEN"):
+        factory(*args)
+    assert not list(tmp_path.rglob("*.db"))
+
+
+def test_support_role_needs_no_model(monkeypatch, tmp_path, capsys):
+    pytest.importorskip("agno.os")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    runpy.run_path(str(DOCS / "agent_os/support_role.py"), run_name="__main__")
+    output = capsys.readouterr().out
+    assert "support allowed" in output
+    assert "internal blocked" in output

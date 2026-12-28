@@ -4,14 +4,15 @@ import uvicorn
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
 from agno.os import AgentOS
-from agno.os.interfaces.slack import Slack
 from agno.team import Team
-from agno.tools.openai import OpenAITools
-from agno.tools.websearch import WebSearchTools
 from fastapi import FastAPI
 
 
 def create_app() -> FastAPI:
+    from agno.os.interfaces.slack import Slack
+    from agno.tools.openai import OpenAITools
+    from agno.tools.websearch import WebSearchTools
+
     analyst = Agent(
         name="Visual Analyst",
         role="Describe images and summarize attached documents.",

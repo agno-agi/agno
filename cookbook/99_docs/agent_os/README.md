@@ -513,6 +513,8 @@ python cookbook/99_docs/agent_os/slack_media_workflow.py
 
 ### Telegram
 
+The examples share a [settings check](_telegram.py). Keep it beside the scripts. They stop before opening the database if the token or webhook secret is missing or development mode is enabled.
+
 Follow [Telegram setup](https://docs.agno.com/agent-os/interfaces/telegram/setup). Set `TELEGRAM_TOKEN`, `OPENAI_API_KEY` and a private `TELEGRAM_WEBHOOK_SECRET_TOKEN`. Leave `APP_ENV` unset because development mode skips verification. Forward `/telegram/webhook` and register it with that same `secret_token`. This replaces the test bot's current webhook. Check `GET /telegram/status` locally.
 
 ```bash

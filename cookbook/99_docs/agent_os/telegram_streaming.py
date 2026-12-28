@@ -4,13 +4,16 @@ import uvicorn
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
 from agno.os import AgentOS
-from agno.os.interfaces.telegram import Telegram
-from agno.tools.duckduckgo import DuckDuckGoTools
 from agno.workflow import Step, Workflow
 from fastapi import FastAPI
 
 
 def create_app() -> FastAPI:
+    from _telegram import check_telegram_settings
+    from agno.os.interfaces.telegram import Telegram
+    from agno.tools.duckduckgo import DuckDuckGoTools
+
+    check_telegram_settings()
     researcher = Agent(
         model="openai:gpt-6.1-terra",
         tools=[DuckDuckGoTools()],

@@ -1,5 +1,9 @@
 # Cookbook tooling checks
 
+## 28 December 2026 · Telegram settings and local role check
+
+**PASS** 136 documentation, index and runner tests passed. The six Telegram examples rejected development mode, missing tokens and missing secrets before opening storage. The role example allowed support and blocked internal access. The dry run selected it for the local batch.
+
 ## 28 December 2026 · Documentation setup
 
 **PASS** 112 offline documentation, model and index tests passed. Checked read-only workspace tools, server launch guards and the shared AgentOS guide path.
