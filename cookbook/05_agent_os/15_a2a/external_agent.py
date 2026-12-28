@@ -1,56 +1,41 @@
-"""
-Serve a Codex Agent over A2A
-============================
-
-Expose an external Codex Agent through the A2A agent namespace. External
-agents use the same card and message routes as native Agents, under
-`/a2a/agents/{id}`. The AgentOS database stores each run before it starts.
-
-Prerequisites: OPENAI_API_KEY, the Codex CLI, and the `agno[a2a]` extra with `openai-codex`
-Run: .venvs/demo/bin/python cookbook/05_agent_os/15_a2a/external_agent.py
-Try: With the server running, rerun this file with --demo to call POST http://127.0.0.1:7779/a2a/agents/codex-assistant
-"""
+"""Serve a read-only Codex agent or call it and fetch its task with --demo."""
 
 import asyncio
-import sys
+from argparse import ArgumentParser
 
-from agno.agents.codex import CodexAgent
 from agno.client.a2a import A2AClient
 from agno.db.sqlite import SqliteDb
 from agno.os import AgentOS
-
-# ---------------------------------------------------------------------------
-# Create Codex Agent
-# ---------------------------------------------------------------------------
+from fastapi import FastAPI
 
 AGENT_URL = "http://127.0.0.1:7779/a2a/agents/codex-assistant"
 
-db = SqliteDb(
-    id="a2a-external-db",
-    db_file="tmp/a2a_external.db",
-)
 
-codex_assistant = CodexAgent(
-    id="codex-assistant",
-    name="Codex Assistant",
-    description="A Codex-powered coding assistant served through A2A.",
-    model="gpt-5.6-luna",
-    sandbox_mode="read-only",
-    cwd=".",
-)
+def create_app() -> FastAPI:
+    from agno.agents.codex import CodexAgent
 
-# ---------------------------------------------------------------------------
-# Create AgentOS
-# ---------------------------------------------------------------------------
+    db = SqliteDb(
+        id="a2a-external-db",
+        db_file="tmp/a2a_external.db",
+    )
 
-agent_os = AgentOS(
-    id="a2a-external-os",
-    description="AgentOS exposing an external Codex Agent through A2A.",
-    agents=[codex_assistant],
-    db=db,
-    a2a_interface=True,
-)
-app = agent_os.get_app()
+    codex_assistant = CodexAgent(
+        id="codex-assistant",
+        name="Codex Assistant",
+        description="A Codex-powered coding assistant served through A2A.",
+        model="gpt-5.6-luna",
+        sandbox_mode="read-only",
+        cwd=".",
+    )
+
+    agent_os = AgentOS(
+        id="a2a-external-os",
+        description="AgentOS exposing an external Codex Agent through A2A.",
+        agents=[codex_assistant],
+        db=db,
+        a2a_interface=True,
+    )
+    return agent_os.get_app()
 
 
 async def run_demo() -> None:
@@ -75,12 +60,12 @@ async def run_demo() -> None:
     print(f"Stored task status: {stored_task.status}")
 
 
-# ---------------------------------------------------------------------------
-# Run Agent Server or Client Demo
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
-    if "--demo" in sys.argv:
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("--demo", action="store_true", help="Call the running server")
+    if parser.parse_args().demo:
         asyncio.run(run_demo())
     else:
-        agent_os.serve(app=app, port=7779)
+        import uvicorn
+
+        uvicorn.run(create_app(), host="127.0.0.1", port=7779)

@@ -1,5 +1,9 @@
 # Test Log: 15_a2a
 
+## 28 December 2026 · Discovery, separate server startup and demo clients
+
+**PASS** Read cards for the basic assistant, team, planner, lodging specialist and Codex. Replayed two independent conversations with scripted replies and checked both discovery APIs. All three --demo paths ran with SQLite construction disabled and simulated A2A replies. Checked task retrieval, failed and empty specialist results, bad arguments and loopback startup. Weather used fixture data. Both interpreters passed with cached a2a-sdk 1.4.1 supplied to the older demo interpreter for this process only. No live Codex, model, weather or lodging calls.
+
 ## Offline checks, 2026-12-25
 
 Development and demo Python both passed. Imports were silent with optional SDKs hidden. Direct launches reached loopback app factories with Uvicorn intercepted. All checks ran in temporary directories with networking blocked. No live services or model calls.

@@ -1,10 +1,6 @@
 # A2A
 
-A2A is the protocol-facing surface for one AgentOS entity to discover and call
-another. This lesson covers both sides: serving Agents and Teams under the
-`/a2a` namespace, and consuming those endpoints with Agno's first-party
-`A2AClient`. It finishes with a three-server topology in which one Agent calls
-two specialist Agents over A2A.
+Discover an agent by reading its card, then send messages and reuse the context ID to keep the conversation going. The same protocol works with a team, an external coding agent and a trip planner that calls two specialists.
 
 ## Files
 
@@ -19,54 +15,32 @@ two specialist Agents over A2A.
 | `multi_agent/airbnb_agent.py` | Serve the OpenBNB MCP-backed specialist on port 7783. |
 | `multi_agent/trip_planning_a2a_client.py` | Use async A2A client tools to orchestrate both specialists, then expose the planner on port 7779. |
 
-## Prerequisites
+## Discover an agent without a model key
 
-Install the demo environment and export an OpenAI key:
-
-```bash
-./scripts/demo_setup.sh
-export OPENAI_API_KEY=...
-```
-
-The demo environment includes the `agno[a2a]` extra. The external Agent and
-multi-agent examples have additional requirements:
-
-- `external_agent.py` needs the Codex CLI and the `openai-codex` package.
-- `weather_agent.py` needs `OPENWEATHER_API_KEY`.
-- `airbnb_agent.py` needs Node.js, `npx`, and internet access so it can run
-  `@openbnb/mcp-server-airbnb`. Starting that server runs a third-party
-  package. Review the package first. The example respects the server's
-  default access rules, so a search may be unavailable.
-
-Use a2a-sdk 1.x. An older demo environment with 0.3.x needs the A2A extra
-updated before the server can start.
+Activate a virtual environment in each terminal at the repository root. Use the A2A extra to install a2a-sdk 1.x. An older environment with 0.3.x cannot start this server.
 
 ```bash
-uv pip install --python .venvs/demo/bin/python -e 'libs/agno[a2a,os,sqlite]' openai
+uv pip install -e 'libs/agno[a2a,os,sqlite]' openai
+python cookbook/05_agent_os/15_a2a/basic.py
 ```
 
-Both `client.py` and `agent_card.py` require `basic.py` to be running.
-The server binds to loopback and stores conversations in `tmp/a2a_basic.db`.
-Use sample codes only. Try `client.py --code maple-17` in a new conversation.
-Reading the card alone does not call a model. The client sends three
-messages that can incur charges. Compare the follow-up with the original
-project code and watch the last answer stream. Stop the server and rerun
-the client to see how it handles an unavailable endpoint.
-
-## Serve and call an Agent
-
-Start the server with `OPENAI_API_KEY` set for the conversation. Leave it unset for card discovery alone.
+In a second terminal, compare the sync and async results. Both should identify `A2A Assistant` at `http://127.0.0.1:7779/a2a/agents/a2a-assistant`.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/15_a2a/basic.py
+python cookbook/05_agent_os/15_a2a/agent_card.py
 ```
 
-Then use the first-party client and card reader:
+## Start a conversation
+
+Stop the server with Ctrl+C, set `OPENAI_API_KEY` in its terminal and restart `basic.py`. In the second terminal, run the client. It sends three messages that can incur charges.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/15_a2a/client.py
-.venvs/demo/bin/python cookbook/05_agent_os/15_a2a/agent_card.py
+python cookbook/05_agent_os/15_a2a/client.py --code maple-17
 ```
+
+Look for `maple-17` in the follow-up and watch the last answer stream. Stop the server and try again to see the unavailable-server message. The server stores conversations in `tmp/a2a_basic.db`. Use fictional data and keep these unauthenticated examples on loopback.
+
+## Routes and discovery
 
 `a2a_interface=True` exposes all Agents, Teams, and Workflows registered with
 that AgentOS. Use an explicit interface such as
@@ -129,17 +103,16 @@ advertises.
 
 ## Serve and call a Team
 
-Stop `basic.py`, because standalone A2A examples share port 7779, then start
-the Team:
+Stop `basic.py` to free port 7779. Start the team with `OPENAI_API_KEY` set.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/15_a2a/team.py
+python cookbook/05_agent_os/15_a2a/team.py
 ```
 
 In another terminal:
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/15_a2a/team.py --demo
+python cookbook/05_agent_os/15_a2a/team.py --demo
 ```
 
 Teams use the same protocol shape under their own namespace:
@@ -149,17 +122,16 @@ Teams use the same protocol shape under their own namespace:
 
 ## Serve and call an external Agent
 
-Stop `team.py`, because standalone A2A examples share port 7779, then start
-the external Agent:
+Stop `team.py`. Install the Codex CLI and the `openai-codex` Python package. Run the server from a project you are comfortable letting Codex read. The agent uses the current directory in read-only mode. Running the demo can incur charges.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/15_a2a/external_agent.py
+python cookbook/05_agent_os/15_a2a/external_agent.py
 ```
 
 In another terminal:
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/15_a2a/external_agent.py --demo
+python cookbook/05_agent_os/15_a2a/external_agent.py --demo
 ```
 
 External agents such as `CodexAgent` and `ClaudeAgent` are served on the same
@@ -167,6 +139,17 @@ routes as native Agents. The AgentOS database stores each run before it
 starts, so the demo reads the finished task back with `aget_task`.
 
 ## Run the multi-agent topology
+
+Stop the previous server on port 7779. Set `OPENAI_API_KEY` for each server.
+Install the MCP extra and the weather dependency in the same environment.
+
+```bash
+uv pip install -e 'libs/agno[mcp]' requests
+```
+
+The Airbnb specialist uses Node.js and `npx` to run the third-party package
+`@openbnb/mcp-server-airbnb`. Review it before starting the server. Its default
+access rules can prevent a search.
 
 The weather server needs `requests` and an OpenWeather key for geocoding and
 current conditions. It reports Celsius, so check the city and country when
@@ -178,15 +161,15 @@ Start the services in this order, one terminal per command:
 
 ```bash
 export OPENWEATHER_API_KEY=...
-.venvs/demo/bin/python cookbook/05_agent_os/15_a2a/multi_agent/weather_agent.py
+python cookbook/05_agent_os/15_a2a/multi_agent/weather_agent.py
 ```
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/15_a2a/multi_agent/airbnb_agent.py
+python cookbook/05_agent_os/15_a2a/multi_agent/airbnb_agent.py
 ```
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/15_a2a/multi_agent/trip_planning_a2a_client.py
+python cookbook/05_agent_os/15_a2a/multi_agent/trip_planning_a2a_client.py
 ```
 
 The topology is:
@@ -200,7 +183,7 @@ The topology is:
 With all three servers running, call the planner from a fourth terminal:
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/15_a2a/multi_agent/trip_planning_a2a_client.py --demo
+python cookbook/05_agent_os/15_a2a/multi_agent/trip_planning_a2a_client.py --demo
 ```
 
 The demo requests a two-night stay starting seven days from today. It asks for current weather and lodging suggestions.
