@@ -60,7 +60,7 @@ uv venv "${VENV_DIR}" --python 3.12 --quiet
 # agno installs editable from this checkout so benchmarks measure the local
 # tree, not the last release. The os extra is required because agno.workflow
 # imports fastapi. The other frameworks are the comparison set for
-# benchmarks/agno/comparison and cookbook/20_evals/performance/comparison.
+# benchmarks/agno/comparison and cookbook/20_evals/07_performance/comparison.
 # pydantic-ai is installed as pydantic-ai-slim: the full pydantic-ai bundle
 # hard-requires the logfire SDK, whose pydantic plugin loads at the first
 # BaseModel definition and inflates the measured cold import of every

@@ -52,8 +52,8 @@ def test_inline_guides_link_existing_scripts(route: str, source: str) -> None:
     [
         (
             "evals/suite/overview",
-            "cookbook/20_evals/suite/suite_metrics.py",
-            "cookbook/20_evals/suite/suite_basic.py",
+            "cookbook/20_evals/06_suites/suite_metrics.py",
+            "cookbook/20_evals/06_suites/math_tutor.py",
         ),
         (
             "tutorials/data-agents/querying-your-data",

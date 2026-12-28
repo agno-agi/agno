@@ -983,143 +983,144 @@
     "cookbook/03_teams/16_dependencies/dependencies_in_context.py"
   ],
   "evals/accuracy/overview": [
-    "cookbook/20_evals/accuracy/accuracy_9_11_bigger_or_9_99.py",
-    "cookbook/20_evals/accuracy/accuracy_basic.py",
-    "cookbook/20_evals/accuracy/accuracy_team.py",
-    "cookbook/20_evals/accuracy/accuracy_with_given_answer.py",
-    "cookbook/20_evals/accuracy/accuracy_with_tools.py",
-    "cookbook/20_evals/accuracy/evaluator_agent.py",
-    "cookbook/20_evals/accuracy/serve_accuracy.py"
+    "cookbook/20_evals/02_accuracy/compare_decimals.py",
+    "cookbook/20_evals/02_accuracy/check_answer.py",
+    "cookbook/20_evals/02_accuracy/accuracy_team.py",
+    "cookbook/20_evals/02_accuracy/accuracy_with_given_answer.py",
+    "cookbook/20_evals/02_accuracy/accuracy_with_tools.py",
+    "cookbook/20_evals/02_accuracy/evaluator_agent.py",
+    "cookbook/20_evals/02_accuracy/serve_accuracy.py"
   ],
   "evals/accuracy/usage/accuracy-async": [
-    "cookbook/20_evals/accuracy/accuracy_basic.py"
+    "cookbook/20_evals/02_accuracy/check_answer.py"
   ],
   "evals/accuracy/usage/accuracy-comparison": [
-    "cookbook/20_evals/accuracy/accuracy_9_11_bigger_or_9_99.py"
+    "cookbook/20_evals/02_accuracy/compare_decimals.py"
   ],
   "evals/accuracy/usage/accuracy-db-logging": [
-    "cookbook/20_evals/accuracy/db_logging.py"
+    "cookbook/20_evals/02_accuracy/db_logging.py"
   ],
   "evals/accuracy/usage/accuracy-with-given-answer": [
-    "cookbook/20_evals/accuracy/accuracy_with_given_answer.py"
+    "cookbook/20_evals/02_accuracy/accuracy_with_given_answer.py"
   ],
   "evals/accuracy/usage/accuracy-with-teams": [
-    "cookbook/20_evals/accuracy/accuracy_team.py"
+    "cookbook/20_evals/02_accuracy/accuracy_team.py"
   ],
   "evals/accuracy/usage/accuracy-with-tools": [
-    "cookbook/20_evals/accuracy/accuracy_with_tools.py"
+    "cookbook/20_evals/02_accuracy/accuracy_with_tools.py"
   ],
   "evals/accuracy/usage/basic": [
-    "cookbook/20_evals/accuracy/accuracy_basic.py"
+    "cookbook/20_evals/02_accuracy/check_answer.py"
   ],
   "evals/agent-as-judge/overview": [
-    "cookbook/20_evals/agent_as_judge/agent_as_judge_basic.py",
-    "cookbook/20_evals/agent_as_judge/agent_as_judge_custom_evaluator.py"
+    "cookbook/20_evals/03_agent_as_judge/grade_answer.py",
+    "cookbook/20_evals/03_agent_as_judge/agent_as_judge_custom_evaluator.py"
   ],
   "evals/agent-as-judge/usage/agent-as-judge-async": [
-    "cookbook/20_evals/agent_as_judge/agent_as_judge_basic.py"
+    "cookbook/20_evals/03_agent_as_judge/grade_answer.py"
   ],
   "evals/agent-as-judge/usage/agent-as-judge-basic": [
-    "cookbook/20_evals/agent_as_judge/agent_as_judge_basic.py"
+    "cookbook/20_evals/03_agent_as_judge/grade_answer.py"
   ],
   "evals/agent-as-judge/usage/agent-as-judge-batch": [
-    "cookbook/20_evals/agent_as_judge/agent_as_judge_batch.py"
+    "cookbook/20_evals/03_agent_as_judge/agent_as_judge_batch.py"
   ],
   "evals/agent-as-judge/usage/agent-as-judge-binary": [
-    "cookbook/20_evals/agent_as_judge/agent_as_judge_binary.py"
+    "cookbook/20_evals/03_agent_as_judge/agent_as_judge_binary.py"
   ],
   "evals/agent-as-judge/usage/agent-as-judge-custom-evaluator": [
-    "cookbook/20_evals/agent_as_judge/agent_as_judge_custom_evaluator.py"
+    "cookbook/20_evals/03_agent_as_judge/agent_as_judge_custom_evaluator.py"
   ],
   "evals/agent-as-judge/usage/agent-as-judge-post-hook": [
-    "cookbook/20_evals/agent_as_judge/agent_as_judge_post_hook.py"
+    "cookbook/20_evals/03_agent_as_judge/agent_as_judge_post_hook.py"
   ],
   "evals/agent-as-judge/usage/agent-as-judge-team": [
-    "cookbook/20_evals/agent_as_judge/agent_as_judge_team.py"
+    "cookbook/20_evals/03_agent_as_judge/agent_as_judge_team.py"
   ],
   "evals/agent-as-judge/usage/agent-as-judge-team-post-hook-async": [
-    "cookbook/20_evals/agent_as_judge/agent_as_judge_team_post_hook.py"
+    "cookbook/20_evals/03_agent_as_judge/agent_as_judge_team_post_hook.py"
   ],
   "evals/agent-as-judge/usage/agent-as-judge-with-guidelines": [
-    "cookbook/20_evals/agent_as_judge/agent_as_judge_with_guidelines.py"
+    "cookbook/20_evals/03_agent_as_judge/agent_as_judge_with_guidelines.py"
   ],
   "evals/overview": [
-    "cookbook/20_evals/accuracy/accuracy_with_tools.py",
-    "cookbook/20_evals/suite/suite_basic.py"
+    "cookbook/20_evals/00_quickstart/score_answer.py",
+    "cookbook/20_evals/02_accuracy/accuracy_with_tools.py",
+    "cookbook/20_evals/06_suites/math_tutor.py"
   ],
   "evals/performance/overview": [
-    "cookbook/20_evals/performance/async_function.py",
-    "cookbook/20_evals/performance/instantiate_agent.py",
-    "cookbook/20_evals/performance/instantiate_agent_with_tool.py",
-    "cookbook/20_evals/performance/instantiate_team.py",
-    "cookbook/20_evals/performance/response_with_memory_updates.py",
-    "cookbook/20_evals/performance/response_with_storage.py",
-    "cookbook/20_evals/performance/simple_response.py",
-    "cookbook/20_evals/performance/team_response_with_memory_simple.py"
+    "cookbook/20_evals/07_performance/async_function.py",
+    "cookbook/20_evals/07_performance/instantiate_agent.py",
+    "cookbook/20_evals/07_performance/instantiate_agent_with_tool.py",
+    "cookbook/20_evals/07_performance/instantiate_team.py",
+    "cookbook/20_evals/07_performance/response_with_memory_updates.py",
+    "cookbook/20_evals/07_performance/response_with_storage.py",
+    "cookbook/20_evals/07_performance/simple_response.py",
+    "cookbook/20_evals/07_performance/team_response_with_memory_simple.py"
   ],
   "evals/performance/usage/performance-agent-instantiation": [
-    "cookbook/20_evals/performance/instantiate_agent.py"
+    "cookbook/20_evals/07_performance/instantiate_agent.py"
   ],
   "evals/performance/usage/performance-async": [
-    "cookbook/20_evals/performance/async_function.py"
+    "cookbook/20_evals/07_performance/async_function.py"
   ],
   "evals/performance/usage/performance-db-logging": [
-    "cookbook/20_evals/performance/db_logging.py"
+    "cookbook/20_evals/07_performance/db_logging.py"
   ],
   "evals/performance/usage/performance-instantiation-with-tool": [
-    "cookbook/20_evals/performance/instantiate_agent_with_tool.py"
+    "cookbook/20_evals/07_performance/instantiate_agent_with_tool.py"
   ],
   "evals/performance/usage/performance-simple-response": [
-    "cookbook/20_evals/performance/simple_response.py"
+    "cookbook/20_evals/07_performance/simple_response.py"
   ],
   "evals/performance/usage/performance-team-instantiation": [
-    "cookbook/20_evals/performance/instantiate_team.py"
+    "cookbook/20_evals/07_performance/instantiate_team.py"
   ],
   "evals/performance/usage/performance-team-with-memory": [
-    "cookbook/20_evals/performance/team_response_with_memory_simple.py"
+    "cookbook/20_evals/07_performance/team_response_with_memory_simple.py"
   ],
   "evals/performance/usage/performance-with-memory": [
-    "cookbook/20_evals/performance/response_with_memory_updates.py"
+    "cookbook/20_evals/07_performance/response_with_memory_updates.py"
   ],
   "evals/performance/usage/performance-with-storage": [
-    "cookbook/20_evals/performance/response_with_storage.py"
+    "cookbook/20_evals/07_performance/response_with_storage.py"
   ],
   "evals/reliability/overview": [
-    "cookbook/20_evals/reliability/multiple_tool_calls/calculator.py",
-    "cookbook/20_evals/reliability/single_tool_calls/calculator.py",
-    "cookbook/20_evals/reliability/team/ai_news.py"
+    "cookbook/20_evals/04_reliability/multiple_tool_calls/calculator.py",
+    "cookbook/20_evals/04_reliability/single_tool_calls/calculator.py",
+    "cookbook/20_evals/04_reliability/team/ai_news.py"
   ],
   "evals/reliability/usage/basic": [
-    "cookbook/20_evals/reliability/single_tool_calls/calculator.py"
+    "cookbook/20_evals/04_reliability/single_tool_calls/calculator.py"
   ],
   "evals/reliability/usage/reliability-async": [
-    "cookbook/20_evals/reliability/reliability_async.py"
+    "cookbook/20_evals/04_reliability/reliability_async.py"
   ],
   "evals/reliability/usage/reliability-db-logging": [
-    "cookbook/20_evals/reliability/db_logging.py"
+    "cookbook/20_evals/04_reliability/db_logging.py"
   ],
   "evals/reliability/usage/reliability-single-tool": [
-    "cookbook/20_evals/reliability/single_tool_calls/calculator.py"
+    "cookbook/20_evals/04_reliability/single_tool_calls/calculator.py"
   ],
   "evals/reliability/usage/reliability-team-advanced": [
-    "cookbook/20_evals/reliability/team/stock_quote.py"
+    "cookbook/20_evals/04_reliability/team/stock_quote.py"
   ],
   "evals/reliability/usage/reliability-with-multiple-tools": [
-    "cookbook/20_evals/reliability/multiple_tool_calls/calculator.py"
+    "cookbook/20_evals/04_reliability/multiple_tool_calls/calculator.py"
   ],
   "evals/reliability/usage/reliability-with-teams": [
-    "cookbook/20_evals/reliability/team/ai_news.py"
+    "cookbook/20_evals/04_reliability/team/ai_news.py"
   ],
   "evals/search": [
-    "cookbook/20_evals/knowledge/check_search.py",
-    "cookbook/20_evals/knowledge/questions.py"
+    "cookbook/20_evals/05_knowledge/check_search.py",
+    "cookbook/20_evals/05_knowledge/questions.py"
   ],
   "evals/suite/overview": [
-    "cookbook/20_evals/knowledge/history.py",
-    "cookbook/20_evals/suite/suite_basic.py",
-    "cookbook/20_evals/suite/suite_metrics.py",
-    "cookbook/20_evals/suite/suite_session.py",
-    "cookbook/20_evals/suite/suite_team_scoring.py"
+    "cookbook/20_evals/05_knowledge/history.py",
+    "cookbook/20_evals/06_suites/math_tutor.py",
+    "cookbook/20_evals/06_suites/suite_metrics.py",
+    "cookbook/20_evals/06_suites/suite_session.py",
+    "cookbook/20_evals/06_suites/suite_team_scoring.py"
   ],
   "examples/agent-os/factories/input-schema-factory": [
     "cookbook/05_agent_os/21_factories/with_input_schema.py"
@@ -3773,19 +3774,19 @@
     "cookbook/99_docs/agent_os/reference_api/agentos_client.py"
   ],
   "reference/evals/accuracy": [
-    "cookbook/20_evals/accuracy/accuracy_basic.py"
+    "cookbook/20_evals/02_accuracy/check_answer.py"
   ],
   "reference/evals/agent-as-judge": [
-    "cookbook/20_evals/agent_as_judge/agent_as_judge_basic.py"
+    "cookbook/20_evals/03_agent_as_judge/grade_answer.py"
   ],
   "reference/evals/performance": [
-    "cookbook/20_evals/performance/instantiate_agent.py"
+    "cookbook/20_evals/07_performance/instantiate_agent.py"
   ],
   "reference/evals/reliability": [
-    "cookbook/20_evals/reliability/single_tool_calls/calculator.py"
+    "cookbook/20_evals/04_reliability/single_tool_calls/calculator.py"
   ],
   "reference/evals/suite": [
-    "cookbook/20_evals/suite/suite_basic.py"
+    "cookbook/20_evals/06_suites/math_tutor.py"
   ],
   "reference/hooks/base-guardrail": [
     "cookbook/02_agents/07_guardrails/custom_guardrail.py"

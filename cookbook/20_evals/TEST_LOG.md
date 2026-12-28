@@ -1,5 +1,22 @@
 # Evaluations test log
 
+## 28 December 2026
+
+### Offline chapter checks
+
+**Status:** PASS (offline)
+
+**Description:** Ran the [quickstart](00_quickstart/TEST_LOG.md) and the section checks linked below with temporary storage. Replayed the model paths using scripted responses.
+
+**Result:** The local answer checker distinguished a missing link from a complete reply. The accuracy examples now check the original run and answer before sending text to a judge. Tests included an intentionally rejected answer, a missing judge response, incomplete batches, team delegation, saved scores and seven suite cases. All six framework comparisons ran separately with network access blocked. Live provider behavior and published indexes remain unverified.
+
+```bash
+python -m pytest -q cookbook/scripts/tests/test_eval_examples.py
+python cookbook/scripts/cookbook_runner.py cookbook/20_evals/00_quickstart --batch
+```
+
+---
+
 ## 2026-12-24 · Offline checks
 
 **PASS** All 55 examples and one support module imported in isolated environments without a key or shared database. Each import left its own empty working directory untouched. Four simulated run failures surfaced as RunStatusError in the response, accuracy metrics, binary judging and reliability logging examples. Ruff lint, formatting, import order and the recursive cookbook pattern check passed. The index and tool scorer tests passed.
@@ -8,17 +25,17 @@ Ran nine construction examples including all six third-party comparisons, the of
 
 No live provider, external search, image fetch, or published index checks ran. The two index-dependent scripts received configuration or discovery checks only. These results establish control flow and local behavior. They do not measure provider quality, latency or actual pricing.
 
-- [accuracy](accuracy/TEST_LOG.md)
-- [agent_as_judge](agent_as_judge/TEST_LOG.md)
-- [knowledge](knowledge/TEST_LOG.md)
-- [performance](performance/TEST_LOG.md)
-- [performance/comparison](performance/comparison/TEST_LOG.md)
-- [reliability](reliability/TEST_LOG.md)
-- [reliability/multiple_tool_calls](reliability/multiple_tool_calls/TEST_LOG.md)
-- [reliability/single_tool_calls](reliability/single_tool_calls/TEST_LOG.md)
-- [reliability/team](reliability/team/TEST_LOG.md)
-- [scorers](scorers/TEST_LOG.md)
-- [suite](suite/TEST_LOG.md)
+- [accuracy](02_accuracy/TEST_LOG.md)
+- [agent_as_judge](03_agent_as_judge/TEST_LOG.md)
+- [knowledge](05_knowledge/TEST_LOG.md)
+- [performance](07_performance/TEST_LOG.md)
+- [performance/comparison](07_performance/comparison/TEST_LOG.md)
+- [reliability](04_reliability/TEST_LOG.md)
+- [reliability/multiple_tool_calls](04_reliability/multiple_tool_calls/TEST_LOG.md)
+- [reliability/single_tool_calls](04_reliability/single_tool_calls/TEST_LOG.md)
+- [reliability/team](04_reliability/team/TEST_LOG.md)
+- [scorers](01_scorers/TEST_LOG.md)
+- [suite](06_suites/TEST_LOG.md)
 
 ---
 
@@ -46,7 +63,7 @@ real process output, not from inspection.
   OpenAI models only.
 - **Postgres:** `cookbook/scripts/run_pgvector.sh` publishes the container on host port **5532**.
   The cookbooks are split on which port they ask for: the three `db_logging.py` files hardcode
-  `localhost:5432`, while `agent_as_judge_basic.py` and the three `performance/team_response_*`
+  `localhost:5432`, while `grade_answer.py` and the three `performance/team_response_*`
   files use `localhost:5532`. On this machine 5532 serves `ai/ai/ai` correctly; port 5432 is a
   different, unrelated Postgres that rejects the `ai` user. The three `db_logging.py` files are
   therefore recorded as FAIL for exactly that reason. They were not edited.
@@ -78,12 +95,12 @@ venv) and the 3 `db_logging.py` files (Postgres port 5432 vs 5532).
    (2026-08-19, 08-23, and two on 08-24), each with its own `run_id`.
 3. **The `Eval ID:` lines printed the wrong run once a DB held more than one row -- fixed here.**
    Seven sites across six files took `eval_runs[-1]` after `db.get_eval_runs()`:
-   `agent_as_judge_basic.py` (twice), `agent_as_judge_batch.py`, `agent_as_judge_post_hook.py`,
+   `grade_answer.py` (twice), `agent_as_judge_batch.py`, `agent_as_judge_post_hook.py`,
    `agent_as_judge_team.py`, `agent_as_judge_team_post_hook.py` and
    `agent_as_judge_with_guidelines.py`. That helper orders `created_at` descending, so `[-1]`
    was the *oldest* run, not the newest. Observed live before the fix: the batch rerun stored
    `05715e6d-…` while printing `Eval ID: 7931dc33-…` from the previous run, and
-   `agent_as_judge_basic.py` printed a `run_id` first written on 2026-08-19. The two post-hook
+   `grade_answer.py` printed a `run_id` first written on 2026-08-19. The two post-hook
    files print a score rather than an id, so they were reading the oldest run's `eval_data`.
    All seven now index `[0]`, and the five that print an id say `Run ID:` -- `eval_id` no longer
    exists on `EvalRunRecord`. Re-verified by running two of them twice: `agent_as_judge_batch.py`
@@ -102,7 +119,7 @@ venv) and the 3 `db_logging.py` files (Postgres port 5432 vs 5532).
 
 ## accuracy/
 
-### accuracy_9_11_bigger_or_9_99.py
+### compare_decimals.py
 
 **Status:** PASS
 
@@ -112,7 +129,7 @@ venv) and the 3 `db_logging.py` files (Postgres port 5432 vs 5532).
 
 ---
 
-### accuracy_basic.py
+### check_answer.py
 
 **Status:** PASS
 
@@ -184,7 +201,7 @@ venv) and the 3 `db_logging.py` files (Postgres port 5432 vs 5532).
 
 ## agent_as_judge/
 
-### agent_as_judge_basic.py
+### grade_answer.py
 
 **Status:** PASS
 
@@ -534,7 +551,7 @@ same venv and session. `langgraph_instantiation.py` also emits one deprecation w
 
 ## suite/
 
-### suite_basic.py
+### math_tutor.py
 
 **Status:** PASS
 
@@ -567,7 +584,7 @@ same venv and session. `langgraph_instantiation.py` also emits one deprecation w
 ---
 ## accuracy/ — retired judge model (2026-10-28)
 
-### accuracy_basic.py, accuracy_with_given_answer.py, accuracy_with_tools.py, accuracy_9_11_bigger_or_9_99.py, accuracy_team.py, evaluator_agent.py, db_logging.py, accuracy_eval_metrics.py
+### check_answer.py, accuracy_with_given_answer.py, accuracy_with_tools.py, compare_decimals.py, accuracy_team.py, evaluator_agent.py, db_logging.py, accuracy_eval_metrics.py
 
 **Status:** PASS
 

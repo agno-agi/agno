@@ -19,6 +19,7 @@ local 13_filesystem/05_operations/quota_recovery.py Retire expired sample record
 local 14_memory/00_quickstart/edit_profile.py In-memory SQLite with a sample profile
 local 14_memory/03_memory_manager/search_memories.py In-memory SQLite and chronological search without --agentic
 local 17_skills/00_quickstart/inspect_skills.py Read bundled skill metadata and instructions without running helpers
+local 20_evals/00_quickstart/score_answer.py Check the return window and link in two sample answers
 local 06_coding_agents/06_sandbox/docker/checkpoint_files.py Temporary filesystem checkpoint and restore without Docker
 model 02_agents/00_quickstart/agent_with_instructions.py OpenAI response
 model 02_agents/00_quickstart/basic_agent.py OpenAI response

@@ -146,7 +146,7 @@ For a report from the two `--quick` runs, point the renderer at their separate o
 | `memory_per_agent`, `memory_per_agent_with_tools` | `memory_footprint.py` | Net resident memory per live agent over batches of 1000 held alive. |
 
 For examples of the `PerformanceEval` API itself, including benchmarks that
-call real models, see `cookbook/20_evals/performance/`.
+call real models, see `cookbook/20_evals/07_performance/`.
 
 ## Methodology
 
