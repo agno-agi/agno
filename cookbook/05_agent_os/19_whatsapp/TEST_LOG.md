@@ -1,5 +1,9 @@
 # Test Log: 19_whatsapp
 
+## 28 December 2026 · Local status and webhook challenge
+
+**PASS** Ran basic.py with the documented sample credentials and no model key. In-process requests returned available, echoed test and rejected a wrong token with HTTP 403. Replayed signed events on all six routes with simulated replies and checked sender routing, session reset and readback. Both interpreters used cached optional dependencies as needed. No live delivery.
+
 **Date:** 2026-07-24
 
 **Library source:** `/Users/ab/code/worktrees/agno-agent-os-rewrite/libs/agno`

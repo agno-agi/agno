@@ -1,5 +1,9 @@
 # Test Log: 33_msteams
 
+## 28 December 2026 · Local status and synthetic messages
+
+**PASS** With sample settings and no model key, basic.py mounted the local interface and returned available. Replayed synthetic Bot Framework requests for basic.py, multiple_bots.py, reasoning_agent.py, team.py and workflow.py. Checked invalid tokens, roster lookup, replies and session reset in both interpreters using cached optional packages. No live bot registration, provider calls or delivery.
+
 Tested on 2026-12-11 against Agno source commit `f5174338f5` with this
 directory's cookbook changes, live in a Microsoft Teams tenant: an Azure Bot
 (single-tenant, client secret) behind a public HTTPS tunnel, messages sent from

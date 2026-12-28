@@ -1,15 +1,4 @@
-"""
-Serve an Agent on WhatsApp
-==========================
-
-Mount one Agent on AgentOS's WhatsApp interface. The interface verifies Meta
-webhooks, maps each phone number to a persistent session, and sends the Agent's
-response back through the WhatsApp Cloud API.
-
-Prerequisites: OPENAI_API_KEY and the four WHATSAPP_* credentials in README.md
-Run: .venvs/demo/bin/python cookbook/05_agent_os/19_whatsapp/basic.py
-Try: GET http://127.0.0.1:7777/whatsapp/status, then message the configured number
-"""
+"""Serve a WhatsApp assistant that remembers the last three turns."""
 
 from os import getenv
 

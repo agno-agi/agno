@@ -18,7 +18,7 @@ than repeating generic Agent, Team, or Workflow patterns.
 
 ## Prerequisites
 
-From the repository root, install into the active demo environment.
+From the repository root, install into your active virtual environment.
 
 ```bash
 uv pip install -e "libs/agno[os,sqlite]" openai ddgs yfinance
@@ -26,7 +26,31 @@ uv pip install -e "libs/agno[os,sqlite]" openai ddgs yfinance
 uv pip install -e "libs/agno[google,fal]"
 ```
 
-All examples require a Meta app with the WhatsApp product enabled, a WhatsApp
+## Check the webhook locally
+
+Run this from the repository root on a private machine with no public proxy.
+The sample credentials apply to this one process. You can verify the routes
+without a Meta account or model key.
+
+```bash
+WHATSAPP_ACCESS_TOKEN=local WHATSAPP_PHONE_NUMBER_ID=12345 \
+WHATSAPP_VERIFY_TOKEN=local-check WHATSAPP_APP_SECRET=local-only \
+python cookbook/05_agent_os/19_whatsapp/basic.py
+```
+
+In a second terminal, check the status and simulate the verification challenge.
+
+```bash
+curl -sS http://127.0.0.1:7777/whatsapp/status
+curl -sS 'http://127.0.0.1:7777/whatsapp/webhook?hub.mode=subscribe&hub.verify_token=local-check&hub.challenge=test'
+```
+
+Look for `available` and then `test`. Change the token to `wrong` and add
+`-i` to see HTTP 403. Stop the server with Ctrl+C before configuring Meta.
+
+## Send a real message
+
+Live examples require a Meta app with the WhatsApp product enabled, a WhatsApp
 Business phone-number ID, and a public HTTPS endpoint that Meta can reach.
 
 | Variable | Purpose |
@@ -65,7 +89,7 @@ export WHATSAPP_VERIFY_TOKEN="choose-a-private-value"
 export WHATSAPP_APP_SECRET="..."
 export OPENAI_API_KEY="..."
 
-.venvs/demo/bin/python cookbook/05_agent_os/19_whatsapp/basic.py
+python cookbook/05_agent_os/19_whatsapp/basic.py
 ```
 
 The server must be running and publicly reachable when Meta performs the
@@ -89,11 +113,11 @@ and `/web-research`.
 ## Run an Example
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/19_whatsapp/basic.py
-.venvs/demo/bin/python cookbook/05_agent_os/19_whatsapp/interactive.py
-.venvs/demo/bin/python cookbook/05_agent_os/19_whatsapp/media.py
-.venvs/demo/bin/python cookbook/05_agent_os/19_whatsapp/reasoning_agent.py
-.venvs/demo/bin/python cookbook/05_agent_os/19_whatsapp/multiple_instances.py
+python cookbook/05_agent_os/19_whatsapp/basic.py
+python cookbook/05_agent_os/19_whatsapp/interactive.py
+python cookbook/05_agent_os/19_whatsapp/media.py
+python cookbook/05_agent_os/19_whatsapp/reasoning_agent.py
+python cookbook/05_agent_os/19_whatsapp/multiple_instances.py
 ```
 
 Run one example at a time from the repository root. Each server below uses

@@ -34,9 +34,29 @@ process environment to turn this off (needs python-dotenv 1.2 or newer).
 | `multiple_bots.py` | Two app registrations with per-bot credentials and prefixes |
 | `authorize_senders.py` | Run each Teams sender as their own AgentOS user (their UPN), under the user directory and authorization |
 
+## Check the route locally
+
+From the repository root, use sample credentials for one process. Run this
+on loopback without a public proxy. You do not need a model key for this check.
+
+```bash
+PYTHON_DOTENV_DISABLED=1 MICROSOFT_APP_ID=local-bot \
+MICROSOFT_APP_PASSWORD=local-only MICROSOFT_APP_TENANT_ID=local-tenant \
+python cookbook/05_agent_os/33_msteams/basic.py
+```
+
+In another terminal, check that the interface is available.
+
+```bash
+curl -sS http://127.0.0.1:7777/msteams/status
+```
+
+Look for `{"status":"available"}`. This checks the local route only. Stop the
+server with Ctrl+C before configuring the bot for real messages.
+
 ## Prerequisites
 
-Every example needs a Teams bot with three values, plus a public HTTPS address
+Live messaging needs a Teams bot with three values, plus a public HTTPS address
 that Teams can reach:
 
 | Variable | Purpose |
@@ -177,11 +197,11 @@ AgentOS also exposes `/health`, `/config`, and its normal REST surface.
 ## Run an Example
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/33_msteams/basic.py
-.venvs/demo/bin/python cookbook/05_agent_os/33_msteams/team.py
-.venvs/demo/bin/python cookbook/05_agent_os/33_msteams/workflow.py
-.venvs/demo/bin/python cookbook/05_agent_os/33_msteams/reasoning_agent.py
-.venvs/demo/bin/python cookbook/05_agent_os/33_msteams/multiple_bots.py
+python cookbook/05_agent_os/33_msteams/basic.py
+python cookbook/05_agent_os/33_msteams/team.py
+python cookbook/05_agent_os/33_msteams/workflow.py
+python cookbook/05_agent_os/33_msteams/reasoning_agent.py
+python cookbook/05_agent_os/33_msteams/multiple_bots.py
 ```
 
 Run one example at a time from the repository root. The five basic, reasoning, team, workflow and multiple-bot examples use
