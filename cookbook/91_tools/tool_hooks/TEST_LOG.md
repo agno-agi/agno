@@ -1,48 +1,22 @@
 # Test log
 
-## 2026-12-25 · Toolkit hook combinations
+## 28 December 2026 · Toolkit hooks
 
-Checked in both development and demo Python. Each script imported in a fresh process without credentials. Runs used isolated temporary state and simulated model responses with outbound access blocked.
-
-### tool_hook_in_toolkit.py
+### [tool_hook_in_toolkit.py](tool_hook_in_toolkit.py)
 
 **Status:** PASS (offline)
 
-**Description:** `python cookbook/91_tools/tool_hooks/tool_hook_in_toolkit.py` — Check a customer ID before a tool call.
+**Description:** Ran both operations for customers 456 and 123 with the sync and async hooks. Used scripted OpenAI responses in development and demo Python with network access blocked.
 
-**Result:** The fixture returned a profile for 456, blocked the simulated delete for 123 and exercised async lookup and deletion for 456.
+**Result:** The follow-up requests contained the Basic plan without a name or the unchanged deletion preview. Both operations stopped for the protected ID. No records were changed.
 
----
-
-### tool_hook_in_toolkit_with_state.py
+### [tool_hook_in_toolkit_with_state.py](tool_hook_in_toolkit_with_state.py)
 
 **Status:** PASS (offline)
 
-**Description:** `python cookbook/91_tools/tool_hooks/tool_hook_in_toolkit_with_state.py` — Look up a profile in session state.
+**Description:** Used scripted responses for three IDs and inspected the trace and tool output in both environments.
 
-**Result:** The hook replaced customer ID 456 with the matching JSON profile before calling the tool. The simulated model received that profile.
-
----
-
-### tool_hook_in_toolkit_with_state_nested.py
-
-**Status:** PASS (offline)
-
-**Description:** `python cookbook/91_tools/tool_hooks/tool_hook_in_toolkit_with_state_nested.py` — Combine a state lookup and a logging hook.
-
-**Result:** Both hooks passed the substituted profile through the nested call. The follow-up model request contained the profile for 456.
-
----
-
-### tool_hooks_in_toolkit_nested.py
-
-**Status:** PASS (offline)
-
-**Description:** `python cookbook/91_tools/tool_hooks/tool_hooks_in_toolkit_nested.py` — Remove the customer name from profile results.
-
-**Result:** Before the fix, the sync hook tried to parse a plain deletion message as JSON. Both sync and async hooks now remove the name from the lookup result, preserve the plain message for 456, and reject both operations for 123. All records and operations were fictional.
-
----
+**Result:** The tool returned eight Team seats and two Basic seats for the two known customers. Customer 789 produced an error before the tracing hook ran.
 
 ## 25 December 2026 · Offline tool hooks
 

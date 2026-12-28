@@ -1,6 +1,8 @@
 """Check the tool catalog and its offline starting points."""
 
 import ast
+import asyncio
+import json
 import re
 import runpy
 import sys
@@ -66,3 +68,27 @@ def test_missing_key_before_provider_setup(script, module, key, monkeypatch):
     monkeypatch.setitem(sys.modules, module, None)
     with pytest.raises(SystemExit, match=key):
         runpy.run_path(str(TOOLS / script), run_name="__main__")
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize("operation", ["retrieve_customer_profile", "preview_deletion"])
+@pytest.mark.parametrize("customer", ["123", "456"])
+def test_customer_hooks(use_async, operation, customer):
+    from agno.tools.function import Function, FunctionCall
+
+    example = runpy.run_path(str(TOOLS / "tool_hooks/tool_hook_in_toolkit.py"))
+    redact = example["async_redact" if use_async else "redact"]
+    function = Function(
+        name=operation,
+        entrypoint=example[operation],
+        tool_hooks=[example["check_customer"], redact],
+    )
+    call = FunctionCall(function=function, arguments={"customer_id": customer})
+    outcome = asyncio.run(call.aexecute()) if use_async else call.execute()
+    if customer == "123":
+        assert outcome.status == "failure"
+        assert "protected" in outcome.error
+    elif operation == "retrieve_customer_profile":
+        assert json.loads(outcome.result) == {"customer_id": "456", "plan": "Basic"}
+    else:
+        assert outcome.result == "Preview only. No data changed for 456."

@@ -1,5 +1,9 @@
 # Documentation guide runs
 
+## 28 December 2026 · Toolkit hooks
+
+**PASS** The pinned documentation check resolved all four toolkit-hook pages to the two updated examples, including both former nested filenames.
+
 ## 28 December 2026 · Tools catalog paths
 
 **PASS** Checked the generated index against its pinned documentation revision after mapping 171 old tool paths. The MCP overview now links to the isolated filesystem example. The related guides and their tests use the new section paths directly.

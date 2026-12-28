@@ -1,5 +1,9 @@
 # Cookbook tooling checks
 
+## 28 December 2026 · Toolkit hooks
+
+**PASS** The eight new cases in [test_tool_examples.py](tests/test_tool_examples.py) exercised protected and allowed IDs for both toolkit operations with synchronous and asynchronous hooks. All passed along with the index checks and argument-rewrite caching regression.
+
 ## 28 December 2026 · Tool catalog checks
 
 **PASS** The six tests in [test_tool_examples.py](tests/test_tool_examples.py) passed. The recursive tools batch dry run selected [direct_invocation.py](../91_tools/building_tools/direct_invocation.py) and skipped 308 other files. The documentation index checks and the updated 60db tests passed in development Python.

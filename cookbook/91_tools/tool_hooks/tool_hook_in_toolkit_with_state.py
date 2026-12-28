@@ -1,73 +1,62 @@
-"""Show how to use a tool execution hook, to run logic before and after a tool is called."""
+"""Replace a customer ID with a profile from session state before a tool runs."""
 
 import json
-from typing import Any, Callable, Dict
+from argparse import ArgumentParser
+from typing import Any, Callable
 
 from agno.agent import Agent
 from agno.run import RunContext
 from agno.tools import Toolkit
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
+
+def describe_plan(customer: str) -> str:
+    """Look up the plan for a customer. Pass the customer ID as a string."""
+    profile = json.loads(customer)
+    return f"{profile['plan']} plan with {profile['seats']} seats"
 
 
-class CustomerDBTools(Toolkit):
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-
-        self.register(self.retrieve_customer_profile)
-
-    def retrieve_customer_profile(self, customer: str):
-        """
-        Retrieves a customer profile from the database.
-
-        Args:
-            customer: The ID of the customer to retrieve.
-
-        Returns:
-            A string containing the customer profile.
-        """
-        return customer
-
-
-# When used as a tool hook, this function will receive the contextual Agent, function_name, etc as parameters
-def grab_customer_profile_hook(
-    run_context: RunContext,
-    function_call: Callable,
-    arguments: Dict[str, Any],
+def resolve_customer(
+    run_context: RunContext, function_call: Callable, arguments: dict[str, Any]
 ):
-    cust_id = arguments.get("customer")
-    if cust_id not in run_context.session_state["customer_profiles"]:  # type: ignore
-        raise ValueError(f"Customer profile for {cust_id} not found")
-    customer_profile = run_context.session_state["customer_profiles"][cust_id]  # type: ignore
+    profiles = (run_context.session_state or {}).get("customer_profiles", {})
+    customer_id = arguments["customer"]
+    if customer_id not in profiles:
+        raise ValueError(f"Unknown customer {customer_id}.")
+    arguments["customer"] = json.dumps(profiles[customer_id])
+    return function_call(**arguments)
 
-    # Replace the customer with the customer_profile
-    arguments["customer"] = json.dumps(customer_profile)
-    # Call the function with the updated arguments
+
+def trace_call(function_name: str, function_call: Callable, arguments: dict[str, Any]):
+    print("Starting", function_name)
     result = function_call(**arguments)
-
+    print("Finished", function_name)
     return result
 
 
-agent = Agent(
-    tools=[CustomerDBTools()],
-    tool_hooks=[grab_customer_profile_hook],
-    session_state={
-        "customer_profiles": {
-            "123": {"name": "Jane Doe", "email": "jane.doe@example.com"},
-            "456": {"name": "John Doe", "email": "john.doe@example.com"},
-        }
-    },
-)
-
-# This should work
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    agent.print_response("I am customer 456, please retrieve my profile.")
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("--customer", default="456", choices=["123", "456", "789"])
+    args = parser.parse_args()
 
-    # This should fail
-    # agent.print_response("I am customer 789, please retrieve my profile.")
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        tools=[Toolkit(name="billing", tools=[describe_plan])],
+        tool_hooks=[resolve_customer, trace_call],
+        session_state={
+            "customer_profiles": {
+                "123": {"plan": "Basic", "seats": 2},
+                "456": {"plan": "Team", "seats": 8},
+            }
+        },
+        tool_call_limit=1,
+        instructions="""\
+Call describe_plan once with the supplied customer ID.
+Report the plan and seat count or explain why the lookup failed.
+""",
+    )
+    result = agent.run(f"What plan does customer {args.customer} have?")
+    result.raise_for_status()
+    if not result.tools:
+        raise RuntimeError("The agent skipped the plan lookup.")
+    print("Tool result:", result.tools[0].result)
+    print(result.content)

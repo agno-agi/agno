@@ -879,6 +879,8 @@
     "cookbook/91_tools/telegram_tools.py": "cookbook/91_tools/messaging/telegram_tools.py",
     "cookbook/91_tools/todoist_tools.py": "cookbook/91_tools/productivity/todoist_tools.py",
     "cookbook/91_tools/tool_calls_accesing_agent.py": "cookbook/91_tools/building_tools/agent_dependencies.py",
+    "cookbook/91_tools/tool_hooks/tool_hook_in_toolkit_with_state_nested.py": "cookbook/91_tools/tool_hooks/tool_hook_in_toolkit_with_state.py",
+    "cookbook/91_tools/tool_hooks/tool_hooks_in_toolkit_nested.py": "cookbook/91_tools/tool_hooks/tool_hook_in_toolkit.py",
     "cookbook/91_tools/trafilatura_tools.py": "cookbook/91_tools/web_readers/trafilatura_tools.py",
     "cookbook/91_tools/trello_tools.py": "cookbook/91_tools/productivity/trello_tools.py",
     "cookbook/91_tools/twelvelabs_tools.py": "cookbook/91_tools/media/twelvelabs_tools.py",

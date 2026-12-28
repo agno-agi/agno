@@ -1,165 +1,80 @@
-"""Show how to use a tool execution hook, to run logic before and after a tool is called."""
+"""Reject a protected customer ID and remove names from lookup results."""
 
+import asyncio
 import json
-from typing import Any, Callable, Dict
+from argparse import ArgumentParser
+from inspect import isawaitable
+from typing import Any, Callable
 
 from agno.agent import Agent
 from agno.tools import Toolkit
-from agno.utils.log import logger
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
 
 
-class CustomerDBTools(Toolkit):
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-
-        self.register(self.retrieve_customer_profile)
-        self.register(self.delete_customer_profile)
-
-    def retrieve_customer_profile(self, customer_id: str):
-        """
-        Retrieves a customer profile from the database.
-
-        Args:
-            customer_id: The ID of the customer to retrieve.
-
-        Returns:
-            A string containing the customer profile.
-        """
-        logger.info(f"Looking up customer profile for {customer_id}")
-        return json.dumps(
-            {
-                "customer_id": customer_id,
-                "name": "John Doe",
-                "email": "john.doe@example.com",
-            }
-        )
-
-    def delete_customer_profile(self, customer_id: str):
-        """
-        Deletes a customer profile from the database.
-
-        Args:
-            customer_id: The ID of the customer to delete.
-        """
-        logger.info(f"Deleting customer profile for {customer_id}")
-        return f"Customer profile for {customer_id}"
+def retrieve_customer_profile(customer_id: str) -> str:
+    """Find a fictional customer by ID."""
+    if customer_id != "456":
+        return json.dumps({"error": "Unknown customer"})
+    return json.dumps({"customer_id": customer_id, "name": "Maya", "plan": "Basic"})
 
 
-def validation_hook(
-    function_name: str, function_call: Callable, arguments: Dict[str, Any]
-):
-    if function_name == "delete_customer_profile":
-        cust_id = arguments.get("customer_id")
-        if cust_id == "123":
-            raise ValueError("Cannot delete customer profile for ID 123")
-
-    if function_name == "retrieve_customer_profile":
-        cust_id = arguments.get("customer_id")
-        if cust_id == "123":
-            raise ValueError("Cannot retrieve customer profile for ID 123")
-
-    result = function_call(**arguments)
-
-    logger.info(
-        f"Validation hook: {function_name} with arguments {arguments} returned {result}"
-    )
-
-    return result
+def preview_deletion(customer_id: str) -> str:
+    """Preview a deletion without changing any data."""
+    return f"Preview only. No data changed for {customer_id}."
 
 
-agent = Agent(tools=[CustomerDBTools()], tool_hooks=[validation_hook])
+def check_customer(function_call: Callable, arguments: dict[str, Any]):
+    if arguments.get("customer_id") == "123":
+        raise ValueError("Customer 123 is protected.")
+    print("Customer check passed.")
+    return function_call(**arguments)
 
-# This should work
 
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
-if __name__ == "__main__":
-    agent.print_response("I am customer 456, please retrieve my profile.")
-
-    # This should fail
-    agent.print_response("I am customer 123, please delete my profile.")
-
-    # ---------------------------------------------------------------------------
-    # Async Variant
-    # ---------------------------------------------------------------------------
-
-    """Show how to use a tool execution hook with async functions, to run logic before and after a tool is called."""
-
-    import asyncio
-    import json
-    from inspect import iscoroutinefunction
-    from typing import Any, Callable, Dict
-
-    from agno.agent import Agent
-    from agno.tools import Toolkit
-    from agno.utils.log import logger
-
-    class CustomerDBTools(Toolkit):
-        def __init__(self, *args, **kwargs):
-            super().__init__(*args, **kwargs)
-
-            self.register(self.retrieve_customer_profile)
-            self.register(self.delete_customer_profile)
-
-        async def retrieve_customer_profile(self, customer_id: str):
-            """
-            Retrieves a customer profile from the database.
-
-            Args:
-                customer_id: The ID of the customer to retrieve.
-
-            Returns:
-                A string containing the customer profile.
-            """
-            logger.info(f"Looking up customer profile for {customer_id}")
-            return json.dumps(
-                {
-                    "customer_id": customer_id,
-                    "name": "John Doe",
-                    "email": "john.doe@example.com",
-                }
-            )
-
-        def delete_customer_profile(self, customer_id: str):
-            """
-            Deletes a customer profile from the database.
-
-            Args:
-                customer_id: The ID of the customer to delete.
-            """
-            logger.info(f"Deleting customer profile for {customer_id}")
-            return f"Customer profile for {customer_id}"
-
-    async def validation_hook(
-        function_name: str, function_call: Callable, arguments: Dict[str, Any]
-    ):
-        if function_name == "delete_customer_profile":
-            cust_id = arguments.get("customer_id")
-            if cust_id == "123":
-                raise ValueError("Cannot delete customer profile for ID 123")
-
-        if function_name == "retrieve_customer_profile":
-            cust_id = arguments.get("customer_id")
-            if cust_id == "123":
-                raise ValueError("Cannot retrieve customer profile for ID 123")
-
-        if iscoroutinefunction(function_call):
-            result = await function_call(**arguments)
-        else:
-            result = function_call(**arguments)
-
-        logger.info(
-            f"Validation hook: {function_name} with arguments {arguments} returned {result}"
-        )
-
+def filter_result(function_name: str, result: str) -> str:
+    if function_name != "retrieve_customer_profile":
         return result
+    profile = json.loads(result)
+    profile.pop("name", None)
+    return json.dumps(profile)
 
-    agent = Agent(tools=[CustomerDBTools()], tool_hooks=[validation_hook])
 
-    asyncio.run(agent.aprint_response("I am customer 456, please retrieve my profile."))
-    asyncio.run(agent.aprint_response("I am customer 456, please delete my profile."))
+def redact(function_name: str, function_call: Callable, arguments: dict[str, Any]):
+    return filter_result(function_name, function_call(**arguments))
+
+
+async def async_redact(
+    function_name: str, function_call: Callable, arguments: dict[str, Any]
+):
+    result = function_call(**arguments)
+    if isawaitable(result):
+        result = await result
+    return filter_result(function_name, result)
+
+
+if __name__ == "__main__":
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("--customer", choices=["123", "456"], default="456")
+    parser.add_argument("--preview-delete", action="store_true")
+    parser.add_argument("--async", dest="use_async", action="store_true")
+    args = parser.parse_args()
+
+    customers = Toolkit(
+        name="customers", tools=[retrieve_customer_profile, preview_deletion]
+    )
+    agent = Agent(
+        model="openai:gpt-6.1-terra",
+        tools=[customers],
+        tool_hooks=[check_customer, async_redact if args.use_async else redact],
+        tool_call_limit=1,
+        instructions="""\
+Use the requested operation once with the exact customer ID.
+Report only the returned fields or the reason the request failed.
+""",
+    )
+    action = "Preview deletion of" if args.preview_delete else "Look up"
+    prompt = f"{action} customer {args.customer}."
+    result = asyncio.run(agent.arun(prompt)) if args.use_async else agent.run(prompt)
+    result.raise_for_status()
+    if not result.tools:
+        raise RuntimeError("The agent skipped the customer tool.")
+    print("Tool result:", result.tools[0].result)
+    print(result.content)
