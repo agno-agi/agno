@@ -676,6 +676,20 @@ def _hooks_take_session(agent: Agent) -> bool:
     )
 
 
+def _wider_runs_limit(session: AgentSession, runs_limit: int, wanted: int) -> Optional[int]:
+    """A larger runs_limit when runs that have not ended take places in the window, or None when it is enough."""
+    from agno.run.base import RunStatus
+
+    runs = session.runs or []
+    if len(runs) < runs_limit:
+        return None
+    # History leaves out a run that has not ended, such as the current run or an unfinished checkpoint
+    ended = sum(1 for run in runs if run.status not in (RunStatus.pending, RunStatus.running))
+    if ended >= wanted:
+        return None
+    return runs_limit + wanted - ended
+
+
 def _keep_bounded_metrics(session: AgentSession) -> bool:
     """Record the stored metrics on a bounded session; False when it has none, so it needs a full read."""
     stored_metrics = (session.session_data or {}).get("session_metrics")
@@ -709,6 +723,15 @@ def read_or_create_session(
         agent_session = cast(
             AgentSession, read_session(agent, session_id=session_id, user_id=user_id, runs_limit=runs_limit)
         )
+        wanted = runs_limit
+        while runs_limit is not None and wanted is not None and agent_session is not None:
+            wider = _wider_runs_limit(agent_session, runs_limit, wanted)
+            if wider is None:
+                break
+            runs_limit = wider
+            agent_session = cast(
+                AgentSession, read_session(agent, session_id=session_id, user_id=user_id, runs_limit=runs_limit)
+            )
         if runs_limit is not None and agent_session is not None and not _keep_bounded_metrics(agent_session):
             runs_limit = None
             agent_session = cast(AgentSession, read_session(agent, session_id=session_id, user_id=user_id))
@@ -785,6 +808,15 @@ async def aread_or_create_session(
         agent_session = cast(
             AgentSession, await aread_session(agent, session_id=session_id, user_id=user_id, runs_limit=runs_limit)
         )
+        wanted = runs_limit
+        while runs_limit is not None and wanted is not None and agent_session is not None:
+            wider = _wider_runs_limit(agent_session, runs_limit, wanted)
+            if wider is None:
+                break
+            runs_limit = wider
+            agent_session = cast(
+                AgentSession, await aread_session(agent, session_id=session_id, user_id=user_id, runs_limit=runs_limit)
+            )
         if runs_limit is not None and agent_session is not None and not _keep_bounded_metrics(agent_session):
             runs_limit = None
             agent_session = cast(AgentSession, await aread_session(agent, session_id=session_id, user_id=user_id))

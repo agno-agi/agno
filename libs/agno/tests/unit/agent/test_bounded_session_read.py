@@ -357,3 +357,26 @@ async def test_hook_without_the_session_keeps_the_bounded_read(tmp_path, async_d
 
     assert calls and calls[0] == 1
     assert None not in calls, f"the run also full-loaded the session: {calls}"
+
+
+@pytest.mark.parametrize("async_db", [False, True])
+async def test_runs_that_have_not_ended_widen_the_bounded_read(tmp_path, async_db):
+    """The current run stored as pending first, as a background run is, takes no place in the history window."""
+    from agno.run.agent import RunOutput
+    from agno.run.base import RunStatus
+
+    model = RecordingModel()
+    agent = _agent(tmp_path, async_db, model=model, num_history_runs=1)
+    await _seed(agent, async_db, count=2)
+    pending = RunOutput(run_id="still-pending", agent_id=agent.id, session_id="s", status=RunStatus.pending)
+    if async_db:
+        await agent.db.upsert_run(pending, session_id="s", user_id=None)
+    else:
+        agent.db.upsert_run(pending, session_id="s", user_id=None)
+
+    calls = _spy_get_session(agent.db)
+    await _run(agent, async_db, "next question", run_id="still-pending")
+
+    assert calls[:2] == [1, 2], f"the read was not widened past the pending run: {calls}"
+    user_messages = [m.content for m in model.sent[-1] if m.role == "user"]
+    assert user_messages == ["question 1", "next question"]
