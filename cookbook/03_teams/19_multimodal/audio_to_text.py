@@ -5,7 +5,6 @@ from pathlib import Path
 
 from agno.agent import Agent
 from agno.media import Audio
-from agno.models.google import Gemini
 from agno.team import Team
 
 if __name__ == "__main__":
@@ -19,8 +18,10 @@ if __name__ == "__main__":
             Path(__file__).resolve().parents[2]
             / "11_knowledge/assets/agno_description.mp3"
         )
-    if not path.is_file() or path.suffix.lower() != ".mp3":
-        parser.error("Provide an existing MP3 file.")
+    if not path.is_file() or path.stat().st_size == 0 or path.suffix.lower() != ".mp3":
+        parser.error("Provide a nonempty MP3 file.")
+
+    from agno.models.google import Gemini
 
     transcriber = Agent(
         name="Transcriber",

@@ -146,3 +146,31 @@ def test_missing_classroom_image_stops_before_moderation(monkeypatch, capsys, tm
         runpy.run_path(str(path), run_name="__main__")
     assert exc.value.code == 2
     assert "readable JPEG" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "script, suffix",
+    [
+        ("audio_sentiment_analysis", "wav"),
+        ("audio_to_text", "mp3"),
+        ("image_to_structured_output", "png"),
+        ("image_to_text", "jpeg"),
+        ("video_caption_generation", "mp4"),
+    ],
+)
+def test_empty_media_stops_before_request(
+    script, suffix, tmp_path, monkeypatch, capsys
+):
+    from agno.agent import Agent
+
+    path = TEAMS / "19_multimodal" / f"{script}.py"
+    empty = tmp_path / f"empty.{suffix}"
+    empty.touch()
+    monkeypatch.setattr(sys, "argv", [str(path), str(empty)])
+    monkeypatch.setattr(
+        Agent, "__init__", lambda *args, **kwargs: pytest.fail("Created an agent")
+    )
+    with pytest.raises(SystemExit) as error:
+        runpy.run_path(str(path), run_name="__main__")
+    assert error.value.code == 2
+    assert "nonempty" in capsys.readouterr().err

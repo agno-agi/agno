@@ -6,7 +6,6 @@ from pathlib import Path
 from agno.agent import Agent
 from agno.db.in_memory import InMemoryDb
 from agno.media import Audio
-from agno.models.google import Gemini
 from agno.team import Team
 
 if __name__ == "__main__":
@@ -20,8 +19,10 @@ if __name__ == "__main__":
             Path(__file__).resolve().parents[2]
             / "11_knowledge/assets/agno_description.wav"
         )
-    if not path.is_file() or path.suffix.lower() != ".wav":
-        parser.error("Provide an existing WAV file.")
+    if not path.is_file() or path.stat().st_size == 0 or path.suffix.lower() != ".wav":
+        parser.error("Provide a nonempty WAV file.")
+
+    from agno.models.google import Gemini
 
     transcriber = Agent(
         name="Transcriber",

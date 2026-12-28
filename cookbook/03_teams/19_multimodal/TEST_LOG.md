@@ -1,5 +1,9 @@
 # Multimodal team checks
 
+## 28 December 2026 · File checks and provider boundaries
+
+**PASS** All eight scripts ran with scripted provider replies in development and demo. Empty MP3, WAV, JPEG, PNG and MP4 inputs stopped before agent creation. Checked image and structured outputs, audio follow-up history, missing inputs, generated image files and Fal failure paths. The sales tool sent the $275 and $330 totals to the model without attaching the JSON reports. A synthetic video rendered locally with cached MoviePy 2, FFmpeg and scripted transcription. Checked caption timing, audio and unchanged input. No live services or model quality checks.
+
 ## 27 December 2026 · Local checks
 
 Temporary data and scripted model responses. No live provider calls.

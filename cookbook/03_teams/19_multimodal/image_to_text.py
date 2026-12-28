@@ -16,8 +16,12 @@ if __name__ == "__main__":
             Path(__file__).resolve().parents[2]
             / "11_knowledge/assets/restaurant_invoice.jpeg"
         )
-    if not path.is_file() or path.suffix.lower() not in {".jpg", ".jpeg", ".png"}:
-        parser.error("Provide an existing JPEG or PNG file.")
+    if (
+        not path.is_file()
+        or path.stat().st_size == 0
+        or path.suffix.lower() not in {".jpg", ".jpeg", ".png"}
+    ):
+        parser.error("Provide a nonempty JPEG or PNG file.")
 
     analyst = Agent(
         name="Image Analyst",
