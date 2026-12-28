@@ -76,8 +76,8 @@ class KnowledgeManagementTools(Toolkit):
             # Every tool here reads or writes content rows (status, listing, digests,
             # cascade delete); on a vector-only base they would silently half-work.
             raise ValueError(
-                "KnowledgeManagementTools requires a Knowledge with a contents_db "
-                "(e.g. Knowledge(vector_db=..., contents_db=SqliteDb(...)))"
+                "KnowledgeManagementTools requires a database for content records. "
+                "Pass Knowledge(db=db, vector_db=vector_db)."
             )
         self.knowledge = knowledge
         self.scope = scope

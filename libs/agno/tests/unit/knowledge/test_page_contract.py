@@ -475,6 +475,28 @@ def test_dataclass_serialization_and_copy_keep_the_legacy_spelling():
 
 
 @pytest.mark.asyncio
+async def test_db_reads_existing_content_with_sync_and_async_sqlite(tmp_path):
+    from agno.db.schemas.knowledge import KnowledgeRow
+    from agno.db.sqlite import AsyncSqliteDb
+
+    path = str(tmp_path / "knowledge.db")
+    db = SqliteDb(db_file=path)
+    try:
+        db.upsert_knowledge_content(KnowledgeRow(id="guide", name="Guide", description="Getting started"))
+        content = Knowledge(db=db).get_content_by_id("guide")
+        assert content is not None and content.name == "Guide"
+    finally:
+        db.close()
+
+    async_db = AsyncSqliteDb(db_file=path)
+    try:
+        content = await Knowledge(db=async_db).aget_content_by_id("guide")
+        assert content is not None and content.name == "Guide"
+    finally:
+        await async_db.close()
+
+
+@pytest.mark.asyncio
 async def test_page_legacy_search_and_retrieve_use_published_chunks_without_expansion(monkeypatch):
     from unittest.mock import AsyncMock, Mock
 

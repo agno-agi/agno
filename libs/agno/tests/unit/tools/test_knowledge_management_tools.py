@@ -833,7 +833,7 @@ class TestRefreshReaderIdentity:
 def test_toolkit_rejects_vector_only_knowledge():
     knowledge = Knowledge(name="vector-only", vector_db=StubVectorDb())
 
-    with pytest.raises(ValueError, match="contents_db"):
+    with pytest.raises(ValueError, match=r"Knowledge\(db="):
         KnowledgeManagementTools(knowledge=knowledge)
 
 
