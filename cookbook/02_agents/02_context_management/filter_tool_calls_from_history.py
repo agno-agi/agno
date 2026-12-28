@@ -24,6 +24,7 @@ agent = Agent(
 if __name__ == "__main__":
     for city in ("Tokyo", "Delhi", "Paris"):
         response = agent.run(f"How is the weather in {city}?", session_id="trip")
+        response.raise_for_status()
         history = sum(
             len(message.tool_calls or [])
             for message in response.messages or []

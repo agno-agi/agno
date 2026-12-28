@@ -1,5 +1,9 @@
 # Test Log -- 02_context_management
 
+## 28 December 2026 · Context across turns
+
+**PASS** Both interpreters ran all 15 top-level examples with local data and scripted replies. [support_context.py](support_context.py) replayed the first question and answer without a provider response ID. [filter_tool_calls_from_history.py](filter_tool_calls_from_history.py) kept one previous call in context, stored three calls and stopped on a simulated failure. The Chroma example retrieved only the export article with fixture embeddings. The token count used the character estimate because the tokenizer was uncached. No location lookup or live provider requests.
+
 ## 27 December 2026 · Local checks
 
 Temporary data and scripted model responses. No live provider calls.

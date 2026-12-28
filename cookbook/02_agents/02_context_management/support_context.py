@@ -1,16 +1,17 @@
 """Use a customer's plan and earlier question to answer a follow-up."""
 
-from pathlib import Path
-from tempfile import TemporaryDirectory
+from contextlib import closing
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
+from agno.models.openai import OpenAIResponses
 
 if __name__ == "__main__":
-    with TemporaryDirectory() as directory:
+    with closing(SqliteDb(db_url="sqlite:///:memory:")) as db:
         agent = Agent(
-            model="openai:gpt-6.1-terra",
-            db=SqliteDb(db_file=str(Path(directory) / "support.db")),
+            # Replay the saved question from SQLite on the next turn.
+            model=OpenAIResponses(id="gpt-6.1-terra", store=False),
+            db=db,
             instructions="""The customer is on the {plan} plan.
 All plans include email support. The enterprise plan also includes phone support.
 Answer in one sentence using only these policies.""",

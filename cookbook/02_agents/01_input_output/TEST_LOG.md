@@ -1,5 +1,9 @@
 # Test Log -- 01_input_output
 
+## 28 December 2026 · Input and output checks
+
+**PASS** All 13 scripts ran with simulated responses in both environments. Both input forms rejected zero sources before a request. Checked typed output, recipe and parser follow-ups, three suggested questions, the photo URL, streamed text and two separate saved guides. A simulated failure left the guides intact. [structured_quote.py](structured_quote.py) accepted a missing price for an unavailable quote, calculated $125.00 for ten shares at $12.50 and rejected both status mismatches, zero and infinity. No live lookups.
+
 ## 27 December 2026 · Offline verification
 
 Tests used temporary storage, scripted model replies and local fixtures. Live providers were not exercised.

@@ -1,12 +1,13 @@
 # Choose what the agent sees
 
-Examples for instructions, system messages, introduction messages, and context shaping.
+Use `context` for facts that change from one request to the next. Start with a fixed description, then supply a different profile for each user.
+
+Run from the repository root in an activated environment. Set `OPENAI_API_KEY` and use sample data. Model calls can incur charges.
 
 ## Compare fixed and per-user context
 
-Activate the [demo environment](../../../scripts/demo_setup.sh), set `OPENAI_API_KEY` and run from the repository root. Model requests can incur charges.
-
 ```bash
+uv pip install -e libs/agno openai sqlalchemy
 python cookbook/02_agents/02_context_management/static_context.py
 python cookbook/02_agents/02_context_management/user_profile.py
 ```
@@ -15,12 +16,7 @@ python cookbook/02_agents/02_context_management/user_profile.py
 
 ## Choose what changes between runs
 
-Set `OPENAI_API_KEY` in an activated environment and use sample data. Each
-script below sends requests to OpenAI and may incur charges. Run the examples
-from the repository root.
-
 ```bash
-uv pip install -e libs/agno openai sqlalchemy
 python cookbook/02_agents/02_context_management/instructions_via_function.py
 python cookbook/02_agents/02_context_management/instructions_with_state.py
 python cookbook/02_agents/02_context_management/support_context.py
@@ -28,7 +24,7 @@ python cookbook/02_agents/02_context_management/support_context.py
 
 - [Agent name](instructions_via_function.py) builds instructions from the agent itself. Rename Willow and check the introduction.
 - [Workshop audience](instructions_with_state.py) asks the same question in two sessions. Compare the examples for beginners and database engineers. Remove the audience to try the fallback.
-- [Support follow-up](support_context.py) uses the plan in session state and keeps up to three earlier runs in the prompt. Look for phone support followed by email. Change the plan to basic to check the policy. The temporary SQLite database disappears on exit. The provider can retain responses and continue the conversation by response ID.
+- [Support follow-up](support_context.py) uses the plan in session state and keeps up to three earlier runs in the prompt. Look for phone support followed by email. Change the plan to basic to check the policy. The agent replays the earlier question from in-memory SQLite with `store=False`. The database closes on exit.
 
 For a fixed prompt, start with [the meeting notes example](../00_quickstart/agent_with_instructions.py).
 
@@ -76,20 +72,37 @@ unencrypted HTTP. The approximate location goes to the model. Only use the
 flag if you are comfortable sharing that data. A remote server or gateway
 can be far from the person using the app.
 
+## Shorten a long conversation
+
+[Run the compaction examples](compaction/) to compare manual and automatic summaries, find archived details, change token limits and inspect stored tool exchanges.
+
+## Compare history with examples
+
+[filter_tool_calls_from_history.py](filter_tool_calls_from_history.py) · Compare past tool calls in a weather request with the full session history. With one tool call per turn, the third request includes one prior call and the session stores three. Set the limit to zero and compare the counts.
+
+```bash
+python cookbook/02_agents/02_context_management/filter_tool_calls_from_history.py
+```
+
+[few_shot_learning.py](few_shot_learning.py) · Teach a support agent a reply pattern with two example conversations. Look for a short suggestion followed by a question. Remove the second message pair and compare the style.
+
+```bash
+python cookbook/02_agents/02_context_management/few_shot_learning.py
+```
+
+## Count tokens before a request
+
+Install `tiktoken` for local tokenization. Its first use may download a tokenizer. Compare the message count with the total after adding a tool definition and an output schema.
+
+```bash
+python cookbook/02_agents/02_context_management/count_tokens.py
+```
+
+Add `--provider` with `openai` installed and `OPENAI_API_KEY` set to send the messages and tool definition to OpenAI's counting endpoint. Agno estimates the schema separately and falls back to a local estimate on failure. Use these figures for planning. Check provider usage for billing.
+
 ## Give an agent context for the current turn
 
-Use `context` when the application already knows something relevant to the question. For example, it can look up the current user's preferred language before the model answers.
-
-```python
-def user_profile(run_context):
-    return profiles.get(run_context.user_id)
-
-
-agent = Agent(
-    instructions="Answer in the user's preferred language when available.",
-    context=user_profile,
-)
-```
+In [user_profile.py](user_profile.py), `get_user_profile` reads the user ID from the run context. Change Sam’s language and rerun the script. The question stays the same for both users.
 
 Pass a string or a function that returns a string. A function can request `run_input`, `run_context`, `session`, `session_state` and `agent` by name. Any other required parameter stops the run with an error that names it. Read the question from `run_input.input_content` and resolved dependencies from `run_context.dependencies`. Use `arun()` or `aprint_response()` for an async function.
 
@@ -114,11 +127,11 @@ Use a callable when you want control over the query, filtering or formatting. Av
 
 [Prefetch Knowledge](prefetch_knowledge.py) indexes two support articles in a fresh in-memory Chroma collection. Its async `context` function searches for one article before the model sees the question. The example sets `store=False` on OpenAI Responses.
 
-Run `./scripts/demo_setup.sh` from the repository root and set `OPENAI_API_KEY`. OpenAI receives the articles for embedding and the matching text for the answer. These requests can incur charges.
+OpenAI receives the articles for embedding and the matching text for the answer. These requests can incur charges.
 
 ```bash
-uv pip install --python .venvs/demo/bin/python chromadb openai
-.venvs/demo/bin/python cookbook/02_agents/02_context_management/prefetch_knowledge.py
+uv pip install chromadb
+python cookbook/02_agents/02_context_management/prefetch_knowledge.py
 ```
 
 Look for a 36-hour download window. Ask about a workspace invitation instead and look for seven days.
@@ -159,37 +172,3 @@ Measured on 2026-12-21: one session, four turns, a system prompt of about 7,000 
 `gpt-5.6-luna` reads from cache only when an earlier prompt is a prefix of the new one. Sending the context after the user message gave the same 6,966. `gpt-4.1-mini` matches partial prefixes and runs one turn behind instead: 9,088 cached on the fifth turn against 10,240 without `context`.
 
 Azure OpenAI and caching on other providers were not measured.
-
-## Shorten a long conversation
-
-[Run the compaction examples](compaction/) to compare manual and automatic summaries, find archived details, change token limits and inspect stored tool exchanges.
-
-## Compare history with examples
-
-Run from the Agno repository root in an activated environment with `OPENAI_API_KEY` set. Each script below can make multiple paid model requests. Use sample data. Any session data here lasts only for the current process.
-
-```bash
-uv pip install -e libs/agno openai
-```
-
-[filter_tool_calls_from_history.py](filter_tool_calls_from_history.py) · Compare past tool calls in a weather request with the full session history. With one tool call per turn, the third request includes one prior call and the session stores three. Set the limit to zero and compare the counts.
-
-```bash
-python cookbook/02_agents/02_context_management/filter_tool_calls_from_history.py
-```
-
-[few_shot_learning.py](few_shot_learning.py) · Teach a support agent a reply pattern with two example conversations. Look for a short suggestion followed by a question. Remove the second message pair and compare the style.
-
-```bash
-python cookbook/02_agents/02_context_management/few_shot_learning.py
-```
-
-## Estimate the cost in tokens of a tool and a schema
-
-Install `tiktoken` for local tokenization. Its first use may download a tokenizer. Compare the message count with the total after adding a tool definition and an output schema.
-
-```bash
-.venv/bin/python cookbook/02_agents/02_context_management/count_tokens.py
-```
-
-Add `--provider` with `openai` installed and `OPENAI_API_KEY` set to send the messages and tool definition to OpenAI's counting endpoint. Agno estimates the schema separately and falls back to a local estimate on failure. Use these figures for planning. Check provider usage for billing.

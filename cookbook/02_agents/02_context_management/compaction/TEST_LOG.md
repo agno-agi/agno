@@ -1,5 +1,9 @@
 # Compaction checks
 
+## 28 December 2026 · Manual and async compaction
+
+**PASS** Ran [compaction.py](compaction.py), [compaction_manual.py](compaction_manual.py) and [compaction_async.py](compaction_async.py) in both environments with scripted replies, in-memory SQLite and the character estimate. Confirmed a second attempt reported already_compacted and that the travel and workshop summaries reached the follow-up requests.
+
 ## 25 December 2026 · Local execution
 
 Development and demo interpreters ran these examples in isolated directories. Every script ran twice with fresh in-memory SQLite databases and simulated provider responses. Token counts and summary frequency can vary with another model or tokenizer. No live provider behavior was tested.

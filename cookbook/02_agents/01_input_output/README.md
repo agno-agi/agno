@@ -10,7 +10,7 @@ python cookbook/02_agents/01_input_output/input_schema.py
 python cookbook/02_agents/01_input_output/input_schema.py --model-input
 ```
 
-[Check a research request](input_schema.py) using a dictionary or a Pydantic model. The agent reads stories from the public Hacker News API. Add `--sources 0` to see validation fail before any provider request.
+[Check a research request](input_schema.py) using a dictionary or a Pydantic model. The agent reads stories from the public Hacker News API. Try `--sources 0` to see the validation error before any provider request.
 
 ## Shape the answer
 
@@ -69,12 +69,13 @@ python cookbook/02_agents/01_input_output/streaming.py
 
 ## Check a stock quote
 
-Install `yfinance` for these examples. Yahoo Finance receives the ticker symbols. Quotes may be delayed.
+Yahoo Finance receives the ticker symbols. Quotes may be delayed.
 
-- [Validate the quote](structured_quote.py). When the model returns a price, Python calculates the cost of ten shares.
+- [Validate the quote](structured_quote.py). The schema rejects a missing price on an available quote and a price on an unavailable quote. Python calculates the cost of ten shares only when a price is present. A valid format alone cannot confirm the price.
 - [Validate a research request](typed_research_request.py). Compare the two reports, then try an invalid ticker to trigger validation.
 
 ```bash
+uv pip install yfinance
 python cookbook/02_agents/01_input_output/structured_quote.py
 python cookbook/02_agents/01_input_output/typed_research_request.py
 ```

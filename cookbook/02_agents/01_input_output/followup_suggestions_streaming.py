@@ -1,4 +1,4 @@
-"""Stream an answer, then display the follow-up suggestions as they arrive."""
+"""Stream an answer, then print the completed set of follow-up questions."""
 
 import asyncio
 

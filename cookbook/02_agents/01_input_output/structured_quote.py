@@ -4,14 +4,20 @@ from typing import Literal
 
 from agno.agent import Agent
 from agno.tools.yfinance import YFinanceTools
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class StockAnalysis(BaseModel):
     ticker: str
-    current_price: float | None = Field(gt=0)
+    current_price: float | None = Field(gt=0, allow_inf_nan=False)
     status: Literal["available", "unavailable"]
     summary: str
+
+    @model_validator(mode="after")
+    def check_price(self) -> "StockAnalysis":
+        if (self.status == "available") != (self.current_price is not None):
+            raise ValueError("The quote status and price disagree.")
+        return self
 
 
 agent_with_structured_output = Agent(
@@ -20,7 +26,8 @@ agent_with_structured_output = Agent(
     tools=[YFinanceTools()],
     output_schema=StockAnalysis,
     instructions="""Look up the latest quote with Yahoo Finance.
-If no price is available, use null and set status to unavailable.
+Set status to available only when you have a price.
+Otherwise use null for current_price and set status to unavailable.
 Summarize the result in one sentence.""",
 )
 
