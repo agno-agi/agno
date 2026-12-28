@@ -1,5 +1,9 @@
 # Test Log: 14_mcp
 
+## 28 December 2026 · Look up a book, inspect an order and save a preference
+
+**PASS** Ran the in-memory book lookup and the local order client for A101 and A102. With no model key, the toolkit server card listed four memory operations without run_context. Posted a sample preference to add_memory and read it back with get_memories against temporary SQLite in both environments. Local protocol checks included confirmation, cancellation, stateless requests and task handling. OAuth provider sign-in, hosted inference and a live durable queue were outside this check.
+
 ## 28 December 2026 · Local checks
 
 Temporary data and scripted model responses. No live provider calls.

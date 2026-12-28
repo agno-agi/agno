@@ -1,17 +1,4 @@
-"""
-Serve Memory Tools over MCP
-==========================
-
-AgentOS exposes four memory operations from one toolkit. It supplies the
-RunContext and rejects attempts to pass that argument from a client.
-
-This local server has no authentication. All clients share the same memory.
-Use synthetic data. See secure_mcp.py before sharing a deployment.
-
-Prerequisites: agno[mcp,os,sqlite], OPENAI_API_KEY only for model calls
-Run: .venvs/demo/bin/python cookbook/05_agent_os/14_mcp/toolkit_tools.py
-Try: Connect an MCP client to http://127.0.0.1:7777/mcp and list the tools.
-"""
+"""Serve four memory tools over MCP. All callers share this local database."""
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb

@@ -1,10 +1,36 @@
 # MCP
 
-AgentOS can expose its agents, teams, and workflows as an MCP server at
-`/mcp`. These examples cover the server side of that boundary: the default
-operator surface, agents served directly as tools, custom tools, toolkits, PAT
-authentication, tool scoping, and three OAuth deployment choices. Examples where
-an Agno agent consumes another MCP server belong in `cookbook/91_tools/mcp`.
+Use AgentOS to publish tools, agents, teams and workflows at `/mcp`.
+To connect an agent to an existing MCP server, see [MCP tools](../../91_tools/mcp/).
+
+## Look up a book in memory
+
+From the repository root, activate your virtual environment in each terminal.
+[Find a book](shared_tool_result.py) through an in-memory MCP client. The agent and team share the tool definition. The client calls it directly, so you need no model key or running server.
+
+```bash
+uv pip install -e 'libs/agno[os,mcp]' httpx
+python cookbook/05_agent_os/14_mcp/shared_tool_result.py
+```
+
+Look for World Atlas on shelf 4 in both the text and the structured result. The second lookup asks for Almanac, which is missing. The tool returns an error the caller can handle.
+
+## Inspect an order tool over HTTP
+
+[Inspect tools](inspect_tools.py) serves one local function with two sample orders. It needs the MCP dependencies. No model key or order service is needed.
+
+```bash
+python cookbook/05_agent_os/14_mcp/inspect_tools.py
+```
+
+In a second terminal, leave `AGENTOS_URL` unset. Get the input schema from the server card and run the tool over HTTP.
+
+```bash
+python cookbook/05_agent_os/14_mcp/inspect_tools.py --client
+python cookbook/05_agent_os/14_mcp/inspect_tools.py --client --order A102
+```
+
+Look for the required `order_id`, then compare “Out for delivery” with “Arrives Friday”. Try an unknown order. Stop the server with Ctrl+C.
 
 ## Files
 
@@ -29,7 +55,7 @@ an Agno agent consumes another MCP server belong in `cookbook/91_tools/mcp`.
 
 ## Run a local server
 
-Start with [inspect_tools.py](inspect_tools.py) below for an example without a model. For the agent examples, activate a virtual environment in the repository root, install the packages and set `OPENAI_API_KEY` on the server. Requests to the model can incur charges.
+For the agent examples, install the additional packages and set `OPENAI_API_KEY` on the server. Requests to the model can incur charges.
 
 ```bash
 uv pip install -e 'libs/agno[os,mcp,openai]'
@@ -50,24 +76,6 @@ The tool, identity, stateless, elicitation, task and OAuth servers below build t
 
 The examples use `mcp=` and `MCPConfig`. The deprecated names `mcp_server=`, `MCPServerConfig` and `enable_builtin_tools` remain aliases.
 
-## Inspect an order tool over HTTP
-
-[Inspect tools](inspect_tools.py) serves one local function with two sample orders. It needs the MCP dependencies. No model key or order service is needed.
-
-```bash
-uv pip install -e 'libs/agno[os,mcp]' httpx
-python cookbook/05_agent_os/14_mcp/inspect_tools.py
-```
-
-In a second terminal, leave `AGENTOS_URL` unset. Get the input schema from the server card and run the tool over HTTP.
-
-```bash
-python cookbook/05_agent_os/14_mcp/inspect_tools.py --client
-python cookbook/05_agent_os/14_mcp/inspect_tools.py --client --order A102
-```
-
-Look for the required `order_id`, then compare “Out for delivery” with “Arrives Friday”. Try an unknown order. Stop the server with Ctrl+C.
-
 ## Default MCP tools
 
 Connect an MCP client to `http://127.0.0.1:7777/mcp` for the local examples. Configure `MCPConfig.server_card_url` to advertise a different endpoint on the server card.
@@ -87,8 +95,8 @@ Each run can incur model charges. The server stores sessions in `tmp/mcp_basic.d
 Run the server and client in separate terminals:
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/14_mcp/basic.py
-.venvs/demo/bin/python cookbook/05_agent_os/14_mcp/mcp_client.py
+python cookbook/05_agent_os/14_mcp/basic.py
+python cookbook/05_agent_os/14_mcp/mcp_client.py
 ```
 
 The client lists tools and agents, then requests a simulated billing restart.
@@ -99,7 +107,7 @@ Try a fresh run and request cancellation at the pause. The acknowledgement
 means the server received the request. Stop the server with Ctrl+C.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/14_mcp/mcp_client.py --cancel
+python cookbook/05_agent_os/14_mcp/mcp_client.py --cancel
 ```
 
 Run tools return a trimmed result by default: answer content plus
@@ -160,7 +168,7 @@ when that hostname is itself listed in `allowed_hosts` — the card is publicly 
 so an unvalidated forwarded host is never echoed into it.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/14_mcp/server_identity.py
+python cookbook/05_agent_os/14_mcp/server_identity.py
 ```
 
 ## Agents as tools
@@ -200,14 +208,6 @@ include guidance to resume over the REST API or enable lifecycle tools.
 
 ## Sharing tool results
 
-[Find a book](shared_tool_result.py) through an in-memory MCP client. The agent and team share the tool definition. The client calls it directly, so you need no model key or running server.
-
-```bash
-python cookbook/05_agent_os/14_mcp/shared_tool_result.py
-```
-
-Look for World Atlas on shelf 4 in both the text and the structured result. The second lookup asks for Almanac, which is missing. The tool returns an error the caller can handle.
-
 Use `from agno.tools import ToolResult, tool` and annotate the function with
 `-> ToolResult`. Agents and teams read `content`. MCP clients get that text
 plus any media. Pass a dictionary or a Pydantic model as `structured_content`
@@ -246,17 +246,24 @@ an Agno `Function`. Direct Python calls go to the original callable.
 
 [custom_tools.py](custom_tools.py) publishes only `ask_workspace` through `MCPConfig(tools=[...])`. See the [local request](#run-a-local-server) above. Its input schema exposes only `question`. AgentOS supplies `user_id` from the authenticated request when available. The local example is open and provides no verified caller identity. The tool’s annotations describe the hosted model call and local session write. They grant no permissions.
 
-Try the memory toolkit in a separate terminal.
+### Save and read a preference
+
+Stop any other server on port 7777. This server has no authentication. All clients can read, edit and delete the same data in `tmp/mcp_toolkit.db`. Use fictional preferences.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/14_mcp/toolkit_tools.py
+uv pip install -e 'libs/agno[os,mcp,sqlite]' openai
+python cookbook/05_agent_os/14_mcp/toolkit_tools.py
 ```
 
-List tools at `http://127.0.0.1:7777/mcp`. Call `add_memory` with a sample
-preference, then `get_memories`. These calls need no model key. This local
-example has no authentication. Clients share the data in `tmp/mcp_toolkit.db`
-and can edit or delete it. Use synthetic data and stop the server with Ctrl+C.
-See [secure_mcp.py](./secure_mcp.py) before exposing a server to others.
+In a second terminal, call two tools directly. Neither call needs a model key.
+
+```bash
+tools=http://127.0.0.1:7777/mcp/server/tools
+curl -sS -H 'Content-Type: application/json' -d '{"arguments":{"memory":"Use numbered steps."}}' "$tools/add_memory/run"
+curl -sS -H 'Content-Type: application/json' -d '{"arguments":{}}' "$tools/get_memories/run"
+```
+
+Look for `Use numbered steps.` in both responses. Open [the server card](http://127.0.0.1:7777/mcp/server-card) to see the four tool schemas. AgentOS supplies `run_context` on the server. Stop the server with Ctrl+C. See [secure_mcp.py](secure_mcp.py) before sharing a deployment.
 
 `toolkit_tools.py` passes a whole `Toolkit` instead of a single tool. AgentOS
 flattens it into one MCP tool per method -- `MemoryTools(enable_think=False,
@@ -322,12 +329,12 @@ in a `finally` block. If interrupted before cleanup, the token expires in a day.
 
 ```bash
 # First terminal
-.venvs/demo/bin/python cookbook/05_agent_os/14_mcp/secure_mcp.py
+python cookbook/05_agent_os/14_mcp/secure_mcp.py
 ```
 
 ```bash
 # Second terminal
-.venvs/demo/bin/python cookbook/05_agent_os/14_mcp/secure_mcp.py --client
+python cookbook/05_agent_os/14_mcp/secure_mcp.py --client
 ```
 
 The client targets `127.0.0.1:7777`. Look for the service principal,
@@ -373,10 +380,10 @@ Both protocols work. On `2025-11-25` and earlier AgentOS asks over the open call
   for them; modern clients still get asked.
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/14_mcp/elicitation.py
-.venvs/demo/bin/python cookbook/05_agent_os/14_mcp/elicitation_client.py          # legacy
-.venvs/demo/bin/python cookbook/05_agent_os/14_mcp/elicitation_client.py auto     # 2026-07-28
-.venvs/demo/bin/python cookbook/05_agent_os/14_mcp/elicitation_client.py auto team  # the team, run_team
+python cookbook/05_agent_os/14_mcp/elicitation.py
+python cookbook/05_agent_os/14_mcp/elicitation_client.py          # legacy
+python cookbook/05_agent_os/14_mcp/elicitation_client.py auto     # 2026-07-28
+python cookbook/05_agent_os/14_mcp/elicitation_client.py auto team  # the team, run_team
 ```
 
 ### Single worker
@@ -425,10 +432,10 @@ agent_os = AgentOS(agents=[agent], db=db, mcp=MCPConfig(default_tools=True, enab
 ```
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/14_mcp/tasks.py
-.venvs/demo/bin/python cookbook/05_agent_os/14_mcp/tasks_client.py          # answer and print the result
-.venvs/demo/bin/python cookbook/05_agent_os/14_mcp/tasks_client.py cancel   # cancel instead
-.venvs/demo/bin/python cookbook/05_agent_os/14_mcp/tasks_client.py team     # the team, run_team
+python cookbook/05_agent_os/14_mcp/tasks.py
+python cookbook/05_agent_os/14_mcp/tasks_client.py          # answer and print the result
+python cookbook/05_agent_os/14_mcp/tasks_client.py cancel   # cancel instead
+python cookbook/05_agent_os/14_mcp/tasks_client.py team     # the team, run_team
 ```
 
 ### Share a durable queue
@@ -512,7 +519,7 @@ See the [MCP HTTP specification](https://modelcontextprotocol.io/specification/2
 and [Python SDK deployment guide](https://py.sdk.modelcontextprotocol.io/run/deploy/).
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/14_mcp/stateless.py
+python cookbook/05_agent_os/14_mcp/stateless.py
 ```
 
 ### Claude Desktop and stdio-only clients
@@ -557,7 +564,7 @@ An unauthenticated `/mcp` request receives a challenge. Inspect `/.well-known/oa
 export AGENTOS_URL=https://agentos.example.com
 export MCP_CONNECT_SECRET=$(openssl rand -base64 32)
 export AGENTOS_MCP_SIGNING_KEY=$(openssl rand -base64 32)  # optional
-.venvs/demo/bin/python cookbook/05_agent_os/14_mcp/oauth_builtin.py
+python cookbook/05_agent_os/14_mcp/oauth_builtin.py
 ```
 
 `AGENTOS_URL` must be the public origin the connector reaches.
@@ -591,7 +598,7 @@ AgentOS one person uses, or one whose connections are meant to share a user.
 ```bash
 export AGENTOS_URL=https://agentos.example.com
 export AGENTOS_MCP_SIGNING_KEY=$(openssl rand -base64 32)  # optional
-.venvs/demo/bin/python cookbook/05_agent_os/14_mcp/oauth_agno.py
+python cookbook/05_agent_os/14_mcp/oauth_agno.py
 ```
 
 Register the AgentOS on os.agno.com at the `AGENTOS_URL` address. The consent page sends the person to `https://os.agno.com/connect/mcp`
@@ -677,7 +684,7 @@ again and signs in.
 ```bash
 export AUTHKIT_DOMAIN=https://your-tenant.authkit.app
 export AGENTOS_URL=https://agentos.example.com
-.venvs/demo/bin/python cookbook/05_agent_os/14_mcp/oauth_authkit.py
+python cookbook/05_agent_os/14_mcp/oauth_authkit.py
 ```
 
 Enable Dynamic Client Registration in AuthKit, register the public `/mcp`
