@@ -1,8 +1,23 @@
 # Team tools
 
-## Run a tool example
+## Inspect the tools a leader can see
 
-From the repository root, install `agno` and `openai` and set `OPENAI_API_KEY`. Model calls can incur charges. These examples use fictional records.
+Run this example from the repository root in an activated environment. It prints two member rosters without a model key or network request.
+
+```bash
+uv pip install -e libs/agno
+python cookbook/03_teams/02_tools/async_toolkit_context.py
+```
+
+The second roster lists `search_notes` and `summarize_notes` because both functions are async. Change `add_member_tools_to_context` to `False` and compare the two rosters again.
+
+## Choose members and run their tools
+
+Set `OPENAI_API_KEY` for the remaining examples. Model calls can incur charges. These examples use fictional records.
+
+```bash
+uv pip install openai
+```
 
 ### [Choose members for each request](callable_members.py)
 
@@ -30,20 +45,9 @@ Track both the stock check and the delegation that calls it. Compare the stock a
 python cookbook/03_teams/02_tools/tool_hooks.py
 ```
 
-## Inspect the tools a leader can see
-
-Run this example from the repository root in an activated environment. It prints two member rosters without a model key or network request.
-
-```bash
-uv pip install -e libs/agno
-python cookbook/03_teams/02_tools/async_toolkit_context.py
-```
-
-The second roster lists `search_notes` and `summarize_notes` because both functions are async. Change `add_member_tools_to_context` to `False` and compare the two rosters again.
-
 ## Inspect team tools
 
-These examples use OpenAI and local sample data. Each leader can make several requests. With the same environment and key, run the examples from the repository root.
+Run one script at a time. Watch the leader choose a tool, then compare the tool output with the final answer.
 
 ```bash
 python cookbook/03_teams/02_tools/member_information.py

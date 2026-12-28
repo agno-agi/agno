@@ -1,5 +1,9 @@
 # Test log
 
+## 28 December 2026 · Validate a brief locally
+
+**PASS** Ran input_schema.py with --validate-only at limits 2, 3, 20 and 21 without credentials or search imports. Only 3 and 20 passed. Both environments replayed all 11 scripts with simulated responses, including both input formats, sync and async reports and four invalid briefs that sent no requests. The focused suite passed 151 tests.
+
 ## 27 December 2026 · Offline replay
 
 **PASS** · All 11 scripts in this section passed offline checks.

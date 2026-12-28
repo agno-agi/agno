@@ -1,8 +1,19 @@
 # Structured input and output for teams
 
-Start with one catalog note. The team normally returns an author. Ask for a book on the first run and watch the second call return the author without changing the team.
+Validate a brief locally, then try changing the type of answer a team returns.
 
-## Try it
+## Check a research brief without an API key
+
+From the repository root in an activated environment, run
+
+```bash
+uv pip install -e libs/agno
+python cookbook/03_teams/03_structured_input_output/input_schema.py --validate-only
+```
+
+The validated JSON includes the default `include_recent_only` setting. Add `--max-sources 2` to see why the brief fails validation. The allowed range is 3 to 20. This check does not start a team or contact search services.
+
+## Override the output for one run
 
 Run from the repository root in an activated environment with `OPENAI_API_KEY` set. Each example can send multiple paid requests to OpenAI. Use sample data. The table lists other services the tools can contact.
 
@@ -11,7 +22,7 @@ uv pip install -e libs/agno openai
 python cookbook/03_teams/03_structured_input_output/output_schema_override.py
 ```
 
-Change the publication year in the note. Look for the new year in the book line and the same age in the author line.
+The first call asks for a book. The next call returns the author using the team’s default schema. Change the publication year in the note. Look for the new year in the book line and the same age in the author line.
 
 ## Choose an example
 
@@ -31,7 +42,12 @@ Install `ddgs` for web search or `yfinance` for Yahoo Finance. The parser and ou
 | [Parser model](parser_model.py) | Extract trail details from an itinerary. | None |
 | [Output model](output_model.py) | Give the final writing model its own instructions. | Web search |
 
-For a validation failure you can try without sending a request, set `max_sources` to 2 in [input_schema.py](input_schema.py). The allowed range is 3 to 20.
+To send the validated brief to both researchers, install the search dependency and run
+
+```bash
+uv pip install ddgs
+python cookbook/03_teams/03_structured_input_output/input_schema.py --model-input
+```
 
 ## Read the final result
 

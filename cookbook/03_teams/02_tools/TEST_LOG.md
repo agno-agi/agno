@@ -1,5 +1,9 @@
 # Test log
 
+## 28 December 2026 · Start with the local roster
+
+**PASS** Checked the two rosters in async_toolkit_context.py without a model request. The async tools appeared in the async roster. Replayed async_tools.py and tool_hooks.py in both environments with scripted responses.
+
 ## 28 December 2026 · Choose members for each run
 
 **PASS** [callable_members.py](callable_members.py) ran in both environments with scripted replies. The first request exposed the writer. The second added the researcher. The script moved unchanged and both earlier paths resolve to it. Live delegation was not tested.
