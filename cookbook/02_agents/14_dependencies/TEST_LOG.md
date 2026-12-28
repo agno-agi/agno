@@ -1,5 +1,9 @@
 # Test Log -- 14_dependencies
 
+## 28 December 2026 · Pass values to a run
+
+**PASS** Ran all six examples in both interpreters with outbound traffic blocked and scripted replies. Checked static substitution, the time budget, zero then two previous messages, the selected profile, removal of the project tool, unavailable stories and a headline timeout. Reproduced a rejected request printing as an answer in dependencies_on_run.py. The script now raises before printing. No live model or Hacker News requests.
+
 ## 2026-12-25 · Context and dependencies
 
 Each example ran twice in the development environment and twice in the demo

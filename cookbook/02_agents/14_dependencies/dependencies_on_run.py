@@ -21,4 +21,5 @@ if __name__ == "__main__":
         dependencies={"profile": reader_profile, "minutes": 15},
         add_dependencies_to_context=True,
     )
+    response.raise_for_status()
     print(response.content)
