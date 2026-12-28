@@ -671,7 +671,7 @@ answer streams into the same thread. Two requirements:
 - AgentOS has a durable queue: `queue=QueueConfig(durable=True, db=db)`.
 
 `sandbox_review.py` runs this way. It needs the runtime image and Postgres from
-[`06_coding_agents/sandbox`](../../06_coding_agents/sandbox/README.md). Give the container
+[`06_coding_agents/06_sandbox`](../../06_coding_agents/06_sandbox/README.md). Give the container
 read-only repository access only.
 
 ## Super Agent
@@ -770,7 +770,7 @@ list replaces the defaults, so keep `/health` and `/docs` in it.
   unfinished then ends in Slack as an error, even if it finishes later.
 - **Approvals inside a Team member or a Workflow step.** A Claude Code or Codex
   member, or a workflow step, that asks for permission fails before the action
-  runs; see [`06_coding_agents/human_in_the_loop`](../../06_coding_agents/human_in_the_loop/README.md).
+  runs; see [`06_coding_agents/07_human_in_the_loop`](../../06_coding_agents/07_human_in_the_loop/README.md).
 - **An expired native approval card stays clickable after a crash.** After a
   crash, a native approval card whose request expired stays clickable until
   someone clicks it; the click freezes it and ends the run.

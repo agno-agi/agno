@@ -17,9 +17,10 @@ from pathlib import Path
 from cookbook.scripts.check_cookbook_pattern import validate_file
 
 root = Path("cookbook/06_coding_agents")
-for provider, directory in {"claude": "claude-agent-sdk", "codex": "codex"}.items():
+for provider, directory in {"claude": "01_claude", "codex": "02_codex"}.items():
     for example in ("basic", "native_sdk", "tools", "agentos"):
-        path = root / directory / f"{provider}_{example}.py"
+        folder = "00_quickstart" if example in ("basic", "tools") else directory
+        path = root / folder / f"{provider}_{example}.py"
         violations = validate_file(path)
         assert not violations, violations
 print("All eight starting examples pass the cookbook pattern check.")

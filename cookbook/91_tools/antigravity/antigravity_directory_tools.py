@@ -10,7 +10,7 @@ Lets a regular Agno agent (any model) delegate sub-tasks to a folder-defined
 Antigravity agent without having to wire up `/agents` calls yourself.
 
 Re-uses the example folder from
-`cookbook/06_coding_agents/antigravity/example_agent/`.
+`cookbook/06_coding_agents/03_antigravity/example_agent/`.
 
 Requirements:
     export GEMINI_API_KEY=...  # Requires Managed Agents access.
@@ -30,7 +30,7 @@ from agno.tools.antigravity import AntigravityTools
 AGENT_DIR = (
     Path(__file__).parent.parent.parent
     / "06_coding_agents"
-    / "antigravity"
+    / "03_antigravity"
     / "example_agent"
 )
 

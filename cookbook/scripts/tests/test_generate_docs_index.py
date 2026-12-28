@@ -73,7 +73,7 @@ def test_inline_guides_link_existing_scripts(route: str, source: str) -> None:
         (
             "agent-os/multi-framework/structured-output",
             "cookbook/99_docs/agent_os/multi_framework/claude_shipping.py",
-            "cookbook/06_coding_agents/claude-agent-sdk/structured_output_tools.py",
+            "cookbook/06_coding_agents/01_claude/structured_output_tools.py",
         ),
         (
             "background-execution/overview",
@@ -415,9 +415,9 @@ def test_reject_invalid_source(
         ("frameworks/00_quickstart", "93_frameworks/00_quickstart"),
         ("frameworks/dspy", "93_frameworks/dspy"),
         ("frameworks/langgraph", "93_frameworks/langgraph"),
-        ("frameworks/antigravity", "06_coding_agents/antigravity"),
-        ("frameworks/claude-agent-sdk", "06_coding_agents/claude-agent-sdk"),
-        ("frameworks/codex", "06_coding_agents/codex"),
+        ("frameworks/antigravity", "06_coding_agents/03_antigravity"),
+        ("frameworks/claude-agent-sdk", "06_coding_agents/01_claude"),
+        ("frameworks/codex", "06_coding_agents/02_codex"),
         ("integrations", "92_integrations"),
         ("observability", "24_observability"),
     ],

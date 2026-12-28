@@ -181,18 +181,18 @@
     "cookbook/99_docs/agent_os/timing.py"
   ],
   "agent-os/multi-framework/background": [
-    "cookbook/06_coding_agents/claude-agent-sdk/background_cancel.py",
-    "cookbook/06_coding_agents/codex/background_cancel.py"
+    "cookbook/06_coding_agents/01_claude/background_cancel.py",
+    "cookbook/06_coding_agents/02_codex/background_cancel.py"
   ],
   "agent-os/multi-framework/claude-agent-sdk": [
-    "cookbook/06_coding_agents/claude-agent-sdk/claude_basic.py",
-    "cookbook/06_coding_agents/claude-agent-sdk/claude_native_sdk.py",
+    "cookbook/06_coding_agents/00_quickstart/claude_basic.py",
+    "cookbook/06_coding_agents/01_claude/claude_native_sdk.py",
     "cookbook/99_docs/agent_os/multi_framework/claude_support.py"
   ],
   "agent-os/multi-framework/codex": [
-    "cookbook/06_coding_agents/codex/codex_basic.py",
-    "cookbook/06_coding_agents/codex/codex_native_sdk.py",
-    "cookbook/06_coding_agents/codex/codex_tools.py",
+    "cookbook/06_coding_agents/00_quickstart/codex_basic.py",
+    "cookbook/06_coding_agents/02_codex/codex_native_sdk.py",
+    "cookbook/06_coding_agents/00_quickstart/codex_tools.py",
     "cookbook/99_docs/agent_os/multi_framework/codex_support.py"
   ],
   "agent-os/multi-framework/configuration": [
@@ -202,26 +202,26 @@
     "cookbook/99_docs/agent_os/replica.py"
   ],
   "agent-os/multi-framework/media": [
-    "cookbook/06_coding_agents/attachment_safety/attachment_staging.py"
+    "cookbook/06_coding_agents/08_attachments/attachment_staging.py"
   ],
   "agent-os/multi-framework/observability": [
-    "cookbook/06_coding_agents/claude-agent-sdk/metrics.py",
-    "cookbook/06_coding_agents/codex/codex_metrics.py"
+    "cookbook/06_coding_agents/01_claude/metrics.py",
+    "cookbook/06_coding_agents/02_codex/codex_metrics.py"
   ],
   "agent-os/multi-framework/retries": [
-    "cookbook/06_coding_agents/claude-agent-sdk/claude_retries.py",
-    "cookbook/06_coding_agents/codex/codex_retries.py"
+    "cookbook/06_coding_agents/01_claude/claude_retries.py",
+    "cookbook/06_coding_agents/02_codex/codex_retries.py"
   ],
   "agent-os/multi-framework/sessions": [
-    "cookbook/06_coding_agents/claude-agent-sdk/transcript_store.py"
+    "cookbook/06_coding_agents/01_claude/transcript_store.py"
   ],
   "agent-os/multi-framework/step-replay": [
-    "cookbook/06_coding_agents/claude-agent-sdk/continue_from/01_continue_finished_run.py",
-    "cookbook/06_coding_agents/claude-agent-sdk/continue_from/02_fork_from_checkpoint.py",
-    "cookbook/06_coding_agents/claude-agent-sdk/continue_from/03_replay_user_turn.py",
-    "cookbook/06_coding_agents/claude-agent-sdk/continue_from/04_background_continue.py",
-    "cookbook/06_coding_agents/claude-agent-sdk/continue_from/06_recover_failed_tool_run.py",
-    "cookbook/06_coding_agents/claude-agent-sdk/continue_from/07_subagent_checkpoints.py"
+    "cookbook/06_coding_agents/01_claude/continue_from/continue_finished_run.py",
+    "cookbook/06_coding_agents/01_claude/continue_from/fork_from_checkpoint.py",
+    "cookbook/06_coding_agents/01_claude/continue_from/replay_user_turn.py",
+    "cookbook/06_coding_agents/01_claude/continue_from/background_continue.py",
+    "cookbook/06_coding_agents/01_claude/continue_from/recover_failed_tool_run.py",
+    "cookbook/06_coding_agents/01_claude/continue_from/subagent_checkpoints.py"
   ],
   "agent-os/multi-framework/structured-output": [
     "cookbook/99_docs/agent_os/multi_framework/claude_shipping.py"
@@ -1146,17 +1146,17 @@
     "cookbook/99_docs/agent_os/reference_api/run_api.py"
   ],
   "features/coding-agents/claude-code": [
-    "cookbook/06_coding_agents/claude-agent-sdk/claude_agentos.py"
+    "cookbook/06_coding_agents/01_claude/claude_agentos.py"
   ],
   "features/coding-agents/codex": [
-    "cookbook/06_coding_agents/codex/codex_agentos.py"
+    "cookbook/06_coding_agents/02_codex/codex_agentos.py"
   ],
   "features/coding-agents/overview": [
-    "cookbook/06_coding_agents/claude-agent-sdk/claude_agentos.py",
-    "cookbook/06_coding_agents/codex/codex_agentos.py"
+    "cookbook/06_coding_agents/01_claude/claude_agentos.py",
+    "cookbook/06_coding_agents/02_codex/codex_agentos.py"
   ],
   "features/coding-agents/sandboxes": [
-    "cookbook/06_coding_agents/sandbox/docker/checkpoint_files.py"
+    "cookbook/06_coding_agents/06_sandbox/docker/checkpoint_files.py"
   ],
   "features/company-os/overview": [
     "cookbook/99_docs/agent_os/company_os/company_app.py"

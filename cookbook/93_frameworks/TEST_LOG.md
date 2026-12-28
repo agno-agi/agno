@@ -30,7 +30,7 @@ See the final section for the latest Claude API/model update; earlier entries ar
 
 **Description:** Ran the opt-in integration suite with both live-provider gates enabled. It launches six actual script executions and two actual AgentOS server processes. The servers receive two model requests each, one non-streaming and one SSE.
 
-**Result:** 8 tests passed in 70.07 seconds, none skipped and no retries. Both providers returned correct shipping fees, real tool output and readable persisted run data. Fixture hashes were unchanged. See [Claude](../06_coding_agents/claude-agent-sdk/TEST_LOG.md) and [Codex](../06_coding_agents/codex/TEST_LOG.md) for versions and per-example evidence. Two earlier native-SDK smoke runs also passed.
+**Result:** 8 tests passed in 70.07 seconds, none skipped and no retries. Both providers returned correct shipping fees, real tool output and readable persisted run data. Fixture hashes were unchanged. See [Claude](../06_coding_agents/01_claude/TEST_LOG.md) and [Codex](../06_coding_agents/02_codex/TEST_LOG.md) for versions and per-example evidence. Two earlier native-SDK smoke runs also passed.
 
 ---
 
@@ -308,7 +308,7 @@ live acceptance cases pass in 40.98s without retries or skips; Claude was desele
 The updated MCP example also completes against the real Agno docs server.
 Full format/validation, compile, whitespace and eight starting-example pattern
 checks pass. All ten live cases skip without opt-in flags. Detailed commands,
-versions, results and limits are in [Codex TEST_LOG](../06_coding_agents/codex/TEST_LOG.md#codex-configuration-dx--2026-10-09).
+versions, results and limits are in [Codex TEST_LOG](../06_coding_agents/02_codex/TEST_LOG.md#codex-configuration-dx--2026-10-09).
 
 Tested from `42e8d4191d` plus the Codex update in the normal checkout, using
 Python 3.12.8, openai-codex / CLI 0.162.1 and `gpt-5.6-luna`. Evidence is retained
@@ -348,8 +348,8 @@ Logs and acceptance artifacts are in `.context/harness-streaming/`.
 ```bash
 AGNO_TEST_CLAUDE_SDK=1 AGNO_TEST_CODEX_SDK=1 python -m pytest \
   libs/agno/tests/integration/agents/test_harness_cookbooks.py -q
-python cookbook/06_coding_agents/codex/codex_structured_output.py
-python cookbook/06_coding_agents/claude-agent-sdk/transcript_store.py
+python cookbook/06_coding_agents/02_codex/codex_structured_output.py
+python cookbook/06_coding_agents/01_claude/transcript_store.py
 ```
 
 ## DX/media integration with current main — 2026-10-10

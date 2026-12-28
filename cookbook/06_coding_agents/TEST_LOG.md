@@ -1,5 +1,15 @@
 # Coding agents test log
 
+## 28 December 2026 · Offline checks
+
+**Status:** PASS (offline)
+
+**Description:** Checked all 90 Python files, the local guide links, the relocated shipping project and the pinned documentation index. See the individual section logs for details.
+
+**Result:** All 90 scripts imported in isolation. Checked 86 further with local runs, simulated responses, app configuration or command help. Four Docker scripts had import checks only. The focused pytest run passed 384 cases and skipped 13 live SDK cases. No provider CLI, external database, Docker daemon or cloud account was used.
+
+---
+
 ## Offline verification, 2026-12-24
 
 The checks used temporary state and blocked network access. No live models, containers, cloud services or external databases ran.
@@ -14,7 +24,7 @@ The checks used temporary state and blocked network access. No live models, cont
 
 ---
 
-### sandbox/docker/checkpoint_files.py
+### 06_sandbox/docker/checkpoint_files.py
 
 **Status:** PASS (offline)
 

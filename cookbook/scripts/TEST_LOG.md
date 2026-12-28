@@ -35,7 +35,7 @@ results. Each lesson's own test log covers its behavior.
 | [08_company_os/09_files/resolve_edit_conflict.py](../08_company_os/09_files/resolve_edit_conflict.py) | PASS | PASS |
 | [14_memory/memory_manager/01_standalone_memory.py](../14_memory/memory_manager/01_standalone_memory.py) | PASS | PASS |
 | [14_memory/memory_manager/04_memory_search.py](../14_memory/memory_manager/04_memory_search.py) | PASS | PASS |
-| [06_coding_agents/sandbox/docker/checkpoint_files.py](../06_coding_agents/sandbox/docker/checkpoint_files.py) | PASS | PASS |
+| [06_coding_agents/06_sandbox/docker/checkpoint_files.py](../06_coding_agents/06_sandbox/docker/checkpoint_files.py) | PASS | PASS |
 
 ---
 

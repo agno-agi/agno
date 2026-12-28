@@ -1,4 +1,4 @@
-"""Opt-in real harness examples and loopback HTTP tests; no mocked model calls."""
+"""Check the shipping project locally and opt in to live SDK and loopback HTTP tests."""
 
 import asyncio
 import hashlib
@@ -18,7 +18,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[5]
 COOKBOOK = ROOT / "cookbook/06_coding_agents"
-PROVIDER_DIRS = {"claude": "claude-agent-sdk", "codex": "codex"}
+PROVIDER_DIRS = {"claude": "01_claude", "codex": "02_codex"}
 GATES = {"claude": "AGNO_TEST_CLAUDE_SDK", "codex": "AGNO_TEST_CODEX_SDK"}
 PROMPT = (
     "Read shipping.py and orders.json with your file or shell tools. "
@@ -28,7 +28,8 @@ PROMPT = (
 
 
 def _example_path(provider, example):
-    return COOKBOOK / PROVIDER_DIRS[provider] / f"{provider}_{example}.py"
+    directory = "00_quickstart" if example in ("basic", "tools") else PROVIDER_DIRS[provider]
+    return COOKBOOK / directory / f"{provider}_{example}.py"
 
 
 def _require_live(provider):
@@ -39,9 +40,25 @@ def _require_live(provider):
 def _fixture_digest():
     return {
         str(path.relative_to(COOKBOOK)): hashlib.sha256(path.read_bytes()).hexdigest()
-        for path in (COOKBOOK / "sample_project").rglob("*")
+        for path in (COOKBOOK / "data" / "sample_project").rglob("*")
         if path.is_file()
     }
+
+
+def test_shipping_project(tmp_path):
+    script = COOKBOOK / "data" / "sample_project" / "shipping.py"
+    result = subprocess.run([sys.executable, str(script)], cwd=tmp_path, capture_output=True, text=True, check=True)
+    assert result.stdout.splitlines() == ["small: $8", "boundary: $0", "large: $0"]
+    fee = runpy.run_path(str(script))["shipping_fee"]
+    assert fee(99) == 8 and fee(100) == 0 and fee(101) == 0
+    with pytest.raises(ValueError, match="non-negative"):
+        fee(-1)
+
+
+@pytest.mark.parametrize("provider", GATES)
+@pytest.mark.parametrize("example", ["basic", "native_sdk", "tools", "agentos"])
+def test_example_exists(provider, example):
+    assert _example_path(provider, example).is_file()
 
 
 @pytest.mark.parametrize("provider", GATES)
@@ -188,10 +205,10 @@ async def test_live_claude_native_options():
     from agno.run.base import RunStatus
 
     example = runpy.run_path(str(_example_path("claude", "native_sdk")))
-    options = example["options"]
+    options = example["build_options"]()
     original = (options.resume, options.include_partial_messages, list(options.tools))
     agent = ClaudeAgent(id="claude-native-options", options=options)
-    result = await asyncio.wait_for(agent.aprint_response(example["prompt"], stream=True), timeout=120)
+    result = await asyncio.wait_for(agent.aprint_response(example["PROMPT"], stream=True), timeout=120)
     assert result.status == RunStatus.completed, result.content
     assert result.content
     assert (options.resume, options.include_partial_messages, options.tools) == original

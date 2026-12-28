@@ -24,7 +24,10 @@ def app() -> FastAPI:
     from agno.os.interfaces.slack import Slack
 
     workspace = (
-        Path(__file__).resolve().parents[2] / "06_coding_agents" / "sample_project"
+        Path(__file__).resolve().parents[2]
+        / "06_coding_agents"
+        / "data"
+        / "sample_project"
     )
 
     db = SqliteDb(

@@ -1,46 +1,22 @@
 # Coding agents
 
-Run a coding harness through Agno, inspect its tools, then serve it through
-AgentOS. Start with one provider: [Claude](claude-agent-sdk/README.md) or
-[Codex](codex/README.md). Both review the same small [shipping project](sample_project/README.md).
-
-Session APIs identify external agents with the same `metadata.sdk` value as the
-agents API. For example, a Codex session or run includes:
-
-```json
-{"metadata": {"sdk": "codex"}}
-```
-
-This appears on each item in `GET /sessions`, on `GET /sessions/{session_id}`,
-and on each run in `GET /sessions/{session_id}/runs` (also on single-run reads).
-Claude uses `"claude-agent-sdk"`. Other metadata keys are retained. The value
-comes from stored `agent_data.sdk`, falling back to the older `agent_data.framework`
-field, so existing labelled sessions need no migration or active agent instance.
-Native sessions and older records without an adapter identifier receive no added
-SDK label; absence alone cannot distinguish native sessions from unlabelled history.
-
-For example, after running either AgentOS cookbook:
-
-```bash
-curl 'http://localhost:7777/sessions?type=agent&page=1&limit=25'
-curl 'http://localhost:7777/sessions/SESSION_ID?type=agent'
-curl 'http://localhost:7777/sessions/SESSION_ID/runs?type=agent'
-```
-
-The harness owns its agent loop, tool execution and native context management.
-Agno adapts its output to runs and events. AgentOS adds the HTTP API and run
-storage used in this first exercise.
-
-For a managed environment, try [Antigravity](antigravity/README.md).
-To serve agents from different frameworks together, see the
-[mixed-framework quickstart](../93_frameworks/00_quickstart/README.md).
+A shop charges $8 for shipping until an order reaches $100. What should it charge on an order of exactly $100? Ask a coding agent, then check the answer against a running Python project.
 
 ## Start here
 
-Use a source checkout containing this cookbook. A package version alone does
-not identify which unreleased adapter changes are present.
+Run the [shipping project](data/sample_project/) from the repository root. This step uses only Python.
 
-From the repository root:
+```bash
+python cookbook/06_coding_agents/data/sample_project/shipping.py
+```
+
+The three orders cost $8, $0 and $0 to ship. The second order lands exactly on the threshold. Open [shipping.py](data/sample_project/shipping.py) to see why it qualifies.
+
+Next, [ask Claude or Codex to review the same project](00_quickstart/). Each provider controls its own tools and conversation. Agno gives you a common way to run the agent, stream the answer and inspect the tool results.
+
+### Set up Agno
+
+Use Python 3.12 in a checkout of this repository. If you already have an environment with the dependencies, use it for all commands.
 
 ```bash
 uv venv .venvs/harnesses --python 3.12
@@ -48,83 +24,42 @@ source .venvs/harnesses/bin/activate
 uv pip install -e 'libs/agno[os,sqlite]'
 ```
 
-Then install and authenticate the SDK in the provider's README. You only need
-the provider you choose. These scripts make real model calls. Use the same
-interpreter for installation, examples and tests.
+Install and authenticate only the provider you want to use. The provider examples can make paid requests and send file contents to that provider. Use the included sample data and keep credentials out of the workspace.
 
-## Follow the same four steps with either provider
+## Choose a section
 
-| Step | Claude | Codex | What to inspect |
-|---|---|---|---|
-| 1. First run | [claude_basic.py](claude-agent-sdk/claude_basic.py) | [codex_basic.py](codex/codex_basic.py) | Answer, run ID and terminal status |
-| 2. Compare the SDK | [claude_native_sdk.py](claude-agent-sdk/claude_native_sdk.py) | [codex_native_sdk.py](codex/codex_native_sdk.py) | Same prompt/model through the native SDK |
-| 3. Inspect code | [claude_tools.py](claude-agent-sdk/claude_tools.py) | [codex_tools.py](codex/codex_tools.py) | Streamed text, visible tools and actual file results |
-| 4. Serve it | [claude_agentos.py](claude-agent-sdk/claude_agentos.py) | [codex_agentos.py](codex/codex_agentos.py) | HTTP/SSE and persisted runs |
+| Section | What you can try |
+| --- | --- |
+| [00 Quickstart](00_quickstart/) | Compare the answer to a policy question with a review that reads two files. |
+| [01 Claude](01_claude/) | Compare the native SDK with Agno, serve the reviewer and fork a conversation at a tool call. |
+| [02 Codex](02_codex/) | Inspect a read-only shell command, resume a thread and compact its history. |
+| [03 Antigravity](03_antigravity/) | Run a managed agent, provide source files and inspect an environment snapshot. |
+| [04 Teams](04_teams/) | Ask a team to delegate a code review and follow up with the same reviewer. |
+| [05 Workflows](05_workflows/) | Run reviews in parallel or have a coding agent fix a failing test in a temporary copy. |
+| [06 Sandbox](06_sandbox/) | Restore a checkpoint locally, then choose Docker or Amazon Bedrock AgentCore. |
+| [07 Human in the loop](07_human_in_the_loop/) | Approve or reject a tool request in the chat while a turn is paused. |
+| [08 Attachments](08_attachments/) | Inspect which files remain after two turns and compare the default cleanup with `--keep`. |
+| [09 Coding engineers](09_coding_engineers/) | Have two reviewers inspect a public pull request and print a proposed patch. Read the cost and sandbox requirements first. |
 
-Start with `python cookbook/06_coding_agents/claude-agent-sdk/claude_basic.py` or
-`python cookbook/06_coding_agents/codex/codex_basic.py`. Every script is independent.
-The tools exercise should explain fees of 8, 0 and 0 dollars for the three
-orders. No editing of the sample project is required.
+To serve agents from several frameworks together, see the [framework quickstart](../93_frameworks/00_quickstart/).
 
-The basic and native SDK examples contain the policy in the prompt. They
-establish a round trip, not file access. The tools example must actually read
-the fixture. The basic examples use `print_response()`, which returns a `RunOutput` and
-raises on errors or cancellation by default. The native SDK and Codex tools examples also check
-terminal results explicitly; Claude tools use the same response printer. Failed runs exit unsuccessfully.
+## Inspect a saved review
 
-## What this first set establishes
+Start the [Claude reviewer](01_claude/README.md#4-serve-the-same-review-through-agentos) or [Codex reviewer](02_codex/README.md#4-serve-the-same-review-through-agentos) and send the sample request in its guide. In another terminal, list the sessions, then replace `SESSION_ID` with the ID of your review.
 
-| Area | Current exercise and boundary |
-|---|---|
-| Text and tools | Live standalone streaming and HTTP streaming/non-streaming; SDK-specific details are translated, not exposed losslessly |
-| Product history | The AgentOS examples save Agno runs/tool results in a local SQLite file |
-| Claude native state | With this SQLite adapter, native entries are mirrored through the Claude SDK session store; successful mirroring and cross-process recovery need their own tests |
-| Codex native state | Agno stores the thread ID; native thread files remain in Codex's local storage |
-| Durability | This set does not prove disconnect survival, durable queue acceptance, retries or crash recovery |
-| Advanced SDK features | Compaction, subagents, skills, plugins, approvals and checkpoint branching are separate exercises |
+```bash
+curl -fsS 'http://127.0.0.1:7777/sessions?type=agent&page=1&limit=25'
+curl -fsS 'http://127.0.0.1:7777/sessions/SESSION_ID?type=agent'
+curl -fsS 'http://127.0.0.1:7777/sessions/SESSION_ID/runs?type=agent'
+```
 
-Product history, native conversation state and workspace files are different
-things. Saving a run does not establish recovery of all three. In the current
-adapters, a missing native session can fall back to a new conversation seeded
-with Agno history; that is not proof of native continuity.
+Look for `metadata.sdk` on each session and run. Its value is `claude-agent-sdk` or `codex`. Older records can supply the label through `agent_data.framework`. A missing label alone cannot distinguish a native agent from an older unlabelled record.
 
-Support limitations live here and in the provider READMEs. Fresh observations
-live in [TEST_LOG.md](TEST_LOG.md); use [the live test instructions](../93_frameworks/TEST_PROMPT.md) to reproduce them.
+The two reviewer servers bind to loopback without authentication. Use `PORT` to change the port or `HARNESS_STATE_DIR` to change where SQLite saves the runs. The default directory is `tmp/harnesses/<provider>/`. Stop the server with Ctrl+C.
 
-## Runtime boundaries
+Agno's run history, the SDK conversation and the workspace have separate lifetimes. Claude can mirror transcript entries into its database session store. Codex stores the thread ID on the Agno session and keeps native files locally. If a native conversation is missing, the adapter can start another using stored history. Check the native session or thread ID when you need to verify continuity.
 
-The server examples bind to `127.0.0.1`, have no authentication and use SQLite
-for local development. Production requires explicit authorization, durable
-storage and an execution/coordination topology appropriate to the product.
-Neither a working directory nor a tool allowlist provides tenant isolation.
-
-Both examples use bounded prompts. Native scripts time out after 120 seconds,
-and the live test suite bounds subprocess/HTTP waits.
-Those are test limits, not billing guarantees.
-
-`PORT` changes the local server port. `HARNESS_STATE_DIR` changes the SQLite
-directory; otherwise it is `tmp/harnesses/<provider>/` under your launch directory.
-Stop the server before removing its disposable local state. That does not
-remove SDK-native session files.
-
-When Claude Code or Codex asks for a native permission, the run pauses for a confirm or reject in the
-chat, like an Agno agent's confirmation tool. See [human in the loop](human_in_the_loop/README.md); it
-covers AgentOS and sandbox execution.
-
-## Harness agents in a team
-
-Claude Code and Codex can be members of an Agno team next to native agents; the leader delegates to them like any member. See [harness_teams](harness_teams/README.md).
-
-## Harness agents in a workflow
-
-Claude Code and Codex can also run as workflow steps, in a `Step` or directly in `Parallel`, `Loop`, `Condition` and `Router`. See [harness_workflows](harness_workflows/README.md).
-
-## Workspaces and review
-
-- [Attachment safety](attachment_safety/README.md) shows how the adapters stage files in a workspace and clean up after failures.
-- [Sandbox examples](sandbox/README.md) cover runtime setup, checkpoints and recovery. Try the [local checkpoint script](sandbox/docker/checkpoint_files.py) without a container or provider key.
-- [Coding engineers](coding_engineers/README.md) uses two reviewers and a fixing step on a public pull request. Read the Docker, database and spending requirements first.
-- The [readiness fixture](../../libs/agno/tests/integration/agents/harness_readiness/README.md) runs paid requests and can disrupt services. Use it only in a dedicated test environment.
+See the [test log](TEST_LOG.md) and [instructions for running the live checks](../93_frameworks/TEST_PROMPT.md). The [readiness tests](../../libs/agno/tests/integration/agents/harness_readiness/README.md) can spend money and disrupt services. Use a dedicated test environment.
 
 ## Adapter API changes for 3.2
 
@@ -158,8 +93,8 @@ background execution. Foreground streams yield event objects; background streams
 yield SSE strings. With `yield_run_output=True`, either stream appends a terminal
 `RunOutput`.
 
-Media support depends on the adapter. See the [Claude](claude-agent-sdk/claude_media.py)
-and [Codex](codex/codex_media.py) examples for supported inputs.
+Media support depends on the adapter. See the [Claude](01_claude/claude_media.py)
+and [Codex](02_codex/codex_media.py) examples for supported inputs.
 
 Codex now accepts native `client_options` plus typed `thread_options` and
 `turn_options`. The old `thread_kwargs` / `turn_kwargs` names are deprecated.
@@ -167,4 +102,4 @@ Explicit named settings take precedence over either form, including empty values
 and `False`; callers that relied on conflicting raw overrides must update them.
 Use `mcp_servers` for native MCP configuration. Codex input must be a string;
 unsupported native input objects fail explicitly. See the
-[Codex configuration guide](codex/README.md#configure-the-adapter-and-native-sdk).
+[Codex configuration guide](02_codex/README.md#configure-the-adapter-and-native-sdk).

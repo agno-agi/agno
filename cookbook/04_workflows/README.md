@@ -25,4 +25,4 @@ Check that “Review changes” appears once. Then try [writing release notes](0
 | [07_cel_expressions](07_cel_expressions/) | Write conditions, loop exits and routing rules in Common Expression Language. |
 | [08_human_in_the_loop](08_human_in_the_loop/) | Pause for a decision, edit a draft or retry a failed check. |
 
-For a larger project, see [coding engineers](../06_coding_agents/coding_engineers/). That workflow uses Claude and Codex to review and update a pull request. See [workflow diagrams](assets/) for the figures used in the guides.
+For a larger project, see [coding engineers](../06_coding_agents/09_coding_engineers/). That workflow uses Claude and Codex to review and update a pull request. See [workflow diagrams](assets/) for the figures used in the guides.

@@ -127,8 +127,8 @@ Stop the server with Ctrl+C in the first terminal.
 
 ## Where to Go Next
 
-- [claude-agent-sdk](../../06_coding_agents/claude-agent-sdk/) — sessions, custom MCP tools, and more Claude SDK patterns
-- [codex](../../06_coding_agents/codex/) — sessions, MCP servers, structured output, sandboxes
+- [claude-agent-sdk](../../06_coding_agents/01_claude/) — sessions, custom MCP tools, and more Claude SDK patterns
+- [codex](../../06_coding_agents/02_codex/) — sessions, MCP servers, structured output, sandboxes
 - `../langgraph/` — tool calls, sessions, time travel
 - `../dspy/` — sessions, ReAct with tools
 - [AgentOS docs](https://docs.agno.com/agent-os/introduction)

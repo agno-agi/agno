@@ -25,7 +25,10 @@ def app() -> FastAPI:
     from agno.os.interfaces.slack import Slack
 
     workspace = (
-        Path(__file__).resolve().parents[2] / "06_coding_agents" / "sample_project"
+        Path(__file__).resolve().parents[2]
+        / "06_coding_agents"
+        / "data"
+        / "sample_project"
     )
 
     db = SqliteDb(
@@ -37,7 +40,7 @@ def app() -> FastAPI:
         id="slack-codex-harness",
         name="Codex Shipping Reviewer",
         db=db,
-        model=os.getenv("CODEX_MODEL", "gpt-5.6-luna"),
+        model=os.getenv("CODEX_MODEL", "gpt-6.1-terra"),
         cwd=str(workspace),
         sandbox_mode="read-only",
         approval_policy="untrusted",
