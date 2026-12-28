@@ -3944,16 +3944,17 @@
   "skills/creating-skills": [
     "cookbook/05_agent_os/23_skills/basic.py",
     "cookbook/05_agent_os/23_skills/sample_skills/ticket-summary/scripts/count_tickets.py",
-    "cookbook/17_skills/sample_skills/code-review/scripts/check_style.py"
+    "cookbook/17_skills/assets/code-review/scripts/check_style.py"
   ],
   "skills/loading-skills": [
-    "cookbook/17_skills/basic_skills.py"
+    "cookbook/17_skills/00_quickstart/inspect_skills.py",
+    "cookbook/17_skills/00_quickstart/review_cart.py"
   ],
   "skills/overview": [
-    "cookbook/17_skills/basic_skills.py"
+    "cookbook/17_skills/00_quickstart/review_cart.py"
   ],
   "skills/team-skills": [
-    "cookbook/17_skills/basic_skills_team.py"
+    "cookbook/17_skills/01_teams/delegate_fix.py"
   ],
   "state/agent/agentic-session-state": [
     "cookbook/02_agents/04_state_and_session/agentic_session_state.py"

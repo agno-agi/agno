@@ -1,10 +1,36 @@
 # Skills test log
 
-### sample_skills/code-review/scripts/check_style.py
+## 28 December 2026
+
+The [quickstart](00_quickstart/TEST_LOG.md) and [team example](01_teams/TEST_LOG.md) passed with network access blocked. Both interpreters loaded the relocated skills and ran the helpers during scripted tool calls. All seven team skills unit tests passed. Live OpenAI behavior remains unverified.
+
+### assets/code-review/scripts/check_style.py
+
+**Status:** PASS (offline)
+
+**Description:** Checked arguments and standard input with clean code, invalid syntax, naming issues, trailing whitespace and long lines.
+
+**Result:** Both interpreters returned the expected line numbers in all ten cases.
+
+---
+
+### assets/git-workflow/scripts/commit_message.py
+
+**Status:** PASS (offline)
+
+**Description:** Exercised generation through the team leader and validation through the unit tests.
+
+**Result:** The tool produced a scoped subject and accepted a valid message.
+
+---
+
+## 24 December 2026
+
+### assets/code-review/scripts/check_style.py
 
 **Status:** PASS (offline, 24 December 2026)
 
-**Description:** Run `python cookbook/17_skills/sample_skills/code-review/scripts/check_style.py`. Pass `'orderTotal = 15'` as an argument or supply it on standard input.
+**Description:** Run `python cookbook/17_skills/assets/code-review/scripts/check_style.py`. Pass `'orderTotal = 15'` as an argument or supply it on standard input.
 
 **Result:** Both interpreters reported one naming issue on line 1. Ten checks per interpreter covered clean, malformed, multi-issue and long inputs in both modes. The typed line sort passed mypy.
 
@@ -21,7 +47,7 @@ python cookbook/scripts/check_cookbook_pattern.py --base-dir cookbook/17_skills
 
 All seven team tests passed, including both helper executions through the team's registered tools. A separate run used a temporary working directory with network access blocked and scripted OpenAI response streams. Both examples ran the real Agno tool loop. Live model selection of tools and answer quality remain unverified.
 
-### basic_skills.py
+### 00_quickstart/review_cart.py
 
 **Status:** PASS (offline)
 
@@ -31,7 +57,7 @@ All seven team tests passed, including both helper executions through the team's
 
 ---
 
-### basic_skills_team.py
+### 01_teams/delegate_fix.py
 
 **Status:** PASS (offline)
 
@@ -41,7 +67,7 @@ All seven team tests passed, including both helper executions through the team's
 
 ---
 
-### sample_skills/code-review/scripts/check_style.py
+### assets/code-review/scripts/check_style.py
 
 **Status:** PASS (offline)
 
@@ -51,7 +77,7 @@ All seven team tests passed, including both helper executions through the team's
 
 ---
 
-### sample_skills/git-workflow/scripts/commit_message.py
+### assets/git-workflow/scripts/commit_message.py
 
 **Status:** PASS (offline)
 

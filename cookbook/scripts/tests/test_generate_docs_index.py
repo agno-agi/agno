@@ -399,6 +399,8 @@ def test_reject_invalid_source(
     [
         ("02_agents/01_quickstart", "02_agents/00_quickstart"),
         ("02_agents/16_skills", "17_skills"),
+        ("02_agents/16_skills/sample_skills", "17_skills/assets"),
+        ("17_skills/sample_skills", "17_skills/assets"),
         ("03_teams/07_session", "03_teams/06_session"),
         ("05_agent_os/27_filesystem", "05_agent_os/29_filesystem"),
         ("05_agent_os/background_tasks", "05_agent_os/30_background_tasks"),

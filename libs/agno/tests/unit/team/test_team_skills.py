@@ -24,7 +24,7 @@ from agno.team._messages import get_system_message
 from agno.team._tools import _determine_tools_for_model
 from agno.team.team import Team
 
-SAMPLE_SKILLS_DIR = Path(__file__).resolve().parents[5] / "cookbook/17_skills/sample_skills"
+SAMPLE_SKILLS_DIR = Path(__file__).resolve().parents[5] / "cookbook/17_skills/assets"
 
 SKILL_TOOL_NAMES = {"get_skill_instructions", "get_skill_reference", "get_skill_script"}
 

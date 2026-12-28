@@ -22,7 +22,7 @@ if __name__ == "__main__":
     )
 
     # Only the leader needs access to the local skills.
-    skills_dir = Path(__file__).resolve().parent / "sample_skills"
+    skills_dir = Path(__file__).resolve().parents[1] / "assets"
     review_team = Team(
         name="Code Review Team",
         model="openai:gpt-6.1-terra",

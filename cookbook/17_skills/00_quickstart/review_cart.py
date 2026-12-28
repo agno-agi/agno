@@ -14,7 +14,7 @@ def calculate_total(items):
 """
 
 if __name__ == "__main__":
-    skills_dir = Path(__file__).resolve().parent / "sample_skills"
+    skills_dir = Path(__file__).resolve().parents[1] / "assets"
     agent = Agent(
         name="Code Reviewer",
         model="openai:gpt-6.1-terra",
