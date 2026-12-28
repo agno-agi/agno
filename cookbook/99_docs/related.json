@@ -3611,7 +3611,7 @@
     "cookbook/99_docs/workflows/blog_generator.py"
   ],
   "reasoning/overview": [
-    "cookbook/16_reasoning/tools/reasoning_tools.py",
+    "cookbook/16_reasoning/00_quickstart/river_crossing.py",
     "cookbook/99_docs/reasoning/native_reasoning.py",
     "cookbook/99_docs/reasoning/separate_reasoner.py"
   ],
@@ -3619,32 +3619,32 @@
     "cookbook/99_docs/reasoning/separate_reasoner.py"
   ],
   "reasoning/reasoning-models": [
-    "cookbook/16_reasoning/models/openai/gpt_5_mini_with_tools.py",
+    "cookbook/16_reasoning/02_models/openai/gpt_5_mini_with_tools.py",
     "cookbook/99_docs/reasoning/claude_events.py",
     "cookbook/99_docs/reasoning/deepseek_thinking.py",
     "cookbook/99_docs/reasoning/native_reasoning.py"
   ],
   "reasoning/reasoning-tools": [
-    "cookbook/16_reasoning/tools/combine_toolkits.py",
-    "cookbook/16_reasoning/tools/knowledge_tools.py",
-    "cookbook/16_reasoning/tools/memory_tools.py",
-    "cookbook/16_reasoning/tools/reasoning_tools.py",
-    "cookbook/16_reasoning/tools/workflow_tools.py"
+    "cookbook/16_reasoning/01_tools/combine_toolkits.py",
+    "cookbook/16_reasoning/01_tools/knowledge_tools.py",
+    "cookbook/16_reasoning/01_tools/memory_tools.py",
+    "cookbook/16_reasoning/00_quickstart/river_crossing.py",
+    "cookbook/16_reasoning/01_tools/workflow_tools.py"
   ],
   "reasoning/usage/agents/basic-cot": [
-    "cookbook/16_reasoning/tools/check_history.py"
+    "cookbook/16_reasoning/01_tools/check_history.py"
   ],
   "reasoning/usage/agents/capture-reasoning-content-cot": [
-    "cookbook/16_reasoning/tools/capture_reasoning_content_reasoning_tools.py"
+    "cookbook/16_reasoning/01_tools/capture_with_tools.py"
   ],
   "reasoning/usage/agents/non-reasoning-model-cot": [
-    "cookbook/16_reasoning/tools/check_fibonacci.py"
+    "cookbook/16_reasoning/01_tools/check_fibonacci.py"
   ],
   "reasoning/usage/agents/team-cot": [
     "cookbook/99_docs/reasoning/research_team.py"
   ],
   "reasoning/usage/models/azure-ai-foundry/azure-ai-foundry": [
-    "cookbook/16_reasoning/models/azure_openai/foundry_responses.py"
+    "cookbook/16_reasoning/02_models/azure_openai/foundry_responses.py"
   ],
   "reasoning/usage/models/azure-openai/o1": [
     "cookbook/99_docs/reasoning/azure_dilemma.py"
@@ -3653,25 +3653,25 @@
     "cookbook/99_docs/reasoning/azure_market_data.py"
   ],
   "reasoning/usage/models/azure-openai/reasoning-model-gpt4-1": [
-    "cookbook/16_reasoning/models/azure_openai/reasoning_model_gpt_4_1.py"
+    "cookbook/16_reasoning/02_models/azure_openai/reasoning_model_gpt_4_1.py"
   ],
   "reasoning/usage/models/deepseek/deepseek-reasoner": [
-    "cookbook/16_reasoning/models/deepseek/ethical_dilemma.py"
+    "cookbook/16_reasoning/02_models/deepseek/ethical_dilemma.py"
   ],
   "reasoning/usage/models/groq/groq": [
-    "cookbook/16_reasoning/models/groq/gpt_oss.py"
+    "cookbook/16_reasoning/02_models/groq/gpt_oss.py"
   ],
   "reasoning/usage/models/groq/groq-plus-claude": [
-    "cookbook/16_reasoning/models/groq/gpt_oss_plus_claude.py"
+    "cookbook/16_reasoning/02_models/groq/gpt_oss_plus_claude.py"
   ],
   "reasoning/usage/models/ollama/ollama": [
-    "cookbook/16_reasoning/models/ollama/reasoning_model_deepseek.py"
+    "cookbook/16_reasoning/02_models/ollama/reasoning_model_deepseek.py"
   ],
   "reasoning/usage/models/openai/gpt5-mini": [
-    "cookbook/16_reasoning/models/openai/gpt_5_mini.py"
+    "cookbook/16_reasoning/02_models/openai/gpt_5_mini.py"
   ],
   "reasoning/usage/models/openai/gpt5-mini-tools": [
-    "cookbook/16_reasoning/models/openai/gpt_5_mini_with_tools.py"
+    "cookbook/16_reasoning/02_models/openai/gpt_5_mini_with_tools.py"
   ],
   "reasoning/usage/models/openai/o1-pro": [
     "cookbook/99_docs/reasoning/native_reasoning.py"
@@ -3680,55 +3680,55 @@
     "cookbook/99_docs/reasoning/native_reasoning.py"
   ],
   "reasoning/usage/models/openai/reasoning-effort": [
-    "cookbook/16_reasoning/models/openai/gpt_5_mini_with_tools.py"
+    "cookbook/16_reasoning/02_models/openai/gpt_5_mini_with_tools.py"
   ],
   "reasoning/usage/models/openai/reasoning-model-gpt4-1": [
-    "cookbook/16_reasoning/models/openai/reasoning_model_gpt_4_1.py"
+    "cookbook/16_reasoning/02_models/openai/reasoning_model_gpt_4_1.py"
   ],
   "reasoning/usage/models/openai/reasoning-summary": [
-    "cookbook/16_reasoning/models/openai/reasoning_summary.py"
+    "cookbook/16_reasoning/02_models/openai/reasoning_summary.py"
   ],
   "reasoning/usage/models/xai/reasoning-effort": [
-    "cookbook/16_reasoning/models/xai/reasoning_effort.py"
+    "cookbook/16_reasoning/02_models/xai/reasoning_effort.py"
   ],
   "reasoning/usage/tools/azure-openai-reasoning-tools": [
-    "cookbook/16_reasoning/tools/azure_openai_reasoning_tools.py"
+    "cookbook/16_reasoning/01_tools/azure_openai_reasoning_tools.py"
   ],
   "reasoning/usage/tools/capture-reasoning-content-knowledge-tools": [
-    "cookbook/16_reasoning/tools/capture_reasoning_content_knowledge_tools.py"
+    "cookbook/16_reasoning/01_tools/capture_with_knowledge.py"
   ],
   "reasoning/usage/tools/capture-reasoning-content-reasoning-tools": [
-    "cookbook/16_reasoning/tools/capture_reasoning_content_reasoning_tools.py"
+    "cookbook/16_reasoning/01_tools/capture_with_tools.py"
   ],
   "reasoning/usage/tools/cerebras-llama-reasoning-tools": [
-    "cookbook/16_reasoning/tools/cerebras_reasoning_tools.py"
+    "cookbook/16_reasoning/01_tools/cerebras_reasoning_tools.py"
   ],
   "reasoning/usage/tools/claude-reasoning-tools": [
-    "cookbook/16_reasoning/tools/claude_reasoning_tools.py"
+    "cookbook/16_reasoning/01_tools/claude_reasoning_tools.py"
   ],
   "reasoning/usage/tools/gemini-reasoning-tools": [
-    "cookbook/16_reasoning/tools/gemini_reasoning_tools.py"
+    "cookbook/16_reasoning/01_tools/gemini_reasoning_tools.py"
   ],
   "reasoning/usage/tools/groq-reasoning-tools": [
-    "cookbook/16_reasoning/tools/groq_finance_agent.py"
+    "cookbook/16_reasoning/01_tools/groq_finance_agent.py"
   ],
   "reasoning/usage/tools/knowledge-tool-team": [
-    "cookbook/16_reasoning/teams/knowledge_tool_team.py"
+    "cookbook/16_reasoning/04_teams/knowledge_tool_team.py"
   ],
   "reasoning/usage/tools/knowledge-tools": [
-    "cookbook/16_reasoning/tools/knowledge_tools.py"
+    "cookbook/16_reasoning/01_tools/knowledge_tools.py"
   ],
   "reasoning/usage/tools/ollama-reasoning-tools": [
-    "cookbook/16_reasoning/tools/ollama_reasoning_tools.py"
+    "cookbook/16_reasoning/01_tools/ollama_reasoning_tools.py"
   ],
   "reasoning/usage/tools/openai-reasoning-tools": [
-    "cookbook/16_reasoning/tools/openai_reasoning_tools.py"
+    "cookbook/16_reasoning/01_tools/openai_reasoning_tools.py"
   ],
   "reasoning/usage/tools/reasoning-tool-team": [
-    "cookbook/16_reasoning/teams/reasoning_finance_team.py"
+    "cookbook/16_reasoning/04_teams/reasoning_finance_team.py"
   ],
   "reasoning/usage/tools/reasoning-tools": [
-    "cookbook/16_reasoning/tools/reasoning_tools.py"
+    "cookbook/16_reasoning/00_quickstart/river_crossing.py"
   ],
   "reference-api/schema/a2a/run-message-agent": [
     "cookbook/99_docs/agent_os/reference_api/run_api.py"
@@ -4180,16 +4180,16 @@
     "cookbook/99_docs/tools/order_status.py"
   ],
   "tools/reasoning_tools/knowledge-tools": [
-    "cookbook/16_reasoning/tools/knowledge_tools.py"
+    "cookbook/16_reasoning/01_tools/knowledge_tools.py"
   ],
   "tools/reasoning_tools/memory-tools": [
-    "cookbook/16_reasoning/tools/memory_tools.py"
+    "cookbook/16_reasoning/01_tools/memory_tools.py"
   ],
   "tools/reasoning_tools/reasoning-tools": [
-    "cookbook/16_reasoning/tools/reasoning_tools.py"
+    "cookbook/16_reasoning/00_quickstart/river_crossing.py"
   ],
   "tools/reasoning_tools/workflow-tools": [
-    "cookbook/16_reasoning/tools/workflow_tools.py"
+    "cookbook/16_reasoning/01_tools/workflow_tools.py"
   ],
   "tools/selecting-tools": [
     "cookbook/91_tools/other/include_exclude_tools.py"
@@ -4269,7 +4269,7 @@
     "cookbook/91_tools/googlecalendar_tools.py"
   ],
   "tools/toolkits/others/knowledge": [
-    "cookbook/16_reasoning/tools/knowledge_tools.py"
+    "cookbook/16_reasoning/01_tools/knowledge_tools.py"
   ],
   "tools/toolkits/others/mem0": [
     "cookbook/91_tools/mem0_tools.py"
@@ -4284,7 +4284,7 @@
     "cookbook/91_tools/opencv_tools.py"
   ],
   "tools/toolkits/others/reasoning": [
-    "cookbook/16_reasoning/tools/reasoning_tools.py"
+    "cookbook/16_reasoning/00_quickstart/river_crossing.py"
   ],
   "tools/toolkits/others/user-control-flow": [
     "cookbook/02_agents/09_human_in_the_loop/user_input.py"

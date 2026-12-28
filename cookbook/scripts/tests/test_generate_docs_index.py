@@ -412,6 +412,8 @@ def test_reject_invalid_source(
         ("08_learning", "15_learning"),
         ("09_evals", "20_evals"),
         ("10_reasoning", "16_reasoning"),
+        ("10_reasoning/models", "16_reasoning/02_models"),
+        ("16_reasoning/teams", "16_reasoning/04_teams"),
         ("11_memory", "14_memory"),
         ("11_memory/integrations", "14_memory/05_integrations"),
         ("14_memory/integrations", "14_memory/05_integrations"),
@@ -597,14 +599,19 @@ def test_scope_matrix_points_to_runnable_workflow(
     [
         (
             "models/azure_openai/o3_mini_with_tools.py",
-            "models/azure_openai/reasoning_with_tools.py",
+            "02_models/azure_openai/reasoning_with_tools.py",
         ),
-        ("models/groq/deepseek_plus_claude.py", "models/groq/gpt_oss_plus_claude.py"),
+        (
+            "models/groq/deepseek_plus_claude.py",
+            "02_models/groq/gpt_oss_plus_claude.py",
+        ),
         (
             "tools/cerebras_llama_reasoning_tools.py",
-            "tools/cerebras_reasoning_tools.py",
+            "01_tools/cerebras_reasoning_tools.py",
         ),
-        ("tools/groq_llama_finance_agent.py", "tools/groq_finance_agent.py"),
+        ("tools/groq_llama_finance_agent.py", "01_tools/groq_finance_agent.py"),
+        ("tools/reasoning_tools.py", "00_quickstart/river_crossing.py"),
+        ("models/groq/9_11_or_9_9.py", "02_models/groq/compare_decimals.py"),
     ],
 )
 def test_reasoning_file_moves_precede_directory_move(

@@ -52,4 +52,4 @@ Set `OPENAI_API_KEY` and install `agno openai ddgs yfinance`. The agents can que
 python cookbook/99_docs/reasoning/research_team.py
 ```
 
-Check that the trading dates match. Change the companies in the analyst's role and in the question. For the same task with a Claude leader, see [the finance team](../../16_reasoning/teams/README.md).
+Check that the trading dates match. Change the companies in the analyst's role and in the question. For the same task with a Claude leader, see [the finance team](../../16_reasoning/04_teams/README.md).
