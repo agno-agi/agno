@@ -1209,6 +1209,9 @@ class Compaction:
         if archive is None or not (offer_before_first_fold or archive.latest() is not None):
             return None
 
+        from agno.utils.callables import _run_bound
+
+        @_run_bound
         def search_compacted_history(pattern: str, context_lines: int = 2) -> str:
             """Search the earlier conversation that was compacted out of context.
 

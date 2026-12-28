@@ -7,7 +7,8 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from agno.os.public._limits import PublicLimiter, RateLimit
+from agno.os._public_context import NotPublicRequestError, _request_limiter
+from agno.os.public._limits import Admission, PublicLimiter, RateLimit
 
 _client_id: ContextVar[str] = ContextVar("agno_public_client_id", default="unknown")
 
@@ -15,6 +16,26 @@ _client_id: ContextVar[str] = ContextVar("agno_public_client_id", default="unkno
 def get_public_client_id() -> str:
     """Framework-resolved identity for tool-side quotas; never a model argument."""
     return _client_id.get()
+
+
+def consume_public_limit(bucket: str, *, cost: int = 1) -> Admission:
+    """Charge the active public client's quota before a tool performs work.
+
+    Returns a denial with retry information when the quota is exhausted.
+    Raises NotPublicRequestError if the caller was never admitted as public, and
+    RuntimeError if its request has ended. Admission errors propagate.
+    """
+    decision = _request_limiter().consume(bucket, client_id=get_public_client_id(), cost=cost)
+    # A worker may have outlived the request while waiting for PostgreSQL.
+    _request_limiter()
+    return decision
+
+
+async def aconsume_public_limit(bucket: str, *, cost: int = 1) -> Admission:
+    """Async equivalent of consume_public_limit with the same request lifetime and errors."""
+    decision = await _request_limiter().aconsume(bucket, client_id=get_public_client_id(), cost=cost)
+    _request_limiter()
+    return decision
 
 
 @dataclass(frozen=True)
@@ -84,7 +105,7 @@ class PublicSurface:
 
         if not isinstance(agent_os.db, PostgresDb):
             raise ValueError("PublicSurface requires a synchronous PostgreSQL AgentOS db")
-        namespace = self.namespace if self.namespace is not None else agent_os._public_explicit_id
+        namespace = self.namespace if self.namespace is not None else agent_os._explicit_id
         if not isinstance(namespace, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}", namespace):
             raise ValueError("PublicSurface requires a stable explicit namespace or AgentOS.id")
         if min(self.max_body_bytes, self.max_run_seconds, self.max_output_bytes, self.max_active_runs) <= 0:
@@ -126,4 +147,13 @@ class PublicSurface:
             self._limiter = PublicLimiter(agent_os.db.db_engine, namespace, self.limits)
 
 
-__all__ = ["PublicSurface", "RateLimit", "FileUploadLimits", "get_public_client_id"]
+__all__ = [
+    "PublicSurface",
+    "RateLimit",
+    "FileUploadLimits",
+    "get_public_client_id",
+    "Admission",
+    "NotPublicRequestError",
+    "consume_public_limit",
+    "aconsume_public_limit",
+]

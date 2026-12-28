@@ -113,6 +113,16 @@ scenario, or live streaming exercise was performed in this smoke check.
 
 ---
 
+### edit_queued_run.py
+
+**Status:** PASS (2026-12-08, cookbook app as written with gpt-5.6-luna, DATABASE_URL pointed at a disposable database on local Postgres localhost:5532)
+
+**Description:** Started the app and sent three messages to one session back to back. While the first ran, the second polled PENDING with waiting_on naming the first. Edited the second through POST /agents/editable-agent/runs/{run_id}/edit, deleted the third through the cancel route, then edited a second queued message in another session through AgentOSClient.edit_queued_agent_run.
+
+**Result:** PASS. The edit answered 200 with the same run_id and PENDING, and the poll showed the new input while the run still waited. The run then executed in its original place and answered in Spanish (the edited request), not French. The deleted message read CANCELLED with cancellation_stage PENDING and never ran. Editing the run after it completed answered 409. The client-edited message answered "blue" (the edited request).
+
+---
+
 ### resume_from_checkpoint.py
 
 **Status:** PASS (2026-11-30, cookbook app run with gpt-5.6-luna against a disposable database on the local Postgres at localhost:5532)
@@ -120,5 +130,15 @@ scenario, or live streaming exercise was performed in this smoke check.
 **Description:** Started the cookbook app, submitted "Bill Acme Corp" as a background run, waited for "send_invoice started" in the server output, and killed the server with SIGKILL. Started the app again and polled the run. The app was served with uvicorn on another port, because 7777 was taken.
 
 **Result:** PASS. The second server logged "resumes its run from the checkpoint at message 4" and the run reached COMPLETED 45 seconds after the kill, under the same run_id, with the ticket completed on attempt 2 of 2. "create_invoice ran" appeared once in the output. "send_invoice started" appeared twice, as the docstring says: it was the step in flight. The run's messages hold one result for each tool.
+
+---
+
+### durable_queue_eval_suite.py
+
+**Status:** PASS (2026-11-27, cookbook run as written with gpt-5.5 against a private Postgres database)
+
+**Description:** Started the cookbook app and followed its "Try it" steps 1 to 6: started `math-quality` with ?background=true, polled GET /eval-runs/{id}, read the ticket on GET /queue/jobs/{id} and /queue/stats, resubmitted twice with one Idempotency-Key, deleted a background run with DELETE /eval-runs, and killed the server with kill -9 mid-run (max_attempts=1 as written), then restarted it.
+
+**Result:** PASS. The POST answered 202 with the run RUNNING; the poll ended PASS; the ticket was job_type eval_suite, completed at attempt 1; the two Idempotency-Key submissions returned the same eval run; the deleted run's ticket was cancelled and its GET answered 404; the killed run was not run again, and after the restart the sweeper marked it ERROR "Worker lost and attempt budget exhausted" with a failed ticket.
 
 ---

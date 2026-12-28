@@ -16,6 +16,7 @@ third-party policy engine in the default path. A role is a :class:`Role`, usuall
 from the scope lists ``READ``, ``RUN`` and ``PLATFORM``.
 """
 
+from agno.db.schemas.service_accounts import ServiceAccountType
 from agno.os.authz.audit import AuditEvent, AuditSink
 from agno.os.authz.authorization import Authorization
 from agno.os.authz.engine import PolicyEngine
@@ -41,6 +42,7 @@ __all__ = [
     "ROUTINES",
     "SCHEDULER",
     "ServiceAccount",
+    "ServiceAccountType",
     "PolicyEngine",
     # Fine-grained / relationship-based authz (ReBAC). The provider + port are
     # dependency-free; the OpenFGA adapter (OpenFGAClient) lives behind agno[fga].

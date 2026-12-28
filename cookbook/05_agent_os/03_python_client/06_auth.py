@@ -24,18 +24,17 @@ AGENT_ID = "assistant"
 
 
 async def run_authenticated_calls() -> None:
-    """Pass the Bearer header to every SDK operation."""
+    """Configure the Bearer header once for all SDK operations."""
     security_key = os.environ["OS_SECURITY_KEY"]
     headers = {"Authorization": f"Bearer {security_key}"}
-    client = AgentOSClient(base_url=BASE_URL)
+    client = AgentOSClient(base_url=BASE_URL, headers=headers)
 
-    config = await client.aget_config(headers=headers)
+    config = await client.aget_config()
     print(f"Authenticated with: {config.name or config.os_id}")
 
     response = await client.run_agent(
         agent_id=AGENT_ID,
         message="Reply with one sentence confirming this authenticated request.",
-        headers=headers,
     )
     print(f"Authenticated run: {response.run_id}")
     print(response.content)

@@ -42,7 +42,9 @@ from agno.os.job_queue import (
     aaccept_queued_run,
     aattach_waiting_on,
     acontinue_via_queue,
+    aedit_queued_run,
     araise_if_ticket_owns_continue,
+    areport_live_ticket,
     aticket_poll_fallback,
     component_is_queueable,
     ensure_duplicate_matches_component,
@@ -2554,6 +2556,47 @@ def get_workflow_router(
                             )
 
     @router.post(
+        "/workflows/{workflow_id}/runs/{run_id}/edit",
+        tags=["Workflows"],
+        operation_id="edit_queued_workflow_run",
+        response_model_exclude_none=True,
+        summary="Edit Queued Workflow Run",
+        description=(
+            "Replace the message of a workflow run that is still waiting in the durable queue. "
+            "The run keeps its id and its place in the session's queue."
+        ),
+        responses={
+            200: {"description": "Queued run updated"},
+            400: {"description": "Invalid input", "model": BadRequestResponse},
+            404: {"description": "Queued run not found", "model": NotFoundResponse},
+            409: {"description": "Run has already started or settled"},
+            501: {"description": "The queue store cannot edit a queued run"},
+        },
+        dependencies=[Depends(require_resource_access("workflows", "run", "workflow_id"))],
+    )
+    async def edit_queued_workflow_run(
+        request: Request,
+        workflow_id: str,
+        run_id: str,
+        message: str = Form(..., description="The new input message for the queued run"),
+        session_id: Optional[str] = Form(
+            default=None,
+            description="Session ID the run belongs to. Required for non-admin JWT users.",
+        ),
+    ):
+        scoped_user_id = get_scoped_user_id(request)
+        return await aedit_queued_run(
+            getattr(request.app.state, "queue_worker", None),
+            "workflow",
+            workflow_id,
+            run_id,
+            message,
+            session_id,
+            scoped_user_id,
+            user_scoped=scoped_user_id is not None,
+        )
+
+    @router.post(
         "/workflows/{workflow_id}/runs/{run_id}/cancel",
         tags=["Workflows"],
         operation_id="cancel_workflow_run",
@@ -2892,9 +2935,9 @@ def get_workflow_router(
         if not run_matches_component(run_output, "workflows", workflow_id):
             raise HTTPException(status_code=404, detail="Run not found")
 
-        return await aattach_waiting_on(
-            getattr(request.app.state, "queue_worker", None), run_id, public_payload(run_output.to_dict())
-        )
+        queue_worker = getattr(request.app.state, "queue_worker", None)
+        body = await areport_live_ticket(queue_worker, run_id, public_payload(run_output.to_dict()))
+        return await aattach_waiting_on(queue_worker, run_id, body)
 
     @router.get(
         "/workflows/{workflow_id}/runs",

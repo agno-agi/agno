@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 from typing import Literal, Optional, Tuple
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
+from pydantic.json_schema import SkipJsonSchema
 
 
 class PageSearchConfig(BaseModel):
@@ -95,6 +96,11 @@ class PageSourceBusy(PageError):
 
 class PageCommandResult(PageResult):
     text: str
+    # In-process status only. Keep the existing command JSON, byte budget and MCP schema.
+    empty_index: SkipJsonSchema[bool] = Field(default=False, exclude=True)
+    # Private, not fields: a dict field would make this frozen result unhashable.
+    _read_revisions: dict[str, str] = PrivateAttr(default_factory=dict)
+    _first_file_error: Optional[str] = PrivateAttr(default=None)
     is_error: bool = False
     errors: Tuple[str, ...] = ()
     partial: bool = False

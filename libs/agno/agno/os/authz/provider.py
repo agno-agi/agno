@@ -61,6 +61,9 @@ class AuthorizationContext:
     action: Optional[str] = None
     admin_scope: Optional[str] = None
     roles: Optional[List[str]] = None
+    # This belongs to the authenticated identity. Delegating a run copies its
+    # tool permissions, but retains this context and its non-secret binding.
+    _credential_id: Optional[str] = field(default=None, init=False, repr=False)
 
 
 class AuthorizationProvider(ABC):

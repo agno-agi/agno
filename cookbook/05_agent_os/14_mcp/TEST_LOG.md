@@ -557,3 +557,18 @@ the budget governs every published tool, not just the built-in ones.
 **Result:** Elicitation: the workflow completed when answered, ended CANCELLED when the deploy was refused, completed without a restart when the restart was refused, and returned PAUSED when the version was declined, on both protocols; the agent and the team (questions starting "Operator:") still asked and completed. Tasks: each task asked through tasks/get and published after `y`, cancelling went `working` then `cancelled`, and a refused publish completed unpublished. Durable: the queue table shows the two workflow tickets, the team ticket and the agent ticket `completed` after two attempts each (the run to the pause, then the answer continuing it), and the cancelled workflow ticket `cancelled`. No server errors. The cookbooks have no workflow form in a task, so the declined-form handoff is covered by the unit tests only.
 
 ---
+
+### shared_tool_result.py
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/05_agent_os/14_mcp/shared_tool_result.py` with the
+local Agno checkout. Registered the same tool with an Agent, a Team and MCPConfig.
+An in-memory FastMCP client requested one known and one missing book.
+
+**Result:** The client received readable text and the title and shelf object
+for the known book. The missing book returned the expected message with
+`is_error=True`. Repeated after the registration and schema validation fixes
+with the same outcome. No model calls were made.
+
+---

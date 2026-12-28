@@ -1,4 +1,4 @@
-"""SQL for completing the first-time setup of a tokenless scheduler identity."""
+"""Shared SQL for service account listings and scheduler setup."""
 
 from typing import Any
 
@@ -17,3 +17,13 @@ def finish_scheduler_setup(table: Any, account_id: str) -> Any:
         )
         .values(token_prefix="internal")
     )
+
+
+def _not_revoked_or_retired(table: Any) -> Any:
+    """Legacy account tables can serve listings before the retirement migration."""
+    condition = table.c.revoked_at.is_(None)
+    if "retired_at" in table.c:
+        condition &= table.c.retired_at.is_(None)
+    elif "managed_by" in table.c:
+        condition &= table.c.managed_by.is_distinct_from("retired")
+    return condition
