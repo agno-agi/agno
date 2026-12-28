@@ -334,15 +334,15 @@ def _picks(raw: Any, labels: List[str]) -> Optional[List[str]]:
 
 
 def collect_answers(requirements: List[RunRequirement], values: Dict[str, Any]) -> Tuple[Optional[Answers], List[str]]:
-    """A Submit's values checked against the stored requirements: the answers, or every problem."""
+    """A Submit's values checked against the stored requirements: the answers, or every problem in Slack's words."""
     answers = Answers()
     problems: List[str] = []
     for req in requirements:
-        rid, name = req.id, _tool_name(req)
+        rid = req.id
         if req.pause_type == "confirmation":
             decision = values.get(f"{rid}.decision")
             if decision not in ("approve", "reject"):
-                problems.append(f"{name}: choose Approve or Reject")
+                problems.append(f"{_tool_name(req)}: Approval decision required")
                 continue
             answers.decisions[rid] = decision == "approve"
             reason = values.get(f"{rid}.reason")
@@ -354,17 +354,17 @@ def collect_answers(requirements: List[RunRequirement], values: Dict[str, Any]) 
                 raw = values.get(f"{rid}.field.{input_field.name}")
                 # Every box is required, as in Slack, so no field is ever sent blank
                 if _is_blank(raw):
-                    problems.append(f"{name}: fill in {input_field.name}")
+                    problems.append(f"{input_field.name}: This field is required")
                     continue
                 field_type = _field_type(input_field)
                 try:
                     inputs[input_field.name] = _convert(field_type, raw)
                 except ValueError:
-                    problems.append(f"{name}: {input_field.name} must be {_EXPECTED.get(field_type, 'text')}")
+                    problems.append(f"{input_field.name}: Must be {_EXPECTED.get(field_type, 'text')}")
         elif req.pause_type == "external_execution":
             result = values.get(f"{rid}.result")
             if not isinstance(result, str) or _is_blank(result):
-                problems.append(f"{name}: fill in Result")
+                problems.append("result: Result must be non-empty")
                 continue
             answers.results[rid] = result
         elif req.pause_type == "user_feedback":
@@ -373,7 +373,7 @@ def collect_answers(requirements: List[RunRequirement], values: Dict[str, Any]) 
                 labels = [option.label for option in question.options or []]
                 picked = _picks(values.get(f"{rid}.feedback.{q}"), labels) if labels else []
                 if picked is None:
-                    problems.append(f"{name}: choose an option for question {q + 1}")
+                    problems.append(f"{question.question}: No option selected")
                     continue
                 picks[question.question] = picked
     return (None, problems) if problems else (answers, [])

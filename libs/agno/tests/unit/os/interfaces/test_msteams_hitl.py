@@ -716,14 +716,15 @@ def test_a_missing_or_blank_value_is_a_problem_for_every_field(blank):
     values = {} if blank == "missing" else dict.fromkeys(ids, blank)
     answers, problems = collect_answers([confirm, form, external, feedback], values)
     assert answers is None
+    # Slack's texts: the tool, field or question, then what is missing
     assert problems == [
-        "delete_file: choose Approve or Reject",
-        "send_email: fill in to",
-        "send_email: fill in count",
-        "send_email: fill in urgent",
-        "send_email: fill in tags",
-        "run_query: fill in Result",
-        "ask_user: choose an option for question 1",
+        "delete_file: Approval decision required",
+        "to: This field is required",
+        "count: This field is required",
+        "urgent: This field is required",
+        "tags: This field is required",
+        "result: Result must be non-empty",
+        "Which sizes?: No option selected",
     ]
 
 
@@ -780,16 +781,16 @@ def test_answers_convert_to_each_field_type():
 @pytest.mark.parametrize(
     "field,value,problem",
     [
-        (UserInputField("count", int), "nan", "count must be a whole number"),
-        (UserInputField("count", int), "3.5", "count must be a whole number"),
-        (UserInputField("ratio", float), "nan", "ratio must be a number"),
-        (UserInputField("ratio", float), math.inf, "ratio must be a number"),
-        (UserInputField("ratio", float), "five", "ratio must be a number"),
-        (UserInputField("urgent", bool), "yes", "urgent must be true or false"),
-        (UserInputField("tags", list), "[1, 2", "tags must be a JSON list"),
-        (UserInputField("tags", list), '{"a": 1}', "tags must be a JSON list"),
-        (UserInputField("meta", dict), "[]", "meta must be a JSON object"),
-        (UserInputField("to", str), 5, "to must be text"),
+        (UserInputField("count", int), "nan", "count: Must be a whole number"),
+        (UserInputField("count", int), "3.5", "count: Must be a whole number"),
+        (UserInputField("ratio", float), "nan", "ratio: Must be a number"),
+        (UserInputField("ratio", float), math.inf, "ratio: Must be a number"),
+        (UserInputField("ratio", float), "five", "ratio: Must be a number"),
+        (UserInputField("urgent", bool), "yes", "urgent: Must be true or false"),
+        (UserInputField("tags", list), "[1, 2", "tags: Must be a JSON list"),
+        (UserInputField("tags", list), '{"a": 1}', "tags: Must be a JSON list"),
+        (UserInputField("meta", dict), "[]", "meta: Must be a JSON object"),
+        (UserInputField("to", str), 5, "to: Must be text"),
     ],
     ids=[
         "int-nan",
@@ -804,12 +805,12 @@ def test_answers_convert_to_each_field_type():
         "text",
     ],
 )
-def test_a_value_that_does_not_convert_is_a_problem_naming_the_tool(field, value, problem):
+def test_a_value_that_does_not_convert_is_a_problem_naming_the_field(field, value, problem):
     from agno.os.interfaces.msteams.hitl import collect_answers
 
     form = _form(field)
     answers, problems = collect_answers([form], {f"{form.id}.field.{field.name}": value})
-    assert (answers, problems) == (None, [f"send_email: {problem}"])
+    assert (answers, problems) == (None, [problem])
 
 
 @pytest.mark.parametrize("picked", [["0", "2"], "0,2"], ids=["list", "comma-text"])
@@ -829,7 +830,7 @@ def test_a_feedback_pick_that_is_not_an_option_is_a_problem(picked):
 
     feedback = _sizes()
     answers, problems = collect_answers([feedback], {f"{feedback.id}.feedback.0": picked})
-    assert (answers, problems) == (None, ["ask_user: choose an option for question 1"])
+    assert (answers, problems) == (None, ["Which sizes?: No option selected"])
 
 
 def test_a_reason_is_kept_only_on_reject():
@@ -860,7 +861,7 @@ def test_an_unknown_decision_is_a_problem():
     confirm = _requirement("delete_file", requires_confirmation=True)
     assert collect_answers([confirm], {f"{confirm.id}.decision": "maybe"}) == (
         None,
-        ["delete_file: choose Approve or Reject"],
+        ["delete_file: Approval decision required"],
     )
 
 
@@ -1410,7 +1411,8 @@ _REFUSALS = {
     "completed-run": _NO_LONGER_WAITING,
     "another-user": _NOT_OWNER,
     "unknown-requirements": _NO_LONGER_WAITING,
-    "invalid-values": "delete_file: choose Approve or Reject",
+    # As Slack words it: a heading, then one line per problem
+    "invalid-values": "Please fix the following and submit again:\n* delete_file: Approval decision required",
 }
 
 

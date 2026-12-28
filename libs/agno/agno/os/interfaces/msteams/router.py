@@ -110,6 +110,8 @@ _NOT_OWNER_MESSAGE = "Only the person who started this request can answer it."
 _ALREADY_SUBMITTED_MESSAGE = "Already submitted."
 _NO_LONGER_WAITING_MESSAGE = "This request is no longer waiting."
 _NO_LONGER_HERE_MESSAGE = "This request can no longer be answered here."
+# Slack's heading for a form with problems, each then listed on its own "* " line
+_FIX_VALUES_MESSAGE = "Please fix the following and submit again:"
 _NOT_RECORDED_MESSAGE = "Could not record your answer. Please try again."
 _CONTINUING_MESSAGE = "Got it, continuing."
 _WAITING_TURN_MESSAGE = "Got it, I'll continue after the current reply."
@@ -805,7 +807,7 @@ def attach_routes(
                 return _invoke_reply(_NO_LONGER_WAITING_MESSAGE)
             answers, problems = hitl.collect_answers(run.active_requirements, submit.values)
             if answers is None:
-                return _invoke_reply("\n".join(problems))
+                return _invoke_reply("\n".join([_FIX_VALUES_MESSAGE, *(f"* {problem}" for problem in problems)]))
             if submit.run_id in claims:
                 return _invoke_reply(_ALREADY_SUBMITTED_MESSAGE)
 
