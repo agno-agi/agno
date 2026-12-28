@@ -157,6 +157,40 @@ def _note(runs: List[Any]) -> Optional[str]:
     )
 
 
+def _cancelled_dispatches(session: Any, run_context: Any, team_id: str) -> Optional[str]:
+    """Keep recent attempts visible even when normal history skips a cancelled turn."""
+    attempts = []
+    for run in reversed((getattr(session, "runs", None) or [])[-20:]):
+        if (
+            getattr(run, "team_id", None) != team_id
+            or getattr(run, "user_id", None) != getattr(run_context, "user_id", None)
+            or getattr(run, "parent_run_id", None)
+            or _status(run) != "CANCELLED"
+        ):
+            continue
+        for tool in getattr(run, "tools", None) or []:
+            name = getattr(tool, "tool_name", None)
+            if name not in ("run_agent", "run_team", "run_workflow", "start_background_run"):
+                continue
+            args = getattr(tool, "tool_args", None)
+            if not isinstance(args, dict):
+                continue
+            key = "component_id" if name == "start_background_run" else name[4:] + "_id"
+            target = _one_line(str(args.get(key) or "unknown"))[:80]
+            attempts.append(f'{run.run_id}: {name} for "{target}"')
+            if len(attempts) == _NAMED:
+                break
+        if len(attempts) == _NAMED:
+            break
+    if not attempts:
+        return None
+    return (
+        "Recent cancelled Super Agent turns in this conversation (records only). "
+        "These calls were attempted. Cancellation of the parent does not establish the delegated run's status. "
+        "Check linked work before reporting a result. Do not repeat the work without a request.\n" + "\n".join(attempts)
+    )
+
+
 class InterruptedTurns:
     """Read the person's turns that a stopped worker cut and write the note for the next turn.
 
@@ -169,7 +203,12 @@ class InterruptedTurns:
         try:
             if session is None or in_finished_work_report(run_context):
                 return None
-            return _note(_cut_turns(session, run_context, self.team().id))
+            team = self.team()
+            cut = _note(_cut_turns(session, run_context, team.id))
+            if getattr(team, "voice", None) is None:
+                return cut
+            attempts = _cancelled_dispatches(session, run_context, team.id)
+            return "\n\n".join(part for part in (cut, attempts) if part) or None
         except Exception as exc:
             log_warning(f"Could not read the turns a restart cut in this conversation: {exc}")
             return None

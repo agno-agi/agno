@@ -9,6 +9,7 @@ if TYPE_CHECKING:
     from agno.fs import FileSystem
     from agno.models.decision import DecisionModel
     from agno.offload import ResultStore
+    from agno.voice import VoiceConfig
 
 from agno.registry._reserved import MANAGER_TEAM_ID
 
@@ -79,6 +80,7 @@ class OSManager:
     wiki, Goal pages and Task files. Pass goals=False to AgentOS to disable these capabilities.
 
     Args:
+        voice: Optional VoiceConfig for Super Agent. Omit it to keep voice disabled.
         name: The manager team's display name.
         model: Model for the manager and Platform Builder. Uses the registry's first
             model if omitted. A model is required in one of these places.
@@ -150,8 +152,14 @@ class OSManager:
     report_finished_work: bool = True
     proactive: Union[bool, Proactive, None] = False
     decision_model: Optional["DecisionModel"] = None
+    voice: Optional["VoiceConfig"] = None
 
     def __post_init__(self) -> None:
+        if self.voice is not None:
+            from agno.voice import VoiceConfig
+
+            if not isinstance(self.voice, VoiceConfig):
+                raise TypeError("OSManager.voice must be a VoiceConfig or None")
         if not self.name or not self.name.strip():
             raise ValueError("OSManager.name must not be empty")
         if self.num_history_runs < 0:

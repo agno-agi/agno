@@ -87,6 +87,7 @@ from agno.os.middleware.user_scope import (
     verify_run_in_session_via_db,
 )
 from agno.os.routers.agents.schema import AgentResponse
+from agno.os.routers.voice import VoiceOffer, connect_voice
 from agno.os.schema import (
     AgentSummaryResponse,
     BadRequestResponse,
@@ -689,6 +690,15 @@ def get_agent_router(
             500: {"description": "Internal Server Error", "model": InternalServerErrorResponse},
         },
     )
+
+    @router.post(
+        "/agents/{agent_id}/voice",
+        tags=["Agents"],
+        operation_id="connect_agent_voice",
+        dependencies=[Depends(require_resource_access("agents", "run", "agent_id"))],
+    )
+    async def connect_agent_voice(agent_id: str, request: Request, offer: VoiceOffer) -> Dict[str, str]:
+        return await connect_voice(os, registry, request, offer, agent_id, SessionType.AGENT)
 
     @router.post(
         "/agents/{agent_id}/runs",

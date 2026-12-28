@@ -69,6 +69,7 @@ from agno.os.middleware.user_scope import (
     verify_run_in_session_via_db,
 )
 from agno.os.routers.teams.schema import TeamResponse
+from agno.os.routers.voice import VoiceOffer, connect_voice
 from agno.os.schema import (
     BadRequestResponse,
     InternalServerErrorResponse,
@@ -575,6 +576,15 @@ def get_team_router(
             500: {"description": "Internal Server Error", "model": InternalServerErrorResponse},
         },
     )
+
+    @router.post(
+        "/teams/{team_id}/voice",
+        tags=["Teams"],
+        operation_id="connect_team_voice",
+        dependencies=[Depends(require_resource_access("teams", "run", "team_id"))],
+    )
+    async def connect_team_voice(team_id: str, request: Request, offer: VoiceOffer) -> Dict[str, str]:
+        return await connect_voice(os, registry, request, offer, team_id, SessionType.TEAM)
 
     @router.post(
         "/teams/{team_id}/runs",

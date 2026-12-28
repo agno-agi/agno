@@ -162,7 +162,7 @@ class _ManagerInstructions:
         self.proactive: Any = None
 
     def _said(self, parts: List[str], run_context: Any = None) -> List[str]:
-        from agno.run.background import turn_from_run_route
+        from agno.run.background import turn_from_run_route, voice_turn_progress
 
         if self.template is not None:
             from agno.team._messages import _format_message_with_state_variables
@@ -192,6 +192,14 @@ class _ManagerInstructions:
             else:
                 said.append(part)
             in_list = listed
+        voice = voice_turn_progress.get()
+        if voice and voice[0] == getattr(run_context, "run_id", None):
+            said.append(
+                "This is a voice conversation. For a requested agent, team or workflow use run_agent, run_team or "
+                "run_workflow. These launch background jobs and wait briefly for a result. If the person asks you "
+                "not to wait, use start_background_run. A receipt only confirms submission. Check linked work and "
+                "check_background_run for status before repeating a request. Never retry a cancelled job without asking."
+            )
         return said
 
     def __copy__(self) -> "_ManagerInstructions":
@@ -763,6 +771,7 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
 
     team = Team(
         id=config.id,
+        voice=config.voice,
         # Saves the conversation state after each tool batch, so a cut turn's started work is on record.
         checkpoint="tool-batch",
         metadata={"_agno": {"internal": True, "id": config.id}},

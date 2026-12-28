@@ -1,0 +1,1 @@
+- [x] Expose safe voice model metadata on summaries and detail endpoints and show Voice in Primitives

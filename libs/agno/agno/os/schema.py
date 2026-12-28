@@ -320,7 +320,52 @@ def _builtin_component_metadata(component: Any) -> Optional[Dict[str, Any]]:
     return None
 
 
+class VoiceModelResponse(BaseModel):
+    provider: Optional[str] = None
+    model: Optional[str] = None
+    voice: Optional[str] = None
+    transcription_model: Optional[str] = None
+
+    @classmethod
+    def from_adapter(cls, adapter: Any) -> Optional["VoiceModelResponse"]:
+        if adapter is None:
+            return None
+        # Adapters can hold API keys, clients and callbacks. Only publish display strings.
+        fields = {}
+        for key in ("provider", "model", "voice", "transcription_model"):
+            value = getattr(adapter, key, None)
+            if isinstance(value, str) and value:
+                fields[key] = value
+        return cls(**fields) if fields else None
+
+
+class VoiceConfigResponse(BaseModel):
+    mode: Literal["stt", "tts", "cascade", "realtime"]
+    continuous_input: bool
+    stt: Optional[VoiceModelResponse] = None
+    tts: Optional[VoiceModelResponse] = None
+    realtime: Optional[VoiceModelResponse] = None
+
+    @classmethod
+    def from_component(cls, component: Any) -> Optional["VoiceConfigResponse"]:
+        voice = getattr(component, "voice", None)
+        if voice is None:
+            return None
+        from agno.voice import VoiceConfig
+
+        if not isinstance(voice, VoiceConfig):
+            return None
+        return cls(
+            mode=voice.mode,
+            continuous_input=voice.continuous_input,
+            stt=VoiceModelResponse.from_adapter(voice.stt),
+            tts=VoiceModelResponse.from_adapter(voice.tts),
+            realtime=VoiceModelResponse.from_adapter(voice.realtime),
+        )
+
+
 class AgentSummaryResponse(BaseModel):
+    voice: Optional[VoiceConfigResponse] = None
     id: Optional[str] = Field(None, description="Unique identifier for the agent")
     name: Optional[str] = Field(None, description="Name of the agent")
     description: Optional[str] = Field(None, description="Description of the agent")
@@ -353,6 +398,7 @@ class AgentSummaryResponse(BaseModel):
             name=agent.name,
             description=getattr(agent, "description", None),
             db_id=agent_db.id if agent_db else None,
+            voice=VoiceConfigResponse.from_component(agent),
             model=_extract_model(agent),
             metadata=metadata,
             sandboxed=isinstance(agent, BaseExternalAgent) and agent.sandbox is not None,
@@ -360,6 +406,7 @@ class AgentSummaryResponse(BaseModel):
 
 
 class TeamSummaryResponse(BaseModel):
+    voice: Optional[VoiceConfigResponse] = None
     id: Optional[str] = Field(None, description="Unique identifier for the team")
     name: Optional[str] = Field(None, description="Name of the team")
     description: Optional[str] = Field(None, description="Description of the team")
@@ -388,6 +435,7 @@ class TeamSummaryResponse(BaseModel):
             description=team.description,
             db_id=db_id,
             mode=mode,
+            voice=VoiceConfigResponse.from_component(team),
             model=_extract_model(team),
             metadata=_builtin_component_metadata(team),
         )

@@ -122,6 +122,7 @@ mistral = [
 ]
 ollama = ["ollama"]
 openai = ["openai>=1.106.0"]  # >=1.106.0: callable api_key (sync+async token provider), openai/openai-python#2588
+voice = ["aiortc>=1.10", "webrtcvad-wheels>=2.0.14"]
 openai-decisions = ["openai>=3.26.0"]  # >=3.26.0: first release with client.decisions
 portkey = ["portkey-ai"]
 
@@ -738,6 +739,9 @@ module = [
   "youtube_transcript_api.*",
   "couchbase.*",
   "acouchbase.*",
+  "aiortc.*",
+  "av.*",
+  "webrtcvad.*",
   "zep_cloud.*",
   "oxylabs.*",
   "parallel.*",
