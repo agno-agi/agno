@@ -3,6 +3,7 @@
 import asyncio
 import json
 from contextvars import ContextVar
+from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Tuple
 from uuid import uuid4
 
@@ -634,6 +635,116 @@ async def _check_task(worker: Any, job: Dict[str, Any]) -> None:
         _validate_executor_tools(component)
     except ValueError as exc:
         raise _TaskRunRefused(str(exc)) from exc
+
+
+async def _apply_decided_approvals(db: Any, paused: Any) -> Optional[int]:
+    """Apply each decided approval to the requirement of a paused run that waits on it, and count them.
+
+    None when a requirement still waits: on an approval not yet decided, or on a person's own answer.
+    """
+    from agno.run.approval import apply_approval_record
+
+    applied = 0
+    # The stored run is read, not the approval record: the record leaves out the audit tools of its pause.
+    for requirement in getattr(paused, "requirements", None) or []:
+        if requirement.is_resolved():
+            continue
+        tool = requirement.tool_execution
+        approval_id = getattr(tool, "approval_id", None)
+        if getattr(tool, "approval_type", None) != "required" or approval_id is None:
+            return None
+        record = await _call(db, "get_approval", approval_id)
+        if record is None or record.get("status") == "pending":
+            return None
+        # An approval can be given without the input or the result its tool waits on.
+        apply_approval_record(paused, tool, record)
+        if not requirement.is_resolved():
+            return None
+        applied += 1
+    return applied
+
+
+async def _decided_step_requirements(db: Any, run: Any) -> Optional[List[Dict[str, Any]]]:
+    """A paused workflow run's step requirements with each decided approval applied, as its continue takes them.
+
+    None when the run is left as it is: a step waits on a person, or no approval was decided.
+    """
+    from agno.run.requirement import RunRequirement
+
+    if getattr(run, "active_error_requirements", None):
+        return None
+    decided: List[Dict[str, Any]] = []
+    applied = 0
+    for step in getattr(run, "step_requirements", None) or []:
+        if step.needs_confirmation or step.needs_output_review or step.needs_user_input or step.needs_route_selection:
+            return None
+        sent = step.to_dict()
+        if step.requires_executor_input:
+            # A step holds what its agent or team waits on as plain data: the stored run is left as it is.
+            waits = sent.get("executor_requirements") or []
+            if not all(isinstance(entry, dict) for entry in waits):
+                return None
+            paused = SimpleNamespace(requirements=[RunRequirement.from_dict(entry) for entry in waits])
+            count = await _apply_decided_approvals(db, paused)
+            if count is None:
+                return None
+            sent["executor_requirements"] = [requirement.to_dict() for requirement in paused.requirements]
+            applied += count
+        decided.append(sent)
+    return decided if applied else None
+
+
+async def continue_decided_task_run(worker: Any, run_id: Optional[str], task_id: Optional[str] = None) -> bool:
+    """Put a Task's paused run back on its ticket once every approval it waits on is decided.
+
+    A Task run is unattended: nobody is in a chat to continue it after the decision. This is called when
+    an approval is resolved and again when the ticket parks, so a decision that came first is not lost.
+    The run continues as it was started and applies each decision itself, approved or rejected. A
+    workflow applies none, so its ticket carries its step requirements with each decision applied. False
+    when the run is left as it is: not a Task's run, an approval still pending, or a tool or a step that
+    waits on a person's own answer.
+
+    task_id is the Task an approval names. Its current run is the one continued: an approval a team's
+    member or a workflow's step raised carries that run, and the ticket is the team's or the workflow's.
+    """
+    if worker is None or not (run_id or task_id):
+        return False
+    from agno.os.job_queue import acontinue_via_queue, payload_is_queueable
+    from agno.run.base import RunStatus
+    from agno.utils.log import log_warning
+
+    try:
+        if task_id and getattr(worker, "_company_db", None) is not None:
+            task = await _call(worker._company_db, "get_task", task_id)
+            run_id = (task or {}).get("job_id") or run_id
+        job = await worker.store.get_job(run_id) if run_id else None
+        if job is None or not (job.get("payload") or {}).get("company_task_id"):
+            return False
+        run_id = job["id"]
+        component, run = await worker._aread_job_run(job)
+        status = getattr(run, "status", None)
+        if run is None or str(getattr(status, "value", status)).upper() != RunStatus.paused.value:
+            return False
+        payload: Dict[str, Any] = {"continue_from": "end", "kwargs": {}}
+        if job["component_type"] == "workflow":
+            steps = await _decided_step_requirements(component.db, run)
+            if steps is None or not payload_is_queueable(steps):
+                return False
+            payload = {"step_requirements": steps}
+        elif not await _apply_decided_approvals(component.db, run):
+            return False
+        accepted = await acontinue_via_queue(
+            worker,
+            run_id,
+            payload,
+            component_type=job["component_type"],
+            component_id=job["component_id"],
+            as_submitted=True,
+        )
+    except Exception as exc:
+        log_warning(f"Could not continue Task run {run_id} after its approvals were decided: {exc}")
+        return False
+    return (accepted or {}).get("outcome") in ("queued", "attach")
 
 
 async def _project_run(worker: Any, job: Dict[str, Any], status: str, error: Optional[str] = None) -> None:

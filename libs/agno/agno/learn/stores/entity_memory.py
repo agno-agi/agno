@@ -46,6 +46,7 @@ from agno.learn.utils import (
     build_learning_id,
     values_match_query,
 )
+from agno.utils.callables import _run_bound
 from agno.utils.log import (
     log_debug,
     log_info,
@@ -1037,7 +1038,8 @@ class EntityMemoryStore(LearningStore):
         search_entities.__doc__ = _SEARCH_ENTITIES_DOC
         forget.__doc__ = _FORGET_DOC
 
-        return [remember_about, link_entities, search_entities, forget]
+        tools: List[Callable] = [remember_about, link_entities, search_entities, forget]
+        return [_run_bound(entrypoint, user_id, agent_id, team_id) for entrypoint in tools]
 
     # =========================================================================
     # Public write API: remember_about

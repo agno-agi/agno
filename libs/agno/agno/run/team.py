@@ -865,6 +865,13 @@ class TeamRunOutput:
             return []
         return [requirement for requirement in self.requirements if not requirement.is_resolved()]
 
+    def raise_for_status(self) -> None:
+        """Raise RunStatusError unless this run completed successfully. Inspect the exception's status for pauses or cancellation."""
+        if self.status != RunStatus.completed:
+            from agno.exceptions import RunStatusError
+
+            raise RunStatusError(self)
+
     @property
     def is_paused(self):
         return self.status == RunStatus.paused

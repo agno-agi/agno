@@ -63,6 +63,8 @@ if TYPE_CHECKING:
 # Claim stamped on PAT-verified tokens so the identity bridge can restore the
 # service-account fields (request.state.service_account_name) the tool gates read.
 SERVICE_ACCOUNT_CLAIM = "agno_service_account"
+_SERVICE_ROLE = "agno_service_role"
+_CREDENTIAL_ID = "agno_service_credential"
 
 # Claim stamped by the agno-JWT verifier so the bridge mirrors the parent middleware's
 # behavior: JWT scopes are enforced only when RBAC is on (state.authorization_enabled =
@@ -80,7 +82,13 @@ INTERNAL_ISSUER_CLAIM = "agno_mcp_internal_issuer"
 # dict. Any of them appearing on a token verified by an external Tier-2 provider -- or
 # smuggled through the agno-JWT verifier's payload -- is untrusted and stripped, so the
 # markers are trustworthy by construction rather than by where the bridge happens to look.
-RESERVED_MARKER_CLAIMS = (SERVICE_ACCOUNT_CLAIM, AUTHORIZATION_ENABLED_CLAIM, INTERNAL_ISSUER_CLAIM)
+RESERVED_MARKER_CLAIMS = (
+    _SERVICE_ROLE,
+    _CREDENTIAL_ID,
+    SERVICE_ACCOUNT_CLAIM,
+    AUTHORIZATION_ENABLED_CLAIM,
+    INTERNAL_ISSUER_CLAIM,
+)
 
 
 class ServiceAccountTokenVerifier(TokenVerifier):
@@ -112,8 +120,16 @@ class ServiceAccountTokenVerifier(TokenVerifier):
             client_id=account.principal,
             scopes=list(account.scopes or []),
             # Expiry and revocation are enforced by the verifier on every lookup.
-            expires_at=None,
-            claims={"sub": account.principal, SERVICE_ACCOUNT_CLAIM: account.name},
+            expires_at=getattr(result, "expires_at", None),
+            claims={
+                "sub": account.principal,
+                SERVICE_ACCOUNT_CLAIM: account.name,
+                **(
+                    {_SERVICE_ROLE: result.role_id, _CREDENTIAL_ID: result.credential_id}
+                    if getattr(result, "role_id", None)
+                    else {}
+                ),
+            },
         )
 
 
@@ -342,6 +358,9 @@ class MCPIdentityBridgeMiddleware:
                 state["user_isolation_enabled"] = bool(self.user_isolation or (jwt_layer and jwt_layer.user_isolation))
                 if service_account_name is not None:
                     state["service_account_name"] = service_account_name
+                    if claims.get(_SERVICE_ROLE):
+                        state["_agno_service_role"] = claims[_SERVICE_ROLE]
+                        state["_agno_credential_id"] = claims[_CREDENTIAL_ID]
                 else:
                     # Parity with the parent JWT path, which exposes the full decoded
                     # claims for factory ctx.trusted.claims (the PAT path does not).

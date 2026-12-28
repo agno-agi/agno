@@ -1,6 +1,6 @@
 # Test Log: postgres
 
-> Tests not yet run. Run each file and update this log.
+> Pending examples have not been run.
 
 ### postgres_for_agent.py
 
@@ -29,12 +29,12 @@
 
 ### shared_engine.py
 
-**Status:** NOT RUN (requested preview only)
+**Status:** PASS
 
-**Description:** Configures an Agno PostgreSQL engine and shares it with storage
-and a database filesystem. The entrypoint only inspects engine identity.
+**Description:** Ran `cookbook/06_storage/postgres/shared_engine.py` with a
+local `postgres://` URL and a query parameter.
 
-**Result:** Live cookbook and database execution deferred. Factory behavior is
-covered separately by database-free framework unit tests.
+**Result:** The filesystem and PostgreSQL adapter shared one engine without
+opening a database connection.
 
 ---

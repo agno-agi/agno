@@ -119,7 +119,8 @@ def _assert_renamed(database) -> None:
     for name in ("agno_company_projects", "agno_company_tasks", "agno_company_sources"):
         assert "goal_id" in described[name]["columns"] and "product_id" not in described[name]["columns"]
     versions = database.versions()
-    assert {name: versions[name] for name in MIGRATED} == {name: "3.3.0" for name in MIGRATED}
+    latest = MigrationManager(database.db()).latest_schema_version.public
+    assert {name: versions[name] for name in MIGRATED} == {name: latest for name in MIGRATED}
 
 
 def _assert_refused(response) -> None:
@@ -213,7 +214,7 @@ def test_a_goals_table_named_by_the_user_is_migrated_by_the_endpoint(database, l
 
     described = database.describe(rows=False)
     assert "objective" in described["my_products"]["columns"] and "agno_company_goals" not in described
-    assert database.versions()["my_products"] == "3.3.0"
+    assert database.versions()["my_products"] == MigrationManager(database.db()).latest_schema_version.public
 
 
 def test_the_migrate_endpoint_answers_for_the_migration_when_company_cannot_start(database, logged, monkeypatch):
@@ -372,14 +373,15 @@ def test_a_migration_that_stops_before_the_schedules_is_finished_by_the_endpoint
         with pytest.raises(RuntimeError, match="stopped partway"):
             asyncio.run(MigrationManager(database.db()).up())
     versions = database.versions()
-    assert versions["agno_sessions"] == "3.3.0" and versions["agno_schedules"] == "3.0.0"
+    latest = MigrationManager(database.db()).latest_schema_version.public
+    assert versions["agno_sessions"] == latest and versions["agno_schedules"] == "3.0.0"
 
     with TestClient(_agent_os(database).get_app()) as client:
         _assert_refused(client.get("/company/routines"))
 
-        # The sessions table, which the endpoint reads as the version of the database, is at 3.3.0.
+        # The sessions table, which the endpoint reads as the version of the database, is current.
         # The schedules are not.
-        migrated = client.post("/databases/all/migrate", params={"target_version": "3.3.0"})
+        migrated = client.post("/databases/all/migrate", params={"target_version": latest})
 
         assert migrated.status_code == 200, migrated.text
         assert client.get("/company/routines").status_code == 200

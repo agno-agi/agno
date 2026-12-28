@@ -47,6 +47,17 @@ class RunContext:
     # Merged AFTER agent.tools during tool resolution
     client_tools: Optional[List[Any]] = None
 
+    def _bind_references(self, output: Any) -> None:
+        # Keep the live output out of dataclass serialization and avoid retaining
+        # the full run after execution. Standalone MCP contexts have no output.
+        from weakref import ref
+
+        self._reference_target = ref(output)
+
+    def _reference_output(self) -> Any:
+        target = getattr(self, "_reference_target", None)
+        return target() if target is not None else None
+
 
 class _EventIndexCarrier:
     """Plain (non-dataclass) base carrying ``event_index``.

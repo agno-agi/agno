@@ -112,3 +112,13 @@
 **Result:** Completed successfully in 5s.
 
 ---
+
+### approval_edit_args.py
+
+**Status:** PASS
+
+**Description:** The agent drafts an email and pauses on `@approval`. The approval is resolved through `db.update_approval` with an edited `body` in `resolution_data["tool_args"]`, and the run is continued. Ran against `gpt-5.6-luna`.
+
+**Result:** The tool ran with the edited body and the drafted recipient and subject. The approval record kept the original draft beside the edit and the approver.
+
+---

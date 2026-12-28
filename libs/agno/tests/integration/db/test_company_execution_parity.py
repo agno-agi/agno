@@ -2382,7 +2382,15 @@ async def test_automation_filters_candidates_before_paging(system, monkeypatch):
             **{
                 key: value
                 for key, value in ready.items()
-                if key not in {"sandboxed", "last_run", "allowed_transitions", "waiting_since", "needs_input"}
+                if key
+                not in {
+                    "sandboxed",
+                    "last_run",
+                    "allowed_transitions",
+                    "waiting_since",
+                    "needs_input",
+                    "pending_approvals",
+                }
             },
             "id": "completed-" + str(index),
             "status": "done",

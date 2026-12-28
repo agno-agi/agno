@@ -15,6 +15,7 @@ from agno.models.message import Citations, Message, UrlCitation
 from agno.models.openai.types import ReasoningEffort, ReasoningSummary, ServiceTier, Verbosity
 from agno.models.response import ModelResponse
 from agno.run.agent import RunOutput
+from agno.tools._mocks import active_mocks
 from agno.tools.function import Function
 from agno.utils.log import log_debug, log_error, log_warning
 from agno.utils.models.openai_responses import images_to_message
@@ -130,6 +131,47 @@ class OpenAIResponses(Model):
         """
         return self.use_previous_response_id and self._effective_store() is not False
 
+    def _instructions_message(
+        self, messages: List[Message], response_format: Optional[Union[Dict, Type[BaseModel]]] = None
+    ) -> Optional[Message]:
+        """The system message that leaves the input to be sent as instructions, if any.
+
+        Only the leading one is rebuilt and sent again on every run. A later one may be given just
+        once, so it stays an input item, which a chained response keeps. A system message with
+        nothing after it stays too, as the API rejects an empty input.
+        """
+        if not (self._using_reasoning_model() and self._chains_responses()):
+            return None
+        # JSON mode needs the word "json" in the input, and it is the system message that carries it.
+        if isinstance(response_format, dict) and response_format.get("type") == "json_object":
+            return None
+        return messages[0] if len(messages) > 1 and messages[0].role == "system" else None
+
+    def _chained_instructions(
+        self,
+        messages: Optional[List[Message]],
+        response_format: Optional[Union[Dict, Type[BaseModel]]] = None,
+    ) -> Optional[str]:
+        """The system message as instructions when chaining, followed by any set in request_params.
+
+        A chained response keeps the earlier input items but not the earlier instructions, so
+        sending it this way reaches the model as rebuilt for this run.
+        """
+        system_message = self._instructions_message(messages, response_format) if messages else None
+        if system_message is None:
+            return None
+        if isinstance(system_message.content, list):
+            texts = [part.get("text") if isinstance(part, dict) else part for part in system_message.content]
+        else:
+            texts = [system_message.content]
+        parts = [text for text in texts if isinstance(text, str) and text]
+        if not parts:
+            return None
+        custom = (self.request_params or {}).get("instructions")
+        if isinstance(custom, str) and custom:
+            parts.append(custom)
+        return "\n\n".join(parts)
+
     def _chain_rejected(self, request_params: Dict[str, Any], exc: "APIStatusError") -> bool:
         """Whether the request failed only because the response Agno chained from no longer exists.
 
@@ -188,7 +230,12 @@ class OpenAIResponses(Model):
         )
         if stream:
             request_params.pop("background", None)
-        return request_params, self._format_messages(retry_messages, compress_tool_results, tools=tools)  # type: ignore[arg-type]
+        return request_params, self._format_messages(
+            retry_messages,  # type: ignore[arg-type]
+            compress_tool_results,
+            tools=tools,  # type: ignore[arg-type]
+            response_format=response_format,
+        )  # type: ignore[arg-type]
 
     def _set_reasoning_request_param(self, base_params: Dict[str, Any]) -> Dict[str, Any]:
         """Set the reasoning request parameter."""
@@ -426,6 +473,10 @@ class OpenAIResponses(Model):
 
         # Deep research models require web_search_preview tool or MCP tool
         if "deep-research" in self.id:
+            # Web search is run by OpenAI, not the Agent
+            mocks = active_mocks.get()
+            if mocks is not None:
+                mocks.reject("Provider-hosted tools cannot be intercepted in mocked evaluations")
             if tools is None:
                 tools = []
 
@@ -476,6 +527,11 @@ class OpenAIResponses(Model):
         # Add additional request params if provided
         if self.request_params:
             request_params.update(self.request_params)
+
+        # Set after request_params, whose own instructions are already merged in.
+        instructions = self._chained_instructions(messages, response_format)
+        if instructions is not None:
+            request_params["instructions"] = instructions
 
         if request_params:
             log_debug(f"Calling {self.provider} with request parameters: {request_params}", log_level=2)
@@ -681,6 +737,7 @@ class OpenAIResponses(Model):
         messages: List[Message],
         compress_tool_results: bool = False,
         tools: Optional[List[Union[Function, Dict[str, Any]]]] = None,
+        response_format: Optional[Union[Dict, Type[BaseModel]]] = None,
     ) -> List[Union[Dict[str, Any], ResponseReasoningItem]]:
         """
         Format a message into the format expected by OpenAI.
@@ -727,7 +784,14 @@ class OpenAIResponses(Model):
 
         fc_id_to_call_id = self._build_fc_id_to_call_id_map(messages)
 
+        instructions_message = self._instructions_message(messages, response_format)
         for message in messages_to_format:
+            # Sent as instructions instead (see _chained_instructions).
+            if message is instructions_message:
+                continue
+
+            phase = message.provider_data.get("phase") if message.provider_data is not None else None
+
             # Without a response to chain from, replay reasoning before the assistant's text or
             # function calls. The chain is absent when the model is configured without it, and
             # also when it was severed at request time - compaction drops response_id from the
@@ -811,6 +875,11 @@ class OpenAIResponses(Model):
                 include_item_ids = (
                     replayed_reasoning or not self._using_reasoning_model() or self._effective_store() is False
                 )
+                # Resend the commentary that came with the calls, ahead of them as the model wrote it
+                if phase is not None and message.content:
+                    formatted_messages.append(
+                        {"role": self.role_map[message.role], "content": message.content, "phase": phase}
+                    )
                 for tool_call in message.tool_calls:
                     function_call: Dict[str, Any] = {
                         "type": "function_call",
@@ -825,7 +894,11 @@ class OpenAIResponses(Model):
             elif message.role == "assistant":
                 # Handle null content by converting to empty string
                 content = message.content if message.content is not None else ""
-                formatted_messages.append({"role": self.role_map[message.role], "content": content})
+                assistant_input: Dict[str, Any] = {"role": self.role_map[message.role], "content": content}
+                # Resend the phase the model assigned to this message
+                if phase is not None:
+                    assistant_input["phase"] = phase
+                formatted_messages.append(assistant_input)
 
         return formatted_messages
 
@@ -846,7 +919,7 @@ class OpenAIResponses(Model):
             response = self.get_client().responses.input_tokens.count(
                 model=self.id,
                 input=formatted_input,  # type: ignore
-                instructions=self.instructions,  # type: ignore
+                instructions=self._chained_instructions(messages) or self.instructions,  # type: ignore
                 tools=formatted_tools,  # type: ignore
             )
             return response.input_tokens + count_schema_tokens(output_schema, self.id)
@@ -872,7 +945,7 @@ class OpenAIResponses(Model):
             response = await self.get_async_client().responses.input_tokens.count(
                 model=self.id,
                 input=formatted_input,  # type: ignore
-                instructions=self.instructions,  # type: ignore
+                instructions=self._chained_instructions(messages) or self.instructions,  # type: ignore
                 tools=formatted_tools,  # type: ignore
             )
             return response.input_tokens + count_schema_tokens(output_schema, self.id)
@@ -907,7 +980,12 @@ class OpenAIResponses(Model):
             try:
                 provider_response = self.get_client().responses.create(
                     **self._get_model_request_kwargs(),
-                    input=self._format_messages(messages, compress_tool_results, tools=tools),  # type: ignore
+                    input=self._format_messages(  # type: ignore
+                        messages,
+                        compress_tool_results,
+                        tools=tools,  # type: ignore[arg-type]
+                        response_format=response_format,
+                    ),
                     **request_params,
                 )
             except APIStatusError as exc:
@@ -1028,7 +1106,12 @@ class OpenAIResponses(Model):
             try:
                 provider_response = await self.get_async_client().responses.create(
                     **self._get_model_request_kwargs(),
-                    input=self._format_messages(messages, compress_tool_results, tools=tools),  # type: ignore
+                    input=self._format_messages(  # type: ignore
+                        messages,
+                        compress_tool_results,
+                        tools=tools,  # type: ignore[arg-type]
+                        response_format=response_format,
+                    ),
                     **request_params,
                 )
             except APIStatusError as exc:
@@ -1154,7 +1237,12 @@ class OpenAIResponses(Model):
             try:
                 stream = self.get_client().responses.create(
                     **self._get_model_request_kwargs(),
-                    input=self._format_messages(messages, compress_tool_results, tools=tools),  # type: ignore
+                    input=self._format_messages(  # type: ignore
+                        messages,
+                        compress_tool_results,
+                        tools=tools,  # type: ignore[arg-type]
+                        response_format=response_format,
+                    ),
                     stream=True,
                     **request_params,
                 )
@@ -1263,7 +1351,12 @@ class OpenAIResponses(Model):
             try:
                 async_stream = await self.get_async_client().responses.create(
                     **self._get_model_request_kwargs(),
-                    input=self._format_messages(messages, compress_tool_results, tools=tools),  # type: ignore
+                    input=self._format_messages(  # type: ignore
+                        messages,
+                        compress_tool_results,
+                        tools=tools,  # type: ignore[arg-type]
+                        response_format=response_format,
+                    ),
                     stream=True,
                     **request_params,
                 )
@@ -1380,11 +1473,23 @@ class OpenAIResponses(Model):
         # Add role
         model_response.role = "assistant"
         reasoning_summary: Optional[str] = None
+        message_phase: Optional[str] = None
+        final_answer: Optional[str] = None
 
         for output in response.output:
             # Add content
             if output.type == "message":
                 model_response.content = response.output_text
+
+                # Newer models label each message as "commentary" (a draft or preamble) or "final_answer"
+                phase = getattr(output, "phase", None)
+                if phase is not None:
+                    text = "".join(content.text for content in output.content if content.type == "output_text")
+                    # A message without text, such as a refusal, adds nothing to the content the phase describes
+                    if text:
+                        message_phase = phase
+                        if phase == "final_answer":
+                            final_answer = text
 
                 # Add citations
                 citations = Citations()
@@ -1435,6 +1540,16 @@ class OpenAIResponses(Model):
                             summary_text = getattr(summary, "text", None)
                         if summary_text:
                             reasoning_summary = (reasoning_summary or "") + summary_text
+
+        # Keep commentary out of the content when the response has a final answer,
+        # and store the phase so it is sent back with the assistant message in history
+        if final_answer is not None:
+            model_response.content = final_answer
+            message_phase = "final_answer"
+        if message_phase is not None:
+            if model_response.provider_data is None:
+                model_response.provider_data = {}
+            model_response.provider_data["phase"] = message_phase
 
         # Add reasoning content
         if reasoning_summary is not None:

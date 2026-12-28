@@ -1,7 +1,7 @@
 from dataclasses import asdict, dataclass, field
 from enum import Enum
 from time import time
-from typing import Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from agno.media import Audio, File, Image, Video
 from agno.metrics import MessageMetrics, ToolCallMetrics
@@ -89,6 +89,10 @@ class ToolExecution:
     # Always the last status the server reported: a cancelled run or a timed-out call shows in the run's or the
     # call's own outcome, never as a task status the server did not confirm.
     mcp_task: Optional[Dict[str, Any]] = None
+
+    if TYPE_CHECKING:
+        # Only present on validated live executions. Keep it out of dataclass serialization.
+        _validated_output: Tuple[Optional[str], Optional[str]] = field(init=False)
 
     @property
     def is_paused_mid_call(self) -> bool:

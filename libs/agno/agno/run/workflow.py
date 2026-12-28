@@ -1,7 +1,7 @@
 from dataclasses import asdict, dataclass, field, fields
 from enum import Enum
 from time import time
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union, get_args
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Union, get_args
 
 from pydantic import BaseModel
 
@@ -821,6 +821,73 @@ class WorkflowRunOutput:
     pause_kind: Optional[Union[PauseKind, str]] = None
 
     @property
+    def failed_steps(self) -> List[StepOutput]:
+        """Explicit failures in the returned step tree, including tolerated failures.
+
+        Report the failing children instead of repeating their aggregate container.
+        Pauses and missing success flags are not evidence of failure.
+        """
+        failures: List[StepOutput] = []
+
+        def visit(step: StepOutput) -> None:
+            before = len(failures)
+            for child in step.steps or ():
+                visit(child)
+            if len(failures) == before and step.explicit_success is False and step.is_paused is not True:
+                failures.append(step)
+
+        for result in self.step_results or ():
+            if isinstance(result, list):
+                for step in result:
+                    visit(step)
+            else:
+                visit(result)
+        return failures
+
+    def raise_for_status(self, *, check_steps: bool = True, expected_steps: Optional[Sequence[str]] = None) -> None:
+        """Raise RunStatusError unless the workflow completed successfully.
+
+        By default, explicitly failed steps anywhere in the result tree also fail
+        the check. Set check_steps=False to skip only that recursive scan.
+
+        If supplied, expected_steps must match the top-level names in order, with
+        explicit success for each step. A Condition that skips its steps still
+        reports success. Nested groups are never flattened. An
+        empty sequence requires no returned steps, including when results are omitted.
+        Passing a bare string or a sequence containing non-strings raises TypeError.
+        """
+        failures = self.failed_steps if check_steps else []
+        unsuccessful = self.status != RunStatus.completed or bool(failures)
+        detail = None
+        if expected_steps is not None:
+            if (
+                isinstance(expected_steps, (str, bytes, bytearray))
+                or not isinstance(expected_steps, Sequence)
+                or not all(isinstance(name, str) for name in expected_steps)
+            ):
+                raise TypeError("expected_steps must be a sequence of step names")
+
+            expected = list(expected_steps)
+            actual: List[Any] = []
+            unconfirmed = []
+            for result in self.step_results or ():
+                if isinstance(result, list):
+                    actual.append([step.step_name for step in result])
+                else:
+                    actual.append(result.step_name)
+                    if result.explicit_success is not True:
+                        unconfirmed.append(result.step_name)
+            if unsuccessful or actual != expected or unconfirmed:
+                detail = f"Expected top-level steps {expected!r}, got {actual!r}"
+                if unconfirmed:
+                    detail += f". No explicit success for {unconfirmed!r}"
+
+        if unsuccessful or detail:
+            from agno.exceptions import RunStatusError
+
+            raise RunStatusError(self, failures, detail=detail)
+
+    @property
     def is_paused(self) -> bool:
         """Check if the workflow is paused waiting for step confirmation or router selection"""
         return self.status == RunStatus.paused
@@ -1019,8 +1086,10 @@ class WorkflowRunOutput:
         parsed_step_results: List[Union[StepOutput, List[StepOutput]]] = []
         if step_results:
             for step_output_dict in step_results:
-                # Reconstruct StepOutput from dict
-                parsed_step_results.append(StepOutput.from_dict(step_output_dict))
+                if isinstance(step_output_dict, list):
+                    parsed_step_results.append([StepOutput.from_dict(item) for item in step_output_dict])
+                else:
+                    parsed_step_results.append(StepOutput.from_dict(step_output_dict))
 
         # Parse step_executor_runs
         step_executor_runs_data = data.pop("step_executor_runs", [])

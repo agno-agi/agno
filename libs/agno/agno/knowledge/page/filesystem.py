@@ -99,7 +99,10 @@ class PageFileSystem:
     def _run_result(self, command: str, *, budget: WorkBudget) -> PageCommandResult:
         from agno.knowledge.page._commands import run_command_result
 
-        return run_command_result(command, PageCorpus(self, budget=budget))
+        corpus = PageCorpus(self, budget=budget)
+        result = run_command_result(command, corpus)
+        result._read_revisions = dict(corpus.read_revisions)
+        return result
 
     def run_command_result(self, command: str, *, max_output_bytes: int = 32000) -> PageCommandResult:
         """Run a command with typed errors/completeness and a final UTF-8 JSON bound."""
@@ -121,12 +124,56 @@ class PageFileSystem:
             result = PageCommandResult(text=code, is_error=True, errors=(code,))
         return result.bounded(max_output_bytes)
 
+    def tool(
+        self,
+        *,
+        name: str = "query_pages",
+        title: Optional[str] = None,
+        description: Optional[str] = None,
+        empty_index_message: Optional[str] = None,
+        unavailable_message: Optional[str] = None,
+        max_output_bytes: int = 32000,
+    ) -> Toolkit:
+        """Build one shared read-only command tool returning ToolResult in both execution modes."""
+        return self.tools(
+            transport="shared",
+            tool_name=name,
+            tool_title=title,
+            description=description,
+            empty_index_message=empty_index_message,
+            unavailable_message=unavailable_message,
+            max_output_bytes=max_output_bytes,
+        )
+
+    async def atool(
+        self,
+        *,
+        name: str = "query_pages",
+        title: Optional[str] = None,
+        description: Optional[str] = None,
+        empty_index_message: Optional[str] = None,
+        unavailable_message: Optional[str] = None,
+        max_output_bytes: int = 32000,
+    ) -> Toolkit:
+        """Async counterpart of tool. Construction does not read any pages."""
+        return self.tool(
+            name=name,
+            title=title,
+            description=description,
+            empty_index_message=empty_index_message,
+            unavailable_message=unavailable_message,
+            max_output_bytes=max_output_bytes,
+        )
+
     def tools(
         self,
         *,
         tool_name: str = "query_pages",
         description: Optional[str] = None,
-        transport: Literal["chat", "mcp"] = "chat",
+        transport: Literal["chat", "mcp", "shared"] = "chat",
+        tool_title: Optional[str] = None,
+        empty_index_message: Optional[str] = None,
+        unavailable_message: Optional[str] = None,
         max_output_bytes: int = 32000,
     ) -> Toolkit:
         """Build one read-only command tool for ``Agent(tools=[files.tools()])``.
@@ -136,6 +183,8 @@ class PageFileSystem:
         PageError. Applications retain setup, retrieval timing and instructions.
         transport="mcp" exposes typed command metadata/schema and explicit MCP
         execution errors, bounded by max_output_bytes including the result JSON.
+        transport="shared" returns text via ToolResult for Agent, Team and MCP.
+        Only this mode treats an empty index as a failure and supports custom messages.
         """
         from agno.knowledge.page._commands import USAGE
         from agno.knowledge.page.types import tool_error
@@ -156,17 +205,11 @@ class PageFileSystem:
             except PageError as exc:
                 return tool_error(exc)
 
-        if transport not in ("chat", "mcp"):
-            raise ValueError("transport must be chat or mcp")
-        if transport == "mcp":
-            from agno.knowledge.page.tools import command_mcp_tools
+        if transport != "shared" and (empty_index_message is not None or unavailable_message is not None):
+            raise ValueError("Custom command messages require shared transport")
+        if transport not in ("chat", "mcp", "shared"):
+            raise ValueError("transport must be chat, mcp or shared")
 
-            return command_mcp_tools(
-                self, tool_name=tool_name, description=description or USAGE, max_output_bytes=max_output_bytes
-            )
-
-        query_pages.__name__ = tool_name
-        toolkit = Toolkit(name="page_filesystem", tools=[query_pages], async_tools=[(aquery_pages, tool_name)])
         tool_description = (
             description
             if description is not None
@@ -179,8 +222,24 @@ class PageFileSystem:
                 + '\nExamples: cat /agents/overview; ls /agents; rg -C 2 "tool_call_limit" /agents.'
             )
         )
+        if transport != "chat":
+            from agno.knowledge.page.tools import command_mcp_tools
+
+            return command_mcp_tools(
+                self,
+                tool_name=tool_name,
+                title=tool_title,
+                shared=transport == "shared",
+                description=(description or USAGE) if transport == "mcp" else tool_description,
+                max_output_bytes=max_output_bytes,
+                empty_index_message=empty_index_message,
+                unavailable_message=unavailable_message,
+            )
+        query_pages.__name__ = tool_name
+        toolkit = Toolkit(name="page_filesystem", tools=[query_pages], async_tools=[(aquery_pages, tool_name)])
         for function in (toolkit.functions[tool_name], toolkit.async_functions[tool_name]):
             function.description = tool_description
+            function.title = tool_title
         return toolkit
 
     def get_corpus(self, *, lazy: bool = False, prefix: str = "/") -> PageCorpus:
@@ -224,6 +283,7 @@ class PageCorpus(Mapping[str, str]):
         self._pages = pages
         self._selected: dict[str, Page] = {}
         self._prefixes: dict[str, list[str]] = {}
+        self.read_revisions: dict[str, str] = {}
         self.loaded: dict[str, str] = {}
         self._read_chars = 0
         self._budget = budget or WorkBudget(filesystem.command_seconds)
@@ -384,13 +444,13 @@ class PageCorpus(Mapping[str, str]):
                     if self._read_chars > fs.max_read_chars:
                         raise PageError()
                     parts.append(result.text)
+                    if revision is None:
+                        revision = result.revision
                     if result.next_offset is None:
                         break
                     if result.next_offset <= offset:
                         raise PageError()
                     offset = result.next_offset
-                    if revision is None:
-                        revision = result.revision
                 body = "".join(parts)
         except PageNotFound:
             if page is not None or revision is not None:
@@ -400,6 +460,8 @@ class PageCorpus(Mapping[str, str]):
             self._read_chars += len(body)
             if self._read_chars > fs.max_read_chars:
                 raise PageError()
+        if revision and len(self.read_revisions) < 256:
+            self.read_revisions[path] = revision
         self.loaded[path] = body
         size = len(body.encode("utf-8"))
         with fs._body_lock:
@@ -415,7 +477,11 @@ class PageCorpus(Mapping[str, str]):
         scoped = self._scoped_prefix(prefix)
         if scoped is None:
             return GrepResult()
-        return self.filesystem.knowledge.grep_pages(query, prefix=scoped, ignore_case=ignore_case, limit=100)
+        matches = self.filesystem.knowledge.grep_pages(query, prefix=scoped, ignore_case=ignore_case, limit=100)
+        for match in matches.matches:
+            if len(self.read_revisions) < 256:
+                self.read_revisions[match.path] = match.revision
+        return matches
 
     @property
     def stamp(self) -> str:

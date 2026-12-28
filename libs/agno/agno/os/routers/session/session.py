@@ -1015,8 +1015,8 @@ def attach_routes(
         summary="Get Session Run Previews",
         description=(
             "Lightweight listing of a session's runs for polling clients such as a queue tray: ids, "
-            "status, timestamps and truncated input/output previews, without messages, events, media "
-            "or metrics. Accepts the same filters as GET /sessions/{session_id}/runs."
+            "status, timestamps, the full input and a truncated output preview, without messages, events, "
+            "media or metrics. Accepts the same filters as GET /sessions/{session_id}/runs."
         ),
         response_model_exclude_none=True,
         responses={

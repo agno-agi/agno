@@ -6,7 +6,7 @@ import httpx
 from agno.filters import FilterExpr
 from agno.knowledge.document import Document
 from agno.utils.log import log_debug, log_error, log_info, log_warning
-from agno.vectordb.base import VectorDb
+from agno.vectordb.base import VectorDb, raise_search_errors
 
 DEFAULT_SERVER_URL = "http://localhost:9621"
 
@@ -206,12 +206,18 @@ class LightRag(VectorDb):
                 return self._format_lightrag_response(result, query, mode)
 
         except httpx.RequestError as e:
+            if raise_search_errors.get():
+                raise
             log_error(f"HTTP Request Error: {str(e)}")
             return []
         except httpx.HTTPStatusError as e:
+            if raise_search_errors.get():
+                raise
             log_error(f"HTTP Status Error: {str(e)}")
             return []
         except Exception as e:
+            if raise_search_errors.get():
+                raise
             log_error(f"Unexpected error during LightRAG server search: {str(e)}")
             return None
 

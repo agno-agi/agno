@@ -578,3 +578,92 @@ def test_continued_input_index():
     assert find("user", "user", "assistant:call") == 1
     assert find("system", "user:history", "assistant:call") is None
     assert find("user", "assistant") is None
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_native_page_context_reuses_retry_and_isolates_turns(make, mode, tmp_path):
+    from unittest.mock import AsyncMock, Mock
+
+    from agno.knowledge import Knowledge
+    from agno.knowledge.page import SearchHit, SearchResult
+
+    docs = Knowledge()
+    docs.page_store = object()
+    hit = SearchHit(
+        path="/guide.md",
+        url="https://example.org/guide",
+        title="Guide",
+        revision="r1",
+        chunk_id="c",
+        content="section",
+        rank=1,
+        score=0.8,
+    )
+    asynchronous = mode.startswith("a")
+    mock = AsyncMock if asynchronous else Mock
+    search = mock(return_value=SearchResult(results=(hit,)))
+    read = mock(side_effect=["private-first", "private-second", "private-other"])
+    if asynchronous:
+        docs.asearch_pages, docs.aread_full_page = search, read
+    else:
+        docs.search_pages, docs.read_full_page = search, read
+
+    owner = make(
+        context=docs.context(include_previous_query=True),
+        instructions="Use the evidence.",
+        db=SqliteDb(db_file=str(tmp_path / "pages.db")),
+        add_history_to_context=True,
+        retries=1,
+        delay_between_retries=0,
+        tools=docs.get_tools(page_results=True, async_mode=asynchronous),
+    )
+    model = owner.model
+    reply = model._reply
+
+    def fail_once():
+        if len(model.requests) == 1:
+            raise RuntimeError("temporary model failure")
+        return reply()
+
+    model._reply = fail_once
+    for question, user, session in [("First", "ana", "s"), ("Second", "ana", "s"), ("Other", "bob", "t")]:
+        result = run(owner, question, mode, user_id=user, session_id=session)
+        assert result.status == RunStatus.completed, result.content
+        assert "private-" not in json.dumps(result.to_dict(), default=str)
+    assert [(c.args[0], c.kwargs["alternatives"]) for c in search.call_args_list] == [
+        ("First", None),
+        ("Second", ["First", "First Second"]),
+        ("Other", None),
+    ]
+    assert read.call_count == 3 and len(model.requests) == 4
+    for messages, current in zip(model.requests, ["First", "First", "Second", "Other"]):
+        assert messages[0].role == "system" and messages[0].content == model.requests[0][0].content
+        assert sum("private-" in str(m.content) for m in messages) == 1
+        assert messages[-2].role == "user" and f"private-{current.lower()}" in messages[-2].content
+        assert messages[-1].content == current
+    assert [m.content for m in model.requests[2][1:-2]] == ["First", "ok"]
+    assert len(model.requests[3]) == 3
+
+
+@pytest.mark.parametrize("mode", ["run", "arun"])
+def test_page_search_uses_original_question_without_injected_dependencies(make, mode, tmp_path):
+    from unittest.mock import AsyncMock, Mock
+
+    from agno.knowledge import Knowledge
+    from agno.knowledge.page import SearchResult
+
+    docs = Knowledge()
+    docs.page_store = object()
+    docs.search_pages = Mock(return_value=SearchResult())
+    docs.asearch_pages = AsyncMock(return_value=SearchResult())
+    owner = make(
+        context=docs.context(include_previous_query=True),
+        db=SqliteDb(db_file=str(tmp_path / "dependencies.db")),
+        add_dependencies_to_context=True,
+        dependencies={"internal": "private-data"},
+    )
+    for question in ("First", "Next"):
+        result = run(owner, question, mode, session_id="session", user_id="alice")
+        assert result.status == RunStatus.completed
+    search = docs.search_pages if mode == "run" else docs.asearch_pages
+    assert search.call_args.kwargs["alternatives"] == ["First", "First Next"]

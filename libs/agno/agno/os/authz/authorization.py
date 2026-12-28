@@ -131,7 +131,7 @@ class Authorization:
             roles: the roles to define, as :class:`~agno.os.authz.role.Role` objects. Same
                 bootstrap rule as :meth:`define_role`: a role that already has scopes in the
                 database is left as it is.
-            service_accounts: tokenless workspace accounts with a managed role for Routine execution.
+            service_accounts: workspace identities with a live managed role. No credentials are issued at startup.
             scheduler_service_account: register and select the account for scheduler dispatch. With managed
                 authorization, scheduler=True defaults to scheduler-worker with the scheduler role.
             verification_keys, jwks_file, algorithm, verify_audience, audience, issuer,
@@ -244,6 +244,8 @@ class Authorization:
             previous = self.service_accounts.setdefault(scheduler_service_account.name, scheduler_service_account)
             if previous != scheduler_service_account:
                 raise ValueError(f"Conflicting service accounts named {scheduler_service_account.name!r}")
+        # Capture the explicit declarations before AgentOS adds an implicit scheduler identity.
+        self._has_declared_accounts = bool(self.service_accounts)
         if self.service_accounts and authorization_provider is not None:
             raise ValueError("Declared service accounts require managed roles; use roles= or engine=")
         seen: Set[str] = set()
@@ -521,6 +523,10 @@ class Authorization:
             self._role_store.attach_audit(self._audit_sink)
         return self._role_store
 
+    def _preserve_empty_role(self, slug: str) -> bool:
+        # Removing the last permission from a machine identity must survive redeployment.
+        return slug == "scheduler" or any(a.role.id == slug for a in self.service_accounts.values())
+
     def _apply_role_def(
         self,
         slug: str,
@@ -541,7 +547,7 @@ class Authorization:
         Omitting ``default`` never clears an existing default: that is left to the admin API."""
         self._require_sync_setup()
         store = self._ensure_role_store()
-        keep_empty = slug == (self.scheduler_service_account.role.id if self.scheduler_service_account else "scheduler")
+        keep_empty = self._preserve_empty_role(slug)
         if store.get_role_scopes(slug) or (keep_empty and store.get_role(slug) is not None):
             if default and store.default_role() != slug:  # no write, and no audit event, when unchanged
                 store.set_role_meta(slug, is_default=True)
@@ -1028,9 +1034,7 @@ class Authorization:
         while self._role_defs:
             slug, scopes, default, name, description = self._role_defs.pop(0)
             # Same bootstrap rule as the sync path: a role that has scopes keeps them
-            keep_empty = slug == (
-                self.scheduler_service_account.role.id if self.scheduler_service_account else "scheduler"
-            )
+            keep_empty = self._preserve_empty_role(slug)
             if await store.aget_role_scopes(slug) or (keep_empty and await store.aget_role(slug) is not None):
                 if default and await store.adefault_role() != slug:
                     await store.aset_role_meta(slug, is_default=True)

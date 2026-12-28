@@ -26,6 +26,7 @@ from agno.vectordb.base import (
     embed_before_replace,
     is_rate_limit_error,
     raise_embedding_failures,
+    raise_search_errors,
 )
 from agno.vectordb.distance import Distance
 
@@ -435,6 +436,8 @@ class SingleStore(VectorDb):
             log_warning("Filters are not supported in SingleStore. No filters will be applied.")
         query_embedding = self.embedder.get_embedding(query)
         if query_embedding is None:
+            if raise_search_errors.get():
+                raise RuntimeError("Missing query embedding")
             log_error(f"Error getting embedding for Query: {query}")
             return []
 
