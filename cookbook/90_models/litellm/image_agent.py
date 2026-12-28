@@ -9,7 +9,7 @@ if __name__ == "__main__":
     from agno.models.litellm import LiteLLM
 
     cookbook = Path(__file__).resolve().parents[2]
-    image_path = cookbook / "11_knowledge/testing_resources/restaurant_invoice.jpeg"
+    image_path = cookbook / "11_knowledge/assets/restaurant_invoice.jpeg"
 
     agent = Agent(model=LiteLLM(id="openai/gpt-5.6-luna", temperature=None, top_p=None))
 

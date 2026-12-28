@@ -2,7 +2,7 @@
 
 ## Turn a picture into a story
 
-Run the scripts from the repository root. Install `agno openai` and set `OPENAI_API_KEY`. The image scripts send the [sample receipt](../../11_knowledge/testing_resources/restaurant_invoice.jpeg) to OpenAI. Pass the path to a JPEG or PNG as the first argument to try a picture you can share. Requests can incur charges.
+Run the scripts from the repository root. Install `agno openai` and set `OPENAI_API_KEY`. The image scripts send the [sample receipt](../../11_knowledge/assets/restaurant_invoice.jpeg) to OpenAI. Pass the path to a JPEG or PNG as the first argument to try a picture you can share. Requests can incur charges.
 
 ```bash
 python cookbook/03_teams/19_multimodal/image_to_text.py
@@ -17,7 +17,7 @@ With the same OpenAI setup, run `python cookbook/03_teams/19_multimodal/media_in
 
 ## Transcribe a recording
 
-Install `agno google-genai` and set `GOOGLE_API_KEY`. The first script uses the [sample MP3](../../11_knowledge/testing_resources/agno_description.mp3) and the second uses the [sample WAV](../../11_knowledge/testing_resources/agno_description.wav). To try a different recording, pass a path in the same format. The team can send it to Google multiple times. Use only recordings you can share. Requests can incur charges.
+Install `agno google-genai` and set `GOOGLE_API_KEY`. The first script uses the [sample MP3](../../11_knowledge/assets/agno_description.mp3) and the second uses the [sample WAV](../../11_knowledge/assets/agno_description.wav). To try a different recording, pass a path in the same format. The team can send it to Google multiple times. Use only recordings you can share. Requests can incur charges.
 
 ```bash
 python cookbook/03_teams/19_multimodal/audio_to_text.py
@@ -48,4 +48,4 @@ uv pip install agno "moviepy>=2.2,<3" openai
 python cookbook/03_teams/19_multimodal/video_caption_generation.py
 ```
 
-The script uses a [sample video](../../11_knowledge/testing_resources/agno_description.mp4). To try your own short MP4 with speech, append its path to the command. Check the timing in the new MP4 at the printed path. Set `CAPTION_FONT_PATH` to a local font file if you need more characters. Remove the output when finished.
+The script uses a [sample video](../../11_knowledge/assets/agno_description.mp4). To try your own short MP4 with speech, append its path to the command. Check the timing in the new MP4 at the printed path. Set `CAPTION_FONT_PATH` to a local font file if you need more characters. Remove the output when finished.

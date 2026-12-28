@@ -11,7 +11,7 @@ if __name__ == "__main__":
     from langchain_qdrant import QdrantVectorStore
     from langchain_text_splitters import RecursiveCharacterTextSplitter
 
-    guide = Path(__file__).resolve().parents[2] / "testing_resources/coffee.md"
+    guide = Path(__file__).resolve().parents[2] / "assets/coffee.md"
     splitter = RecursiveCharacterTextSplitter(chunk_size=300, chunk_overlap=30)
     chunks = splitter.split_text(guide.read_text(encoding="utf-8"))
     store = QdrantVectorStore.from_texts(

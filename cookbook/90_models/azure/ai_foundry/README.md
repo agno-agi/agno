@@ -26,7 +26,7 @@ python cookbook/90_models/azure/ai_foundry/foundry_search.py
 
 ### Read a receipt
 
-Select a deployment that accepts images. This sends the [sample receipt](../../../11_knowledge/testing_resources/restaurant_invoice.jpeg) to Foundry. Review it before running, then compare the line items and total with the image.
+Select a deployment that accepts images. This sends the [sample receipt](../../../11_knowledge/assets/restaurant_invoice.jpeg) to Foundry. Review it before running, then compare the line items and total with the image.
 
 ```bash
 export FOUNDRY_DEPLOYMENT="<your-vision-deployment>"

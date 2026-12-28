@@ -9,7 +9,7 @@ if __name__ == "__main__":
     from agno.models.dashscope import DashScope
 
     cookbook = Path(__file__).resolve().parents[2]
-    image_path = cookbook / "11_knowledge/testing_resources/restaurant_invoice.jpeg"
+    image_path = cookbook / "11_knowledge/assets/restaurant_invoice.jpeg"
 
     agent = Agent(model=DashScope(id="qwen-vl-plus"))
 

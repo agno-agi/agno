@@ -19,7 +19,7 @@ if __name__ == "__main__":
         reranker=reranker,
         max_results=2,
     )
-    guide = Path(__file__).resolve().parents[1] / "testing_resources/coffee.md"
+    guide = Path(__file__).resolve().parents[1] / "assets/coffee.md"
     knowledge.insert(
         path=str(guide),
         reader=MarkdownReader(chunking_strategy=RecursiveChunking(chunk_size=300)),

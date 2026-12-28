@@ -1,5 +1,15 @@
 # Knowledge checks
 
+## 28 December 2026 · Shared samples
+
+### assets/
+
+**Status:** PASS (offline)
+
+**Description:** Compare the 17 sample files byte for byte with the previous folder and check all 169 consumers in the cookbook and Docling integration tests.
+
+**Result:** The samples were unchanged. All 106 current Python examples using them imported in isolation. The historical scripts received path and syntax checks only. Local retrieval, document previews and media input checks passed. The Docling package was unavailable, so the path test used import stand-ins and the preview checks used simulated conversion results. No live conversion, transcription or model request was made.
+
 ## 28 December 2026 · Named lessons
 
 ### Active Knowledge examples

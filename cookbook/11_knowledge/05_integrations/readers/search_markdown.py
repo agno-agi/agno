@@ -25,7 +25,7 @@ if __name__ == "__main__":
     else:
         reader = MarkdownReader()
 
-    guide = Path(__file__).resolve().parents[2] / "testing_resources/coffee.md"
+    guide = Path(__file__).resolve().parents[2] / "assets/coffee.md"
     store = ChromaDb(collection="coffee")
     knowledge = Knowledge(vector_db=store, max_results=2)
     knowledge.insert(path=str(guide), reader=reader)

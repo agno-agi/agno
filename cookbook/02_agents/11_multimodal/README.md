@@ -2,7 +2,7 @@
 
 ## Try a speech recording
 
-Run from the repository root after `./scripts/demo_setup.sh`. The three scripts below use a [WAV](../../11_knowledge/testing_resources/agno_description.wav) or [MP3](../../11_knowledge/testing_resources/agno_description.mp3) already in the repository. Each sends the recording to a paid model. To try your own short recording, pass its path as the first argument. Use only files you can share with the provider.
+Run from the repository root after `./scripts/demo_setup.sh`. The three scripts below use a [WAV](../../11_knowledge/assets/agno_description.wav) or [MP3](../../11_knowledge/assets/agno_description.mp3) already in the repository. Each sends the recording to a paid model. To try your own short recording, pass its path as the first argument. Use only files you can share with the provider.
 
 Set `GOOGLE_API_KEY` for Gemini. The first script prints a transcript. The second asks about tone, then requests supporting quotes using in-memory history. Try a two-speaker recording and compare the labels and quotes.
 
@@ -23,7 +23,7 @@ With the same OpenAI setup, run `python cookbook/02_agents/11_multimodal/audio_s
 
 ## Inspect a receipt
 
-From the repository root, activate a virtual environment, install `agno openai` and set `OPENAI_API_KEY`. The examples use a [JPEG receipt](../../11_knowledge/testing_resources/restaurant_invoice.jpeg). Model requests can incur charges.
+From the repository root, activate a virtual environment, install `agno openai` and set `OPENAI_API_KEY`. The examples use a [JPEG receipt](../../11_knowledge/assets/restaurant_invoice.jpeg). Model requests can incur charges.
 
 ```bash
 python cookbook/02_agents/11_multimodal/image_detail.py
@@ -35,7 +35,7 @@ python cookbook/02_agents/11_multimodal/image_and_news.py
 
 - Compare the item prices at high and low detail. You can also pass a JPEG or PNG path to `image_detail.py`. Use only images you can share with OpenAI.
 - `image_from_tool.py` lets the agent inspect a picture returned by a tool. Omit `--follow-up` to stop after the first answer. The follow-up reuses the session in memory.
-- `images_for_tool.py` keeps the image bytes local. The tool counts the JPEG on the first turn and both the JPEG and a [PNG](../../11_knowledge/testing_resources/restaurant_invoice.png) on the second. OpenAI receives the text requests.
+- `images_for_tool.py` keeps the image bytes local. The tool counts the JPEG on the first turn and both the JPEG and a [PNG](../../11_knowledge/assets/restaurant_invoice.png) on the second. OpenAI receives the text requests.
 - `image_and_news.py` sends the receipt to OpenAI and retrieves stories from the public Hacker News API. Look for separate sections for the picture and the headlines.
 
 ## Transcribe a selected file
@@ -44,7 +44,7 @@ With the same OpenAI setup, run `python cookbook/02_agents/11_multimodal/transcr
 
 ## Tell a story about a picture
 
-Run the scripts from the repository root. Install `agno openai` and set `OPENAI_API_KEY`. The image scripts send the [sample receipt](../../11_knowledge/testing_resources/restaurant_invoice.jpeg) to OpenAI. Pass the path to a JPEG or PNG as the first argument to try a picture you can share. Requests can incur charges.
+Run the scripts from the repository root. Install `agno openai` and set `OPENAI_API_KEY`. The image scripts send the [sample receipt](../../11_knowledge/assets/restaurant_invoice.jpeg) to OpenAI. Pass the path to a JPEG or PNG as the first argument to try a picture you can share. Requests can incur charges.
 
 ```bash
 python cookbook/02_agents/11_multimodal/image_to_text.py
@@ -93,4 +93,4 @@ uv pip install agno "moviepy>=2.2,<3" openai
 python cookbook/02_agents/11_multimodal/video_caption.py
 ```
 
-The script uses a [sample video](../../11_knowledge/testing_resources/agno_description.mp4). To try your own short MP4 with speech, append its path to the command. Check the timing in the new MP4 at the printed path. Set `CAPTION_FONT_PATH` to a local font file if you need more characters. Remove the output when finished.
+The script uses a [sample video](../../11_knowledge/assets/agno_description.mp4). To try your own short MP4 with speech, append its path to the command. Check the timing in the new MP4 at the printed path. Set `CAPTION_FONT_PATH` to a local font file if you need more characters. Remove the output when finished.

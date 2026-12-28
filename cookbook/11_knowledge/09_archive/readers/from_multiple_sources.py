@@ -64,7 +64,7 @@ def run_sync() -> None:
         [
             {
                 "name": "CV's",
-                "path": "cookbook/11_knowledge/testing_resources/cv_1.pdf",
+                "path": "cookbook/11_knowledge/assets/cv_1.pdf",
                 "metadata": {"user_tag": "Engineering candidates"},
             },
             {
@@ -94,7 +94,7 @@ async def run_async() -> None:
         [
             {
                 "name": "CV's",
-                "path": "cookbook/11_knowledge/testing_resources/cv_1.pdf",
+                "path": "cookbook/11_knowledge/assets/cv_1.pdf",
                 "metadata": {"user_tag": "Engineering candidates"},
             },
             {

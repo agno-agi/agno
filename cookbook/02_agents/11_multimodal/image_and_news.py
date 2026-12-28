@@ -15,7 +15,7 @@ from agno.tools.hackernews import HackerNewsTools
 if __name__ == "__main__":
     receipt = (
         Path(__file__).resolve().parents[2]
-        / "11_knowledge/testing_resources/restaurant_invoice.jpeg"
+        / "11_knowledge/assets/restaurant_invoice.jpeg"
     )
     agent = Agent(
         model="openai:gpt-6.1-terra",

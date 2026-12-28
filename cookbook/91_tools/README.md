@@ -865,7 +865,7 @@ uv pip install agno "moviepy>=2.2,<3"
 python cookbook/91_tools/moviepy_video_tools.py
 ```
 
-The script uses a [sample video](../11_knowledge/testing_resources/agno_description.mp4). To try your own short MP4, append its path to the command. Check the timing in the new MP4 at the printed path. Set `CAPTION_FONT_PATH` to a local font file if you need more characters. Remove the output when finished.
+The script uses a [sample video](../11_knowledge/assets/agno_description.mp4). To try your own short MP4, append its path to the command. Check the timing in the new MP4 at the printed path. Set `CAPTION_FONT_PATH` to a local font file if you need more characters. Remove the output when finished.
 
 ## Compare typed tools
 

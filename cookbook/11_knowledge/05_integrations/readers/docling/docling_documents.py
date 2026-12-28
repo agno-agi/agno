@@ -6,7 +6,7 @@ if __name__ == "__main__":
     from agno.knowledge.reader.docling_reader import DoclingReader
     from check_formats import preview
 
-    samples = Path(__file__).resolve().parents[3] / "testing_resources"
+    samples = Path(__file__).resolve().parents[3] / "assets"
     for filename, output in [
         ("ai_presentation.pptx", "markdown"),
         ("project_proposal.docx", "markdown"),

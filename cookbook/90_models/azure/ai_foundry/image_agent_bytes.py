@@ -9,7 +9,7 @@ from agno.models.azure import AzureAIFoundry
 
 if __name__ == "__main__":
     cookbook = Path(__file__).resolve().parents[3]
-    image_path = cookbook / "11_knowledge/testing_resources/restaurant_invoice.jpeg"
+    image_path = cookbook / "11_knowledge/assets/restaurant_invoice.jpeg"
 
     agent = Agent(model=AzureAIFoundry(id=environ["AZURE_FOUNDRY_DEPLOYMENT"]))
 

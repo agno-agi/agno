@@ -11,7 +11,7 @@ from agno.vectordb.lightrag import LightRag
 
 
 async def main(upload: bool) -> None:
-    guide = Path(__file__).resolve().parents[2] / "testing_resources/coffee.md"
+    guide = Path(__file__).resolve().parents[2] / "assets/coffee.md"
     knowledge = Knowledge(
         vector_db=LightRag(
             server_url="http://localhost:9621", api_key=getenv("LIGHTRAG_API_KEY")

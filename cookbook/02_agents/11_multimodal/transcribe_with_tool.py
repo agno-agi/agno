@@ -13,8 +13,7 @@ def main() -> None:
         "recording", nargs="?", type=Path, help="A local WAV or MP3 file."
     )
     recording = parser.parse_args().recording or (
-        Path(__file__).resolve().parents[2]
-        / "11_knowledge/testing_resources/agno_description.wav"
+        Path(__file__).resolve().parents[2] / "11_knowledge/assets/agno_description.wav"
     )
     if (
         not recording.is_file()

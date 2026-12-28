@@ -8,7 +8,7 @@ from agno.models.vertexai.claude import Claude
 
 if __name__ == "__main__":
     cookbook = Path(__file__).resolve().parents[3]
-    image_path = cookbook / "11_knowledge/testing_resources/restaurant_invoice.jpeg"
+    image_path = cookbook / "11_knowledge/assets/restaurant_invoice.jpeg"
 
     agent = Agent(model=Claude(id="claude-sonnet-4-6"))
 

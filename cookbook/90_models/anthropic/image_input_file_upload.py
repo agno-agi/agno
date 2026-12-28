@@ -8,7 +8,7 @@ from agno.models.message import Message
 
 if __name__ == "__main__":
     cookbook = Path(__file__).resolve().parents[2]
-    path = cookbook / "11_knowledge/testing_resources/restaurant_invoice.jpeg"
+    path = cookbook / "11_knowledge/assets/restaurant_invoice.jpeg"
 
     model = Claude(id="claude-sonnet-4-6", betas=["files-api-2025-04-14"])
     agent = Agent(model=model)

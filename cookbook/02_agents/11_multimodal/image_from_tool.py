@@ -13,7 +13,7 @@ def load_receipt() -> ToolResult:
     """Return the example receipt for visual inspection."""
     receipt = (
         Path(__file__).resolve().parents[2]
-        / "11_knowledge/testing_resources/restaurant_invoice.jpeg"
+        / "11_knowledge/assets/restaurant_invoice.jpeg"
     )
     return ToolResult(
         content="Read the attached restaurant receipt.",

@@ -71,7 +71,7 @@ python cookbook/90_models/litellm/knowledge.py
 
 ## Send a file
 
-Review the [sample files](../../11_knowledge/testing_resources/) first. Use only data you can share with OpenAI. The image and local PDF examples use GPT-5.6 Luna. The recording uses `gpt-audio`. Confirm the selected model supports your input type. A follow-up can send the file again in the history.
+Review the [sample files](../../11_knowledge/assets/) first. Use only data you can share with OpenAI. The image and local PDF examples use GPT-5.6 Luna. The recording uses `gpt-audio`. Confirm the selected model supports your input type. A follow-up can send the file again in the history.
 
 | Script | What to check |
 | --- | --- |

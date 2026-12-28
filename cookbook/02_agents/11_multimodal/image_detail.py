@@ -13,7 +13,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     image = args.image or (
         Path(__file__).resolve().parents[2]
-        / "11_knowledge/testing_resources/restaurant_invoice.jpeg"
+        / "11_knowledge/assets/restaurant_invoice.jpeg"
     )
     if (
         not image.is_file()

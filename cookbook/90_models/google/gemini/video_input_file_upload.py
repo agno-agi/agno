@@ -13,8 +13,7 @@ from google.genai.types import FileState
 
 if __name__ == "__main__":
     sample = (
-        Path(__file__).resolve().parents[3]
-        / "11_knowledge/testing_resources/agno_description.mp4"
+        Path(__file__).resolve().parents[3] / "11_knowledge/assets/agno_description.mp4"
     )
     parser = ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group()

@@ -70,7 +70,7 @@ async def main():
     # This document will have linked_to="Isolated Knowledge" in its metadata
     await knowledge_isolated.ainsert(
         name="CV",
-        path="cookbook/11_knowledge/testing_resources/cv_1.pdf",
+        path="cookbook/11_knowledge/assets/cv_1.pdf",
         metadata={"user_tag": "Engineering Candidates"},
     )
 

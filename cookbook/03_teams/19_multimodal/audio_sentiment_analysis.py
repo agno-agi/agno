@@ -18,7 +18,7 @@ if __name__ == "__main__":
     if path is None:
         path = (
             Path(__file__).resolve().parents[2]
-            / "11_knowledge/testing_resources/agno_description.wav"
+            / "11_knowledge/assets/agno_description.wav"
         )
     if not path.is_file() or path.suffix.lower() != ".wav":
         parser.error("Provide an existing WAV file.")

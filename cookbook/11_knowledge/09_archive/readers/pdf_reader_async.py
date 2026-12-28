@@ -23,7 +23,7 @@ agent = Agent(
 if __name__ == "__main__":
     asyncio.run(
         knowledge.ainsert(
-            path="cookbook/11_knowledge/testing_resources/cv_1.pdf",
+            path="cookbook/11_knowledge/assets/cv_1.pdf",
         )
     )
     # Create and use the agent

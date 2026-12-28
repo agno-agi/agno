@@ -1,6 +1,6 @@
 # Convert documents with Docling
 
-Use the local Agno checkout and install `docling` in your environment. Run these examples from the repository root so the scripts can find [the bundled files](../../11_knowledge/testing_resources/README.md). Docling may download models on first use.
+Use the local Agno checkout and install `docling` in your environment. Run these examples from the repository root so the scripts can find [the bundled files](../../11_knowledge/assets/README.md). Docling may download models on first use.
 
 ## Inspect a conversion
 

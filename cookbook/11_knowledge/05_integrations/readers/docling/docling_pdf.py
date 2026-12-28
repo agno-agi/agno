@@ -13,7 +13,7 @@ if __name__ == "__main__":
     from agno.knowledge.reader.docling_reader import DoclingReader
     from check_formats import preview
 
-    pdf = Path(__file__).resolve().parents[3] / "testing_resources/cv_1.pdf"
+    pdf = Path(__file__).resolve().parents[3] / "assets/cv_1.pdf"
     for output in ("markdown", "json", "html", "doctags"):
         reader = DoclingReader(output_format=output)
         preview(output, reader.read(pdf))

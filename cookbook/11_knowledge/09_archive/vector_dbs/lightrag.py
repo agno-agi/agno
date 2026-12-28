@@ -49,7 +49,7 @@ agent = Agent(
 async def main() -> None:
     await knowledge.ainsert(
         name="Recipes",
-        path="cookbook/11_knowledge/testing_resources/cv_1.pdf",
+        path="cookbook/11_knowledge/assets/cv_1.pdf",
         metadata={"doc_type": "recipe_book"},
     )
     await knowledge.ainsert(
@@ -59,7 +59,7 @@ async def main() -> None:
     )
     await knowledge.ainsert(
         name="Recipes",
-        path="cookbook/11_knowledge/testing_resources/cv_2.pdf",
+        path="cookbook/11_knowledge/assets/cv_2.pdf",
     )
 
     time.sleep(60)

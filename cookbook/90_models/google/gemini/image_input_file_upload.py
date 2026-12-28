@@ -10,7 +10,7 @@ from google.genai.types import FileState
 
 if __name__ == "__main__":
     cookbook = Path(__file__).resolve().parents[3]
-    path = cookbook / "11_knowledge/testing_resources/restaurant_invoice.jpeg"
+    path = cookbook / "11_knowledge/assets/restaurant_invoice.jpeg"
 
     model = Gemini(id="gemini-3.7-flash")
     agent = Agent(model=model)

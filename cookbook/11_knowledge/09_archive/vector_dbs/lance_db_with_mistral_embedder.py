@@ -41,7 +41,7 @@ knowledge = Knowledge(
 async def main() -> None:
     await knowledge.ainsert(
         name="CV",
-        path="cookbook/11_knowledge/testing_resources/cv_1.pdf",
+        path="cookbook/11_knowledge/assets/cv_1.pdf",
         metadata={"user_tag": "Engineering Candidates"},
         reader=reader,
     )

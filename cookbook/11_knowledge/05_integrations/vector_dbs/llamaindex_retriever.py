@@ -27,9 +27,7 @@ if __name__ == "__main__":
         question = "What does 'low end eats the high end' mean in this essay?"
     else:
         source = (
-            Path(__file__).resolve().parents[2]
-            / "testing_resources"
-            / "state_of_the_union.txt"
+            Path(__file__).resolve().parents[2] / "assets" / "state_of_the_union.txt"
         )
         question = "When was the State of the Union first broadcast on radio and on television?"
 

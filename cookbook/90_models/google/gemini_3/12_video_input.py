@@ -17,7 +17,7 @@ if __name__ == "__main__":
     else:
         sample = (
             Path(__file__).resolve().parents[3]
-            / "11_knowledge/testing_resources/agno_description.mp4"
+            / "11_knowledge/assets/agno_description.mp4"
         )
         video = Video(content=sample.read_bytes(), format="mp4", mime_type="video/mp4")
 

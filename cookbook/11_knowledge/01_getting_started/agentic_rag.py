@@ -7,7 +7,7 @@ if __name__ == "__main__":
     from agno.knowledge.knowledge import Knowledge
     from agno.vectordb.qdrant import Qdrant
 
-    guide = Path(__file__).resolve().parents[1] / "testing_resources/coffee.md"
+    guide = Path(__file__).resolve().parents[1] / "assets/coffee.md"
     store = Qdrant(collection="coffee", location=":memory:")
     knowledge = Knowledge(vector_db=store)
     knowledge.insert(path=str(guide))

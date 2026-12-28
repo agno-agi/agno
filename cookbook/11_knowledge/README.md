@@ -1,7 +1,7 @@
 # Knowledge
 
 How long should cold brew steep? Start by checking what an agent could
-learn from one passage of the [coffee guide](testing_resources/coffee.md).
+learn from one passage of the [coffee guide](assets/coffee.md).
 Run the [quickstart](00_quickstart/) from the repository root with Agno
 installed. It works offline without an API key.
 

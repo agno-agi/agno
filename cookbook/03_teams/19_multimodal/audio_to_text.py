@@ -17,7 +17,7 @@ if __name__ == "__main__":
     if path is None:
         path = (
             Path(__file__).resolve().parents[2]
-            / "11_knowledge/testing_resources/agno_description.mp3"
+            / "11_knowledge/assets/agno_description.mp3"
         )
     if not path.is_file() or path.suffix.lower() != ".mp3":
         parser.error("Provide an existing MP3 file.")

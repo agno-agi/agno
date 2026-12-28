@@ -104,7 +104,7 @@ To look up news about the bridge, install `httpx` and run [image_search.py](imag
 python cookbook/90_models/vertexai/claude/image_search.py --bytes
 ```
 
-[image_input_bytes.py](image_input_bytes.py) uses no search tool. Review the [sample receipt](../../../11_knowledge/testing_resources/restaurant_invoice.jpeg) before sending it to Claude. Check the total against the image.
+[image_input_bytes.py](image_input_bytes.py) uses no search tool. Review the [sample receipt](../../../11_knowledge/assets/restaurant_invoice.jpeg) before sending it to Claude. Check the total against the image.
 
 ### 12. Send a PDF to Claude
 
@@ -114,7 +114,7 @@ Install `httpx` to fetch a public recipe PDF. Vertex receives the document bytes
 python cookbook/90_models/vertexai/claude/pdf_input_url.py
 ```
 
-Review the [sample CV](../../../11_knowledge/testing_resources/cv_1.pdf) before running [pdf_input_local.py](pdf_input_local.py) or [pdf_input_bytes.py](pdf_input_bytes.py). Both send the CV to Vertex AI. Compare passing a path with reading the bytes first.
+Review the [sample CV](../../../11_knowledge/assets/cv_1.pdf) before running [pdf_input_local.py](pdf_input_local.py) or [pdf_input_bytes.py](pdf_input_bytes.py). Both send the CV to Vertex AI. Compare passing a path with reading the bytes first.
 
 ### 13. Set a thinking budget
 

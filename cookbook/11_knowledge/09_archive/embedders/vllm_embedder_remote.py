@@ -82,7 +82,7 @@ async def run_variant(enable_batch: bool = False) -> None:
     knowledge = create_knowledge(embedder, table_name, knowledge_table)
 
     try:
-        await knowledge.ainsert(path="cookbook/11_knowledge/testing_resources/cv_1.pdf")
+        await knowledge.ainsert(path="cookbook/11_knowledge/assets/cv_1.pdf")
         print("Documents loaded")
     except Exception as exc:
         print(f"Error loading documents: {exc}")

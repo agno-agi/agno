@@ -28,7 +28,7 @@ if __name__ == "__main__":
     )
     args = parser.parse_args()
 
-    guide = Path(__file__).resolve().parents[1] / "testing_resources/coffee.md"
+    guide = Path(__file__).resolve().parents[1] / "assets/coffee.md"
     strategies = [
         FixedSizeChunking(chunk_size=args.size, overlap=0),
         RecursiveChunking(chunk_size=args.size),

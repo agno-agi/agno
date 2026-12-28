@@ -16,7 +16,7 @@ SAMPLES = {
 
 
 def sample_path(sample: str) -> Path:
-    resources = Path(__file__).resolve().parents[2] / "11_knowledge/testing_resources"
+    resources = Path(__file__).resolve().parents[2] / "11_knowledge/assets"
     return resources / SAMPLES[sample]
 
 

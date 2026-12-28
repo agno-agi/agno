@@ -119,7 +119,7 @@ Choose one command. Replace `files/your-id` with a Gemini Files API name you can
 
 ```bash
 python cookbook/90_models/google/gemini/reuse_uploaded_file.py --reuse files/your-id
-python cookbook/90_models/google/gemini/reuse_uploaded_file.py --path cookbook/11_knowledge/testing_resources/agno_description.mp3
+python cookbook/90_models/google/gemini/reuse_uploaded_file.py --path cookbook/11_knowledge/assets/agno_description.mp3
 ```
 
 Compare the recap with the streamed answer. The conversation stays in memory. Keep the original upload available for both turns. Check your account for leftover uploads if cleanup fails or you interrupt the script.

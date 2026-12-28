@@ -6,7 +6,7 @@ from agno.knowledge.chunking.recursive import RecursiveChunking
 from agno.knowledge.reader.markdown_reader import MarkdownReader
 
 if __name__ == "__main__":
-    guide = Path(__file__).resolve().parents[1] / "testing_resources/coffee.md"
+    guide = Path(__file__).resolve().parents[1] / "assets/coffee.md"
     topic = "Cold Brew"
 
     for size in (160, 300):

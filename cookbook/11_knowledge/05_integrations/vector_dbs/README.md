@@ -115,7 +115,7 @@ the disposable server stops. Use a dedicated development database.
 ## Query a retriever built outside Agno
 
 Run one of the following commands after installing `openai` and its
-additional packages. Both examples index the [included sample](../../testing_resources/state_of_the_union.txt)
+additional packages. Both examples index the [included sample](../../assets/state_of_the_union.txt)
 and ask about the first radio and television broadcasts. Look for the
 search query and the years 1923 and 1947. OpenAI receives the text and query.
 
@@ -281,13 +281,13 @@ below with one your documents can answer.
 .venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/lightrag_search.py --question "What skills does Jordan Mitchell have?"
 ```
 
-To start with the [sample CV](../../testing_resources/cv_1.pdf), use
+To start with the [sample CV](../../assets/cv_1.pdf), use
 the following command once. This **uploads the file**. LightRAG keeps it
 until you remove it on the server. Check the returned document ID on the
 server and wait for indexing before asking a question.
 
 ```bash
-.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/lightrag_search.py --upload-pdf cookbook/11_knowledge/testing_resources/cv_1.pdf
+.venv/bin/python cookbook/11_knowledge/05_integrations/vector_dbs/lightrag_search.py --upload-pdf cookbook/11_knowledge/assets/cv_1.pdf
 ```
 
 ```bash

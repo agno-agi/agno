@@ -9,7 +9,7 @@ if __name__ == "__main__":
     from agno.vectordb.qdrant import Qdrant
 
     knowledge = Knowledge(vector_db=Qdrant(collection="cafe", location=":memory:"))
-    guide = Path(__file__).resolve().parents[1] / "testing_resources/coffee.md"
+    guide = Path(__file__).resolve().parents[1] / "assets/coffee.md"
     knowledge.insert(name="Coffee guide", path=str(guide))
     knowledge.insert(
         name="Thai recipes",

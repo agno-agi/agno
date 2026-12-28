@@ -9,7 +9,7 @@ if __name__ == "__main__":
     from agno.models.ibm import WatsonX
 
     cookbook = Path(__file__).resolve().parents[3]
-    image_path = cookbook / "11_knowledge/testing_resources/restaurant_invoice.jpeg"
+    image_path = cookbook / "11_knowledge/assets/restaurant_invoice.jpeg"
 
     agent = Agent(model=WatsonX(id="mistralai/mistral-small-3-1-24b-instruct-2503"))
 

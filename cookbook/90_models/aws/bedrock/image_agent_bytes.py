@@ -9,7 +9,7 @@ if __name__ == "__main__":
     from agno.models.aws import AwsBedrock
 
     cookbook = Path(__file__).resolve().parents[3]
-    image_path = cookbook / "11_knowledge/testing_resources/restaurant_invoice.jpeg"
+    image_path = cookbook / "11_knowledge/assets/restaurant_invoice.jpeg"
 
     agent = Agent(model=AwsBedrock(id="amazon.nova-pro-v1:0"))
 

@@ -10,7 +10,7 @@ from agno.knowledge.reader.markdown_reader import MarkdownReader
 
 
 def search(knowledge: Knowledge) -> None:
-    guide = Path(__file__).resolve().parents[2] / "testing_resources/coffee.md"
+    guide = Path(__file__).resolve().parents[2] / "assets/coffee.md"
     knowledge.insert(
         path=str(guide),
         reader=MarkdownReader(chunking_strategy=RecursiveChunking(chunk_size=300)),

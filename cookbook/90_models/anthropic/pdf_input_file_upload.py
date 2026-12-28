@@ -8,7 +8,7 @@ from agno.models.anthropic import Claude
 
 if __name__ == "__main__":
     cookbook = Path(__file__).resolve().parents[2]
-    path = cookbook / "11_knowledge/testing_resources/cv_1.pdf"
+    path = cookbook / "11_knowledge/assets/cv_1.pdf"
 
     model = Claude(id="claude-sonnet-4-6", betas=["files-api-2025-04-14"])
     agent = Agent(model=model)

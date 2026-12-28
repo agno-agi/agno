@@ -62,7 +62,7 @@ async def main() -> None:
         print(f"Usage info: {usage}")
 
     knowledge = create_knowledge()
-    await knowledge.ainsert(path="cookbook/11_knowledge/testing_resources/cv_1.pdf")
+    await knowledge.ainsert(path="cookbook/11_knowledge/assets/cv_1.pdf")
 
 
 if __name__ == "__main__":

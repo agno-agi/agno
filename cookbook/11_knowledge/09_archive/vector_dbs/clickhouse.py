@@ -111,7 +111,7 @@ async def run_async(enable_batch: bool = False) -> None:
     agent = create_async_agent(knowledge, enable_batch=enable_batch)
 
     if enable_batch:
-        await knowledge.ainsert(path="cookbook/11_knowledge/testing_resources/cv_1.pdf")
+        await knowledge.ainsert(path="cookbook/11_knowledge/assets/cv_1.pdf")
         await agent.aprint_response(
             "What can you tell me about the candidate and what are his skills?",
             markdown=True,

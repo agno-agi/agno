@@ -36,14 +36,14 @@ def run_sync() -> None:
     knowledge = create_knowledge()
     knowledge.insert(
         name="CV",
-        path="cookbook/11_knowledge/testing_resources/cv_1.pdf",
+        path="cookbook/11_knowledge/assets/cv_1.pdf",
         metadata={"user_tag": "Engineering Candidates"},
         skip_if_exists=True,
     )
 
     knowledge.insert(
         name="CV",
-        path="cookbook/11_knowledge/testing_resources/cv_1.pdf",
+        path="cookbook/11_knowledge/assets/cv_1.pdf",
         metadata={"user_tag": "Engineering Candidates"},
         skip_if_exists=False,
     )
@@ -53,14 +53,14 @@ async def run_async() -> None:
     knowledge = create_knowledge()
     await knowledge.ainsert(
         name="CV",
-        path="cookbook/11_knowledge/testing_resources/cv_1.pdf",
+        path="cookbook/11_knowledge/assets/cv_1.pdf",
         metadata={"user_tag": "Engineering Candidates"},
         skip_if_exists=True,
     )
 
     await knowledge.ainsert(
         name="CV",
-        path="cookbook/11_knowledge/testing_resources/cv_1.pdf",
+        path="cookbook/11_knowledge/assets/cv_1.pdf",
         metadata={"user_tag": "Engineering Candidates"},
         skip_if_exists=False,
     )

@@ -25,7 +25,7 @@ if __name__ == "__main__":
     if path is None:
         path = (
             Path(__file__).resolve().parents[2]
-            / "11_knowledge/testing_resources/restaurant_invoice.jpeg"
+            / "11_knowledge/assets/restaurant_invoice.jpeg"
         )
     if not path.is_file() or path.suffix.lower() not in {".jpg", ".jpeg", ".png"}:
         parser.error("Provide an existing JPEG or PNG file.")

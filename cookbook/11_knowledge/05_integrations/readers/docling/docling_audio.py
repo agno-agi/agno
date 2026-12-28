@@ -10,7 +10,7 @@ if __name__ == "__main__":
     if missing:
         raise SystemExit(f"Install audio dependencies first: {', '.join(missing)}")
 
-    samples = Path(__file__).resolve().parents[3] / "testing_resources"
+    samples = Path(__file__).resolve().parents[3] / "assets"
     for filename, output in [
         ("agno_description.wav", "html"),
         ("agno_description.mp3", "markdown"),

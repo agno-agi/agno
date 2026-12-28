@@ -49,7 +49,7 @@ def run_sync() -> None:
     knowledge = create_knowledge()
     knowledge.insert(
         name="CV",
-        path="cookbook/11_knowledge/testing_resources",
+        path="cookbook/11_knowledge/assets",
         metadata={"user_tag": "Engineering Candidates"},
         include=["*.pdf"],
         exclude=["*cv_5*"],
@@ -70,7 +70,7 @@ async def run_async() -> None:
     knowledge = create_knowledge()
     await knowledge.ainsert(
         name="CV",
-        path="cookbook/11_knowledge/testing_resources",
+        path="cookbook/11_knowledge/assets",
         metadata={"user_tag": "Engineering Candidates"},
         include=["*.pdf"],
         exclude=["*cv_5*"],

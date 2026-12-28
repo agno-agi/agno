@@ -22,7 +22,7 @@ def main() -> None:
     if recording is None:
         recording = (
             Path(__file__).resolve().parents[2]
-            / "11_knowledge/testing_resources/agno_description.wav"
+            / "11_knowledge/assets/agno_description.wav"
         )
     if not recording.is_file() or recording.suffix.lower() != ".wav":
         parser.error("Provide a path to an existing WAV file.")

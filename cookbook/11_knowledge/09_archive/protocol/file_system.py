@@ -81,7 +81,7 @@ if __name__ == "__main__":
     print("=" * 60 + "\n")
 
     docs_knowledge = FileSystemKnowledge(
-        base_dir="cookbook/11_knowledge/testing_resources",
+        base_dir="cookbook/11_knowledge/assets",
         include_patterns=["*.md", "*.txt"],  # Text files only, not PDFs
         exclude_patterns=[],
     )

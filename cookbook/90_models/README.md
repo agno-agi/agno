@@ -115,7 +115,7 @@ The third script creates an upload and requests its deletion in a `finally` bloc
 
 ### Find a sample by provider
 
-Run from the repository root in the demo environment. These scripts use [bundled files](../11_knowledge/testing_resources/). Check model availability and only send files you have permission to share. Hosted calls can incur charges. For temporary SQLite history, install `sqlalchemy`.
+Run from the repository root in the demo environment. These scripts use [bundled files](../11_knowledge/assets/). Check model availability and only send files you have permission to share. Hosted calls can incur charges. For temporary SQLite history, install `sqlalchemy`.
 
 | Provider | Additional packages | Setup |
 | --- | --- | --- |

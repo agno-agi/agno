@@ -26,8 +26,7 @@ if __name__ == "__main__":
     )
     args = parser.parse_args()
     video = args.video or (
-        Path(__file__).resolve().parents[1]
-        / "11_knowledge/testing_resources/agno_description.mp4"
+        Path(__file__).resolve().parents[1] / "11_knowledge/assets/agno_description.mp4"
     )
     video = video.resolve()
     if not video.is_file() or video.suffix.lower() != ".mp4":

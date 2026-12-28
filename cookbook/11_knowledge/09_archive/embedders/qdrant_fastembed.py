@@ -34,7 +34,7 @@ async def main() -> None:
     print(f"Embeddings: {embeddings[:5]}")
     print(f"Dimensions: {len(embeddings)}")
 
-    await knowledge.ainsert(path="cookbook/11_knowledge/testing_resources/cv_1.pdf")
+    await knowledge.ainsert(path="cookbook/11_knowledge/assets/cv_1.pdf")
 
 
 if __name__ == "__main__":

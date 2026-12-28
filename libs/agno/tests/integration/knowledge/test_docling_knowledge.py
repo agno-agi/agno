@@ -42,7 +42,22 @@ def get_test_data_dir():
 def get_cookbook_data_dir():
     """Get the path to the cookbook test data directory"""
     repo_root = Path(__file__).parent.parent.parent.parent.parent.parent
-    return repo_root / "cookbook" / "11_knowledge" / "testing_resources"
+    return repo_root / "cookbook" / "11_knowledge" / "assets"
+
+
+def test_cookbook_inputs_are_available():
+    """Check input paths before starting any document conversion or model calls."""
+    samples = get_cookbook_data_dir()
+    for name in (
+        "ai_presentation.pptx",
+        "meeting_notes_template.dotx",
+        "restaurant_invoice.jpeg",
+        "restaurant_invoice.png",
+        "agno_description.wav",
+        "agno_description.mp3",
+        "agno_description.mp4",
+    ):
+        assert (samples / name).is_file(), name
 
 
 def get_filtered_data_dir():

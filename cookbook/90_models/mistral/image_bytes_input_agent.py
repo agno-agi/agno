@@ -9,7 +9,7 @@ if __name__ == "__main__":
     from agno.models.mistral.mistral import MistralChat
 
     cookbook = Path(__file__).resolve().parents[2]
-    image_path = cookbook / "11_knowledge/testing_resources/restaurant_invoice.jpeg"
+    image_path = cookbook / "11_knowledge/assets/restaurant_invoice.jpeg"
 
     agent = Agent(model=MistralChat(id="ministral-14b-2512"))
 

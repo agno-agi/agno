@@ -10,7 +10,7 @@ from agno.models.together import Together
 
 if __name__ == "__main__":
     cookbook = Path(__file__).resolve().parents[2]
-    image_path = cookbook / "11_knowledge/testing_resources/restaurant_invoice.jpeg"
+    image_path = cookbook / "11_knowledge/assets/restaurant_invoice.jpeg"
 
     agent = Agent(
         model=Together(id=environ["TOGETHER_VISION_MODEL_ID"]),

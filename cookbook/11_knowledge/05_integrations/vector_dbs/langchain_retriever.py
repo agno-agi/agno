@@ -31,11 +31,7 @@ if __name__ == "__main__":
     from langchain_openai import OpenAIEmbeddings
     from langchain_text_splitters import CharacterTextSplitter
 
-    source = (
-        Path(__file__).resolve().parents[2]
-        / "testing_resources"
-        / "state_of_the_union.txt"
-    )
+    source = Path(__file__).resolve().parents[2] / "assets" / "state_of_the_union.txt"
     splitter = CharacterTextSplitter(chunk_size=1000, chunk_overlap=0)
     passages = splitter.create_documents(
         [source.read_text(encoding="utf-8")], metadatas=[{"source": source.name}]

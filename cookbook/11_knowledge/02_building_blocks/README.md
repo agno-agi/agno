@@ -9,7 +9,7 @@ Start with the bundled coffee guide. Inspect the passages, then choose a search 
 .venv/bin/python cookbook/11_knowledge/02_building_blocks/chunking_strategies.py --size 150
 ```
 
-The default run compares three strategies on the [coffee guide](../testing_resources/coffee.md)
+The default run compares three strategies on the [coffee guide](../assets/coffee.md)
 with no database or model calls. Compare the first and last words of each preview. The default target is 300 characters. Try 150 or 600 to move the boundaries. The agentic splitter uses the same character limit. Semantic and Markdown modes use their own settings.
 
 Use `--markdown` with `unstructured` and `markdown`,

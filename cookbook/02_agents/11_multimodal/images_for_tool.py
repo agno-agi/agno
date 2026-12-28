@@ -23,7 +23,7 @@ def list_attachments(images: Optional[Sequence[Image]] = None) -> str:
 
 
 if __name__ == "__main__":
-    samples = Path(__file__).resolve().parents[2] / "11_knowledge/testing_resources"
+    samples = Path(__file__).resolve().parents[2] / "11_knowledge/assets"
     agent = Agent(
         model="openai:gpt-6.1-terra",
         db=InMemoryDb(),

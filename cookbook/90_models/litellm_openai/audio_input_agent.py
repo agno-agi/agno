@@ -9,7 +9,7 @@ if __name__ == "__main__":
     from agno.models.litellm import LiteLLMOpenAI
 
     cookbook = Path(__file__).resolve().parents[2]
-    audio_path = cookbook / "11_knowledge/testing_resources/agno_description.mp3"
+    audio_path = cookbook / "11_knowledge/assets/agno_description.mp3"
 
     agent = Agent(
         model=LiteLLMOpenAI(id="gpt-audio", base_url="http://127.0.0.1:4000/v1")

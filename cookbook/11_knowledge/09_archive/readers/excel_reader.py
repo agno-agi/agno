@@ -17,7 +17,7 @@ knowledge_base = Knowledge(
 
 # Insert Excel file - ExcelReader uses openpyxl for .xlsx, xlrd for .xls
 knowledge_base.insert(
-    path="cookbook/11_knowledge/testing_resources/sample_products.xlsx",
+    path="cookbook/11_knowledge/assets/sample_products.xlsx",
     reader=reader,
 )
 

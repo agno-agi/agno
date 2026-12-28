@@ -1,7 +1,7 @@
 # Inspect a passage before indexing it
 
 Run [inspect_passages.py](inspect_passages.py) from the repository root
-with Agno installed. It reads the [coffee guide](../testing_resources/coffee.md)
+with Agno installed. It reads the [coffee guide](../assets/coffee.md)
 locally. You don't need a model, a vector database or credentials.
 
 ```bash

@@ -80,7 +80,7 @@ async def run_async(enable_batch: bool = False) -> None:
     agent = create_agent(knowledge)
 
     if enable_batch:
-        await knowledge.ainsert(path="cookbook/11_knowledge/testing_resources/cv_1.pdf")
+        await knowledge.ainsert(path="cookbook/11_knowledge/assets/cv_1.pdf")
     else:
         await knowledge.ainsert(url="https://docs.agno.com/agents/overview.md")
 

@@ -55,7 +55,7 @@ python cookbook/90_models/ollama/chat/set_temperature.py
 
 [Pass a client](set_client.py) with a 60-second network timeout, or [compare temperatures](set_temperature.py) with the same Llama 3.2 prompt. The second script makes two calls. Try closer temperatures and compare the stories.
 
-- Review the [sample receipt](../../../11_knowledge/testing_resources/restaurant_invoice.png) before sending it to a vision model. Pull the chosen model first. [Image input](image_agent.py) uses `llama3.2-vision` with a local receipt. [Gemma](demo_gemma.py) tries the same prompt with `gemma3:12b`.
+- Review the [sample receipt](../../../11_knowledge/assets/restaurant_invoice.png) before sending it to a vision model. Pull the chosen model first. [Image input](image_agent.py) uses `llama3.2-vision` with a local receipt. [Gemma](demo_gemma.py) tries the same prompt with `gemma3:12b`.
 - [Retry](retry.py) takes an installed model ID. Run `python cookbook/90_models/ollama/chat/retry.py llama3.2`. Add `--no-retries` to disable Agno’s retries.
 
 ## Storage and search

@@ -27,4 +27,4 @@ python cookbook/90_models/ibm/watsonx/tool_use.py --async --stream
 | [structured_output.py](structured_output.py) | Agno validates a movie pitch locally. Find the setting in the printed JSON. |
 | [db.py](db.py) | Install `sqlalchemy`. Change the workshop room and check the follow-up. The temporary SQLite database is removed on exit. |
 | [knowledge.py](knowledge.py) | Install `lancedb openai` and set `OPENAI_API_KEY`. OpenAI embeds a recipe and the question. Check the cooking time retrieved from the temporary LanceDB index. |
-| [image_agent_bytes.py](image_agent_bytes.py) | Check vision access and review the [sample receipt](../../../11_knowledge/testing_resources/restaurant_invoice.jpeg) before sending its bytes to IBM. Compare the extracted line items and total. |
+| [image_agent_bytes.py](image_agent_bytes.py) | Check vision access and review the [sample receipt](../../../11_knowledge/assets/restaurant_invoice.jpeg) before sending its bytes to IBM. Compare the extracted line items and total. |

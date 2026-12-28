@@ -8,7 +8,7 @@ from agno.media import File
 
 if __name__ == "__main__":
     cookbook = Path(__file__).resolve().parents[3]
-    pdf_path = cookbook / "11_knowledge/testing_resources/cv_1.pdf"
+    pdf_path = cookbook / "11_knowledge/assets/cv_1.pdf"
 
     agent = Agent(
         model="openai:gpt-6.1-terra",

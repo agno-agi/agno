@@ -9,9 +9,7 @@ if __name__ == "__main__":
     from agno.knowledge.reader.docling_reader import DoclingReader
     from agno.vectordb.qdrant import Qdrant
 
-    products = (
-        Path(__file__).resolve().parents[3] / "testing_resources/sample_products.xlsx"
-    )
+    products = Path(__file__).resolve().parents[3] / "assets/sample_products.xlsx"
     index = Qdrant(collection="products", location=":memory:")
     knowledge = Knowledge(vector_db=index)
     knowledge.insert(
