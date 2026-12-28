@@ -1,7 +1,7 @@
 # Framework integrations
 
 Serve agents from different frameworks through AgentOS, or run one directly.
-The [quickstart](00_quickstart/README.md) includes five single-agent servers
+The [AgentOS guide](agent_os/README.md) includes five single-agent servers
 and one that combines Agno and Claude Code. For standalone Claude, Codex and
 Antigravity examples, see [Coding agents](../06_coding_agents/README.md).
 
@@ -36,7 +36,7 @@ Compare a regular response with a streamed one. Then try a
 The [DSPy trip planner](dspy/dspy_session.py) uses SQLite. See the [DSPy guide](dspy/) for setup.
 The [LangGraph session](langgraph/langgraph_session.py) uses PostgreSQL. Install `psycopg[binary]` and `sqlalchemy`
 and check the database URL in the script before running it. The
-[quickstart](00_quickstart/README.md) uses local SQLite instead.
+[AgentOS guide](agent_os/README.md) uses local SQLite instead.
 
 To serve a search agent, choose either [DSPy](dspy/dspy_session_agentos.py)
 or [LangGraph](langgraph/langgraph_session_agentos.py). Check the PostgreSQL URL

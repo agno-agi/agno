@@ -1,5 +1,9 @@
 # Framework cookbook test log
 
+## 28 December 2026 · AgentOS comparison
+
+**PASS** The [six launchers](agent_os/TEST_LOG.md) passed in-process discovery in both interpreters. The two basic DSPy and LangGraph servers now share their canonical launchers with the AgentOS guide. Search apps still have separate checks below.
+
 ## 28 December 2026 · Standalone DSPy programs
 
 **PASS** The [three standalone examples](dspy/TEST_LOG.md) passed with scripted predictions and streaming events. The trip planner now uses local SQLite. The search server retains PostgreSQL.
@@ -50,7 +54,7 @@ See the final section for the latest Claude API/model update; earlier entries ar
 
 ### Reproduction
 
-Follow [TEST_PROMPT.md](TEST_PROMPT.md). Raw test output, HTTP event JSON and stored run JSON were retained locally under the worktree's ignored .context directory. They are not committed. Model prose and event counts are observations, not fixed golden output.
+Follow [the coding agent testing guide](../06_coding_agents/TESTING.md). Raw test output, HTTP event JSON and stored run JSON were retained locally under the worktree's ignored .context directory. They are not committed. Model prose and event counts are observations, not fixed golden output.
 
 ### Static and repository gates
 
@@ -515,7 +519,7 @@ route was present in OpenAPI. No server port was opened. No live models,
 search services, credentials or PostgreSQL connections were used. Streaming
 and session persistence were outside these checks.
 
-### [dspy/dspy_agentos.py](dspy/dspy_agentos.py)
+### [dspy/dspy_agentos.py](agent_os/dspy_agent.py)
 
 **Status:** PASS (offline construction)
 
@@ -539,7 +543,7 @@ results and handled both a sample and an empty list. Only the demo version
 of DSPy created cache files on import. Redirecting its cache worked. The
 PostgreSQL adapter was configured without connecting.
 
-### [langgraph/langgraph_agentos.py](langgraph/langgraph_agentos.py)
+### [langgraph/langgraph_agentos.py](agent_os/langgraph_agent.py)
 
 **Status:** PASS (offline construction and graph)
 

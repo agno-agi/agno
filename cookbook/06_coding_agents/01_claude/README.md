@@ -156,7 +156,7 @@ Native session/streaming conflicts are rejected for the legacy form too.
 
 ## Validate and continue
 
-Use [TEST_PROMPT.md](../../93_frameworks/TEST_PROMPT.md) for reproducible live tests and
+Use [testing instructions](../TESTING.md) for reproducible live tests and
 [TEST_LOG.md](TEST_LOG.md) for observations. Continue with the session, MCP and background examples below.
 
 

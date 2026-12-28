@@ -41,7 +41,7 @@ Install and authenticate only the provider you want to use. The provider example
 | [08 Attachments](08_attachments/) | Inspect which files remain after two turns and compare the default cleanup with `--keep`. |
 | [09 Coding engineers](09_coding_engineers/) | Have two reviewers inspect a public pull request and print a proposed patch. Read the cost and sandbox requirements first. |
 
-To serve agents from several frameworks together, see the [framework quickstart](../93_frameworks/00_quickstart/).
+To serve agents from several frameworks together, see the [AgentOS comparison](../93_frameworks/agent_os/).
 
 ## Inspect a saved review
 
@@ -59,7 +59,7 @@ The two reviewer servers bind to loopback without authentication. Use `PORT` to 
 
 Agno's run history, the SDK conversation and the workspace have separate lifetimes. Claude can mirror transcript entries into its database session store. Codex stores the thread ID on the Agno session and keeps native files locally. If a native conversation is missing, the adapter can start another using stored history. Check the native session or thread ID when you need to verify continuity.
 
-See the [test log](TEST_LOG.md) and [instructions for running the live checks](../93_frameworks/TEST_PROMPT.md). The [readiness tests](../../libs/agno/tests/integration/agents/harness_readiness/README.md) can spend money and disrupt services. Use a dedicated test environment.
+See the [test log](TEST_LOG.md) and [instructions for running the live checks](TESTING.md). The [readiness tests](../../libs/agno/tests/integration/agents/harness_readiness/README.md) can spend money and disrupt services. Use a dedicated test environment.
 
 ## Adapter API changes for 3.2
 

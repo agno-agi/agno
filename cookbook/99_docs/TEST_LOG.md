@@ -1,5 +1,9 @@
 # Documentation guide runs
 
+## 28 December 2026 · AgentOS comparison
+
+**PASS** The pinned generator check passed. Both framework pages resolve to the consolidated AgentOS examples. Historical launcher paths have file mappings.
+
 ## 28 December 2026 · Scenario provider folder
 
 **PASS** The pinned index check and generator tests passed. Both Scenario guide pages link to the moved vegetarian recipe. The old source path resolves through the file map.

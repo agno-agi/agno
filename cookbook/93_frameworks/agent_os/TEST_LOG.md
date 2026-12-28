@@ -1,5 +1,9 @@
 # Test log
 
+## 28 December 2026 · Six local AgentOS apps
+
+**PASS** In both interpreters the six launchers imported without serving, then passed loopback host and port checks with Uvicorn intercepted. In-process requests returned all seven advertised agent entries across the six apps and each detail route. Checked the shipping file read, Claude tool selection and Codex sandbox. Scripted DSPy and LangGraph predictions returned the sample fees. No provider logins or live runs. FastAPI warned about a duplicate get_config operation ID while generating the schema.
+
 ## 25 December 2026 · Local service checks
 
 ### dspy_agent.py and langgraph_agent.py

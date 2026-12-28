@@ -429,7 +429,7 @@ def test_reject_invalid_source(
             "23_data_labeling/_08_image_bounding_boxes",
             "23_data_labeling/08_image_bounding_boxes",
         ),
-        ("frameworks/00_quickstart", "93_frameworks/00_quickstart"),
+        ("frameworks/00_quickstart", "93_frameworks/agent_os"),
         ("frameworks/dspy", "93_frameworks/dspy"),
         ("frameworks/langgraph", "93_frameworks/langgraph"),
         ("frameworks/antigravity", "06_coding_agents/03_antigravity"),

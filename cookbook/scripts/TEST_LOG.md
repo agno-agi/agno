@@ -1,5 +1,9 @@
 # Cookbook tooling checks
 
+## 28 December 2026 · Framework checks
+
+**PASS** 99 framework and index tests passed. The reviewers use the sample project and the mixed launcher asks Uvicorn to serve on loopback only.
+
 ## 28 December 2026 · Integration previews
 
 **PASS** 133 integration, documentation index and runner tests passed with embedded SurrealDB 2.0.0. The local batch selects the Parallel preview. The Notary preview is tested directly because the same script also contains a paid model call behind --publish.

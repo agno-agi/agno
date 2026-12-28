@@ -1,6 +1,6 @@
 # Reproduce the Claude/Codex cookbook checks
 
-These checks cover the [coding agents](../06_coding_agents/README.md). Run from the repository root. Record the source commit (including whether the
+These checks cover the [coding agents](README.md). Run from the repository root. Record the source commit (including whether the
 tree is dirty), imported Agno path, Python, SDK/CLI versions, model IDs and auth
 method in the test logs. Never record credential values or private transcripts.
 
@@ -45,7 +45,7 @@ does not imply the native SDK packages support that Python version.
 
 ## 3. Live scripts, one provider at a time
 
-Follow the provider README, then run its `<provider>_basic.py`,
+Live checks can incur charges and send file contents to providers. Use the sample project. Follow the provider README, then run its `<provider>_basic.py`,
 `<provider>_native_sdk.py` and `<provider>_tools.py` individually. Check:
 
 - Basic and SDK examples stream the answer to the inclusive threshold question

@@ -1,5 +1,9 @@
 # Coding agents test log
 
+## 28 December 2026 · Testing guide
+
+**PASS** The [testing guide](TESTING.md) now lives alongside the coding examples. Its eight starting example pattern checks and the updated relative links passed. Live CLI and HTTP checks were not repeated.
+
 ## 28 December 2026 · Offline checks
 
 **Status:** PASS (offline)

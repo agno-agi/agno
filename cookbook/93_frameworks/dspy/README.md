@@ -27,4 +27,4 @@ python cookbook/93_frameworks/dspy/dspy_session.py
 
 ## Serve the program
 
-See [server setup](../README.md#persistence-and-servers) before running [the question answering app](dspy_agentos.py) or [the search app](dspy_session_agentos.py). Search sends queries to an external service and stores conversations in PostgreSQL.
+See [server setup](../README.md#persistence-and-servers) before running [the question answering app](../agent_os/dspy_agent.py) or [the search app](dspy_session_agentos.py). Search sends queries to an external service and stores conversations in PostgreSQL.
