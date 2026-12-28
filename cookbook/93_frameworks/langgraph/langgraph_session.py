@@ -1,66 +1,27 @@
-"""
-LangGraph agent with session persistence.
+"""Recall the destination from a previous LangGraph turn stored in SQLite."""
 
-Demonstrates multi-turn conversations where chat history is persisted
-to Agno's DB. Runs share one session with its messages, so you
-can resume conversations and see history in the AgentOS UI.
-
-Requirements:
-    pip install langchain-openai langgraph sqlalchemy "psycopg[binary]"
-    ./cookbook/scripts/run_pgvector.sh
-
-Usage:
-    python cookbook/93_frameworks/langgraph/langgraph_session.py
-"""
+from uuid import uuid4
 
 from agno.agents.langgraph import LangGraphAgent
-from agno.db.postgres import PostgresDb
-from langchain_openai import ChatOpenAI
-from langgraph.graph import MessagesState, StateGraph
+from agno.db.sqlite import SqliteDb
+from langgraph_basic import build_graph
 
 if __name__ == "__main__":
-    # ----- Build a simple LangGraph chatbot -----
-    llm = ChatOpenAI(model="gpt-5.4")
-
-    def chatbot(state: MessagesState):
-        return {"messages": [llm.invoke(state["messages"])]}
-
-    graph = StateGraph(MessagesState)
-    graph.add_node("chatbot", chatbot)
-    graph.set_entry_point("chatbot")
-    compiled = graph.compile()
-
-    # ----- Create agent with PostgreSQL persistence -----
-    db = PostgresDb(db_url="postgresql+psycopg://ai:ai@localhost:5532/ai")
-
     agent = LangGraphAgent(
-        name="LangGraph Chat",
-        graph=compiled,
-        db=db,
+        name="Rail guide",
+        graph=build_graph(),
+        db=SqliteDb(db_file="tmp/rail_guide.db"),
     )
 
-    SESSION_ID = "demo-session-1"
+    session_id = str(uuid4())
+    for question in [
+        "We have one day in Kyoto. Suggest a walk near the station.",
+        "Which city are we in and how much time do we have?",
+    ]:
+        reply = agent.run(question, session_id=session_id)
+        reply.raise_for_status()
+        print(reply.content)
 
-    # Turn 1
-    agent.print_response(
-        "What is quantum computing?",
-        stream=True,
-        session_id=SESSION_ID,
-    )
-
-    # Turn 2 — same session
-    agent.print_response(
-        "How does it compare to classical computing?",
-        stream=True,
-        session_id=SESSION_ID,
-    )
-
-    # Turn 3
-    agent.print_response(
-        "Summarize what we discussed",
-        stream=True,
-        session_id=SESSION_ID,
-    )
-
-    print("\n--- Session persisted to PostgreSQL ---")
-    print(f"Session ID: {SESSION_ID}")
+    session = agent.get_session(session_id=session_id)
+    if session and session.runs:
+        print("Saved runs:", len(session.runs))

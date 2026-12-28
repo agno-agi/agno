@@ -1,5 +1,9 @@
 # Cookbook tooling checks
 
+## 28 December 2026 · Station board replay
+
+**PASS** 129 framework, generator and runner tests passed. The local batch selected the LangGraph station board on a dry run. The replay regression checked both output and replacement of the original message.
+
 ## 28 December 2026 · Framework checks
 
 **PASS** 99 framework and index tests passed. The reviewers use the sample project and the mixed launcher asks Uvicorn to serve on loopback only.

@@ -1,5 +1,9 @@
 # Framework cookbook test log
 
+## 28 December 2026 · Five LangGraph scripts
+
+**PASS** [The station board and four model examples](langgraph/TEST_LOG.md) ran offline in both interpreters. Verified single-message fork state and saved tool messages. Repeated the tool session after separating the terminal status from the printed tool list.
+
 ## 28 December 2026 · AgentOS comparison
 
 **PASS** The [six launchers](agent_os/TEST_LOG.md) passed in-process discovery in both interpreters. The two basic DSPy and LangGraph servers now share their canonical launchers with the AgentOS guide. Search apps still have separate checks below.

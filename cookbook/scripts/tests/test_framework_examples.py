@@ -43,3 +43,21 @@ def test_mixed_server_starts_only_on_loopback(monkeypatch, tmp_path):
     ((agents, options),) = launches
     assert [agent.name for agent in agents] == ["Agno Agent", "Claude Code Agent"]
     assert options == {"host": "127.0.0.1", "port": 7777}
+
+
+def test_checkpoint_replay_and_fork(monkeypatch, capsys, tmp_path):
+    pytest.importorskip("langgraph.graph")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.chdir(tmp_path)
+    example = runpy.run_path(
+        str(FRAMEWORKS / "langgraph/langgraph_time_travel.py"), run_name="__main__"
+    )
+    output = capsys.readouterr().out
+    assert "Replay: Kyoto leaves from platform 3." in output
+    assert "Fork: Tokyo leaves from platform 8." in output
+
+    state = example["agent"].get_state(example["session_id"])
+    assert [m.content for m in state.values["messages"]] == [
+        "Tokyo",
+        "Tokyo leaves from platform 8.",
+    ]

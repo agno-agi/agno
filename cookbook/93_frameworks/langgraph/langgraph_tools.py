@@ -1,74 +1,46 @@
-"""
-LangGraph agent with tool calls, wrapped in Agno's LangGraphAgent.
-
-Requirements:
-    pip install langgraph langchain-openai
-
-Usage:
-    .venvs/demo/bin/python cookbook/93_frameworks/langgraph/langgraph_tools.py
-"""
-
-import json
+"""Route a LangGraph request to two tools with sample rail data."""
 
 from agno.agents.langgraph import LangGraphAgent
 from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI
 from langgraph.graph import MessagesState, StateGraph
-from langgraph.prebuilt import ToolNode
-
-
-# ----- Define tools -----
-@tool
-def get_weather(city: str) -> str:
-    """Get the current weather for a city."""
-    data = {
-        "Paris": {"temp": "18C", "condition": "Sunny"},
-        "London": {"temp": "12C", "condition": "Cloudy"},
-        "Tokyo": {"temp": "22C", "condition": "Clear"},
-    }
-    return json.dumps(data.get(city, {"temp": "unknown", "condition": "unknown"}))
+from langgraph.prebuilt import ToolNode, tools_condition
 
 
 @tool
-def get_population(city: str) -> str:
-    """Get the population of a city."""
-    data = {
-        "Paris": "2.1 million",
-        "London": "8.9 million",
-        "Tokyo": "13.9 million",
-    }
-    return data.get(city, "unknown")
+def departure(city: str) -> str:
+    """Look up a sample departure time for Kyoto or Osaka."""
+    return {"kyoto": "10:15", "osaka": "11:30"}.get(
+        city.strip().lower(), "Unknown city"
+    )
 
 
-if __name__ == "__main__":
-    # ----- Build graph with tools -----
-    tools = [get_weather, get_population]
-    llm = ChatOpenAI(model="gpt-5.4").bind_tools(tools)
+@tool
+def fare(city: str) -> str:
+    """Look up a sample ticket price for Kyoto or Osaka."""
+    return {"kyoto": "600 yen", "osaka": "900 yen"}.get(
+        city.strip().lower(), "Unknown city"
+    )
+
+
+def build_graph():
+    tools = [departure, fare]
+    model = ChatOpenAI(model="gpt-6.1-terra").bind_tools(tools)
 
     def chatbot(state: MessagesState):
-        return {"messages": [llm.invoke(state["messages"])]}
-
-    def should_continue(state: MessagesState):
-        last = state["messages"][-1]
-        if hasattr(last, "tool_calls") and last.tool_calls:
-            return "tools"
-        return "__end__"
+        return {"messages": [model.invoke(state["messages"])]}
 
     graph = StateGraph(MessagesState)
     graph.add_node("chatbot", chatbot)
     graph.add_node("tools", ToolNode(tools))
     graph.set_entry_point("chatbot")
-    graph.add_conditional_edges(
-        "chatbot", should_continue, {"tools": "tools", "__end__": "__end__"}
-    )
+    graph.add_conditional_edges("chatbot", tools_condition)
     graph.add_edge("tools", "chatbot")
-    compiled = graph.compile()
+    return graph.compile()
 
-    # ----- Wrap for Agno -----
-    agent = LangGraphAgent(
-        name="LangGraph Tool Agent",
-        graph=compiled,
+
+if __name__ == "__main__":
+    agent = LangGraphAgent(name="Ticket desk", graph=build_graph())
+    agent.print_response(
+        "Use both tools to find the departure time and fare for Kyoto.", stream=True
     )
-
-    # Streaming with tool calls visible
-    agent.print_response("What's the weather and population of Tokyo?", stream=True)

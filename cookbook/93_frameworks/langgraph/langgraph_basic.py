@@ -1,34 +1,22 @@
-"""
-Standalone usage of a LangGraph agent with Agno's .run() and .print_response() methods.
-
-Requirements:
-    pip install langgraph langchain-openai
-
-Usage:
-    .venvs/demo/bin/python cookbook/93_frameworks/langgraph/langgraph_basic.py
-"""
+"""Stream a rail travel tip from a one-node LangGraph chatbot."""
 
 from agno.agents.langgraph import LangGraphAgent
 from langchain_openai import ChatOpenAI
 from langgraph.graph import MessagesState, StateGraph
 
 
-# ----- Build a LangGraph agent -----
-def chatbot(state: MessagesState):
-    return {"messages": [ChatOpenAI(model="gpt-5.4").invoke(state["messages"])]}
+def build_graph():
+    model = ChatOpenAI(model="gpt-6.1-terra")
 
+    def chatbot(state: MessagesState):
+        return {"messages": [model.invoke(state["messages"])]}
 
-if __name__ == "__main__":
     graph = StateGraph(MessagesState)
     graph.add_node("chatbot", chatbot)
     graph.set_entry_point("chatbot")
-    compiled = graph.compile()
+    return graph.compile()
 
-    # ----- Wrap it for Agno -----
-    agent = LangGraphAgent(
-        name="LangGraph Chatbot",
-        graph=compiled,
-    )
 
-    # Use .print_response() just like a native Agno agent
-    agent.print_response("What is quantum computing?", stream=True)
+if __name__ == "__main__":
+    agent = LangGraphAgent(name="Rail guide", graph=build_graph())
+    agent.print_response("Give one tip for changing trains in Tokyo.", stream=True)

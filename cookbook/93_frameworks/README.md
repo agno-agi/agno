@@ -33,10 +33,7 @@ Compare a regular response with a streamed one. Then try a
 
 ## Persistence and servers
 
-The [DSPy trip planner](dspy/dspy_session.py) uses SQLite. See the [DSPy guide](dspy/) for setup.
-The [LangGraph session](langgraph/langgraph_session.py) uses PostgreSQL. Install `psycopg[binary]` and `sqlalchemy`
-and check the database URL in the script before running it. The
-[AgentOS guide](agent_os/README.md) uses local SQLite instead.
+The [DSPy trip planner](dspy/) and [LangGraph rail guide](langgraph/) save their standalone sessions in SQLite.
 
 To serve a search agent, choose either [DSPy](dspy/dspy_session_agentos.py)
 or [LangGraph](langgraph/langgraph_session_agentos.py). Check the PostgreSQL URL
