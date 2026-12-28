@@ -79,6 +79,7 @@ _PROVIDERS: Dict[str, Tuple[str, str, str, str]] = {
     "sambanova": ("agno.models.sambanova", "Sambanova", "Sambanova", "sambanova"),
     "sarvam": ("agno.models.sarvam", "Sarvam", "Sarvam", "sarvam"),
     "siliconflow": ("agno.models.siliconflow", "Siliconflow", "Siliconflow", "siliconflow"),
+    "spicyapi": ("agno.models.spicyapi", "SpicyAPI", "SpicyAPI", "spicyapi"),
     "synthorai": ("agno.models.synthorai", "Synthorai", "Synthorai", "synthorai"),
     "together": ("agno.models.together", "Together", "Together", "together"),
     "typesafe": ("agno.models.typesafe", "Jev", "Jev", "typesafe"),
