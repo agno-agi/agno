@@ -2,6 +2,7 @@
 
 import json
 from argparse import ArgumentParser
+from contextlib import closing
 
 import uvicorn
 from agno.agent import Agent
@@ -37,28 +38,36 @@ def app() -> FastAPI:
     return agent_os.get_app()
 
 
-def search() -> None:
-    query = AND(
+def trace_filter() -> dict:
+    return AND(
         EQ("status", "OK"),
         OR(EQ("agent_id", "filter-news-agent"), EQ("agent_id", "filter-release-agent")),
     ).to_dict()
-    db = trace_store()
-    traces, count = db.get_traces(filter_expr=query)
+
+
+def search() -> None:
+    with closing(trace_store()) as db:
+        traces, count = db.get_traces(filter_expr=trace_filter())
     print("Matching traces", count)
     for trace in traces:
         print(trace.agent_id, trace.run_id, trace.status)
-    print("Request body for POST /traces/search")
-    print(json.dumps({"filter": query, "group_by": "run"}, indent=2))
 
 
 if __name__ == "__main__":
-    parser = ArgumentParser()
-    parser.add_argument(
-        "--search",
-        action="store_true",
-        help="Query the stored traces and print the matching API request",
+    parser = ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--search", action="store_true", help="Read matching traces from local SQLite."
     )
-    if parser.parse_args().search:
+    mode.add_argument(
+        "--request",
+        action="store_true",
+        help="Print the JSON body for POST /traces/search.",
+    )
+    args = parser.parse_args()
+    if args.request:
+        print(json.dumps({"filter": trace_filter(), "group_by": "run"}, indent=2))
+    elif args.search:
         search()
     else:
         uvicorn.run(app, factory=True, host="127.0.0.1", port=7777)

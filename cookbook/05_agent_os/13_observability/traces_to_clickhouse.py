@@ -11,6 +11,10 @@ from fastapi import FastAPI
 
 
 def app() -> FastAPI:
+    for name in ("CLICKHOUSE_USER", "CLICKHOUSE_PASSWORD", "CLICKHOUSE_DATABASE"):
+        if not environ.get(name):
+            raise ValueError(f"Set {name} for a disposable ClickHouse database.")
+
     from agno.db.clickhouse import ClickhouseDb
 
     sessions = SqliteDb(

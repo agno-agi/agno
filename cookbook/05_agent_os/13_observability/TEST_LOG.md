@@ -1,5 +1,9 @@
 # Test Log: 13_observability
 
+## 28 December 2026 · Reuse one filter in SQLite and HTTP
+
+**PASS** Generated the JSON request without a key or database. Both interpreters returned the same two run IDs in the local and HTTP searches. Scripted responses yielded two runs in one session with 28 total tokens. The AgentOS report counted two runs across two agents. Checked tool spans, reasoning, branch traces, delayed export and separate session and trace stores. Used a SQLite substitute for ClickHouse. Confirmed missing pgvector and ClickHouse configuration stops setup. No live pgvector, ClickHouse or model calls.
+
 ## 24 December 2026 · Tracing guides
 
 **PASS offline** in the development and demo environments. Ran the [documented examples](README.md) from temporary directories, with a fresh process per tracing configuration. The server checks used the AgentOS ASGI apps in process. Each run used the real OpenTelemetry processors, trace exporter and databases. The OpenAI SDK and Hacker News tool received synthetic HTTP responses. Web search returned a local fixture.
