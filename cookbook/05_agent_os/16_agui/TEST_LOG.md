@@ -1,5 +1,9 @@
 # Test Log: 16_agui
 
+## 28 December 2026 · Document input and reasoning events
+
+**PASS** In both environments agent_with_media.py and reasoning_agent.py refused missing credentials before startup, selected loopback, served status and rejected malformed requests. Posted the guide's example to each real ASGI router with a scripted agent stream. The document reached the agent as text/plain bytes containing Raven 52. The reasoning stream emitted start and end events before the answer. No hosted Gemini or OpenAI request, browser or frontend build.
+
 Tested on 2026-07-24 against Agno source commit
 `a463d3be3563d30d11d32d4f0f9dc23ccefdb4d2`.
 

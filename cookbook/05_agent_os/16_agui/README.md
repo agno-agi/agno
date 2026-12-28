@@ -27,19 +27,18 @@ default empty prefix those routes are `POST /agui` and `GET /status`.
 
 ## Prerequisites
 
-Install the demo environment, then export the provider key used by the file:
+From the repository root, activate your virtual environment. Set only the key for the example you run, in the server terminal. Requests can incur model charges.
 
-```bash
-./scripts/demo_setup.sh
-export OPENAI_API_KEY=...
-export GOOGLE_API_KEY=...  # agent_with_media.py only
-```
-
-For the OpenAI examples,
-you can install the local SDK in an active virtual environment instead.
+For the OpenAI examples, set `OPENAI_API_KEY` and install the dependencies.
 
 ```bash
 uv pip install -e "libs/agno[agui,os,sqlite]" openai ddgs
+```
+
+For `agent_with_media.py`, set `GOOGLE_API_KEY` and install the Google extra.
+
+```bash
+uv pip install -e "libs/agno[agui,os,sqlite,google]"
 ```
 
 `research_team.py` also needs internet access for `WebSearchTools`.
@@ -51,15 +50,15 @@ reasoning model and an answer model and stores sessions in `tmp/agui_reasoning.d
 Start one example at a time; every standalone server uses port 7777:
 
 ```bash
-.venvs/demo/bin/python cookbook/05_agent_os/16_agui/basic.py
-.venvs/demo/bin/python cookbook/05_agent_os/16_agui/agent_with_tools.py
-.venvs/demo/bin/python cookbook/05_agent_os/16_agui/structured_output.py
-.venvs/demo/bin/python cookbook/05_agent_os/16_agui/reasoning_agent.py
-.venvs/demo/bin/python cookbook/05_agent_os/16_agui/agent_with_media.py
-.venvs/demo/bin/python cookbook/05_agent_os/16_agui/shared_state.py
-.venvs/demo/bin/python cookbook/05_agent_os/16_agui/human_in_the_loop.py
-.venvs/demo/bin/python cookbook/05_agent_os/16_agui/research_team.py
-.venvs/demo/bin/python cookbook/05_agent_os/16_agui/multiple_instances.py
+python cookbook/05_agent_os/16_agui/basic.py
+python cookbook/05_agent_os/16_agui/agent_with_tools.py
+python cookbook/05_agent_os/16_agui/structured_output.py
+python cookbook/05_agent_os/16_agui/reasoning_agent.py
+python cookbook/05_agent_os/16_agui/agent_with_media.py
+python cookbook/05_agent_os/16_agui/shared_state.py
+python cookbook/05_agent_os/16_agui/human_in_the_loop.py
+python cookbook/05_agent_os/16_agui/research_team.py
+python cookbook/05_agent_os/16_agui/multiple_instances.py
 ```
 
 The [`openui/`](openui/) example includes its own React client. Follow its
@@ -72,18 +71,17 @@ endpoint:
 | Running file | POST event stream | Status |
 |---|---|---|
 | `basic.py` | `http://127.0.0.1:7777/agui` | `http://127.0.0.1:7777/status` |
-| `agent_with_tools.py` | `http://localhost:7777/tools/agui` | `http://localhost:7777/tools/status` |
+| `agent_with_tools.py` | `http://127.0.0.1:7777/tools/agui` | `http://127.0.0.1:7777/tools/status` |
 | `structured_output.py` | `http://127.0.0.1:7777/structured-output/agui` | `http://127.0.0.1:7777/structured-output/status` |
-| `reasoning_agent.py` | `http://localhost:7777/reasoning/agui` | `http://localhost:7777/reasoning/status` |
-| `agent_with_media.py` | `http://localhost:7777/media/agui` | `http://localhost:7777/media/status` |
-| `shared_state.py` | `http://localhost:7777/shared-state/agui` | `http://localhost:7777/shared-state/status` |
-| `human_in_the_loop.py` | `http://localhost:7777/human-in-the-loop/agui` | `http://localhost:7777/human-in-the-loop/status` |
-| `research_team.py` | `http://localhost:7777/research-team/agui` | `http://localhost:7777/research-team/status` |
+| `reasoning_agent.py` | `http://127.0.0.1:7777/reasoning/agui` | `http://127.0.0.1:7777/reasoning/status` |
+| `agent_with_media.py` | `http://127.0.0.1:7777/media/agui` | `http://127.0.0.1:7777/media/status` |
+| `shared_state.py` | `http://127.0.0.1:7777/shared-state/agui` | `http://127.0.0.1:7777/shared-state/status` |
+| `human_in_the_loop.py` | `http://127.0.0.1:7777/human-in-the-loop/agui` | `http://127.0.0.1:7777/human-in-the-loop/status` |
+| `research_team.py` | `http://127.0.0.1:7777/research-team/agui` | `http://127.0.0.1:7777/research-team/status` |
 | `multiple_instances.py` | `http://127.0.0.1:7777/chat/agui` and `http://127.0.0.1:7777/analyst/agui` | `/chat/status` and `/analyst/status` |
 | `openui/server.py` | `http://127.0.0.1:7777/agui` | `http://127.0.0.1:7777/status` |
 
-The basic, multiple, structured, tools, confirmation, OpenUI, research and shared state examples expose an
-`app()` factory. Running the file starts it at `127.0.0.1:7777`. If you use
+Each example exposes an `app()` factory. Running the file starts it at `127.0.0.1:7777`. If you use
 Uvicorn directly, select the module's `app` with `--factory`. The demos are
 unauthenticated. Keep the server private and send sample data only. Agent
 runs can call external services and store history in SQLite under `tmp/`.
@@ -187,3 +185,17 @@ snapshot.
 Media belongs in the latest user message as an AG-UI image, audio, video, or
 document content part. The adapter converts URL or base64 data sources into
 Agno media objects before calling the Gemini agent in `agent_with_media.py`.
+
+
+To try a document, start `agent_with_media.py`. In the request above, use
+`/media/agui` and replace the user message's `content` string with this array.
+
+```json
+[
+  {"type": "text", "text": "What is the sample code?"},
+  {"type": "document", "source": {"type": "data", "mimeType": "text/plain", "value": "UmF2ZW4gNTI="}}
+]
+```
+
+The attachment contains `Raven 52`. Look for it in the streamed answer. Only
+send files you are comfortable sharing with the provider.

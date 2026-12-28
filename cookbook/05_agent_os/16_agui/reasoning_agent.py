@@ -1,42 +1,42 @@
-"""
-Stream Reasoning Events over AG-UI
-==================================
+"""Stream reasoning events and the final answer on /reasoning/agui."""
 
-Enable Agno's reasoning loop and translate its reasoning lifecycle into
-AG-UI REASONING_START, content, and end events before the final answer.
+import os
 
-Prerequisites: OPENAI_API_KEY
-Run: .venvs/demo/bin/python cookbook/05_agent_os/16_agui/reasoning_agent.py
-Try: POST a multi-step logic problem to http://127.0.0.1:7777/reasoning/agui
-"""
-
+import uvicorn
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS
-from agno.os.interfaces.agui import AGUI
+from fastapi import FastAPI
 
-db = SqliteDb(
-    id="agui-reasoning-db",
-    db_file="tmp/agui_reasoning.db",
-)
 
-reasoning_agent = Agent(
-    id="agui-reasoning-agent",
-    name="AG-UI Reasoning Agent",
-    model="openai:gpt-6.1-terra",
-    db=db,
-    reasoning_model=OpenAIResponses(id="gpt-5.6-sol"),
-    instructions="Solve the problem carefully, then give a concise final answer.",
-)
+def app() -> FastAPI:
+    from agno.models.openai import OpenAIResponses
+    from agno.os.interfaces.agui import AGUI
 
-agent_os = AgentOS(
-    id="agui-reasoning-os",
-    description="AgentOS translating Agno reasoning events to AG-UI.",
-    agents=[reasoning_agent],
-    interfaces=[AGUI(agent=reasoning_agent, prefix="/reasoning")],
-)
-app = agent_os.get_app()
+    db = SqliteDb(
+        id="agui-reasoning-db",
+        db_file="tmp/agui_reasoning.db",
+    )
+
+    reasoning_agent = Agent(
+        id="agui-reasoning-agent",
+        name="AG-UI Reasoning Agent",
+        model="openai:gpt-6.1-terra",
+        db=db,
+        reasoning_model=OpenAIResponses(id="gpt-5.6-sol"),
+        instructions="Solve the problem carefully, then give a concise final answer.",
+    )
+
+    agent_os = AgentOS(
+        id="agui-reasoning-os",
+        description="AgentOS translating Agno reasoning events to AG-UI.",
+        agents=[reasoning_agent],
+        interfaces=[AGUI(agent=reasoning_agent, prefix="/reasoning")],
+    )
+    return agent_os.get_app()
+
 
 if __name__ == "__main__":
-    agent_os.serve(app=app, host="127.0.0.1", port=7777)
+    if not os.getenv("OPENAI_API_KEY"):
+        raise SystemExit("Set OPENAI_API_KEY on the server.")
+    uvicorn.run(app(), host="127.0.0.1", port=7777)
