@@ -1,5 +1,9 @@
 # Documentation guide runs
 
+## 28 December 2026 · Image gallery path compatibility
+
+**PASS** All 109 documentation index tests passed, including 12 combinations of the four helper modules and their three former directory names. The public gallery entry point remains run.py.
+
 ## 28 December 2026 · Resolve agent execution paths
 
 **PASS** Verified all 36 prior paths for 18 moved scripts, compared the ordered page list and each page’s target set after remapping, and checked regeneration against the pinned snapshot. The focused suite passed 181 tests.

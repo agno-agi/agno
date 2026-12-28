@@ -1,5 +1,9 @@
 # Test Log - 28_image_search
 
+## 28 December 2026 · run.py and private supporting modules
+
+**PASS** In development and demo, all 84 chapter files imported in a temporary copy with external connections blocked. The factory loaded _db.py, _settings.py, _schemas.py and workflows/_ingest.py. The local gallery, search, indexing and polling passed with scripted responses and temporary SQLite and Chroma. Two images were indexed, repeat requests skipped them, and two invalid inputs left the index intact. No live browser, provider or PostgreSQL check.
+
 ## 2026-12-28 · Offline verification
 
 The server factory resolved on loopback. In-process requests covered the gallery, search, foreground and background indexing and status polling. Two URLs were indexed once and skipped on repeat. Two invalid inputs left the index intact. Temporary SQLite and Chroma stood in for PostgreSQL and pgvector.

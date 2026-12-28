@@ -9,9 +9,9 @@ from agno.knowledge.content import ContentStatus
 from agno.media import Image
 from agno.workflow import Step, StepInput, StepOutput, Workflow
 
-from ..db import get_db, get_knowledge
-from ..schemas import ImageDescription, to_searchable_text
-from ..settings import (
+from .._db import get_db, get_knowledge
+from .._schemas import ImageDescription, to_searchable_text
+from .._settings import (
     EXTRACTOR_MODEL_ID,
     FETCH_TIMEOUT_SECONDS,
     IMAGE_URLS,

@@ -24,7 +24,7 @@ from agno.knowledge.embedder.google import GeminiEmbedder
 from agno.knowledge.knowledge import Knowledge
 from agno.vectordb.pgvector import PgVector, SearchType
 
-from .settings import (
+from ._settings import (
     DB_URL,
     EMBEDDER_MODEL_ID,
     KNOWLEDGE_NAME,

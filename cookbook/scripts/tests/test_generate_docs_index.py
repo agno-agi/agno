@@ -235,6 +235,27 @@ def test_renamed_lesson_wins_over_folder_move(cookbook: Path) -> None:
     assert counts == {old: 1}
 
 
+@pytest.mark.parametrize(
+    "folder",
+    [
+        "data_labeling/image_search",
+        "23_data_labeling/image_search",
+        "23_data_labeling/28_image_search",
+    ],
+)
+@pytest.mark.parametrize(
+    "helper", ["db.py", "settings.py", "schemas.py", "workflows/ingest.py"]
+)
+def test_image_search_helpers_resolve_after_move(folder: str, helper: str) -> None:
+    old = f"cookbook/{folder}/{helper}"
+    current = index.COOKBOOK / "23_data_labeling/28_image_search" / helper
+    source, _, archived = index.resolve_script(
+        "data-labeling/image-search", old, Counter()
+    )
+    assert source == current.with_name(f"_{current.name}")
+    assert not archived
+
+
 def test_checked_in_index_links_resolve_locally() -> None:
     """Catch moved scripts in CI without needing the companion docs checkout."""
     content = index.INDEX.read_text(encoding="utf-8")

@@ -9,9 +9,9 @@ from fastapi.responses import FileResponse
 
 def create_app() -> FastAPI:
     """Connect the gallery and ingest workflow to the same knowledge base."""
-    from .db import get_knowledge
-    from .settings import PUBLIC_DIR
-    from .workflows.ingest import create_ingest_workflow
+    from ._db import get_knowledge
+    from ._settings import PUBLIC_DIR
+    from .workflows._ingest import create_ingest_workflow
 
     base_app = FastAPI(title="Image Search")
 
