@@ -1,33 +1,13 @@
-"""Competitive Market Brief with Gemini 3.8 Flash.
-
-A research desk that turns an open-ended question about a company or product
-into a structured, source-backed brief.
-
-The pattern combines three things Gemini 3.8 Flash is well suited for:
-
-- Google Search grounding, so claims come from current pages rather than
-  training data
-- URL context, so the model reads the specific pages it finds
-- A Pydantic `output_schema`, so the brief lands as typed data you can store,
-  diff between runs, or feed into another agent
-
-The script requests one brief, then two more in parallel. Model calls and
-searches can incur charges. Review the sources before using the results.
-
-Run `uv pip install -U google-genai agno` to install dependencies.
-Export `GOOGLE_API_KEY` before running.
-"""
+"""Research one product or compare two companies with Gemini and Google Search."""
 
 import asyncio
-from typing import List, Literal, Optional
+from argparse import ArgumentParser
+from typing import Literal, Optional
 
 from agno.agent import Agent
 from agno.models.google import Gemini
+from agno.run.agent import RunOutput
 from pydantic import BaseModel, Field
-
-# ---------------------------------------------------------------------------
-# Output Schema
-# ---------------------------------------------------------------------------
 
 
 class Source(BaseModel):
@@ -60,14 +40,14 @@ class MarketBrief(BaseModel):
         description="The specific, dated evidence behind the momentum rating"
     )
 
-    recent_developments: List[str] = Field(
+    recent_developments: list[str] = Field(
         description="Notable events from the last few months, newest first"
     )
-    competitors: List[Competitor] = Field(
+    competitors: list[Competitor] = Field(
         description="Two to four competitors worth tracking"
     )
 
-    open_questions: List[str] = Field(
+    open_questions: list[str] = Field(
         description="What a researcher still needs to find out"
     )
     confidence: Literal["high", "medium", "low"] = Field(
@@ -78,42 +58,30 @@ class MarketBrief(BaseModel):
         default=None,
     )
 
-    sources: List[Source] = Field(description="Pages the brief drew from")
+    sources: list[Source] = Field(description="Pages the brief drew from")
 
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-# search=True gives the model Google Search grounding.
-# url_context=True lets it read the pages that search surfaces.
 market_analyst = Agent(
     name="Market Analyst",
     model=Gemini(id="gemini-3.8-flash", search=True, url_context=True),
     output_schema=MarketBrief,
     instructions="""\
-You are a market analyst. Produce briefs a product team can act on.
-
-## Method
-
-- Search before you answer. Never rely on what you remember about a company.
-- Read the pages you find rather than summarizing search snippets.
-- Prefer primary sources: company blogs, filings, release notes, docs.
-- Attach a date to every claim about momentum or recent developments.
-
-## Rules
-
-- If sourcing is thin or dated, say so in the caveat and lower the confidence.
-- Never invent a competitor, a funding round, or a launch to fill out the schema.
-- Keep positioning and edge/gap statements to one sentence each.
-- No emojis.\
+Search for dated evidence before assessing a company. Read the primary sources
+behind each search result, including filings, release notes and documentation.
+Date each claim about momentum and recent developments.
+Keep each comparison to one sentence. Never invent competitors or events.
+If evidence is thin or dated, lower your confidence and explain the limitation.
 """,
 )
 
 
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
+def checked_brief(run: RunOutput) -> MarketBrief:
+    run.raise_for_status()
+    if not isinstance(run.content, MarketBrief):
+        raise ValueError("Expected a market brief matching the schema.")
+    return run.content
+
+
 def print_brief(brief: MarketBrief) -> None:
     print(f"\n{brief.subject} - {brief.one_liner}")
     print(f"Momentum: {brief.momentum} ({brief.confidence} confidence)")
@@ -142,7 +110,7 @@ def print_brief(brief: MarketBrief) -> None:
         print(f"    {source.takeaway}")
 
 
-async def brief_watchlist(subjects: List[str]) -> List[MarketBrief]:
+async def brief_watchlist(subjects: list[str]) -> list[MarketBrief]:
     """Research a whole watchlist concurrently, reusing the one agent."""
     runs = await asyncio.gather(
         *(
@@ -150,20 +118,27 @@ async def brief_watchlist(subjects: List[str]) -> List[MarketBrief]:
             for subject in subjects
         )
     )
-    return [run.content for run in runs]
+    return [checked_brief(run) for run in runs]
 
 
 if __name__ == "__main__":
-    # --- Sync: a single brief ---
-    run = market_analyst.run(
-        "Write a market brief on the open-source AI agent framework Agno."
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--watchlist",
+        action="store_true",
+        help="Request two briefs in parallel instead of one.",
     )
-    print_brief(run.content)
+    args = parser.parse_args()
 
-    # --- Async: a watchlist, researched in parallel ---
-    watchlist = [
-        "the vector database company Qdrant",
-        "the observability company LangSmith",
-    ]
-    for brief in asyncio.run(brief_watchlist(watchlist)):
-        print_brief(brief)
+    if args.watchlist:
+        subjects = [
+            "the vector database company Qdrant",
+            "the observability company LangSmith",
+        ]
+        for brief in asyncio.run(brief_watchlist(subjects)):
+            print_brief(brief)
+    else:
+        run = market_analyst.run(
+            "Write a market brief on the open-source AI agent framework Agno."
+        )
+        print_brief(checked_brief(run))

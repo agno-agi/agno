@@ -1,5 +1,9 @@
 # TEST_LOG
 
+## 2026-12-28 · [structured_output.py](structured_output.py)
+
+**PASS** — Sent a JSON schema with reasoning disabled. Validated the movie and stopped on malformed content. A simulated HTTP 400 stopped each mode. Used intercepted SDK requests in development and demo. No live requests.
+
 ## Offline checks on 25 December 2026
 
 Imported each example below without credentials from an empty directory. Checked the provider requests and replies using intercepted SDK traffic in both development and demo environments. Network access was blocked. Live availability, billing and model output quality remain unverified.

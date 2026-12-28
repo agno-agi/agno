@@ -1,16 +1,7 @@
-"""
-Anthropic Advisor
-===============
-
-Cookbook example for `anthropic/advisor.py`.
-"""
+"""Give Sonnet access to an Opus advisor for a geology question."""
 
 from agno.agent import Agent
 from agno.models.anthropic import Claude
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
 
 agent = Agent(
     model=Claude(id="claude-sonnet-4-6", betas=["advisor-tool-2026-03-01"]),
@@ -23,10 +14,10 @@ agent = Agent(
     ],
 )
 
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Sync ---
-    agent.print_response("Explain how yosemite was underground at one point in time")
+    reply = agent.run(
+        "Explain how granite that formed underground came to stand above Yosemite Valley. "
+        "Ask the advisor to check the sequence of events before you answer."
+    )
+    reply.raise_for_status()
+    print(reply.content)

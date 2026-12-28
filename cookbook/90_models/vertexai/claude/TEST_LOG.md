@@ -1,5 +1,9 @@
 # TEST_LOG
 
+## 2026-12-28 · [betas.py](betas.py)
+
+**PASS** — Checked the Vertex project and model path. The context management beta appeared only in the default request. The control used `--without-beta`. A simulated HTTP 400 stopped each mode. Used intercepted SDK requests in development and demo. No live requests.
+
 ## Offline checks on 25 December 2026
 
 Imported each example below without credentials from an empty directory. Checked the provider requests and replies using intercepted SDK traffic in both development and demo environments. Network access was blocked. A placeholder access token replaced Google authentication. Live availability, billing and model output quality remain unverified.

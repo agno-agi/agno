@@ -238,8 +238,9 @@ python cookbook/90_models/google/gemini/gemini_3_8_flash.py
 
 ### 19. Run a market brief agent on Gemini 3.8 Flash
 
-Combines Google Search grounding, URL context, and a structured output schema
-to produce a source-backed competitive brief.
+Start with one brief about Agno. Check the dates behind the momentum rating and open the listed sources to verify the claims. The [market analyst](gemini_3_8_flash_market_brief.py) uses Google Search and URL context. Model requests and searches can incur charges.
+
+Add `--watchlist` to request two briefs concurrently, one about Qdrant and one about LangSmith. Compare their sources, confidence ratings and caveats.
 
 ```shell
 python cookbook/90_models/google/gemini/gemini_3_8_flash_market_brief.py

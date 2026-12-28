@@ -1,5 +1,9 @@
 # TEST_LOG
 
+## 2026-12-28 · [structured_output.py](structured_output.py)
+
+**PASS** — Sent low reasoning effort in both modes. Verified one request each for the default JSON schema and the optional JSON object. Both validated a movie and rejected malformed data. A simulated HTTP 400 stopped each mode. Used intercepted SDK requests in development and demo. No live requests.
+
 ## Offline checks on 25 December 2026
 
 Imported each example below without credentials from an empty directory. Checked the provider requests and replies using intercepted SDK traffic in both development and demo environments. Network access was blocked. The upload and file extraction responses were simulated. Live availability, billing and model output quality remain unverified.

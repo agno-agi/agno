@@ -58,7 +58,14 @@ thinking cannot be turned off on every model — Kimi K3 always reasons.
 
 ## Structured output
 
-Kimi returns structured data two ways, both driven by `output_schema`:
+Ask Kimi for a movie pitch about a missing subway map. Each command makes one request with low reasoning effort. Compare the six fields in the printed JSON, especially the character list and the ending.
+
+```bash
+python cookbook/90_models/moonshot/structured_output.py
+python cookbook/90_models/moonshot/structured_output.py --json-mode
+```
+
+Both modes use `output_schema`. The [example](structured_output.py) checks the parsed result before printing it.
 
 | Mode | Sent as | How to use it |
 |------|---------|---------------|

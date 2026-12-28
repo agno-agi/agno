@@ -45,7 +45,9 @@ Check the dates and cited sources. Web search can send queries to external provi
 python cookbook/90_models/heabsy/tool_use.py
 ```
 
-### 6. Run Agent that returns structured output
+### 6. Validate a movie pitch
+
+[structured_output.py](structured_output.py) asks Qwen for a mystery set in New York. Look for the six fields in the printed JSON, including the list of character names. Change the missing object in the prompt and compare the endings.
 
 ```shell
 python cookbook/90_models/heabsy/structured_output.py

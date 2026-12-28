@@ -148,3 +148,14 @@ model = Claude(
 - `"medium"` - Balanced approach with moderate savings
 - `"high"` - Default, high capability for complex reasoning
 - `"max"` - Absolute maximum capability (Opus 4.6 only)
+
+## Request a Claude beta on Vertex AI
+
+Check that your Vertex project and region support Claude Sonnet 4.6 and the beta you want to try. Each command makes a separate request.
+
+```bash
+python cookbook/90_models/vertexai/claude/betas.py
+python cookbook/90_models/vertexai/claude/betas.py --without-beta
+```
+
+Check the list of requested betas above the hike recommendation. [betas.py](betas.py) asks for the context management beta by default. The list shows what the client requested. A short prompt alone does not demonstrate a context edit. To see how edits are configured, see the [Anthropic example](../../anthropic/betas.py).

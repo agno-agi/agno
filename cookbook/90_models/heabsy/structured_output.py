@@ -1,52 +1,26 @@
-"""
-Heabsy Structured Output
-========================
-
-Cookbook example for `heabsy/structured_output.py`.
-"""
-
-from typing import List
+"""Turn a New York mystery into a typed movie pitch with Heabsy."""
 
 from agno.agent import Agent
 from agno.models.heabsy import Heabsy
-from agno.run.agent import RunOutput
 from pydantic import BaseModel, Field
-from rich.pretty import pprint
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
 
 
 class MovieScript(BaseModel):
-    name: str = Field(..., description="Give a name to this movie")
-    setting: str = Field(
-        ..., description="Provide a nice setting for a blockbuster movie."
-    )
-    ending: str = Field(
-        ...,
-        description="Ending of the movie. If not available, provide a happy ending.",
-    )
-    genre: str = Field(
-        ...,
-        description="Genre of the movie. If not available, select action, thriller or romantic comedy.",
-    )
-    characters: List[str] = Field(..., description="Name of characters for this movie.")
-    storyline: str = Field(
-        ..., description="3 sentence storyline for the movie. Make it exciting!"
-    )
+    name: str = Field(description="Movie title")
+    setting: str = Field(description="A specific location in the requested city")
+    genre: str
+    characters: list[str] = Field(description="Names of the main characters")
+    storyline: str = Field(description="The plot in three sentences")
+    ending: str = Field(description="How the mystery is solved")
 
 
-# Agent that returns a structured output
-structured_output_agent = Agent(
-    model=Heabsy(id="qwen38"),
-    description="You write movie scripts.",
-    output_schema=MovieScript,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    structured_output_response: RunOutput = structured_output_agent.run("New York")
-    pprint(structured_output_response.content)
+    agent = Agent(
+        model=Heabsy(id="qwen38"),
+        output_schema=MovieScript,
+    )
+    run = agent.run("Pitch a mystery set in New York about a missing subway map.")
+    run.raise_for_status()
+    if not isinstance(run.content, MovieScript):
+        raise ValueError("Expected a movie pitch matching the schema.")
+    print(run.content.model_dump_json(indent=2))

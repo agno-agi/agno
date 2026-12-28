@@ -46,6 +46,16 @@ python cookbook/90_models/anthropic/structured_output.py
 python cookbook/90_models/anthropic/structured_output_stream.py
 ```
 
+## Ask a second model to check an explanation
+
+In [advisor.py](advisor.py), Sonnet can consult Opus before explaining how Yosemite’s granite formed. Check that your project has access to both models and the advisor beta. An advisor call can incur additional charges.
+
+```bash
+python cookbook/90_models/anthropic/advisor.py
+```
+
+Look for the sequence from cooling underground to exposure at the surface. The text alone does not establish whether Sonnet used the advisor.
+
 ## Try a beta or a hosted skill
 
 [betas.py](betas.py) pairs the context editing header with a configuration and

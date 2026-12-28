@@ -38,6 +38,8 @@ accept `low`, `high`, and `max`.
 
 ## Structured output
 
+Run the [movie pitch example](structured_output.py) and look for six fields in the printed JSON. The agent asks for a mystery about a missing subway map. Try a different location and check the setting and ending.
+
 `output_schema` uses Sarvam's native `json_schema` support. Verified behavior:
 
 - `sarvam-105b`: use `reasoning_effort="none"`. With the default reasoning, a

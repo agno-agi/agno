@@ -1,5 +1,9 @@
 # TEST_LOG
 
+## 2026-12-28 · [advisor.py](advisor.py)
+
+**PASS** — Verified the advisor beta header and the Opus advisor definition on a Sonnet request. The fixture supplied a final answer without invoking an advisor. A simulated HTTP 400 stopped each mode. Used intercepted SDK requests in development and demo. No live requests.
+
 ## Offline checks on 25 December 2026
 
 Imported each example below without credentials from an empty directory. Checked the provider requests and replies using intercepted SDK traffic in both development and demo environments. Network access was blocked. No hosted tool executed. Live availability, billing and model output quality remain unverified.
