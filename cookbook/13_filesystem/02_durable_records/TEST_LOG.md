@@ -1,14 +1,38 @@
-# Test Log - 02_durable_records
+# FileSystem tests · 02_durable_records
+
+## 28 December 2026 · Offline execution
+
+Both development and demo interpreters used isolated stores. Scripted model responses exercised the real file tools.
+
+### radar_news_delta.py
+
+**Status:** PASS
+
+**Description:** Ran `python cookbook/13_filesystem/02_durable_records/radar_news_delta.py` offline.
+
+**Result:** The second day added two new stories. All five IDs were present across the two partitions.
+
+---
+
+### triage_tickets.py
+
+**Status:** PASS
+
+**Description:** Ran `python cookbook/13_filesystem/02_durable_records/triage_tickets.py` offline.
+
+**Result:** The second check found the previous tickets and flagged TICKET-103. The log held three distinct IDs.
+
+---
 
 ## 25 December 2026 · Local execution
 
 Development and demo interpreters ran these examples in isolated directories. Model and external service responses were simulated. No live provider behavior was tested.
 
-### basic.py
+### triage_tickets.py
 
 **Status:** PASS (offline)
 
-**Description:** Run `python cookbook/13_filesystem/02_durable_records/basic.py` from the repository root.
+**Description:** Run `python cookbook/13_filesystem/02_durable_records/triage_tickets.py` from the repository root.
 
 **Result:** Two overlapping batches left all three IDs in the log once. The second check reported TICKET-103 as missing.
 
@@ -34,11 +58,11 @@ Entries quote tool calls and printed state. Model prose varies run to run and is
 folder now pass `fs.instructions()` in their own instructions list. Re-tested against
 `gpt-5.5` (OpenAIResponses), agno 2.8.2 source tree, branch fix/filesystem-explicit-instructions.
 
-**basic.py - PASS.** Pass 1 called `check_lines(lines=['TICKET-101', 'TICKET-102'], directory=seen)` on the empty store and appended both to `seen/2026-07-24.md`. Pass 2 called `check_lines` on all three ids and appended only `TICKET-103` with `unique=True`. Final log printed exactly `TICKET-101 / TICKET-102 / TICKET-103`, so the check-before-act protocol still lands from the composed block.
+**triage_tickets.py - PASS.** Pass 1 called `check_lines(lines=['TICKET-101', 'TICKET-102'], directory=seen)` on the empty store and appended both to `seen/2026-07-24.md`. Pass 2 called `check_lines` on all three ids and appended only `TICKET-103` with `unique=True`. Final log printed exactly `TICKET-101 / TICKET-102 / TICKET-103`, so the check-before-act protocol still lands from the composed block.
 
 ---
 
-### basic.py
+### triage_tickets.py
 
 **Status:** PASS
 

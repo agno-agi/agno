@@ -1240,7 +1240,7 @@
     "cookbook/99_docs/agent_os/company_os/manager_app.py"
   ],
   "filesystem/overview": [
-    "cookbook/13_filesystem/01_getting_started/basic.py"
+    "cookbook/13_filesystem/01_getting_started/remember_decision.py"
   ],
   "guardrails/included/openai-moderation": [
     "cookbook/02_agents/07_guardrails/openai_moderation.py",

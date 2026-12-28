@@ -1,4 +1,28 @@
-# Test Log - 05_operations
+# FileSystem tests · 05_operations
+
+## 28 December 2026 · Offline execution
+
+Both development and demo interpreters used isolated stores.
+
+### inspect_files.py
+
+**Status:** PASS
+
+**Description:** Ran `python cookbook/13_filesystem/05_operations/inspect_files.py` offline.
+
+**Result:** The check found a seeded ID and identified the new story as missing.
+
+---
+
+### quota_recovery.py
+
+**Status:** PASS
+
+**Description:** Ran `python cookbook/13_filesystem/05_operations/quota_recovery.py` offline.
+
+**Result:** The example retired the expired July 22 partition and the retry succeeded.
+
+---
 
 ## 25 December 2026 · Local execution
 

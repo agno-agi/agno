@@ -1,14 +1,48 @@
-# Test Log - 04_namespaces
+# FileSystem tests · 04_namespaces
+
+## 28 December 2026 · Offline execution
+
+Both development and demo interpreters used isolated stores. Scripted model responses exercised the real file tools.
+
+### custom_factory.py
+
+**Status:** PASS
+
+**Description:** Ran `python cookbook/13_filesystem/04_namespaces/custom_factory.py` offline.
+
+**Result:** The factory separated the two tiers and rejected missing or blank user IDs.
+
+---
+
+### shared_namespace.py
+
+**Status:** PASS
+
+**Description:** Ran `python cookbook/13_filesystem/04_namespaces/shared_namespace.py` offline.
+
+**Result:** The reader saw both decision entries. Its registered tools excluded append, write and delete.
+
+---
+
+### user_work_logs.py
+
+**Status:** PASS
+
+**Description:** Ran `python cookbook/13_filesystem/04_namespaces/user_work_logs.py` offline.
+
+**Result:** Alice and Bob had separate logs. A missing user ID gave a tool error and the IDs Alice and alice remained distinct.
+
+---
 
 ## 25 December 2026 · Local execution
 
 Development and demo interpreters ran these examples in isolated directories. Model and external service responses were simulated. No live provider behavior was tested.
 
-### basic.py
+### user_work_logs.py
 
 **Status:** PASS (offline)
 
-**Description:** Run `python cookbook/13_filesystem/04_namespaces/basic.py` from the repository root.
+**Description:** Run `python cookbook/13_filesystem/04_namespaces/user_work_logs.py` from the repository root.
 
 **Result:** Alice and Bob saw different logs. The anonymous read returned a missing identity error. A separate case-sensitive read and write kept Alice distinct from alice.
 
@@ -49,7 +83,7 @@ folder now passes `fs.instructions()` in its own instructions list. Re-tested ag
 
 ---
 
-### basic.py
+### user_work_logs.py
 
 **Status:** PASS
 

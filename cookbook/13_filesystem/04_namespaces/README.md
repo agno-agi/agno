@@ -1,30 +1,22 @@
-# Namespaces
+# Choose who can access a file
 
-Give each user a separate set of files or let two agents work from a shared log. The examples all use one database per script.
+Each example uses one database. The namespace determines which files the agent
+can see. Bind `user_id` to the authenticated user in a deployed application.
 
-Literal namespace segments are lowercased. The `{user_id}` placeholder preserves case when bound to a trusted ID, so `Alice` and `alice` get distinct files. The custom factory chooses a tier and leaves that placeholder in the namespace for the framework to resolve. Use an authenticated identity for the run in a deployed app.
+- [user_work_logs.py](user_work_logs.py) uses `assistant/{user_id}` to separate Alice and Bob's files. Try reading without a user ID and look for the tool error.
+- [custom_factory.py](custom_factory.py) chooses a support tier from the run context. Add Carol to `VIP_USERS` and switch the final lookup to the VIP namespace.
+- [shared_namespace.py](shared_namespace.py) shares a decision log. The reader uses both `tools(read_only=True)` and `instructions(read_only=True)`.
 
-## Files
-
-- `basic.py`: the declarative common case, `namespace="assistant/{user_id}"`. One agent serves alice and bob with fully isolated files, and an anonymous run fails closed instead of collapsing into a shared store.
-- `custom_factory.py`: the escape hatch for arbitrary policy. A callable tool factory builds the FileSystem from `run_context`, and here VIP users get their own tier of namespaces.
-- `shared_namespace.py`: two agents share files by attaching the same namespace name. The producer writes, and the consumer attaches with `tools(read_only=True)` plus `instructions(read_only=True)`, which gives it three read tools and no way to write.
-
-## When to use
-
-- Any user-facing agent that keeps working state. Use a template or enable `user_scoped=True` to partition a static namespace by user.
-- Role- or tenant-based scoping beyond a single placeholder: `custom_factory.py`.
-- One agent producing records that another agent consults: `shared_namespace.py`.
-- For the single-tenant basics first, see [`01_getting_started/`](../01_getting_started/). To inspect any of these namespaces from a script, see [`05_operations/`](../05_operations/).
+Literal namespace segments are lowercased. The `{user_id}` placeholder retains
+case, so `Alice` and `alice` get distinct files. For a static namespace, you
+can also use `user_scoped=True` to partition files by user.
 
 ## Run
 
-From the repository root, install `agno`, `openai` and `sqlalchemy` and set `OPENAI_API_KEY`. Agent runs send sample content to OpenAI and can incur charges. The files remain under `tmp/` for inspection.
+Install `agno`, `openai` and `sqlalchemy`, set `OPENAI_API_KEY` and run from the repository root. The examples send sample data to OpenAI and can incur charges. Look under `tmp/` for the SQLite files.
 
 ```bash
-python cookbook/13_filesystem/04_namespaces/basic.py
+python cookbook/13_filesystem/04_namespaces/user_work_logs.py
 python cookbook/13_filesystem/04_namespaces/custom_factory.py
 python cookbook/13_filesystem/04_namespaces/shared_namespace.py
 ```
-
-Add carol to `VIP_USERS` and use the VIP namespace when reading her case back.
