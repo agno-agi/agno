@@ -1,5 +1,20 @@
 # Public documentation pages
 
+## Normalize one page locally
+
+Run this from the repository root in an active virtual environment. The
+default command transforms a sample in memory without a database or model key.
+
+```bash
+uv pip install -e libs/agno
+python cookbook/05_agent_os/27_public_pages/documentation_markdown.py
+```
+
+Compare the heading with the HTML code block. The heading reads
+`Research & development`, while the code keeps the literal `&amp;`.
+The [sync example](#documentation-markdown) applies the same transform to
+a documentation site and makes paid embedding requests.
+
 ## Try the local servers
 
 From the Agno repository root, activate the demo environment. Run one server
@@ -479,18 +494,21 @@ alternatives remain application-owned.
 
 `DocumentationMarkdown` imports from `agno.knowledge.page` and is a callable for
 `Knowledge.sync_pages(..., transform=...)` and `async_sync_pages`. Its default
-`markdown` profile returns text verbatim. `documentation_markdown.py` defaults to
-the `check` mode, which validates configuration without IO:
+`markdown` profile returns text verbatim. The [local example](#normalize-one-page-locally)
+uses the `fumadocs` profile. To apply it to a live site, start a disposable
+pgvector database using `./cookbook/scripts/run_pgvector.sh` and set
+`OPENAI_API_KEY`. This command writes to the local `ai` database and can
+incur charges for every page it discovers.
 
 ```sh
-.venvs/demo/bin/python cookbook/05_agent_os/27_public_pages/documentation_markdown.py
-.venvs/demo/bin/python cookbook/05_agent_os/27_public_pages/documentation_markdown.py sync
+uv pip install -e 'libs/agno[postgres,pgvector]' openai
+python cookbook/05_agent_os/27_public_pages/documentation_markdown.py sync
 ```
 
-`sync` needs only `./cookbook/scripts/run_pgvector.sh` and `OPENAI_API_KEY`; it
-uses the same `ai` database as the other cookbooks. It publishes every page the
-index discovers through the transform, prints one stored page, and embeds each
-chunk. Nested indexes (`/_llms/...` or `.../llms.txt`) are followed breadth-first,
+The script prints the sync report. On success it also prints part of a stored
+page and its chunk count. It exits early if the sync is incomplete.
+
+Nested indexes (`/_llms/...` or `.../llms.txt`) are followed breadth-first,
 so each is reached at its shallowest depth. Index links to files that cannot be
 pages (OpenAPI specs, data, media, archives such as `.json`, `.yaml`, `.png`) are
 skipped wherever they point. `incomplete_discovery` in the report means nested

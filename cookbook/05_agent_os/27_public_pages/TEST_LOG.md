@@ -1,5 +1,9 @@
 # Public pages test log
 
+## 28 December 2026 · Offline Markdown and page lifecycle
+
+**PASS** Ran documentation_markdown.py and full_page.py --normalize with optional storage and embedding imports blocked. Prose entities decoded while fenced code stayed literal. Simulated completed, unchanged and partial sync reports. Partial sync stopped before page listing. Also checked public_pages.py partial refusal, migration dry run, progress client failures, typed tool configuration, local routes, origins, feedback, team and MCP setup with fixtures in both environments. No live website, embedding requests, PostgreSQL or control plane.
+
 ### public_feedback.py
 
 **Status:** PASS
