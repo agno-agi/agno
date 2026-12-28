@@ -8,6 +8,7 @@ from agno.db.sqlite import SqliteDb
 from agno.os import AgentOS, MCPConfig
 from agno.team import Team
 from agno.tools import tool
+from agno.workflow import Step, Workflow
 from fastapi import FastAPI
 
 
@@ -54,12 +55,28 @@ Delegate once to the Report Writer. Let its tool ask for approval.
 Relay the report and the simulated publication decision.""",
     )
 
+    author = Agent(
+        id="report-author",
+        name="Report Author",
+        model="openai:gpt-6.1-terra",
+        tools=[publish_report],
+        tool_call_limit=1,
+        instructions=instructions,
+    )
+    report_workflow = Workflow(
+        id="report-workflow",
+        name="Report Workflow",
+        db=db,
+        steps=[Step(name="write_report", agent=author)],
+    )
+
     agent_os = AgentOS(
         telemetry=False,
         id="mcp-tasks-os",
         db=db,
         agents=[reporter],
         teams=[team],
+        workflows=[report_workflow],
         mcp=MCPConfig(default_tools=True, enable_tasks=True),
     )
     return agent_os.get_app()
