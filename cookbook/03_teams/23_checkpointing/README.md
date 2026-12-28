@@ -23,17 +23,15 @@ Look for `tracking` in both the saved `RUNNING` row and the resumed `COMPLETED` 
 
 ## Recover a question after an outage
 
-Install `openai` and `sqlalchemy` and set `OPENAI_API_KEY` for GPT-6.1 Terra. Run `python cookbook/03_teams/23_checkpointing/tool_error_persistence.py` from the repository root. The departure board raises an error on purpose. Look for the saved tool error and the team leader’s advice. The team has no members so you can follow the leader’s own tool call. If the model skips the lookup, the script says so.
+With the same setup, run [the departure board example](tool_error_persistence.py).
+
+```bash
+python cookbook/03_teams/23_checkpointing/tool_error_persistence.py
+```
+
+The departure board raises an error on purpose. Look for the saved tool error and the team leader’s advice. The team has no members so you can follow the leader’s own tool call. If the model skips the lookup, the script says so.
 
 The next question goes to a simulated unavailable model. That call stays local and leaves your credentials alone. The initial inquiry and the retry use OpenAI and can incur charges. Compare the interrupted and resumed run IDs. The second session should contain one completed run in `tmp/team_departures.db`.
-
-## Examples
-
-| Example | What it shows |
-|---|---|
-| [`crash_recovery.py`](./crash_recovery.py) | Let a child exit after a delegation, then recover the running checkpoint in the parent. |
-| [`tool_error_persistence.py`](./tool_error_persistence.py) | Read a failed departure lookup from SQLite and resume a separate run after a simulated model outage. |
-| [`checkpoint_endpoints.py`](./checkpoint_endpoints.py) | The two GET endpoints — `/checkpoints` (timeline) and `/checkpoints/{message_index}` (snapshot) — and feeding a returned index back into `/continue`. |
 
 ## Checkpoint policies (`Team(checkpoint=...)`)
 
@@ -41,19 +39,16 @@ The next question goes to a simulated unavailable model. That call stays local a
 - `"tool-batch"` — write after each team-level tool batch. Enables crash recovery.
 - `"tools"` — currently raises `NotImplementedError`.
 
-## Running
-
-Run the two remaining examples from the repository root. Model calls require
-`OPENAI_API_KEY` and can incur charges. The third example starts a server.
-
-```bash
-.venvs/demo/bin/python cookbook/03_teams/23_checkpointing/tool_error_persistence.py
-.venvs/demo/bin/python cookbook/03_teams/23_checkpointing/checkpoint_endpoints.py
-```
-
 ## Inspect and continue a run
 
-Start `checkpoint_endpoints.py` with `OPENAI_API_KEY` set. The server listens
+Start [the local server](checkpoint_endpoints.py) with `OPENAI_API_KEY` set in the same environment.
+
+```bash
+uv pip install -e "libs/agno[os]" openai sqlalchemy
+python cookbook/03_teams/23_checkpointing/checkpoint_endpoints.py
+```
+
+The server listens
 on `127.0.0.1:7777` and keeps runs in `tmp/team_checkpoint_endpoints.db`.
 The sample population figures are illustrative. Creating and continuing runs
 can incur model charges, including calls by the delegated agent. In another

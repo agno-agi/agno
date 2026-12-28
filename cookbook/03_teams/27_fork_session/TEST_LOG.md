@@ -1,5 +1,9 @@
 # Team Fork Session — Test Log
 
+## 28 December 2026 · Trace session copies
+
+**PASS** Verified the original and both descendant sessions with temporary SQLite and scripted replies in both interpreters.
+
 ## 27 December 2026 · Offline replay
 
 **PASS** · [fork_session.py](fork_session.py) passed offline checks.

@@ -4,12 +4,13 @@ A member can return a long answer to a team leader. With `offload_tool_results=T
 
 ## Run the examples
 
-Use the demo environment from the repository root and set `OPENAI_API_KEY`. The model calls can incur charges. The examples generate their own data and use an in-memory SQLite database that lasts for one run.
+Use an activated environment from the repository root and set `OPENAI_API_KEY`. The model calls can incur charges. The examples generate their own data and use an in-memory SQLite database that lasts for one run.
 
 ```bash
-.venvs/demo/bin/python cookbook/03_teams/28_result_offloading/offload_member_results.py
-.venvs/demo/bin/python cookbook/03_teams/28_result_offloading/handing_a_result_to_a_member.py
-.venvs/demo/bin/python cookbook/03_teams/28_result_offloading/member_store_settings.py
+uv pip install -e libs/agno openai sqlalchemy
+python cookbook/03_teams/28_result_offloading/offload_member_results.py
+python cookbook/03_teams/28_result_offloading/handing_a_result_to_a_member.py
+python cookbook/03_teams/28_result_offloading/member_store_settings.py
 ```
 
 - [Compare a short answer and a full inventory in the team leader’s messages](offload_member_results.py). Find event 01180 in the first answer. For the second request compare the leader's preview with the entire inventory returned to the caller. Component 1133 belongs to team-8.

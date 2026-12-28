@@ -1,5 +1,9 @@
 # Test Log
 
+## 28 December 2026 · Read stored reports
+
+**PASS** All three examples passed in both interpreters. Checked inventory, report handoff and the difference between the default preview, two lines and full text. Used real local storage and scripted model replies.
+
 ### offload_member_results.py · 24 December 2026
 
 **Status:** PASS (offline)

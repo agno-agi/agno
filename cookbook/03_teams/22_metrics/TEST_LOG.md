@@ -1,5 +1,9 @@
 # Test log
 
+## 28 December 2026 · Account for each turn
+
+**PASS** The two session totals were 33 and 66 with scripted usage. Both interpreters passed with in-memory SQLite, a missing URL and the PostgreSQL option using a SQLite substitute. Verified different session IDs and the configured table. Also checked leader, tool, stream, evaluation and nested member usage. No live providers or PostgreSQL.
+
 ## 27 December 2026 · Offline replay
 
 **PASS** · All 6 scripts in this section passed offline checks.

@@ -174,3 +174,12 @@ def test_empty_media_stops_before_request(
         runpy.run_path(str(path), run_name="__main__")
     assert error.value.code == 2
     assert "nonempty" in capsys.readouterr().err
+
+
+def test_session_metrics_requires_url_only_for_postgres(monkeypatch):
+    path = TEAMS / "22_metrics/team_session_metrics.py"
+    monkeypatch.delenv("COOKBOOK_DB_URL", raising=False)
+    monkeypatch.setitem(sys.modules, "agno.db.postgres", None)
+    monkeypatch.setattr(sys, "argv", [str(path), "--postgres"])
+    with pytest.raises(SystemExit, match="COOKBOOK_DB_URL"):
+        runpy.run_path(str(path), run_name="__main__")

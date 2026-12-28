@@ -1,5 +1,9 @@
 # Team Time Travel — Test Log
 
+## 28 December 2026 · Revisit earlier messages
+
+**PASS** Replayed continue_from.py and fork_run.py against local storage in both interpreters. Checked run lineage with scripted replies.
+
 ## 27 December 2026 · Offline replay
 
 **PASS** · All 2 scripts in this section passed offline checks.

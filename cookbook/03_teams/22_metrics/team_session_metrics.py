@@ -1,27 +1,39 @@
-"""Compare the token counts for two runs with their PostgreSQL session total."""
+"""Compare the token counts for two runs with their running session total."""
 
+from argparse import ArgumentParser
 from contextlib import closing
 from os import getenv
 from uuid import uuid4
 
 from agno.agent import Agent
+from agno.db.base import BaseDb
+from agno.db.sqlite import SqliteDb
 from agno.team import Team
 
 if __name__ == "__main__":
-    from agno.db.postgres import PostgresDb
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--postgres", action="store_true", help="Save the session to COOKBOOK_DB_URL."
+    )
+    args = parser.parse_args()
 
-    db_url = getenv("COOKBOOK_DB_URL")
-    if not db_url:
-        raise SystemExit("Set COOKBOOK_DB_URL to a disposable PostgreSQL database.")
+    db: BaseDb
+    if args.postgres:
+        db_url = getenv("COOKBOOK_DB_URL")
+        if not db_url:
+            raise SystemExit("Set COOKBOOK_DB_URL to a disposable PostgreSQL database.")
+        from agno.db.postgres import PostgresDb
+
+        db = PostgresDb(db_url=db_url, session_table="team_metrics_sessions")
+    else:
+        db = SqliteDb(db_url="sqlite:///:memory:")
 
     assistant = Agent(
         name="Guide",
         role="Answer geography questions in one sentence.",
         model="openai:gpt-6.1-terra",
     )
-    with closing(
-        PostgresDb(db_url=db_url, session_table="team_metrics_sessions")
-    ) as db:
+    with closing(db):
         session_id = f"capitals-{uuid4().hex}"
         team = Team(
             model="openai:gpt-6.1-terra",

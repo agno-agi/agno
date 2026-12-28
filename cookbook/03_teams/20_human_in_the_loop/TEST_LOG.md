@@ -1,5 +1,9 @@
 # Test log
 
+## 28 December 2026 · Pause and resume
+
+**PASS** Replayed member and leader approvals and declines, paired requests, direct answers, external results and missing input in both interpreters. Used scripted replies and local tools. No external actions.
+
 ## 27 December 2026 · Offline replay
 
 **PASS** · All 14 scripts in this section passed offline checks.

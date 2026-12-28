@@ -1,5 +1,9 @@
 # Test log
 
+## 28 December 2026 · State across turns
+
+**PASS** All five scripts passed in both interpreters with local storage and scripted replies. Checked separate users, replacement of a shopping list with a pickup time, shared answers and nested list edits.
+
 ## 27 December 2026 · Offline replay
 
 **PASS** · All 5 scripts in this section passed offline checks.

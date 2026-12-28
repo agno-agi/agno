@@ -24,12 +24,6 @@ python cookbook/03_teams/21_state/nested_shared_state.py
 
 ## Keep a shared shopping list
 
-Run from the Agno repository root in an activated environment with `OPENAI_API_KEY` set. Each script below can make multiple paid model requests. Use sample data. Any session data here lasts only for the current process.
-
-```bash
-uv pip install -e libs/agno openai
-```
-
 [agentic_session_state.py](agentic_session_state.py) · Track shopping list changes across two requests in one team session. After picking up eggs, look for milk and bread in the saved list. Add another item to the first request and run again.
 
 ```bash

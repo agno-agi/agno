@@ -1,5 +1,9 @@
 # Remote team member test log
 
+## 28 December 2026 · Delegate over loopback
+
+**PASS** Checked the remote member and local summarizer, direct responses and an unavailable service in both interpreters. Used loopback traffic and scripted replies.
+
 ## 27 December 2026 · Local checks
 
 Temporary data and scripted model responses. No live provider calls.

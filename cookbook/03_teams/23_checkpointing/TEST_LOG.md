@@ -1,5 +1,9 @@
 # Team Checkpointing & Crash Recovery — Test Log
 
+## 28 December 2026 · Recover saved work
+
+**PASS** Verified recovery after a local worker exit, a saved tool error and a scripted model outage. The in-process API returned a timeline and snapshot. Continuing an earlier checkpoint left the source timeline intact. Used temporary SQLite and scripted responses.
+
 ## 27 December 2026 · Local checks
 
 Temporary data and scripted model responses. No live provider calls.
