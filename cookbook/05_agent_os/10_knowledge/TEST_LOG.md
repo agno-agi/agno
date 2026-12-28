@@ -1,5 +1,9 @@
 # Test Log: 10_knowledge
 
+## 28 December 2026 · Search an uploaded workshop note
+
+**PASS** Both interpreters ran the server and search client with temporary Chroma and SQLite data and scripted embeddings. The client found the Cedar room and requested cleanup. Checked both loopback and in-process requests. No remote embedding service.
+
 Tested on 2026-07-24 against Phase 3 base commit
 `74c0bfb1499c2636aa7c3f1ccd8935ceeb824b4b`.
 

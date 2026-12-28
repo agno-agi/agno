@@ -36,9 +36,9 @@ def app() -> FastAPI:
         knowledge=knowledge,
         search_knowledge=True,
         instructions="""\
-    Search the knowledge base before answering questions about stored content.
-    Quote the relevant passage and keep the answer brief.
-    """,
+Search the knowledge base before answering questions about stored content.
+Quote the relevant passage and keep the answer brief.
+""",
     )
 
     agent_os = AgentOS(

@@ -89,7 +89,7 @@ Stop a server with Ctrl+C before starting another on the same port.
 | `08_os_config` | `OPENAI_API_KEY` for agent runs | Python or YAML configuration on port 7777 |
 | `09_serving_workflows` | No key for the input form. `OPENAI_API_KEY` for model calls. | Local workflow server on port 7777 |
 | `10_knowledge` | `OPENAI_API_KEY` | Local SQLite and Chroma |
-| `11_learnings` | `OPENAI_API_KEY` | Local SQLite |
+| `11_learnings` | No key for `--manual`. `OPENAI_API_KEY` for the agent. | Local SQLite |
 | `12_scheduler` | `OPENAI_API_KEY` | `agno[scheduler]` and `./cookbook/scripts/run_pgvector.sh` |
 | `13_observability` | `OPENAI_API_KEY` | Local SQLite and OpenTelemetry. The split trace store also needs a development ClickHouse instance. |
 | `14_mcp` | `OPENAI_API_KEY`; `OS_SECURITY_KEY` for PAT security; provider values for AuthKit OAuth | Local SQLite and an MCP client |

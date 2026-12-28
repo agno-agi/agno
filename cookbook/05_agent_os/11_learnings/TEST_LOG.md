@@ -1,5 +1,9 @@
 # Test Log: 11_learnings
 
+## 28 December 2026 · Edit one profile locally
+
+**PASS** Both interpreters ran the manual walkthrough twice without a model key. Verified the name and numbered preference, then checked cleanup. A regression test confirmed an existing user’s profile survived. Scripted agent runs covered saved profiles and memories, no saved record and a failed request. No live models.
+
 Tested on 2026-07-24 against Phase 3 base commit
 `74c0bfb1499c2636aa7c3f1ccd8935ceeb824b4b`.
 

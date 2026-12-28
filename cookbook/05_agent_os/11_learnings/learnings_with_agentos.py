@@ -30,9 +30,9 @@ def app() -> FastAPI:
         db=db,
         learning=learning,
         instructions="""\
-    Use saved preferences when they are relevant.
-    Keep your answer short and tell the user what you understood.
-    """,
+Use saved preferences when they are relevant.
+Keep your answer short and tell the user what you understood.
+""",
     )
 
     agent_os = AgentOS(
