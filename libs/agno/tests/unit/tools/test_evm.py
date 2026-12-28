@@ -20,6 +20,7 @@ def mock_web3_client():
     mock_client.eth = Mock()
     mock_client.eth.get_block = Mock(return_value={"baseFeePerGas": 20000000000})  # 20 gwei
     mock_client.eth.get_transaction_count = Mock(return_value=5)
+    mock_client.eth.estimate_gas = Mock(return_value=21000)
     mock_client.eth.chain_id = 11155111  # Sepolia testnet
     mock_client.eth.get_balance = Mock(return_value=1000000000000000000)  # 1 ETH in wei
     mock_client.eth.send_raw_transaction = Mock(return_value=b"0x1234567890abcdef")
@@ -291,6 +292,29 @@ class TestTransactionParameters:
         assert call_args["chainId"] == 11155111
         assert "maxFeePerGas" in call_args
         assert "maxPriorityFeePerGas" in call_args
+
+    def test_transaction_gas_is_estimated(self, mock_web3_constructor, mock_web3_client):
+        """Test that the gas limit comes from eth.estimate_gas for the transfer."""
+        mock_web3_class, mock_http_provider = mock_web3_constructor
+        mock_web3_client.eth.estimate_gas = Mock(return_value=27674)
+        mock_web3_class.return_value = mock_web3_client
+
+        tools = EvmTools(
+            private_key="0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
+            rpc_url="https://0xrpc.io/sep",
+        )
+
+        tools.send_transaction(to_address="0x3Dfc53E3C77bb4e30Ce333Be1a66Ce62558bE395", amount_in_wei=1000000000000000)
+
+        mock_web3_client.eth.estimate_gas.assert_called_once_with(
+            {
+                "from": "0x742d35Cc6634C0532925a3b8D2A7E1234567890A",
+                "to": "0x3Dfc53E3C77bb4e30Ce333Be1a66Ce62558bE395",
+                "value": 1000000000000000,
+            }
+        )
+        call_args = mock_web3_client.eth.account.sign_transaction.call_args[0][0]
+        assert call_args["gas"] == 27674
 
 
 class TestToolkitIntegration:

@@ -98,12 +98,20 @@ class EvmTools(Toolkit):
             max_priority_fee_per_gas = self.get_max_priority_fee_per_gas()
             max_fee_per_gas = self.get_max_fee_per_gas(max_priority_fee_per_gas)
 
+            gas = self.web3_client.eth.estimate_gas(
+                {
+                    "from": self.account.address,
+                    "to": to_address,
+                    "value": amount_in_wei,
+                }
+            )
+
             transaction_params: "TxParams" = {
                 "from": self.account.address,
                 "to": to_address,
                 "value": amount_in_wei,  # type: ignore[typeddict-item]
                 "nonce": self.web3_client.eth.get_transaction_count(self.account.address),
-                "gas": 21000,
+                "gas": gas,
                 "maxFeePerGas": max_fee_per_gas,  # type: ignore[typeddict-item]
                 "maxPriorityFeePerGas": max_priority_fee_per_gas,  # type: ignore[typeddict-item]
                 "chainId": self.web3_client.eth.chain_id,
