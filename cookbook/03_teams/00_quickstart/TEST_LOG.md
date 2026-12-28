@@ -233,21 +233,21 @@ The development and demo environments both used isolated temporary directories a
 
 **Description:** Cookbook execution attempt
 
-**Result:** DEBUG *********** Team ID: multi-lingual-q-and-a-team ************              
-DEBUG  Session ID: conversation_f43eb21b-84cb-49e7-90fb-56595df594e6            
-DEBUG Creating new TeamSession:                                                 
-      conversation_f43eb21b-84cb-49e7-90fb-56595df594e6                         
-DEBUG *** Team Run Start: b1bbdea8-d5cc-4434-9717-7adc882fa687 ***              
-DEBUG Processing tools for model                                                
-DEBUG Added tool delegate_task_to_member                                        
-DEBUG --------------- OpenAI Response Stream Start ---------------              
-DEBUG ---------------------- Model: gpt-5.2 ----------------------              
-DEBUG ========================== system ==========================              
-DEBUG You coordinate a team of specialized AI agents to fulfill the user's      
+**Result:** DEBUG *********** Team ID: multi-lingual-q-and-a-team ************
+DEBUG  Session ID: conversation_f43eb21b-84cb-49e7-90fb-56595df594e6
+DEBUG Creating new TeamSession:
+      conversation_f43eb21b-84cb-49e7-90fb-56595df594e6
+DEBUG *** Team Run Start: b1bbdea8-d5cc-4434-9717-7adc882fa687 ***
+DEBUG Processing tools for model
+DEBUG Added tool delegate_task_to_member
+DEBUG --------------- OpenAI Response Stream Start ---------------
+DEBUG ---------------------- Model: gpt-5.2 ----------------------
+DEBUG ========================== system ==========================
+DEBUG You coordinate a team of specialized AI agents to fulfill the user's
       request. Delegate to members when their expertise or tools are needed. For
-      straightforward requests you can handle directly — including using your   
-      own tools — respond without delegating.                                   
-                                                                  
+      straightforward requests you can handle directly — including using your
+      own tools — respond without delegating.
+
 
 ---
 
@@ -257,15 +257,15 @@ DEBUG You coordinate a team of specialized AI agents to fulfill the user's
 
 **Description:** Cookbook execution attempt
 
-**Result:** DEBUG ****** Team ID: 383e3b9c-1acb-4d95-abc8-521b12bce557 *******              
-DEBUG ***** Session ID: 3d473467-5739-4cda-ba00-986230573c74 *****              
-DEBUG Creating new TeamSession: 3d473467-5739-4cda-ba00-986230573c74            
-DEBUG *** Team Run Start: 6495ad93-b386-4a33-a46c-d2333cb9a568 ***              
-DEBUG Processing tools for model                                                
-DEBUG Added tool delegate_task_to_member                                        
-INFO Cache hit for model response                                               
-DEBUG Added RunOutput to Team Session                                           
-DEBUG **** Team Run End: 6495ad93-b386-4a33-a46c-d2333cb9a568 ****              
+**Result:** DEBUG ****** Team ID: 383e3b9c-1acb-4d95-abc8-521b12bce557 *******
+DEBUG ***** Session ID: 3d473467-5739-4cda-ba00-986230573c74 *****
+DEBUG Creating new TeamSession: 3d473467-5739-4cda-ba00-986230573c74
+DEBUG *** Team Run Start: 6495ad93-b386-4a33-a46c-d2333cb9a568 ***
+DEBUG Processing tools for model
+DEBUG Added tool delegate_task_to_member
+INFO Cache hit for model response
+DEBUG Added RunOutput to Team Session
+DEBUG **** Team Run End: 6495ad93-b386-4a33-a46c-d2333cb9a568 ****
 ┏━ Message ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
 ┃                                                                              ┃
 ┃ Write a very very very explanation of caching in software                    ┃
@@ -281,21 +281,21 @@ DEBUG **** Team Run End: 6495ad93-b386-4a33-a46c-d2333cb9a568 ****
 
 **Description:** Cookbook execution attempt
 
-**Result:** DEBUG *********** Team ID: multi-lingual-q-and-a-team ************              
-DEBUG  Session ID: conversation_5f6ff1a0-f107-49ec-b18e-4fcd8ad2850a            
-DEBUG Creating new TeamSession:                                                 
-      conversation_5f6ff1a0-f107-49ec-b18e-4fcd8ad2850a                         
-DEBUG *** Team Run Start: d7bb99ca-9dff-42f7-94f3-57ebd41c8d48 ***              
-DEBUG Processing tools for model                                                
-DEBUG Added tool delegate_task_to_member                                        
-DEBUG --------------- OpenAI Response Stream Start ---------------              
-DEBUG -------------------- Model: gpt-5-mini ---------------------              
-DEBUG ========================== system ==========================              
-DEBUG You coordinate a team of specialized AI agents to fulfill the user's      
+**Result:** DEBUG *********** Team ID: multi-lingual-q-and-a-team ************
+DEBUG  Session ID: conversation_5f6ff1a0-f107-49ec-b18e-4fcd8ad2850a
+DEBUG Creating new TeamSession:
+      conversation_5f6ff1a0-f107-49ec-b18e-4fcd8ad2850a
+DEBUG *** Team Run Start: d7bb99ca-9dff-42f7-94f3-57ebd41c8d48 ***
+DEBUG Processing tools for model
+DEBUG Added tool delegate_task_to_member
+DEBUG --------------- OpenAI Response Stream Start ---------------
+DEBUG -------------------- Model: gpt-5-mini ---------------------
+DEBUG ========================== system ==========================
+DEBUG You coordinate a team of specialized AI agents to fulfill the user's
       request. Delegate to members when their expertise or tools are needed. For
-      straightforward requests you can handle directly — including using your   
-      own tools — respond without delegating.                                   
-                                                                  
+      straightforward requests you can handle directly — including using your
+      own tools — respond without delegating.
+
 
 ---
 

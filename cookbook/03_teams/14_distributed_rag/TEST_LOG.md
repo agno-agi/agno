@@ -103,20 +103,20 @@ ImportError: `lancedb` not installed. Please install using `pip install lancedb`
 
 **Result:** Distributed PgVector RAG Demo
 ===================================
-DEBUG ********** Team ID: distributed-pgvector-rag-team **********              
-DEBUG ***** Session ID: d2cee3b4-c1cb-4135-9163-a2f0a8e8c073 *****              
-DEBUG Creating new TeamSession: d2cee3b4-c1cb-4135-9163-a2f0a8e8c073            
-DEBUG *** Team Run Start: 670b19a4-0ad4-4b1d-a853-e8a15064d7dc ***              
-DEBUG Processing tools for model                                                
-DEBUG Added tool delegate_task_to_member                                        
-DEBUG ------------------ OpenAI Response Start -------------------              
-DEBUG -------------------- Model: gpt-5-mini ---------------------              
-DEBUG ========================== system ==========================              
-DEBUG You coordinate a team of specialized AI agents to fulfill the user's      
+DEBUG ********** Team ID: distributed-pgvector-rag-team **********
+DEBUG ***** Session ID: d2cee3b4-c1cb-4135-9163-a2f0a8e8c073 *****
+DEBUG Creating new TeamSession: d2cee3b4-c1cb-4135-9163-a2f0a8e8c073
+DEBUG *** Team Run Start: 670b19a4-0ad4-4b1d-a853-e8a15064d7dc ***
+DEBUG Processing tools for model
+DEBUG Added tool delegate_task_to_member
+DEBUG ------------------ OpenAI Response Start -------------------
+DEBUG -------------------- Model: gpt-5-mini ---------------------
+DEBUG ========================== system ==========================
+DEBUG You coordinate a team of specialized AI agents to fulfill the user's
       request. Delegate to members when their expertise or tools are needed. For
-      straightforward requests you can handle directly — including using your   
-      own tools — respond without delegating.                                   
-                                                                                
+      straightforward requests you can handle directly — including using your
+      own tools — respond without delegating.
+
 
 
 ---

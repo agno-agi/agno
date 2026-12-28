@@ -1,7 +1,7 @@
 # Archived filtering examples
 
 These examples show how metadata affects retrieval. Start with
-[the filtering building block](../../02_building_blocks/04_filtering.py) for a
+[the filtering building block](../../02_building_blocks/filtering.py) for a
 general introduction. Check each archived script's storage settings before
 running it against a development database.
 
