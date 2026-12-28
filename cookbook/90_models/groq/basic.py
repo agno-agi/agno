@@ -4,10 +4,6 @@ import asyncio
 from argparse import ArgumentParser
 
 from agno.agent import Agent
-from agno.models.groq import Groq
-
-agent = Agent(model=Groq(id="openai/gpt-oss-120b"))
-prompt = "Write a two-sentence horror story about a clock that stops at noon."
 
 if __name__ == "__main__":
     parser = ArgumentParser(description=__doc__)
@@ -17,6 +13,10 @@ if __name__ == "__main__":
     )
     args = parser.parse_args()
 
+    from agno.models.groq import Groq
+
+    agent = Agent(model=Groq(id="openai/gpt-oss-120b"))
+    prompt = "Write a two-sentence horror story about a clock that stops at noon."
     if args.use_async:
         asyncio.run(agent.aprint_response(prompt, stream=args.stream))
     else:

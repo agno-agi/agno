@@ -1,5 +1,14 @@
 # TEST_LOG
 
+## 2026-12-28 · Command-line options and tool use
+
+**PASS** — Each script imported without credentials and printed `--help` with the provider module unavailable. Ran the examples in the development and demo interpreters using installed or locally cached provider SDKs. Blocked outbound connections and supplied scripted replies for model and search requests. No live provider checks.
+
+- [basic.py](basic.py) printed a story with both model IDs in all four combinations of streaming and sync or async execution.
+- [tool_use.py](tool_use.py) returned the Paris and Tokyo forecasts on both paths.
+- [async_tool_use.py](async_tool_use.py) streamed the search summary with the default model and the Small override.
+- [structured_output.py](structured_output.py) validated a movie pitch after a simulated search in sync and async modes.
+
 ## 2026-12-24 · Offline provider examples
 
 Imported each script without credentials and ran it twice with fixtures in both Python environments. No live requests. Initial tests used stand-ins for missing SDK imports. A second run used locally cached SDKs (Mistral 3.14.0 and 2.9.4). Each script serialized a request to the expected endpoint. The transport stopped before sending it. Agent responses were simulated.

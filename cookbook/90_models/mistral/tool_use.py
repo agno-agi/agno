@@ -4,7 +4,6 @@ import asyncio
 from argparse import ArgumentParser
 
 from agno.agent import Agent
-from agno.models.mistral import MistralChat
 from agno.tools import tool
 
 
@@ -20,13 +19,16 @@ def get_weather(city: str) -> str:
     return forecasts.get(city, "No forecast available.")
 
 
-agent = Agent(model=MistralChat(id="mistral-large-latest"), tools=[get_weather])
-prompt = "Check the sample forecasts for Paris and Tokyo. What should I pack?"
-
 if __name__ == "__main__":
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("--async", dest="use_async", action="store_true")
-    if parser.parse_args().use_async:
+    args = parser.parse_args()
+
+    from agno.models.mistral import MistralChat
+
+    agent = Agent(model=MistralChat(id="mistral-large-latest"), tools=[get_weather])
+    prompt = "Check the sample forecasts for Paris and Tokyo. What should I pack?"
+    if args.use_async:
         asyncio.run(agent.aprint_response(prompt))
     else:
         agent.print_response(prompt)

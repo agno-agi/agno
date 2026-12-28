@@ -4,8 +4,6 @@ import asyncio
 from argparse import ArgumentParser
 
 from agno.agent import Agent
-from agno.models.mistral import MistralChat
-from agno.tools.websearch import WebSearchTools
 from pydantic import BaseModel, Field
 
 
@@ -26,11 +24,17 @@ if __name__ == "__main__":
     )
     args = parser.parse_args()
 
+    from agno.models.mistral import MistralChat
+    from agno.tools.websearch import WebSearchTools
+
     agent = Agent(
         model=MistralChat(id=args.model),
         tools=[WebSearchTools(include_tools=["web_search"])],
         output_schema=MovieScript,
-        instructions="Find a real landmark in the requested city and use it as the setting for a movie pitch.",
+        instructions="""\
+Find a real landmark in the requested city.
+Use it as the setting for the movie pitch.
+""",
     )
     prompt = "Set a mystery in New York."
     if args.use_async:

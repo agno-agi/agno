@@ -13,7 +13,7 @@ Add `--stream` to print the answer as it arrives or `--async` to use the async c
 
 ## Choose a tool
 
-[Custom forecasts](tool_use.py) uses local sample data for Paris and Tokyo. Change the cities or try `--async`. [Async web search](async_tool_use.py) streams the result of a query to a web search service. Check the date and link.
+[Custom forecasts](tool_use.py) uses local sample data for Paris and Tokyo. Change the cities or try `--async`. [Async web search](async_tool_use.py) streams the result of a query to a web search service. Check the date and link. Add `--model mistral-small-latest` to compare the same search with Mistral Small.
 
 ```bash
 python cookbook/90_models/mistral/tool_use.py

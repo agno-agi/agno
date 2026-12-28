@@ -1,5 +1,12 @@
 # TEST_LOG
 
+## 2026-12-28 · Command-line options and tool use
+
+**PASS** — Each script imported without credentials and printed `--help` with the provider module unavailable. Ran the examples in the development and demo interpreters using installed or locally cached provider SDKs. Blocked outbound connections and supplied scripted replies for model and search requests. No live provider checks.
+
+- [basic.py](basic.py) printed a story in all four combinations of streaming and sync or async execution.
+- [tool_use.py](tool_use.py) sent a search result and a sample article back to the model on both streaming paths.
+
 ## Offline checks on 25 December 2026
 
 Both development and demo imported the scripts in empty directories without credentials and ran them against simulated responses. The requests used synthetic credentials and intercepted SDK traffic. Network access was blocked. Development used the cached Groq SDK. Demo used the development environment’s LanceDB dependencies. The local database and hybrid searches ran with fixture embeddings. Each example also surfaced a simulated HTTP error. No live service, billing or model behavior was verified.

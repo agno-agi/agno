@@ -4,7 +4,6 @@ import asyncio
 from argparse import ArgumentParser
 
 from agno.agent import Agent
-from agno.models.mistral import MistralChat
 
 prompt = "Write a two-sentence horror story about a clock that stops at noon."
 
@@ -18,6 +17,8 @@ if __name__ == "__main__":
         "--model", default="mistral-small-latest", help="Mistral model ID"
     )
     args = parser.parse_args()
+
+    from agno.models.mistral import MistralChat
 
     agent = Agent(model=MistralChat(id=args.model))
     if args.use_async:

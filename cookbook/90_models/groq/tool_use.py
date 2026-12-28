@@ -4,16 +4,15 @@ import asyncio
 from argparse import ArgumentParser
 
 from agno.agent import Agent
-from agno.models.groq import Groq
-from agno.tools.websearch import WebSearchTools
 
 if __name__ == "__main__":
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("--async", dest="use_async", action="store_true")
     args = parser.parse_args()
 
-    # Newspaper creates its cache directories when imported.
+    from agno.models.groq import Groq
     from agno.tools.newspaper4k import Newspaper4kTools
+    from agno.tools.websearch import WebSearchTools
 
     agent = Agent(
         model=Groq(id="openai/gpt-oss-120b"),
