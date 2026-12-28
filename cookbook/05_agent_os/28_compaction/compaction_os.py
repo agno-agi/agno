@@ -1,15 +1,6 @@
-"""
-Compare automatic and manual compaction on AgentOS
-==================================================
+"""Compare automatic and manual compaction on two agents sharing one database."""
 
-The research agent folds older turns into a summary after a token threshold.
-The manual agent waits for a POST to /agents/{agent_id}/sessions/{session_id}/compact.
-Both keep the latest turn in context and preserve the transcript in the database.
-
-Prerequisites: local PostgreSQL on port 5532, OPENAI_API_KEY for runs and summaries
-Run: .venvs/demo/bin/python cookbook/05_agent_os/28_compaction/compaction_os.py
-Try: Ask several questions in one session or use rest_api_compaction.py.
-"""
+from os import getenv
 
 from agno.agent import Agent
 from agno.os import AgentOS
@@ -18,12 +9,15 @@ from fastapi import FastAPI
 
 def app() -> FastAPI:
     from agno.compaction import Compaction
-    from agno.db.postgres import PostgresDb
 
-    db = PostgresDb(
-        id="compaction-db",
-        db_url="postgresql+psycopg://ai:ai@localhost:5532/ai",
-    )
+    if db_url := getenv("COMPACTION_DB_URL"):
+        from agno.db.postgres import PostgresDb
+
+        db = PostgresDb(id="compaction-db", db_url=db_url)
+    else:
+        from agno.db.sqlite import SqliteDb
+
+        db = SqliteDb(id="compaction-db", db_file="tmp/compaction.db")
     instructions = """\
 Answer the research question in detail. Use concrete examples.
 Build on earlier turns when answering a follow-up.

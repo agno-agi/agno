@@ -1,5 +1,9 @@
 # Test Log -- 28_compaction
 
+## 28 December 2026 · SQLite conversation and failed turns
+
+**PASS** Ran compaction_os.py and the REST client in both environments with temporary SQLite, scripted replies and deterministic token counts. Only the automatic agent emitted threshold events. The manual example saw the initial 404, completed six turns, compacted once, retained all 12 messages unchanged and returned already_compacted on retry. Five regression cases cover success, a normal decline, missing session after startup, failed turn and changed transcript. No hosted model or live PostgreSQL.
+
 ## 2026-12-25 · REST compaction
 
 Both development and demo environments imported the script without credentials and ran it with temporary state and network access blocked.
