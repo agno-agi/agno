@@ -8329,6 +8329,10 @@ class Workflow:
                     output_audio.extend(final_router_output.audio or [])
                     output_files.extend(final_router_output.files or [])
 
+                    if final_router_output.stop:
+                        logger.info(f"Early termination requested by router {step_name}")
+                        break
+
                     # Post-execution review check for Router after user-selected branch (streaming)
                     if isinstance(step, Router):
                         review_result = check_output_review_status(
@@ -9459,6 +9463,10 @@ class Workflow:
                     output_audio.extend(step_output.audio or [])
                     output_files.extend(step_output.files or [])
 
+                    if step_output.stop:
+                        logger.info(f"Early termination requested by router {step_name}")
+                        break
+
                     # Post-execution review check for Router after user-selected branch (async)
                     if isinstance(step, Router):
                         review_result = check_output_review_status(
@@ -10100,6 +10108,10 @@ class Workflow:
                     output_videos.extend(final_router_output.videos or [])
                     output_audio.extend(final_router_output.audio or [])
                     output_files.extend(final_router_output.files or [])
+
+                    if final_router_output.stop:
+                        logger.info(f"Early termination requested by router {step_name}")
+                        break
 
                     # Post-execution review check for Router after user-selected branch (streaming)
                     if isinstance(step, Router):

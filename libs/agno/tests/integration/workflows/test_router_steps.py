@@ -1,7 +1,12 @@
 """Test Router functionality in workflows."""
 
+import asyncio
+import inspect
+from uuid import uuid4
+
 import pytest
 
+from agno.db.in_memory import InMemoryDb
 from agno.run import RunContext
 from agno.run.workflow import (
     RouterExecutionCompletedEvent,
@@ -15,7 +20,7 @@ from agno.workflow.cel import CEL_AVAILABLE
 from agno.workflow.router import Router
 from agno.workflow.step import Step
 from agno.workflow.steps import Steps
-from agno.workflow.types import StepInput, StepOutput
+from agno.workflow.types import HumanReview, StepInput, StepOutput
 from agno.workflow.workflow import Workflow
 
 
@@ -1300,3 +1305,91 @@ def test_cel_router_nested_additional_data():
     result_basic = router.execute(StepInput(input="test", additional_data={"config": {"mode": "basic"}}))
     assert len(result_basic.steps) == 1
     assert "Step B" in result_basic.steps[0].content
+
+
+# ============================================================================
+# MANUAL ROUTER SELECTION RESUME TESTS
+# ============================================================================
+
+
+def _manual_router_stop_workflow(calls):
+    def make_step(name, stop=False):
+        def execute(step_input: StepInput) -> StepOutput:
+            calls.append(name)
+            return StepOutput(content=name, stop=stop)
+
+        return Step(name=name, executor=execute)
+
+    router = Router(
+        name="palette",
+        choices=[make_step("red", stop=True), make_step("blue")],
+        human_review=HumanReview(requires_user_input=True),
+    )
+    return Workflow(
+        name="Router stop selection",
+        db=InMemoryDb(),
+        telemetry=False,
+        steps=[router, make_step("ink")],
+    )
+
+
+def _run_manual_router_sync(stream):
+    calls = []
+    workflow = _manual_router_stop_workflow(calls)
+    session_id = str(uuid4())
+    run_id = str(uuid4())
+
+    def result(output):
+        if not stream:
+            return output
+        for _ in output:
+            pass
+        return workflow.get_run_output(run_id=run_id, session_id=session_id)
+
+    paused = result(
+        workflow.run(input="example", session_id=session_id, run_id=run_id, stream=stream, stream_events=stream)
+    )
+    assert paused.status.value == "PAUSED"
+    paused.step_requirements[-1].select("red")
+    final = result(workflow.continue_run(run_response=paused, stream=stream, stream_events=stream))
+    return final.status.value, calls
+
+
+async def _run_manual_router_async(stream):
+    calls = []
+    workflow = _manual_router_stop_workflow(calls)
+    session_id = str(uuid4())
+    run_id = str(uuid4())
+
+    async def result(output):
+        if inspect.isawaitable(output):
+            output = await output
+        if not stream:
+            return output
+        async for _ in output:
+            pass
+        return await workflow.aget_run_output(run_id=run_id, session_id=session_id)
+
+    paused = await result(
+        workflow.arun(input="example", session_id=session_id, run_id=run_id, stream=stream, stream_events=stream)
+    )
+    assert paused.status.value == "PAUSED"
+    paused.step_requirements[-1].select("red")
+    final = await result(workflow.acontinue_run(run_response=paused, stream=stream, stream_events=stream))
+    return final.status.value, calls
+
+
+@pytest.mark.parametrize("mode", ["sync", "sync_stream", "async", "async_stream"])
+def test_manual_router_selection_honors_stop(mode):
+    """A manually selected Router branch returning stop=True must end the workflow in every mode."""
+    if mode == "sync":
+        status, calls = _run_manual_router_sync(False)
+    elif mode == "sync_stream":
+        status, calls = _run_manual_router_sync(True)
+    elif mode == "async":
+        status, calls = asyncio.run(_run_manual_router_async(False))
+    else:
+        status, calls = asyncio.run(_run_manual_router_async(True))
+
+    assert status == "COMPLETED"
+    assert calls == ["red"]
