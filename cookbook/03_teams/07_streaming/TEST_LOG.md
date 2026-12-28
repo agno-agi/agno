@@ -1,5 +1,9 @@
 # Stream a team response checks
 
+## 28 December 2026 · Read the leader stream
+
+**PASS** Replayed team_events.py and the three team_streaming.py modes in both interpreters. Verified member and leader events and simulated request failures with scripted model replies and tool data. No live finance, search or model calls.
+
 ## 27 December 2026 · Offline replay
 
 **PASS** · All 2 scripts in this section passed offline checks.

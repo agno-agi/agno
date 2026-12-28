@@ -2,21 +2,23 @@
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
+from agno.models.openai import OpenAIResponses
 from agno.team import Team, TeamMode
 
 if __name__ == "__main__":
+    # Each member replays only its own saved turns.
     german = Agent(
         name="German",
         id="german",
         role="Answer in German.",
-        model="openai:gpt-6.1-terra",
+        model=OpenAIResponses(id="gpt-6.1-terra", store=False),
         add_history_to_context=True,
     )
     spanish = Agent(
         name="Spanish",
         id="spanish",
         role="Answer in Spanish.",
-        model="openai:gpt-6.1-terra",
+        model=OpenAIResponses(id="gpt-6.1-terra", store=False),
         add_history_to_context=True,
     )
     team = Team(

@@ -4,6 +4,7 @@ from argparse import ArgumentParser
 
 from agno.agent import Agent
 from agno.db.in_memory import InMemoryDb
+from agno.models.openai import OpenAIResponses
 from agno.team import Team
 
 if __name__ == "__main__":
@@ -19,7 +20,8 @@ if __name__ == "__main__":
         role="Draft short book club notices.",
     )
     team = Team(
-        model="openai:gpt-6.1-terra",
+        # Replay local history without continuing a stored provider response.
+        model=OpenAIResponses(id="gpt-6.1-terra", store=False),
         members=[editor],
         db=InMemoryDb(),
         session_id="reading-group",

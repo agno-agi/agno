@@ -1,15 +1,19 @@
 """Compare what a team saves with what its leader sees on the next turn."""
 
+from argparse import ArgumentParser
+from contextlib import closing
 from os import getenv
+from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from agno.agent import Agent
-from agno.db.postgres import PostgresDb
+from agno.db.base import BaseDb
+from agno.db.sqlite import SqliteDb
 from agno.models.openai import OpenAIResponses
 from agno.team import Team
 
 
-def compare(db: PostgresDb, include_history: bool) -> None:
+def compare(db: BaseDb, include_history: bool) -> None:
     # Keep the provider from continuing a previous response outside the team history.
     team = Team(
         name="Planetarium",
@@ -38,10 +42,29 @@ If you cannot see which planet we chose, say so instead of guessing.
     print("Saved messages:", len(team.get_chat_history(session_id=session_id)))
 
 
+def compare_sessions(db: BaseDb) -> None:
+    compare(db, include_history=False)
+    compare(db, include_history=True)
+
+
 if __name__ == "__main__":
-    database = PostgresDb(
-        db_url=getenv("TEAM_DB_URL", "postgresql+psycopg://ai:ai@localhost:5532/ai"),
-        session_table="sessions",
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--postgres", action="store_true", help="Save both sessions in TEAM_DB_URL."
     )
-    compare(database, include_history=False)
-    compare(database, include_history=True)
+    args = parser.parse_args()
+
+    if args.postgres:
+        url = getenv("TEAM_DB_URL")
+        if not url:
+            parser.error("Set TEAM_DB_URL to a disposable PostgreSQL database.")
+        from agno.db.postgres import PostgresDb
+
+        with closing(PostgresDb(db_url=url, session_table="sessions")) as db:
+            compare_sessions(db)
+    else:
+        with (
+            TemporaryDirectory() as folder,
+            closing(SqliteDb(db_file=f"{folder}/sessions.db")) as db,
+        ):
+            compare_sessions(db)

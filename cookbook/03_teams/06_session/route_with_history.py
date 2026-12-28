@@ -2,6 +2,7 @@
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
+from agno.models.openai import OpenAIResponses
 from agno.team import Team, TeamMode
 
 
@@ -34,7 +35,8 @@ if __name__ == "__main__":
     )
     team = Team(
         name="City guide",
-        model="openai:gpt-6.1-terra",
+        # Replay local history without continuing a stored provider response.
+        model=OpenAIResponses(id="gpt-6.1-terra", store=False),
         mode=TeamMode.route,
         members=[weather, guide],
         db=SqliteDb(db_url="sqlite:///:memory:"),

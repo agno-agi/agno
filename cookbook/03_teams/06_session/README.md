@@ -2,10 +2,10 @@
 
 ## Choose who can see a previous turn
 
-These three examples use an in-memory SQLite database. Run from the repository root with `OPENAI_API_KEY` set. OpenAI calls can incur charges. Only share data each member is allowed to see.
+Run from the repository root with an activated environment and `OPENAI_API_KEY` set. The leader and members can make paid requests. Use fictional data that each member is allowed to see. These first three examples keep their sessions in memory using SQLite.
 
 ```bash
-uv pip install -e libs/agno openai sqlalchemy
+uv pip install -e 'libs/agno[sqlite]' openai
 ```
 
 ### [route_with_history.py](route_with_history.py)
@@ -32,35 +32,36 @@ The German speaker introduces Mira and the Spanish speaker introduces Luis. Ask 
 python cookbook/03_teams/06_session/member_history.py
 ```
 
-## Compare stored messages with history in the prompt
+## Compare storage with the history sent to the model
 
-[Team history](persistent_session.py) runs the same conversation twice. In the first session the leader sees only the new question. In the second the leader gets up to three previous runs. Both sessions save messages in PostgreSQL. Delegating a fact lookup to the astronomer can add a tool message.
-
-Use a disposable PostgreSQL database and set `OPENAI_API_KEY`. Requests from the leader and member can incur charges. The default database is the [local PostgreSQL container](../../scripts/run_pgvector.sh) on port 5532. To use a different database, set `TEAM_DB_URL` privately. Each execution uses fresh session IDs and leaves the conversations in the database.
+[Ask a planetarium team](persistent_session.py) about Neptune, then ask which planet you chose. The script repeats the conversation in a new session with history enabled. Both sessions use a temporary SQLite file that is removed on exit.
 
 ```bash
-uv pip install -e libs/agno openai sqlalchemy "psycopg[binary]"
 python cookbook/03_teams/06_session/persistent_session.py
 ```
 
-Look for a nonzero saved message count in both sessions. The second follow-up should name Neptune. Change the planet and check which reply follows the change.
+Look for a nonzero saved message count in both sessions. Only the second follow-up includes the previous exchange. The leader should now be able to name Neptune. Change the planet and compare the replies.
+
+To keep the sessions for inspection, set `TEAM_DB_URL` to a disposable PostgreSQL database and add `--postgres`. This writes to the `sessions` table using new session IDs on every run. Both conversations remain in the database.
+
+```bash
+uv pip install 'psycopg[binary]'
+python cookbook/03_teams/06_session/persistent_session.py --postgres
+```
 
 ## Find an earlier trip
 
-The [session search](search_past_sessions.py) example uses the team leader to look up a travel note. It stores the sessions in memory for one run. Set `OPENAI_API_KEY` first. Model requests can incur charges.
+The [session search](search_past_sessions.py) example uses the team leader to look up a travel note. It stores the sessions in memory for one run. This example uses async SQLite through `aiosqlite`.
 
 ```bash
-.venvs/demo/bin/python cookbook/03_teams/06_session/search_past_sessions.py
+python cookbook/03_teams/06_session/search_past_sessions.py
 ```
 
 The team leader handles the lookup directly. Look for a search and a read for Maya, then an empty search for Leo. Try a second note in the hotel conversation and ask about that stay.
 
 ## Follow a conversation across requests
 
-Run from the repository root with an activated virtual environment. Set `OPENAI_API_KEY` privately. Use fictional data. Each script sends requests to OpenAI, including any calls a team delegates. These requests can incur charges.
-
 ```bash
-uv pip install -e libs/agno openai sqlalchemy
 python cookbook/03_teams/06_session/chat_history.py
 python cookbook/03_teams/06_session/metadata_resolution.py
 python cookbook/03_teams/06_session/share_session_with_agent.py
@@ -89,7 +90,7 @@ python cookbook/03_teams/06_session/nested_team_deep_history.py
 
 ## Name a team session or reuse a summary
 
-Run from the repository root in the demo environment with `OPENAI_API_KEY` set. Use fictional details. These scripts call OpenAI and may incur charges. Summaries require additional requests.
+Summaries and generated names require extra model requests. The examples below use in-memory storage.
 
 [session_summary.py](session_summary.py) · The team can use the first turn’s summary when planning another activity. Read the summary after each reply and try `--async` for asynchronous runs and retrieval.
 
@@ -105,10 +106,7 @@ python cookbook/03_teams/06_session/session_options.py
 
 ## Compare summaries with delegated history
 
-Run from the repository root in an activated virtual environment. Set `OPENAI_API_KEY` privately. Model requests can incur charges, including member calls. Use fictional data. These two examples keep sessions in memory within one process.
-
 ```bash
-uv pip install -e libs/agno openai
 python cookbook/03_teams/06_session/custom_session_summary.py
 python cookbook/03_teams/06_session/nested_team_history_to_members.py
 ```

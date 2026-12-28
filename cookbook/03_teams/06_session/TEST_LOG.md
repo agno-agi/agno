@@ -1,5 +1,9 @@
 # Test log
 
+## 28 December 2026 · Inspect local session history
+
+**PASS** Ran all 14 scripts across the offline scenarios in both interpreters. Verified the second session_options.py request replays the local answer with no provider response ID. Checked generated and fixed names, sync and async summaries, separate member histories, nested teams and an empty search for the second traveler. Both planetarium sessions saved messages, and only the second included the previous turn. Temporary SQLite, missing TEAM_DB_URL and a SQLite substitute for the PostgreSQL branch passed. Live PostgreSQL was not exercised.
+
 ## 27 December 2026 · Offline replay
 
 **PASS** · Checked the following scripts offline.

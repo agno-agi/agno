@@ -20,17 +20,11 @@ python cookbook/03_teams/07_streaming/team_events.py
 
 ### [team_streaming.py](team_streaming.py)
 
-Compare the same market data request across three streaming APIs. Try `sync`, `async` and `events`. The async display hides member responses while both tools still run. The events option prints the leader’s text as it arrives.
+Compare the same market data request across three streaming APIs. Choose one command per run. The async display hides member responses. The leader can still call both members. The events option prints the leader’s text as it arrives.
 
 ```bash
 python cookbook/03_teams/07_streaming/team_streaming.py sync
-```
-
-```bash
 python cookbook/03_teams/07_streaming/team_streaming.py async
-```
-
-```bash
 python cookbook/03_teams/07_streaming/team_streaming.py events
 ```
 
