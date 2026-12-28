@@ -3535,63 +3535,63 @@
     "cookbook/03_teams/19_multimodal/video_caption_generation.py"
   ],
   "observability/agentops": [
-    "cookbook/24_observability/agent_ops.py"
+    "cookbook/24_observability/01_agent_sdks/agent_ops.py"
   ],
   "observability/arize": [
-    "cookbook/24_observability/arize_phoenix_via_openinference.py",
-    "cookbook/24_observability/arize_phoenix_via_openinference_local.py"
+    "cookbook/24_observability/02_openinference/phoenix_cloud.py",
+    "cookbook/24_observability/02_openinference/phoenix_local.py"
   ],
   "observability/atla": [
-    "cookbook/24_observability/trace_to_database.py"
+    "cookbook/24_observability/00_quickstart/trace_to_database.py"
   ],
   "observability/confident-ai": [
-    "cookbook/24_observability/confident_ai.py"
+    "cookbook/24_observability/01_agent_sdks/confident_ai.py"
   ],
   "observability/langdb": [
-    "cookbook/24_observability/langdb.py"
+    "cookbook/24_observability/01_agent_sdks/langdb.py"
   ],
   "observability/langfuse": [
-    "cookbook/24_observability/langfuse_via_openinference.py",
-    "cookbook/24_observability/langfuse_via_openlit.py"
+    "cookbook/24_observability/03_langfuse/langfuse_via_openinference.py",
+    "cookbook/24_observability/03_langfuse/langfuse_via_openlit.py"
   ],
   "observability/langsmith": [
-    "cookbook/24_observability/langsmith_via_openinference.py"
+    "cookbook/24_observability/02_openinference/langsmith_via_openinference.py"
   ],
   "observability/langtrace": [
-    "cookbook/24_observability/langtrace_op.py"
+    "cookbook/24_observability/01_agent_sdks/langtrace_agent.py"
   ],
   "observability/langwatch": [
-    "cookbook/24_observability/langwatch_op.py"
+    "cookbook/24_observability/01_agent_sdks/langwatch_agent.py"
   ],
   "observability/latitude": [
-    "cookbook/24_observability/latitude_via_openinference.py"
+    "cookbook/24_observability/02_openinference/latitude_via_openinference.py"
   ],
   "observability/logfire": [
-    "cookbook/24_observability/logfire_via_openinference.py"
+    "cookbook/24_observability/02_openinference/logfire_via_openinference.py"
   ],
   "observability/maxim": [
-    "cookbook/24_observability/maxim_agent.py",
-    "cookbook/24_observability/maxim_ops.py"
+    "cookbook/24_observability/01_agent_sdks/maxim_agent.py",
+    "cookbook/24_observability/04_teams/maxim_team.py"
   ],
   "observability/mlflow": [
-    "cookbook/24_observability/mlflow_agent_os.py",
-    "cookbook/24_observability/mlflow_via_autolog.py",
-    "cookbook/24_observability/mlflow_via_openinference.py"
+    "cookbook/24_observability/06_mlflow/mlflow_agent_os.py",
+    "cookbook/24_observability/06_mlflow/mlflow_via_autolog.py",
+    "cookbook/24_observability/06_mlflow/mlflow_via_openinference.py"
   ],
   "observability/openlit": [
-    "cookbook/24_observability/openlit_agent.py"
+    "cookbook/24_observability/01_agent_sdks/openlit_agent.py"
   ],
   "observability/the-context-company": [
-    "cookbook/24_observability/the_context_company.py"
+    "cookbook/24_observability/01_agent_sdks/the_context_company.py"
   ],
   "observability/traceloop": [
-    "cookbook/24_observability/traceloop_agent.py",
-    "cookbook/24_observability/traceloop_async.py",
-    "cookbook/24_observability/traceloop_op.py",
-    "cookbook/24_observability/traceloop_team.py"
+    "cookbook/24_observability/01_agent_sdks/traceloop_agent.py",
+    "cookbook/24_observability/01_agent_sdks/traceloop_async.py",
+    "cookbook/24_observability/04_teams/traceloop_team.py",
+    "cookbook/24_observability/05_workflows/traceloop_workflow.py"
   ],
   "observability/weave": [
-    "cookbook/24_observability/weave_op.py"
+    "cookbook/24_observability/01_agent_sdks/weave_agent.py"
   ],
   "other/agent-ui": [
     "cookbook/99_docs/agent_ui/agentos.py"

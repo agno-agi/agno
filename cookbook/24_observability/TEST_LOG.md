@@ -1,10 +1,28 @@
 # Verification
 
+## 2026-12-28 · Offline runs
+
+All 32 scripts imported in separate processes and ran in both development and demo. Network access was blocked. External responses, exporter destinations and optional SDK setup used local fixtures. No provider dashboard, live output or ingestion was verified.
+
+| Section | Status | Entry points |
+| --- | --- | ---: |
+| [00_quickstart](00_quickstart/TEST_LOG.md) | PASS | 2 |
+| [01_agent_sdks](01_agent_sdks/TEST_LOG.md) | PASS | 11 |
+| [02_openinference](02_openinference/TEST_LOG.md) | PASS | 7 |
+| [03_langfuse](03_langfuse/TEST_LOG.md) | PASS | 3 |
+| [04_teams](04_teams/TEST_LOG.md) | PASS | 3 |
+| [05_workflows](05_workflows/TEST_LOG.md) | PASS | 3 |
+| [06_mlflow](06_mlflow/TEST_LOG.md) | PASS | 3 |
+
+The local order run produced three spans in temporary SQLite. Both article workflows recorded 13 spans with verification and 10 without it. The five Langfuse examples passed their collector and ingestion headers directly to the HTTP exporter.
+
+Run the regression tests with `python -m pytest cookbook/scripts/tests/test_observability_examples.py`. The SQLite test needs the optional tracing and database dependencies.
+
 ## 2026-12-25 · Local trace checks
 
 Both development and demo environments passed credential-free imports and offline runs with simulated model responses. OpenInference recorded real spans in memory. Phoenix registration and OTLP export were replaced locally. No dashboard, market data, search or live service was tested.
 
-### arize_phoenix_moving_traces_to_different_projects.py
+### phoenix_projects.py
 
 **Status:** PASS (offline)
 
@@ -14,7 +32,7 @@ Both development and demo environments passed credential-free imports and offlin
 
 ---
 
-### langfuse_via_openinference_response_model.py
+### langfuse_structured_output.py
 
 **Status:** PASS (offline)
 
@@ -48,42 +66,42 @@ changes without credentials or optional SDKs. Each script stopped before
 running a model with a missing required setting or a simulated instrumentation
 exception. All four surfaced a synthetic provider error.
 
-### [maxim_agent.py](maxim_agent.py)
+### [maxim_agent.py](01_agent_sdks/maxim_agent.py)
 
 **Status:** PASS (offline)
 
-**Description:** Run `python cookbook/24_observability/maxim_agent.py`.
+**Description:** Run `python cookbook/24_observability/01_agent_sdks/maxim_agent.py`.
 
 **Result:** Instrumentation preceded agent construction. Only the stock price
 tool was advertised. Its TSLA result reached the model's second request and
 the script printed the tool name and reply.
 
-### [traceloop_agent.py](traceloop_agent.py)
+### [traceloop_agent.py](01_agent_sdks/traceloop_agent.py)
 
 **Status:** PASS (offline)
 
-**Description:** Run `python cookbook/24_observability/traceloop_agent.py`,
+**Description:** Run `python cookbook/24_observability/01_agent_sdks/traceloop_agent.py`,
 then repeat with `--no-batch`.
 
 **Result:** The same question reached both runs. The first initialized
 `agno_agent` with batching, the second `agno_dev` without batching.
 The application names and replies printed. `--help` worked without SDKs.
 
-### [traceloop_team.py](traceloop_team.py)
+### [traceloop_team.py](04_teams/traceloop_team.py)
 
 **Status:** PASS (offline)
 
-**Description:** Run `python cookbook/24_observability/traceloop_team.py`.
+**Description:** Run `python cookbook/24_observability/04_teams/traceloop_team.py`.
 
 **Result:** After initialization of `agno_team`, the leader delegated to the
 researcher and then the writer. The writer received the research notes and
 the leader received the draft. The count was two and the final reply printed.
 
-### [traceloop_async.py](traceloop_async.py)
+### [traceloop_async.py](01_agent_sdks/traceloop_async.py)
 
 **Status:** PASS (offline)
 
-**Description:** Run `python cookbook/24_observability/traceloop_async.py`.
+**Description:** Run `python cookbook/24_observability/01_agent_sdks/traceloop_async.py`.
 
 **Result:** In `agno_async`, the first async request triggered the local
 weather function. Its forecast reached the second request. The script printed
@@ -95,7 +113,7 @@ the tool name and answer. An unknown city returned the no-sample message.
 
 **Status:** PASS (offline)
 
-**Description:** `python cookbook/24_observability/trace_to_database.py` — Follow an agent, model and Hacker News lookup through a real local SQLite trace.
+**Description:** `python cookbook/24_observability/00_quickstart/trace_to_database.py` — Follow an agent, model and Hacker News lookup through a real local SQLite trace.
 
 **Result:** Both interpreters printed a trace ID, a tool span and the answer. Each run used a fresh temporary working directory and simulated Hacker News and OpenAI responses. The database contained trace and span tables. No Atla SDK, external telemetry or live provider was used.
 
@@ -114,17 +132,17 @@ unverified.
 
 **Status:** PASS (offline, 25 December 2026)
 
-**Description:** Run `python cookbook/24_observability/agent_ops.py`. Trace one story prompt.
+**Description:** Run `python cookbook/24_observability/01_agent_sdks/agent_ops.py`. Trace one story prompt.
 
 **Result:** Recorded initialization and printed the fixture story.
 
 ---
 
-### weave_op.py
+### weave_agent.py
 
 **Status:** PASS (offline, 25 December 2026)
 
-**Description:** Run `python cookbook/24_observability/weave_op.py`. Log a decorated call.
+**Description:** Run `python cookbook/24_observability/01_agent_sdks/weave_agent.py`. Log a decorated call.
 
 **Result:** Selected project `agno`, applied the decorator and printed the returned story.
 
@@ -134,7 +152,7 @@ unverified.
 
 **Status:** PASS (offline, 25 December 2026)
 
-**Description:** Run `python cookbook/24_observability/confident_ai.py`. Group the draft and revision.
+**Description:** Run `python cookbook/24_observability/01_agent_sdks/confident_ai.py`. Group the draft and revision.
 
 **Result:** Verified thread `chat-42`, the first answer in the next request and shutdown on success and model error.
 
@@ -144,7 +162,7 @@ unverified.
 
 **Status:** PASS (offline, 25 December 2026)
 
-**Description:** Run `python cookbook/24_observability/langdb.py`. Compare a gateway lookup with `--team`.
+**Description:** Run `python cookbook/24_observability/01_agent_sdks/langdb.py`. Compare a gateway lookup with `--team`.
 
 **Result:** Verified project URL, credentials, both model IDs, delegation and the Tuesday tool result.
 
@@ -154,17 +172,17 @@ unverified.
 
 **Status:** PASS (offline, 25 December 2026)
 
-**Description:** Run `python cookbook/24_observability/openlit_agent.py`. Compare collector, `--console`, `--team` and `--custom`.
+**Description:** Run `python cookbook/24_observability/01_agent_sdks/openlit_agent.py`. Compare collector, `--console`, `--team` and `--custom`.
 
 **Result:** Checked setup arguments and delegation. Captured a real test span from the custom provider at the local OTLP URL.
 
 ---
 
-### langwatch_op.py
+### langwatch_agent.py
 
 **Status:** PASS (offline, 25 December 2026)
 
-**Description:** Run `python cookbook/24_observability/langwatch_op.py`. Instrument the order lookup.
+**Description:** Run `python cookbook/24_observability/01_agent_sdks/langwatch_agent.py`. Instrument the order lookup.
 
 **Result:** Recorded an Agno instrumentor and confirmed the second request contained the tool result.
 
@@ -174,7 +192,7 @@ unverified.
 
 **Status:** PASS (offline, 25 December 2026)
 
-**Description:** Run `python cookbook/24_observability/the_context_company.py`. Run the async order lookup in an OpenInference context.
+**Description:** Run `python cookbook/24_observability/01_agent_sdks/the_context_company.py`. Run the async order lookup in an OpenInference context.
 
 **Result:** Called the setup fixture once and passed the local shipping date to the second request.
 
@@ -184,7 +202,7 @@ unverified.
 
 **Status:** PASS (offline, 25 December 2026)
 
-**Description:** Run `python cookbook/24_observability/langsmith_via_openinference.py`. Export the order lookup over HTTP.
+**Description:** Run `python cookbook/24_observability/02_openinference/langsmith_via_openinference.py`. Export the order lookup over HTTP.
 
 **Result:** Decoded agent, model and tool spans for US and EU endpoints, verified headers and rejected an unknown origin before any model call.
 
@@ -194,7 +212,7 @@ unverified.
 
 **Status:** PASS (offline, 25 December 2026)
 
-**Description:** Run `python cookbook/24_observability/latitude_via_openinference.py`. Export the async order lookup.
+**Description:** Run `python cookbook/24_observability/02_openinference/latitude_via_openinference.py`. Export the async order lookup.
 
 **Result:** Decoded the agent, model and tool spans and verified the ingestion URL, bearer token and project header.
 
@@ -204,7 +222,7 @@ unverified.
 
 **Status:** PASS (offline, 25 December 2026)
 
-**Description:** Run `python cookbook/24_observability/mlflow_via_openinference.py`. Export async spans to experiment 0.
+**Description:** Run `python cookbook/24_observability/06_mlflow/mlflow_via_openinference.py`. Export async spans to experiment 0.
 
 **Result:** Decoded agent, tool and model spans with the experiment header for both default and custom tracking URIs.
 
@@ -214,7 +232,7 @@ unverified.
 
 **Status:** PASS (offline, 25 December 2026)
 
-**Description:** Run `python cookbook/24_observability/mlflow_via_autolog.py`. Enable autologging before the order lookup.
+**Description:** Run `python cookbook/24_observability/06_mlflow/mlflow_via_autolog.py`. Enable autologging before the order lookup.
 
 **Result:** Recorded the custom tracking URI, default experiment and autolog setup. The agent used the shipping date.
 
@@ -224,7 +242,7 @@ unverified.
 
 **Status:** PASS (offline, 25 December 2026)
 
-**Description:** Run `python cookbook/24_observability/mlflow_agent_os.py`. Construct the local documentation assistant.
+**Description:** Run `python cookbook/24_observability/06_mlflow/mlflow_agent_os.py`. Construct the local documentation assistant.
 
 **Result:** Verified the loopback factory settings, custom experiment, autolog setup and generated agent routes. Startup required a key. Run requests with missing and invalid keys returned 401. Authenticated agent lookup returned 200. OpenAPI warned about the existing duplicate `get_config` operation ID. No listener or live MCP session started.
 
@@ -240,21 +258,21 @@ changes or model calls. All state was temporary.
 
 **Result:**
 
-- [trace_to_database.py](trace_to_database.py) saved two distinct four-span traces
+- [trace_to_database.py](00_quickstart/trace_to_database.py) saved two distinct four-span traces
   to one SQLite database with real OpenInference instrumentation. Each run printed
   its own agent, model and tool spans. No raw fixture tool result appeared in the
   summary. Missing traces, empty span lists and failed runs raised errors.
-- [maxim_ops.py](maxim_ops.py) delegated to the finance agent. A second question
+- [maxim_team.py](04_teams/maxim_team.py) delegated to the finance agent. A second question
   saw the prior answer. Blank input and both exit commands made no model calls.
-- [traceloop_op.py](traceloop_op.py) registered the named workflow.
-  It, Maxim, [agent_ops.py](agent_ops.py) and [weave_op.py](weave_op.py)
+- [traceloop_workflow.py](05_workflows/traceloop_workflow.py) registered the named workflow.
+  It, Maxim, [agent_ops.py](01_agent_sdks/agent_ops.py) and [weave_agent.py](01_agent_sdks/weave_agent.py)
   surfaced failed runs and printed successful replies.
-- [langtrace_op.py](langtrace_op.py) initialized before the stock query.
-  The [cloud](arize_phoenix_via_openinference.py) and
-  [local](arize_phoenix_via_openinference_local.py) Phoenix examples selected
+- [langtrace_agent.py](01_agent_sdks/langtrace_agent.py) initialized before the stock query.
+  The [cloud](02_openinference/phoenix_cloud.py) and
+  [local](02_openinference/phoenix_local.py) Phoenix examples selected
   different projects. Missing cloud configuration stopped the run.
-- [Logfire](logfire_via_openinference.py), [Langfuse OpenInference](langfuse_via_openinference.py)
-  and [Langfuse OpenLIT](langfuse_via_openlit.py) rejected missing credentials.
+- [Logfire](02_openinference/logfire_via_openinference.py), [Langfuse OpenInference](03_langfuse/langfuse_via_openinference.py)
+  and [Langfuse OpenLIT](03_langfuse/langfuse_via_openlit.py) rejected missing credentials.
   Intercepted five OTLP HTTP requests per environment and checked destinations,
   authentication headers and Langfuse ingestion settings. The OpenLIT case
   used an explicit test span.
@@ -293,8 +311,8 @@ creating files, changing environment variables or starting a model run.
 The entry points constructed the examples with model responses, provider
 instrumentation and trace exporters replaced. Checked the Opik attribute
 context with OpenInference. No live exports, service authentication or stored
-trace contents were verified. See [teams](teams/TEST_LOG.md) and
-[workflows](workflows/TEST_LOG.md) for the nested examples.
+trace contents were verified. See [teams](04_teams/TEST_LOG.md) and
+[workflows](05_workflows/TEST_LOG.md) for the nested examples.
 
 ## Earlier checks
 

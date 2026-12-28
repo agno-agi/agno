@@ -1,9 +1,4 @@
-"""
-AgentOps Integration
-====================
-
-Demonstrates logging Agno model calls with AgentOps.
-"""
+"""Record a short story prompt and its response in AgentOps."""
 
 if __name__ == "__main__":
     import agentops

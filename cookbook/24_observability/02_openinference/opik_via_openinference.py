@@ -1,9 +1,4 @@
-"""
-Opik Via OpenInference
-======================
-
-Demonstrates instrumenting Agno with OpenTelemetry and exporting traces to Opik.
-"""
+"""Attach a demo session and development metadata to an Opik trace."""
 
 if __name__ == "__main__":
     from agno.agent import Agent
@@ -27,7 +22,10 @@ if __name__ == "__main__":
         name="Stock Price Agent",
         model="openai:gpt-6.1-terra",
         tools=[YFinanceTools()],
-        instructions="You are a stock price analyst. Answer with concise, well-sourced updates.",
+        instructions="""\
+Check the stock price using the market data tool.
+Keep the update short and cite the source.
+""",
     )
 
     with using_attributes(

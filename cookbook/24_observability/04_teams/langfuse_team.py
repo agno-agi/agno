@@ -1,14 +1,10 @@
-"""
-Langfuse Team Tracing Via OpenInference
-=======================================
-
-Demonstrates sync and async team tracing with Langfuse.
-"""
+"""Compare synchronous and asynchronous financial analysis in Langfuse."""
 
 if __name__ == "__main__":
     import asyncio
     import base64
     import os
+    from argparse import ArgumentParser
     from uuid import uuid4
 
     from agno.agent import Agent
@@ -20,23 +16,29 @@ if __name__ == "__main__":
     from opentelemetry.sdk.trace import TracerProvider
     from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 
-    LANGFUSE_AUTH = base64.b64encode(
-        f"{os.environ['LANGFUSE_PUBLIC_KEY']}:{os.environ['LANGFUSE_SECRET_KEY']}".encode()
-    ).decode()
-    os.environ["OTEL_EXPORTER_OTLP_ENDPOINT"] = (
-        "https://us.cloud.langfuse.com/api/public/otel"  # US data region
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--async",
+        dest="use_async",
+        action="store_true",
+        help="Stream the team response asynchronously.",
     )
-    # os.environ["OTEL_EXPORTER_OTLP_ENDPOINT"] = "https://cloud.langfuse.com/api/public/otel"  # EU data region
-    # os.environ["OTEL_EXPORTER_OTLP_ENDPOINT"] = "http://localhost:3000/api/public/otel"  # Local deployment (>= v3.22.0)
+    args = parser.parse_args()
 
-    os.environ["OTEL_EXPORTER_OTLP_HEADERS"] = (
-        f"Authorization=Basic {LANGFUSE_AUTH},x-langfuse-ingestion-version=4"
+    credentials = (
+        f"{os.environ['LANGFUSE_PUBLIC_KEY']}:{os.environ['LANGFUSE_SECRET_KEY']}"
     )
-
+    token = base64.b64encode(credentials.encode()).decode()
+    exporter = OTLPSpanExporter(
+        endpoint="https://us.cloud.langfuse.com/api/public/otel/v1/traces",
+        headers={
+            "Authorization": f"Basic {token}",
+            "x-langfuse-ingestion-version": "4",
+        },
+    )
     tracer_provider = TracerProvider()
-    tracer_provider.add_span_processor(SimpleSpanProcessor(OTLPSpanExporter()))
+    tracer_provider.add_span_processor(SimpleSpanProcessor(exporter))
 
-    # Start instrumenting agno
     AgnoInstrumentor().instrument(tracer_provider=tracer_provider)
 
     # First agent for market data
@@ -85,21 +87,10 @@ Combine the information into a clear summary.
         show_members_responses=True,
     )
 
-    def run_sync_example() -> None:
-        financial_team.print_response(
-            "Analyze Tesla (TSLA) stock - provide both current market data and recent significant news.",
-            stream=True,
-        )
-
-    async def run_async_example() -> None:
-        await financial_team.aprint_response(
-            "Analyze Tesla (TSLA) stock - provide both current market data and recent significant news.",
-            stream=True,
-        )
-
-    run_mode = "sync"
-
-    if run_mode == "async":
-        asyncio.run(run_async_example())
+    question = (
+        "Analyze Tesla (TSLA) using its latest stock price and recent company news."
+    )
+    if args.use_async:
+        asyncio.run(financial_team.aprint_response(question, stream=True))
     else:
-        run_sync_example()
+        financial_team.print_response(question, stream=True)

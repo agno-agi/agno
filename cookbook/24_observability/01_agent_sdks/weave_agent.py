@@ -1,9 +1,4 @@
-"""
-Weave Integration
-=================
-
-Demonstrates logging Agno model calls with Weave.
-"""
+"""Trace a story prompt and its response with Weave."""
 
 if __name__ == "__main__":
     import weave

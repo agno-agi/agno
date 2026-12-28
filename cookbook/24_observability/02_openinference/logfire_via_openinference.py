@@ -1,9 +1,4 @@
-"""
-Logfire Via OpenInference
-=========================
-
-Demonstrates instrumenting an Agno agent with OpenInference and sending traces to Logfire.
-"""
+"""Stream two stock quotes and export their spans to Logfire."""
 
 import asyncio
 
@@ -18,20 +13,12 @@ async def main() -> None:
     from opentelemetry.sdk.trace import TracerProvider
     from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 
-    LOGFIRE_WRITE_TOKEN = os.environ["LOGFIRE_WRITE_TOKEN"]
-
-    # os.environ["OTEL_EXPORTER_OTLP_ENDPOINT"] = (
-    #     "https://logfire-us.pydantic.dev"  # US data region
-    # )
-    os.environ["OTEL_EXPORTER_OTLP_ENDPOINT"] = (
-        "https://logfire-eu.pydantic.dev"  # EU data region
+    exporter = OTLPSpanExporter(
+        endpoint="https://logfire-eu.pydantic.dev/v1/traces",
+        headers={"Authorization": os.environ["LOGFIRE_WRITE_TOKEN"]},
     )
-    # os.environ["OTEL_EXPORTER_OTLP_ENDPOINT"] = "http://localhost:4318"  # Local deployment
-
-    os.environ["OTEL_EXPORTER_OTLP_HEADERS"] = f"Authorization={LOGFIRE_WRITE_TOKEN}"
-
     tracer_provider = TracerProvider()
-    tracer_provider.add_span_processor(SimpleSpanProcessor(OTLPSpanExporter()))
+    tracer_provider.add_span_processor(SimpleSpanProcessor(exporter))
 
     # Start instrumenting agno
     AgnoInstrumentor().instrument(tracer_provider=tracer_provider)
@@ -40,7 +27,10 @@ async def main() -> None:
         name="Stock Price Agent",
         model="openai:gpt-6.1-terra",
         tools=[YFinanceTools()],
-        instructions="You are a stock price agent. Answer questions in the style of a stock analyst.",
+        instructions="""\
+Look up the current quote for each requested stock.
+Include the ticker and report any missing prices.
+""",
     )
 
     await agent.aprint_response(

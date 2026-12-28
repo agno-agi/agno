@@ -1,9 +1,4 @@
-"""
-Langtrace Integration
-=====================
-
-Demonstrates instrumenting an Agno agent with Langtrace.
-"""
+"""Trace the model and stock lookup calls with Langtrace."""
 
 if __name__ == "__main__":
     from langtrace_python_sdk import langtrace
@@ -17,7 +12,10 @@ if __name__ == "__main__":
         name="Stock Price Agent",
         model="openai:gpt-6.1-terra",
         tools=[YFinanceTools()],
-        instructions="You are a stock price agent. Answer questions in the style of a stock analyst.",
+        instructions="""\
+Look up the current quote for each requested stock.
+Include the ticker and report any missing prices.
+""",
     )
 
     agent.print_response("What is the current price of Tesla?")

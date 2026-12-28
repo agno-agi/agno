@@ -1,10 +1,20 @@
 # Verification
 
+## 2026-12-28 · Offline runs
+
+Each script imported in isolation and ran in development and demo with external connections blocked. Model responses and external integrations used local fixtures. Live trace delivery was not tested.
+
+| Command from the repository root | Status | Result |
+| --- | --- | --- |
+| `python cookbook/24_observability/05_workflows/langfuse_workflow.py` | PASS | The EU exporter received trace headers. Four steps gave 13 spans. Skipping verification gave 10 and removed the fact-check step. |
+| `python cookbook/24_observability/05_workflows/phoenix_workflow.py` | PASS | The registered project received four steps and 13 spans in memory. Skipping verification gave three steps and 10 spans. |
+| `python cookbook/24_observability/05_workflows/traceloop_workflow.py` | PASS | The SDK received the application name and the decorator wrapped the model call. |
+
 ## 2026-12-25 · Local trace checks
 
 Both development and demo environments passed credential-free imports and offline runs with simulated model responses. OpenInference recorded real spans in memory. Phoenix registration and OTLP export were replaced locally. No dashboard, market data, search or live service was tested.
 
-### arize_phoenix_via_openinference_workflow.py
+### phoenix_workflow.py
 
 **Status:** PASS (offline)
 
@@ -14,7 +24,7 @@ Both development and demo environments passed credential-free imports and offlin
 
 ---
 
-### langfuse_via_openinference_workflows.py
+### langfuse_workflow.py
 
 **Status:** PASS (offline)
 
@@ -59,7 +69,7 @@ Paths below reflect the new folder names.
 
 **Status:** PASS
 
-**Description:** Ran `.venvs/demo/bin/python cookbook/scripts/check_cookbook_pattern.py --base-dir cookbook/24_observability/workflows --recursive` to validate module docstrings, section banners, create/run section order, main gates, and emoji rules.
+**Description:** Ran `.venvs/demo/bin/python cookbook/scripts/check_cookbook_pattern.py --base-dir cookbook/24_observability/05_workflows --recursive` to validate module docstrings, section banners, create/run section order, main gates, and emoji rules.
 
 **Result:** Validation passed with zero violations. Runtime execution of individual cookbook scripts was not performed in this pass.
 

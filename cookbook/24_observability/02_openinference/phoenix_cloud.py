@@ -1,9 +1,4 @@
-"""
-Arize Phoenix Via OpenInference
-===============================
-
-Demonstrates instrumenting an Agno agent with OpenInference and sending traces to Phoenix.
-"""
+"""Trace a structured stock quote in a Phoenix cloud project."""
 
 if __name__ == "__main__":
     import asyncio
@@ -22,10 +17,9 @@ if __name__ == "__main__":
             "Set PHOENIX_COLLECTOR_ENDPOINT to your Phoenix organization URL."
         )
 
-    # Configure the Phoenix tracer
     tracer_provider = register(
-        project_name="default",  # Default is 'default'
-        auto_instrument=True,  # Automatically use the installed OpenInference instrumentation
+        project_name="default",
+        auto_instrument=True,
     )
 
     class StockPrice(BaseModel):
@@ -36,7 +30,10 @@ if __name__ == "__main__":
         model="openai:gpt-6.1-terra",
         tools=[YFinanceTools()],
         db=InMemoryDb(),
-        instructions="You are a stock price agent. Answer questions in the style of a stock analyst.",
+        instructions="""\
+Use the market data tool to look up the requested stock.
+Return the reported price in US dollars.
+""",
         session_id="test_123",
         output_schema=StockPrice,
     )

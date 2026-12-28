@@ -1,9 +1,4 @@
-"""
-Arize Phoenix Project Routing
-=============================
-
-Demonstrates sending traces from different agents to different Phoenix projects.
-"""
+"""Route the quote and search traces to two different Phoenix projects."""
 
 import asyncio
 
@@ -45,7 +40,10 @@ async def main() -> None:
         model="openai:gpt-6.1-terra",
         tools=[YFinanceTools()],
         db=InMemoryDb(),
-        instructions="You are a stock price agent. Answer questions in the style of a stock analyst.",
+        instructions="""\
+Use the market data tool to look up the requested stock.
+Return the reported price in US dollars.
+""",
         session_id="stock_session",
         output_schema=StockPrice,
     )
@@ -56,7 +54,10 @@ async def main() -> None:
         model="openai:gpt-6.1-terra",
         tools=[WebSearchTools()],
         db=InMemoryDb(),
-        instructions="You are a search agent. Find and summarize information from the web.",
+        instructions="""\
+Search the web for recent coverage.
+Summarize the findings and include links to your sources.
+""",
         session_id="search_session",
         output_schema=SearchResult,
     )

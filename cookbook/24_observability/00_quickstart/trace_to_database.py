@@ -18,7 +18,10 @@ def run_trace_demo() -> None:
         name="HackerNews Agent",
         model="openai:gpt-6.1-terra",
         tools=[HackerNewsTools()],
-        instructions="Use Hacker News to find recent stories. Answer concisely.",
+        instructions="""\
+Use Hacker News to find recent stories.
+Give a short summary and include a link to each story.
+""",
     )
     response = agent.run("What is the latest news on AI?")
     response.raise_for_status()

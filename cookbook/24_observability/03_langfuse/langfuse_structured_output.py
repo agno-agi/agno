@@ -1,9 +1,4 @@
-"""
-Langfuse Via OpenInference With Response Model
-==============================================
-
-Demonstrates Langfuse tracing for an Agno agent that returns structured output.
-"""
+"""Trace the model response and inspect the structured stock quote."""
 
 if __name__ == "__main__":
     import base64
@@ -18,23 +13,20 @@ if __name__ == "__main__":
     from opentelemetry.sdk.trace.export import SimpleSpanProcessor
     from pydantic import BaseModel, Field
 
-    LANGFUSE_AUTH = base64.b64encode(
-        f"{os.environ['LANGFUSE_PUBLIC_KEY']}:{os.environ['LANGFUSE_SECRET_KEY']}".encode()
-    ).decode()
-    os.environ["OTEL_EXPORTER_OTLP_ENDPOINT"] = (
-        "https://us.cloud.langfuse.com/api/public/otel"  # US data region
+    credentials = (
+        f"{os.environ['LANGFUSE_PUBLIC_KEY']}:{os.environ['LANGFUSE_SECRET_KEY']}"
     )
-    # os.environ["OTEL_EXPORTER_OTLP_ENDPOINT"] = "https://cloud.langfuse.com/api/public/otel"  # EU data region
-    # os.environ["OTEL_EXPORTER_OTLP_ENDPOINT"] = "http://localhost:3000/api/public/otel"  # Local deployment (>= v3.22.0)
-
-    os.environ["OTEL_EXPORTER_OTLP_HEADERS"] = (
-        f"Authorization=Basic {LANGFUSE_AUTH},x-langfuse-ingestion-version=4"
+    token = base64.b64encode(credentials.encode()).decode()
+    exporter = OTLPSpanExporter(
+        endpoint="https://us.cloud.langfuse.com/api/public/otel/v1/traces",
+        headers={
+            "Authorization": f"Basic {token}",
+            "x-langfuse-ingestion-version": "4",
+        },
     )
-
     tracer_provider = TracerProvider()
-    tracer_provider.add_span_processor(SimpleSpanProcessor(OTLPSpanExporter()))
+    tracer_provider.add_span_processor(SimpleSpanProcessor(exporter))
 
-    # Start instrumenting agno
     AgnoInstrumentor().instrument(tracer_provider=tracer_provider)
 
     class MarketArea(Enum):
@@ -53,7 +45,10 @@ if __name__ == "__main__":
         name="Stock Price Agent",
         model="openai:gpt-6.1-terra",
         tools=[YFinanceTools()],
-        instructions="You are a stock price agent. You check and return the current price of a stock.",
+        instructions="""\
+Use the stock price tool for the requested symbol.
+Include the date and market for the quote.
+""",
         output_schema=StockPrice,
     )
 

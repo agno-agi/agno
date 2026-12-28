@@ -1,9 +1,4 @@
-"""
-Traceloop Integration
-=====================
-
-Demonstrates wrapping Agno calls in Traceloop workflow spans.
-"""
+"""Wrap an agent run in a named Traceloop workflow span."""
 
 if __name__ == "__main__":
     from agno.agent import Agent

@@ -1,6 +1,12 @@
 """Trace delegated news and market data requests in Maxim."""
 
 if __name__ == "__main__":
+    from os import getenv
+
+    keys = ("MAXIM_API_KEY", "MAXIM_LOG_REPO_ID", "OPENAI_API_KEY")
+    if not all(getenv(key) for key in keys):
+        raise SystemExit("Set MAXIM_API_KEY, MAXIM_LOG_REPO_ID and OPENAI_API_KEY.")
+
     from agno.agent import Agent
     from agno.db.in_memory import InMemoryDb
     from agno.team import Team
@@ -17,14 +23,20 @@ if __name__ == "__main__":
         role="Search the web for company news.",
         model="openai:gpt-6.1-terra",
         tools=[WebSearchTools()],
-        instructions="Always include sources.",
+        instructions="""\
+Search for recent news about the company.
+Include a source link for every headline.
+""",
     )
     analyst = Agent(
         name="Finance Agent",
         role="Look up stock prices and financial data.",
         model="openai:gpt-6.1-terra",
         tools=[YFinanceTools()],
-        instructions="Use tables to display data.",
+        instructions="""\
+Look up the requested prices.
+Use a table to compare the companies.
+""",
     )
 
     team = Team(
