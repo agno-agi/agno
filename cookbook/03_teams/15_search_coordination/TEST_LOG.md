@@ -1,5 +1,9 @@
 # Search Coordination test log
 
+## 28 December 2026 · Follow sources through a team
+
+**PASS** Ran all three scripts twice in both interpreters with temporary LanceDB indexes, scripted models and simulated Cohere and Infinity clients. Checked the two source names in the design review, both sync and async claim reviews and the two separate delivery searches. The demo replay used development packages for LanceDB. No live embedding or reranking services were used.
+
 ## 2026-12-24 · Offline verification
 
 Imported each script without credentials or working-directory changes. The development interpreter ran the examples with network access blocked and scripted responses. Each example ran twice in an isolated working directory. Vector search used real temporary LanceDB tables with fixed embeddings. All temporary tables were removed. Live provider behavior and model choices remain unverified.

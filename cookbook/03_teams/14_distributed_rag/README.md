@@ -2,15 +2,15 @@
 
 Compare three ways to split search across a team. Look at the member responses to see what each reader found and how the Reviewer and Writer used it. Each script includes its sample records. Append `--async` for asynchronous indexing and streaming.
 
-Run `./scripts/demo_setup.sh` from the repository root and set `OPENAI_API_KEY`. OpenAI embedding and model requests can incur charges. The team leader chooses when to delegate, so the exact calls can vary.
+Set `OPENAI_API_KEY` and run from the repository root in an activated environment. OpenAI embedding and model requests can incur charges. The team leader chooses when to delegate, so the exact calls can vary.
 
 ## Combine recipes with tips
 
 [Distributed RAG with LanceDB](distributed_rag_lancedb.py) gives one reader a vector index of recipes. The other searches a separate hybrid index of kitchen tips. Both tables live in a temporary directory that the script removes on exit.
 
 ```bash
-uv pip install --python .venvs/demo/bin/python openai lancedb pyarrow
-.venvs/demo/bin/python cookbook/03_teams/14_distributed_rag/distributed_rag_lancedb.py
+uv pip install -e libs/agno openai lancedb pyarrow
+python cookbook/03_teams/14_distributed_rag/distributed_rag_lancedb.py
 ```
 
 Look for soup instructions and a tip to slice the galangal thickly. Append `--menu` to plan three courses and find out what to prepare ahead.
@@ -22,8 +22,8 @@ Look for soup instructions and a tip to slice the galangal thickly. Append `--me
 Set `CO_API_KEY` for Cohere. Reranking requests can incur charges. Check the log for errors because the adapter can return the original candidates if reranking fails.
 
 ```bash
-uv pip install --python .venvs/demo/bin/python openai lancedb pyarrow cohere
-.venvs/demo/bin/python cookbook/03_teams/14_distributed_rag/distributed_rag_with_reranking.py
+uv pip install -e libs/agno openai lancedb pyarrow cohere
+python cookbook/03_teams/14_distributed_rag/distributed_rag_with_reranking.py
 ```
 
 Look for tom kha gai and the note to add lime off the heat. Append `--advanced` to ask about making curry paste with a food processor.
@@ -43,7 +43,9 @@ docker run --rm -p 127.0.0.1:55432:5432 -e POSTGRES_DB=ai -e POSTGRES_USER=ai -e
 Run the example in the original terminal. Stop the disposable database with Ctrl+C in its terminal when you finish.
 
 ```bash
-uv pip install --python .venvs/demo/bin/python openai pgvector "psycopg[binary]" sqlalchemy
+uv pip install -e libs/agno openai pgvector "psycopg[binary]" sqlalchemy
 export COOKBOOK_DB_URL="postgresql+psycopg://ai:ai@127.0.0.1:55432/ai"
-.venvs/demo/bin/python cookbook/03_teams/14_distributed_rag/distributed_rag_pgvector.py
+python cookbook/03_teams/14_distributed_rag/distributed_rag_pgvector.py
 ```
+
+To give different sources to different specialists, try [coordinating search](../15_search_coordination/).

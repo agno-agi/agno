@@ -1,5 +1,9 @@
 # Distributed retrieval test log
 
+## 28 December 2026 · Compare search methods
+
+**PASS** Replayed all three scripts in both interpreters with scripted responses, embeddings and reranking. Used temporary LanceDB tables and a substitute for PgVector. Both sync and async runs exercised the alternate menu or advanced prompt. Verified selection of the soup or curry recipe, the extra kitchen notes and cleanup paths. No live PostgreSQL or Cohere connections.
+
 ## 27 December 2026 · Offline replay
 
 **PASS** · Checked the following scripts offline.
