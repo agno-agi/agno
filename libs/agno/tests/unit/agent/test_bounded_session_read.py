@@ -308,3 +308,52 @@ async def test_session_without_stored_metrics_full_loads_once(tmp_path, async_db
     calls.clear()
     await _run(agent, async_db, "another question")
     assert calls == [1], f"the next run did not read a bounded session: {calls}"
+
+
+@pytest.mark.parametrize("hook_kind", ["pre_hooks", "post_hooks"])
+@pytest.mark.parametrize("async_db", [False, True])
+async def test_hook_that_takes_the_session_sees_every_run(tmp_path, async_db, hook_kind):
+    """A pre-hook or post-hook passed the session sees every stored run, not only the history window."""
+    seen: List[int] = []
+
+    def count_runs(session):
+        seen.append(len(session.runs or []))
+
+    agent = _agent(tmp_path, async_db, num_history_runs=1, **{hook_kind: [count_runs]})
+    await _seed(agent, async_db, count=4)
+
+    # Both hooks run before the current run is added to the session
+    assert seen == [0, 1, 2, 3]
+
+
+@pytest.mark.parametrize("async_db", [False, True])
+async def test_hook_with_kwargs_full_loads_the_session(tmp_path, async_db):
+    """A hook taking **kwargs is passed the session too, so the run reads it in full."""
+
+    def log_everything(**kwargs):
+        pass
+
+    agent = _agent(tmp_path, async_db, num_history_runs=1, pre_hooks=[log_everything])
+    await _seed(agent, async_db, count=2)
+
+    calls = _spy_get_session(agent.db)
+    await _run(agent, async_db, "next question")
+
+    assert calls and all(limit is None for limit in calls), f"a **kwargs hook read a bounded session: {calls}"
+
+
+@pytest.mark.parametrize("async_db", [False, True])
+async def test_hook_without_the_session_keeps_the_bounded_read(tmp_path, async_db):
+    """A hook that does not take the session leaves the read bounded."""
+
+    def check_input(run_input):
+        pass
+
+    agent = _agent(tmp_path, async_db, num_history_runs=1, pre_hooks=[check_input], post_hooks=[check_input])
+    await _seed(agent, async_db, count=2)
+
+    calls = _spy_get_session(agent.db)
+    await _run(agent, async_db, "next question")
+
+    assert calls and calls[0] == 1
+    assert None not in calls, f"the run also full-loaded the session: {calls}"

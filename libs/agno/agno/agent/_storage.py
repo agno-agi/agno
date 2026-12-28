@@ -651,9 +651,18 @@ def history_runs_limit(agent: Agent) -> Optional[int]:
         or agent.enable_session_summaries
         or agent.read_chat_history
         or agent.read_tool_call_history
+        or _hooks_take_session(agent)
     ):
         return None
     return max(agent.num_history_runs, 1)
+
+
+def _hooks_take_session(agent: Agent) -> bool:
+    """Whether a pre-hook or post-hook is passed the session, which must then hold every run."""
+    from agno.utils.hooks import filter_hook_args
+
+    hooks = [*(agent.pre_hooks or []), *(agent.post_hooks or [])]
+    return any("session" in filter_hook_args(hook, {"session": None}) for hook in hooks)
 
 
 def _keep_bounded_metrics(session: AgentSession) -> bool:
