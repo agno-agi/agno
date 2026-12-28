@@ -1,16 +1,4 @@
-"""
-S3 Media Storage
-================
-
-Demonstrates keeping media bytes out of the database. AgentOS sends attached and
-generated files to S3 and persists only a MediaReference.
-
-Set AGNO_FILE_OUTPUT_S3_BUCKET to a private, disposable test bucket.
-
-Prerequisites: OPENAI_API_KEY, AWS credentials, and pip install 'agno[s3]'
-Run: .venvs/demo/bin/python cookbook/05_agent_os/02_databases/s3_media_storage.py
-Try: Attach an image or CSV and ask about it, then ask the agent to generate a CSV
-"""
+"""Keep uploaded and generated files in a private S3 bucket."""
 
 import os
 
@@ -21,14 +9,14 @@ from fastapi import FastAPI
 
 
 def app() -> FastAPI:
-    from agno.media.storage.s3 import AsyncS3MediaStorage
-    from agno.tools.file import FileGenerationTools
-
     bucket = os.getenv("AGNO_FILE_OUTPUT_S3_BUCKET", "").strip()
     if not bucket:
         raise ValueError(
             "AGNO_FILE_OUTPUT_S3_BUCKET must be set to the destination S3 bucket"
         )
+
+    from agno.media.storage.s3 import AsyncS3MediaStorage
+    from agno.tools.file import FileGenerationTools
 
     db = SqliteDb(db_file="tmp/agentos_media_storage.db")
 

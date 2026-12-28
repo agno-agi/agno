@@ -1,15 +1,4 @@
-"""
-SurrealDB Database Backend
-==========================
-
-Configure SurrealDB with its client, URL, credentials, namespace, and database
-instead of a SQL connection string. Local defaults match
-./cookbook/scripts/run_surrealdb.sh.
-
-Prerequisites: OPENAI_API_KEY, agno[surrealdb], and run_surrealdb.sh
-Run: .venvs/demo/bin/python cookbook/05_agent_os/02_databases/surreal.py
-Try: Open http://localhost:7777/config and inspect os_database
-"""
+"""Connect AgentOS to a SurrealDB namespace and database."""
 
 from os import getenv
 

@@ -1,5 +1,9 @@
 # Test Log: 02_databases
 
+## 28 December 2026 · Local sessions and media
+
+**PASS** Checked SQLite inheritance in /config and read a saved response after reopening the app. Uploaded a synthetic CSV with scripted provider replies, extracted its reference using jq, fetched the original bytes and checked both deletion modes. Removing the session alone kept the file. Requesting cleanup removed it. The media route returned 404 after either deletion. Verified S3 and GCS configuration and missing bucket errors. Used SQLite substitutes for PostgreSQL and SurrealDB. Both interpreters passed, with optional PDF and DOCX generation unavailable in the development environment. No live cloud, model or database services.
+
 Tested on 2026-07-24 against Agno source commit
 `64129408633bb3f4837b2a09a0eb087eddbed86a`.
 

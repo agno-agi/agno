@@ -1,48 +1,36 @@
-"""
-Reading and Deleting Session Media
-==================================
-
-Demonstrates the AgentOS media routes: attach a file to a run, read it back through the
-session, then request cleanup when deleting that test session.
-
-Media outlives a session by default. The reference on the run is the only record of which
-object belongs to which session, so delete_media=true reads the keys off the rows before
-they go, then attempts to remove the objects. Verify removal in the bucket.
-
-Set AGNO_FILE_OUTPUT_S3_BUCKET to a private, disposable test bucket.
-
-Prerequisites: OPENAI_API_KEY, AWS credentials, and pip install 'agno[s3]'
-Run: .venvs/demo/bin/python cookbook/05_agent_os/02_databases/media_storage_delete.py
-Try: Attach a file to a run, then GET /sessions/{session_id} to see the MediaReference,
-     GET /sessions/{session_id}/media/{storage_key} to stream it back, and
-     DELETE /sessions/{session_id}?delete_media=true to request object cleanup
-"""
+"""Fetch a session file and choose whether to delete its bytes with the session."""
 
 import os
+from argparse import ArgumentParser
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
+from agno.media.storage.base import AsyncMediaStorage
+from agno.media.storage.local import AsyncLocalMediaStorage
 from agno.os import AgentOS
 from fastapi import FastAPI
 
 
-def app() -> FastAPI:
-    from agno.media.storage.s3 import AsyncS3MediaStorage
+def app(*, use_s3: bool = False) -> FastAPI:
+    storage: AsyncMediaStorage
+    if use_s3:
+        bucket = os.getenv("AGNO_FILE_OUTPUT_S3_BUCKET", "").strip()
+        if not bucket:
+            raise ValueError(
+                "Set AGNO_FILE_OUTPUT_S3_BUCKET to a disposable S3 bucket."
+            )
+        from agno.media.storage.s3 import AsyncS3MediaStorage
 
-    bucket = os.getenv("AGNO_FILE_OUTPUT_S3_BUCKET", "").strip()
-    if not bucket:
-        raise ValueError(
-            "AGNO_FILE_OUTPUT_S3_BUCKET must be set to the destination S3 bucket"
+        storage = AsyncS3MediaStorage(
+            bucket=bucket,
+            region=os.getenv("AWS_REGION"),
+            prefix="agno/agentos/files/",
+            presigned_url_expiry=3600,
         )
-
-    db = SqliteDb(db_file="tmp/agentos_media_delete.db")
-
-    storage = AsyncS3MediaStorage(
-        bucket=bucket,
-        region=os.getenv("AWS_REGION"),
-        prefix="agno/agentos/files/",
-        presigned_url_expiry=3600,
-    )
+        db = SqliteDb(db_file="tmp/agentos_media_delete.db")
+    else:
+        storage = AsyncLocalMediaStorage(base_path="tmp/session_media")
+        db = SqliteDb(db_file="tmp/local_media_delete.db")
 
     file_agent = Agent(
         id="media-delete-agent",
@@ -68,4 +56,9 @@ def app() -> FastAPI:
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run(app, factory=True, host="127.0.0.1", port=7777)
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--s3", action="store_true", help="Store files in a disposable S3 bucket."
+    )
+    args = parser.parse_args()
+    uvicorn.run(app(use_s3=args.s3), host="127.0.0.1", port=7777)

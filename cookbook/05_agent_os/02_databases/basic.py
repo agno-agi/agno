@@ -1,15 +1,4 @@
-"""
-AgentOS Default Database
-========================
-
-Pass a database to AgentOS once and every listed agent, team, or workflow that
-does not define its own database inherits it. AgentOS provisions the database
-tables during startup when auto_provision_dbs is enabled.
-
-Prerequisites: OPENAI_API_KEY is needed only for agent runs
-Run: .venvs/demo/bin/python cookbook/05_agent_os/02_databases/basic.py
-Try: Open http://localhost:7777/config and compare the OS and agent db IDs
-"""
+"""Check how an agent inherits the AgentOS database in /config."""
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb

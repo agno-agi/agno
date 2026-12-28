@@ -1,16 +1,4 @@
-"""
-Postgres Database Backend
-=========================
-
-Try sync or async persistence with a local Postgres database. Pick the async
-adapter to avoid blocking an event loop during database operations.
-
-Set AGENTOS_USE_ASYNC_POSTGRES=true to run the asynchronous variant.
-
-Prerequisites: OPENAI_API_KEY and ./cookbook/scripts/run_pgvector.sh
-Run: .venvs/demo/bin/python cookbook/05_agent_os/02_databases/postgres.py
-Try: Open http://localhost:7777/config and inspect os_database
-"""
+"""Compare sync and async PostgreSQL persistence for the same agent."""
 
 from os import getenv
 

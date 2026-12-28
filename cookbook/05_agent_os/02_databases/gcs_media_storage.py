@@ -1,18 +1,4 @@
-"""
-Google Cloud Storage Media Storage
-==================================
-
-Demonstrates keeping media bytes out of the database. AgentOS sends attached and
-generated files to Google Cloud Storage and persists only a MediaReference.
-
-Set AGNO_FILE_OUTPUT_GCS_BUCKET to a private test bucket. Authenticate with
-Application Default Credentials or set GOOGLE_APPLICATION_CREDENTIALS to a
-service-account JSON file.
-
-Prerequisites: OPENAI_API_KEY, Google Cloud credentials, and pip install 'agno[gcs]'
-Run: .venvs/demo/bin/python cookbook/05_agent_os/02_databases/gcs_media_storage.py
-Try: Attach an image or CSV and ask about it, then ask the agent to generate a CSV
-"""
+"""Keep uploaded and generated files in a private Google Cloud Storage bucket."""
 
 import os
 
@@ -23,14 +9,14 @@ from fastapi import FastAPI
 
 
 def app() -> FastAPI:
-    from agno.media.storage.gcs import AsyncGCSMediaStorage
-    from agno.tools.file import FileGenerationTools
-
     bucket = os.getenv("AGNO_FILE_OUTPUT_GCS_BUCKET", "").strip()
     if not bucket:
         raise ValueError(
             "AGNO_FILE_OUTPUT_GCS_BUCKET must be set to the destination GCS bucket"
         )
+
+    from agno.media.storage.gcs import AsyncGCSMediaStorage
+    from agno.tools.file import FileGenerationTools
 
     db = SqliteDb(db_file="tmp/agentos_gcs_media_storage.db")
 
