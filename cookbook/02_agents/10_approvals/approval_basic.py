@@ -45,6 +45,8 @@ Report its result or explain why it did not run.""",
     if count != 1:
         raise RuntimeError("Expected one pending approval for this run.")
     record = pending[0]
+    if len(record["requirements"]) != 1:
+        raise RuntimeError("Expected exactly one tool call for this review.")
     request = record["requirements"][0]["tool_execution"]
     print(request["tool_name"], request["tool_args"])
     allow = input("Fetch the headlines? [y/N] ").strip().lower() == "y"

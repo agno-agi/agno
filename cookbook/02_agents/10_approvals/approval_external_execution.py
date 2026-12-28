@@ -34,6 +34,8 @@ Report its result or explain why it did not run.""",
     if count != 1:
         raise RuntimeError("Expected one pending approval for this run.")
     record = pending[0]
+    if len(record["requirements"]) != 1:
+        raise RuntimeError("Expected exactly one tool call for this review.")
     request = record["requirements"][0]["tool_execution"]
     print("Release request", request["tool_args"])
     # A real release system would return the outcome here.

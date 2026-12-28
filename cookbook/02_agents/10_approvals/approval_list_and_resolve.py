@@ -36,13 +36,16 @@ Report its result or explain why it did not run.""",
     pending, count = db.get_approvals(status="pending")
     print("Pending", count)
     for request in pending:
-        print(request["id"], request["requirements"][0]["tool_execution"]["tool_args"])
+        for requirement in request["requirements"]:
+            print(request["id"], requirement["tool_execution"]["tool_args"])
 
     for run, status in zip(reviews, ("approved", "rejected")):
         # Match by run ID. The pending list can arrive in any order.
         records, count = db.get_approvals(run_id=run.run_id, status="pending")
         if count != 1:
             raise RuntimeError("Expected one draft for this review.")
+        if len(records[0]["requirements"]) != 1:
+            raise RuntimeError("Expected exactly one tool call per draft.")
         review_id = records[0]["id"]
         decision = db.update_approval(
             review_id,

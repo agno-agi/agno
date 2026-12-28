@@ -1,5 +1,11 @@
 # Test Log -- 10_approvals
 
+## 28 December 2026 · One decision per tool call
+
+**PASS** A single pending record containing two lookups previously showed only the first call before prompting. Both [sync](approval_basic.py) and [async](approval_async.py) regression tests reproduced the issue. They now verify that the script stops before asking for a decision.
+
+Both interpreters ran all 13 examples twice with local SQLite, scripted model replies and HTTP fixtures. Thirty cases per environment included approving and declining both headline requests, edited arguments, team delegation, external results and stale reviewer decisions. No live provider or headline requests.
+
 ### approval_basic.py · 24 December 2026
 
 **Status:** PASS (offline)

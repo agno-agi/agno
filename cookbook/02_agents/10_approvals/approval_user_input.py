@@ -34,6 +34,8 @@ Report its result or explain why it did not run.""",
     if count != 1:
         raise RuntimeError("Expected one pending approval for this run.")
     record = pending[0]
+    if len(record["requirements"]) != 1:
+        raise RuntimeError("Expected exactly one tool call for this review.")
     print("Request", record["requirements"][0]["tool_execution"]["tool_args"])
     # A reviewer supplies the field the model could not fill.
     recipient = "Maya"

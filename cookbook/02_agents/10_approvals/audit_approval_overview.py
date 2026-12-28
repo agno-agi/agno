@@ -41,6 +41,8 @@ Report the result of each request.""",
     if count != 1:
         raise RuntimeError("Expected one pending approval for this run.")
     record = pending[0]
+    if len(record["requirements"]) != 1:
+        raise RuntimeError("Expected exactly one tool call for this review.")
     print("Before publication", record["approval_type"], record["status"])
     decision = db.update_approval(
         record["id"],

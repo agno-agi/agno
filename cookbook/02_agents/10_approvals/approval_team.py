@@ -41,6 +41,8 @@ Relay the outcome to the user.""",
     if count != 1:
         raise RuntimeError("Expected one pending approval for this run.")
     record = pending[0]
+    if len(record["requirements"]) != 1:
+        raise RuntimeError("Expected exactly one tool call for this review.")
     print("Member request", record["requirements"][0]["tool_execution"]["tool_args"])
     decision = db.update_approval(
         record["id"],

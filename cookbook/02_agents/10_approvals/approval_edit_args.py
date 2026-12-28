@@ -36,6 +36,8 @@ Report its result or explain why it did not run.""",
     if count != 1:
         raise RuntimeError("Expected one pending approval for this run.")
     record = pending[0]
+    if len(record["requirements"]) != 1:
+        raise RuntimeError("Expected exactly one tool call for this review.")
     draft = record["requirements"][0]["tool_execution"]
     print("Original", draft["tool_args"])
     # The reviewer edits only the body of this call.

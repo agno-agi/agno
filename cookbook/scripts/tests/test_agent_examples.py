@@ -1,5 +1,6 @@
 """Check agent cookbook behavior with local fixtures."""
 
+import json
 import runpy
 import sys
 from pathlib import Path
@@ -145,3 +146,43 @@ def test_output_check_does_not_display_rejected_text(name, monkeypatch, capsys):
 
     captured = capsys.readouterr()
     assert "hidden-example" not in captured.out + captured.err + str(error.value)
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_headline_approval_requires_one_call(asynchronous, monkeypatch, tmp_path):
+    pytest.importorskip("sqlalchemy")
+    if asynchronous:
+        pytest.importorskip("aiosqlite")
+    model = pytest.importorskip("agno.models.openai").OpenAIResponses
+    from agno.models.response import ModelResponse
+
+    reply = ModelResponse(
+        role="assistant",
+        tool_calls=[
+            {
+                "id": f"lookup-{count}",
+                "type": "function",
+                "function": {
+                    "name": "get_top_hackernews_stories",
+                    "arguments": json.dumps({"num_stories": count}),
+                },
+            }
+            for count in (1, 2)
+        ],
+    )
+
+    async def request_both(*args, **kwargs):
+        return reply
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("AGNO_TELEMETRY", "false")
+    monkeypatch.setattr(model, "invoke", lambda *args, **kwargs: reply)
+    monkeypatch.setattr(model, "ainvoke", request_both)
+    monkeypatch.setattr(
+        "builtins.input",
+        lambda prompt: pytest.fail("Asked to approve only the first lookup"),
+    )
+
+    name = "approval_async" if asynchronous else "approval_basic"
+    with pytest.raises(RuntimeError, match="exactly one tool call"):
+        runpy.run_path(str(AGENTS / "10_approvals" / f"{name}.py"), run_name="__main__")
