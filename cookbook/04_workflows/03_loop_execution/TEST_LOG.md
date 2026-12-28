@@ -1,5 +1,9 @@
 # Loop workflow checks
 
+## 28 December 2026 · Local replay
+
+**PASS** · Checked all three loops, including the accumulated score and a control with output forwarding disabled.
+
 ## 24 December 2026 · Workflow checks
 
 The development and demo environments used isolated directories with network access blocked.

@@ -1,4 +1,48 @@
-# Test Log: 04_workflows/01_basic_workflows/01_sequence_of_steps
+# Test Log: 04_workflows/01_basic_workflows/sequences
+
+## 28 December 2026 · Local checks
+
+Temporary data and scripted model responses. No live provider calls.
+
+### workflow_with_file_input.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/04_workflows/01_basic_workflows/sequences/workflow_with_file_input.py` from the repository root.
+
+**Result:** Read the CSV attachment and counted 24 books across three branches without a model.
+
+---
+
+### workflow_with_session_metrics.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/04_workflows/01_basic_workflows/sequences/workflow_with_session_metrics.py` from the repository root.
+
+**Result:** Checked the team, writer and session usage with scripted responses. Failure stopped the workflow before the next step.
+
+---
+
+### mixed_execution.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/04_workflows/01_basic_workflows/sequences/mixed_execution.py` from the repository root.
+
+**Result:** The writer received the formatted team review and produced the announcement.
+
+---
+
+### workflow_using_steps_nested.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/04_workflows/01_basic_workflows/sequences/workflow_using_steps_nested.py` from the repository root.
+
+**Result:** Checked how the list of completed steps changed with each release description.
+
+---
 
 ## 25 December 2026 · CSV file input
 
@@ -26,11 +70,11 @@ The development and demo environments both used isolated temporary directories a
 
 Development and demo Python both ran the scripts from isolated temporary directories. Imports ran without keys. Model calls, where needed, used local responses with network access blocked.
 
-### [sequence_of_steps.py](sequence_of_steps.py)
+### [../../00_quickstart/release_notes.py](../../00_quickstart/release_notes.py)
 
 **PASS** · A simulated reviewer and writer produced release notes.
 
-### [sequence_with_functions.py](sequence_with_functions.py)
+### [../../00_quickstart/filter_changes.py](../../00_quickstart/filter_changes.py)
 
 **PASS** · All four sync, async and streaming combinations returned formatted release notes.
 
@@ -44,15 +88,15 @@ Development and demo Python both ran the scripts from isolated temporary directo
 
 The development and demo environments used isolated directories with network access blocked. Model calls used scripted responses.
 
-### [sequence_of_steps.py](sequence_of_steps.py)
+### [../../00_quickstart/release_notes.py](../../00_quickstart/release_notes.py)
 
 **PASS** Both agents ran in sequence with simulated release notes.
 
-### [sequence_with_functions.py](sequence_with_functions.py)
+### [../../00_quickstart/filter_changes.py](../../00_quickstart/filter_changes.py)
 
 **PASS** All four mode combinations exposed only public changes to the writer. A rejected model request stopped each mode before formatting.
 
-### [workflow_using_steps.py](workflow_using_steps.py)
+### [../../00_quickstart/release_checklist.py](../../00_quickstart/release_checklist.py)
 
 **PASS** Both modes preserved task order and removed the duplicate.
 
@@ -64,13 +108,13 @@ The development and demo environments used isolated directories with network acc
 
 ## Earlier checks
 
-### sequence_of_steps.py (2026-12-15)
+### ../../00_quickstart/release_notes.py (2026-12-15)
 
 **Status:** PASS
 
 **Test mode:** LIVE with `openai:gpt-6.1-terra` and a temporary working directory.
 
-**Command:** `.venvs/demo/bin/python cookbook/04_workflows/01_basic_workflows/01_sequence_of_steps/sequence_of_steps.py`
+**Command:** `.venvs/demo/bin/python cookbook/04_workflows/00_quickstart/release_notes.py`
 
 **Description:** Ran the two steps on three commit messages and compared their outputs.
 
@@ -78,19 +122,19 @@ The development and demo environments used isolated directories with network acc
 
 ---
 
-### sequence_with_functions.py
+### ../../00_quickstart/filter_changes.py
 
 **Status:** PENDING
 
-**Description:** Runs sequence_with_functions.py and validates expected behavior.
+**Description:** Runs ../../00_quickstart/filter_changes.py and validates expected behavior.
 
 ---
 
-### workflow_using_steps.py
+### ../../00_quickstart/release_checklist.py
 
 **Status:** PENDING
 
-**Description:** Runs workflow_using_steps.py and validates expected behavior.
+**Description:** Runs ../../00_quickstart/release_checklist.py and validates expected behavior.
 
 ---
 
@@ -110,7 +154,7 @@ The development and demo environments used isolated directories with network acc
 
 ---
 
-### workflow_using_steps.py
+### ../../00_quickstart/release_checklist.py
 
 **Status:** PASS (local, 2026-12-25)
 

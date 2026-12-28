@@ -3838,10 +3838,10 @@
     "cookbook/04_workflows/05_conditional_branching/selector_types.py"
   ],
   "reference/workflows/step": [
-    "cookbook/04_workflows/01_basic_workflows/02_step_with_function/step_with_function.py"
+    "cookbook/04_workflows/01_basic_workflows/custom_steps/step_with_function.py"
   ],
   "reference/workflows/steps-step": [
-    "cookbook/04_workflows/01_basic_workflows/01_sequence_of_steps/workflow_using_steps.py"
+    "cookbook/04_workflows/00_quickstart/release_checklist.py"
   ],
   "run-cancellation/agent-cancel-run": [
     "cookbook/02_agents/13_advanced/cancel_run.py"
@@ -3888,7 +3888,7 @@
     "cookbook/03_teams/22_metrics/team_tool_metrics.py"
   ],
   "sessions/metrics/workflow": [
-    "cookbook/04_workflows/01_basic_workflows/01_sequence_of_steps/workflow_with_session_metrics.py"
+    "cookbook/04_workflows/01_basic_workflows/sequences/workflow_with_session_metrics.py"
   ],
   "sessions/overview": [
     "cookbook/02_agents/04_state_and_session/persistent_session.py"
@@ -4510,18 +4510,18 @@
     "cookbook/99_docs/tutorials/operations/incident.py"
   ],
   "workflows/access-previous-steps": [
-    "cookbook/04_workflows/01_basic_workflows/01_sequence_of_steps/workflow_using_steps_nested.py",
+    "cookbook/04_workflows/01_basic_workflows/sequences/workflow_using_steps_nested.py",
     "cookbook/04_workflows/04_parallel_execution/parallel_delivery.py",
     "cookbook/04_workflows/06_advanced_concepts/previous_step_outputs/access_previous_outputs.py"
   ],
   "workflows/additional-data": [
-    "cookbook/04_workflows/01_basic_workflows/02_step_with_function/step_metadata.py"
+    "cookbook/04_workflows/01_basic_workflows/custom_steps/step_metadata.py"
   ],
   "workflows/background-execution": [
     "cookbook/04_workflows/06_advanced_concepts/background_execution/websocket_client.py"
   ],
   "workflows/building-workflows": [
-    "cookbook/04_workflows/01_basic_workflows/01_sequence_of_steps/mixed_execution.py"
+    "cookbook/04_workflows/01_basic_workflows/sequences/mixed_execution.py"
   ],
   "workflows/conversational-workflows": [
     "cookbook/04_workflows/06_advanced_concepts/workflow_agent/basic_workflow_agent.py"
@@ -4533,64 +4533,64 @@
     "cookbook/04_workflows/06_advanced_concepts/early_stopping/early_stop_parallel.py"
   ],
   "workflows/hitl/condition": [
-    "cookbook/04_workflows/08_human_in_the_loop/condition/01_condition_user_decision.py"
+    "cookbook/04_workflows/08_human_in_the_loop/condition/condition_user_decision.py"
   ],
   "workflows/hitl/error-handling": [
-    "cookbook/04_workflows/08_human_in_the_loop/error/01_error_retry_skip.py"
+    "cookbook/04_workflows/08_human_in_the_loop/error/error_retry_skip.py"
   ],
   "workflows/hitl/executor": [
-    "cookbook/04_workflows/08_human_in_the_loop/executor_hitl/01_agent_confirmation.py"
+    "cookbook/04_workflows/08_human_in_the_loop/executor_hitl/agent_confirmation.py"
   ],
   "workflows/hitl/human-review": [
-    "cookbook/04_workflows/08_human_in_the_loop/output_review/04_conditional_output_review.py",
+    "cookbook/04_workflows/08_human_in_the_loop/output_review/conditional_output_review.py",
     "cookbook/05_agent_os/05_human_in_the_loop/workflow_hitl.py"
   ],
   "workflows/hitl/loop": [
-    "cookbook/04_workflows/08_human_in_the_loop/loop/01_loop_confirmation.py",
-    "cookbook/04_workflows/08_human_in_the_loop/loop/03_loop_iteration_review.py"
+    "cookbook/04_workflows/08_human_in_the_loop/loop/loop_confirmation.py",
+    "cookbook/04_workflows/08_human_in_the_loop/loop/loop_iteration_review.py"
   ],
   "workflows/hitl/nested": [
-    "cookbook/04_workflows/08_human_in_the_loop/dual_level_hitl/01_step_confirmation_and_tool_confirmation.py"
+    "cookbook/04_workflows/08_human_in_the_loop/dual_level_hitl/step_confirmation_and_tool_confirmation.py"
   ],
   "workflows/hitl/output-review": [
-    "cookbook/04_workflows/08_human_in_the_loop/output_review/01_basic_output_review.py",
-    "cookbook/04_workflows/08_human_in_the_loop/output_review/02_output_review_with_retry.py",
-    "cookbook/04_workflows/08_human_in_the_loop/output_review/03_edit_output.py",
-    "cookbook/04_workflows/08_human_in_the_loop/output_review/04_conditional_output_review.py",
-    "cookbook/04_workflows/08_human_in_the_loop/output_review/05_full_review_cycle.py"
+    "cookbook/04_workflows/08_human_in_the_loop/output_review/basic_output_review.py",
+    "cookbook/04_workflows/08_human_in_the_loop/output_review/output_review_with_retry.py",
+    "cookbook/04_workflows/08_human_in_the_loop/output_review/edit_output.py",
+    "cookbook/04_workflows/08_human_in_the_loop/output_review/conditional_output_review.py",
+    "cookbook/04_workflows/08_human_in_the_loop/output_review/full_review_cycle.py"
   ],
   "workflows/hitl/overview": [
-    "cookbook/04_workflows/08_human_in_the_loop/confirmation/01_basic_step_confirmation.py",
-    "cookbook/04_workflows/08_human_in_the_loop/confirmation/03_step_confirmation_streaming.py",
+    "cookbook/04_workflows/08_human_in_the_loop/confirmation/basic_step_confirmation.py",
+    "cookbook/04_workflows/08_human_in_the_loop/confirmation/step_confirmation_streaming.py",
     "cookbook/05_agent_os/05_human_in_the_loop/workflow_hitl.py"
   ],
   "workflows/hitl/pause-anatomy": [
     "cookbook/05_agent_os/05_human_in_the_loop/workflow_hitl.py"
   ],
   "workflows/hitl/router": [
-    "cookbook/04_workflows/08_human_in_the_loop/router/01_router_user_selection.py",
-    "cookbook/04_workflows/08_human_in_the_loop/router/02_router_multi_selection.py",
-    "cookbook/04_workflows/08_human_in_the_loop/router/04_router_confirmation.py",
-    "cookbook/04_workflows/08_human_in_the_loop/router/07_router_output_review.py"
+    "cookbook/04_workflows/08_human_in_the_loop/router/router_user_selection.py",
+    "cookbook/04_workflows/08_human_in_the_loop/router/router_multi_selection.py",
+    "cookbook/04_workflows/08_human_in_the_loop/router/router_confirmation.py",
+    "cookbook/04_workflows/08_human_in_the_loop/router/router_output_review.py"
   ],
   "workflows/hitl/step": [
-    "cookbook/04_workflows/08_human_in_the_loop/confirmation/01_basic_step_confirmation.py",
-    "cookbook/04_workflows/08_human_in_the_loop/confirmation/03_step_confirmation_streaming.py",
-    "cookbook/04_workflows/08_human_in_the_loop/output_review/01_basic_output_review.py",
-    "cookbook/04_workflows/08_human_in_the_loop/user_input/01_basic_user_input.py",
+    "cookbook/04_workflows/08_human_in_the_loop/confirmation/basic_step_confirmation.py",
+    "cookbook/04_workflows/08_human_in_the_loop/confirmation/step_confirmation_streaming.py",
+    "cookbook/04_workflows/08_human_in_the_loop/output_review/basic_output_review.py",
+    "cookbook/04_workflows/08_human_in_the_loop/user_input/basic_user_input.py",
     "cookbook/05_agent_os/05_human_in_the_loop/workflow_hitl.py"
   ],
   "workflows/hitl/steps": [
-    "cookbook/04_workflows/08_human_in_the_loop/steps/01_steps_pipeline_confirmation.py"
+    "cookbook/04_workflows/08_human_in_the_loop/steps/steps_pipeline_confirmation.py"
   ],
   "workflows/hitl/timeout": [
-    "cookbook/04_workflows/08_human_in_the_loop/timeout/01_hitl_timeout.py"
+    "cookbook/04_workflows/08_human_in_the_loop/timeout/hitl_timeout.py"
   ],
   "workflows/overview": [
-    "cookbook/04_workflows/01_basic_workflows/01_sequence_of_steps/sequence_of_steps.py"
+    "cookbook/04_workflows/00_quickstart/release_notes.py"
   ],
   "workflows/running-workflows": [
-    "cookbook/04_workflows/01_basic_workflows/01_sequence_of_steps/sequence_with_functions.py",
+    "cookbook/04_workflows/00_quickstart/filter_changes.py",
     "cookbook/04_workflows/06_advanced_concepts/run_control/event_storage.py",
     "cookbook/04_workflows/06_advanced_concepts/run_control/executor_events.py"
   ],
@@ -4598,16 +4598,16 @@
     "cookbook/04_workflows/06_advanced_concepts/previous_step_outputs/access_previous_outputs.py"
   ],
   "workflows/usage/async-events-streaming": [
-    "cookbook/04_workflows/01_basic_workflows/01_sequence_of_steps/sequence_with_functions.py"
+    "cookbook/04_workflows/00_quickstart/filter_changes.py"
   ],
   "workflows/usage/basic-workflow-agent": [
     "cookbook/04_workflows/06_advanced_concepts/workflow_agent/basic_workflow_agent.py"
   ],
   "workflows/usage/class-based-executor": [
-    "cookbook/04_workflows/01_basic_workflows/02_step_with_function/step_with_class.py"
+    "cookbook/04_workflows/01_basic_workflows/custom_steps/step_with_class.py"
   ],
   "workflows/usage/condition-and-parallel-steps-stream": [
-    "cookbook/04_workflows/01_basic_workflows/01_sequence_of_steps/workflow_using_steps_nested.py"
+    "cookbook/04_workflows/01_basic_workflows/sequences/workflow_using_steps_nested.py"
   ],
   "workflows/usage/condition-steps-workflow-stream": [
     "cookbook/04_workflows/02_conditional_execution/condition_basic.py"
@@ -4628,7 +4628,7 @@
     "cookbook/04_workflows/05_conditional_branching/string_selector.py"
   ],
   "workflows/usage/function-instead-of-steps": [
-    "cookbook/04_workflows/01_basic_workflows/03_function_workflows/function_workflow.py"
+    "cookbook/04_workflows/01_basic_workflows/function_workflows/function_workflow.py"
   ],
   "workflows/usage/loop-iterative-accumulation": [
     "cookbook/04_workflows/03_loop_execution/loop_iterative_accumulation.py"
@@ -4649,16 +4649,16 @@
     "cookbook/04_workflows/05_conditional_branching/router_with_loop.py"
   ],
   "workflows/usage/sequence-of-steps": [
-    "cookbook/04_workflows/01_basic_workflows/01_sequence_of_steps/sequence_of_steps.py"
+    "cookbook/04_workflows/00_quickstart/release_notes.py"
   ],
   "workflows/usage/step-with-function": [
-    "cookbook/04_workflows/01_basic_workflows/02_step_with_function/step_with_function.py"
+    "cookbook/04_workflows/01_basic_workflows/custom_steps/step_with_function.py"
   ],
   "workflows/usage/step-with-function-additional-data": [
-    "cookbook/04_workflows/01_basic_workflows/02_step_with_function/step_with_additional_data.py"
+    "cookbook/04_workflows/01_basic_workflows/custom_steps/step_with_additional_data.py"
   ],
   "workflows/usage/step-with-function-streaming-agentos": [
-    "cookbook/04_workflows/01_basic_workflows/02_step_with_function/streaming_agentos.py"
+    "cookbook/04_workflows/01_basic_workflows/custom_steps/streaming_agentos.py"
   ],
   "workflows/usage/store-events-and-events-to-skip-in-a-workflow": [
     "cookbook/04_workflows/06_advanced_concepts/run_control/event_storage.py"
@@ -4684,14 +4684,14 @@
     "cookbook/04_workflows/02_conditional_execution/conditional_delivery.py"
   ],
   "workflows/workflow-patterns/custom-function-step-workflow": [
-    "cookbook/04_workflows/01_basic_workflows/02_step_with_function/step_with_class.py",
-    "cookbook/04_workflows/01_basic_workflows/02_step_with_function/step_with_function.py"
+    "cookbook/04_workflows/01_basic_workflows/custom_steps/step_with_class.py",
+    "cookbook/04_workflows/01_basic_workflows/custom_steps/step_with_function.py"
   ],
   "workflows/workflow-patterns/fully-python-workflow": [
-    "cookbook/04_workflows/01_basic_workflows/03_function_workflows/function_workflow.py"
+    "cookbook/04_workflows/01_basic_workflows/function_workflows/function_workflow.py"
   ],
   "workflows/workflow-patterns/grouped-steps-workflow": [
-    "cookbook/04_workflows/01_basic_workflows/01_sequence_of_steps/workflow_using_steps.py",
+    "cookbook/04_workflows/00_quickstart/release_checklist.py",
     "cookbook/04_workflows/05_conditional_branching/nested_choices.py"
   ],
   "workflows/workflow-patterns/iterative-workflow": [
@@ -4705,7 +4705,7 @@
     "cookbook/04_workflows/04_parallel_execution/parallel_delivery.py"
   ],
   "workflows/workflow-patterns/sequential": [
-    "cookbook/04_workflows/01_basic_workflows/01_sequence_of_steps/workflow_using_steps.py"
+    "cookbook/04_workflows/00_quickstart/release_checklist.py"
   ],
   "workflows/workflow-patterns/step-based-workflow": [
     "cookbook/04_workflows/06_advanced_concepts/previous_step_outputs/access_previous_outputs.py"

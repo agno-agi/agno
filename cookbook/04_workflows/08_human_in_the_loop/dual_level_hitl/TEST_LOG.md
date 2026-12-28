@@ -2,7 +2,7 @@
 
 Offline verification in development and demo used isolated temporary directories, keyless imports and blocked network access. Model examples used scripted OpenAI Responses transports. Each surfaced a simulated provider failure. No live model behavior was tested.
 
-### 01_step_confirmation_and_tool_confirmation.py · 2026-12-25
+### step_confirmation_and_tool_confirmation.py · 2026-12-25
 
 **Status:** PASS (offline)
 
@@ -12,7 +12,7 @@ Offline verification in development and demo used isolated temporary directories
 
 ---
 
-### 02_step_user_input_and_tool_confirmation.py
+### step_user_input_and_tool_confirmation.py
 
 **Status:** PASS
 
@@ -22,7 +22,7 @@ Offline verification in development and demo used isolated temporary directories
 
 ---
 
-### 03_condition_and_tool_confirmation.py
+### condition_and_tool_confirmation.py
 
 **Status:** PASS
 
@@ -32,7 +32,7 @@ Offline verification in development and demo used isolated temporary directories
 
 ---
 
-### 04_router_selection_and_tool_confirmation.py
+### router_selection_and_tool_confirmation.py
 
 **Status:** PASS
 
@@ -42,7 +42,7 @@ Offline verification in development and demo used isolated temporary directories
 
 ---
 
-### 05_output_review_and_tool_confirmation.py
+### output_review_and_tool_confirmation.py
 
 **Status:** PASS
 
@@ -52,7 +52,7 @@ Offline verification in development and demo used isolated temporary directories
 
 ---
 
-### 06_loop_confirmation_and_tool_confirmation.py
+### loop_confirmation_and_tool_confirmation.py
 
 **Status:** PASS
 
@@ -62,7 +62,7 @@ Offline verification in development and demo used isolated temporary directories
 
 ---
 
-### 07_router_confirmation_and_tool_confirmation.py
+### router_confirmation_and_tool_confirmation.py
 
 **Status:** PASS
 
@@ -72,7 +72,7 @@ Offline verification in development and demo used isolated temporary directories
 
 ---
 
-### 09_multi_step_mixed_hitl.py
+### multi_step_mixed_hitl.py
 
 **Status:** PASS
 

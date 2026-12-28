@@ -1,5 +1,29 @@
 # Background workflow tests
 
+## 28 December 2026 · Local checks
+
+Temporary data and scripted model responses. No live provider calls.
+
+### websocket_client.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/04_workflows/06_advanced_concepts/background_execution/websocket_client.py` from the repository root.
+
+**Result:** A client followed two book club runs over loopback on a temporary port. Both received completion events and the expected titles.
+
+---
+
+### websocket_server.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/04_workflows/06_advanced_concepts/background_execution/websocket_server.py` from the repository root.
+
+**Result:** The server normalized whitespace in the title and closed a connection with an incorrect key. No external service was used.
+
+---
+
 ## 25 December 2026
 
 Development and demo Python ran the examples with temporary state, synthetic inputs and external connections blocked. The WebSocket checks used disposable loopback ports. No provider credentials or live services were needed.

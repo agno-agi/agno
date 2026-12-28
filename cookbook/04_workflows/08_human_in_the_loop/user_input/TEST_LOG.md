@@ -2,7 +2,7 @@
 
 Offline verification in development and demo used isolated temporary directories, keyless imports and blocked network access. Model examples used scripted OpenAI Responses transports. Each surfaced a simulated provider failure. No live model behavior was tested.
 
-### 01_basic_user_input.py
+### basic_user_input.py
 
 **Status:** PASS
 
@@ -12,7 +12,7 @@ Offline verification in development and demo used isolated temporary directories
 
 ---
 
-### 02_step_user_input.py
+### step_user_input.py
 
 **Status:** PASS
 
@@ -22,7 +22,7 @@ Offline verification in development and demo used isolated temporary directories
 
 ---
 
-### 03_step_user_input_streaming.py
+### step_user_input_streaming.py
 
 **Status:** PASS
 

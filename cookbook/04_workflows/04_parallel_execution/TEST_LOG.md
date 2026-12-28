@@ -1,5 +1,9 @@
 # Parallel workflow checks
 
+## 28 December 2026 · Local replay
+
+**PASS** · Exercised the four parallel workflows with local steps or simulated provider responses.
+
 ## 24 December 2026 · Workflow checks
 
 The development and demo environments used isolated directories with network access blocked.

@@ -11,4 +11,4 @@ python cookbook/99_docs/workflows/blog_generator.py
 
 Look for the draft and its sources, then `Using the saved draft.` The second run uses the same topic and session, so it skips both requests. Change the second session ID to see a fresh draft. This costs another request to each service. The in-memory cache disappears on exit.
 
-Compare the [workflow migration guide](https://docs.agno.com/other/workflows-migration) with the [standalone Python function](../../04_workflows/01_basic_workflows/03_function_workflows/function_workflow.py) for a workflow without session state.
+Compare the [workflow migration guide](https://docs.agno.com/other/workflows-migration) with the [standalone Python function](../../04_workflows/01_basic_workflows/function_workflows/function_workflow.py) for a workflow without session state.

@@ -1,4 +1,4 @@
-# Test Log: 04_workflows/01_basic_workflows/02_step_with_function
+# Test Log: 04_workflows/01_basic_workflows/custom_steps
 
 ## 24 December 2026 · Workflow guide checks
 
@@ -38,7 +38,7 @@ The commands below identify the runs replayed from the repository root. Each scr
 
 | Replayed command | Observed result |
 | --- | --- |
-| `python cookbook/04_workflows/01_basic_workflows/02_step_with_function/step_with_additional_data.py`<br>`python cookbook/04_workflows/01_basic_workflows/02_step_with_function/step_with_additional_data.py --async` | PASS. Both modes sent the topic, research, audience and priority to the planner. The streamed plan appeared once. |
+| `python cookbook/04_workflows/01_basic_workflows/custom_steps/step_with_additional_data.py`<br>`python cookbook/04_workflows/01_basic_workflows/custom_steps/step_with_additional_data.py --async` | PASS. Both modes sent the topic, research, audience and priority to the planner. The streamed plan appeared once. |
 
 ## Earlier runs
 

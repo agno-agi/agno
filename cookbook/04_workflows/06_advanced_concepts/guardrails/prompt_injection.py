@@ -40,6 +40,7 @@ lesson = Workflow(
 
 async def main(question: str) -> None:
     result = await lesson.arun(input=question)
+    result.raise_for_status()
     print(result.content)
 
 

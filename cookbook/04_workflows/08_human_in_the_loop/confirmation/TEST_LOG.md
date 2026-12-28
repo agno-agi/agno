@@ -1,6 +1,30 @@
 # Workflow confirmation tests
 
-### 01_basic_step_confirmation.py · 2026-12-25
+## 28 December 2026 · Local checks
+
+Temporary data and local Python steps. No model calls.
+
+### basic_step_confirmation.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/04_workflows/08_human_in_the_loop/confirmation/basic_step_confirmation.py` from the repository root.
+
+**Result:** Approval produced a 25 percent drop. Declining skipped the comparison and kept the final report.
+
+---
+
+### step_confirmation_streaming.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/04_workflows/08_human_in_the_loop/confirmation/step_confirmation_streaming.py` from the repository root.
+
+**Result:** Both cases paused and then completed. Only the approved final preview added the compass reminder.
+
+---
+
+### basic_step_confirmation.py · 2026-12-25
 
 **Status:** PASS (offline)
 
@@ -14,7 +38,7 @@
 
 Development and demo used temporary state with external connections blocked. Provider responses, where needed, were simulated.
 
-### cookbook/04_workflows/08_human_in_the_loop/confirmation/03_step_confirmation_streaming.py
+### cookbook/04_workflows/08_human_in_the_loop/confirmation/step_confirmation_streaming.py
 
 **Status:** PASS
 
@@ -28,7 +52,7 @@ Development and demo used temporary state with external connections blocked. Pro
 
 Offline verification in development and demo used isolated temporary directories, keyless imports and blocked network access. Both functions used real local SQLite.
 
-### 02_custom_function_step_confirmation.py
+### custom_function_step_confirmation.py
 
 **Status:** PASS
 
@@ -38,7 +62,7 @@ Offline verification in development and demo used isolated temporary directories
 
 ---
 
-### 04_async_step_confirmation.py
+### async_step_confirmation.py
 
 **Status:** PASS
 
@@ -52,7 +76,7 @@ Offline verification in development and demo used isolated temporary directories
 
 Offline verification in both development and demo with network access blocked. The OpenAI Responses transport returned scripted responses. Each example used temporary SQLite and surfaced an injected model failure. No live model behavior was tested.
 
-### 04_step_continued_event.py
+### step_continued_event.py
 
 **Status:** PASS
 

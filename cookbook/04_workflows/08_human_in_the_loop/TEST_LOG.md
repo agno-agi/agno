@@ -1,10 +1,14 @@
 # Test Log
 
+## 28 December 2026 · Local replay
+
+**PASS** · All 47 review examples had local behavior checks using scripted terminal input, temporary state and simulated model responses when needed. The two deadline examples used real elapsed time. The historical entries below describe earlier versions of the examples.
+
 ## 2026-12-25 · Review decisions
 
 Both development and demo environments imported the examples without credentials and ran them with temporary SQLite databases, scripted choices and network access blocked. The workflows used sample data and simulated business operations.
 
-### [02_condition_on_error.py](condition/02_condition_on_error.py)
+### [condition_on_error.py](condition/condition_on_error.py)
 
 **Status:** PASS (offline)
 
@@ -14,7 +18,7 @@ Both development and demo environments imported the examples without credentials
 
 ---
 
-### [01_decision_tree.py](decision_tree/01_decision_tree.py)
+### [decision_tree.py](decision_tree/decision_tree.py)
 
 **Status:** PASS (offline)
 
@@ -24,7 +28,7 @@ Both development and demo environments imported the examples without credentials
 
 ---
 
-### [02_multi_component_decision_tree.py](decision_tree/02_multi_component_decision_tree.py)
+### [multi_component_decision_tree.py](decision_tree/multi_component_decision_tree.py)
 
 **Status:** PASS (offline)
 
@@ -34,7 +38,7 @@ Both development and demo environments imported the examples without credentials
 
 ---
 
-### [02_error_retry_skip_streaming.py](error/02_error_retry_skip_streaming.py)
+### [error_retry_skip_streaming.py](error/error_retry_skip_streaming.py)
 
 **Status:** PASS (offline)
 
@@ -44,7 +48,7 @@ Both development and demo environments imported the examples without credentials
 
 ---
 
-### [02_loop_confirmation_streaming.py](loop/02_loop_confirmation_streaming.py)
+### [loop_confirmation_streaming.py](loop/loop_confirmation_streaming.py)
 
 **Status:** PASS (offline)
 
@@ -54,7 +58,7 @@ Both development and demo environments imported the examples without credentials
 
 ---
 
-### [03_router_nested_choices.py](router/03_router_nested_choices.py)
+### [router_nested_choices.py](router/router_nested_choices.py)
 
 **Status:** PASS (offline)
 
@@ -64,7 +68,7 @@ Both development and demo environments imported the examples without credentials
 
 ---
 
-### [02_confirmation_timeout.py](timeout/02_confirmation_timeout.py)
+### [confirmation_timeout.py](timeout/confirmation_timeout.py)
 
 **Status:** PASS (offline)
 
@@ -78,31 +82,31 @@ Both development and demo environments imported the examples without credentials
 
 Development and demo Python both ran the scripts from isolated temporary directories. Imports ran without keys. Model calls, where needed, used local responses with network access blocked.
 
-### [01_error_retry_skip.py](error/01_error_retry_skip.py)
+### [error_retry_skip.py](error/error_retry_skip.py)
 
 **PASS** · The deliberate timeout paused. Retry returned 12 and skip reported no count.
 
-### [01_router_user_selection.py](router/01_router_user_selection.py)
+### [router_user_selection.py](router/router_user_selection.py)
 
 **PASS** · Selected total, streamed to the pause and selected peak, then rejected an invalid choice.
 
-### [02_router_multi_selection.py](router/02_router_multi_selection.py)
+### [router_multi_selection.py](router/router_multi_selection.py)
 
 **PASS** · Reversed the order of edits and rejected a duplicate.
 
-### [04_router_confirmation.py](router/04_router_confirmation.py)
+### [router_confirmation.py](router/router_confirmation.py)
 
 **PASS** · Approved billing and cancelled on an empty answer.
 
-### [07_router_output_review.py](router/07_router_output_review.py)
+### [router_output_review.py](router/router_output_review.py)
 
 **PASS** · Approved the first draft, rerouted to detailed and approved, then cancelled a separate run. A third reroute request also cancelled the workflow.
 
-### [01_agent_confirmation.py](executor_hitl/01_agent_confirmation.py)
+### [agent_confirmation.py](executor_hitl/agent_confirmation.py)
 
 **PASS** · Approved and rejected a simulated model tool request. Rejection prevented the lookup.
 
-### [01_step_confirmation_and_tool_confirmation.py](dual_level_hitl/01_step_confirmation_and_tool_confirmation.py)
+### [step_confirmation_and_tool_confirmation.py](dual_level_hitl/step_confirmation_and_tool_confirmation.py)
 
 **PASS** · The event stream showed step and tool pauses in order. Step rejection made no model request. Tool rejection prevented preview and both approvals printed it.
 
@@ -112,19 +116,19 @@ Development and demo Python both ran the scripts from isolated temporary directo
 
 The development and demo environments used isolated directories with network access blocked. Model calls used scripted responses. Review state used temporary SQLite.
 
-### [steps/01_steps_pipeline_confirmation.py](steps/01_steps_pipeline_confirmation.py)
+### [steps/steps_pipeline_confirmation.py](steps/steps_pipeline_confirmation.py)
 
 **PASS** Both direct and streamed confirmation produced three yes votes. A rejection or blank answer skipped the whole group in both modes.
 
-### [condition/01_condition_user_decision.py](condition/01_condition_user_decision.py)
+### [condition/condition_user_decision.py](condition/condition_user_decision.py)
 
 **PASS** The detailed, total, skip, missing fallback and cancel choices produced their respective outcomes.
 
-### [loop/01_loop_confirmation.py](loop/01_loop_confirmation.py)
+### [loop/loop_confirmation.py](loop/loop_confirmation.py)
 
 **PASS** Approval ran three batches and stopped at zero. A blank response skipped all batches.
 
-### [loop/03_loop_iteration_review.py](loop/03_loop_iteration_review.py)
+### [loop/loop_iteration_review.py](loop/loop_iteration_review.py)
 
 **PASS** Approval accepted the first revision. Rejecting it passed the reviewer’s travel feedback to the second request.
 
@@ -140,7 +144,7 @@ model lessons used scripted OpenAI responses with network access blocked.
 All eight imports were quiet. The four related workflow test files passed
 159 tests.
 
-### confirmation/01_basic_step_confirmation.py
+### confirmation/basic_step_confirmation.py
 
 **Status:** PASS
 
@@ -150,7 +154,7 @@ All eight imports were quiet. The four related workflow test files passed
 
 ---
 
-### loop/03_loop_iteration_review.py
+### loop/loop_iteration_review.py
 
 **Status:** PASS
 
@@ -160,7 +164,7 @@ All eight imports were quiet. The four related workflow test files passed
 
 ---
 
-### output_review/01_basic_output_review.py
+### output_review/basic_output_review.py
 
 **Status:** PASS
 
@@ -170,7 +174,7 @@ All eight imports were quiet. The four related workflow test files passed
 
 ---
 
-### output_review/02_output_review_with_retry.py
+### output_review/output_review_with_retry.py
 
 **Status:** PASS
 
@@ -180,7 +184,7 @@ All eight imports were quiet. The four related workflow test files passed
 
 ---
 
-### output_review/03_edit_output.py
+### output_review/edit_output.py
 
 **Status:** PASS
 
@@ -190,7 +194,7 @@ All eight imports were quiet. The four related workflow test files passed
 
 ---
 
-### output_review/04_conditional_output_review.py
+### output_review/conditional_output_review.py
 
 **Status:** PASS
 
@@ -200,7 +204,7 @@ All eight imports were quiet. The four related workflow test files passed
 
 ---
 
-### output_review/05_full_review_cycle.py
+### output_review/full_review_cycle.py
 
 **Status:** PASS
 
@@ -210,7 +214,7 @@ All eight imports were quiet. The four related workflow test files passed
 
 ---
 
-### timeout/01_hitl_timeout.py
+### timeout/hitl_timeout.py
 
 **Status:** PASS
 

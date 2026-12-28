@@ -1,5 +1,9 @@
 # Conditional workflow checks
 
+## 28 December 2026 · Local replay
+
+**PASS** · Exercised all five condition examples with local decisions and intercepted search and model calls.
+
 ## 24 December 2026 · Workflow checks
 
 The development and demo environments used isolated directories with network access blocked.

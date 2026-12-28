@@ -1,5 +1,19 @@
 # TEST_LOG for cookbook/04_workflows/06_advanced_concepts/guardrails
 
+## 28 December 2026 · Local checks
+
+Temporary data and scripted model responses. No live provider calls.
+
+### prompt_injection.py
+
+**Status:** PASS (offline)
+
+**Description:** Run `python cookbook/04_workflows/06_advanced_concepts/guardrails/prompt_injection.py` from the repository root.
+
+**Result:** The default question stopped before a model request. A science question reached the quiz writer and returned the scripted quiz.
+
+---
+
 ### prompt_injection.py
 
 **Status:** PASS (offline, 24 December 2026)

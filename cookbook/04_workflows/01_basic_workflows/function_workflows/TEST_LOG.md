@@ -1,4 +1,4 @@
-# Test Log: 04_workflows/01_basic_workflows/03_function_workflows
+# Test Log: 04_workflows/01_basic_workflows/function_workflows
 
 ## 24 December 2026 · Workflow checks
 

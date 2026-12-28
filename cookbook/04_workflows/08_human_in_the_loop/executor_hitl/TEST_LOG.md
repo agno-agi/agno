@@ -2,7 +2,7 @@
 
 Offline verification in both development and demo with network access blocked. The OpenAI Responses transport returned scripted responses. Each example used temporary SQLite and surfaced an injected model failure. No live model behavior was tested.
 
-### 01_agent_confirmation.py · 2026-12-25
+### agent_confirmation.py · 2026-12-25
 
 **Status:** PASS (offline)
 
@@ -12,7 +12,7 @@ Offline verification in both development and demo with network access blocked. T
 
 ---
 
-### 02_agent_confirmation_stream.py
+### agent_confirmation_stream.py
 
 **Status:** PASS
 
@@ -22,7 +22,7 @@ Offline verification in both development and demo with network access blocked. T
 
 ---
 
-### 03_team_in_step.py
+### team_in_step.py
 
 **Status:** PASS
 
@@ -32,7 +32,7 @@ Offline verification in both development and demo with network access blocked. T
 
 ---
 
-### 04_agent_confirmation_in_condition_step.py
+### agent_confirmation_in_condition_step.py
 
 **Status:** PASS
 
@@ -42,7 +42,7 @@ Offline verification in both development and demo with network access blocked. T
 
 ---
 
-### 05_agent_confirmation_in_loop_step.py
+### agent_confirmation_in_loop_step.py
 
 **Status:** PASS
 
@@ -52,7 +52,7 @@ Offline verification in both development and demo with network access blocked. T
 
 ---
 
-### 06_agent_confirmation_in_steps_container.py
+### agent_confirmation_in_steps_container.py
 
 **Status:** PASS
 
@@ -62,7 +62,7 @@ Offline verification in both development and demo with network access blocked. T
 
 ---
 
-### 07_agent_confirmation_in_router_step.py
+### agent_confirmation_in_router_step.py
 
 **Status:** PASS
 
@@ -72,7 +72,7 @@ Offline verification in both development and demo with network access blocked. T
 
 ---
 
-### 08_agent_user_input_step.py
+### agent_user_input_step.py
 
 **Status:** PASS
 
@@ -82,7 +82,7 @@ Offline verification in both development and demo with network access blocked. T
 
 ---
 
-### 09_executor_continued_event.py
+### executor_continued_event.py
 
 **Status:** PASS
 

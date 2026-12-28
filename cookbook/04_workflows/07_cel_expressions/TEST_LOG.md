@@ -1,5 +1,11 @@
 # CEL workflow tests
 
+## 28 December 2026 · Local replay
+
+**PASS** · Ran all fourteen CEL examples with local inputs and checked the resulting branches, loop exits and route selections.
+
+## Earlier results
+
 **PASS** in development and demo with local cel-python 0.5.0 supplied to the test process. All 14 examples ran twice with network access blocked. Without the optional dependency each script gave the installation hint.
 
 See [conditions](./condition/TEST_LOG.md), [loops](./loop/TEST_LOG.md) and [routers](./router/TEST_LOG.md) for individual results.

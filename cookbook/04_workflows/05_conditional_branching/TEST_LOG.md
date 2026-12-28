@@ -1,5 +1,9 @@
 # Workflow router checks
 
+## 28 December 2026 · Local replay
+
+**PASS** · Checked all eight routers using the focused router tests and offline script runs. The media example used the storyboard branch. No image was generated.
+
 ## 24 December 2026 · Workflow checks
 
 The development and demo environments used isolated directories with network access blocked.

@@ -13,15 +13,15 @@ uv pip install -U agno openai
 The planner combines the initial topic, previous research and `additional_data`. Change `priority` to `normal`, or run with `--async` to stream the research and plan as separate steps.
 
 ```bash
-python cookbook/04_workflows/01_basic_workflows/02_step_with_function/step_with_additional_data.py
-python cookbook/04_workflows/01_basic_workflows/02_step_with_function/step_with_additional_data.py --async
+python cookbook/04_workflows/01_basic_workflows/custom_steps/step_with_additional_data.py
+python cookbook/04_workflows/01_basic_workflows/custom_steps/step_with_additional_data.py --async
 ```
 
 ## Compare function and class executors
 
 ```bash
-.venvs/demo/bin/python cookbook/04_workflows/01_basic_workflows/02_step_with_function/step_with_function.py
-.venvs/demo/bin/python cookbook/04_workflows/01_basic_workflows/02_step_with_function/step_with_class.py
+.venvs/demo/bin/python cookbook/04_workflows/01_basic_workflows/custom_steps/step_with_function.py
+.venvs/demo/bin/python cookbook/04_workflows/01_basic_workflows/custom_steps/step_with_class.py
 ```
 
 [step_with_function.py](step_with_function.py)
@@ -39,7 +39,7 @@ No key is required. Run from the repository root in the demo environment.
 Compare two requests. `StepInput.additional_data` supplies the customer and priority for the first. The second falls back to normal priority.
 
 ```bash
-python cookbook/04_workflows/01_basic_workflows/02_step_with_function/step_metadata.py
+python cookbook/04_workflows/01_basic_workflows/custom_steps/step_metadata.py
 ```
 
 ## Stream through AgentOS
@@ -49,7 +49,7 @@ From the Agno repository root, activate the demo environment and set `OPENAI_API
 Run the lesson planner on `127.0.0.1:7777`. It streams the writer’s events from a custom function and ends with a `StepOutput`. Use a private local machine with `OS_SECURITY_KEY` unset for the unauthenticated request. Stop with Ctrl+C.
 
 ```bash
-python cookbook/04_workflows/01_basic_workflows/02_step_with_function/streaming_agentos.py
+python cookbook/04_workflows/01_basic_workflows/custom_steps/streaming_agentos.py
 ```
 
 In a second terminal, submit a sample topic and watch for `RunContent` followed by `WorkflowCompleted`.
