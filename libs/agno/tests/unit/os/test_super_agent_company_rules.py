@@ -436,15 +436,16 @@ def test_on_a_model_that_chains_the_continued_request_follows_the_one_that_held_
         )
         paused = agent_os.manager.run("Save our pricing.", user_id="alice", session_id="chat", stream=False)
         assert paused.is_paused and len(requests) == 1
-        # The first request of the conversation holds the rules, in the system message.
-        assert block in json.dumps(requests[0]["input"], ensure_ascii=False).encode().decode("unicode_escape")
+        # The first request of the conversation holds the rules, in the system message sent as instructions.
+        assert block in requests[0]["instructions"]
         assert "previous_response_id" not in requests[0]
         paused.requirements[0].confirm()
         done = agent_os.manager.continue_run(run_response=paused, user_id="alice", stream=False)
         assert not done.is_paused and len(requests) == 2
-    # A chained request is sent only what is new, and follows the response that was given the rules:
-    # the provider's copy of the conversation still holds them.
+    # A chained request's input is only what is new. The provider does not keep instructions, so the
+    # rules are sent again.
     assert requests[1]["previous_response_id"] == "resp_1"
+    assert block in requests[1]["instructions"]
     assert [item["type"] for item in requests[1]["input"]] == ["function_call_output"]
     db.close()
 

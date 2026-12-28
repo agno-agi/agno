@@ -13,6 +13,7 @@ from sqlalchemy.exc import TimeoutError as PoolTimeout
 from sqlalchemy.pool import QueuePool
 from sqlalchemy.util.queue import Queue
 
+from agno.db.postgres.engine import _CONNECT_TIMEOUT
 from agno.utils.bounded import WorkBudget
 
 _connecting: ContextVar = ContextVar("agno_bounded_connect", default=None)
@@ -98,7 +99,7 @@ def bounded_engine(source: Engine, *, capacity: int) -> Engine:
                         timeout = ceil(float(bounded.get("connect_timeout") or 0))
                     except (TypeError, ValueError, OverflowError):
                         raise ValueError("Invalid PostgreSQL connect_timeout") from None
-                    bounded["connect_timeout"] = timeout if 0 < timeout < 3 else 3
+                    bounded["connect_timeout"] = timeout if 0 < timeout < _CONNECT_TIMEOUT else _CONNECT_TIMEOUT
                     # Transaction poolers can reject startup options and cannot
                     # retain session settings. The limiter sets local limits instead.
                     if active_mode == "direct":

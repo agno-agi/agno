@@ -156,12 +156,16 @@ def build_custom_tool_result(result: Any) -> "Any":
     Text becomes the first content block, images and audio become their MCP block types,
     and videos and files travel as embedded blob resources. An artifact that carries only
     a url becomes a resource_link: generation toolkits return the address rather than the
-    bytes, and that address is the result. ``structuredContent`` mirrors the answer under
+    bytes, and that address is the result. Explicit errors carry the failure text and
+    skip the success schema. Explicit structured content stands alone and never inherits
+    metadata. Otherwise ``structuredContent`` mirrors the answer under
     ``content`` alongside the tool's own metadata, matching what the run tools publish.
     """
     from fastmcp.tools import ToolResult
 
     text = getattr(result, "content", None) or ""
+    if result.is_error and result.mcp_error is not None:
+        text = result.mcp_error
     blocks: List[ContentBlock] = [TextContent(type="text", text=text)]
     for image in getattr(result, "images", None) or []:
         block = _image_block(image) or _link_block(image, "image")
@@ -181,6 +185,9 @@ def build_custom_tool_result(result: Any) -> "Any":
             file_block = _blob_block(file, "file", _DEFAULT_FILE_MIME) or _link_block(file, "file")
             if file_block is not None:
                 blocks.append(file_block)
+
+    if result.is_error or result.structured_content is not None:
+        return ToolResult(content=blocks, structured_content=result.structured_content, is_error=result.is_error)
 
     structured: Dict[str, Any] = {"content": text}
     metadata = getattr(result, "metadata", None)

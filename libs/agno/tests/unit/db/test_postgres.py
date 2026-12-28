@@ -16,7 +16,6 @@ from agno.db.postgres.schemas import (
     SESSION_TABLE_SCHEMA,
     get_table_schema_definition,
 )
-from agno.db.utils import json_serializer
 from agno.exceptions import MigrationRequiredError
 
 
@@ -117,7 +116,7 @@ def test_init_with_engine(mock_engine):
     assert db.session_table_name == "sessions"
 
 
-@patch("agno.db.postgres.postgres.create_engine")
+@patch("agno.db.postgres.postgres.create_postgres_engine")
 def test_init_with_url(mock_create_engine):
     """Test initialization with database URL"""
     mock_engine = Mock(spec=Engine)
@@ -125,12 +124,7 @@ def test_init_with_url(mock_create_engine):
 
     db = PostgresDb(db_url="postgresql://user:pass@localhost/db", session_table="sessions")
 
-    mock_create_engine.assert_called_once_with(
-        "postgresql://user:pass@localhost/db",
-        pool_pre_ping=True,
-        pool_recycle=3600,
-        json_serializer=json_serializer,
-    )
+    mock_create_engine.assert_called_once_with("postgresql://user:pass@localhost/db")
     assert db.db_engine == mock_engine
 
 

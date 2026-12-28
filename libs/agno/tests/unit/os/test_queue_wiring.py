@@ -557,6 +557,43 @@ class TestQueuePerSessionStoreCapability:
         assert worker.queue_per_session is True
 
 
+class TestReportLiveTicket:
+    """A failed run row is not final while its ticket is still queued or running."""
+
+    @pytest.mark.asyncio
+    async def test_error_follows_the_ticket_until_it_settles(self):
+        from agno.job_queue.store import InMemoryQueueStore
+        from agno.os.job_queue import QueueWorker, areport_live_ticket
+
+        store = InMemoryQueueStore()
+        worker = QueueWorker(store=store, resolve_component=lambda *_: None, config=QueueConfig(durable=True))
+        await aenqueue_ticket(worker, _ticket("a", created_at=1))
+        failed = {"run_id": "a", "status": "ERROR", "content": "boom", "error_cause": "execution"}
+        for ticket_status, expected in [("queued", "PENDING"), ("running", "RUNNING")]:
+            store._jobs["a"]["status"] = ticket_status
+            body = await areport_live_ticket(worker, "a", dict(failed))
+            assert body == {"run_id": "a", "status": expected, "content": "boom"}
+        store._jobs["a"]["status"] = "failed"
+        assert await areport_live_ticket(worker, "a", dict(failed)) == failed
+
+    @pytest.mark.asyncio
+    async def test_other_reads_are_left_alone(self):
+        from agno.os.job_queue import areport_live_ticket
+
+        class Store:
+            async def get_job(self, job_id):
+                raise RuntimeError("store down")
+
+        class Worker:
+            store = Store()
+
+        failed = {"run_id": "a", "status": "ERROR"}
+        completed = {"run_id": "a", "status": "COMPLETED"}
+        assert await areport_live_ticket(None, "a", failed) == failed
+        assert await areport_live_ticket(Worker(), "a", failed) == failed
+        assert await areport_live_ticket(Worker(), "a", completed) == completed
+
+
 class TestWaitingOn:
     """A PENDING poll names the run it waits behind, so clients can show why without /queue access."""
 

@@ -25,6 +25,7 @@ from agno.models.google.utils import media_to_content_item
 from agno.models.message import Citations, Message, UrlCitation
 from agno.models.response import ModelResponse, ModelResponseEvent, ToolExecution
 from agno.run.agent import RunOutput
+from agno.tools._mocks import active_mocks
 from agno.utils.gemini import inject_agno_client_header
 from agno.utils.log import log_debug, log_error, log_info, log_warning
 
@@ -560,6 +561,18 @@ class GeminiInteractions(Model):
         # Tools - already formatted by _format_tools() via the base class before invoke() is called
         # Add built-in tools that are model-specific (not from the agent's tool list)
         all_tools = list(tools) if tools else []
+        # Built-in tools, and the tools of a Google agent such as Deep Research, are run by Google, not the Agent
+        if (
+            use_agent_path
+            or self.search
+            or self.url_context
+            or self.code_execution
+            or self.mcp_servers
+            or self.file_search_store_names
+        ):
+            mocks = active_mocks.get()
+            if mocks is not None:
+                mocks.reject("Provider-hosted tools cannot be intercepted in mocked evaluations")
         if self.search:
             all_tools.append({"type": "google_search"})
         if self.url_context:

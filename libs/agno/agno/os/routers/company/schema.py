@@ -245,6 +245,13 @@ class TaskLastRun(BaseModel):
     context_sent: List[Dict[str, Any]] = Field(default_factory=list)
 
 
+class TaskPendingApproval(BaseModel):
+    id: str
+    tool_names: List[str] = Field(default_factory=list)
+    pause_type: Optional[str] = None
+    created_at: Optional[int] = None
+
+
 class TaskTransitionOption(BaseModel):
     target: TaskStatus
     allowed: bool
@@ -309,6 +316,8 @@ class TaskResponse(BaseModel):
     # Set while the Task waits on a person's answer: the question, the attempt that asked it and the action.
     needs_input: Optional[Dict[str, Any]] = None
     last_run: Optional[TaskLastRun] = None
+    # The approvals a paused run waits on. The decision on the last of them continues the run.
+    pending_approvals: List[TaskPendingApproval] = Field(default_factory=list)
     allowed_transitions: List[TaskTransitionOption] = Field(default_factory=list)
 
 

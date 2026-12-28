@@ -31,7 +31,7 @@ from agno.agent._storage import (
 from agno.agent.followup import FollowupConfig, model_identity
 from agno.db.base import AsyncBaseDb, BaseDb, ComponentType, SessionType
 from agno.db.schemas.scheduler import strip_reserved_run_metadata
-from agno.db.utils import resolve_db_from_config
+from agno.db.utils import component_config_without_credentials, db_reference, resolve_db_from_config
 from agno.exceptions import ComponentPinError, ComponentRehydrationError
 from agno.models.base import Model
 from agno.models.message import Message
@@ -604,7 +604,7 @@ def to_dict(team: "Team") -> Dict[str, Any]:
 
     # --- Database settings ---
     if team.db is not None and hasattr(team.db, "to_dict"):
-        config["db"] = team.db.to_dict()
+        config["db"] = db_reference(team.db.to_dict())
 
     # --- Dependencies ---
     if team.dependencies is not None:
@@ -850,7 +850,7 @@ def to_dict(team: "Team") -> Dict[str, Any]:
     if not team.telemetry:  # default is True
         config["telemetry"] = team.telemetry
 
-    return config
+    return component_config_without_credentials(config)
 
 
 def _deserialize_learning(value: Any) -> Any:
@@ -1214,7 +1214,7 @@ def from_dict(
 
     # --- Handle DB reconstruction ---
     if "db" in config and isinstance(config["db"], dict):
-        resolved = resolve_db_from_config(config["db"], registry=registry)
+        resolved = resolve_db_from_config(config["db"], registry=registry, catalog_db=db, strict=strict)
         if resolved is not None:
             config["db"] = resolved
         else:
@@ -1570,7 +1570,7 @@ def _hydrate_from_graph(
                 # from_dict above already resolved a stored external agent at its pinned version,
                 # and applied the host opt-in. It is not an Agent, so it is not rebuilt as one here.
                 continue
-            agent = Agent.from_dict(child_config, registry=registry, strict=strict)
+            agent = Agent.from_dict(child_config, registry=registry, strict=strict, db=db)
             agent.id = child_graph["component"]["component_id"]
             if agent.db is None:
                 if strict:

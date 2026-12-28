@@ -28,6 +28,7 @@ Creates an approval record **after** the HITL interaction resolves. The record h
 | `approval_list_and_resolve.py` | Simulates the full API workflow: pause, list pending, resolve via DB, continue |
 | `approval_user_input.py` | Approval with user input - `@approval` + `@tool(requires_user_input=True)` |
 | `approval_external_execution.py` | Approval with external execution - `@approval` + `@tool(external_execution=True)` |
+| `approval_edit_args.py` | Approve with edited arguments - the approver changes the draft and the tool runs with the edit |
 
 ### `@approval(type="audit")` (Audit-Logged Approvals)
 
@@ -48,6 +49,7 @@ Creates an approval record **after** the HITL interaction resolves. The record h
 - Each approval has a status: `pending`, `approved`, `rejected`, `expired`, `cancelled`.
 - The `approval_type` field distinguishes `"required"` (blocking) from `"audit"` (audit) records.
 - The `update_approval` method uses an `expected_status` guard for atomic resolution (prevents race conditions).
+- An approver can edit a confirmation tool's arguments when approving: `resolution_data={"tool_args": {tool_call_id: {"body": "..."}}}`. Only arguments the call already has can be changed, and the record keeps the original draft.
 - You can filter approvals by type: `db.get_approvals(approval_type="required")` or `db.get_approvals(approval_type="audit")`.
 
 ## Running

@@ -582,7 +582,7 @@ class SchedulerTools(Toolkit):
     @staticmethod
     def _is_run_endpoint(endpoint: str, method: str) -> bool:
         """Check if the endpoint targets an agent/team/workflow run route."""
-        return method.upper() == "POST" and endpoint.rstrip("/").endswith("/runs")
+        return method.upper() == "POST" and RUN_ENDPOINT_RE.match(endpoint) is not None
 
     def _owner(self, run_context: Optional[RunContext]) -> Optional[str]:
         """Resolve the acting owner: a fixed toolkit user_id wins, else the run's user."""

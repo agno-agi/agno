@@ -14,7 +14,6 @@ docs = DocsKnowledge(
     url=environ.get("LOCAL_DOCS_URL", "http://host.docker.internal:3000"),
     public_url="http://localhost:3000",
     format="fumadocs",
-    allow_local=True,
 )
 
 # ---------------------------------------------------------------------------

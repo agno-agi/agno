@@ -1,16 +1,4 @@
-"""A shared component does not share the database behind it.
-
-``_resolve_db_in_config`` stores the resolved database's full ``to_dict()``
-in the component config so the component rebuilds without the registry. That
-dict carries whatever the adapter exposes -- a credentialed ``db_url`` on
-Postgres, a filesystem path on SQLite, a plaintext ``password`` on
-ClickHouse. Publishing a component now makes its config readable by every
-actor, so the read path has to hand out the component without handing out
-the connection.
-
-The keep-list is positive on purpose: an adapter that grows a new
-connection field must not silently start leaking it.
-"""
+"""All component config responses and new versions carry database references only."""
 
 import pytest
 from fastapi import FastAPI
@@ -108,20 +96,20 @@ class TestANonOwnerReadsTheComponentButNotTheConnection:
         assert config["db"]["session_table"] == "alice_sessions"
 
 
-class TestTheOwnerAndTheAdminReadItWhole:
+class TestOwnerAndAdminReadReferences:
     @pytest.mark.parametrize("route", ROUTES)
-    def test_the_owner_still_sees_the_connection(self, db, published, route):
+    def test_the_owner_sees_only_the_reference(self, db, published, route):
         r = _client(db, "alice").get(route)
         assert r.status_code == 200, (r.status_code, r.text)
-        assert "hunter2" in r.text
+        assert "hunter2" not in r.text
 
     @pytest.mark.parametrize("route", ROUTES)
-    def test_an_unscoped_caller_still_sees_the_connection(self, db, published, route):
+    def test_an_unscoped_caller_sees_only_the_reference(self, db, published, route):
         app = FastAPI()
         app.include_router(get_components_router(os_db=db, settings=AgnoAPISettings()))
         r = TestClient(app).get(route)
         assert r.status_code == 200, (r.status_code, r.text)
-        assert "hunter2" in r.text
+        assert "hunter2" not in r.text
 
 
 class TestNestedBlocksAreRedactedToo:
@@ -143,20 +131,7 @@ class TestNestedBlocksAreRedactedToo:
         assert r.json()["config"]["members"][0]["db"]["id"] == "prod"
 
 
-class TestRedactionFollowsTheWriteRule:
-    """Redaction is decided by the write rule, not by a rule of its own.
-
-    The only write the API offers is a whole config, so a caller that may save
-    a row must be shown that row whole: hand it a redacted body and its next
-    save stores the redaction, destroying the connection. A caller that may
-    NOT save the row has no such claim on the connection, so it reads without.
-
-    Both halves are pinned against BOTH clients on purpose. The predicate used
-    to be read from an identity that ignores ``user_isolation`` while the write
-    guard read one that honours it, and a suite that asserted the read under
-    one client and the write under the other could not see them disagree.
-    """
-
+class TestConfigEditsKeepReferences:
     @pytest.fixture
     def shared(self, db):
         db.create_component_with_config(
@@ -180,14 +155,14 @@ class TestRedactionFollowsTheWriteRule:
         config = client.get("/components/shared-agent/configs/current").json()["config"]
         assert client.post("/components/shared-agent/configs", json={"config": config}).status_code == 403
 
-    def test_an_unscoped_caller_may_write_a_shared_row_so_it_reads_it_whole(self, db, shared):
+    def test_an_unscoped_caller_can_edit_a_reference(self, db, shared):
         client = _unscoped_write_client(db, "bob")
         config = client.get("/components/shared-agent/configs/current").json()["config"]
-        assert config["db"]["db_url"] == "postgresql://user:hunter2@h/db"
+        assert config["db"] == {"id": "prod", "type": "postgres"}
         config["name"] = "renamed"
         assert client.post("/components/shared-agent/configs", json={"config": config}).status_code == 201
         stored = db.get_config("shared-agent", version=2)["config"]
-        assert stored["db"]["db_url"] == "postgresql://user:hunter2@h/db"
+        assert stored["db"] == {"id": "prod", "type": "postgres"}
 
     def test_another_owners_component_is_still_redacted(self, db, published):
         r = _client(db, "bob").get(f"/components/{published}/configs/current")
@@ -196,15 +171,6 @@ class TestRedactionFollowsTheWriteRule:
 
 
 class TestAnUnscopedCallerRoundTripsAnotherOwnersConfig:
-    """The regression this predicate was changed to fix.
-
-    With ``user_isolation`` off -- the default -- every authenticated caller is
-    unscoped: it may edit, and even delete, any owner's component. Redacting
-    its read while accepting its write turned an ordinary authorised edit into
-    silent data loss, and no test covered it because the suite asserted reads
-    under the scoped client and writes under the unscoped one.
-    """
-
     @pytest.fixture
     def alice_team(self, db):
         db.create_component_with_config(
@@ -223,14 +189,112 @@ class TestAnUnscopedCallerRoundTripsAnotherOwnersConfig:
         )
         return "alice-team"
 
-    def test_the_stored_connection_survives_the_round_trip(self, db, alice_team):
+    def test_the_stored_references_survive_the_round_trip(self, db, alice_team):
         client = _unscoped_write_client(db, "bob")
         config = client.get(f"/components/{alice_team}/configs/current").json()["config"]
         config["name"] = "renamed by bob"
         assert client.post(f"/components/{alice_team}/configs", json={"config": config}).status_code == 201
 
         stored = db.get_config(alice_team, version=2)["config"]
-        assert stored["db"]["db_url"] == "postgresql://u:hunter2@h/agno"
-        # The nested block is the half no resolver repairs, so it is the half
-        # that proves the read was not redacted rather than merely repaired.
-        assert stored["members"][0]["db"]["db_url"] == "postgresql://u:nested@h/agno"
+        assert stored["db"] == stored["members"][0]["db"] == {"id": "prod", "type": "postgres"}
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_legacy_connection_in_storage_is_hidden_even_from_owner(monkeypatch, db, published, route):
+    legacy = {
+        "db": {"type": "postgres", "id": "prod", "db_url": "postgresql://user:secret@host/db?sslpassword=token"},
+        "members": [{"db": {"type": "clickhouse", "id": "other", "password": "nested-secret"}}],
+    }
+    row = {**db.get_config(published), "config": legacy}
+    monkeypatch.setattr(db, "get_config", lambda *args, **kwargs: row)
+    monkeypatch.setattr(db, "list_configs", lambda *args, **kwargs: [row])
+    response = _client(db, "alice").get(route)
+    assert response.status_code == 200
+    assert "secret" not in response.text and "token" not in response.text
+    assert legacy["members"][0]["db"]["password"] == "nested-secret"
+
+
+def test_registry_reference_survives_api_create_edit_and_restart(db):
+    from agno.agent import Agent
+    from agno.db.postgres import PostgresDb
+    from agno.registry import Registry
+
+    runtime = PostgresDb(
+        id="runtime", db_url="postgres://u:secret@host/db?sslpassword=query-secret", db_schema="tenant"
+    )
+    app = FastAPI()
+    app.include_router(get_components_router(os_db=db, registry=Registry(dbs=[runtime]), settings=AgnoAPISettings()))
+    client = TestClient(app)
+    db_config = {"id": "runtime", "db_url": "postgres://u:client-secret@other/db", "session_table": "mine"}
+    payload = {"component_id": "created", "name": "created", "component_type": "agent", "config": {"db": db_config}}
+    response = client.post("/components", json=payload)
+    assert response.status_code == 201, response.text
+    assert "secret" not in str(db.get_config("created"))
+    response = client.post("/components/created/configs", json={"config": {"db": db_config}, "stage": "draft"})
+    assert response.status_code == 201, response.text
+    assert "secret" not in response.text
+    version = response.json()["version"]
+    response = client.patch(f"/components/created/configs/{version}", json={"config": {"db": db_config}})
+    assert response.status_code == 200, response.text
+    assert "secret" not in response.text
+    stored = db.get_config("created", version=version)["config"]
+    assert "secret" not in str(stored) and stored["db"]["db_schema"] == "tenant"
+    rotated = PostgresDb(id="runtime", db_url="postgresql://u:rotated@host/db", db_schema="tenant")
+    agent = Agent.load("created", version=version, db=db, registry=Registry(dbs=[rotated]), strict=True)
+    assert agent.db.db_engine is rotated.db_engine
+    assert agent.db.session_table_name == "mine"
+
+
+def test_raw_connection_without_id_cannot_be_persisted_by_api(db, published):
+    client = _client(db, "alice")
+    response = client.post(
+        f"/components/{published}/configs",
+        json={"config": {"db": {"type": "postgres", "db_url": "postgresql://u:secret@h/db"}}},
+    )
+    assert response.status_code == 400
+    assert "secret" not in response.text
+
+
+def test_catalog_filters_both_writes_without_changing_schema_or_input(db):
+    config = {
+        "db": {"id": "runtime", "type": "postgres", "db_url": "postgresql://u:secret@h/db?sslpassword=secret"},
+        "output_schema": {"properties": {"db": {"anyOf": [{"type": "string"}, {"type": "null"}]}}},
+        "session_state": {"db": {"count": 3}},
+        "metadata": {"db": {"id": "runtime", "token": "secret"}},
+    }
+    db.create_component_with_config(
+        component_id="x",
+        component_type=ComponentType.AGENT,
+        name="x",
+        config=config,
+        metadata=config["metadata"],
+        stage="draft",
+    )
+    db.upsert_config(component_id="x", config=config, version=1, stage="draft")
+    stored = db.get_config("x", version=1)["config"]
+    assert "secret" not in str(stored)
+    assert stored["output_schema"] == config["output_schema"]
+    assert stored["session_state"] == config["session_state"]
+    assert db.get_component("x")["metadata"] == {"db": {"id": "runtime"}}
+    db.upsert_component(component_id="x", component_type=ComponentType.AGENT, name="x", metadata=config["metadata"])
+    assert "secret" not in str(db.get_component("x"))
+    assert "secret" in config["db"]["db_url"]
+
+
+def test_metadata_redaction_in_component_exports_and_legacy_responses():
+    from sqlalchemy.engine import URL
+
+    from agno.agent import Agent
+    from agno.os.schema import ComponentResponse
+
+    metadata = {
+        "db_url": URL.create("postgresql", password="secret"),
+        "nested": [{"db": "host=local password=secret"}, {"db": {"connection_string": "secret"}}],
+        "label": "keep",
+    }
+    exported = Agent(metadata=metadata).to_dict()
+    response = ComponentResponse(component_id="x", component_type=ComponentType.AGENT, created_at=1, metadata=metadata)
+    assert "secret" not in str(exported)
+    assert "secret" not in response.model_dump_json()
+    assert response.metadata["label"] == exported["metadata"]["label"] == "keep"
+    assert metadata["db_url"].password == "secret"
