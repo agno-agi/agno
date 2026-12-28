@@ -344,8 +344,7 @@ When an Agent pauses for a tool marked `requires_confirmation`,
 chat gets one line per waiting tool, such as "Awaiting approval of delete_file",
 and one Adaptive Card that answers all of them: Approve or Reject (with an
 optional reason), a box per input prefilled with the model's value, or a box for
-the external result. Every box except the reason must be filled in before
-Submit.
+the external result.
 
 Only the person whose message started the run can answer the card; anyone else
 gets "Only the person who started this request can answer it." With sender
@@ -366,7 +365,8 @@ Limits:
 - Agno Teams, Workflows, remote entities and Agents without a database keep the
   notice.
 - A continue of the same run through the AgentOS API is not blocked by the
-  card's guard.
+  card's guard. If that continue finishes the run just as the card is answered,
+  the card can start a second, separate run.
 
 ## Webhook Security
 
