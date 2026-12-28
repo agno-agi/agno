@@ -1,5 +1,9 @@
 # Framework cookbook test log
 
+## 28 December 2026 · Catalog review
+
+**PASS** All 17 Python files passed the pattern check, Ruff and isolated imports in both interpreters. Both PostgreSQL search launchers passed in-process agent discovery with no model key. The [DSPy](dspy/TEST_LOG.md) and [LangGraph](langgraph/TEST_LOG.md) checks used simulated searches and blocked PostgreSQL connections.
+
 ## 28 December 2026 · Five LangGraph scripts
 
 **PASS** [The station board and four model examples](langgraph/TEST_LOG.md) ran offline in both interpreters. Verified single-message fork state and saved tool messages. Repeated the tool session after separating the terminal status from the printed tool list.

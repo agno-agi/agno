@@ -1,5 +1,9 @@
 # Documentation guide runs
 
+## 28 December 2026 · Integration and framework aliases
+
+**PASS** The 33 original Python paths in the affected main folders and all 37 Python paths under the two prior draft chapters resolved to local files. The pinned index check and generator tests passed.
+
 ## 28 December 2026 · AgentOS comparison
 
 **PASS** The pinned generator check passed. Both framework pages resolve to the consolidated AgentOS examples. Historical launcher paths have file mappings.

@@ -61,3 +61,26 @@ def test_checkpoint_replay_and_fork(monkeypatch, capsys, tmp_path):
         "Tokyo",
         "Tokyo leaves from platform 8.",
     ]
+
+
+@pytest.mark.parametrize("framework", ["dspy", "langgraph"])
+def test_search_preserves_sources_and_limits_results(framework, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    pytest.importorskip("agno.db.postgres")
+    pytest.importorskip("agno.os")
+    client = Mock()
+    client.text.return_value = [
+        {"title": "Station guide", "href": "https://example.org/rail", "body": "Map"}
+    ]
+    monkeypatch.setitem(sys.modules, "ddgs", SimpleNamespace(DDGS=lambda: client))
+    path = FRAMEWORKS / framework / f"{framework}_session_agentos.py"
+    example = runpy.run_path(str(path))
+    client.text.assert_not_called()
+    results = example["search_web"]("station")
+    client.text.assert_called_once_with("station", max_results=3)
+    assert "https://example.org/rail" in str(results)
+    client.text.return_value = []
+    empty = example["search_web"]("unknown")
+    assert empty == ("No results found for: unknown" if framework == "dspy" else [])

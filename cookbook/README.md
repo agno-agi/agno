@@ -88,7 +88,7 @@ Try the [metrics desk](./01_examples/metrics_desk), give an agent
 [06_coding_agents](./06_coding_agents) — Use Claude, Codex or Antigravity to review a sample project. Then try coding agents in teams, workflows and AgentOS.
 
 ### Other frameworks
-[93_frameworks](./93_frameworks) — Run LangGraph and DSPy components through Agno and AgentOS.
+[93_frameworks](./93_frameworks) — Replay a local LangGraph checkpoint, run a DSPy program or compare coding agents through AgentOS.
 
 ### Integrations
 [92_integrations](./92_integrations) — Store memories in SurrealDB, research with Parallel, answer Discord messages, evaluate a conversation with Scenario or preview a run receipt with AgentSystems Notary.

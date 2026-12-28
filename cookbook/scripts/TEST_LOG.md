@@ -1,5 +1,9 @@
 # Cookbook tooling checks
 
+## 28 December 2026 · Search examples
+
+**PASS** 131 framework, generator and runner tests passed. The search tests checked source URLs, the three-result limit and empty results without connecting to a provider.
+
 ## 28 December 2026 · Station board replay
 
 **PASS** 129 framework, generator and runner tests passed. The local batch selected the LangGraph station board on a dry run. The replay regression checked both output and replacement of the original message.

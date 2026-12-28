@@ -1,9 +1,10 @@
 """Compare a complete answer and a streamed answer from one DSPy program."""
 
-import dspy
 from agno.agents.dspy import DSPyAgent
 
 if __name__ == "__main__":
+    import dspy
+
     agent = DSPyAgent(
         name="Travel guide",
         program=dspy.ChainOfThought("question -> answer"),

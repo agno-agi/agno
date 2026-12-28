@@ -1,5 +1,9 @@
 # LangGraph checks
 
+## 28 December 2026 · langgraph_session_agentos.py
+
+**PASS** Both interpreters registered langgraph-search-agent before a model key was present. The compiled graph reused one model for two simulated responses and called DDGS once with a three-result limit. Verified the source reached the next graph step and confirmed PostgreSQL configuration. No live search, model or database connection.
+
 ## 28 December 2026
 
 Both development and demo Python ran the five standalone scripts with network access blocked. The station board uses no model. The other scripts ran compiled graphs with simulated LangChain model responses, real tools and temporary storage. No live model calls were made.

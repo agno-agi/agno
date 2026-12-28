@@ -2,11 +2,12 @@
 
 from uuid import uuid4
 
-import dspy
 from agno.agents.dspy import DSPyAgent
 from agno.db.sqlite import SqliteDb
 
 if __name__ == "__main__":
+    import dspy
+
     agent = DSPyAgent(
         name="Trip planner",
         program=dspy.ChainOfThought("question -> answer"),

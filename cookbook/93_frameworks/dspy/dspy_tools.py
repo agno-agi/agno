@@ -1,6 +1,5 @@
 """Choose a cycling destination using a DSPy ReAct program and sample forecasts."""
 
-import dspy
 from agno.agents.dspy import DSPyAgent
 
 
@@ -11,6 +10,8 @@ def forecast(city: str) -> str:
 
 
 if __name__ == "__main__":
+    import dspy
+
     agent = DSPyAgent(
         name="Cycling guide",
         program=dspy.ReAct("question -> answer", tools=[forecast], max_iters=4),
