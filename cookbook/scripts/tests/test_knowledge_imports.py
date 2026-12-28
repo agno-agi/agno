@@ -71,6 +71,17 @@ def providers(path, monkeypatch, tmp_path):
         yield modules
 
 
+def test_chunk_size_keeps_the_brewing_time_with_the_heading(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.chdir(tmp_path)
+    runpy.run_path(str(ROOT / "00_quickstart/inspect_passages.py"), run_name="__main__")
+    short, longer = capsys.readouterr().out.split("target size of 300")
+    assert "Cold Brew" in short and "12-24 hours" not in short
+    assert "Cold Brew" in longer and "12-24 hours" in longer
+    assert not list(tmp_path.iterdir())
+
+
 @pytest.mark.parametrize("path", EXAMPLES, ids=lambda p: p.stem)
 def test_import_does_no_work(path, providers, capsys, monkeypatch):
     monkeypatch.delenv("DB_URL", raising=False)

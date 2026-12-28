@@ -12,6 +12,7 @@ local 08_company_os/07_attention/review_proposals.py Temporary SQLite database
 local 08_company_os/08_files/company_file_tree.py Temporary SQLite database
 local 08_company_os/08_files/manage_playbook.py Temporary SQLite database
 local 08_company_os/08_files/resolve_edit_conflict.py Temporary SQLite database with aiosqlite
+local 11_knowledge/00_quickstart/inspect_passages.py Read the bundled coffee guide and compare passage boundaries
 local 14_memory/memory_manager/01_standalone_memory.py In-memory SQLite with a sample profile
 local 14_memory/memory_manager/04_memory_search.py In-memory SQLite and chronological search without --agentic
 local 06_coding_agents/06_sandbox/docker/checkpoint_files.py Temporary filesystem checkpoint and restore without Docker

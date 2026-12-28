@@ -1,10 +1,21 @@
 # Knowledge
 
-Give an agent a document to search before it answers. The first two examples
-use the same [coffee guide](testing_resources/coffee.md) so you can compare
-two ways to retrieve information.
+How long should cold brew steep? Start by checking what an agent could
+learn from one passage of the [coffee guide](testing_resources/coffee.md).
+Run the [quickstart](00_quickstart/) from the repository root with Agno
+installed. It works offline without an API key.
 
-## Run your first example
+```bash
+.venvs/demo/bin/python cookbook/11_knowledge/00_quickstart/inspect_passages.py
+```
+
+The first passage ends at the heading **Cold Brew**. The second includes
+the answer, **12–24 hours**. The reader split the same document twice.
+Changing the chunk size kept the heading and the brewing time together.
+
+## Give the guide to an agent
+
+Compare two ways to retrieve information from the same guide.
 
 Install `qdrant-client` and `openai` in your Agno environment and set
 `OPENAI_API_KEY`. Run from the repository root.
@@ -26,6 +37,7 @@ sample text to OpenAI for embeddings and answers, which can incur charges.
 
 | Folder | What to try |
 | --- | --- |
+| [Quickstart](00_quickstart/README.md) | Inspect what fits in a single passage before indexing a document. |
 | [Getting started](01_getting_started/README.md) | Load a file, combine several sources or cite pages from a sitemap. |
 | [Building blocks](02_building_blocks/README.md) | Explore chunking, hybrid search, filters, reranking and query transformation. |
 | [Production](03_production/README.md) | Manage content, handle ingestion errors and separate tenants. |

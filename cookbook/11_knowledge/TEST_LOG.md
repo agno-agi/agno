@@ -1,8 +1,16 @@
-# TEST_LOG
+# Knowledge checks
 
-## 11_knowledge
+## 28 December 2026
 
-No tests recorded yet.
+### 00_quickstart/inspect_passages.py
+
+**Status:** PASS (offline)
+
+**Description:** Check chunk boundaries against the bundled coffee guide before indexing.
+
+**Result:** The [quickstart checks](00_quickstart/TEST_LOG.md) passed with network access blocked. The cookbook test suite passed 385 cases.
+
+## Earlier checks
 
 ---
 
