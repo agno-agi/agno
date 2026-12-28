@@ -1,5 +1,9 @@
 # Documentation guide runs
 
+## 28 December 2026 · Guide navigation
+
+**PASS** All 15 guide folders appear on the landing page. Each of the 173 public guide scripts is listed in the index and its own README, with a test log in the same folder. Checked all 3,796 local script references in the pinned index. They resolve to 2,220 distinct scripts across the cookbook. The 16 historical links target older revisions and were counted separately.
+
 ## 28 December 2026 · Guide imports
 
 **PASS** All 175 Python files, including the package initializer, imported in both environments in temporary directories without credentials or network access. Initial imports failed on optional Telegram, Slack and A2A packages. The revised examples load those dependencies when constructing the relevant app. All 174 non-initializer scripts passed the pattern check.

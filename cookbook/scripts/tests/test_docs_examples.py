@@ -93,3 +93,17 @@ def test_support_role_needs_no_model(monkeypatch, tmp_path, capsys):
     output = capsys.readouterr().out
     assert "support allowed" in output
     assert "internal blocked" in output
+
+
+def test_guide_scripts_are_discoverable():
+    landing = (DOCS / "README.md").read_text()
+    index = (DOCS / "INDEX.md").read_text()
+    for guide in DOCS.glob("*/README.md"):
+        assert f"]({guide.parent.name}/)" in landing, guide
+    for script in DOCS.rglob("*.py"):
+        if script.name.startswith("_"):
+            continue
+        assert script.parent != DOCS, script
+        assert f"]({script.relative_to(DOCS).as_posix()})" in index, script
+        assert script.name in (script.parent / "README.md").read_text(), script
+        assert (script.parent / "TEST_LOG.md").is_file(), script

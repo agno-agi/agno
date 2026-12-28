@@ -1,39 +1,53 @@
 # Documentation examples
 
-[Browse the documentation index](INDEX.md) to find the script behind an example.
-Most scripts live in their topic folders. This folder holds runnable examples
-written specifically for guides, including [session state](state/).
+Use the [documentation index](INDEX.md) to find the Python file behind a page on docs.agno.com. Most examples live in the chapter that teaches the feature. The folders here contain examples written for specific guides.
 
-## Run the guides
+## Run a guide without a model
 
-From the repository root, run [the demo setup script](../../scripts/demo_setup.sh)
-and set `OPENAI_API_KEY` for the OpenAI examples. Model calls can incur charges.
-Other providers have their own setup instructions.
+Try [the support role example](agent_os/support_role.py) from the repository root in an activated environment. It creates a sample user and role in an in-memory SQLite database. You need no credentials or running services.
 
-- [Context providers](context/) use a local refund policy and a read-only GitHub connection.
-- [SDK](sdk/) shows how to extract package versions, review an API change and follow a task across runs.
-- [Reasoning](reasoning/) covers native summaries, separate reasoning passes and research teams.
-- [Models](models/) covers model strings, response caching, Gemini image streams, search and PostgreSQL, two ways to get structured output from Mercury and how to reuse a Claude response. See the folder for provider keys.
-- [Tools](tools/) covers the calling agent, tool replacement, a stopping condition and approval before a news lookup or a Supabase schema review.
-- [Multimodal](multimodal/) shows how to inspect an audio job, follow image events, review narration and choose video clips.
-- [Human review](hitl/) covers confirmation, collecting missing fields and providing external results. Try the streaming reservation with a sample workshop. The script makes no real booking.
-- [Agent UI](agent_ui/) connects a local browser app to web and finance agents with separate histories.
-- [Workflows](workflows/) drafts a post from release notes and reuses it on the second run.
-- [Storage reference](reference/) rehearses a database migration using only sample data in memory.
-- [AgentOS](agent_os/) covers a local market analyst over A2A and AG-UI, a research demo and messaging interfaces. Follow the setup in that folder before starting a server. Use dedicated test accounts for chat examples because they can send messages.
+```bash
+uv pip install -e 'libs/agno[os,sqlite]'
+python cookbook/99_docs/agent_os/support_role.py
+```
+
+The user can run the support agent. The same user has no access to the internal agent.
+
+```text
+support allowed
+internal blocked
+```
+
+Change the agent ID in the role definition from `support` to `internal`. Run it again to see which request is allowed.
+
+## Choose a guide
+
+Read the setup in the first column before running a script. Live examples can incur charges and send sample data to providers. Use test accounts for messaging integrations.
+
+| Guide | First script | What to try |
+| --- | --- | --- |
+| [AgentOS](agent_os/) | [support_role.py](agent_os/support_role.py) | Check access locally, then [serve Agno Assist](../05_agent_os/00_quickstart/) and ask about a feature. |
+| [Agent UI](agent_ui/) | [agentos.py](agent_ui/agentos.py) | Switch between a web agent and a finance agent with separate histories. |
+| [Agents](agents/) | [per_run_schema.py](agents/per_run_schema.py) | Give the same agent two tasks with different response types. |
+| [Context](context/) | [refund_policy.py](context/refund_policy.py) | Ask for a refund deadline and check the file citation. |
+| [Human review](hitl/) | [confirmation_stream.py](hitl/confirmation_stream.py) | Pause a stream before confirming a sample reservation. |
+| [Models](models/) | [model_string.py](models/model_string.py) | Choose a provider and model with one string. |
+| [Multimodal](multimodal/) | [image_events.py](multimodal/image_events.py) | Follow the events from an image request. |
+| [Reasoning](reasoning/) | [native_reasoning.py](reasoning/native_reasoning.py) | Compare two choices with native reasoning. |
+| [API reference](reference/) | [migrations.py](reference/migrations.py) | Downgrade and upgrade a sample session database in memory. |
+| [SDK](sdk/) | [notes.py](sdk/notes.py) | Find a release note in SQLite or [ask about three files](sdk/setup/). |
+| [Session state](state/) | [state_in_instructions.py](state/state_in_instructions.py) | Put a session value into an agent’s instructions. |
+| [Teams](teams/) | [debug_team.py](teams/debug_team.py) | Trace delegation and ask a follow-up. |
+| [Tools](tools/) | [order_status.py](tools/order_status.py) | Answer a delivery question from an order record. |
+| [Tutorials](tutorials/) | [review.py](tutorials/deep_research/review.py) | Run two independent checks on a fictional supplier and review the risk. |
+| [Workflows](workflows/) | [blog_generator.py](workflows/blog_generator.py) | Write a post from release notes and reuse it on the second run. |
 
 ### Guides for retired services
 
-The index uses the page titles from the pinned documentation. Some related
-examples teach a current way to perform the task.
+The index keeps the page titles from the pinned documentation. Some pages link to a current way to perform the task.
 
-- Atla Insights shut down. [Trace a run in SQLite](../24_observability/README.md#inspect-a-local-trace) to inspect the agent, model and tool spans locally.
+- For Atla Insights, [trace a run in SQLite](../24_observability/README.md#inspect-a-local-trace) to inspect the agent, model and tool spans.
 - The DALL-E guides link to current image tools. The [music job example](multimodal/music_job_status.py) inspects a response without requesting or fetching audio.
-
-### Install and serve an agent
-
-- [Install and Setup](sdk/setup/) uses three sample files and a local server to answer follow-up questions.
-- [Run AgentOS locally](../05_agent_os/00_quickstart/) serves Agno Assist with documentation search, session history and tracing.
 
 ## Update the index
 

@@ -1,5 +1,9 @@
 # Cookbook tooling checks
 
+## 28 December 2026 · Guide coverage
+
+**PASS** 137 documentation, index and runner tests passed. The guide coverage test checks the landing page, index, README and test log for the public examples. The pinned snapshot has 3,338 distinct page URLs.
+
 ## 28 December 2026 · Telegram settings and local role check
 
 **PASS** 136 documentation, index and runner tests passed. The six Telegram examples rejected development mode, missing tokens and missing secrets before opening storage. The role example allowed support and blocked internal access. The dry run selected it for the local batch.
