@@ -58,7 +58,7 @@ def _prefill(value: Any) -> Optional[str]:
     if isinstance(value, Enum):
         return str(value.value)
     if isinstance(value, (list, dict)):
-        return json.dumps(value, ensure_ascii=False)
+        return json.dumps(value, ensure_ascii=False, default=str)
     return str(value)
 
 

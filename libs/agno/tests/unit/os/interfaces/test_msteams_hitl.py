@@ -5,6 +5,7 @@ import math
 import os
 import sys
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
+from datetime import date
 from enum import Enum
 from types import SimpleNamespace
 from typing import Any, List, Literal, Optional
@@ -197,6 +198,8 @@ def test_model_text_is_one_inert_text_run_capped_at_the_display_limit():
         (False, "false"),
         ([1, "two"], '[1, "two"]'),
         ({"a": 1}, '{"a": 1}'),
+        # A value plain JSON can't hold is shown as its text, as in Slack
+        ([date(2026, 1, 2)], '["2026-01-02"]'),
         (_Color.RED, "red"),
         (3, "3"),
         ("text", "text"),
