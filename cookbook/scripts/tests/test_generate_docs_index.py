@@ -37,7 +37,10 @@ from cookbook.scripts import generate_docs_index as index
             "knowledge/vector-stores/azure_cosmos_mongodb/overview",
             "cookbook/11_knowledge/05_integrations/vector_dbs/cosmos_mongodb_search.py",
         ),
-        ("observability/atla", "cookbook/24_observability/trace_to_database.py"),
+        (
+            "observability/atla",
+            "cookbook/24_observability/00_quickstart/trace_to_database.py",
+        ),
         ("other/v3-changelog", "cookbook/91_tools/workspace_tools/allow_one_file.py"),
     ],
 )
@@ -67,8 +70,8 @@ def test_inline_guides_link_existing_scripts(route: str, source: str) -> None:
         ),
         (
             "observability/traceloop",
-            "cookbook/24_observability/traceloop_async.py",
-            "cookbook/24_observability/traceloop_op.py",
+            "cookbook/24_observability/01_agent_sdks/traceloop_async.py",
+            "cookbook/24_observability/05_workflows/traceloop_workflow.py",
         ),
         (
             "agent-os/multi-framework/structured-output",
