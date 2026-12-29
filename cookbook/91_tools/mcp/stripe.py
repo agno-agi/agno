@@ -4,13 +4,13 @@ This example demonstrates how to create an Agno agent that interacts with the St
 
 
 Setup:
-2. Install Python dependencies:
+1. Install Python dependencies:
    ```bash
    uv pip install agno mcp
    ```
-3. Set Environment Variable: export STRIPE_SECRET_KEY=***.
+2. Set Environment Variable: `export STRIPE_AGENT_API_KEY=***` (a Stripe Agent / restricted API key).
 
-Stripe MCP Docs: https://github.com/stripe/agent-toolkit
+Stripe MCP Docs: https://docs.stripe.com/mcp
 """
 
 import asyncio
@@ -18,7 +18,7 @@ import os
 from textwrap import dedent
 
 from agno.agent import Agent
-from agno.tools.mcp import MCPTools
+from agno.tools.mcp import MCPTools, StreamableHTTPClientParams
 from agno.utils.log import log_error, log_exception, log_info
 
 # ---------------------------------------------------------------------------
@@ -28,23 +28,24 @@ from agno.utils.log import log_error, log_exception, log_info
 
 async def run_agent(message: str) -> None:
     """
-    Sets up the Stripe MCP server and initialize the Agno agent
+    Sets up the Stripe MCP server and initializes the Agno agent.
     """
-    # Verify Stripe API Key is available
-    stripe_api_key = os.getenv("STRIPE_SECRET_KEY")
+    # Verify Stripe Agent API Key is available
+    stripe_api_key = os.getenv("STRIPE_AGENT_API_KEY")
     if not stripe_api_key:
-        log_error("STRIPE_SECRET_KEY environment variable not set.")
+        log_error("STRIPE_AGENT_API_KEY environment variable not set.")
         return
 
-    enabled_tools = "paymentLinks.create,products.create,prices.create,customers.create,customers.read"
-
-    # handle different Operating Systems
-    npx_command = "npx.cmd" if os.name == "nt" else "npx"
+    server_params = StreamableHTTPClientParams(
+        url="https://mcp.stripe.com",
+        headers={"Authorization": f"Bearer {stripe_api_key}"},
+    )
 
     try:
-        # Initialize MCP toolkit with Stripe server
+        # Initialize MCP toolkit with hosted Stripe MCP server
         async with MCPTools(
-            command=f"{npx_command} -y @stripe/mcp --tools={enabled_tools} --api-key={stripe_api_key}"
+            transport="streamable-http",
+            server_params=server_params,
         ) as mcp_toolkit:
             agent = Agent(
                 name="StripeAgent",
@@ -66,9 +67,6 @@ async def run_agent(message: str) -> None:
             log_info(f"Running agent with assignment: '{message}'")
             await agent.aprint_response(message, stream=True)
 
-    except FileNotFoundError:
-        error_msg = f"Error: '{npx_command}' command not found. Please ensure Node.js and npm/npx are installed and in your system's PATH."
-        log_error(error_msg)
     except Exception as e:
         log_exception(f"An unexpected error occurred during agent execution: {e}")
 
