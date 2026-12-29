@@ -1,0 +1,323 @@
+"""Run Python ingestion, AgentOS management and restart in three separate processes."""
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from unittest.mock import patch
+from uuid import uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import make_url
+
+from agno.agent import Agent
+from agno.knowledge import Knowledge
+from agno.knowledge.embedder import Embedder
+from agno.models.base import Model
+from agno.models.response import ModelResponse
+from agno.os import AgentOS, OSManager
+from agno.tools.knowledge import KnowledgeManagementTools
+
+AGENTS = "https://docs.example.com/agents"
+TOOLS = "https://docs.example.com/tools"
+
+
+class LocalEmbedder(Embedder):
+    def get_embedding(self, text):
+        return [1.0, float("agents" in text), float("tools" in text)]
+
+    def get_embedding_and_usage(self, text):
+        return self.get_embedding(text), None
+
+    async def async_get_embedding(self, text):
+        return self.get_embedding(text)
+
+    async def async_get_embedding_and_usage(self, text):
+        return self.get_embedding_and_usage(text)
+
+
+class ToolModel(Model):
+    """Ask Super Agent to ingest or the Knowledge Agent to search. Echo the real tool result."""
+
+    def invoke(self, messages, **kwargs):
+        if messages[-1].role == "tool":
+            return ModelResponse(role="assistant", content=messages[-1].content)
+        message = messages[-1].content
+        if message in (AGENTS, TOOLS):
+            function = {"name": "ingest_url", "arguments": json.dumps({"url": message})}
+        else:
+            function = {"name": "search_knowledge_base", "arguments": '{"query":"agents and tools"}'}
+        return ModelResponse(role="assistant", tool_calls=[{"id": "search", "type": "function", "function": function}])
+
+    async def ainvoke(self, messages, **kwargs):
+        return self.invoke(messages)
+
+    def invoke_stream(self, messages, **kwargs):
+        yield self.invoke(messages)
+
+    async def ainvoke_stream(self, messages, **kwargs):
+        yield self.invoke(messages)
+
+    def _parse_provider_response(self, response, **kwargs):
+        return response
+
+    def _parse_provider_response_delta(self, response):
+        return response
+
+
+def _storage(schema):
+    embedder = LocalEmbedder(dimensions=3)
+    if schema:
+        from agno.db.postgres import PostgresDb
+        from agno.vectordb.pgvector import PgVector
+
+        url = os.environ["AGNO_PAGE_TEST_DB_URL"]
+        return PostgresDb(db_url=url, db_schema=schema), PgVector(
+            db_url=url, schema=schema, table_name="docs", embedder=embedder
+        )
+
+    from agno.db.sqlite import SqliteDb
+    from agno.vectordb.lancedb import LanceDb
+
+    return SqliteDb(db_file="docs.db"), LanceDb(uri="lancedb", table_name="docs", embedder=embedder)
+
+
+def _request(client, url=None):
+    endpoint = "/teams/superagent/runs" if url else "/agents/docs/runs"
+    response = client.post(endpoint, data={"message": url or "Search docs", "stream": "false"})
+    assert response.status_code == 200, response.text
+    return response.json()["content"]
+
+
+def _run(stage, schema):
+    db, vector = _storage(schema)
+    knowledge = Knowledge(name="Product Docs", content_db=db, vector_db=vector)
+    site = {
+        AGENTS: "# Agents\n\nLegacy instructions for agents.\n\n## More\n\nLegacy advice.",
+        TOOLS: "# Tools\n\nRegister tools.",
+    }
+
+    async def fetch(url, **kwargs):
+        return url, site[url.removesuffix(".md")].encode()
+
+    with patch("agno.knowledge.reader._website_ingest.afetch_public_page", fetch):
+        if stage == "initial":
+            assert knowledge.ingest(url=AGENTS, max_pages=1).indexed == [AGENTS]
+            return
+
+        model = ToolModel(id="local", name="local", provider="test")
+        agent = Agent(id="docs", name="Knowledge Agent", db=db, knowledge=knowledge, model=model, telemetry=False)
+        tools = KnowledgeManagementTools(knowledge=knowledge, intelligent=True, max_pages=1)
+        server = AgentOS(
+            db=db, agents=[agent], manager=OSManager(model=model, tools=[tools], access_docs=False), telemetry=False
+        )
+        with TestClient(server.get_app()) as client:
+            if stage == "manage":
+                before = _request(client)
+                assert AGENTS in before and "Legacy instructions" in before
+                added = json.loads(_request(client, TOOLS))
+                assert added["indexed"] == [TOOLS], added
+                site[AGENTS] = "# Agents\n\nInterim instructions."
+                changed = json.loads(_request(client, AGENTS))
+                assert changed["updated"] == [AGENTS], changed
+                assert "Interim instructions" in _request(client)
+
+                row = next(row for row in knowledge.get_content()[0] if row.metadata["_agno"]["source_url"] == AGENTS)
+                site[AGENTS] = "# Agents\n\nUpdated instructions."
+                response = client.post(f"/knowledge/content/{row.id}/refresh")
+                assert response.status_code == 202, response.text
+                assert response.json()["id"] == row.id
+                assert knowledge.get_content()[1] == 2
+            after = _request(client)
+            assert AGENTS in after and "Updated instructions" in after
+            assert TOOLS in after and "Register tools" in after
+            assert "Legacy instructions" not in after
+            assert knowledge.ingest(url=TOOLS, max_pages=1).skipped == [TOOLS]
+
+
+@pytest.mark.parametrize("backend", ["lancedb", "pgvector"])
+def test_ingestion_persists_across_agentos_restarts(backend, tmp_path):
+    pytest.importorskip(backend)
+    pytest.importorskip("bs4")
+    schema = ""
+    if backend == "pgvector":
+        if not os.getenv("AGNO_PAGE_TEST_DB_URL"):
+            pytest.skip("requires an isolated local AGNO_PAGE_TEST_DB_URL")
+        url = make_url(os.environ["AGNO_PAGE_TEST_DB_URL"])
+        assert url.host in ("127.0.0.1", "localhost", "::1")
+        engine = create_engine(url)
+        schema = "ingest_" + uuid4().hex
+        with engine.begin() as conn:
+            conn.execute(text(f'CREATE SCHEMA "{schema}"'))
+    try:
+        for stage in ("initial", "manage", "restart"):
+            subprocess.run(
+                [sys.executable, str(Path(__file__).resolve()), stage, schema],
+                env=dict(os.environ, PYTHONPATH=os.pathsep.join(sys.path), AGNO_TELEMETRY="false"),
+                cwd=tmp_path,
+                check=True,
+                timeout=90,
+            )
+    finally:
+        if schema:
+            with engine.begin() as conn:
+                conn.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+            engine.dispose()
+
+
+@pytest.mark.parametrize("backend", ["chromadb", "qdrant_client"])
+def test_native_upsert_cannot_destroy_an_ingested_page(backend, tmp_path):
+    pytest.importorskip(backend)
+    pytest.importorskip("bs4")
+    from agno.db.sqlite import SqliteDb
+
+    embedder = LocalEmbedder(dimensions=3)
+    if backend == "chromadb":
+        from agno.vectordb.chroma import ChromaDb
+
+        vector = ChromaDb(collection="docs_" + uuid4().hex, embedder=embedder, path=str(tmp_path))
+    else:
+        from agno.vectordb.qdrant import Qdrant
+
+        vector = Qdrant(collection="docs", location=":memory:", embedder=embedder)
+
+    knowledge = Knowledge(content_db=SqliteDb(db_url="sqlite:///:memory:"), vector_db=vector)
+    with patch("agno.knowledge.reader._website_ingest.afetch_public_page") as fetch:
+        fetch.return_value = (AGENTS, b"<main>Original instructions for agents</main>")
+        assert knowledge.ingest(url=AGENTS, max_pages=1).indexed == [AGENTS]
+        assert knowledge.ingest(url=AGENTS, max_pages=1).skipped == [AGENTS]
+        fetch.return_value = (AGENTS + "/", b"<main>Original instructions for agents</main>")
+        moved = knowledge.ingest(url=AGENTS + "/", max_pages=1)
+        assert "cannot safely replace" in moved.failed[AGENTS]
+        row = knowledge.get_content()[0][0]
+        assert row.metadata["_agno"]["citation_url"] == row.metadata["_agno"]["fetch_url"] == AGENTS
+        assert knowledge.search("agents")[0].meta_data["url"] == AGENTS
+        fetch.return_value = (AGENTS, b"<main>Changed instructions for agents</main>")
+        result = knowledge.ingest(url=AGENTS, max_pages=1)
+        assert "cannot safely replace" in result.failed[AGENTS]
+        assert "Original instructions" in knowledge.search("agents")[0].content
+
+
+@pytest.mark.parametrize("backend", ["chromadb", "qdrant_client"])
+@pytest.mark.asyncio
+async def test_async_gateway_used_for_insert_only_stores(backend, tmp_path):
+    pytest.importorskip(backend)
+    pytest.importorskip("bs4")
+    openai = pytest.importorskip("openai")
+    import httpx
+
+    from agno.db.sqlite import SqliteDb
+    from agno.knowledge.embedder.openai import OpenAIEmbedder
+
+    calls = []
+
+    def respond(request):
+        calls.append(request.url.host)
+        return httpx.Response(200, json={"data": [{"index": 0, "embedding": [1.0, 0.0, 0.0]}], "model": "test"})
+
+    async with openai.AsyncOpenAI(
+        api_key="unused",
+        base_url="https://gateway.example/v1",
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(respond)),
+    ) as gateway:
+        embedder = OpenAIEmbedder(dimensions=3, async_client=gateway)
+        # A previous sync operation can have initialized the default client.
+        with patch("agno.knowledge.embedder.openai.OpenAIClient") as default:
+            assert embedder.client is default.return_value
+        if backend == "chromadb":
+            from agno.vectordb.chroma import ChromaDb
+
+            vector = ChromaDb(collection="docs_" + uuid4().hex, embedder=embedder, path=str(tmp_path))
+        else:
+            from agno.vectordb.qdrant import Qdrant
+
+            vector = Qdrant(collection="docs", location=":memory:", embedder=embedder)
+
+        knowledge = Knowledge(content_db=SqliteDb(db_file=str(tmp_path / "catalog.db")), vector_db=vector)
+        with (
+            patch("agno.knowledge.reader._website_ingest.afetch_public_page") as fetch,
+            patch("agno.knowledge.embedder.openai.OpenAIClient", side_effect=AssertionError("Wrong provider")),
+        ):
+            fetch.return_value = (AGENTS, b"<main>Guide for agents</main>")
+            assert (await knowledge.aingest(url=AGENTS, max_pages=1, user_id="alice")).indexed == [AGENTS]
+            assert (await knowledge.aingest(url=AGENTS, max_pages=1, user_id="alice")).skipped == [AGENTS]
+            assert calls == ["gateway.example"]
+            assert not gateway.is_closed()
+
+
+def test_chroma_interrupted_first_insert_can_be_removed_and_reingested(tmp_path):
+    pytest.importorskip("chromadb")
+    pytest.importorskip("bs4")
+    from agno.db.sqlite import SqliteDb
+    from agno.vectordb.chroma import ChromaDb
+
+    vector = ChromaDb(
+        collection="docs_" + uuid4().hex,
+        embedder=LocalEmbedder(dimensions=3),
+        persistent_client=True,
+        path=str(tmp_path),
+    )
+    knowledge = Knowledge(content_db=SqliteDb(db_file=str(tmp_path / "pages.db")), vector_db=vector)
+    save = knowledge._ainsert_contents_db
+
+    async def interrupt(page, vectors_indexed=None):
+        if vectors_indexed:
+            raise RuntimeError("Interrupted after inserting vectors")
+        await save(page, vectors_indexed=vectors_indexed)
+
+    with patch("agno.knowledge.reader._website_ingest.afetch_public_page") as fetch:
+        fetch.return_value = (TOOLS, b"<main>Other page</main>")
+        assert knowledge.ingest(url=TOOLS, max_pages=1).indexed == [TOOLS]
+        fetch.return_value = (AGENTS, b"<main>Agent guide</main>")
+        with patch.object(knowledge, "_ainsert_contents_db", interrupt):
+            assert AGENTS in knowledge.ingest(url=AGENTS, max_pages=1).failed
+        assert "cannot safely replace" in knowledge.ingest(url=AGENTS, max_pages=1).failed[AGENTS]
+        row = next(r for r in knowledge.get_content()[0] if r.metadata["_agno"]["source_url"] == AGENTS)
+        assert row.status.value == "failed"
+        assert knowledge.remove_content_by_id(row.id)
+        assert knowledge.ingest(url=AGENTS, max_pages=1).indexed == [AGENTS]
+        assert sorted(d.meta_data["url"] for d in knowledge.search("agents")) == [AGENTS, TOOLS]
+
+
+@pytest.mark.parametrize("options", [{}, {"isolation_level": "AUTOCOMMIT"}, {"connect_args": {"autocommit": True}}])
+def test_pgvector_failed_replacement_rolls_back(options):
+    pytest.importorskip("pgvector")
+    pytest.importorskip("bs4")
+    from agno.db.sqlite import SqliteDb
+    from agno.vectordb.pgvector import PgVector
+
+    if not os.getenv("AGNO_PAGE_TEST_DB_URL"):
+        pytest.skip("requires an isolated local AGNO_PAGE_TEST_DB_URL")
+    url = make_url(os.environ["AGNO_PAGE_TEST_DB_URL"])
+    assert url.host in ("127.0.0.1", "localhost", "::1")
+    engine = create_engine(url, pool_size=1, **options)
+    schema = "ingest_" + uuid4().hex
+    try:
+        with engine.begin() as conn:
+            conn.execute(text(f'CREATE SCHEMA "{schema}"'))
+        vector = PgVector(db_engine=engine, schema=schema, table_name="docs", embedder=LocalEmbedder(dimensions=3))
+        knowledge = Knowledge(content_db=SqliteDb(db_url="sqlite:///:memory:"), vector_db=vector)
+        with patch("agno.knowledge.reader._website_ingest.afetch_public_page") as fetch:
+            fetch.return_value = (AGENTS, b"<main>Original instructions</main>")
+            assert knowledge.ingest(url=AGENTS, max_pages=1).indexed == [AGENTS]
+            with engine.begin() as conn:
+                conn.execute(text(f"""ALTER TABLE "{schema}".docs ADD CHECK (content NOT LIKE '%Rejected%')"""))
+            fetch.return_value = (AGENTS, b"<main>Rejected replacement</main>")
+            assert AGENTS in knowledge.ingest(url=AGENTS, max_pages=1).failed
+            assert "Original instructions" in knowledge.search("agents")[0].content
+            fetch.return_value = (AGENTS, b"<main>Corrected instructions</main>")
+            assert knowledge.ingest(url=AGENTS, max_pages=1).updated == [AGENTS]
+            assert "Corrected instructions" in knowledge.search("agents")[0].content
+            with engine.connect() as conn:
+                assert conn.connection.driver_connection.autocommit is bool(options)
+    finally:
+        with engine.begin() as conn:
+            conn.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+        engine.dispose()
+
+
+if __name__ == "__main__":
+    _run(*sys.argv[1:])
