@@ -777,6 +777,9 @@ def get_required_scopes_for_route(scope_mappings: Dict[str, List[str]], method: 
         List of required scopes. Empty list [] means no scopes required (allow access).
         Routes not present in scope_mappings also return [], allowing access.
     """
+    # A HEAD request is served by the GET handler, so it needs the GET route's scopes.
+    if method == "HEAD":
+        method = "GET"
     found = _first_mapping(scope_mappings, method, path)
     for old, new in RENAMED_ROUTE_PREFIXES.items():
         if not _under_prefix(path.removesuffix("\n"), new) or (

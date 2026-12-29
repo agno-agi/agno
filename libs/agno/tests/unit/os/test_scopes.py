@@ -38,6 +38,13 @@ class TestCheckRouteScopes:
         assert result.allowed is True
         assert result.required_scopes == []
 
+    def test_head_needs_the_get_route_scopes(self):
+        mappings = get_default_scope_mappings()
+        assert check_route_scopes(["agents:read"], mappings, "HEAD", "/filesystem/content").allowed is False
+        result = check_route_scopes(["filesystem:read"], mappings, "HEAD", "/filesystem/content")
+        assert result.allowed is True
+        assert result.required_scopes == ["filesystem:read"]
+
     def test_refresh_status_needs_the_metrics_read_scope(self):
         # The status payload carries the last refresh's error string, so an
         # authenticated-but-unscoped token must not read it.
