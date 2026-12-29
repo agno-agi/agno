@@ -175,6 +175,25 @@ async def test_an_async_generator_tool_streams_its_progress_as_it_is_iterated():
 
 
 @pytest.mark.asyncio
+async def test_each_update_keeps_the_data_as_it_was_reported():
+    async def collect() -> str:
+        """Collect the files."""
+        found: dict = {"files": []}
+        report_tool_progress(message="Started", data=found)
+        found["files"].append("a.txt")
+        report_tool_progress(message="Found one", data=found)
+        found["files"].append("b.txt")
+        return "2 files"
+
+    events = await _stream(Agent(model=CallsThenAnswers(["collect"]), tools=[collect], telemetry=False))
+
+    updates = [e.tool.progress["data"] for e in events if isinstance(e, ToolCallUpdatedEvent)]
+    assert updates == [{"files": []}, {"files": ["a.txt"]}]
+    [run] = [e for e in events if isinstance(e, RunOutput)]
+    assert run.tools[0].progress["data"] == {"files": ["a.txt"]}
+
+
+@pytest.mark.asyncio
 async def test_a_run_that_does_not_stream_keeps_the_last_progress():
     run = await Agent(model=CallsThenAnswers(["resize_images"]), tools=[resize_images], telemetry=False).arun("go")
     [tool] = run.tools

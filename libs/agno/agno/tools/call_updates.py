@@ -1,6 +1,7 @@
 """Let a running tool call report its progress while the run streams, such as a step it reached or its MCP task's status."""
 
 from contextlib import contextmanager
+from copy import deepcopy
 from contextvars import ContextVar
 from typing import Any, Callable, Dict, Iterator, Optional
 
@@ -17,7 +18,8 @@ def report_tool_progress(
     Works in an async tool an agent runs, a coroutine or an async generator. Does nothing anywhere else, such
     as in a sync tool.
     """
-    _send({"progress": {"status": status, "message": message, "data": dict(data) if data else None}})
+    # A copy of the data as it is now: the tool changing it later must not rewrite an update already sent
+    _send({"progress": {"status": status, "message": message, "data": deepcopy(data) if data else None}})
 
 
 def report_mcp_task(mcp_task: Dict[str, Any]) -> None:
