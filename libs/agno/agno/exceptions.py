@@ -656,6 +656,19 @@ class DecisionOutputError(AgnoError):
         self.error_id = "decision_output_error"
 
 
+class OutputSchemaParseError(AgnoError):
+    """The model's final answer could not be parsed into the agent's ``output_schema``.
+
+    The run is stored with ``RunStatus.error`` and the raw model text is kept as the run content.
+    """
+
+    def __init__(self, message: str, output_schema: Optional[Any] = None):
+        super().__init__(message, status_code=422)
+        self.output_schema = output_schema
+        self.type = "output_schema_parse_error"
+        self.error_id = "output_schema_parse_error"
+
+
 class RunNotFoundError(RuntimeError):
     """Raised when a run_id cannot be found in the session.
 

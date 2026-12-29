@@ -36,6 +36,7 @@ from agno.agent._tools import result_store_kwargs
 from agno.exceptions import (
     InputCheckError,
     OutputCheckError,
+    OutputSchemaParseError,
     RunCancelledException,
     RunNotContinuableError,
     RunNotFoundError,
@@ -139,6 +140,55 @@ _CANCEL_BYPASS_EVENT_TYPES = (
     RunCancelledEvent,
     RunCompletedEvent,
 )
+
+
+def _output_schema_name(output_schema: Any) -> str:
+    """Name of the configured output schema, for error messages."""
+    if isinstance(output_schema, dict):
+        return "dict"
+    return getattr(output_schema, "__name__", None) or "the requested output_schema"
+
+
+def _ensure_structured_output(agent: "Agent", run_response: RunOutput, run_context: RunContext) -> None:
+    """Raise ``OutputSchemaParseError`` when the final answer did not satisfy ``output_schema``.
+
+    A run configured with ``output_schema`` (and ``parse_response=True``) owns a schema-shaped
+    final answer: leaving the raw model text in a ``completed`` run hides the failure from callers.
+    Raising lets the run's error handling set ``RunStatus.error``, persist the run, emit an error
+    event and retry when ``retries`` is configured.
+
+    Only the final answer is checked here, never the text of a turn that still calls tools.
+    Runs owned by ``parser_model``/``output_model`` are parsed by those models, paused runs return
+    control to the caller, and a run terminated by a ``stop_after_tool_call`` tool keeps its tool
+    result.
+    """
+    output_schema = run_context.output_schema
+    if (
+        output_schema is None
+        or not agent.parse_response
+        or agent.parser_model is not None
+        or agent.output_model is not None
+    ):
+        return
+    if run_response.status == RunStatus.paused or run_response.is_paused:
+        return
+    if any(
+        getattr(tool, "is_paused", False) or getattr(tool, "stop_after_tool_call", False)
+        for tool in (run_response.tools or [])
+    ):
+        return
+    content = run_response.content
+    if isinstance(output_schema, dict):
+        matched = isinstance(content, dict)
+    else:
+        matched = isinstance(output_schema, type) and isinstance(content, output_schema)
+    if not matched:
+        raise OutputSchemaParseError(
+            f"Failed to parse the model response into output_schema {_output_schema_name(output_schema)}; "
+            f"the final content is {type(content).__name__}",
+            output_schema=output_schema,
+        )
+
 
 # ---------------------------------------------------------------------------
 # Run dependency resolution
@@ -627,6 +677,7 @@ def _run(
 
                 # 12. Convert the response to the structured format if needed
                 convert_response_to_structured_format(agent, run_response, run_context=run_context)
+                _ensure_structured_output(agent, run_response, run_context)
 
                 # 12b. Generate follow-up suggestions if enabled
                 generate_followups(agent, run_response=run_response)
@@ -1061,6 +1112,8 @@ def _run_stream(
                     if not isinstance(event, _CANCEL_BYPASS_EVENT_TYPES):
                         raise_if_cancelled(run_response.run_id)  # type: ignore
                     yield event
+
+                _ensure_structured_output(agent, run_response, run_context)
 
                 # 10b. Generate follow-up suggestions if enabled
                 for event in generate_followups_stream(
@@ -1833,6 +1886,7 @@ async def _arun(
 
                 # 11. Convert the response to the structured format if needed
                 convert_response_to_structured_format(agent, run_response, run_context=run_context)
+                _ensure_structured_output(agent, run_response, run_context)
 
                 # 11b. Generate follow-up suggestions if enabled
                 await agenerate_followups(agent, run_response=run_response)
@@ -2466,6 +2520,8 @@ async def _arun_stream(
                     if not isinstance(event, _CANCEL_BYPASS_EVENT_TYPES):
                         await araise_if_cancelled(run_response.run_id)  # type: ignore
                     yield event  # type: ignore
+
+                _ensure_structured_output(agent, run_response, run_context)
 
                 # 10b. Generate follow-up suggestions if enabled
                 async for event in agenerate_followups_stream(
@@ -4020,6 +4076,7 @@ def _continue_run(
 
                 # 4. Convert the response to the structured format if needed
                 convert_response_to_structured_format(agent, run_response, run_context=run_context)
+                _ensure_structured_output(agent, run_response, run_context)
 
                 # 4b. Generate follow-up suggestions if enabled
                 generate_followups(agent, run_response=run_response)
@@ -4263,6 +4320,8 @@ def _continue_run_stream(
                     if not isinstance(event, _CANCEL_BYPASS_EVENT_TYPES):
                         raise_if_cancelled(run_response.run_id)  # type: ignore
                     yield event
+
+                _ensure_structured_output(agent, run_response, run_context)
 
                 # Generate follow-up suggestions if enabled
                 for event in generate_followups_stream(
@@ -5356,6 +5415,7 @@ async def _acontinue_run(
 
                 # 10. Convert the response to the structured format if needed
                 convert_response_to_structured_format(agent, run_response, run_context=run_context)
+                _ensure_structured_output(agent, run_response, run_context)
 
                 # 10b. Generate follow-up suggestions if enabled
                 await agenerate_followups(agent, run_response=run_response)
@@ -5949,6 +6009,8 @@ async def _acontinue_run_stream(
                     if not isinstance(event, _CANCEL_BYPASS_EVENT_TYPES):
                         await araise_if_cancelled(run_response.run_id)  # type: ignore
                     yield event  # type: ignore
+
+                _ensure_structured_output(agent, run_response, run_context)
 
                 # Generate follow-up suggestions if enabled
                 async for event in agenerate_followups_stream(
