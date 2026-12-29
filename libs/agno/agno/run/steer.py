@@ -296,7 +296,7 @@ class BaseToolBatchCallback:
 
     The model loop asks this object more than to be called (``before_stop``, ``steers_wait``,
     ``taken_in``), so code that needs to see each model response does not wrap it in a function:
-    ``observing`` gives a callback that shows it each response first.
+    ``_observing`` gives a callback that shows it each response first.
     """
 
     def __init__(
@@ -322,7 +322,7 @@ class BaseToolBatchCallback:
         # True on the callback of a fallback attempt, which holds the steers it took in until its messages are kept.
         self._of_attempt = False
         self._held: List[str] = []
-        # Shown each model response before it is stored, the one added last first (see ``observing``).
+        # Shown each model response before it is stored, the one added last first (see ``_observing``).
         self._observers: List[Callable[[Any], Any]] = []
 
     @property
@@ -344,7 +344,7 @@ class BaseToolBatchCallback:
         attempt._observers = list(self._observers)
         return attempt
 
-    def observing(self, observe: Callable[[Any], Any]) -> Any:
+    def _observing(self, observe: Callable[[Any], Any]) -> Any:
         """This callback, with ``observe`` shown each model response before the run is stored.
 
         The callback stores what ``observe`` returns, so it may return the response it was given
