@@ -5,7 +5,7 @@ from contextvars import ContextVar
 from dataclasses import replace
 from typing import Any, Callable, Dict, Optional, Tuple
 
-from agno.tools.call_updates import report_tool_call_update
+from agno.tools.call_updates import report_mcp_task
 from agno.utils.log import log_debug, log_warning
 
 MCP_TASKS_INSTALL_HINT = "`fastmcp-tasks` not installed. Please install using `pip install 'agno[mcp-tasks]'`"
@@ -67,7 +67,7 @@ class _TaskReporter:
         # An unchanged poll is not news
         if current != self._last:
             self._last = current
-            report_tool_call_update(self.task)
+            report_mcp_task(self.task)
 
 
 class _RequestTimeoutCappedSession:

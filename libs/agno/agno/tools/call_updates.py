@@ -1,4 +1,4 @@
-"""Let a running tool call report news about itself, such as its MCP task's status, while the run streams."""
+"""Let a running tool call report its progress while the run streams, such as a step it reached or its MCP task's status."""
 
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -8,11 +8,27 @@ from typing import Any, Callable, Dict, Iterator, Optional
 _report: ContextVar[Optional[Callable[[Dict[str, Any]], None]]] = ContextVar("agno_tool_call_update", default=None)
 
 
-def report_tool_call_update(mcp_task: Dict[str, Any]) -> None:
-    """Report the running call's MCP task. Does nothing outside a call the async tool loop runs."""
+def report_tool_progress(
+    status: Optional[str] = None, message: Optional[str] = None, data: Optional[Dict[str, Any]] = None
+) -> None:
+    """Report the running tool call's progress: a status, a message for the person, and any extra data.
+
+    The run streams it as a ``ToolCallUpdated`` event, and the call keeps the last one as ``progress``.
+    Works in an async tool an agent runs. Does nothing anywhere else, such as in a sync tool.
+    """
+    _send({"progress": {"status": status, "message": message, "data": dict(data) if data else None}})
+
+
+def report_mcp_task(mcp_task: Dict[str, Any]) -> None:
+    """Report the running call's MCP task: its status as the call's progress, with the task's details beside it."""
+    progress = {"status": mcp_task.get("status"), "message": mcp_task.get("status_message"), "data": None}
+    _send({"progress": progress, "mcp_task": dict(mcp_task)})
+
+
+def _send(fields: Dict[str, Any]) -> None:
     report = _report.get()
     if report is not None:
-        report({"mcp_task": dict(mcp_task)})
+        report(fields)
 
 
 @contextmanager

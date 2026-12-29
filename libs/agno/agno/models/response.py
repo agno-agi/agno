@@ -85,6 +85,8 @@ class ToolExecution:
     # Answered like a confirmation: confirmed=True retries the tool (accept), confirmed=False declines
     url_requests: Optional[List[Dict[str, str]]] = None
 
+    # The last progress the running call reported (report_tool_progress): status, message and data
+    progress: Optional[Dict[str, Any]] = None
     # The MCP task a call ran as: task_id, status, status_message, poll_interval_ms, created_at, last_updated_at.
     # Always the last status the server reported: a cancelled run or a timed-out call shows in the run's or the
     # call's own outcome, never as a task status the server did not confirm.
@@ -153,6 +155,7 @@ class ToolExecution:
             pause_id=data.get("pause_id"),
             requires_url_action=data.get("requires_url_action"),
             url_requests=data.get("url_requests"),
+            progress=data.get("progress"),
             mcp_task=data.get("mcp_task"),
             metrics=ToolCallMetrics.from_dict(data["metrics"]) if data.get("metrics") else None,
             **{"created_at": data["created_at"]} if "created_at" in data else {},

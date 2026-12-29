@@ -1607,7 +1607,7 @@ def handle_model_response_chunk(
                             store_events=agent.store_events,
                         )
 
-        # A running tool call reported news: keep it on the run's tool call, then pass it on
+        # A running tool call reported its progress: keep it on the run's tool call, then pass it on
         elif model_response_event.event == ModelResponseEvent.tool_call_updated.value:
             for update in model_response_event.tool_executions or []:
                 tools = run_response.tools or []
@@ -1615,7 +1615,11 @@ def handle_model_response_chunk(
                 for position in reversed(range(len(tools))):
                     if tools[position].tool_call_id == update.tool_call_id:
                         # A new entry: the call's start event shares the old one and keeps its snapshot
-                        tools[position] = replace(tools[position], mcp_task=update.mcp_task)
+                        tools[position] = replace(
+                            tools[position],
+                            progress=update.progress,
+                            mcp_task=update.mcp_task if update.mcp_task is not None else tools[position].mcp_task,
+                        )
                         break
                 if stream_events:
                     yield handle_event(  # type: ignore

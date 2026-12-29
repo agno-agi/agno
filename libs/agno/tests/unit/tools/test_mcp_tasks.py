@@ -427,6 +427,8 @@ async def test_a_task_streams_its_status_while_the_call_runs(server):
     [tool] = [t for t in run.tools if t.tool_name == "steps"]
     assert tool.mcp_task["status"] == "completed"
     assert "all steps done" in str(tool.result)
+    # The task's status is the call's progress too, as any tool reports it
+    assert tool.progress == {"status": "completed", "message": tool.mcp_task["status_message"], "data": None}
 
 
 @requires_fastmcp_tasks
@@ -510,7 +512,7 @@ def test_an_unchanged_poll_is_not_reported(monkeypatch):
     from agno.tools.mcp import tasks as mcp_tasks
 
     reported: list = []
-    monkeypatch.setattr(mcp_tasks, "report_tool_call_update", lambda task: reported.append(dict(task)))
+    monkeypatch.setattr(mcp_tasks, "report_mcp_task", lambda task: reported.append(dict(task)))
     reporter = mcp_tasks._TaskReporter()
 
     def poll(status: str, message=None) -> SimpleNamespace:

@@ -451,7 +451,10 @@ class ToolCallErrorEvent(BaseAgentRunEvent):
 
 @dataclass
 class ToolCallUpdatedEvent(BaseAgentRunEvent):
-    """A running tool call reported news about itself, such as its MCP task's status in ``tool.mcp_task``."""
+    """A running tool call reported its progress, in ``tool.progress``: see ``agno.tools.report_tool_progress``.
+
+    An MCP task call reports its task's status as progress, with the task's details in ``tool.mcp_task``.
+    """
 
     event: str = RunEvent.tool_call_updated.value
     tool: Optional[ToolExecution] = None

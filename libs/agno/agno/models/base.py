@@ -2843,7 +2843,7 @@ class Model(ABC):
         # A bare await loses both; replicating them needs Task.cancelling(),
         # which requires Python 3.11.
         clock_offset = time() - perf_counter()
-        # A running call can report news about itself, such as its MCP task's status: streamed while the calls run
+        # A running call can report its progress, such as its MCP task's status: streamed while the calls run
         updates: asyncio.Queue = asyncio.Queue()
         latest_updates: Dict[str, Dict[str, Any]] = {}
 
@@ -3196,7 +3196,8 @@ class Model(ABC):
                 result=str(function_call_result.content),
                 stop_after_tool_call=function_call_result.stop_after_tool_call,
                 metrics=tool_metrics,
-                # The last news the call reported, such as its MCP task's final status
+                # The last progress the call reported, such as its MCP task's final status
+                progress=latest_updates.get(function_call.call_id or "", {}).get("progress"),
                 mcp_task=latest_updates.get(function_call.call_id or "", {}).get("mcp_task"),
             )
             if function_execution_result.output_validated:
