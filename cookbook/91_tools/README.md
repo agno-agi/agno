@@ -30,6 +30,8 @@ Run [tool_progress.py](tool_progress.py). An async tool calls `report_tool_progr
 status, a message and optional data while it works. A streaming run sends each report as a
 `ToolCallUpdated` event, and the tool call keeps the last one in `tool.progress`, in
 `ToolCallCompleted` and on the stored run. The report never reaches the result the model reads.
+`tool.progress` is only the last report: a tool that last said `working` still says so once it
+has finished, so go by `ToolCallCompleted` to know the call ended.
 
 ```python
 from agno.tools import report_tool_progress

@@ -15,6 +15,8 @@ def report_tool_progress(
     """Report the running tool call's progress: a status, a message for the person, and any extra data.
 
     The run streams it as a ``ToolCallUpdated`` event, and the call keeps the last one as ``progress``.
+    That is only the last report, kept after the call ends: a status such as "working" can remain on a finished
+    call, so a client goes by ``ToolCallCompleted`` to know the call ended.
     Works in an async tool an agent runs, a coroutine or an async generator. Does nothing anywhere else, such
     as in a sync tool.
     """
