@@ -180,8 +180,8 @@ async def _ingest(
 ) -> IngestionReport:
     if knowledge.page_store is not None:
         raise ValueError("Managed pages must be changed through sync_pages or DocsKnowledge.refresh")
-    if knowledge.vector_db is None or knowledge.content_db is None:
-        raise ValueError("Website ingestion requires both content_db and vector_db")
+    if knowledge.vector_db is None or knowledge.db is None:
+        raise ValueError("Website ingestion requires both db and vector_db")
     if knowledge.vector_db.__class__.__name__ == "LightRag":
         raise ValueError("LightRag does not support per-page website ingestion")
     if type(max_pages) is not int or not 1 <= max_pages <= 100:

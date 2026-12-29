@@ -40,7 +40,7 @@ def test_the_no_knowledge_base_error_does_not_blame_the_caller():
     response = _build_client().get("/knowledge/config")
 
     assert "multiple knowledge bases" not in response.json()["detail"]
-    assert "contents_db" in response.json()["detail"]
+    assert "Knowledge(db=" in response.json()["detail"]
 
 
 def test_a_named_identifier_still_answers_not_found():
@@ -67,14 +67,14 @@ def test_a_knowledge_base_without_a_contents_db_is_not_served():
 
     assert response.status_code == 503
     # The one place it is worth saying so is the request that went looking for it.
-    assert "contents_db" in response.json()["detail"]
+    assert "Knowledge(db=" in response.json()["detail"]
 
 
 def test_single_knowledge_base_still_resolves_without_an_identifier(tmp_path: Path):
     """Guards the new early return against shadowing the single-instance path."""
     knowledge = Knowledge(
         name="Solo KB",
-        contents_db=SqliteDb(db_file=str(tmp_path / "kb.db")),
+        db=SqliteDb(db_file=str(tmp_path / "kb.db")),
         # A bare MagicMock here fails VectorDbSchema's string fields inside get_config.
         vector_db=None,
     )
