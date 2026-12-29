@@ -4290,3 +4290,31 @@ def test_website_does_not_prune_restored_markdown_after_fallback(website_site):
     site["/pricing.md"] = "# Pricing\n\nRestored page."
     assert website.refresh().deleted == 0
     assert website.read_page("/pricing").text == "Temporary rendered page."
+
+
+def test_website_aggregate_removal_and_unavailable_export(website_site):
+    website, site = website_site
+    export = "/llms-full.txt"
+    remaining = f"# Support\nURL: {website.url}/support\nContact support."
+    site[export] = f"# Old plan\nURL: {website.url}/old\nRetired plan.\n" + remaining
+    assert website.refresh().updated == 5
+    original = website.read_page("/old")
+
+    # An unavailable export preserves its pages without blocking an independent deletion.
+    site[export] = 503
+    site["/llms.txt"] = "- [Prices](/pricing.md)"
+    del site["/start.md"]
+    report = website.refresh()
+    assert report.status == "completed" and report.deleted == 1
+    assert website.read_page("/old") == original
+
+    # The export is readable again. Verify the omitted page itself before removing it.
+    site[export] = remaining
+    site["/old"] = "Still live."
+    assert website.refresh().status == "partial"
+    assert website.read_page("/old") == original
+    site["/old"] = 404
+    report = website.refresh()
+    assert report.status == "completed" and report.deleted == 1
+    assert website.read_tool().invoke(path="/old").is_error
+    assert website.read_page("/support").text == remaining

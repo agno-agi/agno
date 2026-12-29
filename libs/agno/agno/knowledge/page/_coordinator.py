@@ -1697,7 +1697,7 @@ class PageCoordinator:
                     skipped = set(skipped_paths)
                     for path in paths:
                         # Skipped aliases are pruned too: an older sync may have stored them.
-                        if path in pages and path not in skipped:
+                        if path in source.retained_paths or (path in pages and path not in skipped):
                             continue
                         pending_delete = False
                         try:

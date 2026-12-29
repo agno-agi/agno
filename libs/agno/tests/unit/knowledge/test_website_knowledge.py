@@ -10,7 +10,7 @@ pytest.importorskip("bs4")
 
 from agno.db.postgres import PostgresDb
 from agno.knowledge import DocsKnowledge, Knowledge, WebsiteKnowledge
-from agno.knowledge.page import PageChanged, PageRead, SyncFailed
+from agno.knowledge.page import PageChanged, PageMoved, PageRead, SyncFailed
 from agno.knowledge.page._website_source import WebsitePageSource
 from agno.knowledge.reader import _website_ingest as site
 from agno.knowledge.reader.utils import public_fetch
@@ -374,3 +374,208 @@ async def test_refresh_retries_only_transient_fetch_failures(monkeypatch):
     with pytest.raises(httpx.HTTPStatusError):
         await site._managed_fetch(url, WorkBudget(5))
     assert fetch.await_count == 4
+
+
+@pytest.mark.parametrize("landing", ["/guide", "/guide/"])
+def test_section_landing_keeps_exact_fallback_and_verifies_before_pruning(serve, landing):
+    routes = {
+        "/llms.txt": "- [Landing](/guide.md)\n- [Setup](/guide/setup.md)",
+        "/sitemap.xml": f"<urlset><url><loc>{landing}</loc></url></urlset>",
+        "/guide.md": "# Guide\n\nFirst version.",
+        landing: "<html><main>New landing page.</main></html>",
+    }
+    source, _ = serve(routes, ROOT + "/guide")
+    published = source.discover()
+    assert published["/index.md"].citation_url == ROOT + landing
+    del routes["/sitemap.xml"], routes["/guide.md"]
+    source, _ = serve(routes, ROOT + "/guide")
+    source.published = published
+    page, text = source.fetch_page(source.discover()["/index.md"], 1000)
+    assert page.url == page.citation_url == ROOT + landing and text == "New landing page."
+
+    routes["/llms.txt"] = "- [Setup](/guide/setup.md)"
+    source, seen = serve(routes, ROOT + "/guide")
+    source.published = published
+    assert "/index.md" not in source.discover()
+    assert not source.complete and (landing, False) in seen
+
+
+@pytest.mark.parametrize("available", ["/llms.mdx/teams/overview", "/teams/overview.md", "/teams/overview"])
+def test_fumadocs_tries_published_endpoint_before_derived_routes(serve, available):
+    source, seen = serve(
+        {
+            "/llms.txt": "- [Teams](/llms.mdx/teams/overview)",
+            available: "# Teams\n\nUse teams.",
+        }
+    )
+    page, text = source.fetch_page(source.discover()["/teams/overview.md"], 1000)
+    assert [url for url, markdown in seen if markdown][0] == "/llms.mdx/teams/overview"
+    assert page.url == page.citation_url == ROOT + available and "Use teams." in text
+
+
+def test_http_sitemap_entries_are_requested_over_https_on_the_same_host_only(serve):
+    source, seen = serve(
+        {
+            "/robots.txt": "Sitemap: http://example.org/site.xml\nSitemap: http://other.example/site.xml",
+            "/site.xml": "<urlset><url><loc>http://example.org/page</loc></url>"
+            "<url><loc>http://other.example/outside</loc></url>"
+            "<url><loc>http://example.org/private?secret=1</loc></url></urlset>",
+            "/page": "Good page",
+        }
+    )
+    pages = source.discover()
+    assert source.complete and set(pages) == {"/page.md", "/index.md"}
+    assert ("/site.xml", False) in seen
+    assert source.fetch_page(pages["/page.md"], 1000)[0].url == ROOT + "/page"
+
+
+def test_fenced_comments_are_not_chunk_headings(serve):
+    body = "# Guide\n\n~~~ini\n" + "# comment\n" * 2001 + "~~~"
+    source, _ = serve({"/llms.txt": "- [Guide](/guide.md)", "/guide.md": body})
+    assert source.fetch_page(source.discover()["/guide.md.md"], 100000)[1] == body
+
+
+@pytest.mark.parametrize(
+    "name,raw,accepted",
+    [
+        ("/guide.md", b"# Guide\n\nDetails", True),
+        ("/guide.md", b"\x00not text", False),
+        ("/guide.md", b"<html><main>Not found</main></html>", False),
+        ("/guide", b"unknown binary", False),
+    ],
+)
+def test_generic_content_type_only_for_textual_markdown(serve, name, raw, accepted):
+    source, _ = serve(
+        {
+            "/llms.txt": f"- [Guide]({name})",
+            name: (ROOT + name, raw, "application/octet-stream"),
+        }
+    )
+    page = source.discover()[name + ".md"]
+    if accepted:
+        assert source.fetch_page(page, 1000)[1] == raw.decode()
+    else:
+        with pytest.raises(SyncFailed):
+            source.fetch_page(page, 1000)
+
+
+@pytest.fixture
+def transport(monkeypatch):
+    """Exercise the production redirect, content type and size checks without network access."""
+    routes = {"/": (200, "text/html", "<main>Home</main>")}
+    seen = []
+
+    def handler(request):
+        path = request.url.path
+        seen.append(path)
+        status, kind, body = routes.get(path, (404, "text/plain", ""))
+        headers = {"location" if 300 <= status < 400 else "content-type": kind, "content-length": str(len(body))}
+        return httpx.Response(status, headers=headers, stream=httpx.ByteStream(body.encode()))
+
+    monkeypatch.setattr(public_fetch, "_resolve", AsyncMock(return_value=[(0, 0, 0, "", ("93.184.216.34", 443))]))
+    client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client(transport=httpx.MockTransport(handler), **kwargs))
+    return routes, seen
+
+
+@pytest.mark.parametrize(
+    "status,target,complete",
+    [
+        (301, "/plans", True),
+        (308, "/plans", True),
+        (302, "/plans", False),
+        (301, "/login", False),
+        (301, "/", False),
+        (301, "https://external.example/plans", False),
+    ],
+)
+def test_omitted_page_must_permanently_redirect_to_a_known_replacement(transport, status, target, complete):
+    routes, seen = transport
+    routes["/llms.txt"] = (200, "text/plain", "- [Pricing](/pricing)")
+    previous = WebsitePageSource(ROOT + "/", ROOT, WorkBudget(5)).discover()
+    routes["/llms.txt"] = (200, "text/plain", "- [Plans](/plans)")
+    routes["/pricing"] = (status, target, "")
+    source = WebsitePageSource(ROOT + "/", ROOT, WorkBudget(5))
+    source.published = previous
+    assert "/plans.md" in source.discover()
+    assert source.complete is complete and "/pricing" in seen
+    assert "/plans" not in seen and "/login" not in seen
+
+
+def test_redirected_sitemap_and_optional_probes(transport):
+    routes, seen = transport
+    routes.update(
+        {
+            "/sitemap.xml": (301, "/sitemap_index.xml", ""),
+            "/sitemap_index.xml": (200, "application/xml", "<urlset><url><loc>/plans</loc></url></urlset>"),
+            "/sitemap.md": (302, "/home", ""),
+            "/llms-full.txt": (301, "/export", ""),
+            "/plans": (200, "text/html ; charset=utf-8", "<main>Plans</main>"),
+        }
+    )
+    source = WebsitePageSource(ROOT + "/", ROOT, WorkBudget(5))
+    pages = source.discover()
+    assert source.complete and seen.count("/sitemap_index.xml") == 1
+    assert source.fetch_page(pages["/plans.md"], 1000)[1] == "Plans"
+    assert "/home" not in seen and "/export" not in seen
+
+
+def test_root_can_redirect_within_the_site(transport):
+    routes, seen = transport
+    routes["/"] = (302, "/en/", "")
+    routes["/en/"] = (200, "text/html", '<main>Welcome<a href="plans">Plans</a></main>')
+    routes["/en/plans"] = (200, "text/html", "<main>Pricing</main>")
+    source = WebsitePageSource(ROOT + "/", ROOT, WorkBudget(5))
+    pages = source.discover()
+    assert source.complete and "/en/plans.md" in pages
+    assert "Welcome" in source.fetch_page(pages["/index.md"], 1000)[1]
+    routes["/"] = (301, "https://other.example/other", "")
+    with pytest.raises(public_fetch.PublicRedirectError):
+        source.fetch_page(pages["/index.md"], 1000)
+    assert "/other" not in seen
+
+
+def test_oversized_optional_export_does_not_block_refresh(transport):
+    routes, _ = transport
+    routes["/llms-full.txt"] = (200, "text/plain", "x" * (site._MAX_BYTES + 1))
+    source = WebsitePageSource(ROOT + "/", ROOT, WorkBudget(5))
+    assert "/index.md" in source.discover() and source.complete
+
+
+def test_fumadocs_keeps_rendered_fallback_after_using_md_export(serve):
+    routes = {
+        "/llms.txt": "- [Teams](/llms.mdx/teams/overview)",
+        "/teams/overview.md": "# Teams\n\nMarkdown",
+    }
+    source, _ = serve(routes)
+    page, _ = source.fetch_page(source.discover()["/teams/overview.md"], 1000)
+    del routes["/teams/overview.md"]
+    routes["/teams/overview"] = "<html><main>Rendered</main></html>"
+    source, _ = serve(routes)
+    source.published = {page.path: page}
+    updated, body = source.fetch_page(source.discover()[page.path], 1000)
+    assert updated.citation_url == ROOT + "/teams/overview" and body == "Rendered"
+
+
+def test_redirected_root_does_not_duplicate_an_indexed_locale(transport):
+    routes, _ = transport
+    routes["/"] = (301, "/en/", "")
+    routes["/en/"] = (200, "text/html", "<main>Welcome</main>")
+    routes["/sitemap.xml"] = (301, "/wp-sitemap.xml", "")
+    routes["/wp-sitemap.xml"] = (200, "application/xml", "<urlset><url><loc>/en/</loc></url></urlset>")
+    source = WebsitePageSource(ROOT + "/", ROOT, WorkBudget(5))
+    pages = source.discover()
+    assert source.complete
+    assert source.fetch_page(pages["/en.md"], 1000)[1] == "Welcome"
+    with pytest.raises(PageMoved):
+        source.fetch_page(pages["/index.md"], 1000)
+
+
+def test_redirected_missing_sitemap_is_optional_only_when_not_advertised(transport):
+    routes, _ = transport
+    routes["/sitemap.xml"] = (301, "/sitemap_index.xml", "")
+    source = WebsitePageSource(ROOT + "/", ROOT, WorkBudget(5))
+    assert source.discover() and source.complete
+    routes["/robots.txt"] = (200, "text/plain", "Sitemap: /sitemap.xml")
+    source = WebsitePageSource(ROOT + "/", ROOT, WorkBudget(5))
+    assert source.discover() and not source.complete

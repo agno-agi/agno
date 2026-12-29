@@ -9,7 +9,7 @@ import ipaddress
 import re
 import socket
 from concurrent.futures import ThreadPoolExecutor
-from typing import Tuple
+from typing import Optional, Tuple
 from urllib.parse import urljoin, urlsplit
 
 import httpx
@@ -22,7 +22,12 @@ class PublicFetchError(ValueError):
 
 
 class PublicRedirectError(PublicFetchError):
-    """The destination is outside the configured origin."""
+    """Only expose a redirect target to the caller after same-origin validation."""
+
+    def __init__(self, message: str, *, target: Optional[str] = None, permanent: bool = False):
+        super().__init__(message)
+        self.target = target
+        self.permanent = permanent
 
 
 async def _resolve(host: str, port: int):
@@ -57,6 +62,7 @@ def public_url(url: str):
 async def _fetch(url: str, max_bytes: int, *, managed: bool = False, markdown: bool = False) -> Tuple[str, bytes, str]:
     origin = public_url(url)
     current = url
+    permanent = True
     async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=10) as client:
         for _ in range(4):
             parts = public_url(current)
@@ -72,8 +78,11 @@ async def _fetch(url: str, max_bytes: int, *, managed: bool = False, markdown: b
 
                 if parts.query or "@" in parts.netloc or "\\" in current or len(current) > 2048:
                     raise PublicFetchError("Invalid website redirect")
-                if canonical_page_url(current) != canonical_page_url(url):
-                    raise PublicRedirectError("Website redirected to a different page")
+                # The site root can select a locale. Individual pages must keep their identity.
+                if origin.path not in ("", "/") and canonical_page_url(current) != canonical_page_url(url):
+                    raise PublicRedirectError(
+                        "Website redirected to a different page", target=current, permanent=permanent
+                    )
             addresses = await _resolve(parts.hostname, parts.port or (443 if parts.scheme == "https" else 80))
             ips = [str(item[4][0]) for item in addresses]
             if not ips or any(not ipaddress.ip_address(ip).is_global for ip in ips):
@@ -94,6 +103,7 @@ async def _fetch(url: str, max_bytes: int, *, managed: bool = False, markdown: b
                 extensions={"sni_hostname": parts.hostname},
             ) as response:
                 if response.is_redirect:
+                    permanent = permanent and response.status_code in (301, 308)
                     current = urljoin(current, response.headers["location"])
                     continue
                 response.raise_for_status()
@@ -107,7 +117,7 @@ async def _fetch(url: str, max_bytes: int, *, managed: bool = False, markdown: b
                     if len(body) + len(chunk) > max_bytes:
                         raise PublicFetchError("Website Source exceeds the download limit")
                     body.extend(chunk)
-                return current, bytes(body), response.headers.get("content-type", "").partition(";")[0].lower()
+                return current, bytes(body), response.headers.get("content-type", "").partition(";")[0].strip().lower()
     raise PublicFetchError("Website Source has too many redirects")
 
 

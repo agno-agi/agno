@@ -201,6 +201,7 @@ class PageSource:
         self.origin = parts.netloc
         self.budget = budget
         self.published: Dict[str, SourcePage] = {}
+        self.retained_paths: set[str] = set()
         self.complete = True
         self.issues: List[str] = []
         self.issue_count = 0

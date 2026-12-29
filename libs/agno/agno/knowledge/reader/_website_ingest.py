@@ -121,7 +121,14 @@ async def _managed_fetch(
                 await asyncio.sleep(delay)
 
     final, body, mime = await asyncio.wait_for(download(), timeout=min(15, budget.remaining()))
-    if canonical_page_url(_validate(final, None)) != canonical_page_url(url):
+    final = _validate(final, None)
+    origin = urlsplit(url)
+    destination = urlsplit(final)
+    root_redirect = origin.path in ("", "/") and (origin.scheme, origin.netloc) == (
+        destination.scheme,
+        destination.netloc,
+    )
+    if not root_redirect and canonical_page_url(final) != canonical_page_url(url):
         raise PublicRedirectError("Website redirected to a different page")
     return final, body, mime
 
@@ -176,7 +183,10 @@ async def _discover(
         except ValueError:
             return
         if parts.scheme == "https" and not target.startswith("https://"):
-            return
+            # Older sitemaps and robots.txt can still advertise the same host over HTTP.
+            if not managed or requested in navigation or _is_markdown_index(requested):
+                return
+            target = "https://" + parts.netloc + urlsplit(target).path
         if index or _is_markdown_index(target) or (managed and is_sitemap_url(target)):
             if managed:
                 linked_indexes.add(target)
@@ -191,7 +201,10 @@ async def _discover(
             if markdown_index and "/llms.mdx/" in page.url:
                 path = page.url.replace("/llms.mdx/", "/").removesuffix(".md")
                 page = _candidate(path + ".md", title, section, description)
-                page.fallback_url = _rendered_url(page.url)
+                if managed:
+                    page.alternate_url = target
+                else:
+                    page.fallback_url = _rendered_url(page.url)
             # Filter before applying the discovery budget and the navigation fallback.
             if (
                 section_url
@@ -293,6 +306,17 @@ async def _discover(
             # Parse and validate a whole index off-loop. Only one worker touches the queue at a time.
             await asyncio.to_thread(parse, raw)
         except PublicRedirectError as exc:
+            if managed and requested not in navigation:
+                optional = not explicit_index and depth == 0 and requested not in linked_indexes
+                if exc.target and requested.endswith(".xml") and exc.target.endswith(".xml"):
+                    # A redirected probe stays optional. A sitemap referenced by the site is required.
+                    if not optional:
+                        linked_indexes.add(exc.target)
+                    schedule(exc.target, 0 if optional else depth + 1)
+                    continue
+                if optional:
+                    unavailable.add(requested)
+                    continue
             # The same redirect often applies to every index on the host.
             if str(exc) not in report.warnings:
                 report.warnings.append(str(exc))
@@ -324,7 +348,7 @@ async def _discover(
             page.fallback_url = paired.fetch_url
             pages.pop(markdown, None)
             pages[rendered] = page
-        if page.fallback_url:
+        if page.fallback_url or page.alternate_url:
             page.url = rendered
     report.pages = list(pages.values())
     if not pages:
