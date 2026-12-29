@@ -40,7 +40,6 @@ try:
         Choice,
         ChoiceSetInput,
         ExecuteAction,
-        NumberInput,
         RichTextBlock,
         TextInput,
         TextRun,

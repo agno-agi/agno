@@ -13,7 +13,6 @@ from agno.os.interfaces.msteams.helpers import (
     Choice,
     ChoiceSetInput,
     ExecuteAction,
-    NumberInput,
     RichTextBlock,
     TextInput,
     TextRun,
@@ -62,12 +61,13 @@ def _prefill(value: Any) -> Optional[str]:
     return str(value)
 
 
-def _number_prefill(value: Any) -> Optional[float]:
+def _number_prefill(value: Any) -> Optional[str]:
+    """A number the model gave, as box text; empty unless it is a finite number."""
     try:
-        number = float(value)
+        finite = math.isfinite(float(value))
     except (TypeError, ValueError):
         return None
-    return number if math.isfinite(number) else None
+    return _prefill(value) if finite else None
 
 
 def _is_choice(field_type: Any) -> bool:
@@ -121,14 +121,12 @@ def _input(input_id: str, input_field: UserInputField) -> Any:
             value_off="false",
             value=_prefill(input_field.value),
         )
-    if field_type in (int, float):
-        return NumberInput(
-            id=input_id, label=input_field.name, value=_number_prefill(input_field.value), is_required=True
-        )
+    # Numbers get a text box too, as in Slack: the answer arrives exactly as typed and is checked on Submit
+    number = field_type in (int, float)
     return TextInput(
         id=input_id,
         label=input_field.name,
-        value=_prefill(input_field.value),
+        value=_number_prefill(input_field.value) if number else _prefill(input_field.value),
         is_multiline=field_type in (list, dict),
         is_required=True,
     )

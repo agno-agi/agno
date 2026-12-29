@@ -229,7 +229,7 @@ def test_a_json_prefill_keeps_non_ascii_text_and_parses_back(value, expected):
 
 
 @pytest.mark.parametrize(
-    "value,expected", [(3, 3.0), ("2.5", 2.5), (math.nan, None), (math.inf, None), ("five", None), (None, None)]
+    "value,expected", [(3, "3"), ("2.5", "2.5"), (math.nan, None), (math.inf, None), ("five", None), (None, None)]
 )
 def test_a_number_prefill_is_finite_or_left_out(value, expected):
     from agno.os.interfaces.msteams.hitl import _number_prefill
@@ -316,6 +316,7 @@ def test_user_input_fields_get_one_labelled_input_each_by_type():
     fields = [
         UserInputField("to", str, description="Who gets it", value="a@example.com"),
         UserInputField("count", int, value=3),
+        UserInputField("ratio", float, value=math.nan),
         UserInputField("urgent", bool, value=True),
         UserInputField("color", _Color, value=_Color.BLUE),
         UserInputField("mode", Literal["fast", "slow"], value="slow"),
@@ -338,11 +339,17 @@ def test_user_input_fields_get_one_labelled_input_each_by_type():
         "isMultiline": False,
     }
     assert "Who gets it" in _texts(card)
-    assert (field["count"]["type"], field["count"]["value"], field["count"]["isRequired"]) == (
-        "Input.Number",
-        3.0,
-        True,
-    )
+    # A number is a one-line text box, as in Slack, so the answer arrives exactly as typed and is checked on Submit
+    assert field["count"] == {
+        "type": "Input.Text",
+        "id": f"{req.id}.field.count",
+        "label": "count",
+        "isRequired": True,
+        "value": "3",
+        "isMultiline": False,
+    }
+    # A prefill that is not a finite number leaves the box empty
+    assert (field["ratio"]["type"], "value" in field["ratio"]) == ("Input.Text", False)
     # A required toggle only passes when switched on, so it is never marked required
     assert field["urgent"] == {
         "type": "Input.Toggle",
