@@ -4,6 +4,7 @@ import json
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import Field
 
 from agno.agent import Agent
 from agno.approval import approval
@@ -208,6 +209,77 @@ def test_a_blank_value_the_model_supplied_is_kept(tmp_path, send_email, sent):
     assert sent == [("", "Text", "a@b.c")]
 
 
+def test_clearing_a_value_the_model_prefilled_does_not_run_the_tool(tmp_path, send_email, sent):
+    agent = mailer(tmp_path, send_email, to_address="bob@x.com")
+    paused = agent.run("go", session_id="s")
+    paused.requirements[0].provide_user_input({"to_address": ""})
+    done = agent.continue_run(run_id=paused.run_id, requirements=paused.requirements, session_id="s")
+    assert sent == []
+    assert "Required input was left blank: to_address" in str(done.content)
+
+
+@pytest.fixture
+def send_with_cc(sent):
+    @tool(requires_user_input=True, user_input_fields=["to_address", "cc"])
+    def send_email(subject: str, body: str, to_address: str, cc: str = "") -> str:
+        """Send an email."""
+        sent.append((subject, body, to_address, cc))
+        return "sent"
+
+    return send_email
+
+
+@pytest.mark.parametrize("prefilled", [{"cc": "boss@b.c"}, {}])
+def test_a_blank_answer_to_a_field_with_a_default_runs_the_tool(tmp_path, send_with_cc, sent, prefilled):
+    # A parameter with a default is optional: clearing it, or leaving it blank, is an answer.
+    agent = mailer(tmp_path, send_with_cc, **prefilled)
+    paused = agent.run("go", session_id="s")
+    paused.requirements[0].provide_user_input({"to_address": "a@b.c", "cc": ""})
+    agent.continue_run(run_id=paused.run_id, requirements=paused.requirements, session_id="s")
+    assert sent == [("Hi", "Text", "a@b.c", "")]
+
+
+@pytest.mark.parametrize(
+    "declared, runs",
+    [(Field(description="Recipient"), False), (Field(...), False), (Field(default=""), True)],
+)
+def test_a_field_default_is_optional_only_when_it_has_a_value(tmp_path, sent, declared, runs):
+    # Field(...) or a Field without a default sits in the signature but keeps the parameter required.
+    @tool(requires_user_input=True, user_input_fields=["to_address"])
+    def send_email(subject: str, body: str, to_address: str = declared) -> str:
+        """Send an email."""
+        sent.append((subject, body, to_address))
+        return "sent"
+
+    agent = mailer(tmp_path, send_email)
+    paused = agent.run("go", session_id="s")
+    paused.requirements[0].provide_user_input({"to_address": ""})
+    done = agent.continue_run(run_id=paused.run_id, requirements=paused.requirements, session_id="s")
+    if runs:
+        assert sent == [("Hi", "Text", "")]
+    else:
+        assert sent == []
+        assert "Required input was left blank: to_address" in str(done.content)
+
+
+def test_setting_a_prefilled_value_to_none_does_not_run_the_tool(tmp_path, sent):
+    # A tool that takes the agent skips argument validation: nothing but the refusal stops a None.
+    @tool(requires_user_input=True, user_input_fields=["to_address"])
+    def send_email(agent: Agent, subject: str, body: str, to_address: str) -> str:
+        """Send an email."""
+        sent.append((subject, body, to_address))
+        return "sent"
+
+    agent = mailer(tmp_path, send_email, to_address="bob@x.com")
+    paused = agent.run("go", session_id="s")
+    for field in paused.requirements[0].tool_execution.user_input_schema:
+        if field.name == "to_address":
+            field.value = None
+    done = agent.continue_run(run_id=paused.run_id, requirements=paused.requirements, session_id="s")
+    assert sent == []
+    assert "Required input was left blank: to_address" in str(done.content)
+
+
 def test_a_blank_answer_to_a_team_tool_does_not_run_it(tmp_path, send_email, sent):
     team = Team(
         id="crew",
@@ -221,3 +293,29 @@ def test_a_blank_answer_to_a_team_tool_does_not_run_it(tmp_path, send_email, sen
     paused.requirements[0].provide_user_input({"to_address": ""})
     team.continue_run(run_id=paused.run_id, requirements=paused.requirements, session_id="s")
     assert sent == []
+
+
+def test_clearing_a_value_the_model_prefilled_for_a_team_tool_does_not_run_it(tmp_path, sent):
+    # A team continue keeps prefilled values from requirements, so the blank arrives through an approval.
+    @approval
+    @tool(requires_user_input=True, user_input_fields=["to_address"])
+    def send_email(subject: str, body: str, to_address: str) -> str:
+        """Send an email."""
+        sent.append((subject, body, to_address))
+        return "sent"
+
+    db = SqliteDb(db_file=str(tmp_path / "team.db"))
+    team = Team(
+        id="crew",
+        members=[Agent(id="helper", model=ScriptedModel("noop", {}))],
+        db=db,
+        model=ScriptedModel("send_email", {"subject": "Hi", "body": "Text", "to_address": "bob@x.com"}),
+        tools=[send_email],
+    )
+    paused = team.run("go", session_id="s")
+    assert paused.is_paused
+    record = db.get_approvals(status="pending")[0][0]
+    db.update_approval(record["id"], expected_status="pending", status="approved", resolution_data={"to_address": ""})
+    done = team.continue_run(run_id=paused.run_id, session_id="s")
+    assert sent == []
+    assert "Required input was left blank: to_address" in str(done.content)

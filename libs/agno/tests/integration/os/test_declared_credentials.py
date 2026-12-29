@@ -33,7 +33,8 @@ def signed(scopes):
     )
 
 
-ADMIN = signed(["agent_os:admin"])
+def admin_headers():
+    return signed(["agent_os:admin"])
 
 
 def sync_docs(step_input: StepInput) -> StepOutput:
@@ -81,7 +82,7 @@ def server(
 
 
 def issue(client, path, name="github-actions"):
-    response = client.post(path + "/tokens", json={"name": name}, headers=ADMIN)
+    response = client.post(path + "/tokens", json={"name": name}, headers=admin_headers())
     assert response.status_code == 201, response.text
     assert "no-store" in response.headers["cache-control"]
     return response.json()
@@ -94,17 +95,19 @@ def test_declared_credentials(tmp_path, adapter, caplog):
 
     app, auth, path = replica()
     with TestClient(app) as client:
-        assert client.get(path, headers=ADMIN).json()["role"] == "sync"
-        assert client.get(path + "/tokens", headers=ADMIN).json()["data"] == []
+        assert client.get(path, headers=admin_headers()).json()["role"] == "sync"
+        assert client.get(path + "/tokens", headers=admin_headers()).json()["data"] == []
         for headers in [{}, signed(["service_accounts:write"])]:
             assert client.post(path + "/tokens", headers=headers, json={"name": "ci"}).status_code in (401, 403)
         for fields in ({"scopes": ["agent_os:admin"]}, {"role": "other"}, {"expires_in_days": 0}):
-            assert client.post(path + "/tokens", headers=ADMIN, json={"name": "ci", **fields}).status_code == 422
+            assert (
+                client.post(path + "/tokens", headers=admin_headers(), json={"name": "ci", **fields}).status_code == 422
+            )
         first = issue(client, path)
         second = issue(client, path, "other")
         headers = bearer(first["token"])
         assert client.post(path + "/tokens", headers=headers, json={"name": "ci"}).status_code == 403
-        assert client.post(path + "/tokens", headers=ADMIN, json={"name": first["name"]}).status_code == 409
+        assert client.post(path + "/tokens", headers=admin_headers(), json={"name": first["name"]}).status_code == 409
         response = client.post(ROUTE, data=FIELDS, headers=headers)
         assert response.status_code == 200, response.text
         run = response.json()
@@ -121,29 +124,31 @@ def test_declared_credentials(tmp_path, adapter, caplog):
         params = {"session_id": run["session_id"]}
         assert client.get(poll, params=params, headers=bearer(second["token"])).status_code == 200
         token_path = path + "/tokens/" + first["id"]
-        assert client.delete("/service-accounts/unknown/tokens/" + first["id"], headers=ADMIN).status_code == 404
-        replacement = client.post(token_path + "/rotate", json={"expires_in_days": 1}, headers=ADMIN)
+        assert (
+            client.delete("/service-accounts/unknown/tokens/" + first["id"], headers=admin_headers()).status_code == 404
+        )
+        replacement = client.post(token_path + "/rotate", json={"expires_in_days": 1}, headers=admin_headers())
         assert replacement.status_code == 201, replacement.text
         rotated = replacement.json()
         assert rotated["rotated_from_id"] == first["id"]
         assert client.post(ROUTE, data=FIELDS, headers=headers).status_code == 401
-        assert client.post(token_path + "/rotate", json={}, headers=ADMIN).status_code == 409
+        assert client.post(token_path + "/rotate", json={}, headers=admin_headers()).status_code == 409
         headers = bearer(rotated["token"])
         assert client.post(ROUTE, data=FIELDS, headers=headers).status_code == 200
-        assert client.delete(path + "/tokens/" + second["id"], headers=ADMIN).status_code == 204
+        assert client.delete(path + "/tokens/" + second["id"], headers=admin_headers()).status_code == 204
         assert client.post(ROUTE, data=FIELDS, headers=bearer(second["token"])).status_code == 401
-        assert client.get(path, headers=ADMIN).json()["revoked_at"] is None
-        listing = client.get(path + "/tokens", headers=ADMIN)
+        assert client.get(path, headers=admin_headers()).json()["revoked_at"] is None
+        listing = client.get(path + "/tokens", headers=admin_headers())
         assert len(listing.json()["data"]) == 3 and "token_hash" not in listing.text
         assert any(item["last_used_at"] for item in listing.json()["data"])
-        audit = client.get("/authz/audit", headers=ADMIN)
+        audit = client.get("/authz/audit", headers=admin_headers())
         assert audit.status_code == 200, audit.text
         for action in ("token_created", "token_rotated", "token_revoked"):
             assert action in audit.text
         for item in (first, second, rotated):
             assert item["token"] not in listing.text + audit.text + caplog.text
         for disabled, code in ((True, 401), (False, 200)):
-            assert client.patch(path, json={"disabled": disabled}, headers=ADMIN).status_code == 204
+            assert client.patch(path, json={"disabled": disabled}, headers=admin_headers()).status_code == 204
             assert client.post(ROUTE, data=FIELDS, headers=headers).status_code == code
         client.portal.call(auth.aset_role_scopes, "sync", [SCOPES[1]])
         assert client.get(poll, params=params, headers=headers).status_code == 200
@@ -161,10 +166,12 @@ def test_declared_credentials(tmp_path, adapter, caplog):
         for privileged in ("agent_os:admin", "service_accounts:write", "service_accounts:delete"):
             client.portal.call(auth.aset_role_scopes, "sync", [privileged, *SCOPES])
             assert client.post(ROUTE, data=FIELDS, headers=headers).status_code == 401
-            assert client.post(path + "/tokens", headers=ADMIN, json={"name": "bad"}).status_code == 403
+            assert client.post(path + "/tokens", headers=admin_headers(), json={"name": "bad"}).status_code == 403
         client.portal.call(auth.aset_role_scopes, "sync", SCOPES)
-        assert client.delete(path, headers=ADMIN).status_code == 204
-        assert all(item["status"] == "revoked" for item in client.get(path + "/tokens", headers=ADMIN).json()["data"])
+        assert client.delete(path, headers=admin_headers()).status_code == 204
+        assert all(
+            item["status"] == "revoked" for item in client.get(path + "/tokens", headers=admin_headers()).json()["data"]
+        )
         assert client.post(ROUTE, data=FIELDS, headers=headers).status_code == 401
 
 
@@ -179,7 +186,7 @@ def test_stale_replica_cannot_change_bindings(tmp_path, adapter):
         for stale in (replica(declared=False), replica(role_id="previous")):
             with TestClient(stale) as old:
                 assert old.post(ROUTE, data=FIELDS, headers=headers).status_code == 401
-                summary = client.get(path, headers=ADMIN).json()
+                summary = client.get(path, headers=admin_headers()).json()
                 assert summary["role"] == "current"
                 assert summary["last_used_at"] is None
         assert client.post(ROUTE, data=FIELDS, headers=headers).status_code == 200
@@ -192,33 +199,33 @@ def test_rotation_and_account_summary(tmp_path, adapter):
     unused = ServiceAccount("unused", Role("sync", SCOPES))
     app, _, path = server(adapter(db_file=str(tmp_path / "summary.db")), extra_accounts=[unused])
     with TestClient(app) as client:
-        assert client.get(path, headers=ADMIN).json()["active_token_count"] == 0
+        assert client.get(path, headers=admin_headers()).json()["active_token_count"] == 0
         other = issue(client, path, "other")
         assert other["expires_at"] - other["created_at"] == 90 * 86400
-        token = client.post(path + "/tokens", headers=ADMIN, json={"name": "ci", "expires_in_days": 7}).json()
+        token = client.post(path + "/tokens", headers=admin_headers(), json={"name": "ci", "expires_in_days": 7}).json()
         assert client.post(ROUTE, data=FIELDS, headers=bearer(token["token"])).status_code == 200
         used = next(
             row["last_used_at"]
-            for row in client.get(path + "/tokens", headers=ADMIN).json()["data"]
+            for row in client.get(path + "/tokens", headers=admin_headers()).json()["data"]
             if row["name"] == "ci"
         )
         assert used is not None
         for kwargs, days in [({"json": {}}, 7), ({}, 7), ({"json": {"expires_in_days": 3}}, 3)]:
-            response = client.post(path + "/tokens/" + token["id"] + "/rotate", headers=ADMIN, **kwargs)
+            response = client.post(path + "/tokens/" + token["id"] + "/rotate", headers=admin_headers(), **kwargs)
             assert response.status_code == 201, response.text
             token = response.json()
             assert token["expires_at"] - token["created_at"] == days * 86400
-        detail = client.get(path, headers=ADMIN).json()
-        listed = client.get("/service-accounts?sort_by=last_used_at", headers=ADMIN).json()["data"]
+        detail = client.get(path, headers=admin_headers()).json()
+        listed = client.get("/service-accounts?sort_by=last_used_at", headers=admin_headers()).json()["data"]
         assert detail in listed
-        first_page = client.get("/service-accounts?sort_by=last_used_at&limit=1", headers=ADMIN).json()
+        first_page = client.get("/service-accounts?sort_by=last_used_at&limit=1", headers=admin_headers()).json()
         assert first_page["data"] == [detail]
         assert first_page["meta"]["total_count"] == 2
         assert detail["last_used_at"] == used
         assert detail["active_token_count"] == 2
         assert detail["expires_at"] is None
-        assert client.delete(path + "/tokens/" + token["id"], headers=ADMIN).status_code == 204
-        assert client.get(path, headers=ADMIN).json()["active_token_count"] == 1
+        assert client.delete(path + "/tokens/" + token["id"], headers=admin_headers()).status_code == 204
+        assert client.get(path, headers=admin_headers()).json()["active_token_count"] == 1
 
 
 @pytest.mark.parametrize("change", ["scheduler", "remove", "rename"])
@@ -238,7 +245,10 @@ def test_retire_or_reserve_identity(tmp_path, change):
         with TestClient(new) as updated:
             updated.portal.call(areconcile_service_accounts, new)
             assert updated.post(ROUTE, data=FIELDS, headers=headers).status_code == 401
-            assert updated.post(path + "/tokens", headers=ADMIN, json={"name": "another"}).status_code in (403, 404)
+            assert updated.post(path + "/tokens", headers=admin_headers(), json={"name": "another"}).status_code in (
+                403,
+                404,
+            )
             assert client.post(ROUTE, data=FIELDS, headers=headers).status_code == 401
     restored, _, _ = server(db)
     with TestClient(restored) as client:
@@ -251,15 +261,15 @@ def test_retirement_preserves_ownership_and_suspension(tmp_path, adapter):
     app, _, path = server(db)
     with TestClient(app) as client:
         old = bearer(issue(client, path)["token"])
-        assert client.patch(path, headers=ADMIN, json={"disabled": True}).status_code == 204
-        disabled = client.get(path, headers=ADMIN).json()["disabled_at"]
+        assert client.patch(path, headers=admin_headers(), json={"disabled": True}).status_code == 204
+        disabled = client.get(path, headers=admin_headers()).json()["disabled_at"]
         assert disabled is not None
 
     removed, auth, _ = server(db, declared=False)
     with TestClient(removed) as client:
         client.portal.call(areconcile_service_accounts, removed)
         client.portal.call(areconcile_service_accounts, removed)
-        row = client.get(path, headers=ADMIN).json()
+        row = client.get(path, headers=admin_headers()).json()
         assert row["managed_by"] == "deployment"
         assert row["retired_at"] is not None
         assert row["disabled_at"] == disabled
@@ -270,13 +280,13 @@ def test_retirement_preserves_ownership_and_suspension(tmp_path, adapter):
 
     restored, _, _ = server(db)
     with TestClient(restored) as client:
-        assert client.patch(path, headers=ADMIN, json={"disabled": False}).status_code == 409
-        assert client.post(path + "/tokens", headers=ADMIN, json={"name": "new"}).status_code == 409
+        assert client.patch(path, headers=admin_headers(), json={"disabled": False}).status_code == 409
+        assert client.post(path + "/tokens", headers=admin_headers(), json={"name": "new"}).status_code == 409
         client.portal.call(areconcile_service_accounts, restored)
-        row = client.get(path, headers=ADMIN).json()
+        row = client.get(path, headers=admin_headers()).json()
         assert row["retired_at"] is None
         assert row["disabled_at"] == disabled
-        assert client.patch(path, headers=ADMIN, json={"disabled": False}).status_code == 204
+        assert client.patch(path, headers=admin_headers(), json={"disabled": False}).status_code == 204
         assert client.post(ROUTE, data=FIELDS, headers=old).status_code == 401
         assert client.post(ROUTE, data=FIELDS, headers=bearer(issue(client, path)["token"])).status_code == 200
 
@@ -303,11 +313,11 @@ def test_migrate_retired_owner_with_current_version_stamp(tmp_path):
     asyncio.run(manager.up(table_type="service_accounts"))
     restored, auth, _ = server(db)
     with TestClient(restored) as client:
-        row = client.get(path, headers=ADMIN).json()
+        row = client.get(path, headers=admin_headers()).json()
         assert row["managed_by"] == "deployment"
         assert row["retired_at"] == 123
         assert client.portal.call(auth.service_accounts["docs-sync-worker"]._status, db) == "disabled"
-        assert client.post(path + "/tokens", headers=ADMIN, json={"name": "new"}).status_code == 409
+        assert client.post(path + "/tokens", headers=admin_headers(), json={"name": "new"}).status_code == 409
 
 
 def _legacy_accounts(db):
@@ -337,7 +347,7 @@ def test_migrate_legacy_and_expire_one_credential(tmp_path):
     app, _, path = server(db)
     with TestClient(app) as client:
         assert client.post(ROUTE, data=FIELDS, headers=bearer(secret)).status_code == 200
-        response = client.get(path + "/tokens", headers=ADMIN)
+        response = client.get(path + "/tokens", headers=admin_headers())
         assert response.status_code == 500
         assert response.json()["error_id"] == "migration_required_error"
     assert "role_id" not in {c["name"] for c in inspect(db.db_engine).get_columns(db.service_accounts_table_name)}
@@ -349,7 +359,9 @@ def test_migrate_legacy_and_expire_one_credential(tmp_path):
         assert client.post(ROUTE, data=FIELDS, headers=bearer(secret)).status_code == 200
         assert any(d["actor"] == "sa:legacy" and d["target"] == "POST " + ROUTE for d in auth.decisions())
         assert (
-            client.post("/service-accounts/" + legacy.id + "/tokens", headers=ADMIN, json={"name": "ci"}).status_code
+            client.post(
+                "/service-accounts/" + legacy.id + "/tokens", headers=admin_headers(), json={"name": "ci"}
+            ).status_code
             == 404
         )
         expired = issue(client, path)
@@ -359,21 +371,21 @@ def test_migrate_legacy_and_expire_one_credential(tmp_path):
             assert expired["token"] not in str(row)
             conn.execute(table.update().values(expires_at=int(time.time()) - 1))
         assert client.post(ROUTE, data=FIELDS, headers=bearer(expired["token"])).status_code == 401
-        assert client.get(path + "/tokens", headers=ADMIN).json()["data"][0]["status"] == "expired"
-        assert client.get(path, headers=ADMIN).json()["active_token_count"] == 0
-        legacy_row = client.get("/service-accounts/" + legacy.id, headers=ADMIN).json()
+        assert client.get(path + "/tokens", headers=admin_headers()).json()["data"][0]["status"] == "expired"
+        assert client.get(path, headers=admin_headers()).json()["active_token_count"] == 0
+        legacy_row = client.get("/service-accounts/" + legacy.id, headers=admin_headers()).json()
         assert legacy_row["active_token_count"] is None
         assert legacy_row["token_prefix"] == legacy.token_prefix
         current = issue(client, path, "rotate")
 
         def rotate(_):
-            return client.post(path + "/tokens/" + current["id"] + "/rotate", headers=ADMIN, json={})
+            return client.post(path + "/tokens/" + current["id"] + "/rotate", headers=admin_headers(), json={})
 
         with ThreadPoolExecutor(max_workers=2) as executor:
             responses = list(executor.map(rotate, range(2)))
         assert sorted(r.status_code for r in responses) == [201, 409]
         active = next(r.json() for r in responses if r.status_code == 201)
-        assert client.delete(path + "/tokens/" + active["id"], headers=ADMIN).status_code == 204
+        assert client.delete(path + "/tokens/" + active["id"], headers=admin_headers()).status_code == 204
         worker = auth.service_accounts["docs-sync-worker"]
         client.portal.call(worker._require_dispatch, db, auth.provider, ["workflows:run"], "workflows", "sync-docs")
         assert client.post(ROUTE, data=FIELDS, headers=bearer(secret)).status_code == 200
@@ -402,8 +414,8 @@ def test_role_reassignment_and_socket_revocation(tmp_path):
             assert changes[0]["after"] == [{"role": "new-sync"}]
             account = old_auth.service_accounts["docs-sync-worker"]
             assert first.portal.call(account._status, db) == "unavailable"
-            assert first.post("/service-accounts/reconcile", headers=ADMIN).status_code in (404, 405)
-            assert first.post(path + "/tokens", headers=ADMIN, json={"name": "stale"}).status_code == 409
+            assert first.post("/service-accounts/reconcile", headers=admin_headers()).status_code in (404, 405)
+            assert first.post(path + "/tokens", headers=admin_headers(), json={"name": "stale"}).status_code == 409
             assert client.post(ROUTE, data=FIELDS, headers=headers).status_code == 200
             assert first.post(ROUTE, data=FIELDS, headers=headers).status_code == 401
 
@@ -425,7 +437,7 @@ def test_role_reassignment_and_socket_revocation(tmp_path):
                 action = {"action": "start-workflow", "workflow_id": "sync-docs", "message": "go"}
                 ws.send_json(action)
                 assert ws.receive_json()["event"] == "started"
-                assert client.delete(path + "/tokens/" + issued["id"], headers=ADMIN).status_code == 204
+                assert client.delete(path + "/tokens/" + issued["id"], headers=admin_headers()).status_code == 204
                 ws.send_json(action)
                 assert ws.receive_json()["error"] == "Insufficient permissions to run this workflow"
                 decisions = [d for d in new_auth.decisions() if d["target"] == "WS " + ROUTE]
@@ -452,7 +464,7 @@ def test_first_explicit_id_preserves_credentials_and_rejects_conflicts(tmp_path)
     with TestClient(app) as client:
         assert client.post(ROUTE, data=FIELDS, headers=headers).status_code == 200
         assert not any(e["action"] == "service_account.role_changed" for e in auth.audit_sink.read())
-        assert client.delete(path, headers=ADMIN).status_code == 204
+        assert client.delete(path, headers=admin_headers()).status_code == 204
 
 
 @pytest.mark.parametrize("revoked", [False, True])
@@ -465,7 +477,7 @@ def test_first_id_preserves_retirement_and_revocation(tmp_path, revoked):
         active = bearer(issue(client, path)["token"])
         old = bearer(issue(client, other_path)["token"])
         if revoked:
-            assert client.delete(other_path, headers=ADMIN).status_code == 204
+            assert client.delete(other_path, headers=admin_headers()).status_code == 204
     if not revoked:
         with TestClient(server(db, deployment_id=None)[0]) as client:
             client.portal.call(areconcile_service_accounts, client.app)
@@ -473,10 +485,10 @@ def test_first_id_preserves_retirement_and_revocation(tmp_path, revoked):
         assert client.post(ROUTE, data=FIELDS, headers=active).status_code == 200
     with TestClient(server(db, extra_accounts=[other])[0]) as client:
         assert client.post(ROUTE, data=FIELDS, headers=old).status_code == 401
-        history = client.get(other_path + "/tokens", headers=ADMIN).json()["data"]
+        history = client.get(other_path + "/tokens", headers=admin_headers()).json()["data"]
         assert [entry["status"] for entry in history] == ["revoked"]
         if revoked:
-            assert client.delete(other_path, headers=ADMIN).status_code == 204
+            assert client.delete(other_path, headers=admin_headers()).status_code == 204
         else:
             client.portal.call(areconcile_service_accounts, client.app)
             issue(client, other_path, "replacement")
@@ -547,7 +559,7 @@ async def test_declared_role_can_schedule_and_dispatch_its_workflow(tmp_path, tr
         AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client,
     ):
         path = f"/service-accounts/{worker._id}/tokens"
-        issued = (await client.post(path, headers=ADMIN, json={"name": "ci"})).json()
+        issued = (await client.post(path, headers=admin_headers(), json={"name": "ci"})).json()
         headers = bearer(issued["token"])
         body = {"name": "sync", "endpoint": ROUTE, "payload": {"message": "tick"}}
         denied = await client.post("/schedules", headers=headers, json=dict(body, endpoint="/workflows/other/runs"))
@@ -578,7 +590,7 @@ async def test_declared_role_can_schedule_and_dispatch_its_workflow(tmp_path, tr
             await _check_job_credential(app, authority, job)
         assert (await executor.execute(row, db, release_schedule=False))["status_code"] == 403
         await store.aset_role_scopes("new-sync", SCOPES)
-        assert (await client.delete(path + "/" + issued["id"], headers=ADMIN)).status_code == 204
+        assert (await client.delete(path + "/" + issued["id"], headers=admin_headers())).status_code == 204
         assert (await executor.execute(row, db, release_schedule=False))["status_code"] == 403
 
 
@@ -596,7 +608,7 @@ def test_upgrade_without_schema_permissions(tmp_path, monkeypatch):
     app, auth, path = server(db)
     with TestClient(app) as client:
         client.portal.call(auth.service_accounts["docs-sync-worker"]._require_active, db)
-        assert client.get(path + "/tokens", headers=ADMIN).status_code == 503
+        assert client.get(path + "/tokens", headers=admin_headers()).status_code == 503
 
 
 def test_tokenless_upgrade_and_explicit_migration(tmp_path):
@@ -609,12 +621,12 @@ def test_tokenless_upgrade_and_explicit_migration(tmp_path):
     with TestClient(app) as client:
         account = auth.service_accounts["docs-sync-worker"]
         client.portal.call(account._require_active, db)
-        detail = client.get(path, headers=ADMIN).json()
-        assert detail == client.get("/service-accounts", headers=ADMIN).json()["data"][0]
+        detail = client.get(path, headers=admin_headers()).json()
+        assert detail == client.get("/service-accounts", headers=admin_headers()).json()["data"][0]
         assert (detail["managed_by"], detail["role"]) == ("deployment", "sync")
-        listed = client.get("/service-accounts?include_revoked=false", headers=ADMIN).json()
+        listed = client.get("/service-accounts?include_revoked=false", headers=admin_headers()).json()
         assert listed["data"] == [detail]
-        response = client.post(path + "/tokens", headers=ADMIN, json={"name": "ci"})
+        response = client.post(path + "/tokens", headers=admin_headers(), json={"name": "ci"})
         assert response.status_code == 500
         assert response.json()["error_id"] == "migration_required_error"
         assert not inspect(db.db_engine).has_table("agno_service_account_tokens")
@@ -647,10 +659,10 @@ def test_audit_delivery(tmp_path, sink):
     app, _, path = server(db, auth_db=auth_db, audit=Capture() if sink == "custom" else True)
     with TestClient(app) as client:
         created = issue(client, path)
-        assert client.post(path + "/tokens", headers=ADMIN, json={"name": created["name"]}).status_code == 409
-        rotated = client.post(path + "/tokens/" + created["id"] + "/rotate", headers=ADMIN).json()
-        assert client.delete(path + "/tokens/" + rotated["id"], headers=ADMIN).status_code == 204
-        records = events if sink == "custom" else client.get("/authz/audit", headers=ADMIN).json()["data"]
+        assert client.post(path + "/tokens", headers=admin_headers(), json={"name": created["name"]}).status_code == 409
+        rotated = client.post(path + "/tokens/" + created["id"] + "/rotate", headers=admin_headers()).json()
+        assert client.delete(path + "/tokens/" + rotated["id"], headers=admin_headers()).status_code == 204
+        records = events if sink == "custom" else client.get("/authz/audit", headers=admin_headers()).json()["data"]
         for action in ("token_created", "token_rotated", "token_revoked"):
             assert sum(r["action"] == "service_account." + action for r in records) == 1
         assert created["token"] not in str(records)
@@ -710,7 +722,7 @@ def test_delegated_authority_keeps_credential(tmp_path):
                 client.portal.call(_check_job_credential, app, restored, job)
                 with pytest.raises(InputCheckError):
                     client.portal.call(_check_job_credential, app, restored, dict(job, component_id="different"))
-        assert client.delete(path + "/tokens/" + token["id"], headers=ADMIN).status_code == 204
+        assert client.delete(path + "/tokens/" + token["id"], headers=admin_headers()).status_code == 204
 
         with pytest.raises(InputCheckError):
             client.portal.call(_check_job_credential, app, restored, job)
@@ -744,7 +756,7 @@ def test_existing_parent_requires_explicit_token_migration(tmp_path, adapter):
     db._get_table("service_accounts", create_table_if_not_found=True)
     app, _, path = server(adapter(db_file=file))
     with TestClient(app) as client:
-        response = client.get(path + "/tokens", headers=ADMIN)
+        response = client.get(path + "/tokens", headers=admin_headers())
         assert response.status_code == 500
         assert response.json()["error_id"] == "migration_required_error"
         assert "MigrationManager" in response.json()["detail"]
@@ -773,7 +785,7 @@ def test_disabled_auto_provision_does_not_create_token_table(tmp_path):
     db = SqliteDb(db_file=str(tmp_path / "disabled.db"))
     app, _, path = server(db, auto_provision=False)
     with TestClient(app) as client:
-        response = client.get(path + "/tokens", headers=ADMIN)
+        response = client.get(path + "/tokens", headers=admin_headers())
         assert response.json()["error_id"] == "migration_required_error"
     assert not inspect(db.db_engine).has_table("agno_service_account_tokens")
 
@@ -794,17 +806,17 @@ def test_account_list_excludes_retired_before_pagination(tmp_path, adapter):
     app, _, path = server(db)
     with TestClient(app) as client:
         client.portal.call(areconcile_service_accounts, app)
-        assert client.patch(path, headers=ADMIN, json={"disabled": True}).status_code == 204
+        assert client.patch(path, headers=admin_headers(), json={"disabled": True}).status_code == 204
         params = {"include_revoked": False, "limit": 1, "sort_by": "name", "sort_order": "asc"}
-        result = client.get("/service-accounts", headers=ADMIN, params=params).json()
+        result = client.get("/service-accounts", headers=admin_headers(), params=params).json()
         assert [item["id"] for item in result["data"]] == [path.split("/")[-1]]
         assert result["meta"]["total_count"] == result["meta"]["total_pages"] == 1
         for query in ({}, {"include_revoked": True}):
-            rows = client.get("/service-accounts", headers=ADMIN, params=query).json()["data"]
+            rows = client.get("/service-accounts", headers=admin_headers(), params=query).json()["data"]
             assert any(row["id"] == old._id and row["retired_at"] is not None for row in rows)
 
         # The route falls back to the adapter when named credential storage is unavailable.
         app.state.service_account_verifier._credentials = None
-        fallback = client.get("/service-accounts", headers=ADMIN, params=params).json()
+        fallback = client.get("/service-accounts", headers=admin_headers(), params=params).json()
         assert [item["id"] for item in fallback["data"]] == [path.split("/")[-1]]
         assert fallback["meta"] == result["meta"]

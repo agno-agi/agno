@@ -23,7 +23,7 @@ def db(request, tmp_path):
     return JsonDb(db_path=str(tmp_path / "status_filter_json"))
 
 
-def _suite(db, run_id, status):
+def _suite(db, run_id, status, suite_id="docs"):
     db.create_eval_run(
         EvalRunRecord(
             run_id=run_id,
@@ -38,7 +38,7 @@ def _suite(db, run_id, status):
                 },
                 "cases": [],
             },
-            eval_input={},
+            eval_input={"suite_id": suite_id},
         )
     )
 
@@ -110,3 +110,17 @@ async def test_failed_eval_run_read_raises(module, name):
         result = db.get_eval_run("r1")
         if inspect.isawaitable(result):
             await result
+
+
+def test_suite_filter_applies_before_pagination_and_combines_with_scope(db):
+    for run_id, suite_id, status, owner in [
+        ("baseline", "docs", "PASS", "alice"),
+        ("other-suite", "support", "PASS", "alice"),
+        ("incomplete", "docs", "RUNNING", "alice"),
+        ("other-owner", "docs", "PASS", "bob"),
+    ]:
+        _suite(db, run_id, status, suite_id)
+        db.update_eval_run_user_id(run_id, owner)
+    rows, total = db.get_eval_runs(suite_id="docs", status="PASS", user_id="alice", limit=1, deserialize=False)
+    assert total == 1
+    assert rows[0]["run_id"] == "baseline"

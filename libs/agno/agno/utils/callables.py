@@ -17,12 +17,26 @@ from typing import (
     Literal,
     Optional,
     Tuple,
+    TypeVar,
 )
 
 if TYPE_CHECKING:
     from agno.run import RunContext
 
 from agno.utils.log import log_debug, log_warning
+
+T = TypeVar("T")
+
+
+def _run_bound(entrypoint: T, *bindings: Any) -> T:
+    """Mark a fresh closure whose captured run state survives a Function copy.
+
+    Use as a decorator for run-only tools. Factories that also build standalone
+    tools pass the optional values they capture so an unbound tool stays reusable.
+    """
+    if not bindings or any(value is not None for value in bindings):
+        setattr(entrypoint, "_agno_run_bound", True)
+    return entrypoint
 
 
 def _get_or_create_cache(entity: Any, attr: str) -> Dict[str, Any]:

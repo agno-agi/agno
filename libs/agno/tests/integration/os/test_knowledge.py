@@ -165,12 +165,12 @@ def test_upload_content_invalid_json(test_app):
         assert "id" in data
 
 
-def test_edit_content_success(test_app, mock_knowledge, mock_content_row):
+def test_edit_content_success(test_app, mock_knowledge, mock_content):
     """Test successful content editing."""
-    content_id = mock_content_row.id
+    content_id = mock_content.id
 
     # Route pre-checks ownership via aget_content_by_id
-    mock_knowledge.aget_content_by_id.return_value = mock_content_row
+    mock_knowledge.aget_content_by_id.return_value = mock_content
 
     # Mock the return value of patch_content
     mock_content_dict = {
@@ -203,12 +203,12 @@ def test_edit_content_success(test_app, mock_knowledge, mock_content_row):
     mock_knowledge.patch_content.assert_called_once()
 
 
-def test_edit_content_with_invalid_reader(test_app, mock_knowledge, mock_content_row):
+def test_edit_content_with_invalid_reader(test_app, mock_knowledge, mock_content):
     """Test content editing with invalid reader_id."""
-    content_id = mock_content_row.id
+    content_id = mock_content.id
     mock_knowledge.readers = {"valid_reader": Mock()}
     # Route pre-checks ownership before validating the reader_id
-    mock_knowledge.aget_content_by_id.return_value = mock_content_row
+    mock_knowledge.aget_content_by_id.return_value = mock_content
 
     response = test_app.patch(
         f"/knowledge/content/{content_id}", data={"name": "Updated Content", "reader_id": "invalid_reader"}
@@ -268,58 +268,57 @@ def test_get_content_by_id_not_found(test_app, mock_knowledge):
         assert response.status_code in [200, 404]
 
 
-def test_delete_content_by_id(test_app, mock_knowledge, mock_content_row):
+def test_delete_content_by_id(test_app, mock_knowledge, mock_content):
     """Test deleting content by ID."""
-    mock_knowledge.contents_db.get_knowledge_content.return_value = mock_content_row
     # Route pre-checks ownership before deleting
-    mock_knowledge.aget_content_by_id.return_value = mock_content_row
+    mock_knowledge.aget_content_by_id.return_value = mock_content
 
-    response = test_app.delete(f"/knowledge/content/{mock_content_row.id}")
+    response = test_app.delete(f"/knowledge/content/{mock_content.id}")
 
     assert response.status_code == 200
     data = response.json()
-    assert data["id"] == mock_content_row.id
+    assert data["id"] == mock_content.id
 
     # Verify knowledge.aremove_content_by_id was called, unscoped since the test app has no auth wired
-    mock_knowledge.aremove_content_by_id.assert_called_once_with(content_id=mock_content_row.id, user_id=None)
+    mock_knowledge.aremove_content_by_id.assert_called_once_with(content_id=mock_content.id, user_id=None)
 
 
-def test_edit_shared_content_is_forbidden(test_app, mock_knowledge, mock_content_row):
+def test_edit_shared_content_is_forbidden(test_app, mock_knowledge, mock_content):
     """Test that a scoped caller cannot modify shared content."""
-    mock_content_row.user_id = None
-    mock_knowledge.aget_content_by_id.return_value = mock_content_row
+    mock_content.user_id = None
+    mock_knowledge.aget_content_by_id.return_value = mock_content
 
     with patch("agno.os.routers.knowledge.knowledge.get_scoped_user_id", return_value="alice"):
-        response = test_app.patch(f"/knowledge/content/{mock_content_row.id}", data={"name": "Renamed"})
+        response = test_app.patch(f"/knowledge/content/{mock_content.id}", data={"name": "Renamed"})
 
     assert response.status_code == 403
     assert response.json()["detail"] == "Cannot modify shared content"
     mock_knowledge.patch_content.assert_not_called()
 
 
-def test_delete_shared_content_is_forbidden(test_app, mock_knowledge, mock_content_row):
+def test_delete_shared_content_is_forbidden(test_app, mock_knowledge, mock_content):
     """Test that a scoped caller cannot delete shared content."""
-    mock_content_row.user_id = None
-    mock_knowledge.aget_content_by_id.return_value = mock_content_row
+    mock_content.user_id = None
+    mock_knowledge.aget_content_by_id.return_value = mock_content
 
     with patch("agno.os.routers.knowledge.knowledge.get_scoped_user_id", return_value="alice"):
-        response = test_app.delete(f"/knowledge/content/{mock_content_row.id}")
+        response = test_app.delete(f"/knowledge/content/{mock_content.id}")
 
     assert response.status_code == 403
     assert response.json()["detail"] == "Cannot delete shared content"
     mock_knowledge.aremove_content_by_id.assert_not_called()
 
 
-def test_delete_own_content_is_allowed_when_scoped(test_app, mock_knowledge, mock_content_row):
+def test_delete_own_content_is_allowed_when_scoped(test_app, mock_knowledge, mock_content):
     """Test that a scoped caller can delete their own content."""
-    mock_content_row.user_id = "alice"
-    mock_knowledge.aget_content_by_id.return_value = mock_content_row
+    mock_content.user_id = "alice"
+    mock_knowledge.aget_content_by_id.return_value = mock_content
 
     with patch("agno.os.routers.knowledge.knowledge.get_scoped_user_id", return_value="alice"):
-        response = test_app.delete(f"/knowledge/content/{mock_content_row.id}")
+        response = test_app.delete(f"/knowledge/content/{mock_content.id}")
 
     assert response.status_code == 200
-    mock_knowledge.aremove_content_by_id.assert_called_once_with(content_id=mock_content_row.id, user_id="alice")
+    mock_knowledge.aremove_content_by_id.assert_called_once_with(content_id=mock_content.id, user_id="alice")
 
 
 def test_delete_all_content(test_app, mock_knowledge):

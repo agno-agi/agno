@@ -1123,7 +1123,8 @@ class SessionRunPreviewSchema(BaseModel):
     """Lightweight session-run listing entry: the shape a queue tray or
     session sidebar polls for. Deliberately excludes messages, events, media,
     metrics and step results - the full shapes stay on the default listing
-    and the single-run endpoint. Previews are truncated to 280 characters."""
+    and the single-run endpoint. The input is whole, so a client can show and
+    edit it; the output preview is truncated to 280 characters."""
 
     run_id: str = Field(..., description="Unique identifier for the run")
     run_index: Optional[int] = Field(None, description="0-based position of the run in its session")
@@ -1135,7 +1136,7 @@ class SessionRunPreviewSchema(BaseModel):
     status: Optional[str] = Field(
         None, description="Run status (PENDING, RUNNING, PAUSED, COMPLETED, CANCELLED, ERROR, REGENERATED)"
     )
-    run_input: Optional[str] = Field(None, description="Input preview, truncated")
+    run_input: Optional[str] = Field(None, description="Input provided to the run, in full")
     content_preview: Optional[str] = Field(None, description="Output content preview, truncated")
     created_at: Optional[datetime] = Field(None, description="Run creation timestamp")
 
@@ -1158,7 +1159,7 @@ class SessionRunPreviewSchema(BaseModel):
             workflow_id=getattr(run, "workflow_id", None),
             user_id=getattr(run, "user_id", None),
             status=getattr(run, "status", None),
-            run_input=cls._preview(getattr(run, "run_input", None)),
+            run_input=getattr(run, "run_input", None),
             content_preview=cls._preview(getattr(run, "content", None)),
             created_at=getattr(run, "created_at", None),
         )

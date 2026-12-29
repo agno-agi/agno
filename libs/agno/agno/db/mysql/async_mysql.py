@@ -3903,6 +3903,7 @@ class AsyncMySQLDb(AsyncBaseDb):
         deserialize: Optional[bool] = True,
         user_id: Optional[str] = None,
         status: Optional[str] = None,
+        suite_id: Optional[str] = None,
     ) -> Union[List[EvalRunRecord], Tuple[List[Dict[str, Any]], int]]:
         """Get all eval runs from the database.
 
@@ -3920,6 +3921,7 @@ class AsyncMySQLDb(AsyncBaseDb):
             filter_type (Optional[EvalFilterType]): Filter by component type (agent, team, workflow).
             deserialize (Optional[bool]): Whether to deserialize the eval runs. Defaults to True.
             status (Optional[str]): The suite status to filter by (PASS, FAIL, RUNNING, ERROR or CANCELLED).
+            suite_id (Optional[str]): Only runs of this registered suite.
 
         Returns:
             Union[List[EvalRunRecord], Tuple[List[Dict[str, Any]], int]]:
@@ -3947,6 +3949,10 @@ class AsyncMySQLDb(AsyncBaseDb):
                     stmt = stmt.where(table.c.workflow_id == workflow_id)
                 if model_id is not None:
                     stmt = stmt.where(table.c.model_id == model_id)
+                if suite_id is not None:
+                    stmt = stmt.where(
+                        func.json_unquote(func.json_extract(table.c.eval_input, "$.suite_id")) == suite_id
+                    )
                 if status is not None:
                     stmt = stmt.where(
                         func.json_unquote(func.json_extract(table.c.eval_data, "$.summary.status")) == status

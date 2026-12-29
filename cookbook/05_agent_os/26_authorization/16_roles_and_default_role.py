@@ -7,7 +7,7 @@ setups, and they add together because a user holds one role:
 - READ      see the agents, teams and workflows, and read sessions
 - RUN       run them, and create and rename sessions
 - PLATFORM  the built-in components (Super Agent and its helpers), the Company,
-            schedules, the build tools and reading files
+            schedules, evaluations, the build tools and reading files
 
 This file defines two roles from those lists and sets one of them as the role a new
 user gets:
@@ -63,7 +63,7 @@ platform = Role(
     "platform",
     scopes=READ + RUN + PLATFORM,
     name="Platform",
-    description="Uses the agents, Super Agent and the Company",
+    description="Uses the agents, Super Agent and the Company, and runs and reviews evaluations",
 )
 
 # Roles are defined on Authorization: they say what is allowed. A role that already

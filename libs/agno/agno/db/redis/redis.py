@@ -3217,6 +3217,7 @@ class RedisDb(BaseDb):
         deserialize: Optional[bool] = True,
         user_id: Optional[str] = None,
         status: Optional[str] = None,
+        suite_id: Optional[str] = None,
     ) -> Union[List[EvalRunRecord], Tuple[List[Dict[str, Any]], int]]:
         """Get all eval runs from Redis.
 
@@ -3234,6 +3235,7 @@ class RedisDb(BaseDb):
             deserialize (Optional[bool]): Whether to deserialize the eval runs. Defaults to True.
             user_id (Optional[str]): If set, only return runs owned by this user.
             status (Optional[str]): The suite status to filter by (PASS, FAIL, RUNNING, ERROR or CANCELLED).
+            suite_id (Optional[str]): Only runs of this registered suite.
 
         Returns:
             Union[List[EvalRunRecord], Tuple[List[Dict[str, Any]], int]]:
@@ -3257,6 +3259,8 @@ class RedisDb(BaseDb):
                 if workflow_id is not None and run.get("workflow_id") != workflow_id:
                     continue
                 if model_id is not None and run.get("model_id") != model_id:
+                    continue
+                if suite_id is not None and (run.get("eval_input") or {}).get("suite_id") != suite_id:
                     continue
                 if status is not None and ((run.get("eval_data") or {}).get("summary") or {}).get("status") != status:
                     continue
@@ -4672,6 +4676,38 @@ class RedisDb(BaseDb):
             except WatchError:
                 continue  # ticket changed under us; re-evaluate its new status
         raise RuntimeError("continue_job: ticket contention did not settle after 100 attempts")
+
+    def edit_job(self, job_id: str, input: Any) -> Optional[Dict[str, Any]]:
+        """Replace the input of a ticket no worker has claimed (WATCH/MULTI).
+        Returns the updated row, or None when the ticket is missing or no
+        longer editable. A WatchError means the ticket changed under us (a
+        claim or a cancel won): re-evaluate instead of failing."""
+        from redis.exceptions import WatchError
+
+        from agno.db.schemas.jobs import job_is_editable
+
+        job_key = self._q_job_key(job_id)
+        for _ in range(100):
+            now = self._q_server_now()
+            try:
+                with self.redis_client.pipeline() as pipe:
+                    pipe.watch(job_key)
+                    raw = pipe.get(job_key)
+                    if raw is None:
+                        pipe.unwatch()
+                        return None
+                    job = json.loads(raw if isinstance(raw, str) else raw.decode())
+                    if not job_is_editable(job):
+                        pipe.unwatch()
+                        return None
+                    job.update(payload={**(job.get("payload") or {}), "input": input}, updated_at=now)
+                    pipe.multi()
+                    self._q_save_job_in_pipe(pipe, job)
+                    pipe.execute()
+                    return job
+            except WatchError:
+                continue
+        raise RuntimeError("edit_job: ticket contention did not settle after 100 attempts")
 
     def queue_stats(self) -> Dict[str, Any]:
         now = int(time.time())

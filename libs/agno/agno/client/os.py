@@ -26,6 +26,7 @@ from agno.os.routers.evals.schemas import (
     EvalSuiteInput,
     EvalSuiteRunInput,
     EvalSuiteSchema,
+    SuiteComparison,
     UpdateEvalRunRequest,
 )
 from agno.os.routers.knowledge.schemas import (
@@ -221,6 +222,10 @@ def _identifier(value: Any, name: str) -> str:
 
 def _segment(value: str, name: str) -> str:
     return quote(_identifier(value, name), safe="")
+
+
+def _edit_form(message: str, session_id: Optional[str]) -> Dict[str, Any]:
+    return {"message": message, "session_id": session_id} if session_id else {"message": message}
 
 
 def _run_result(data: Any, parse: Callable[[Dict[str, Any]], _Run], expected: Optional[tuple[str, str]] = None) -> _Run:
@@ -1132,6 +1137,50 @@ class AgentOSClient:
         async for event in self._parse_sse_events(raw_stream, run_output_event_from_dict):
             yield event
 
+    async def edit_queued_agent_run(
+        self,
+        agent_id: str,
+        run_id: str,
+        message: str,
+        session_id: Optional[str] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> Dict[str, Any]:
+        """Replace the message of an agent run that is still waiting in the durable queue.
+
+        Args:
+            agent_id: ID of the agent
+            run_id: ID of the queued run
+            message: The new input message
+            session_id: Session the run belongs to (required for non-admin JWT users)
+            headers: HTTP headers to include in the request (optional)
+
+        Returns:
+            The run's id, session id and status
+
+        Raises:
+            HTTPStatusError: On HTTP errors (409 once the run has started)
+        """
+        return await self._apost(
+            f"/agents/{agent_id}/runs/{run_id}/edit", _edit_form(message, session_id), headers=headers, as_form=True
+        )
+
+    def edit_queued_agent_run_sync(
+        self,
+        agent_id: str,
+        run_id: str,
+        message: str,
+        session_id: Optional[str] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> Dict[str, Any]:
+        """Blocking equivalent of edit_queued_agent_run."""
+        return self._request(
+            "POST",
+            f"/agents/{agent_id}/runs/{run_id}/edit",
+            data=_edit_form(message, session_id),
+            headers=headers,
+            as_form=True,
+        )
+
     async def cancel_agent_run(self, agent_id: str, run_id: str, headers: Optional[Dict[str, str]] = None) -> None:
         """Cancel an agent run.
 
@@ -1355,6 +1404,50 @@ class AgentOSClient:
         raw_stream = self._astream_post_form_data(endpoint, data, headers=headers)
         async for event in self._parse_sse_events(raw_stream, team_run_output_event_from_dict):
             yield event
+
+    async def edit_queued_team_run(
+        self,
+        team_id: str,
+        run_id: str,
+        message: str,
+        session_id: Optional[str] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> Dict[str, Any]:
+        """Replace the message of a team run that is still waiting in the durable queue.
+
+        Args:
+            team_id: ID of the team
+            run_id: ID of the queued run
+            message: The new input message
+            session_id: Session the run belongs to (required for non-admin JWT users)
+            headers: HTTP headers to include in the request (optional)
+
+        Returns:
+            The run's id, session id and status
+
+        Raises:
+            HTTPStatusError: On HTTP errors (409 once the run has started)
+        """
+        return await self._apost(
+            f"/teams/{team_id}/runs/{run_id}/edit", _edit_form(message, session_id), headers=headers, as_form=True
+        )
+
+    def edit_queued_team_run_sync(
+        self,
+        team_id: str,
+        run_id: str,
+        message: str,
+        session_id: Optional[str] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> Dict[str, Any]:
+        """Blocking equivalent of edit_queued_team_run."""
+        return self._request(
+            "POST",
+            f"/teams/{team_id}/runs/{run_id}/edit",
+            data=_edit_form(message, session_id),
+            headers=headers,
+            as_form=True,
+        )
 
     async def cancel_team_run(self, team_id: str, run_id: str, headers: Optional[Dict[str, str]] = None) -> None:
         """Cancel a team run.
@@ -1789,6 +1882,53 @@ class AgentOSClient:
         raw_stream = self._astream_post_form_data(endpoint, data, headers=headers)
         async for event in self._parse_sse_events(raw_stream, workflow_run_output_event_from_dict):
             yield event
+
+    async def edit_queued_workflow_run(
+        self,
+        workflow_id: str,
+        run_id: str,
+        message: str,
+        session_id: Optional[str] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> Dict[str, Any]:
+        """Replace the message of a workflow run that is still waiting in the durable queue.
+
+        Args:
+            workflow_id: ID of the workflow
+            run_id: ID of the queued run
+            message: The new input message
+            session_id: Session the run belongs to (required for non-admin JWT users)
+            headers: HTTP headers to include in the request (optional)
+
+        Returns:
+            The run's id, session id and status
+
+        Raises:
+            HTTPStatusError: On HTTP errors (409 once the run has started)
+        """
+        return await self._apost(
+            f"/workflows/{workflow_id}/runs/{run_id}/edit",
+            _edit_form(message, session_id),
+            headers=headers,
+            as_form=True,
+        )
+
+    def edit_queued_workflow_run_sync(
+        self,
+        workflow_id: str,
+        run_id: str,
+        message: str,
+        session_id: Optional[str] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> Dict[str, Any]:
+        """Blocking equivalent of edit_queued_workflow_run."""
+        return self._request(
+            "POST",
+            f"/workflows/{workflow_id}/runs/{run_id}/edit",
+            data=_edit_form(message, session_id),
+            headers=headers,
+            as_form=True,
+        )
 
     async def cancel_workflow_run(
         self, workflow_id: str, run_id: str, headers: Optional[Dict[str, str]] = None
@@ -2476,8 +2616,8 @@ class AgentOSClient:
         table: Optional[str] = None,
         headers: Optional[Dict[str, str]] = None,
     ) -> List[SessionRunPreviewSchema]:
-        """Get lightweight previews of a session's runs: ids, status, timestamps and
-        truncated input/output, without messages, events, media or metrics.
+        """Get lightweight previews of a session's runs: ids, status, timestamps, the full
+        input and a truncated output preview, without messages, events, media or metrics.
 
         Args:
             session_id: ID of the session
@@ -2756,6 +2896,7 @@ class AgentOSClient:
         table: Optional[str] = None,
         headers: Optional[Dict[str, str]] = None,
         status: Optional[EvalRunStatus] = None,
+        suite_id: Optional[str] = None,
     ) -> PaginatedResponse[EvalSchema]:
         """List evaluation runs with filtering and pagination.
 
@@ -2773,6 +2914,7 @@ class AgentOSClient:
             db_id: Optional database ID to use
             table: Optional table name to use
             headers: HTTP headers to include in the request (optional)
+            suite_id: Filter by registered suite ID
             status: Filter by suite status (PASS, FAIL, RUNNING, ERROR or CANCELLED)
 
         Returns:
@@ -2793,6 +2935,7 @@ class AgentOSClient:
             "type": filter_type.value if filter_type else None,
             "eval_types": ",".join(et.value for et in eval_types) if eval_types else None,
             "status": status.value if status else None,
+            "suite_id": suite_id,
             "db_id": db_id,
             "table": table,
         }
@@ -2830,6 +2973,42 @@ class AgentOSClient:
 
         data = await self._aget(f"/eval-runs/{eval_run_id}", params=params, headers=headers)
         return EvalSchema.model_validate(data)
+
+    def get_eval_run_comparison_sync(
+        self,
+        candidate_run_id: str,
+        *,
+        baseline_run_id: Optional[str] = None,
+        db_id: Optional[str] = None,
+        table: Optional[str] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> SuiteComparison:
+        """Read the live or final comparison. An explicit baseline changes only this read."""
+        params = {"baseline_run_id": baseline_run_id, "db_id": db_id, "table": table}
+        data = self._get(
+            f"/eval-runs/{candidate_run_id}/comparison",
+            params={k: v for k, v in params.items() if v is not None},
+            headers=headers,
+        )
+        return SuiteComparison.model_validate(data)
+
+    async def get_eval_run_comparison(
+        self,
+        candidate_run_id: str,
+        *,
+        baseline_run_id: Optional[str] = None,
+        db_id: Optional[str] = None,
+        table: Optional[str] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> SuiteComparison:
+        """Read the live or final comparison. An explicit baseline changes only this read."""
+        params = {"baseline_run_id": baseline_run_id, "db_id": db_id, "table": table}
+        data = await self._aget(
+            f"/eval-runs/{candidate_run_id}/comparison",
+            params={k: v for k, v in params.items() if v is not None},
+            headers=headers,
+        )
+        return SuiteComparison.model_validate(data)
 
     async def delete_eval_runs(
         self,
@@ -3004,6 +3183,7 @@ class AgentOSClient:
         table: Optional[str] = None,
         background: bool = False,
         headers: Optional[Dict[str, str]] = None,
+        baseline_run_id: Optional[str] = None,
     ) -> EvalSchema:
         """Run a registered eval suite, or the cases selected by tag or name.
 
@@ -3014,6 +3194,7 @@ class AgentOSClient:
 
         Args:
             suite_id: ID of the eval suite to run
+            baseline_run_id: Completed run of the same suite to compare against
             tag: Run only the cases with this tag
             case_name: Run only the case with this name
             default_timeout: Default per-case timeout in seconds
@@ -3037,7 +3218,9 @@ class AgentOSClient:
             params["background"] = True
 
         # Use schema for type-safe payload construction
-        payload = EvalSuiteRunInput(tag=tag, case_name=case_name, default_timeout=default_timeout)
+        payload = EvalSuiteRunInput(
+            baseline_run_id=baseline_run_id, tag=tag, case_name=case_name, default_timeout=default_timeout
+        )
         data = await self._apost(
             f"/eval-suites/{suite_id}/runs",
             payload.model_dump(exclude_none=True, mode="json"),

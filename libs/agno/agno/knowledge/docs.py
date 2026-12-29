@@ -14,7 +14,14 @@ from urllib.parse import urlsplit
 
 from agno.knowledge.embedder.base import Embedder
 from agno.knowledge.knowledge import Knowledge
-from agno.knowledge.page import DocumentationMarkdown, PageFileSystem, PageSearchConfig, PageSyncProgress, SyncReport
+from agno.knowledge.page import (
+    DocumentationMarkdown,
+    PageFileSystem,
+    PageSearchConfig,
+    PageSyncProgress,
+    SearchResultFormat,
+    SyncReport,
+)
 from agno.knowledge.query_transformer.base import QueryTransformer
 from agno.knowledge.reranker.base import Reranker
 
@@ -41,10 +48,17 @@ class DocsKnowledge(Knowledge):
     The first read or refresh prepares storage. Call setup() or asetup()
     to validate it at startup. Reads never fetch the site.
 
-    An explicit id keeps storage stable across renames. Supply both page_store
-    and vector_db to adopt existing tables. An explicit transform replaces
-    format. Custom callables require a manual index_version. Set allow_local
-    only in development for HTTP on loopback or host.docker.internal.
+    An explicit id keeps storage stable across renames. Set namespace,
+    files_table and vectors_table independently to reuse storage in db.db_schema.
+    For custom adapters configure the corresponding names on page_store or
+    vector_db instead. An explicit transform replaces format. Custom callables
+    require a manual index_version.
+
+    Set search_result_format once for search_tool(), context() and page results
+    from get_tools(). Pass a different format to any of them to override it.
+
+    Use a trusted site URL. HTTP is supported on loopback and
+    host.docker.internal for development. Other sites require public HTTPS.
 
     Use refresh() and its async and streaming variants to update the index.
     They call the inherited sync_pages() with this collection's url, public_url,
@@ -65,36 +79,49 @@ class DocsKnowledge(Knowledge):
         description: Optional[str] = None,
         vector_db: Optional[PgVector] = None,
         page_store: Optional[FileSystem] = None,
+        namespace: Optional[str] = None,
+        files_table: Optional[str] = None,
+        vectors_table: Optional[str] = None,
         embedder: Optional[Embedder] = None,
         reranker: Optional[Reranker] = None,
         query_transformer: Optional[QueryTransformer] = None,
         max_results: int = 10,
         page_search: Optional[PageSearchConfig] = None,
+        search_result_format: Optional[SearchResultFormat] = None,
         transform: Optional[Callable[..., str]] = None,
         index_version: Optional[str] = None,
-        allow_local: bool = False,
     ):
         from agno.db.postgres import PostgresDb
         from agno.fs import FileSystem
         from agno.fs.db import DbFileSystem
-        from agno.knowledge.page._source import site_url, source_url
+        from agno.knowledge.page._coordinator import _identifier
+        from agno.knowledge.page._source import configured_url, site_url
         from agno.vectordb.pgvector import HNSW, PgVector, SearchType
 
         if not isinstance(db, PostgresDb):
             raise ValueError("DocsKnowledge requires a synchronous PostgresDb")
+        if page_store is not None and (namespace is not None or files_table is not None):
+            raise ValueError("Configure namespace and files_table on the supplied page_store instead")
+        if vector_db is not None and vectors_table is not None:
+            raise ValueError("Configure vectors_table on the supplied vector_db instead")
+        if namespace is not None and (not isinstance(namespace, str) or not namespace.strip()):
+            raise ValueError("namespace must be a non-empty string")
+        for table in (files_table, vectors_table):
+            if table is not None:
+                _identifier(table)
         if vector_db is not None and embedder is not None:
             raise ValueError("Configure the embedder on the supplied vector_db instead of passing both")
         if id is not None and (not isinstance(id, str) or not id.strip()):
             raise ValueError("id must be a non-empty string")
-        if type(allow_local) is not bool:
-            raise ValueError("allow_local must be a boolean")
-        self.url = site_url(url, allow_local, resolve_index=True)
+        self.url = site_url(url, resolve_index=True)
         self._setup_lock = Lock()
         self._pending_setup: Optional[Future[None]] = None
         self._page_ready = False
-        self._page_index_url = source_url(self.url + "/llms.txt", allow_local=allow_local)
+        self._page_index_url = configured_url(self.url + "/llms.txt")
         self._local_origin = "http://" + urlsplit(self.url).netloc if self.url.startswith("http://") else None
-        self.public_url = self.url if public_url is None else site_url(public_url, self._local_origin is not None)
+        self.public_url = self.url if public_url is None else site_url(public_url)
+        if self._local_origin is None and self.public_url.startswith("http://"):
+            raise ValueError("A public HTTPS source requires an HTTPS public_url")
 
         if transform is None:
             transform = DocumentationMarkdown(profile=format)
@@ -114,8 +141,10 @@ class DocsKnowledge(Knowledge):
         key = hashlib.sha256(self.id.encode()).hexdigest()[:32]
         if page_store is None:
             page_store = FileSystem(
-                DbFileSystem(db=db, table_name="agno_docs_files", db_schema=db.db_schema),
-                namespace="docs-" + key,
+                DbFileSystem(
+                    db=db, table_name="agno_docs_files" if files_table is None else files_table, db_schema=db.db_schema
+                ),
+                namespace="docs-" + key if namespace is None else namespace,
                 max_file_bytes=4 * 1024 * 1024,
                 max_namespace_bytes=256 * 1024 * 1024,
             )
@@ -124,7 +153,7 @@ class DocsKnowledge(Knowledge):
                 db=db,
                 schema=db.db_schema,
                 create_schema=db.create_schema,
-                table_name="docs_" + key,
+                table_name="docs_" + key if vectors_table is None else vectors_table,
                 search_type=SearchType.hybrid,
                 # Match the page coordinator's vector candidate limit.
                 vector_index=HNSW(ef_search=200),
@@ -140,6 +169,7 @@ class DocsKnowledge(Knowledge):
             reranker=reranker,
             query_transformer=query_transformer,
             page_search=page_search,
+            search_result_format=search_result_format,
         )
 
     @property
@@ -167,10 +197,10 @@ class DocsKnowledge(Knowledge):
             self._pending_setup = _SETUP_EXECUTOR.submit(copy_context().run, prepare)
             return self._pending_setup
 
-    def _ensure_page_setup(self, *, force: bool = False) -> None:
+    def _ensure_page_setup(self, *, force: bool = False, timeout: float = _SETUP_TIMEOUT) -> None:
         pending = self._start_setup(force=force)
         if pending is not None:
-            pending.result(timeout=_SETUP_TIMEOUT)
+            pending.result(timeout=min(timeout, _SETUP_TIMEOUT))
 
     async def _aensure_page_setup(self, *, force: bool = False) -> None:
         pending = self._start_setup(force=force)

@@ -1,5 +1,21 @@
 # Public pages test log
 
+### public_feedback.py
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/05_agent_os/27_public_pages/public_feedback.py`
+through native MCP with TestClient and again over loopback HTTP with Uvicorn.
+Both runs used disposable PostgreSQL and temporary working directories.
+No provider calls.
+
+**Result:** Short input returned an error without creating a file. Two valid
+messages produced exactly two normalized JSON lines. A third valid submission
+returned a retry time without writing. The scripted chat and MCP integration
+tests cover quota sharing between replicas.
+
+---
+
 ### public_control_plane.py (2026-09-08)
 
 **Status:** PASS

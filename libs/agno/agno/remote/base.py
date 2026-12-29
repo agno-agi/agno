@@ -85,6 +85,11 @@ def take_local_run_options(
     A RunContext cannot cross the wire, so its dependencies, metadata and knowledge filters fill
     the ones the caller left unset, as they would for a local run. Returns those three values.
     """
+    from agno.tools._mocks import active_mocks
+
+    mocks = active_mocks.get()
+    if mocks is not None:
+        mocks.reject("Cannot propagate evaluation tool mocks to a remote run")
     kwargs.pop("background_tasks", None)
     kwargs.pop("debug_mode", None)
     run_context = kwargs.pop("run_context", None)

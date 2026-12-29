@@ -14,7 +14,13 @@ from agno.knowledge.document import Document
 from agno.knowledge.embedder import Embedder
 from agno.knowledge.reranker.base import Reranker
 from agno.utils.log import log_debug, log_error, log_info, log_warning
-from agno.vectordb.base import VectorDb, embed_before_replace, is_rate_limit_error, raise_embedding_failures
+from agno.vectordb.base import (
+    VectorDb,
+    embed_before_replace,
+    is_rate_limit_error,
+    raise_embedding_failures,
+    raise_search_errors,
+)
 from agno.vectordb.distance import Distance
 from agno.vectordb.search import SearchType
 
@@ -936,6 +942,8 @@ class Milvus(VectorDb):
 
         query_embedding = self.embedder.get_embedding(query)
         if query_embedding is None:
+            if raise_search_errors.get():
+                raise RuntimeError("Missing query embedding")
             log_error(f"Error getting embedding for Query: {query}")
             return []
 
@@ -1010,6 +1018,8 @@ class Milvus(VectorDb):
 
         query_embedding = self.embedder.get_embedding(query)
         if query_embedding is None:
+            if raise_search_errors.get():
+                raise RuntimeError("Missing query embedding")
             log_error(f"Error getting embedding for Query: {query}")
             return []
 
@@ -1071,10 +1081,14 @@ class Milvus(VectorDb):
         sparse_vector = self._get_sparse_vector(query)
 
         if dense_vector is None:
+            if raise_search_errors.get():
+                raise RuntimeError("Missing query embedding")
             log_error(f"Error getting dense embedding for Query: {query}")
             return []
 
         if self._client is None:
+            if raise_search_errors.get():
+                raise RuntimeError("Milvus client not initialized")
             log_error("Milvus client not initialized")
             return []
 
@@ -1146,6 +1160,8 @@ class Milvus(VectorDb):
             return search_results
 
         except Exception as e:
+            if raise_search_errors.get():
+                raise
             log_error(f"Error during hybrid search: {str(e)}")
             return []
 
@@ -1176,6 +1192,8 @@ class Milvus(VectorDb):
         sparse_vector = self._get_sparse_vector(query)
 
         if dense_vector is None:
+            if raise_search_errors.get():
+                raise RuntimeError("Missing query embedding")
             log_error(f"Error getting dense embedding for Query: {query}")
             return []
 
@@ -1247,6 +1265,8 @@ class Milvus(VectorDb):
             return search_results
 
         except Exception as e:
+            if raise_search_errors.get():
+                raise
             log_error(f"Error during async hybrid search: {str(e)}")
             return []
 

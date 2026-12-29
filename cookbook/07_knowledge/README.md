@@ -2,6 +2,8 @@
 
 Give agents access to your documents, databases, and APIs through Retrieval-Augmented Generation.
 
+Want to select useful pages from a site? [Build a Knowledge Agent](07_website_ingestion/README.md) with SQLite and LanceDB.
+
 Building a documentation agent? Start with [DocsKnowledge](06_docs_knowledge/README.md) to index an llms.txt site, search sections and read complete pages.
 
 ## Overview
