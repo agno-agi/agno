@@ -7,8 +7,8 @@ from agno.vectordb.lancedb import LanceDb
 db = SqliteDb(db_file="tmp/agno.db")
 
 knowledge = Knowledge(
+    db=db,
     name="Product Docs",
-    content_db=db,
     vector_db=LanceDb(uri="tmp/lancedb", table_name="product_docs"),
 )
 
