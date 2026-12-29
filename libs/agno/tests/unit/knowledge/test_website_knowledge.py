@@ -1,5 +1,6 @@
 """Website discovery and agent tools without network, storage or provider calls."""
 
+import asyncio
 import json
 from unittest.mock import AsyncMock, Mock
 
@@ -485,7 +486,7 @@ def transport(monkeypatch):
         (308, "/plans", True),
         (302, "/plans", False),
         (301, "/login", False),
-        (301, "/", False),
+        (301, "/", True),
         (301, "https://external.example/plans", False),
     ],
 )
@@ -499,6 +500,7 @@ def test_omitted_page_must_permanently_redirect_to_a_known_replacement(transport
     source.published = previous
     assert "/plans.md" in source.discover()
     assert source.complete is complete and "/pricing" in seen
+    assert source.retained_paths == ({"/pricing.md"} if target == "/" else set())
     assert "/plans" not in seen and "/login" not in seen
 
 
@@ -579,3 +581,78 @@ def test_redirected_missing_sitemap_is_optional_only_when_not_advertised(transpo
     routes["/robots.txt"] = (200, "text/plain", "Sitemap: /sitemap.xml")
     source = WebsitePageSource(ROOT + "/", ROOT, WorkBudget(5))
     assert source.discover() and not source.complete
+
+
+@pytest.mark.parametrize("probe", [403, "# About\n\nOur product.", "1. [Guide](/guide)"])
+def test_optional_probe_without_usable_links_does_not_block_sitemap(serve, probe):
+    routes = {
+        "/llms.txt": probe,
+        "/sitemap.md": 403,
+        "/robots.txt": 403,
+        "/sitemap_index.xml": 403,
+        "/sitemap.xml": "<urlset><url><loc>/guide</loc></url></urlset>",
+    }
+    source, _ = serve(routes)
+    assert "/guide.md" in source.discover() and source.complete
+    routes["/robots.txt"] = "Sitemap: /llms.txt"
+    source, _ = serve(routes)
+    assert "/guide.md" in source.discover() and not source.complete
+
+
+@pytest.mark.parametrize("probe", [429, 503, "- [Guide](/guide)\n1. [Other](/other)"])
+def test_throttled_failed_or_partially_parsed_index_stays_incomplete(serve, monkeypatch, probe):
+    monkeypatch.setattr(site.PageSource, "fetch_attempts", 1)
+    source, _ = serve({"/llms.txt": probe, "/sitemap.xml": "<urlset><url><loc>/guide</loc></url></urlset>"})
+    assert source.discover() and not source.complete
+
+
+def test_optional_export_timeout(serve, monkeypatch):
+    source, _ = serve({"/llms.txt": "- [Guide](/guide)"})
+    monkeypatch.setattr(source, "_download", Mock(side_effect=asyncio.TimeoutError))
+    assert "/guide.md" in source.discover() and source.complete
+
+
+@pytest.mark.parametrize("first", ["/llms.mdx/teams/overview", "/teams/overview.md"])
+def test_overlapping_indexes_preserve_fumadocs_endpoint(serve, first):
+    advertised = "/llms.mdx/teams/overview"
+    derived = "/teams/overview.md"
+    second = derived if first == advertised else advertised
+    source, seen = serve(
+        {
+            "/sitemap.md": f"- [Team]({first})",
+            "/llms.txt": f"- [Team]({second})",
+            advertised: "# Teams\n\nAvailable.",
+        }
+    )
+    pages = source.discover()
+    assert source.complete and set(pages) == {derived, "/index.md"}
+    page, _ = source.fetch_page(pages[derived], 2000)
+    assert page.url == page.citation_url == ROOT + advertised and (derived, True) not in seen
+
+
+@pytest.mark.parametrize("status,target", [(301, "/guide/"), (308, "/guide/"), (302, "/guide/"), (301, "/login")])
+def test_only_permanent_redirects_to_known_fallbacks_are_accepted(transport, status, target):
+    routes, seen = transport
+    routes["/llms.txt"] = (200, "text/plain", "- [Guide](/guide.md)")
+    routes["/sitemap.xml"] = (200, "application/xml", "<urlset><url><loc>/guide/</loc></url></urlset>")
+    routes["/guide.md"] = (status, target, "")
+    routes["/guide/"] = (200, "text/html", "<main>The guide</main>")
+    source = WebsitePageSource(ROOT + "/", ROOT, WorkBudget(5))
+    page = source.discover()["/guide.md"]
+    if status == 302 or target == "/login":
+        with pytest.raises(public_fetch.PublicRedirectError):
+            source.fetch_page(page, 2000)
+        assert target not in seen
+    else:
+        updated, body = source.fetch_page(page, 2000)
+        assert updated.url == updated.citation_url == ROOT + target and body == "The guide"
+
+
+def test_fumadocs_redirect_to_derived_markdown(transport):
+    routes, _ = transport
+    routes["/llms.txt"] = (200, "text/plain", "- [Team](/llms.mdx/team)")
+    routes["/llms.mdx/team"] = (301, "/team.md", "")
+    routes["/team.md"] = (200, "text/markdown", "# Teams\n\nAvailable.")
+    source = WebsitePageSource(ROOT + "/", ROOT, WorkBudget(5))
+    page, _ = source.fetch_page(source.discover()["/team.md"], 2000)
+    assert page.url == page.citation_url == ROOT + "/team.md"

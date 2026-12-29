@@ -213,7 +213,10 @@ async def _discover(
             ):
                 return
             if (markdown_index or managed) and page.markdown_url:
-                markdown_pages.setdefault(page.url, page)
+                # A plain .md link and a Fumadocs route can appear in separate indexes.
+                known = markdown_pages.setdefault(page.url, page)
+                if page.alternate_url:
+                    known.alternate_url = page.alternate_url
             if (
                 managed
                 and requested in navigation
@@ -256,12 +259,15 @@ async def _discover(
         elif _is_markdown_index(requested):
             # A leading section lets the reader handle flat lists as well as grouped indexes.
             _, entries, issues = reader._parse_index("## Pages\n" + raw.decode(), current, line_offset=-1)
-            if managed and issues:
-                report.warnings.append(f"{requested}: {issues[0]}")
             if not entries:
-                if depth or explicit_index or managed:
+                if managed and optional:
+                    # Some sites use llms.txt for prose. A later link still makes it required.
+                    unavailable.add(requested)
+                elif depth or explicit_index or managed:
                     report.warnings.append(f"No links found in {requested}")
                 return
+            if managed and issues:
+                report.warnings.append(f"{requested}: {issues[0]}")
             for entry in entries:
                 add(entry.url, entry.title, entry.section, entry.description)
                 if len(pages) >= _MAX_CANDIDATES:
@@ -295,6 +301,9 @@ async def _discover(
         if not queue or len(pages) >= _MAX_CANDIDATES:
             break
         requested, depth = queue.popleft()
+        optional = not explicit_index and depth == 0 and requested not in linked_indexes
+        if managed and requested in navigation:
+            optional = False
         try:
             if budget is None:
                 current, raw = await afetch_public_page(requested, max_bytes=_MAX_BYTES, deadline=10)
@@ -307,7 +316,6 @@ async def _discover(
             await asyncio.to_thread(parse, raw)
         except PublicRedirectError as exc:
             if managed and requested not in navigation:
-                optional = not explicit_index and depth == 0 and requested not in linked_indexes
                 if exc.target and requested.endswith(".xml") and exc.target.endswith(".xml"):
                     # A redirected probe stays optional. A sitemap referenced by the site is required.
                     if not optional:
@@ -321,10 +329,12 @@ async def _discover(
             if str(exc) not in report.warnings:
                 report.warnings.append(str(exc))
         except Exception as exc:
-            if depth or explicit_index or (managed and requested in navigation) or _error(exc) != "HTTP 404":
-                report.warnings.append(f"Could not read {requested} ({_error(exc)})")
-            else:
+            # Some static hosts return 403 for a missing object. Never hide throttling or server errors.
+            missing_codes = (403, 404, 410) if managed else (404,)
+            if optional and isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in missing_codes:
                 unavailable.add(requested)
+            else:
+                report.warnings.append(f"Could not read {requested} ({_error(exc)})")
 
     for missing in sorted(linked_indexes & unavailable):
         report.warnings.append(f"Could not read linked index {missing}")

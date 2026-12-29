@@ -1603,7 +1603,8 @@ class PageCoordinator:
                                 metadata["source_url"],
                                 previous["title"],
                                 previous["url"],
-                                markdown_url=metadata.get("markdown_url"),
+                                markdown_urls=tuple(metadata.get("markdown_urls", ())),
+                                rendered_url=metadata.get("rendered_url"),
                             )
                     self._source_attempt(conn, source, "processing")
                 log_debug(f"Discovering pages: namespace={self.namespace}")
@@ -1687,6 +1688,9 @@ class PageCoordinator:
                                 f"updated={updated}, failed={failed}"
                             )
                         progress("publishing", path=page.path)
+                # A redirect loop can skip both the alias and its supposed replacement.
+                if not source.replacement_paths.isdisjoint(skipped_paths):
+                    errors.append("unpublished_replacement")
                 if source.complete and not errors and not failed and not unknown:
                     progress("pruning")
                     with conn.begin():

@@ -10,7 +10,7 @@ from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 from urllib.parse import SplitResult, quote, unquote, urljoin, urlsplit, urlunsplit
 
 import httpx
@@ -139,14 +139,15 @@ class SourcePage:
     citation_url: str
     section: Optional[str] = None
     description: str = ""
-    markdown_url: Optional[str] = None
+    markdown_urls: tuple[str, ...] = ()
+    rendered_url: Optional[str] = None
 
-    def metadata(self) -> Dict[str, str]:
-        data = {"source_url": self.url}
+    def metadata(self) -> Dict[str, Any]:
+        data: Dict[str, Any] = {"source_url": self.url}
         if self.section is not None:
             data.update(section=self.section, description=self.description)
-        if self.markdown_url:
-            data["markdown_url"] = self.markdown_url
+        if self.markdown_urls or self.rendered_url:
+            data.update(markdown_urls=self.markdown_urls, rendered_url=self.rendered_url)
         return data
 
 
@@ -202,6 +203,7 @@ class PageSource:
         self.budget = budget
         self.published: Dict[str, SourcePage] = {}
         self.retained_paths: set[str] = set()
+        self.replacement_paths: set[str] = set()
         self.complete = True
         self.issues: List[str] = []
         self.issue_count = 0
