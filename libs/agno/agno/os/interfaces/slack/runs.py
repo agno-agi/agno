@@ -33,10 +33,12 @@ class SlackRuns:
         self._cards: Dict[str, Tuple[Optional[str], Optional[str]]] = {}
         self._stops: Dict[str, float] = {}
         self._thread_starts: "OrderedDict[Tuple[str, str], None]" = OrderedDict()
+        self._replies: "OrderedDict[Tuple[str, int], None]" = OrderedDict()
         self._claims: Set[str] = set()
         self._started: Set[str] = set()
         self._streams: Dict[str, "SlackStream"] = {}
         self._aliases: Dict[str, str] = {}
+        self._views: "OrderedDict[Tuple[str, str], asyncio.Lock]" = OrderedDict()
 
     def spawn(self, coro: Awaitable[Any]) -> "asyncio.Task[Any]":
         task = asyncio.ensure_future(coro)
@@ -163,6 +165,29 @@ class SlackRuns:
             return False
         del self._thread_starts[(channel, thread_ts)]
         return True
+
+    def view_lock(self, channel: str, ts: str) -> asyncio.Lock:
+        """The lock a view is read and updated under, so two quick choices on it keep both marks."""
+        lock = self._views.get((channel, ts))
+        if lock is None:
+            lock = self._views[(channel, ts)] = asyncio.Lock()
+        self._views.move_to_end((channel, ts))
+        # A view clicked once would otherwise stay for the life of the process
+        while len(self._views) > LookupCache.LOOKUP_MAX_ENTRIES:
+            self._views.popitem(last=False)
+        return lock
+
+    def record_reply(self, mark: Optional[Dict[str, Any]]) -> None:
+        """Remember that this process posted the outcome a reply mark names, so no sweep asks Slack for it."""
+        if mark is None:
+            return
+        payload = mark["event_payload"]
+        self._replies[(payload["run_id"], payload["attempt"])] = None
+        while len(self._replies) > LookupCache.LOOKUP_MAX_ENTRIES:
+            self._replies.popitem(last=False)
+
+    def replied(self, run_id: str, attempt: int) -> bool:
+        return (run_id, attempt) in self._replies
 
     def _expire(self) -> None:
         now = time.monotonic()

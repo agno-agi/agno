@@ -5,7 +5,14 @@ from typing import Any, Mapping, Protocol, Sequence, runtime_checkable
 from agno.sandbox.base import SandboxHandle
 from agno.sandbox.checkpoint import CheckpointRef, CheckpointStore
 
-DEFAULT_NATIVE_EXCLUSIONS = ("native/codex/auth.json", "native/.claude/.credentials.json")
+# Left out of every checkpoint: each harness's own sign-in, and the files a storing git credential helper
+# writes when an image or an agent sets one up.
+DEFAULT_NATIVE_EXCLUSIONS = (
+    "native/codex/auth.json",
+    "native/.claude/.credentials.json",
+    "native/.git-credentials",
+    "native/.config/git/credentials",
+)
 
 
 @runtime_checkable

@@ -26,7 +26,7 @@ from agno.registry._reserved import MINI_AGENT_ID
 
 
 def get_tasks_router(
-    db: Optional[Union[BaseDb, AsyncBaseDb]], settings: AgnoAPISettings, registry: Any = None
+    db: Optional[Union[BaseDb, AsyncBaseDb]], settings: AgnoAPISettings, registry: Any = None, *, agent_os: Any = None
 ) -> APIRouter:
     """Build Task routes using native async storage or off-thread sync calls."""
     router = APIRouter(
@@ -37,9 +37,9 @@ def get_tasks_router(
     )
     auth_dependency = get_authentication_dependency(settings)
     manager = (
-        AsyncCompanyManager(db, registry=registry)
+        AsyncCompanyManager(db, registry=registry, _agent_os=agent_os)
         if isinstance(db, AsyncBaseDb)
-        else CompanyManager(db, registry=registry)
+        else CompanyManager(db, registry=registry, _agent_os=agent_os)
         if db is not None
         else None
     )
@@ -94,6 +94,12 @@ def get_tasks_router(
             raise HTTPException(status_code=404, detail="Task not found")
         return existing
 
+    def _may_still_execute(task: Dict[str, Any]) -> bool:
+        # A Task cancelled in chat leaves In progress before its run ends, with no saved result.
+        from agno.company.execution import _pending_task_attempt
+
+        return bool(task.get("job_id")) and not task.get("result") and _pending_task_attempt(task) is None
+
     def _last_run(task: Dict[str, Any], ticket: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         from agno.company.execution import _pending_task_attempt
         from agno.os.job_queue import ticket_status_to_api
@@ -110,7 +116,7 @@ def get_tasks_router(
             "attempt": history[index]["attempt"],
             "context_sent": history[index].get("context_sent") or [],
         }
-        if ticket is not None and _pending_task_attempt(task) is not None:
+        if ticket is not None and not task.get("result"):
             status = ticket_status_to_api(ticket["status"]) or ticket["status"].upper()
             # A pause also stamps the ticket's completed_at, though the run has not ended.
             completed_at = ticket.get("completed_at") if status in {"COMPLETED", "ERROR", "CANCELLED"} else None
@@ -132,6 +138,42 @@ def get_tasks_router(
             "error": result.get("content") if status != "COMPLETED" else None,
         }
 
+    async def _pending_approvals(task: Dict[str, Any], run_id: str) -> List[Dict[str, Any]]:
+        """The approvals a paused run waits on, read from the run: a team's run waits on its members'
+        approvals, and a workflow's run on those of its steps."""
+        from agno.company.execution import _call as read
+        from agno.company.execution import _task_run_database
+        from agno.utils.log import log_warning
+
+        try:
+            # A Task's runs and their approvals can be stored in another database than the Company's.
+            store = _task_run_database(agent_os, task) if agent_os is not None else db
+            run = await read(store, "get_run", run_id, deserialize=False)
+            data = (run or {}).get("run_data") or {}
+            requirements = list(data.get("requirements") or [])
+            for step in data.get("step_requirements") or []:
+                requirements.extend(step.get("executor_requirements") or [])
+            waiting: Dict[str, Dict[str, Any]] = {}
+            for requirement in requirements:
+                tool = requirement.get("tool_execution") or {}
+                approval_id = tool.get("approval_id")
+                if tool.get("approval_type") != "required" or not approval_id or approval_id in waiting:
+                    continue
+                approval = await read(store, "get_approval", approval_id)
+                if approval is not None and approval.get("status") == "pending":
+                    waiting[approval_id] = {
+                        "id": approval_id,
+                        "tool_names": (approval.get("context") or {}).get("tool_names") or [],
+                        "pause_type": approval.get("pause_type"),
+                        "created_at": approval.get("created_at"),
+                    }
+            return list(waiting.values())
+        except NotImplementedError:
+            return []
+        except Exception as exc:
+            log_warning(f"Could not read the approvals Task {task.get('id')} waits on: {exc}")
+            return []
+
     async def task_responses(request: Request, tasks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         from agno.company.execution import _pending_task_attempt
         from agno.db.schemas.tasks import TASK_TRANSITIONS, task_transition_blocker
@@ -150,7 +192,13 @@ def get_tasks_router(
 
         # One lookup covers the page; a ticket removed by retention leaves the saved result.
         queue = getattr(request.app.state, "queue_worker", None)
-        sessions = list({task["session_id"] for task in tasks if reads_ticket(task) or checks_withdrawn(task)})
+        sessions = list(
+            {
+                task["session_id"]
+                for task in tasks
+                if reads_ticket(task) or checks_withdrawn(task) or _may_still_execute(task)
+            }
+        )
         tickets: Optional[Dict[str, Dict[str, Any]]] = {}
         if queue is not None and sessions:
             # Grow a single page instead of offset paging a changing ticket set.
@@ -171,6 +219,8 @@ def get_tasks_router(
             # An unread ticket must not report a held Task as movable.
             unverified = tickets is None and _pending_task_attempt(task) is not None
             holding = ticket is not None and ticket["status"] in HOLDING_STATUSES
+            previous_ticket = tickets.get(task["job_id"]) if tickets is not None and _may_still_execute(task) else None
+            previous_holding = previous_ticket is not None and previous_ticket["status"] in HOLDING_STATUSES
             options = []
             for target in get_args(TaskStatus) if task.get("deleted_at") is None else ():
                 if target != "in_progress" and target not in TASK_TRANSITIONS[task["status"]]:
@@ -193,6 +243,11 @@ def get_tasks_router(
                         "completed",
                     }:
                         reason = "The previous Task run is still active"
+                if target in {"in_review", "done"} and reason is None and _may_still_execute(task):
+                    if tickets is None:
+                        reason = "Could not verify the Task run; retry the request"
+                    elif previous_holding:
+                        reason = "The previous Task run is still active"
                 if reason is None and unverified:
                     reason = "Could not verify the Task run; retry the request"
                 options.append(
@@ -203,7 +258,16 @@ def get_tasks_router(
                         "starts_run": target == "in_progress",
                     }
                 )
-            rows.append({**task, "last_run": _last_run(task, ticket), "allowed_transitions": options})
+            last_run = _last_run(task, previous_ticket if previous_holding else ticket)
+            paused = last_run["run_id"] if last_run is not None and last_run["status"] == "PAUSED" else None
+            rows.append(
+                {
+                    **task,
+                    "last_run": last_run,
+                    "pending_approvals": await _pending_approvals(task, paused) if paused else [],
+                    "allowed_transitions": options,
+                }
+            )
         return rows
 
     async def task_response(request: Request, task: Dict[str, Any]) -> Dict[str, Any]:
@@ -223,7 +287,11 @@ def get_tasks_router(
         ),
         status: Optional[TaskStatus] = Query(None),
         project_id: Optional[str] = Query(None),
+        routine_id: Optional[str] = Query(None, description="Tasks proposed by this Routine across its runs."),
         failed: Optional[bool] = Query(None),
+        needs_input: Optional[bool] = Query(
+            None, description="true lists only Tasks in review whose run ended with a question for a person"
+        ),
         _: bool = Depends(auth_dependency),
     ) -> PaginatedResponse[TaskResponse]:
         rows, total = await _call(
@@ -238,7 +306,9 @@ def get_tasks_router(
             has_goal=has_goal,
             status=status,
             project_id=project_id,
+            routine_id=routine_id,
             failed=failed,
+            needs_input=needs_input,
         )
         return PaginatedResponse(
             data=[TaskResponse(**row) for row in await task_responses(request, rows)],
@@ -353,12 +423,41 @@ def get_tasks_router(
                 detail = f"Move the Task to Ready, then start a run with POST /company/tasks/{task_id}/runs to enter In progress"
             raise HTTPException(status_code=409, detail=detail)
         from agno.company.execution import _pending_task_attempt
-        from agno.db.schemas.tasks import task_transition_blocker
+        from agno.db.schemas.tasks import (
+            task_attempt,
+            task_needs_input,
+            task_run_id,
+            task_transition_blocker,
+            task_worker,
+        )
         from agno.job_queue.session import HOLDING_STATUSES
+
+        bound: Dict[str, Any] = {}
+        if body.attempt is not None:
+            # An answer to an earlier attempt's question must not reach the question a later attempt asked.
+            if task_attempt(existing) != body.attempt:
+                on = task_attempt(existing)
+                now = f"is on attempt {on}" if on else "has not run"
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"This answers attempt {body.attempt} of the Task, which {now}. Read the Task again.",
+                )
+            bound = {"expected_status": existing["status"], "expected_job_id": task_run_id(task_id, body.attempt)}
+            if body.target == "ready" and (existing.get("result") or {}).get("needs_input"):
+                if task_needs_input(existing) is None:
+                    raise HTTPException(409, "This Task is no longer waiting for an answer. Read the Task again.")
+                # An answer and a board move can return the same run to review while this request waits.
+                bound["expected_transitions"] = existing["transitions"]
+        elif body.target == "ready":
+            # A return to Ready is written only while the Task holds the status and the run this request read.
+            bound = {"expected_status": existing["status"], "expected_job_id": existing.get("job_id")}
 
         # A queued attempt is withdrawn by the move; an executing or paused one must be cancelled first.
         queue = getattr(request.app.state, "queue_worker", None)
-        if _pending_task_attempt(existing) is not None and queue is not None:
+        pending = _pending_task_attempt(existing) is not None
+        # A Task that left In progress in chat is not closed while its run still executes.
+        closing = body.target in {"in_review", "done"} and _may_still_execute(existing)
+        if (pending or closing) and queue is not None:
             try:
                 # A failed lookup must not read as "no ticket" and let the move leave an executing run.
                 try:
@@ -368,6 +467,8 @@ def get_tasks_router(
             except Exception:
                 raise HTTPException(status_code=503, detail="Could not verify the Task run; retry the request")
             if job is not None and job["status"] in HOLDING_STATUSES:
+                if not pending:
+                    raise HTTPException(status_code=409, detail="The previous Task run is still active")
                 raise HTTPException(
                     status_code=409, detail=task_transition_blocker(existing, body.target, run_holding=True)
                 )
@@ -376,11 +477,23 @@ def get_tasks_router(
                 # No executor named: the Task keeps its own. A Task that has none runs on Mini Agent.
                 stored = existing.get("executor_type"), existing.get("executor_id")
                 body.executor_type, body.executor_id = stored if all(stored) else ("agent", MINI_AGENT_ID)
+            asked = task_needs_input(existing)
+            answers = task_worker(existing) in (None, (body.executor_type, body.executor_id))
+            if asked is not None and answers and body.attempt is None:
+                # The reason of this move is recorded as the answer, so the caller names the attempt it read.
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        f"This Task needs input: attempt {asked['attempt']} asked a question, and this reason is "
+                        "recorded as its answer. Read the Task again and send the attempt it shows."
+                    ),
+                )
             await _require_accept(request, body.executor_type, body.executor_id)
         record = await _call(
             "transition_task",
             task_id=task_id,
-            **body.model_dump(),
+            **body.model_dump(exclude={"attempt"}),
+            **bound,
             user_id=None,
             accepted_by=getattr(request.state, "user_id", None),
         )

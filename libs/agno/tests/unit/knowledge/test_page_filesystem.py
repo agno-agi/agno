@@ -136,7 +136,7 @@ async def test_async_matches_sync_and_keeps_the_loop_responsive(monkeypatch):
     fs = PageFileSystem(
         knowledge=SimpleNamespace(
             list_pages=lambda **kw: PageList(pages=(page(),)),
-            read_page=lambda *a, **kw: SimpleNamespace(text="body", next_offset=None),
+            read_page=lambda *a, **kw: SimpleNamespace(text="body", next_offset=None, revision="one"),
         )
     )
     assert await fs.arun_command("cat /a") == fs.run_command("cat /a")
@@ -165,7 +165,7 @@ async def test_cancelled_command_retains_capacity_until_worker_finishes(monkeypa
     def read(*args, **kwargs):
         entered.set()
         release.wait(2)
-        return SimpleNamespace(text="body", next_offset=None)
+        return SimpleNamespace(text="body", next_offset=None, revision="one")
 
     fs = PageFileSystem(knowledge=SimpleNamespace(list_pages=lambda **kw: PageList(pages=(page(),)), read_page=read))
     task = asyncio.create_task(fs.arun_command("cat /a"))

@@ -1053,11 +1053,11 @@ def test_calculate_metrics_writes_a_month_aggregate_metrics_row_for_a_completed_
     first_month = _month_start(3)
     second_month = _month_start(2)
     this_month = _month_start(0)
-    # The month of yesterday gets its aggregate metrics row even without traffic
+    # A month with no traffic gets no row; this month has today's session
     month_aggregate_metrics_rows = {
         key[1]: row for key, row in _stored_aggregate_metrics_rows(postgres_db_real).items() if key[0] == "monthly"
     }
-    assert set(month_aggregate_metrics_rows) == {first_month, second_month, _utc_date(1).replace(day=1), this_month}
+    assert set(month_aggregate_metrics_rows) == {first_month, second_month, this_month}
     assert {month_start for month_start, row in month_aggregate_metrics_rows.items() if row["completed"]} == {
         first_month,
         second_month,
@@ -2035,7 +2035,8 @@ def test_calculate_metrics_dates_stopped_after_a_completed_one_reads_completed(p
 def test_calculate_metrics_rebuilds_a_month_a_stopped_calculation_left(postgres_db_real: PostgresDb):
     """Ensure a calculation that stopped after a day of a past month leaves the month open, read from its days, and the
     next calculation totals it from its days"""
-    last_month_day = _month_start(0) - timedelta(days=1)
+    # The month before last, so its last day is completed even on the 1st of a month
+    last_month_day = _month_start(1) - timedelta(days=1)
     _persist(postgres_db_real, _session_on(last_month_day, "last_month_session", "alice"))
     _persist(postgres_db_real, _session_on(_utc_date(0), "today_session", "alice"))
     # Checked before the day and between its batches

@@ -224,3 +224,36 @@ component create 403; admin config 200; mismatched audience 401. Pytest
 reported `1 passed`.
 
 ---
+
+### declared_service_accounts.py
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/05_agent_os/07_security/declared_service_accounts.py` with temporary SQLite and PostgreSQL 18. The first PostgreSQL run rejected an unstructured message. Updated the example to send a typed release payload and reran both variants.
+
+**Result:** Both variants issued an expiring credential, ran and read the private workflow as `sa:docs-sync-worker`, revoked the credential and verified a 401 on reuse. PostgreSQL also served with anonymous Docs chat configured. Reran both variants after switching to automatic startup binding. Both passed without a separate administrator synchronization step.
+
+---
+
+### declared_service_accounts_server.py
+
+**Status:** PASS
+
+Started the server on loopback with a temporary RS256 key and administrator JWT.
+Tested SQLite and a dedicated PostgreSQL database with PublicSurface. Verified
+the CORS header for localhost:3000, listed accounts, issued a named credential,
+and started and polled sync-docs as sa:docs-sync-worker. The credential worked
+after a server restart. Anonymous requests and reuse after revocation returned
+401. These checks used HTTP directly and did not exercise browser login.
+
+---
+
+### declared_service_accounts.py
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/05_agent_os/07_security/declared_service_accounts.py` on fresh temporary SQLite storage after separating initial provisioning from upgrades.
+
+**Result:** The deployment hook issued a credential, started and read a private workflow run, and rejected the revoked credential.
+
+---

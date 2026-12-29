@@ -239,6 +239,9 @@ async def test_archive_window_paging_pages_context_and_restore(archive, monkeypa
     for path, content in [
         ("summary.md", "Old generated report\n<!-- Company summary snapshot: e30= -->"),
         ("notes.md", "Keep human notes"),
+        # A page a person or an agent wrote is kept whatever its age, the status page included.
+        ("status.md", "On track."),
+        ("brief.md", "A page agno 3.3.0 created with the Goal."),
     ]:
         await call(manager, "write_wiki", goal_id=goal["id"], path=path, content=content, expected_version=0)
     brief = await call(manager, "read_wiki", goal["id"], "brief.md")
@@ -253,7 +256,7 @@ async def test_archive_window_paging_pages_context_and_restore(archive, monkeypa
     assert (await call(manager, "get_task", "0", include_deleted=True))["deleted_at"] == now
     assert (await call(manager, "get_task", "other"))["deleted_at"] is None
     counts = await call(manager, "attention", goal["id"])
-    assert counts == {"proposals": 1, "in_review": 0, "failed": 0}
+    assert counts == {"proposals": 1, "in_review": 0, "failed": 0, "needs_input": 0}
     app = AgentOS(db=db, company=CompanyConfig(), telemetry=False).get_app()
     async with AsyncClient(transport=ASGITransport(app), base_url="http://test") as client:
         assert (await client.post("/company/tasks/0/runs")).status_code == 404

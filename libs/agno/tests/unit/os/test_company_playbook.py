@@ -84,7 +84,7 @@ def test_no_model_manual_api_and_disabled_company(tmp_path, caplog):
     db = SqliteDb(db_file=str(tmp_path / "no-model.db"))
     os = AgentOS(db=db, company=CompanyConfig(), telemetry=False)
     assert not any("Super Agent cannot run Routines" in record.message for record in caplog.records)
-    assert os._mini_agent is None and "CompanyConfig(model=" in os._mini_agent_unavailable_reason
+    assert os._mini_agent is None and "GoalsConfig(model=" in os._mini_agent_unavailable_reason
     assert any(c.name == "company" and c.status == "WARN" for c in os.run_diagnostics().checks)
     assert TestClient(os.get_app()).post("/company/decisions", json={"decision": "manual"}).status_code == 201
     disabled = AgentOS(db=db, telemetry=False)
@@ -140,7 +140,7 @@ async def test_tools_identity_fence_and_learning(tmp_path, use_async):
     )
     assert accepted_edit["title"] == "changed" and accepted_edit["brief"] == "better"
     assert accepted_edit["status"] == "ready" and accepted_edit["executor_id"] == "writer"
-    await invoke("update_goal_status", goal["id"], "draft ready", 1, _agno_run_context=alice)
+    await invoke("update_goal_status", goal["id"], "draft ready", 0, _agno_run_context=alice)
     entry = json.loads(
         await invoke("log_company_decision", "Draft first", reasoning="review needed", _agno_run_context=alice)
     )
@@ -327,7 +327,7 @@ async def test_super_agent_runs_company_tools_with_injected_identity(tmp_path, m
                         {
                             "path": f"goals/{goal['id']}/status.md",
                             "content": "Draft proposed",
-                            "expected_version": 1,
+                            "expected_version": 0,
                         },
                     ),
                 ]
@@ -485,7 +485,8 @@ async def test_owner_less_routine_runs_unscoped_on_its_goal_under_isolation(tmp_
     run = RunContext(run_id="r", session_id="s")
 
     async def status(goal_id):
-        version = manager.read_wiki(goal_id, "status.md").metadata.version
+        # No status page exists until the first write, which version 0 makes.
+        version = {page.path: page.version for page in manager.list_wiki(goal_id)[0]}.get("status.md", 0)
         if use_async:
             return await tools.aupdate_goal_status(goal_id, "Checked", version, _agno_run_context=run)
         return tools.update_goal_status(goal_id, "Checked", version, _agno_run_context=run)

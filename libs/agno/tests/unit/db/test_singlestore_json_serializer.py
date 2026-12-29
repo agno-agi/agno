@@ -51,21 +51,34 @@ class TestParityWithSiblingSqlAdapters:
     of the SQL adapters, this catches it immediately."""
 
     @pytest.mark.parametrize(
-        "module_path,class_name,factory_name",
+        "module_path,class_name,factory_path,db_url",
         [
-            ("agno.db.mysql.mysql", "MySQLDb", "create_engine"),
-            ("agno.db.postgres.postgres", "PostgresDb", "create_engine"),
-            ("agno.db.postgres.async_postgres", "AsyncPostgresDb", "create_async_engine"),
-            ("agno.db.singlestore.singlestore", "SingleStoreDb", "create_engine"),
+            ("agno.db.mysql.mysql", "MySQLDb", "agno.db.mysql.mysql.create_engine", "unused://"),
+            # The PostgreSQL adapters build their engine through the shared factory.
+            ("agno.db.postgres.postgres", "PostgresDb", "agno.db.postgres.engine.create_engine", "postgresql://h/d"),
+            (
+                "agno.db.postgres.async_postgres",
+                "AsyncPostgresDb",
+                "agno.db.postgres.engine.create_async_engine",
+                "postgresql://h/d",
+            ),
+            (
+                "agno.db.singlestore.singlestore",
+                "SingleStoreDb",
+                "agno.db.singlestore.singlestore.create_engine",
+                "unused://",
+            ),
         ],
     )
-    def test_sql_adapter_uses_custom_json_serializer(self, module_path: str, class_name: str, factory_name: str):
+    def test_sql_adapter_uses_custom_json_serializer(
+        self, module_path: str, class_name: str, factory_path: str, db_url: str
+    ):
         try:
             module = __import__(module_path, fromlist=[class_name])
         except ImportError as e:
             pytest.skip(f"driver missing for {class_name}: {e}")
-        with patch.object(module, factory_name) as create:
-            getattr(module, class_name)(id="serializer-test", db_url="unused://")
+        with patch(factory_path) as create:
+            getattr(module, class_name)(id="serializer-test", db_url=db_url)
 
         create.assert_called_once()
         serializer = create.call_args.kwargs["json_serializer"]

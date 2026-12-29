@@ -30,6 +30,8 @@ from agno.os.manager.background_runs import RESULT_LENGTH, BackgroundRunTools
 from agno.os.manager.linked_work import _HEADER, LINKED_WORK_KEY, LinkedWork, link_run
 from agno.os.manager.prompts import BACKGROUND_RUNS_NOT_SHOWN_INSTRUCTIONS as NOT_SHOWN
 from agno.os.manager.prompts import BACKGROUND_RUNS_SHOWN_INSTRUCTIONS as SHOWN
+from agno.os.manager.prompts import FINISHED_WORK_ON_ASKING_INSTRUCTIONS as ON_ASKING
+from agno.os.manager.prompts import FINISHED_WORK_REPORTS_INSTRUCTIONS as REPORTS
 from agno.os.manager.prompts import MANAGER_INSTRUCTIONS
 from agno.os.utils import _trusted_run_metadata, stamp_component_version
 from agno.registry import Registry
@@ -175,7 +177,7 @@ class System:
 
     async def block(self, run_context):
         """The run lines Super Agent is sent with this run."""
-        return "\n".join(lines_of(await self.os.manager._message_context.aread(run_context)))
+        return "\n".join(lines_of(await self.os.manager.context.__acall__(run_context)))
 
 
 @pytest.fixture(autouse=True)
@@ -242,7 +244,7 @@ def test_only_super_agent_has_the_background_tools(plain):
 
     assert names(StudioRunnerTools()) == (RUN_TOOLS, RUN_TOOLS)
     assert names(_TaskRunTools()) == (RUN_TOOLS, RUN_TOOLS)
-    extra = {"start_background_run", "check_background_run"}
+    extra = {"start_background_run", "check_background_run", "stop_background_run"}
     assert names(plain.tools) == (RUN_TOOLS | extra, RUN_TOOLS | extra)
     # Every other user has the shared run tools themselves. Super Agent's are those behind one more
     # check, and the model is shown the same descriptions.
@@ -267,13 +269,19 @@ def test_a_plain_runner_still_runs_in_the_turn(tmp_path):
 
 def test_the_prompt_says_when_to_start_in_the_background():
     said = " ".join(MANAGER_INSTRUCTIONS.split())
-    assert "start it with start_background_run and carry on" in said
-    assert "never say it completed before you have been shown that it ended" in said
-    # A named component run is a run: it is a Task only when the person asks for the record.
-    assert "that is a run, and becomes a Task only when the person asks for a Task" in said
+    # The instructions say a run is in the turn or in the background; the tool says when to use it.
+    assert "use the run tools to run it now or in the background" in said
+    assert "Use it when the person says not to wait, or the work is long." in " ".join(
+        BackgroundRunTools.astart_background_run.__doc__.split()
+    )
+    assert "Only say it finished once you see the result" in said
+    # A named component run is a run: a result wanted back in the chat is not a Task.
+    from agno.os.manager.prompts import COMPANY_INSTRUCTIONS
+
+    assert "Work whose result the person wants back in this chat is a run." in " ".join(COMPANY_INSTRUCTIONS.split())
     # What it is shown depends on the model, so the block is described outside the fixed text.
-    assert _HEADER not in MANAGER_INSTRUCTIONS and f'under "{_HEADER}"' in " ".join(SHOWN.split())
-    assert "you are not shown their state" in NOT_SHOWN and _HEADER not in NOT_SHOWN
+    assert _HEADER not in MANAGER_INSTRUCTIONS and f'"{_HEADER}" also lists background runs started here' in SHOWN
+    assert "context doesn’t show the status of background runs" in NOT_SHOWN and _HEADER not in NOT_SHOWN
 
 
 # ----------------------------------------------------------------- the start
@@ -371,7 +379,14 @@ def test_who_asked_is_stored_on_the_run_and_on_the_job(system):
         return system.row(receipt["run_id"]), job
 
     stored, job = scenario(steps)
-    asked = {"session_id": "chat", "run_id": "chat-run", "team_id": "superagent", "user_id": "alice"}
+    # Started outside the run route, as from a chat interface
+    asked = {
+        "session_id": "chat",
+        "run_id": "chat-run",
+        "team_id": "superagent",
+        "user_id": "alice",
+        "reports_shown": False,
+    }
     metadata = stored["run_data"]["metadata"]
     assert metadata[REQUESTED_FROM_METADATA_KEY] == asked
     # The lineage a run in the turn would carry: Super Agent is in it, one hop down.
@@ -889,6 +904,48 @@ def test_each_state_of_a_run_is_one_line_in_plain_words(mode, status, words):
 
 
 @modes
+@pytest.mark.parametrize("status", ["COMPLETED", "ERROR", "CANCELLED"])
+@pytest.mark.parametrize("posted", [True, False])
+def test_only_confirmed_slack_delivery_suppresses_a_fallback(mode, status, posted, tmp_path):
+    run_context = person()
+    run_context.metadata = {"slack_thread_ts": "100.0"}
+    stored = listed_run(run_context)
+    db = Runs(stored)
+    assert block(db, run_context, mode) == LINE + "running."
+    stored["status"] = "PAUSED"
+    run_context.run_id = "run-2"
+    assert block(db, run_context, mode) == f"{LINE}paused for a person. {CHANGED}"
+    stored["status"] = status
+    run_context.run_id = "run-3"
+    receipts_db = SqliteDb(db_file=str(tmp_path / "receipts.db"))
+    if posted:
+        receipts = linked_work._SlackReceipts(receipts_db, run_context.session_id, "100.0")
+        asyncio.run(receipts.arecord("r-1"))
+    work = LinkedWork(None, run_db=lambda _: [db], receipt_db=receipts_db)
+    lines = read(work, run_context, mode)
+    if not posted:
+        assert len(lines) == 1 and CHANGED in lines[0]
+        run_context.run_id = "run-4"
+        assert read(work, run_context, mode) == []
+    else:
+        assert lines == []
+    receipts_db.close()
+    # The Slack delivery sweep and an explicit status question can both still look up the result.
+    entry = linked_work.run_entry(run_context, "r-1")
+    assert entry["ended"] and linked_work.stored_run(entry, stored, run_context) is stored
+
+
+@modes
+def test_enabling_slack_reports_does_not_hide_earlier_unreported_work(mode):
+    run_context = person()
+    stored = listed_run(run_context)
+    run_context.metadata = {"slack_thread_ts": "100.0"}
+    run_context.run_id = "run-2"
+    stored["status"] = "COMPLETED"
+    assert block(Runs(stored), run_context, mode) == f"{LINE}finished. {CHANGED}"
+
+
+@modes
 def test_a_change_is_shown_once_and_a_finished_run_leaves_the_block(mode):
     run_context = person()
     stored = listed_run(run_context)
@@ -1223,6 +1280,96 @@ def test_the_prompt_describes_the_block_only_to_a_model_that_is_sent_it(plain):
     shown, hidden = scenario(steps)
     assert SHOWN in shown and NOT_SHOWN not in shown
     assert NOT_SHOWN in hidden and SHOWN not in hidden and _HEADER not in hidden
+    # A model that is not sent the block gets no finished-work report, so it is not told one will come.
+    assert REPORTS not in hidden and ON_ASKING in hidden
+
+
+def test_a_turn_posted_to_the_run_route_is_promised_a_report(tmp_path):
+    from fastapi.testclient import TestClient
+
+    value = System(tmp_path, authorization=False)
+    with TestClient(value.app) as client:
+        response = client.post(
+            f"/teams/{value.os.manager.id}/runs",
+            data={"message": "Hello", "stream": "false", "session_id": "chat-route", "user_id": "alice"},
+        )
+        assert response.status_code == 200, response.text
+        run = value.os.manager.get_run_output(run_id=response.json()["run_id"], session_id="chat-route")
+    system_message = next(str(message.content) for message in run.messages if message.role == "system")
+    assert REPORTS in system_message and ON_ASKING not in system_message
+    value.db.close()
+
+
+@pytest.mark.parametrize("through_route", [True, False])
+def test_a_queued_turn_keeps_what_the_route_that_accepted_it_said(tmp_path, through_route):
+    from fastapi.testclient import TestClient
+
+    from agno.run.background import RUN_ROUTE_PAYLOAD_KEY
+
+    value = System(tmp_path, authorization=False)
+    manager = value.os.manager
+    # A durable queue whose worker can run Super Agent, as an AgentOS with QueueConfig(durable=True) has
+    queue = QueueWorker(
+        InMemoryQueueStore(),
+        lambda kind, component_id, *a, **k: manager,
+        QueueConfig(durable=True),
+        authorization_app=value.app,
+    )
+    value.app.state.queue_worker = queue
+
+    async def steps():
+        with TestClient(value.app) as client:
+            response = client.post(
+                f"/teams/{manager.id}/runs",
+                data={
+                    "message": "Hello",
+                    "stream": "false",
+                    "background": "true",
+                    "session_id": "chat-queued",
+                    "user_id": "alice",
+                },
+            )
+            assert response.status_code == 202, response.text
+        # The turn is on the queue: a worker runs it, outside the request that accepted it
+        job = await queue.store.claim_job(queue.worker_id, queue.config.lock_grace_seconds)
+        assert job is not None and job["id"] == response.json()["run_id"]
+        assert job["payload"][RUN_ROUTE_PAYLOAD_KEY] is True
+        if not through_route:
+            # As a chat interface queues it: nothing says the run route accepted it
+            del job["payload"][RUN_ROUTE_PAYLOAD_KEY]
+        await queue._execute_claimed(job)
+        return manager.get_run_output(run_id=job["id"], session_id="chat-queued")
+
+    run = scenario(steps)
+    system_message = next(str(message.content) for message in run.messages if message.role == "system")
+    if through_route:
+        assert REPORTS in system_message and ON_ASKING not in system_message
+    else:
+        assert ON_ASKING in system_message and REPORTS not in system_message
+    value.db.close()
+
+
+def test_a_report_is_promised_only_on_a_turn_that_comes_through_the_run_route(plain):
+    from agno.run.background import turn_from_run_route
+
+    async def steps():
+        prompts = []
+        for through_route in (True, False):
+            model = Scripted()
+            plain.os.manager.model = model
+            token = turn_from_run_route.set(through_route)
+            try:
+                with authorization_scope(lambda: plain.context().authorization):
+                    await plain.os.manager.arun("Hello", user_id="alice", session_id=f"chat-route-{through_route}")
+            finally:
+                turn_from_run_route.reset(token)
+            prompts.append(model.system)
+        return prompts
+
+    # A chat interface calls the Team itself: a report stored in the conversation is not shown there.
+    route, interface = scenario(steps)
+    assert REPORTS in route and ON_ASKING not in route
+    assert ON_ASKING in interface and REPORTS not in interface
 
 
 @modes

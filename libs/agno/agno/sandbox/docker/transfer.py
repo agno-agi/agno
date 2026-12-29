@@ -20,6 +20,8 @@ from agno.sandbox.checkpoint import (
     _drain,
     _encoder,
     _name,
+    _over_bytes,
+    _over_entries,
     _preflight,
     _thread,
 )
@@ -84,7 +86,7 @@ class DockerCheckpointTransfer:
                 while chunk := await process.stdout.read(1024 * 1024):
                     size += len(chunk)
                     if target is not None and size > self.archive.limits.max_bytes:
-                        raise CheckpointContentError("Checkpoint transfer exceeds its byte limit")
+                        raise _over_bytes(self.archive.limits)
                     if target is None and size > 65536:
                         raise SandboxError("Checkpoint transfer exceeds its byte limit")
                     if target is not None:
@@ -182,11 +184,13 @@ class DockerCheckpointTransfer:
                                 info.mode = linked.mode & 0o777
                             entries += 1
                             total += info.size
-                            if entries > self.archive.limits.max_entries or total > self.archive.limits.max_bytes:
-                                raise CheckpointContentError("Checkpoint export exceeds its limits")
+                            if entries > self.archive.limits.max_entries:
+                                raise _over_entries(self.archive.limits)
+                            if total > self.archive.limits.max_bytes:
+                                raise _over_bytes(self.archive.limits)
                             target.addfile(info, archive.extractfile(member) if info.isfile() else None)
                 if target.offset > self.archive.limits.max_bytes:
-                    raise CheckpointContentError("Checkpoint archive exceeds its limit")
+                    raise _over_bytes(self.archive.limits)
         self.archive.validate(destination)
 
     async def _check_mounts(self, handle: SandboxHandle) -> None:

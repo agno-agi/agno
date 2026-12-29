@@ -104,8 +104,8 @@ class FileSystemTools(Toolkit):
     instructions, and the whole system prompt stays the developer's
     (``FileSystem.instructions()`` is the usage text alone, with no description). Tool errors are returned as
     ``"Error: ..."`` strings, never raised. Writes are last-writer-wins by
-    design, and there is no confirmation surface, because this is the agent's own
-    private, quota-capped store (pass ``requires_confirmation_tools`` to opt in).
+    design. They operate within the configured filesystem and need no confirmation
+    by default (pass ``requires_confirmation_tools`` to opt in).
 
     The six shared tool names (``read_file``, ``write_file``, ``list_files``,
     ``search_content``, ``move_file``, ``delete_file``) deliberately collide with
@@ -161,11 +161,21 @@ class FileSystemTools(Toolkit):
         # both read the pre-edit content and the second write wins, with both
         # tool results reporting success. Same guard entity memory takes for
         # its rows, and the same honesty: single process only.
-        self._write_locks: Any = WeakKeyDictionary()
+        # The locks are kept on the FileSystem, so every toolkit made from one FileSystem object
+        # shares them: an agent's toolkit and Super Agent's notes toolkit edit one note in turn.
+        locks = getattr(fs, "_write_locks", None)
+        self._write_locks: Any = locks if locks is not None else WeakKeyDictionary()
         if read_only and allow_delete:
             raise ValueError("allow_delete=True contradicts read_only=True; pick one.")
         if instructions is None:
             instructions = FileSystem.instructions(read_only=read_only)
+            if fs.user_scoped is False and fs.user_id is None and "user_id" not in fs._placeholders:
+                instructions += (
+                    "\nPeople with access to this filesystem share its files. A file's presence or edit time "
+                    "doesn't tell you who wrote it. For 'my note', use a title or path from this person's "
+                    "messages or memory. If neither identifies a file, ask for its title. Even if you have "
+                    "already read a file, leave its contents out of your reply until they identify it. Answer 'what do you remember about me?' from the person's own memory."
+                )
         if fs.description:
             # The default text is the same for every store, so the description leads.
             instructions = f"{self.description_line}\n{instructions}"
@@ -260,7 +270,7 @@ class FileSystemTools(Toolkit):
         agent: Optional[Agent] = None,
         team: Optional[Team] = None,
     ) -> str:
-        """Read a file from your files, returning ``cat -n`` style line-numbered output.
+        """Read a file in this filesystem and return its contents with line numbers.
 
         Each line is prefixed with its 1-indexed line number. Line numbers reflect the
         actual line in the file, so reading lines 50-60 numbers the first line 50. The
@@ -325,13 +335,12 @@ class FileSystemTools(Toolkit):
         agent: Optional[Agent] = None,
         team: Optional[Team] = None,
     ) -> str:
-        """List your files.
+        """List files in this filesystem.
 
         Entries are ``{"path", "type", "size", "updated"}``, where ``type`` is "file" or
         "dir", ``size`` is human-readable for files and null for dirs, and ``updated``
-        is when the file last changed (UTC). Use ``updated`` to tell current working
-        state from state you left behind long ago. The result also reports total usage
-        against your storage limit.
+        is when the file last changed (UTC). The entries have no author field.
+        The result also reports total usage against the storage limit.
 
         :param directory: Directory to list (default "." = top level), e.g. "seen".
         :param pattern: Optional glob to filter names, e.g. "*.md".
@@ -428,7 +437,7 @@ class FileSystemTools(Toolkit):
         agent: Optional[Agent] = None,
         team: Optional[Team] = None,
     ) -> str:
-        """Search your files for text (case-insensitive substring match).
+        """Search files in this filesystem for text (case-insensitive substring match).
 
         Each result gives the line number of the first match, so you can follow up with
         read_file(path, start_line=..., end_line=...) instead of reading the whole file.
@@ -472,7 +481,7 @@ class FileSystemTools(Toolkit):
         agent: Optional[Agent] = None,
         team: Optional[Team] = None,
     ) -> str:
-        """Check which of these exact lines already exist in your files.
+        """Check which of these exact lines already exist in this filesystem.
 
         Exact whole-line matching: a line counts as found only if some file contains
         it as a complete line. Use this before acting on items so you never repeat

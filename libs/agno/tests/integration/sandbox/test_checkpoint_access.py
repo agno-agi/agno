@@ -138,7 +138,7 @@ async def test_another_agents_run_and_an_unknown_run_are_refused(system):
 
 @pytest.mark.live
 @pytest.mark.skipif(os.environ.get("AGNO_TEST_LIVE_REPOSITORY") != "1", reason="Set AGNO_TEST_LIVE_REPOSITORY=1")
-async def test_repository_checkout_restores_under_workspace_repository(system):
+async def test_a_ready_repository_restores_under_its_name_in_the_workspace(system):
     agent, root = system
     # The checkout is fetched inside the computer, so this computer needs GitHub egress.
     agent.sandbox.network = "isolated"
@@ -153,8 +153,10 @@ async def test_repository_checkout_restores_under_workspace_repository(system):
     pin = pinned.metadata["sandbox"]["repository"]
     async with engineer.aopen_run_checkpoint("pinned") as archive:
         await CheckpointArchive().arestore(archive, root / "pinned")
-    assert (root / "pinned" / "workspace" / "repository" / ".git").is_dir()
-    assert json.loads((root / "pinned" / "native" / "repository.json").read_text()) == pin
+    assert (root / "pinned" / "workspace" / "Hello-World" / ".git").is_dir()
+    (entry,) = json.loads((root / "pinned" / "native" / "repositories.json").read_text())["repositories"]
+    assert {key: entry[key] for key in ("url", "branch", "commit")} == pin
+    assert [item["path"] for item in pinned.metadata["sandbox"]["repositories"]] == ["/workspace/Hello-World"]
     assert effects(root / "pinned") == ["pinned"]
 
 

@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 from slack_bolt.async_app import AsyncApp
 
 from agno.os.interfaces.slack import Slack
-from agno.os.interfaces.slack.ids import ACTION_SUBMIT
+from agno.os.interfaces.slack.ids import ACTION_DISMISS, ACTION_SUBMIT
 from agno.os.interfaces.slack.router import attach_routes
 from agno.run.base import RunStatus
 
@@ -47,8 +47,16 @@ def handlers():
         patch(f"{_ROUTER}.handle_assistant_thread_started", new_callable=AsyncMock) as thread_started,
         patch(f"{_ROUTER}.handle_session_stopped", new_callable=AsyncMock) as stopped,
         patch(f"{_ROUTER}.hitl.handle_submit", new_callable=AsyncMock) as submit,
+        patch(f"{_ROUTER}.handle_dismiss", new_callable=AsyncMock) as dismiss,
     ):
-        yield {"message": message, "home": home, "thread_started": thread_started, "stopped": stopped, "submit": submit}
+        yield {
+            "message": message,
+            "home": home,
+            "thread_started": thread_started,
+            "stopped": stopped,
+            "submit": submit,
+            "dismiss": dismiss,
+        }
 
 
 class TestSignatureAndBody:
@@ -117,6 +125,36 @@ class TestSignatureAndBody:
                 },
             )
         assert response.status_code == 200
+
+
+def test_signed_mention_and_plain_reply_reach_the_same_session():
+    from slack_sdk.web.async_client import AsyncWebClient
+
+    root = make_event_body(event_type="app_mention", channel_type="channel", text=f"<@{BOT_USER_ID}> what's open?")
+    root_ts = root["event"]["ts"]
+    reply = make_event_body(event_id="Ev2", thread_ts=root_ts, ts="1700000001.0", channel_type="channel")
+    # A thread this process saw no mention in, opened by the bot's own post
+    other = make_event_body(event_id="Ev3", thread_ts="1600000000.0", ts="1700000002.0", channel_type="channel")
+    with (
+        patch.object(AsyncWebClient, "conversations_replies", new_callable=AsyncMock) as replies,
+        patch.object(AsyncWebClient, "users_info", new_callable=AsyncMock, return_value={"user": {}}),
+        patch.object(AsyncWebClient, "conversations_info", new_callable=AsyncMock, return_value={"channel": {}}),
+        patch("agno.os.interfaces.slack.handlers.executor.run_event", new_callable=AsyncMock) as run,
+        TestClient(build_app(make_agent_mock(), reply_to_thread_after_mention=True)) as client,
+    ):
+        replies.return_value = {"messages": [{"ts": "1600000000.0", "user": BOT_USER_ID, "text": "Summary is ready."}]}
+        assert make_signed_request(client, root).status_code == 200
+        wait_until(lambda: run.await_count == 1)
+        assert make_signed_request(client, reply).status_code == 200
+        wait_until(lambda: run.await_count == 2)
+        replies.assert_not_awaited()
+        assert make_signed_request(client, other).status_code == 200
+        wait_until(lambda: run.await_count == 3)
+    opener, followup, under_own_post = [call.args[0] for call in run.await_args_list]
+    assert opener.session_id == followup.session_id
+    assert opener.run_id != followup.run_id
+    assert under_own_post.thread_ts == "1600000000.0"
+    replies.assert_awaited_once_with(channel="C123", ts="1600000000.0", limit=200)
 
 
 class TestEventRetryDedupe:
@@ -216,6 +254,13 @@ class TestListeners:
             wait_until(lambda: handlers["submit"].called)
         assert response.status_code == 200
         assert handlers["submit"].call_args.args[0]["actions"][0]["action_id"] == ACTION_SUBMIT
+
+    def test_dismiss_action_is_acked_and_handed_off(self, handlers):
+        with TestClient(build_app(make_agent_mock())) as client:
+            response = make_signed_request(client, make_action_body(ACTION_DISMISS), path="/interactions")
+            wait_until(lambda: handlers["dismiss"].called)
+        assert response.status_code == 200
+        assert handlers["dismiss"].call_args.args[0]["actions"][0]["action_id"] == ACTION_DISMISS
 
     @pytest.mark.parametrize(
         "body",

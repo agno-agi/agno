@@ -150,4 +150,7 @@ def get_paused_content(run_output: RunOutput) -> str:
             paused_content = "I have tools to execute, but I need user input."
         elif external_execution_required:
             paused_content = "I have tools to execute, but it needs external execution."
+        elif tool.requires_url_action and tool.confirmed is None:
+            # A tool asked the user to open a link (MCP URL elicitation)
+            paused_content = "I have tools to execute, but I need you to open a link."
     return paused_content

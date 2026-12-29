@@ -289,21 +289,47 @@ async def test_a_virtualenv_in_the_workspace_checkpoints_and_runs_on_new_compute
     assert links and not any(os.readlink(path).startswith("/") for path in links)
 
 
-async def test_files_that_cannot_be_checkpointed_end_the_turn_and_release_the_session(system, monkeypatch):
+async def test_a_turn_whose_files_cannot_be_saved_keeps_its_answer_and_says_what_was_not_saved(system, monkeypatch):
     coordinator, spec, root = system
     assert (await run(coordinator, spec)).status == RunStatus.completed
     before = (await binding(coordinator))["record"]
     before_result(coordinator, monkeypatch, ["mkfifo", "/workspace/pipe"])
-    failed = await run(coordinator, spec, "second")
-    assert failed.status == RunStatus.error and "workspace/pipe" in failed.content
-    assert failed.metadata["retryable"] is False
+    unsaved = await run(coordinator, spec, "second")
+    # The turn completed: its own answer is the run's content, and the note under it names what happened.
+    assert unsaved.status == RunStatus.completed
+    assert unsaved.content.startswith("second\n\nThis turn's files were not saved: ")
+    assert "workspace/pipe" in unsaved.content
+    assert "starts from the files, and the agent's memory of the work, as they were before this turn" in unsaved.content
+    assert unsaved.metadata["sandbox"]["workspace_rolled_back"] is True
+    assert unsaved.metadata["sandbox"]["unsaved"] in unsaved.content and "checkpoint" not in unsaved.metadata["sandbox"]
     after = (await binding(coordinator))["record"]
     assert after["phase"] == "idle" and after["computer"] is None
     assert after["checkpoint"] == before["checkpoint"]
     monkeypatch.undo()
-    assert (await run(coordinator, spec, "second")).status == RunStatus.error
+    # The stored outcome stands, and the session goes on from the save before that turn.
+    assert (await run(coordinator, spec, "second")).content == unsaved.content
     assert (await run(coordinator, spec, "third")).status == RunStatus.completed
     assert await recovered_effects(coordinator, root) == ["first", "third"]
+
+
+async def test_a_first_turn_too_big_to_save_keeps_its_answer_and_names_the_limit(system, monkeypatch):
+    from agno.sandbox.checkpoint import CheckpointArchive, CheckpointLimits
+
+    coordinator, spec, root = system
+    monkeypatch.setattr(coordinator.transfer, "archive", CheckpointArchive(CheckpointLimits(max_bytes=1024 * 1024)))
+    before_result(coordinator, monkeypatch, ["dd", "if=/dev/urandom", "of=/workspace/big.bin", "bs=1M", "count=3"])
+    unsaved = await run(coordinator, spec)
+    assert unsaved.status == RunStatus.completed
+    assert unsaved.content == (
+        "first\n\nThis turn's files were not saved: the sandbox's files are over the limit of 1 MiB that can be "
+        "saved. The next message in this conversation starts from a new sandbox: this was the conversation's "
+        "first turn. Anything already pushed or sent elsewhere is unaffected."
+    )
+    record = (await binding(coordinator))["record"]
+    assert record["phase"] == "idle" and record["checkpoint"] is None
+    monkeypatch.undo()
+    assert (await run(coordinator, spec, "second")).status == RunStatus.completed
+    assert await recovered_effects(coordinator, root) == ["second"]
 
 
 async def test_restore_manifest_mismatch_is_rejected_before_execution(system, monkeypatch):
@@ -1630,22 +1656,21 @@ async def test_cancelling_a_running_attachment_turn_discards_its_files_and_keeps
     assert not list((await restored_workspace(coordinator, root)).glob(".agno/uploads/*"))
 
 
-async def test_repository_preparation_failure_is_retryable(system):
+async def test_a_listed_repository_that_cannot_be_cloned_does_not_fail_the_turn(system):
     coordinator, spec, _ = system
-    # This computer has no network: Git fails before the fixture can run.
-    output = await run(
-        coordinator, spec, config={"repository": {"url": "https://github.com/example/application", "branch": "main"}}
-    )
-    assert output.status == RunStatus.error
-    assert output.metadata["retryable"] is True
-    assert "Repository preparation failed" in output.content
+    # This computer has no network, so the clone fails. The turn runs all the same.
+    listed = {"url": "https://github.com/example/application", "branch": "main"}
+    output = await run(coordinator, spec, config={"repository": listed})
+    assert output.status == RunStatus.completed, output.content
+    assert [item["url"] for item in output.metadata["sandbox"]["repositories_not_cloned"]] == [listed["url"]]
+    assert "repository" not in output.metadata["sandbox"] and "repositories" not in output.metadata["sandbox"]
     record = (await binding(coordinator))["record"]
-    assert not record.get("checkpoint") and not record.get("native")
+    assert record.get("checkpoint")
 
 
 @pytest.mark.live
 @pytest.mark.skipif(os.environ.get("AGNO_TEST_LIVE_REPOSITORY") != "1", reason="Set AGNO_TEST_LIVE_REPOSITORY=1")
-async def test_live_repository_pin_warm_resume_and_replacement(system):
+async def test_live_ready_repository_warm_resume_and_replacement(system):
     coordinator, spec, tmp_path = system
     coordinator.provider.network = "isolated"
     coordinator.warm_computer_seconds = 300
@@ -1653,10 +1678,11 @@ async def test_live_repository_pin_warm_resume_and_replacement(system):
     first = await run(coordinator, spec, config=config)
     assert first.status == RunStatus.completed, first.content
     pin = first.metadata["sandbox"]["repository"]
+    assert [item["path"] for item in first.metadata["sandbox"]["repositories"]] == ["/workspace/Hello-World"]
     handle = handles_of(coordinator)[-1]
     await coordinator.provider.aresume(handle)
     edited = await coordinator.provider.aexec(
-        handle, ["sh", "-c", "printf 'engineer edit' > /workspace/repository/extra.txt"]
+        handle, ["sh", "-c", "printf 'agent edit' > /workspace/Hello-World/extra.txt"]
     )
     assert edited.exit_code == 0
     second = await run(coordinator, spec, "second", config=config)
@@ -1670,15 +1696,16 @@ async def test_live_repository_pin_warm_resume_and_replacement(system):
     assert third.metadata["sandbox"]["repository"] == pin
     restored = tmp_path / "repository-checkpoint"
     await coordinator.transfer.store.arestore(CheckpointRef(**third.metadata["sandbox"]["checkpoint"]), restored)
-    assert json.loads((restored / "native/repository.json").read_text()) == pin
-    assert (restored / "workspace/repository/extra.txt").read_text() == "engineer edit"
-    mismatch = await run(
-        coordinator, spec, "mismatch", config={"repository": {**config["repository"], "branch": "other"}}
-    )
-    assert mismatch.status == RunStatus.error and "pinned source" in mismatch.content
-    assert mismatch.metadata["retryable"] is False
-    missing = await run(coordinator, spec, "missing", config={})
-    assert missing.status == RunStatus.error and "agent.repository" in missing.content
+    (entry,) = json.loads((restored / "native/repositories.json").read_text())["repositories"]
+    assert {key: entry[key] for key in ("url", "branch", "commit")} == pin
+    assert (restored / "workspace/Hello-World/extra.txt").read_text() == "agent edit"
+    # The session keeps what it was given: another branch, or no repository at all, changes nothing in it.
+    other = await run(coordinator, spec, "other", config={"repository": {**config["repository"], "branch": "other"}})
+    assert other.status == RunStatus.completed, other.content
+    assert other.metadata["sandbox"]["repository"] == pin
+    none = await run(coordinator, spec, "none", config={})
+    assert none.status == RunStatus.completed, none.content
+    assert [item["path"] for item in none.metadata["sandbox"]["repositories"]] == ["/workspace/Hello-World"]
 
 
 async def test_inbound_metadata_persists_without_overriding_runtime_status(system):
@@ -1700,35 +1727,3 @@ async def test_inbound_metadata_persists_without_overriding_runtime_status(syste
     assert failed.metadata["trace_id"] == "request-trace"
     assert failed.metadata["retryable"] is False
     assert "repository" not in failed.metadata["sandbox"]
-
-
-@pytest.mark.live
-@pytest.mark.skipif(os.environ.get("AGNO_TEST_LIVE_REPOSITORY") != "1", reason="Set AGNO_TEST_LIVE_REPOSITORY=1")
-@pytest.mark.parametrize("lost", ["native", "marker", "checkout"])
-async def test_repository_state_loss_retries_from_committed_checkpoint(system, lost):
-    coordinator, spec, root = system
-    coordinator.provider.network = "isolated"
-    coordinator.warm_computer_seconds = 300
-    config = {"repository": {"url": "https://github.com/octocat/Hello-World", "branch": "master"}}
-    first = await run(coordinator, spec, config=config)
-    assert first.status == RunStatus.completed, first.content
-    pin = first.metadata["sandbox"]["repository"]
-    checkpoint = first.metadata["sandbox"]["checkpoint"]
-    handle = handles_of(coordinator)[-1]
-    await coordinator.provider.aresume(handle)
-    path = {
-        "native": "/runtime/native",
-        "marker": "/runtime/native/repository.json",
-        "checkout": "/workspace/repository",
-    }[lost]
-    removed = await coordinator.provider.aexec(handle, ["rm", "-rf", path])
-    assert removed.exit_code == 0
-    failed = await run(coordinator, spec, "lost-state", config=config)
-    assert failed.status == RunStatus.error, failed.content
-    assert failed.metadata["retryable"] is True
-    assert "Repository checkpoint is missing" in failed.content
-    assert (await binding(coordinator))["record"]["checkpoint"] == checkpoint
-    recovered = await run(coordinator, spec, "retry", config=config)
-    assert recovered.status == RunStatus.completed, recovered.content
-    assert recovered.metadata["sandbox"]["repository"] == pin
-    assert await recovered_effects(coordinator, root) == ["first", "retry"]

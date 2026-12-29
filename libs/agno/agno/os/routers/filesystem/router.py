@@ -720,9 +720,6 @@ async def _get_global_files(
 async def _set_counts(entry: FileSystemNamespace, filesystem: FileSystem, request: Request) -> None:
     """Count the files and folders the caller can read. A filesystem that cannot be read is left uncounted."""
     try:
-        if isinstance(filesystem.backend, CompanyPageBackend):
-            # Notes that wait to be moved are not counted as none.
-            await filesystem.backend.arequire_notes()
         rows: list[Any] = []
         for view in await _apartition_views(filesystem, request, None):
             rows.extend(await view.alist())

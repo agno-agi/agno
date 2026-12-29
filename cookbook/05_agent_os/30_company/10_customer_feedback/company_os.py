@@ -63,7 +63,7 @@ feedback = Goal(
         Routine(
             # No executor is named, so the Routine runs on Mini Agent.
             name="review-feedback",
-            cron_expr="0 9 * * *",
+            cron="0 9 * * *",
             timezone="UTC",
             instructions=(
                 "Read the Goal's Sources and existing Projects and Tasks. "
@@ -88,7 +88,7 @@ agent_os = AgentOS(
     db=db,
     agents=[feedback_analyst],
     manager=OSManager(model=model, root=example_dir, access_docs=False),
-    company=CompanyConfig(model=model, goals=[feedback], cron_expr="* * * * *"),
+    company=CompanyConfig(model=model, goals=[feedback], cron="* * * * *"),
     queue=QueueConfig(durable=True),
     scheduler=True,
     scheduler_base_url=f"http://127.0.0.1:{port}",

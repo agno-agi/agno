@@ -8,7 +8,7 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 
-from agno.db.schemas.service_accounts import ServiceAccount
+from agno.db.schemas.service_accounts import ServiceAccount, ServiceAccountType
 from agno.os.middleware.user_scope import get_scoped_user_id
 from agno.os.routers.service_accounts.schema import (
     ServiceAccountCreate,
@@ -218,6 +218,9 @@ def get_service_accounts_router(os_db: Any, settings: Any) -> APIRouter:
         _: bool = Depends(auth_dependency),
     ) -> ServiceAccountCreateResponse:
         """Mint a service account token. The plaintext token is returned exactly once."""
+        declared = getattr(getattr(request.app.state, "role_store", None), "service_accounts", {})
+        if body.name in declared:
+            raise HTTPException(409, f"Service account {body.name!r} is managed by the deployment")
         requested_scopes = body.scope_strings()
         scopes = requested_scopes if requested_scopes is not None else list(DEFAULT_SERVICE_ACCOUNT_SCOPES)
         await _validate_requested_scopes(request, body, scopes)
@@ -264,10 +267,29 @@ def get_service_accounts_router(os_db: Any, settings: Any) -> APIRouter:
         metadata = ServiceAccountResponse.from_dict(account.to_dict())
         return ServiceAccountCreateResponse(**metadata.model_dump(), token=plaintext_token)
 
+    def _credentials(request: Request) -> Any:
+        return getattr(getattr(request.app.state, "service_account_verifier", None), "_credentials", None)
+
+    def _metadata(request: Request, row: dict) -> ServiceAccountResponse:
+        item = ServiceAccountResponse.from_dict(row)
+        store = getattr(request.app.state, "role_store", None)
+        if store is None or row.get("managed_by"):
+            return item
+        account = store.service_accounts.get(item.name)
+        if account and account._id == item.id:
+            account_type = (
+                ServiceAccountType.SCHEDULER
+                if account == store.scheduler_service_account
+                else ServiceAccountType.DECLARED
+            )
+            item.managed_by = account_type.managed_by
+            item.role = account.role.id
+        return item
+
     @router.get("/service-accounts", response_model=PaginatedResponse[ServiceAccountResponse])
     async def list_service_accounts(
         request: Request,
-        include_revoked: bool = Query(True),
+        include_revoked: bool = Query(True, description="Include revoked and retired accounts."),
         limit: int = Query(20, ge=1, le=100),
         page: int = Query(1, ge=1),
         sort_by: str = Query("created_at"),
@@ -275,8 +297,7 @@ def get_service_accounts_router(os_db: Any, settings: Any) -> APIRouter:
         _: bool = Depends(auth_dependency),
     ) -> PaginatedResponse[ServiceAccountResponse]:
         """List service accounts. Returns metadata and display prefixes only - never hashes or plaintext."""
-        accounts, total_count = await _db_call(
-            "get_service_accounts",
+        params = dict(
             include_revoked=include_revoked,
             limit=limit,
             page=page,
@@ -284,9 +305,15 @@ def get_service_accounts_router(os_db: Any, settings: Any) -> APIRouter:
             sort_order=sort_order,
             user_id=get_scoped_user_id(request),
         )
+        credentials = _credentials(request)
+        if credentials is None:
+            accounts, total_count = await _db_call("get_service_accounts", **params)
+        else:
+            accounts, total_count = await credentials._account_metadata(**params)
+        items = [_metadata(request, row) for row in accounts]
         total_pages = (total_count + limit - 1) // limit if total_count > 0 else 0
         return PaginatedResponse(
-            data=[ServiceAccountResponse.from_dict(account) for account in accounts],
+            data=items,
             meta=PaginationInfo(
                 page=page,
                 limit=limit,
@@ -310,8 +337,22 @@ def get_service_accounts_router(os_db: Any, settings: Any) -> APIRouter:
         existing = await _db_call("get_service_account", service_account_id, user_id=scoped_user_id)
         if existing is None:
             raise HTTPException(status_code=404, detail=f"Service account '{service_account_id}' not found")
-        # The scoped read also returns unowned workspace-level accounts, which no single caller may revoke.
-        if scoped_user_id is not None and existing.get("user_id") is None:
+        store = getattr(request.app.state, "role_store", None)
+        declared = getattr(store, "service_accounts", {}).get(existing["name"])
+        if existing.get("managed_by") or (declared is not None and declared._id == service_account_id):
+            from agno.os.authz.admin_router import _make_require_admin
+
+            actor = await _make_require_admin(store)(request)
+            if existing.get("managed_by"):
+                from agno.os.routers.service_accounts.tokens import _store
+
+                credentials = _store(request)
+                try:
+                    await credentials._revoke_account(service_account_id, actor)
+                except LookupError:
+                    raise HTTPException(404, "Service account not found") from None
+                return None
+        elif scoped_user_id is not None and existing.get("user_id") is None:
             raise HTTPException(status_code=403, detail="Cannot revoke a workspace-level service account")
         if existing.get("revoked_at") is None:
             updated = await _db_call("update_service_account", service_account_id, revoked_at=int(time.time()))
@@ -325,5 +366,25 @@ def get_service_accounts_router(os_db: Any, settings: Any) -> APIRouter:
         if verifier is not None and token_hash:
             verifier.invalidate(token_hash)
         return None
+
+    from agno.os.routers.service_accounts.tokens import _credential_router
+
+    router.include_router(_credential_router())
+
+    @router.get("/service-accounts/{service_account_id}", response_model=ServiceAccountResponse)
+    async def get_service_account(
+        service_account_id: str, request: Request, _: bool = Depends(auth_dependency)
+    ) -> ServiceAccountResponse:
+        """Return account metadata, including its current role."""
+        credentials = _credentials(request)
+        user_id = get_scoped_user_id(request)
+        if credentials is None:
+            row = await _db_call("get_service_account", service_account_id, user_id=user_id)
+        else:
+            rows, _ = await credentials._account_metadata(account_id=service_account_id, user_id=user_id)
+            row = rows[0] if rows else None
+        if not row:
+            raise HTTPException(404, "Service account not found")
+        return _metadata(request, row)
 
     return router

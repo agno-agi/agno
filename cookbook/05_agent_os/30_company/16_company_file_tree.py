@@ -2,21 +2,29 @@
 
 Super Agent and Mini Agent share one tree:
 
-    wiki/                   agreed direction; a person confirms each change
-    goals/<goal-id>/  brief.md (confirmed), status.md and what agents found
+    wiki/                   the company's rules, in rules.md; a person confirms each change
+    goals/<goal-id>/        status.md and what agents found
     tasks/<task-id>/        what one Task was given and what it produced
-    notes/                  Super Agent's own notes
 
 Every folder is stored in the Company file system: one store in the Company
-database, with each file at its path in the tree. notes/ is shared by everyone who
-talks to Super Agent, including when user isolation is on.
+database, with each file at its path in the tree. Nothing in it is isolated by user.
 
-This script makes the tool calls Super Agent would make in a chat: it saves a company
-page, writes a Goal page, a note and a Task file, reads the Task file and the note
-back through the API, and then prints what a Task's input holds: the brief and the
-evidence for every executor, and a page only once it is attached to the Task. In a chat,
-save_company_page pauses until the person confirms the page and the change; here the
-script is that person.
+A new company starts with one page, wiki/rules.md, with nothing in it. It holds the
+company's rules, and its text is part of Super Agent's instructions on every run, so
+Super Agent follows the rules without reading a page.
+No page is created with a Goal: a folder holds what was written in it. A Goal's
+objective is a field of the Goal, not a file.
+
+Super Agent's notes are not in this tree. They are a FileSystem given as
+OSManager(notes=...): see 29_manager/manager_with_resources.py.
+
+This script makes the tool calls Super Agent would make in a chat: it saves the first
+rule and adds a second, prints the rules as Super Agent's instructions hold them, changes a
+Goal's objective, writes a Goal page and a Task file, reads the Task file back through
+the API, and then prints what a Task's input holds: the brief and the evidence for every
+executor, and a page only once it is attached to the Task. In a chat, save_company_page
+and update_goal_objective pause until the person confirms the change; here the script
+is that person.
 
 Prerequisites: Install agno, sqlalchemy, openai and fastapi.
 Run: .venvs/demo/bin/python cookbook/05_agent_os/30_company/16_company_file_tree.py
@@ -32,6 +40,7 @@ from agno.company.execution import _task_input
 from agno.db.sqlite import SqliteDb
 from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS, CompanyConfig, OSManager
+from agno.os.manager.company_rules import CompanyRules
 from agno.registry._reserved import MINI_AGENT_ID
 from agno.run import RunContext
 from fastapi.testclient import TestClient
@@ -46,6 +55,9 @@ if __name__ == "__main__":
             company=CompanyConfig(model=model, name="Acme"),
             telemetry=False,
         )
+        # Starting AgentOS gives a new company its rules page, with nothing in it.
+        with TestClient(agent_os.get_app()):
+            pass
         super_agent = agent_os.manager
         assert super_agent is not None
         files = next(
@@ -53,8 +65,15 @@ if __name__ == "__main__":
             for tool in super_agent.tools
             if getattr(tool, "name", None) == "company_files"
         )
-        # Agreed direction is the person's to confirm; every other write does not pause.
+        company = next(
+            tool
+            for tool in super_agent.tools
+            if getattr(tool, "name", None) == "company"
+        )
+        # The wiki and a Goal's objective are the person's to confirm; every other
+        # write does not pause.
         assert files.functions["save_company_page"].requires_confirmation
+        assert company.functions["update_goal_objective"].requires_confirmation
         assert not files.functions["write_company_file"].requires_confirmation
 
         manager = CompanyManager(db)
@@ -75,42 +94,78 @@ if __name__ == "__main__":
             function = getattr(files, tool)
             return json.loads(function(**arguments, _agno_run_context=context))
 
-        # Chat step: "Our priority this quarter is the 3.2 release. Save that."
-        # A new page is created at version 0, when there is something to put in it.
+        # An empty rules page means the company has no rules: the instructions say nothing of rules.
+        rules = call("read_company_file", path="wiki/rules.md")
+        assert (rules["content"], rules["version"]) == ("", 1)
+        assert CompanyRules(db).read(context) is None
+        # Chat step: "Remember that every release needs a changelog entry."
+        # The first rule is the whole page.
         call(
             "save_company_page",
-            path="wiki/priorities.md",
-            expected_version=0,
-            new_text="# Priorities\n\n1. Ship the 3.2 release.",
+            path="wiki/rules.md",
+            expected_version=rules["version"],
+            new_text="- Every release needs a changelog entry.",
         )
-        # Chat step: "The docs are for Python developers. Put that in the Goal brief."
-        brief = call("read_company_file", path=goal_folder + "/brief.md")
+        # Chat step: "And the 3.2 release comes before other work."
+        # A change names the version the person saw, and is added at the end of the page.
+        rules = call("read_company_file", path="wiki/rules.md")
         call(
             "save_company_page",
-            path=goal_folder + "/brief.md",
-            expected_version=brief["version"],
-            new_text="The docs are written for Python developers.",
+            path="wiki/rules.md",
+            expected_version=rules["version"],
+            new_text="- The 3.2 release comes before other work.",
         )
-        # A save names the version the person saw. A page that changed since is refused.
+        # The rules are part of Super Agent's instructions on every run, each line marked.
+        print("In Super Agent's instructions:")
+        print(CompanyRules(db).read(context))
+        # A page that changed since the version the person saw is refused.
         try:
             call(
                 "save_company_page",
-                path=goal_folder + "/brief.md",
-                expected_version=brief["version"],
+                path="wiki/rules.md",
+                expected_version=rules["version"],
                 new_text="A change against the old version.",
             )
         except ValueError as exc:
             assert "changed since the person saw it" in str(exc)
             print("Stale save refused")
         else:
-            raise AssertionError("A stale save replaced the brief")
-        # Agreed direction never changes through the plain write tool.
+            raise AssertionError("A stale save replaced the page")
+        # Chat step: "The docs are for Python developers. Make that the Goal's objective."
+        # The objective is on the Goal's record, and no file is written for it. The call names the
+        # objective that was read, so the person confirms a change from one text to another, and an
+        # objective that changed in the meantime is not overwritten.
+        read = manager.get(goal["id"])["objective"]
+        changed = json.loads(
+            company.update_goal_objective(
+                goal_id=goal["id"],
+                current_objective=read,
+                new_objective="Help Python developers ship with the SDK.",
+                _agno_run_context=context,
+            )
+        )
+        try:
+            company.update_goal_objective(
+                goal_id=goal["id"],
+                current_objective=read,
+                new_objective="A change against the objective read earlier.",
+                _agno_run_context=context,
+            )
+        except ValueError as exc:
+            assert "changed after it was read" in str(exc)
+            print("Stale objective change refused")
+        else:
+            raise AssertionError("A stale change replaced the objective")
+        assert changed["objective"] == manager.get(goal["id"])["objective"]
+        assert call("list_company_files", folder=goal_folder)["files"] == []
+        print("Goal objective:", changed["objective"])
+        # The wiki never changes through the plain write tool.
         try:
             call(
                 "write_company_file",
-                path="wiki/priorities.md",
+                path="wiki/rules.md",
                 content="Replaced without the person",
-                expected_version=1,
+                expected_version=3,
             )
         except PermissionError:
             print("Unconfirmed wiki write refused")
@@ -130,36 +185,26 @@ if __name__ == "__main__":
             path=task_folder + "/changes.md",
             content="- Sessions load faster\n- New file tree\n",
         )
-        # Super Agent's own notes need no confirmation and no Company permission.
-        call(
-            "write_company_file",
-            path="notes/follow-ups.md",
-            content="Ask about the docs search next week.\n",
-        )
 
         print("Top folders:", call("list_company_files")["folders"])
         print("Goals:", call("list_company_files", folder="goals")["folders"])
-        for folder in ("wiki", goal_folder, task_folder, "notes"):
+        for folder in ("wiki", goal_folder, task_folder):
             listed = call("list_company_files", folder=folder)["files"]
             print(folder + ":", [row["path"].split("/")[-1] for row in listed])
         found = call("search_company_files", query="install page")["matches"]
         assert [match["path"] for match in found] == [goal_folder + "/research.md"]
 
-        # A person reads a Task's files and the notes through the API, as the Company
-        # pages do. With authorization on, a Task's files ask for tasks:read and
-        # wiki:read, and the notes for wiki:read. Each path is inside its folder.
+        # A person reads a Task's files through the API, as the Company pages do. With
+        # authorization on, they ask for tasks:read and wiki:read. Each path is inside
+        # the Task's folder.
         client = TestClient(agent_os.get_app())
         task_files = client.get("/company/tasks/" + task["id"] + "/files").json()
         print("Task files over the API:", [row["path"] for row in task_files["data"]])
         page = client.get("/company/tasks/" + task["id"] + "/files/changes.md").json()
         assert page["content"].startswith("- Sessions load faster")
-        notes = client.get("/company/notes").json()
-        print("Notes over the API:", [row["path"] for row in notes["data"]])
-        note = client.get("/company/notes/follow-ups.md").json()
-        assert note["content"] == "Ask about the docs search next week.\n"
 
         # The File System page shows the same tree as one file system: namespace
-        # company, with the four folders under it. With authorization on,
+        # company, with the three folders under it. With authorization on,
         # filesystem:read and wiki:read read it, and tasks/ needs tasks:read too.
         listed = client.get("/filesystem/namespaces").json()["namespaces"]
         company = next(entry for entry in listed if entry["company"])
@@ -170,12 +215,7 @@ if __name__ == "__main__":
             "/filesystem/entries", params={"filesystem_id": company["id"]}
         ).json()
         print("Under it:", [entry["path"] + "/" for entry in top["entries"]])
-        assert [entry["path"] for entry in top["entries"]] == [
-            "goals",
-            "notes",
-            "tasks",
-            "wiki",
-        ]
+        assert [entry["path"] for entry in top["entries"]] == ["goals", "tasks", "wiki"]
         shown = client.get(
             "/filesystem/content",
             params={
@@ -198,7 +238,7 @@ if __name__ == "__main__":
         # A page reaches a run only when it is attached to the Task. It is read when the run starts.
         attached = manager.change_task_context(
             task["id"],
-            add=[{"kind": "wiki", "ref": "wiki/priorities.md"}],
+            add=[{"kind": "wiki", "ref": "wiki/rules.md"}],
             user_id="alice",
         )
         payload = json.loads(asyncio.run(_task_input(manager, attached)))
@@ -206,14 +246,11 @@ if __name__ == "__main__":
         print(
             "With the page attached:", [(item["ref"], item["sent"]) for item in items]
         )
-        assert [item["ref"] for item in items] == ["wiki/priorities.md"]
+        assert [item["ref"] for item in items] == ["wiki/rules.md"]
         text = json.dumps(payload)
-        assert "3.2 release" in text and "Python developers" not in text
+        assert "3.2 release" in text and "changelog entry" in text
+        assert "Python developers" not in text
         assert "most exits" not in text and "Sessions load faster" not in text
-        assert "docs search" not in text
-
-        call("delete_company_file", path="notes/follow-ups.md")
-        assert call("list_company_files", folder="notes")["files"] == []
         db.close()
         print("Company file tree example passed")
         print("No model call was made")

@@ -93,7 +93,7 @@ claude_reviewer = ClaudeAgent(
     model=CLAUDE_MODEL,
     db=db,
     sandbox=sandbox("merge-ready-claude-reviewer"),
-    repository=repository,
+    repositories=[repository],
     permission_mode="bypassPermissions",
 )
 codex_reviewer = CodexAgent(
@@ -102,7 +102,7 @@ codex_reviewer = CodexAgent(
     model=CODEX_MODEL,
     db=db,
     sandbox=sandbox("merge-ready-codex-reviewer"),
-    repository=repository,
+    repositories=[repository],
     sandbox_mode="full-access",
     approval_policy="never",
 )
@@ -113,7 +113,7 @@ fixer = ClaudeAgent(
     model=CLAUDE_MODEL,
     db=db,
     sandbox=sandbox("merge-ready-fixer"),
-    repository=repository,
+    repositories=[repository],
     permission_mode="bypassPermissions",
 )
 

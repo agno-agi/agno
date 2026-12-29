@@ -5,8 +5,9 @@ from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Sequence, 
 
 from slack_sdk.errors import SlackApiError
 
-from agno.os.interfaces.slack.helpers import send_slack_message_async, slack_error_code
-from agno.utils.log import log_error
+from agno.company.slack_source import slack_message_text
+from agno.os.interfaces.slack.helpers import escape_slack_text, send_slack_message_async, slack_error_code
+from agno.utils.log import log_error, log_warning
 
 if TYPE_CHECKING:
     from agno.os.interfaces.slack.context import EventContext, SlackContext
@@ -17,6 +18,8 @@ _STREAM_CHAR_BUDGET = 11_500
 _STREAM_CARD_LIMIT = 45
 # Slack closes a stream 10 minutes after startStream, so a new message takes over at 9
 _STREAM_ROTATE_SECONDS = 540.0
+# chat.update refuses longer text with msg_too_long
+_UPDATE_TEXT_LIMIT = 4_000
 
 _CONTINUED_PREFIX = "_(continued)_\n"
 # A code block cut by a rotation closes in the old message and reopens in the new one
@@ -81,6 +84,14 @@ class SlackStream:
         return self._ts is not None or self._posted
 
     @property
+    def delivered(self) -> bool:
+        return self.ended or self._posted
+
+    @property
+    def user_stopped(self) -> bool:
+        return self._user_stopped
+
+    @property
     def closed(self) -> bool:
         return self._closed
 
@@ -99,8 +110,12 @@ class SlackStream:
         markdown_text: Optional[str] = None,
         chunks: Optional[Sequence[Mapping[str, Any]]] = None,
         session_status: Optional[str] = None,
+        metadata: Optional[Dict[str, Any]] = None,
     ) -> None:
-        """End the reply. Safe to call more than once and on a stream Slack already ended."""
+        """End the reply. Safe to call more than once and on a stream Slack already ended.
+
+        ``metadata`` is Slack message metadata for the reply's last message.
+        """
         async with self._lock:
             if self._closed:
                 return
@@ -123,9 +138,9 @@ class SlackStream:
                     await self._send("", closing)
                     closing = None
                 if self._fallback:
-                    await self._post_fallback()
+                    await self._post_fallback(metadata)
                 if self._ts is not None:
-                    self.ended = await self._close_message(self._ts, closing, session_status)
+                    self.ended = await self._close_message(self._ts, closing, session_status, metadata)
             except StreamStopped:
                 pass
             finally:
@@ -287,7 +302,7 @@ class SlackStream:
         self._carried = len(carried or [])
         await self._call(prefix, carried or None)
 
-    async def _post_fallback(self) -> None:
+    async def _post_fallback(self, metadata: Optional[Dict[str, Any]] = None) -> None:
         text, self._text = self._text, ""
         self._chars = 0
         if not text.strip():
@@ -300,6 +315,7 @@ class SlackStream:
             unfurl_links=self._ctx.unfurl_links,
             unfurl_media=self._ctx.unfurl_media,
             mrkdwn=self._ctx.markdown,
+            metadata=metadata,
         )
         self._posted = True
 
@@ -308,21 +324,30 @@ class SlackStream:
         return sum(line.startswith("```") for line in self._text.split("\n")) % 2 == 1
 
     async def _close_message(
-        self, ts: str, chunks: Optional[List[Dict[str, Any]]], session_status: Optional[str]
+        self,
+        ts: str,
+        chunks: Optional[List[Dict[str, Any]]],
+        session_status: Optional[str],
+        metadata: Optional[Dict[str, Any]] = None,
     ) -> bool:
         """Stop a message, falling back to no session status and then to a bare stop; True when it ended here."""
-        attempts = [(chunks, session_status)]
+        attempts = [(chunks, session_status, metadata)]
         if session_status:
-            attempts.append((chunks, None))
+            attempts.append((chunks, None, metadata))
         if chunks:
-            attempts.append((None, None))
+            attempts.append((None, None, metadata))
+        if metadata:
+            attempts.append((None, None, None))
         last_error: Optional[SlackApiError] = None
-        for attempt_chunks, attempt_status in attempts:
+        for attempt_chunks, attempt_status, attempt_metadata in attempts:
             try:
                 kwargs: Dict[str, Any] = {"session_status": attempt_status} if attempt_status else {}
-                await self._client.chat_stopStream(
+                if attempt_metadata:
+                    kwargs["metadata"] = attempt_metadata
+                response = await self._client.chat_stopStream(
                     channel=self._event_context.channel, ts=ts, chunks=attempt_chunks, **kwargs
                 )
+                await self._set_table_fallback(ts, response)
                 return True
             except SlackApiError as e:
                 code = slack_error_code(e)
@@ -335,6 +360,35 @@ class SlackStream:
                 last_error = e
         assert last_error is not None
         raise last_error
+
+    async def _set_table_fallback(self, ts: str, response: Any) -> None:
+        """Keep the rows Slack omits from a streamed message's screen-reader text."""
+        try:
+            blocks = (response.get("message") or {}).get("blocks") or []
+            if not any(block.get("type") == "table" for block in blocks):
+                return
+            # Only round-trip ordinary Markdown output. Progress cards belong to the stream.
+            if any(block.get("type") not in {"header", "rich_text", "table"} for block in blocks):
+                return
+
+            lines = []
+            for block in blocks:
+                if block["type"] == "table":
+                    for row in block["rows"]:
+                        lines.append(", ".join(slack_message_text({"blocks": [cell]}) for cell in row))
+                else:
+                    lines.append(slack_message_text({"blocks": [block]}))
+            # Slack flattens newlines in the fallback when a message also carries blocks.
+            text = escape_slack_text("\n• ".join(lines))
+            if not text.strip() or len(text) > _UPDATE_TEXT_LIMIT:
+                return
+            # Updating text alone removes the rendered blocks. Omit metadata to retain the delivery mark.
+            await self._client.chat_update(
+                channel=self._event_context.channel, ts=ts, blocks=blocks, text=text, parse="none", link_names=False
+            )
+        except Exception as e:
+            # The stop already succeeded. Never redeliver a reply because its fallback could not be set.
+            log_warning(f"Slack table fallback failed: {str(e)}")
 
     async def _expire_after(self, seconds: float) -> None:
         await asyncio.sleep(seconds)

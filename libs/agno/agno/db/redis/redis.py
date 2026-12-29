@@ -3216,6 +3216,8 @@ class RedisDb(BaseDb):
         eval_type: Optional[List[EvalType]] = None,
         deserialize: Optional[bool] = True,
         user_id: Optional[str] = None,
+        status: Optional[str] = None,
+        suite_id: Optional[str] = None,
     ) -> Union[List[EvalRunRecord], Tuple[List[Dict[str, Any]], int]]:
         """Get all eval runs from Redis.
 
@@ -3224,9 +3226,21 @@ class RedisDb(BaseDb):
             page (Optional[int]): The page number to return.
             sort_by (Optional[str]): The field to sort by.
             sort_order (Optional[str]): The order to sort by.
+            agent_id (Optional[str]): The ID of the agent to filter by.
+            team_id (Optional[str]): The ID of the team to filter by.
+            workflow_id (Optional[str]): The ID of the workflow to filter by.
+            model_id (Optional[str]): The ID of the model to filter by.
+            filter_type (Optional[EvalFilterType]): Filter by component type (agent, team, workflow).
+            eval_type (Optional[List[EvalType]]): The type(s) of eval to filter by.
+            deserialize (Optional[bool]): Whether to deserialize the eval runs. Defaults to True.
+            user_id (Optional[str]): If set, only return runs owned by this user.
+            status (Optional[str]): The suite status to filter by (PASS, FAIL, RUNNING, ERROR or CANCELLED).
+            suite_id (Optional[str]): Only runs of this registered suite.
 
         Returns:
-            List[EvalRunRecord]: The list of eval runs.
+            Union[List[EvalRunRecord], Tuple[List[Dict[str, Any]], int]]:
+                - When deserialize=True: List of EvalRunRecord objects
+                - When deserialize=False: List of eval run dictionaries and the total count
 
         Raises:
             Exception: If any error occurs while getting the eval runs.
@@ -3245,6 +3259,10 @@ class RedisDb(BaseDb):
                 if workflow_id is not None and run.get("workflow_id") != workflow_id:
                     continue
                 if model_id is not None and run.get("model_id") != model_id:
+                    continue
+                if suite_id is not None and (run.get("eval_input") or {}).get("suite_id") != suite_id:
+                    continue
+                if status is not None and ((run.get("eval_data") or {}).get("summary") or {}).get("status") != status:
                     continue
                 if user_id is not None and run.get("user_id") != user_id:
                     continue
@@ -3340,6 +3358,26 @@ class RedisDb(BaseDb):
 
         except Exception as e:
             log_error(f"Error setting owner on eval run {eval_run_id}: {str(e)}")
+            raise
+
+    def update_eval_run_data(self, eval_run_id: str, eval_data: Dict[str, Any]) -> None:
+        """Replace the eval_data of an existing eval run.
+
+        Args:
+            eval_run_id (str): The ID of the eval run to update.
+            eval_data (Dict[str, Any]): The eval data to store.
+        """
+        try:
+            eval_run_data = self._get_record("evals", eval_run_id)
+            if eval_run_data is None:
+                return
+
+            eval_run_data["eval_data"] = eval_data
+            eval_run_data["updated_at"] = int(time.time())
+            self._store_record("evals", eval_run_id, eval_run_data)
+
+        except Exception as e:
+            log_error(f"Error updating eval data on eval run {eval_run_id}: {str(e)}")
             raise
 
     # --- Traces ---
@@ -4568,7 +4606,7 @@ class RedisDb(BaseDb):
                 continue
         return False
 
-    def continue_job(self, job_id: str, continue_payload: Dict[str, Any]) -> Dict[str, Any]:
+    def continue_job(self, job_id: str, continue_payload: Dict[str, Any], from_failed: bool = False) -> Dict[str, Any]:
         """Continuation CAS: flip the EXISTING paused ticket back to queued,
         mirroring requeue_job's WATCH/MULTI transition. No new rows, ever -
         id == run_id is load-bearing. Submit-time payload fields are kept;
@@ -4576,6 +4614,10 @@ class RedisDb(BaseDb):
         (never accumulated across pause cycles). Budget grant: max_attempts =
         attempt + 1 - exactly one more execution, regardless of the configured
         retry budget.
+
+        With from_failed, a failed ticket is flipped the same way: the continue
+        of a run whose worker was lost. Like a requeue, it rejoins its session
+        behind every live turn.
 
         Returns {"outcome": "queued" | "attach" | "conflict", "job": row}:
         queued = CAS won; attach = ticket already queued/running (double-click
@@ -4601,14 +4643,21 @@ class RedisDb(BaseDb):
                         pipe.unwatch()
                         return {"outcome": "conflict", "job": None}
                     job = json.loads(raw if isinstance(raw, str) else raw.decode())
-                    if job["status"] in ("completed", "failed", "cancelled"):
+                    flips_failed = from_failed and job["status"] == "failed"
+                    if job["status"] in ("completed", "failed", "cancelled") and not flips_failed:
                         pipe.unwatch()
                         return {"outcome": "conflict", "job": job}
                     if job["status"] in ("queued", "running"):
                         pipe.unwatch()
                         return {"outcome": "attach", "job": job}
+                    if flips_failed and (job.get("payload") or {}).get("serialize_session") is True:
+                        job = self._q_stamp_session_seq(pipe, job)
                     payload = dict(job.get("payload") or {})
-                    payload["continue"] = dict(continue_payload)
+                    payload["continue"] = (
+                        {**continue_payload, "leg_attempt": job["attempt"] + 1}
+                        if flips_failed
+                        else dict(continue_payload)
+                    )
                     job.update(
                         status="queued",
                         payload=payload,
@@ -4627,6 +4676,38 @@ class RedisDb(BaseDb):
             except WatchError:
                 continue  # ticket changed under us; re-evaluate its new status
         raise RuntimeError("continue_job: ticket contention did not settle after 100 attempts")
+
+    def edit_job(self, job_id: str, input: Any) -> Optional[Dict[str, Any]]:
+        """Replace the input of a ticket no worker has claimed (WATCH/MULTI).
+        Returns the updated row, or None when the ticket is missing or no
+        longer editable. A WatchError means the ticket changed under us (a
+        claim or a cancel won): re-evaluate instead of failing."""
+        from redis.exceptions import WatchError
+
+        from agno.db.schemas.jobs import job_is_editable
+
+        job_key = self._q_job_key(job_id)
+        for _ in range(100):
+            now = self._q_server_now()
+            try:
+                with self.redis_client.pipeline() as pipe:
+                    pipe.watch(job_key)
+                    raw = pipe.get(job_key)
+                    if raw is None:
+                        pipe.unwatch()
+                        return None
+                    job = json.loads(raw if isinstance(raw, str) else raw.decode())
+                    if not job_is_editable(job):
+                        pipe.unwatch()
+                        return None
+                    job.update(payload={**(job.get("payload") or {}), "input": input}, updated_at=now)
+                    pipe.multi()
+                    self._q_save_job_in_pipe(pipe, job)
+                    pipe.execute()
+                    return job
+            except WatchError:
+                continue
+        raise RuntimeError("edit_job: ticket contention did not settle after 100 attempts")
 
     def queue_stats(self) -> Dict[str, Any]:
         now = int(time.time())

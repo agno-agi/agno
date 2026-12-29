@@ -23,10 +23,13 @@ if TYPE_CHECKING:
     from agno.fs import FileSystem
 
 from agno.agent.followup import FollowupConfig
+from agno.compaction._setup import set_compaction
 from agno.compression.manager import CompressionManager
 from agno.db.base import AsyncBaseDb
 from agno.memory import MemoryManager
-from agno.models.utils import get_model
+from agno.models.base import Model
+from agno.models.decision.base import DecisionModel
+from agno.models.utils import get_agent_model, get_model
 from agno.session import SessionSummaryManager
 from agno.tools import Toolkit
 from agno.tools.function import Function
@@ -86,6 +89,13 @@ def set_checkpoint(agent: Agent) -> None:
         )
 
 
+def chat_model(agent: Agent) -> Model:
+    """The agent's model on paths that generate text; a decision model never reaches them."""
+    if isinstance(agent.model, DecisionModel):
+        raise ValueError(f"{type(agent.model).__name__} is a decision model and cannot generate text")
+    return cast(Model, agent.model)
+
+
 def set_default_model(agent: Agent) -> None:
     # Use the default Model (OpenAIResponses) if no model is provided
     if agent.model is None:
@@ -106,10 +116,10 @@ def set_memory_manager(agent: Agent) -> None:
         log_warning("Database not provided. Memories will not be stored.")
 
     if agent.memory_manager is None:
-        agent.memory_manager = MemoryManager(model=agent.model, db=agent.db)
+        agent.memory_manager = MemoryManager(model=chat_model(agent), db=agent.db)
     else:
         if agent.memory_manager.model is None:
-            agent.memory_manager.model = agent.model
+            agent.memory_manager.model = chat_model(agent)
         if agent.memory_manager.db is None:
             agent.memory_manager.db = agent.db
 
@@ -147,7 +157,7 @@ def set_learning_machine(agent: Agent) -> None:
     # Handle learning=True: create default LearningMachine
     # Enables user_profile (structured fields) and user_memory (unstructured observations)
     if agent.learning is True:
-        agent._learning = LearningMachine(db=agent.db, model=agent.model, user_profile=True, user_memory=True)
+        agent._learning = LearningMachine(db=agent.db, model=chat_model(agent), user_profile=True, user_memory=True)
         return
 
     # Handle learning=LearningMachine(...): inject dependencies
@@ -155,7 +165,7 @@ def set_learning_machine(agent: Agent) -> None:
         if agent.learning.db is None:
             agent.learning.db = agent.db
         if agent.learning.model is None:
-            agent.learning.model = agent.model
+            agent.learning.model = chat_model(agent)
         if (
             agent.learning.learned_knowledge
             and agent.learning.knowledge is None
@@ -171,11 +181,11 @@ def set_learning_machine(agent: Agent) -> None:
 
 def set_session_summary_manager(agent: Agent) -> None:
     if agent.enable_session_summaries and agent.session_summary_manager is None:
-        agent.session_summary_manager = SessionSummaryManager(model=agent.model)
+        agent.session_summary_manager = SessionSummaryManager(model=chat_model(agent))
 
     if agent.session_summary_manager is not None:
         if agent.session_summary_manager.model is None:
-            agent.session_summary_manager.model = agent.model
+            agent.session_summary_manager.model = chat_model(agent)
 
     if agent.add_session_summary_to_context is None:
         agent.add_session_summary_to_context = (
@@ -186,79 +196,15 @@ def set_session_summary_manager(agent: Agent) -> None:
 def set_compression_manager(agent: Agent) -> None:
     if agent.compress_tool_results and agent.compression_manager is None:
         agent.compression_manager = CompressionManager(
-            model=agent.model,
+            model=chat_model(agent),
         )
 
     if agent.compression_manager is not None and agent.compression_manager.model is None:
-        agent.compression_manager.model = agent.model
+        agent.compression_manager.model = chat_model(agent)
 
     # Check compression flag on the compression manager
     if agent.compression_manager is not None and agent.compression_manager.compress_tool_results:
         agent.compress_tool_results = True
-
-
-def disable_compaction_without_records(agent: Agent) -> None:
-    """Turn compaction off, with a warning, when the db cannot store compaction records.
-
-    A fold lasts only as long as its record: without one, every run starts from the full history
-    and pays for another summary of all of it. Only SqliteDb and PostgresDb store records. Checked
-    when the agent is built, and again at run start for a db assigned afterwards.
-    """
-    if not agent.compaction or agent.db is None:
-        return
-    from agno.compaction.archive import stores_compaction_records
-
-    if not stores_compaction_records(agent.db):
-        log_warning(
-            f"Compaction is only supported with SqliteDb and PostgresDb; {type(agent.db).__name__} cannot "
-            "store compaction records, so compaction is turned off. Use SqliteDb or PostgresDb to enable it."
-        )
-        agent.compaction = None
-
-
-def set_compaction(agent: Agent) -> None:
-    """Resolve ``agent.compaction`` into the Compaction the run uses.
-
-    ``True`` folds only when the provider rejects a request as too long. A proactive threshold
-    is a guess about a number nobody can look up - no provider exposes its context window, and
-    the same model id has different limits across deployments - so 150k is wrong for a 32k
-    model and pointless for a 1M one. The rejection is the one signal that is always right, at
-    the cost of a single failed request before the first fold.
-
-    Pass a ``Compaction`` object to opt into the proactive threshold, which defaults to 150k
-    there because someone configuring it has a size in mind.
-
-    The model defaults to the agent's either way, so a bare ``compaction=True`` is still the
-    cheapest correct configuration.
-    """
-    from agno.compaction.compaction import Compaction
-
-    if agent.compaction is True:
-        agent.compaction = Compaction(compact_at_tokens=None, on_context_overflow=True)
-    elif agent.compaction is False:
-        agent.compaction = None
-
-    disable_compaction_without_records(agent)
-
-    if isinstance(agent.compaction, Compaction) and agent.compaction.model is None:
-        agent.compaction.model = agent.model
-
-    if isinstance(agent.compaction, Compaction):
-        # Compaction folds the history a run replays. Without replayed history a size threshold
-        # has nothing to measure and a fold is never sent. Overflow recovery still acts within a
-        # run, so a bare compaction=True - which has no threshold - is not a mistake here.
-        if not agent.add_history_to_context and agent.compaction.compact_at_tokens is not None:
-            log_warning(
-                "compaction is set but add_history_to_context is False, so no history is replayed: "
-                "compact_at_tokens never fires and a fold is never sent. Set add_history_to_context=True."
-            )
-        # Both put a summary of the same history into the context, so the model reads it twice.
-        if agent.add_session_summary_to_context:
-            log_warning(
-                "compaction and session summaries are both enabled, so the context carries two summaries "
-                "of the same history. Compaction already replaces old turns with its own summary; "
-                "consider add_session_summary_to_context=False."
-            )
 
 
 def set_result_store(agent: Agent) -> None:
@@ -436,8 +382,8 @@ def get_models(agent: Agent) -> None:
     from agno.metrics import ModelType
 
     if agent.model is not None:
-        agent.model = get_model(agent.model)
-        if agent.model is not None:
+        agent.model = get_agent_model(agent.model)
+        if isinstance(agent.model, Model):
             agent.model.model_type = ModelType.MODEL
     if agent.reasoning_model is not None:
         agent.reasoning_model = get_model(agent.reasoning_model)
@@ -452,6 +398,11 @@ def get_models(agent: Agent) -> None:
         if agent.output_model is not None:
             agent.output_model.model_type = ModelType.OUTPUT_MODEL
 
+    if isinstance(agent.model, DecisionModel):
+        from agno.agent._decision import validate_decision_agent
+
+        validate_decision_agent(agent, agent.output_schema, require_schema=False)
+
     # Follow-up slots resolve strings like the siblings but keep the instance's
     # model_type: follow-up metrics are attributed explicitly at the call site, and
     # the same instance may also serve as the main model.
@@ -465,11 +416,11 @@ def get_models(agent: Agent) -> None:
         agent.fallback_config.resolve_models()
 
     if agent.compression_manager is not None and agent.compression_manager.model is None:
-        agent.compression_manager.model = agent.model
+        agent.compression_manager.model = chat_model(agent)
 
     from agno.compaction.compaction import Compaction as _Compaction
 
-    if isinstance(agent.compaction, _Compaction) and agent.compaction.model is None:
+    if isinstance(agent.compaction, _Compaction) and agent.compaction.model is None and isinstance(agent.model, Model):
         agent.compaction.model = agent.model
 
 

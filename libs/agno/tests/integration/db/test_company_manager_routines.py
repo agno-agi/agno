@@ -186,7 +186,7 @@ async def test_chat_declarations_name_mini_agent(db, use_async, mode, tmp_path):
         "create_goal_routine",
         use_async,
         goal_id=goal["id"],
-        **{**declaration(kind, cid).model_dump(exclude={"auto_accept"}), "name": "another-review"},
+        **{**declaration(kind, cid).model_dump(exclude={"auto_accept", "service_account"}), "name": "another-review"},
         _agno_run_context=context(),
     )
     assert second["target_type"] == kind and second["target_id"] == cid
@@ -196,7 +196,10 @@ async def test_chat_declarations_name_mini_agent(db, use_async, mode, tmp_path):
             "create_goal_routine",
             use_async,
             goal_id=goal["id"],
-            **{**declaration("team", MANAGER_TEAM_ID).model_dump(exclude={"auto_accept"}), "name": "coordinated"},
+            **{
+                **declaration("team", MANAGER_TEAM_ID).model_dump(exclude={"auto_accept", "service_account"}),
+                "name": "coordinated",
+            },
             _agno_run_context=context(),
         )
     os._mini_agent = None

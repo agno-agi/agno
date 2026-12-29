@@ -619,6 +619,7 @@ async def test_dispatch_sets_user_isolation_enabled_on_request_state():
 
     request = MagicMock()
     request.url = SimpleNamespace(path="/some/path")
+    request.scope = {"type": "http", "path": "/some/path", "root_path": ""}
     request.method = "GET"
     request.headers = {
         "Authorization": f"Bearer {jwt.encode({'sub': 'u', 'scopes': [], 'exp': datetime.now(UTC) + timedelta(minutes=5)}, secret, algorithm='HS256')}",
@@ -653,6 +654,7 @@ async def test_dispatch_keeps_user_isolation_false_when_disabled():
 
     request = MagicMock()
     request.url = SimpleNamespace(path="/some/path")
+    request.scope = {"type": "http", "path": "/some/path", "root_path": ""}
     request.method = "GET"
     request.headers = {
         "Authorization": f"Bearer {jwt.encode({'sub': 'u', 'scopes': [], 'exp': datetime.now(UTC) + timedelta(minutes=5)}, secret, algorithm='HS256')}",
@@ -741,6 +743,7 @@ def _bearer_request(sub, secret, path="/agents"):
     )
     request = MagicMock()
     request.url = SimpleNamespace(path=path)
+    request.scope = {"type": "http", "path": path, "root_path": ""}
     request.method = "GET"
     request.headers = {"Authorization": f"Bearer {token}", "origin": None}
     request.cookies = {}
@@ -793,6 +796,7 @@ def _no_token_request(path="/agents"):
 
     request = MagicMock()
     request.url = SimpleNamespace(path=path)
+    request.scope = {"type": "http", "path": path, "root_path": ""}
     request.method = "GET"
     request.headers = {"origin": None}  # no Authorization
     request.cookies = {}

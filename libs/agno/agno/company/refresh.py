@@ -22,8 +22,6 @@ async def _records(manager: Any, method: str, **filters: Any):
 
 
 def _generated_page(path: str, content: str) -> bool:
-    if path in {"brief.md", "status.md"}:
-        return False
     return (path == "summary.md" and "<!-- Company summary snapshot:" in content) or (
         path.startswith("project-completion/") and content.startswith("<!-- Company completion proposal -->\n")
     )
@@ -91,7 +89,7 @@ async def arefresh_goal(manager: Any, goal_id: str, user_id: Optional[str] = Non
     wiki = await _call(manager, "get_wiki", goal_id)
     filesystem = wiki.backend.filesystem
     for page in await filesystem.alist():
-        if page.path in {"brief.md", "status.md"} or page.updated_at is None or page.updated_at >= cutoff:
+        if page.updated_at is None or page.updated_at >= cutoff:
             continue
         current = await filesystem.aread_with_meta(page.path)
         if (

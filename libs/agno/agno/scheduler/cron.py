@@ -2,7 +2,7 @@
 
 import time
 from datetime import datetime
-from typing import Optional
+from typing import Any, Optional
 
 try:
     from croniter import croniter  # type: ignore[import-untyped]
@@ -23,6 +23,18 @@ def _require_croniter() -> None:
 def _require_pytz() -> None:
     if pytz is None:
         raise ImportError("`pytz` not installed. Please install it using `pip install agno[scheduler]`")
+
+
+CRON_NAMES_DIFFER = "cron and cron_expr are two names for the same value. Send one of them, or the same value in both."
+
+
+def one_cron(cron: Any, cron_expr: Any) -> Any:
+    """Return the value given as cron or as cron_expr, its earlier name; None means not given."""
+    if cron_expr is None or cron_expr == cron:
+        return cron
+    if cron is None:
+        return cron_expr
+    raise ValueError(CRON_NAMES_DIFFER)
 
 
 def validate_cron_expr(cron_expr: str) -> bool:

@@ -181,8 +181,10 @@ class SandboxCoordinator:
             files=files,
         )
 
-    async def _stop(self, lease: SandboxLease, *, status: str, reason: str, retryable: bool = False) -> Dict[str, Any]:
-        state = await self.store.abegin_stop(lease, status=status, reason=reason, retryable=retryable)
+    async def _stop(
+        self, lease: SandboxLease, *, status: str, reason: str, retryable: bool = False, unsaved: bool = False
+    ) -> Dict[str, Any]:
+        state = await self.store.abegin_stop(lease, status=status, reason=reason, retryable=retryable, unsaved=unsaved)
         if state.record.get("computer") is not None:
             handle = SandboxHandle(**state.record["computer"])
             login = self.logins.get(lease.agent_id)
@@ -207,6 +209,8 @@ class SandboxCoordinator:
         status: str,
         reason: str,
         cancellation_stage: Optional[str] = None,
+        error_cause: Optional[str] = None,
+        content: Optional[str] = None,
         env: Optional[Mapping[str, str]] = None,
     ) -> Any:
         """Fence a queue terminal path and retire the run's compute before its ticket settles."""
@@ -221,6 +225,8 @@ class SandboxCoordinator:
             status=status,
             reason=reason,
             cancellation_stage=cancellation_stage,
+            error_cause=error_cause,
+            content=content,
         )
         if not hasattr(state, "lease"):
             return state
@@ -553,6 +559,7 @@ class SandboxCoordinator:
                             record["computer"] = asdict(orphan)
                     record.update(
                         phase="stopping",
+                        stop_unsaved=False,
                         stop_status="CANCELLED",
                         stop_reason="Run cancelled",
                         computer_stopped=record.get("computer") is None,
@@ -578,6 +585,7 @@ class SandboxCoordinator:
                     held = ", ".join(sorted(name for name, key in NATIVE_SESSION_KEYS.items() if key in native))
                     record.update(
                         phase="stopping",
+                        stop_unsaved=False,
                         stop_status="ERROR",
                         stop_reason=f"This session's conversation belongs to {held}; it cannot continue with {sdk}",
                         computer_stopped=record.get("computer") is None,
@@ -844,7 +852,13 @@ class SandboxCoordinator:
 
             async def missing(record: Dict[str, Any]) -> Dict[str, Any]:
                 # No retry can bring the object back; stop the turn instead of failing every attempt.
-                record.update(phase="stopping", stop_status="ERROR", stop_reason=_CHECKPOINT_MISSING, restoring=None)
+                record.update(
+                    phase="stopping",
+                    stop_unsaved=False,
+                    stop_status="ERROR",
+                    stop_reason=_CHECKPOINT_MISSING,
+                    restoring=None,
+                )
                 return record
 
             return await self.store._aoperation(lease, missing)
@@ -970,14 +984,9 @@ class SandboxCoordinator:
                 reference = await self.transfer.acapture(handle, state={"binding": identity, "result_sha256": digest})
             except CheckpointContentError as error:
                 # Capturing the same files again fails the same way; a retry would only keep the session busy.
-                return await self._stop(
-                    lease,
-                    status="ERROR",
-                    reason=(
-                        "Completed turn's files cannot be checkpointed, so they were discarded and the session "
-                        f"continues from the previous checkpoint: {error}"
-                    )[:8192],
-                )
+                # The turn itself completed, so its answer is published with the reason its files were not
+                # saved, and the session continues from the previous checkpoint.
+                return await self._stop(lease, status="ERROR", reason=str(error)[:8192], unsaved=True)
             await self.transfer.store.averify(reference)
             state = await self.store.astage_checkpoint(lease, reference, identity=identity)
         await self.transfer.store.averify(CheckpointRef(**state.record["staged_checkpoint"]))

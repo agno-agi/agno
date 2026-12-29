@@ -8,7 +8,7 @@ These tests run a real Team with actual LLM calls to verify the fix end-to-end.
 import pytest
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIChat
+from agno.models.openai import OpenAIResponses
 from agno.team import Team
 
 
@@ -45,14 +45,14 @@ def test_no_duplicate_messages_after_two_delegations(shared_db):
     weather_agent = Agent(
         name="Weather Agent",
         role="Provides weather information for any city",
-        model=OpenAIChat(id="gpt-5-mini"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         tools=[get_weather],
         add_history_to_context=True,
     )
 
     team = Team(
         name="Travel Team",
-        model=OpenAIChat(id="gpt-5-mini"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         members=[weather_agent],
         db=shared_db,
         instructions=[
@@ -103,14 +103,14 @@ async def test_no_duplicate_messages_after_two_delegations_async(shared_db):
     stock_agent = Agent(
         name="Stock Agent",
         role="Provides stock price information",
-        model=OpenAIChat(id="gpt-5-mini"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         tools=[get_stock_price],
         add_history_to_context=True,
     )
 
     team = Team(
         name="Finance Team",
-        model=OpenAIChat(id="gpt-5-mini"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         members=[stock_agent],
         db=shared_db,
         instructions=[
@@ -159,7 +159,7 @@ def test_two_members_no_cross_contamination(shared_db):
     weather_agent = Agent(
         name="Weather Agent",
         role="Provides weather information",
-        model=OpenAIChat(id="gpt-5-mini"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         tools=[get_weather],
         add_history_to_context=True,
     )
@@ -167,14 +167,14 @@ def test_two_members_no_cross_contamination(shared_db):
     time_agent = Agent(
         name="Time Agent",
         role="Provides time information",
-        model=OpenAIChat(id="gpt-5-mini"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         tools=[get_time],
         add_history_to_context=True,
     )
 
     team = Team(
         name="Info Team",
-        model=OpenAIChat(id="gpt-5-mini"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         members=[weather_agent, time_agent],
         db=shared_db,
         instructions=[

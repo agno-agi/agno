@@ -17,6 +17,9 @@ TaskStatus = Literal["in_progress", "complete", "error"]
 
 TerminalStatus = Literal["error", "cancelled", "paused", "workflow_paused"]
 
+# Shortest run of text taken as the same text in a stream and in its run's final content
+_MIN_OVERLAP = 16
+
 
 class TaskUpdateDict(TypedDict):
     type: str
@@ -38,11 +41,20 @@ class StreamState:
     # Error events may lack tool_call_id; this generates fallback IDs (tool_error_0, tool_error_1, ...)
     error_count: int = 0
 
+    skipped: bool = False
+    checked_results: List[str] = field(default_factory=list)
+    # What the run's tools returned, which can hold the address of an issue or pull request the reply names
+    tool_results: List[Optional[str]] = field(default_factory=list)
     text_buffer: str = ""
+    sent_text: bool = False
     # Set by the first RunContent; RunCompleted content is shown only for a run that streamed none
     content_streamed: bool = False
     # Text the paused run already showed; a continuation's RunCompleted content starts with it
     paused_content: str = ""
+    # The run's events come from the durable queue's stream, which can lose some: RunCompleted content fills the gap
+    lossy_events: bool = False
+    # The full reply, including text recovered from RunCompleted after a gap in the stream
+    streamed_content: str = ""
     # An Agent's draft before its output model answers; dropped once the final RunContent arrives
     intermediate_buffer: str = ""
 
@@ -100,7 +112,22 @@ class StreamState:
         return "error" if self.terminal_status == "error" else "complete"
 
     def append_content(self, text: str) -> None:
-        self.text_buffer += str(text)
+        text = str(text)
+        self.streamed_content += text
+        self.text_buffer += text
+
+    def missing_content(self, final: str) -> str:
+        """The part of the run's final content that the streamed text lacks; empty when the stream lost nothing."""
+        streamed = self.streamed_content
+        # Whitespace aside, a whole stream ends with the final content
+        if not final.strip() or "".join(streamed.split()).endswith("".join(final.split())):
+            return ""
+        # The stream stopped short: its text ends with the start of the final content
+        for size in range(min(len(streamed), len(final)), _MIN_OVERLAP - 1, -1):
+            if streamed.endswith(final[:size]):
+                return final[size:]
+        # Events were lost mid-reply: the whole answer follows what was shown
+        return f"\n\n{final}"
 
     def append_error(self, error_msg: str) -> None:
         self.text_buffer += f"\n_Error: {error_msg}_"

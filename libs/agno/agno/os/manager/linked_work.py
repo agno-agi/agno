@@ -11,6 +11,7 @@ model's provider has to accept two user messages in a row, or merge them in its 
 """
 
 import asyncio
+import hashlib
 import json
 import os
 import time
@@ -19,7 +20,12 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from uuid import uuid4
 
 from agno.db.base import AsyncBaseDb
-from agno.db.schemas.tasks import FAILED_RUN_TASK_STATUSES, TASK_STATUS_MEANING
+from agno.db.schemas.tasks import (
+    FAILED_RUN_TASK_STATUSES,
+    NEEDS_INPUT_MEANING,
+    TASK_STATUS_MEANING,
+    task_needs_input,
+)
 from agno.run.authorization import _caller_authorization
 from agno.utils.log import log_warning
 
@@ -65,6 +71,8 @@ _LISTED = 20
 # Entries kept in session state. Past it the oldest is forgotten.
 _KEPT = 100
 _TITLE_LENGTH = 80
+# Runs of one Task this conversation stopped that an entry remembers.
+_STOPPED_KEPT = 5
 
 _HEADER = "Work started from this conversation"
 
@@ -91,8 +99,8 @@ _DELIVERED_TO = frozenset(
         # xAI documents that messages may come in any role order.
         ("agno.models.xai.xai", "xAI"),
         ("agno.models.xai.responses", "xAIResponses"),
-        # AwsBedrock (the Converse API) refuses two user messages in a row and its formatter does not
-        # merge them, so it is not listed.
+        # Keep the existing delivery set for Super Agent. The Converse formatter can join text
+        # turns, but a tool result still has to stay separate on some models.
     }
 )
 
@@ -153,6 +161,9 @@ def _task_words(value: Dict[str, Any]) -> str:
             return "started, its run ended in error" + waiting
         if ended == "CANCELLED":
             return "started, its run was cancelled" + waiting
+    if task_needs_input(value) is not None:
+        # A Task whose run ended to ask a person is not finished work either.
+        return NEEDS_INPUT_MEANING
     return words
 
 
@@ -164,13 +175,16 @@ def _entries(run_context: Any) -> List[Dict[str, Any]]:
     return [entry for entry in listed if isinstance(entry, dict) and isinstance(entry.get("id"), str)]
 
 
-def link_task(run_context: Any, value: Any, add: bool = True, *, paused: bool = False) -> None:
+def link_task(
+    run_context: Any, value: Any, add: bool = True, *, paused: bool = False, stopped: Optional[str] = None
+) -> None:
     """Record a Task this conversation created or acted on, in the state its tool result reports.
 
     A Task already listed takes the new state as shown, so what this conversation did itself is not
     reported back to it as a change, and moves to the newest place: only the newest entries are read,
     and the Task just acted on must be among them. With add false, the call refreshes a listed Task
-    where it is and leaves an unlisted one out.
+    where it is and leaves an unlisted one out. stopped names a run of the Task this conversation
+    stopped: its end is the person's own doing, and no finished-work report is given here for it.
     """
     state = getattr(run_context, "session_state", None)
     if not isinstance(state, dict) or not isinstance(value, dict) or not isinstance(value.get("id"), str):
@@ -188,6 +202,8 @@ def link_task(run_context: Any, value: Any, add: bool = True, *, paused: bool = 
     entry["shown"] = _task_phase(value, paused)
     entry["changed_in"] = None
     entry["receipt_in"] = getattr(run_context, "run_id", None)
+    if stopped:
+        entry["stopped"] = [*(entry.get("stopped") or []), stopped][-_STOPPED_KEPT:]
     state[LINKED_WORK_KEY] = entries[-_KEPT:]
 
 
@@ -213,6 +229,9 @@ def link_run(run_context: Any, run: Dict[str, Any], status: str = "PENDING") -> 
         "receipt_in": getattr(run_context, "run_id", None),
         "process": _PROCESS,
     }
+    thread_ts = (getattr(run_context, "metadata", None) or {}).get("slack_thread_ts")
+    if thread_ts:
+        entry["slack_thread_ts"] = thread_ts
     state[LINKED_WORK_KEY] = [*_entries(run_context), entry][-_KEPT:]
 
 
@@ -325,6 +344,9 @@ def _run_since(row: Dict[str, Any]) -> str:
 def _run_line(entry: Dict[str, Any], row: Dict[str, Any], status: str, changed: bool) -> str:
     name = _one_line(entry.get("name") or entry.get("component_id"))
     words = RUN_STATUS_MEANING.get(status, status.lower())
+    if status == "CANCELLED" and entry.get("stopped"):
+        # The person asked for this here. It is not a failure.
+        words = "stopped on the person's request"
     # The row of a run in an unknown state was last written by the process that may be gone.
     since = "" if status in ("UNKNOWN", "LOST") else _run_since(row)
     line = (
@@ -391,8 +413,23 @@ def _line(value: Dict[str, Any], changed: bool, paused: bool) -> str:
     executor = f", {_one_line(value['executor_id'])}" if value.get("executor_id") else ""
     # The Task's start transition predates its pause.
     state = "waiting for a person to approve or answer" if paused else _task_words(value) + _since(value)
-    line = f'- Task "{title}" (id {value["id"]}{executor}): {state}.'
+    line = f'- Task "{title}" (id {value["id"]}{executor}): {state}.{_decided(value)}'
     return line + (" Changed since your last turn." if changed else "")
+
+
+def _decided(value: Dict[str, Any]) -> str:
+    """Who cancelled the Task, or who gave it to the executor it is with now, when the record says."""
+    steps = [step for step in value.get("transitions") or [] if isinstance(step, dict)]
+    if value.get("status") == "cancelled":
+        last = next((step for step in reversed(steps) if step.get("target") == "cancelled"), None)
+        return f" Cancelled by {_one_line(last['user_id'])}." if last and last.get("user_id") else ""
+    accepted = next((step for step in reversed(steps) if step.get("target") == "ready"), None)
+    change = (accepted or {}).get("worker_changed")
+    if value.get("status") not in ("ready", "in_progress", "in_review") or not isinstance(change, dict):
+        return ""
+    before = _one_line((change.get("from") or {}).get("executor_id"))
+    by = f" by {_one_line(accepted['user_id'])}" if accepted and accepted.get("user_id") else ""
+    return f" Given to this executor{by}; it was with {before}."
 
 
 def _active_jobs(values: List[Any]) -> List[str]:
@@ -463,6 +500,47 @@ def _read_pauses(queue: Any, job_ids: List[str]) -> Dict[str, Optional[bool]]:
     return dict.fromkeys(job_ids)
 
 
+def _checked_slack_results(run: Any, thread_ts: str) -> List[str]:
+    """Terminal results explicitly read by this turn, excluding changes merely offered to the model."""
+    return [
+        entry["id"]
+        for entry in _entries(run)
+        if entry.get("kind") == "run"
+        and entry.get("slack_thread_ts") == thread_ts
+        and entry.get("receipt_in") == run.run_id
+        and entry.get("shown") in ("COMPLETED", "ERROR", "CANCELLED")
+        and (entry["shown"] != "COMPLETED" or entry.get("result_read_in") == run.run_id)
+    ]
+
+
+class _SlackReceipts:
+    """Keep delivery acknowledgements separate from session state, which a running turn can overwrite."""
+
+    def __init__(self, db: Any, session_id: str, thread_ts: str):
+        from agno.fs import FileSystem
+
+        self.files = FileSystem(db, namespace="slack-background-results", user_scoped=False)
+        self.path = hashlib.sha256(json.dumps([session_id, thread_ts]).encode()).hexdigest()
+
+    async def aread(self) -> List[str]:
+        try:
+            return json.loads(await self.files.aread(self.path) or "[]")
+        except Exception as exc:
+            log_warning(f"Could not check Slack delivery receipts: {exc}")
+            return []
+
+    async def arecord(self, run_id: str) -> None:
+        # A concurrent post may win this write. The sweep retries from the marker already in Slack.
+        current = await self.files.aread_with_meta(self.path)
+        ids = json.loads(current.content) if current else []
+        if run_id not in ids:
+            await self.files.awrite(
+                self.path,
+                json.dumps([*ids, run_id][-_KEPT:]),
+                expected_version=current.metadata.version if current else 0,
+            )
+
+
 class LinkedWork:
     """Supply the current state of the conversation's Tasks and background runs under the caller's
     read permissions.
@@ -478,6 +556,7 @@ class LinkedWork:
         queue_worker: Optional[Callable[[], Any]] = None,
         delivers: Optional[Callable[[], bool]] = None,
         run_db: Optional[Callable[[Any], Any]] = None,
+        receipt_db: Any = None,
     ):
         self.db = db
         self.user_isolation = user_isolation
@@ -486,6 +565,23 @@ class LinkedWork:
         # marked: the list is only kept by the tools, ready for a model that is sent it.
         self.delivers = delivers
         self.run_db = run_db
+        self.receipt_db = receipt_db
+
+    def _receipts(self, run_context: Any, read: List[Tuple[Dict[str, Any], Any]]) -> Optional[_SlackReceipts]:
+        thread = (getattr(run_context, "metadata", None) or {}).get("slack_thread_ts")
+        if (
+            thread
+            and self.receipt_db is not None
+            and any(
+                entry.get("kind") == "run"
+                and entry.get("slack_thread_ts") == thread
+                and isinstance(row, dict)
+                and run_state(entry, row) in _RUN_ENDED
+                for entry, row in read
+            )
+        ):
+            return _SlackReceipts(self.receipt_db, run_context.session_id, thread)
+        return None
 
     @staticmethod
     def _head(run_context: Any) -> List[Dict[str, Any]]:
@@ -522,9 +618,10 @@ class LinkedWork:
     def _replied(session: Any, run_id: Any, *, tool_receipt: bool = False) -> bool:
         """Whether the run a change was shown in gave the person a reply written with the change in view.
 
-        A run that failed or was cancelled gave none. A run that paused for a confirmation is
-        continued from its stored messages, which hold no block, so its reply may not have it either:
-        the change is shown again. With no session to look in, the run is taken to have replied.
+        A run that failed or was cancelled gave none. A run that paused for a confirmation reads the
+        block again when it continues, but a provider that continues from its previous response is not
+        sent it, so its reply may not have it either: the change is shown again. With no session to
+        look in, the run is taken to have replied.
         """
         if session is None:
             return True
@@ -532,20 +629,31 @@ class LinkedWork:
             if getattr(run, "run_id", None) == run_id:
                 status = getattr(run, "status", None)
                 completed = str(getattr(status, "value", status)).upper() == "COMPLETED"
+                if completed and (getattr(run, "metadata", None) or {}).get("slack_message_ts"):
+                    from agno.os.interfaces.slack.followups import skipped_reply
+
+                    # A silent Slack turn saw the change, but the person is still waiting for it.
+                    if skipped_reply(run):
+                        return False
                 # The continuation includes its confirmed tool result in the messages used to reply.
                 return completed and (tool_receipt or not getattr(run, "requirements", None))
         return False
 
     def _block(
-        self, run_context: Any, read: List[Tuple[Dict[str, Any], Any]], session: Any, pauses: Dict[str, Optional[bool]]
+        self,
+        run_context: Any,
+        read: List[Tuple[Dict[str, Any], Any]],
+        session: Any,
+        pauses: Dict[str, Optional[bool]],
+        delivered: List[str],
     ) -> Optional[str]:
         """Write the block and update the list: what was shown, what changed in this run, what leaves.
 
         read pairs each entry with what was found: a Task, a run's stored row, None for one that is
         gone, or _UNREAD for one this run could not read, which stays as it is.
 
-        A change is marked with the run it was first shown in. A retry builds the block again under
-        the same run id and gets the same mark. A continued run uses the stored messages.
+        A change is marked with the run it was first shown in. A retry reuses the same block
+        and mark. A continued run reads the block again under the same run id and keeps the mark.
         If a run failed, was cancelled or paused for a confirmation, the person may still need to
         hear the change, so its marks pass to the next run.
         """
@@ -565,6 +673,16 @@ class LinkedWork:
             if is_run:
                 status = run_state(entry, value)
                 phase = _run_phase(status)
+                # Suppress a fallback announcement only after Slack acknowledged this result.
+                thread_ts = entry.get("slack_thread_ts")
+                if (
+                    entry["id"] in delivered
+                    and thread_ts
+                    and thread_ts == (getattr(run_context, "metadata", None) or {}).get("slack_thread_ts")
+                    and status in ("COMPLETED", "ERROR", "CANCELLED")
+                ):
+                    entry["ended"] = True
+                    continue
             else:
                 paused = pauses.get(value.get("job_id"), False)
                 if (
@@ -655,7 +773,14 @@ class LinkedWork:
             found = [value for entry, value in read if entry.get("kind") == "task" and isinstance(value, dict)]
             queue = self.queue_worker() if self.queue_worker else None
             pauses = _read_pauses(queue, _active_jobs(found)) if queue is not None else {}
-            return self._block(run_context, read, session, pauses)
+            delivered: List[str] = []
+            try:
+                receipts = self._receipts(run_context, read)
+                if receipts:
+                    delivered = json.loads(receipts.files.read(receipts.path) or "[]")
+            except Exception as exc:
+                log_warning(f"Could not check Slack delivery receipts: {exc}")
+            return self._block(run_context, read, session, pauses, delivered)
         except (PermissionError, NotImplementedError):
             return None
         except Exception as exc:
@@ -699,7 +824,14 @@ class LinkedWork:
             found = [value for entry, value in read if entry.get("kind") == "task" and isinstance(value, dict)]
             queue = self.queue_worker() if self.queue_worker else None
             pauses = await _aread_pauses(queue, _active_jobs(found)) if queue is not None else {}
-            return self._block(run_context, read, session, pauses)
+            delivered: List[str] = []
+            try:
+                receipts = self._receipts(run_context, read)
+                if receipts:
+                    delivered = await receipts.aread()
+            except Exception as exc:
+                log_warning(f"Could not check Slack delivery receipts: {exc}")
+            return self._block(run_context, read, session, pauses, delivered)
         except (PermissionError, NotImplementedError):
             return None
         except Exception as exc:

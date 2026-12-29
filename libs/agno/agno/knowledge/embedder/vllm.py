@@ -52,6 +52,7 @@ class VLLMEmbedder(Embedder):
     base_url: Optional[str] = None
     request_params: Optional[Dict[str, Any]] = None
     client_params: Optional[Dict[str, Any]] = None
+    _client_fields = ("remote_client", "async_remote_client")
     remote_client: Optional["OpenAIClient"] = None  # OpenAI-compatible client for vLLM server
     async_remote_client: Optional["AsyncOpenAI"] = None  # Async OpenAI-compatible client for vLLM server
 
@@ -92,6 +93,7 @@ class VLLMEmbedder(Embedder):
         if self.client_params:
             _client_params.update(self.client_params)
         self.remote_client = OpenAIClient(**_client_params)
+        self._default_client = self.remote_client
         return self.remote_client
 
     def _get_async_remote_client(self) -> "AsyncOpenAI":
@@ -111,6 +113,7 @@ class VLLMEmbedder(Embedder):
         if self.client_params:
             _client_params.update(self.client_params)
         self.async_remote_client = AsyncOpenAI(**_client_params)
+        self._default_async_client = self.async_remote_client
         return self.async_remote_client
 
     def _create_embedding_local(self, text: str) -> Optional[EmbeddingRequestOutput]:

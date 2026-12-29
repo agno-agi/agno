@@ -650,6 +650,7 @@ async def _assert_carried_over(database: _Database) -> None:
 
 async def test_a_3_2_0_database_carries_over(database):
     _write_3_2_0(database)
+    latest = MigrationManager(database.db()).latest_schema_version.public
 
     await MigrationManager(database.db()).up()
 
@@ -657,8 +658,8 @@ async def test_a_3_2_0_database_carries_over(database):
     versions = database.versions()
     assert "agno_company_products" not in versions and "agno_company_products_details" not in versions
     for name in ("agno_company_goals", "agno_company_sources", "agno_company_projects", "agno_company_tasks"):
-        assert versions[name] == "3.3.0"
-    assert versions["agno_schedules"] == "3.3.0" and versions["agno_schedule_runs"] == "3.3.0"
+        assert versions[name] == latest
+    assert versions["agno_schedules"] == latest and versions["agno_schedule_runs"] == latest
     assert versions["agno_company_goals_details"] == "3.0.0"
 
 
@@ -898,10 +899,11 @@ async def test_a_second_run_changes_nothing(database):
 
 async def test_a_database_stamped_by_a_development_build_moves_to_the_release_stamp(database):
     _write_3_2_0(database)
+    latest = MigrationManager(database.db()).latest_schema_version.public
     await MigrationManager(database.db()).up()
     migrated = database.describe(versions=False)
     # Before the release was numbered, a build of this migration stamped the tables 3.2.3.
-    stamped = [name for name, version in database.versions().items() if version == "3.3.0"]
+    stamped = [name for name, version in database.versions().items() if version == latest]
     assert "agno_company_goals" in stamped and "agno_schedules" in stamped
     for name in stamped:
         await _call(database.db().upsert_schema_version, name, "3.2.3")
@@ -911,8 +913,8 @@ async def test_a_database_stamped_by_a_development_build_moves_to_the_release_st
     assert database.describe(versions=False) == migrated
     versions = database.versions()
     for name in ("goals", "sources", "projects", "tasks"):
-        assert versions[f"agno_company_{name}"] == "3.3.0"
-    assert versions["agno_schedules"] == "3.3.0" and versions["agno_schedule_runs"] == "3.3.0"
+        assert versions[f"agno_company_{name}"] == latest
+    assert versions["agno_schedules"] == latest and versions["agno_schedule_runs"] == latest
     # A table the manager does not migrate keeps the stamp it has. Nothing reads that stamp.
     assert versions["agno_runs"] == "3.2.3"
 
@@ -1365,6 +1367,78 @@ async def test_a_routine_names_the_tools_as_they_are_now(database):
     assert not set(re.findall(r"\w+", message)) & set(CompanyTools.renamed_tools)
     # A schedule that is not a Routine keeps its own message.
     assert INSTRUCTIONS_3_2_0 in (await _call(db.get_schedule, "a-persons-schedule"))["payload"]["message"]
+
+
+async def test_a_routine_names_the_goal_in_the_line_its_message_starts_with(database):
+    _write_3_2_0(database)
+    _name_the_3_2_0_tools(database)
+    db = database.db()
+
+    await MigrationManager(db).up()
+
+    message = (await _call(db.get_schedule, ROUTINE))["payload"]["message"]
+    assert message.startswith(f'Operate only on Goal "{GOAL}".\n\n')
+    # A schedule that is not a Routine keeps its own message.
+    kept = (await _call(db.get_schedule, "a-persons-schedule"))["payload"]["message"]
+    assert kept == f'Operate only on Product "{GOAL}".\n\n{INSTRUCTIONS_3_2_0}'
+
+
+def test_a_routine_in_mongodb_names_the_goal_in_the_line_its_message_starts_with():
+    routine = _stored_routine(0)
+    message = f'Operate only on Product "{GOAL}".\n\nReview the guide.'
+    db = MongoDb([{**routine, "payload": {**routine["payload"], "message": message}}], [])
+
+    assert v3_3_0.up(db, "schedules", "agno_schedules") is True
+
+    assert db.schedules["routine-0"]["payload"]["message"] == f'Operate only on Goal "{GOAL}".\n\nReview the guide.'
+    assert v3_3_0.up(db, "schedules", "agno_schedules") is False
+
+
+def _run_on_the_former_executor(database: _Database, routine: str) -> None:
+    """A Routine as agno 3.1 created it: the built-in agent of that release runs it."""
+    database.execute(
+        f"UPDATE {database._ref('agno_schedules')} SET endpoint = '/agents/company-manager-internal/runs', "
+        "target_id = 'company-manager-internal' WHERE id = :routine",
+        routine=routine,
+    )
+
+
+async def test_a_routine_on_the_agent_that_was_removed_runs_on_mini_agent(database):
+    _write_3_2_0(database)
+    for routine in (ROUTINE, ARCHIVED_ROUTINE, "a-persons-schedule"):
+        _run_on_the_former_executor(database, routine)
+    db = database.db()
+    before = await _call(db.get_schedule, ROUTINE)
+
+    await MigrationManager(db).up()
+
+    routine = await _call(db.get_schedule, ROUTINE)
+    assert routine["endpoint"] == "/agents/miniagent/runs"
+    assert (routine["target_type"], routine["target_id"]) == ("agent", "miniagent")
+    # The Routine is the same schedule: its id, cron, enabled state and last edit are as they were.
+    for kept in ("id", "name", "cron_expr", "timezone", "enabled", "next_run_at", "user_id", "updated_at"):
+        assert routine[kept] == before[kept], kept
+    archived = await _call(db.get_schedule, ARCHIVED_ROUTINE)
+    assert archived["endpoint"] == "/agents/miniagent/runs" and archived["enabled"] is False
+    # A schedule that is not a Routine keeps the endpoint its owner gave it.
+    assert (await _call(db.get_schedule, "a-persons-schedule"))["endpoint"] == "/agents/company-manager-internal/runs"
+
+
+def test_a_routine_in_mongodb_on_the_agent_that_was_removed_runs_on_mini_agent():
+    old = {**_stored_routine(0), "endpoint": "/agents/company-manager-internal/runs", "target_type": "agent"}
+    current = {**_stored_routine(1), "endpoint": "/agents/reader/runs", "target_type": "agent", "target_id": "reader"}
+    db = MongoDb([{**old, "target_id": "company-manager-internal"}, current], [])
+
+    assert v3_3_0.up(db, "schedules", "agno_schedules") is True
+
+    moved = db.schedules["routine-0"]
+    assert (moved["endpoint"], moved["target_type"], moved["target_id"]) == (
+        "/agents/miniagent/runs",
+        "agent",
+        "miniagent",
+    )
+    assert db.schedules["routine-1"]["endpoint"] == "/agents/reader/runs"
+    assert v3_3_0.up(db, "schedules", "agno_schedules") is False
 
 
 # ------------------------------------------------------------------------------ a Goal is optional

@@ -59,7 +59,7 @@ class CompanyPageBackend(BaseFS):
     """Reads the Company filesystem within a caller's access. It writes nothing.
 
     A request for a folder the caller may not read is refused, and a listing of the whole tree leaves
-    it out. ``notes/`` is refused while the notes wait to be moved, as the Company routes refuse it.
+    it out.
     """
 
     owns_reserved_namespace = True
@@ -75,14 +75,6 @@ class CompanyPageBackend(BaseFS):
     async def _open(self, path: str) -> None:
         if not self._readable(path):
             raise denied(self.access)
-        if _area(path) == "notes":
-            await self.arequire_notes()
-
-    async def arequire_notes(self) -> None:
-        """Raise while notes wait in the AgentOS database."""
-        from agno.company.filesystem import arequire_company_notes_moved
-
-        await arequire_company_notes_moved(self.company_db)
 
     async def alist(self, namespace: str, directory: str = "", *, user_id: str = "") -> List[FileMeta]:
         await self._open(directory)

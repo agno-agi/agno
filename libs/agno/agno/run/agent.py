@@ -11,7 +11,7 @@ from agno.metrics import RunMetrics
 from agno.models.message import Citations, Message
 from agno.models.response import ToolExecution
 from agno.reasoning.step import ReasoningStep
-from agno.run.base import BaseRunOutputEvent, CancellationStage, MessageReferences, RunStatus
+from agno.run.base import BaseRunOutputEvent, CancellationStage, MessageReferences, RunErrorCause, RunStatus
 from agno.run.requirement import RunRequirement
 from agno.utils.log import log_error
 from agno.utils.media import (
@@ -297,6 +297,7 @@ class RunCompletedEvent(BaseAgentRunEvent):
     metadata: Optional[Dict[str, Any]] = None
     metrics: Optional[RunMetrics] = None
     session_state: Optional[Dict[str, Any]] = None
+    decisions: Optional[Dict[str, Any]] = None
 
 
 @dataclass
@@ -692,6 +693,9 @@ class RunOutput:
 
     followups: Optional[List[str]] = None
 
+    # Per-field answers with probabilities, set when the agent's model is a decision model
+    decisions: Optional[Dict[str, Any]] = None
+
     metadata: Optional[Dict[str, Any]] = None
     session_state: Optional[Dict[str, Any]] = None
 
@@ -709,6 +713,8 @@ class RunOutput:
     # None on runs written before the field existed and on shutdown
     # interrupts: consumers treat None as unknown.
     cancellation_stage: Optional[CancellationStage] = None
+    # For an ERROR run that AgentOS failed, why (see RunErrorCause). None when the run failed by itself.
+    error_cause: Optional[RunErrorCause] = None
 
     # User control flow (HITL) requirements to continue a run when paused, in order of arrival
     requirements: Optional[list[RunRequirement]] = None
@@ -740,6 +746,13 @@ class RunOutput:
         if not self.requirements:
             return []
         return [requirement for requirement in self.requirements if not requirement.is_resolved()]
+
+    def raise_for_status(self) -> None:
+        """Raise RunStatusError unless this run completed successfully. Inspect the exception's status for pauses or cancellation."""
+        if self.status != RunStatus.completed:
+            from agno.exceptions import RunStatusError
+
+            raise RunStatusError(self)
 
     @property
     def is_paused(self):
@@ -783,6 +796,7 @@ class RunOutput:
         "references",
         "requirements",
         "followups",
+        "decisions",
     )
 
     def to_dict(self) -> Dict[str, Any]:
@@ -813,6 +827,9 @@ class RunOutput:
         if self.cancellation_stage is not None:
             _dict["cancellation_stage"] = getattr(self.cancellation_stage, "value", self.cancellation_stage)
 
+        if self.error_cause is not None:
+            _dict["error_cause"] = getattr(self.error_cause, "value", self.error_cause)
+
         if self.messages is not None:
             _dict["messages"] = [m.to_dict() for m in self.messages]
 
@@ -833,6 +850,11 @@ class RunOutput:
 
         if self.followups is not None:
             _dict["followups"] = self.followups
+
+        if self.decisions is not None:
+            from agno.models.decision.types import answers_to_dict
+
+            _dict["decisions"] = answers_to_dict(self.decisions)
 
         if self.images is not None:
             _dict["images"] = []
@@ -987,11 +1009,19 @@ class RunOutput:
         if references is not None:
             references = [MessageReferences.model_validate(reference) for reference in references]
 
+        decisions = data.pop("decisions", None)
+        if decisions is not None:
+            from agno.models.decision.types import answers_from_dict
+
+            decisions = answers_from_dict(decisions)
+
         # Filter data to only include fields that are actually defined in the RunOutput dataclass
         from dataclasses import fields
 
         if "cancellation_stage" in data:
             data["cancellation_stage"] = CancellationStage.coerce(data["cancellation_stage"])
+        if "error_cause" in data:
+            data["error_cause"] = RunErrorCause.coerce(data["error_cause"])
         # Stored runs carry the status as its string value; readers expect the enum, so a value
         # that is not one of ours is left as is rather than rejected.
         if isinstance(data.get("status"), str):
@@ -1021,6 +1051,7 @@ class RunOutput:
             reasoning_messages=reasoning_messages,
             references=references,
             requirements=requirements,
+            decisions=decisions,
             **filtered_data,
         )
 

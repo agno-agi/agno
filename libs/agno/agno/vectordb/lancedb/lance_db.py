@@ -15,7 +15,7 @@ from agno.knowledge.document import Document
 from agno.knowledge.embedder import Embedder
 from agno.knowledge.reranker.base import Reranker
 from agno.utils.log import log_debug, log_error, log_info, log_warning, logger
-from agno.vectordb.base import VectorDb, embed_before_replace, is_rate_limit_error
+from agno.vectordb.base import VectorDb, embed_before_replace, is_rate_limit_error, raise_search_errors
 from agno.vectordb.distance import Distance
 from agno.vectordb.search import SearchType
 
@@ -371,6 +371,25 @@ class LanceDb(VectorDb):
             log_info("No documents to insert")
             return
 
+        data = self._prepare_rows(content_hash, documents, filters, user_id)
+        if self.table is None:
+            log_error("Table not initialized. Please create the table first")
+            return
+
+        if not data:
+            log_debug("No new data to insert")
+            return
+
+        if self.on_bad_vectors is not None:
+            self.table.add(data, on_bad_vectors=self.on_bad_vectors, fill_value=self.fill_value)
+        else:
+            self.table.add(data)
+
+        log_debug(f"Inserted {len(data)} documents")
+
+    def _prepare_rows(
+        self, content_hash: str, documents: List[Document], filters: Optional[Dict[str, Any]], user_id: Optional[str]
+    ) -> List[Dict[str, Any]]:
         # Pre-v3 tables reject rows carrying the column, so the row dicts below must omit it.
         include_owner = self._require_owner_column(user_id)
 
@@ -411,20 +430,33 @@ class LanceDb(VectorDb):
             data.append(row)
             log_debug(f"Parsed document: {document.name} ({document.meta_data})")
 
+        return data
+
+    def _replace_ingested_page(
+        self, content_hash: str, documents: List[Document], filters: Optional[Dict[str, Any]], user_id: Optional[str]
+    ) -> None:
+        """Commit all chunks in one merge, deleting only this page's previous revision."""
+        from uuid import UUID
+
         if self.table is None:
-            log_error("Table not initialized. Please create the table first")
-            return
-
-        if not data:
-            log_debug("No new data to insert")
-            return
-
-        if self.on_bad_vectors is not None:
-            self.table.add(data, on_bad_vectors=self.on_bad_vectors, fill_value=self.fill_value)
-        else:
-            self.table.add(data)
-
-        log_debug(f"Inserted {len(data)} documents")
+            raise ValueError("Table not initialized")
+        data = self._prepare_rows(content_hash, documents, filters, user_id)
+        # The page UUID already includes the owner and knowledge namespace.
+        # Use a fixed-format prefix to scope deletion without scanning JSON in Python.
+        prefix = UUID(str(documents[0].content_id)).hex + ":"
+        for row in data:
+            row["id"] = prefix + row["id"]
+        condition = f"id LIKE '{prefix}%'"
+        if self._require_owner_column(user_id):
+            condition += f" AND {self._owner_where_clause(user_id)}"
+        (
+            self.table.merge_insert("id")
+            .when_matched_update_all()
+            .when_not_matched_insert_all()
+            .when_not_matched_by_source_delete(condition)
+            # Older LanceDB versions require the merge source to match the table schema exactly.
+            .execute(pa.Table.from_pylist(data, schema=self.table.schema))
+        )
 
     async def async_insert(
         self,
@@ -615,6 +647,8 @@ class LanceDb(VectorDb):
             List[Document]: List of matching documents
         """
         if self.table is None:
+            if raise_search_errors.get():
+                raise RuntimeError("Table not initialized")
             log_error("Table not initialized")
             return []
 
@@ -711,10 +745,14 @@ class LanceDb(VectorDb):
     ) -> Optional[List[Dict[str, Any]]]:
         query_embedding = self.embedder.get_embedding(query)
         if query_embedding is None:
+            if raise_search_errors.get():
+                raise RuntimeError("Missing query embedding")
             log_error(f"Error getting embedding for Query: {query}")
             return None
 
         if self.table is None:
+            if raise_search_errors.get():
+                raise RuntimeError("Table not initialized")
             log_error("Table not initialized. Please create the table first")
             return None  # type: ignore
 
@@ -743,10 +781,14 @@ class LanceDb(VectorDb):
     ) -> List[Dict[str, Any]]:
         query_embedding = self.embedder.get_embedding(query)
         if query_embedding is None:
+            if raise_search_errors.get():
+                raise RuntimeError("Missing query embedding")
             log_error(f"Error getting embedding for Query: {query}")
             return []
 
         if self.table is None:
+            if raise_search_errors.get():
+                raise RuntimeError("Table not initialized")
             log_error("Table not initialized. Please create the table first")
             return []
 
@@ -782,6 +824,8 @@ class LanceDb(VectorDb):
         user_id: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         if self.table is None:
+            if raise_search_errors.get():
+                raise RuntimeError("Table not initialized")
             log_error("Table not initialized. Please create the table first")
             return []
 
@@ -819,6 +863,8 @@ class LanceDb(VectorDb):
                 )
 
         except Exception:
+            if raise_search_errors.get():
+                raise
             logger.exception("Error building search results")
 
         return search_results
@@ -979,6 +1025,9 @@ class LanceDb(VectorDb):
         """Delete content by metadata."""
         if self.table is None:
             log_error("Table not initialized")
+            return False
+        if not metadata:
+            log_warning("No metadata provided for deletion; refusing to match every row.")
             return False
 
         try:

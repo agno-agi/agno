@@ -1,7 +1,7 @@
 """Unit tests for GeminiInteractions model class."""
 
 import base64
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -10,6 +10,7 @@ pytest.importorskip("google.genai")
 from agno.media import Audio, File, Image, Video
 from agno.models.google.gemini_interactions import GeminiInteractions
 from agno.models.message import Message
+from agno.models.response import ModelResponse
 
 
 def _interactions_content_type(name: str):
@@ -260,6 +261,99 @@ class TestGetRequestKwargs:
         kwargs = model._get_request_kwargs(messages)
         assert kwargs["system_instruction"] == "You are a poet"
 
+    def test_every_system_message_reaches_system_instruction(self):
+        model = self._make_model()
+        messages = [
+            Message(role="system", content="You are a poet"),
+            Message(role="system", content="Use British spelling"),
+            Message(role="user", content="Write a haiku"),
+        ]
+        kwargs = model._get_request_kwargs(messages)
+        assert kwargs["system_instruction"] == "You are a poet\n\nUse British spelling"
+
+    def test_developer_message_reaches_system_instruction(self):
+        model = self._make_model()
+        messages = [
+            Message(role="developer", content="Reply in one word"),
+            Message(role="system", content="Use British spelling"),
+            Message(role="user", content="Hello"),
+        ]
+        kwargs = model._get_request_kwargs(messages)
+        assert kwargs["system_instruction"] == "Reply in one word\n\nUse British spelling"
+        assert kwargs["input"] == [{"type": "user_input", "content": [{"type": "text", "text": "Hello"}]}]
+
+    def test_system_message_without_content_is_left_out_of_system_instruction(self):
+        model = self._make_model()
+        messages = [
+            Message(role="system", content="You are a poet"),
+            Message(role="system", content=""),
+            Message(role="developer", content=None),
+            Message(role="user", content="Write a haiku"),
+        ]
+        kwargs = model._get_request_kwargs(messages)
+        assert kwargs["system_instruction"] == "You are a poet"
+
+    @pytest.mark.parametrize("text", [None, 123])
+    def test_system_message_with_a_non_string_text_part_is_left_out_of_system_instruction(self, text):
+        model = self._make_model()
+        messages = [
+            Message(role="system", content="You are a poet"),
+            Message(role="developer", content=[{"type": "text", "text": text}]),
+            Message(role="user", content="Write a haiku"),
+        ]
+        kwargs = model._get_request_kwargs(messages)
+        assert kwargs["system_instruction"] == "You are a poet"
+
+    def test_system_instruction_is_sent_in_full_on_a_chained_request(self):
+        model = self._make_model()
+        messages = [
+            Message(role="developer", content="Reply in one word"),
+            Message(role="user", content="First message"),
+            Message(role="assistant", content="Response", provider_data={"interaction_id": "interactions/abc123"}),
+            Message(role="system", content="Use British spelling"),
+            Message(role="user", content="Follow up"),
+        ]
+        kwargs = model._get_request_kwargs(messages)
+        assert kwargs["previous_interaction_id"] == "interactions/abc123"
+        assert kwargs["system_instruction"] == "Reply in one word\n\nUse British spelling"
+        assert kwargs["input"] == [{"type": "user_input", "content": [{"type": "text", "text": "Follow up"}]}]
+
+    @pytest.mark.parametrize("mode", ["sync", "async", "sync_stream", "async_stream"])
+    async def test_system_and_developer_messages_reach_the_request(self, mode):
+        async def no_events():
+            return
+            yield
+
+        model = self._make_model()
+        client = MagicMock()
+        client.interactions.create.return_value = iter([]) if mode == "sync_stream" else MagicMock()
+        client.aio.interactions.create = AsyncMock(return_value=no_events() if mode == "async_stream" else MagicMock())
+        messages = [
+            Message(role="developer", content="Reply in one word"),
+            Message(role="system", content="Use British spelling"),
+            Message(role="user", content="Hello"),
+        ]
+        assistant = Message(role="assistant")
+
+        with (
+            patch.object(model, "get_client", return_value=client),
+            patch.object(model, "_parse_provider_response", return_value=ModelResponse()),
+        ):
+            if mode == "sync":
+                model.invoke(messages, assistant)
+            elif mode == "async":
+                await model.ainvoke(messages, assistant)
+            elif mode == "sync_stream":
+                list(model.invoke_stream(messages, assistant))
+            else:
+                [chunk async for chunk in model.ainvoke_stream(messages, assistant)]
+
+        create = client.aio.interactions.create if mode.startswith("async") else client.interactions.create
+        assert create.call_args.kwargs["system_instruction"] == "Reply in one word\n\nUse British spelling"
+        assert create.call_args.kwargs["input"] == [
+            {"type": "user_input", "content": [{"type": "text", "text": "Hello"}]}
+        ]
+
     def test_generation_config(self):
         model = self._make_model(temperature=0.5, top_p=0.9, max_output_tokens=100)
         messages = [Message(role="user", content="Hi")]
@@ -467,6 +561,27 @@ class TestDeepResearchAgentPath:
         model = self._make_model(agent="deep-research-preview-04-2026")
         messages = [
             Message(role="system", content="Be concise."),
+            Message(role="user", content="What is a TPU?"),
+        ]
+        kwargs = model._get_request_kwargs(messages)
+        assert "system_instruction" not in kwargs
+        assert kwargs["input"] == [{"type": "user_input", "content": [{"type": "text", "text": "What is a TPU?"}]}]
+
+    def test_agent_path_drops_developer_message(self):
+        model = self._make_model(agent="deep-research-preview-04-2026")
+        messages = [
+            Message(role="developer", content="Be concise."),
+            Message(role="user", content="What is a TPU?"),
+        ]
+        kwargs = model._get_request_kwargs(messages)
+        assert "system_instruction" not in kwargs
+        assert kwargs["input"] == [{"type": "user_input", "content": [{"type": "text", "text": "What is a TPU?"}]}]
+
+    @pytest.mark.parametrize("text", [None, 123])
+    def test_agent_path_drops_a_system_message_with_a_non_string_text_part(self, text):
+        model = self._make_model(agent="deep-research-preview-04-2026")
+        messages = [
+            Message(role="system", content=[{"type": "text", "text": text}]),
             Message(role="user", content="What is a TPU?"),
         ]
         kwargs = model._get_request_kwargs(messages)

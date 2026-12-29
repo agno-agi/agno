@@ -294,6 +294,7 @@ class TestManualSetupHttpFirstPreservesWsConfig:
         )
         request = MagicMock()
         request.url = SimpleNamespace(path="/some/path")
+        request.scope = {"type": "http", "path": "/some/path", "root_path": ""}
         request.method = "GET"
         request.headers = {"Authorization": f"Bearer {token}", "origin": None}
         request.cookies = {}

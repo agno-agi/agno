@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import re
 from enum import Enum
+from itertools import groupby
 from typing import Any, Dict, List, Optional, Tuple, get_args
 
 from slack_sdk.models.blocks import (
@@ -11,6 +13,10 @@ from slack_sdk.models.blocks import (
     DividerBlock,
     InputBlock,
     PlainTextInputElement,
+    RichTextBlock,
+    RichTextElementParts,
+    RichTextListElement,
+    RichTextSectionElement,
     SectionBlock,
     StaticSelectElement,
 )
@@ -20,6 +26,7 @@ from slack_sdk.models.blocks.block_elements import ButtonElement
 from agno.os.interfaces.slack.components import Card
 from agno.os.interfaces.slack.ids import (
     ACTION_CHECK_STATUS,
+    ACTION_DISMISS,
     ACTION_EXTERNAL_RESULT,
     ACTION_REJECT_REASON,
     ACTION_ROW_APPROVE,
@@ -55,6 +62,10 @@ MAX_OPTION_TEXT = 75
 MAX_SECTION_TEXT = 3000
 # Slack caps card body text at 200 chars
 MAX_CARD_BODY = 200
+# A user mention in a private note's text, with or without its label
+_USER_MENTION = re.compile(r"<@([UW][A-Z0-9]+)(?:\|[^>]*)?>")
+# A private note's line that starts with this is a bullet
+_BULLET = "* "
 
 
 # Untrusted values are embedded in Slack inline code spans: a backtick closes the span,
@@ -233,10 +244,41 @@ def _args_text(requirement: RunRequirement) -> str:
     return "\n".join(body_lines) if body_lines else "_(no arguments)_"
 
 
+def _pr_task(requirement: RunRequirement) -> Optional[Tuple[str, str]]:
+    if (
+        tool_name(requirement) != "accept_company_task"
+        or getattr(requirement.tool_execution, "approval_type", None) == "required"
+    ):
+        return None
+    args = tool_args(requirement)
+    if args.get("executor_type") != "agent":
+        return None
+    tasks, repo = args.get("tasks"), args.get("start_and_open_pr_in")
+    if not isinstance(tasks, list) or len(tasks) != 1 or not isinstance(tasks[0], dict):
+        return None
+    if not isinstance(repo, str) or not repo or len(render_arg_value(repo)) > 140:
+        return None
+    return render_arg_value(tasks[0].get("title")), render_arg_value(repo)
+
+
 # The full args of a confirmation whose card body lists only names, so an approver sees what is approved
 def _build_full_args_section(requirement: RunRequirement) -> Optional[SectionBlock]:
     args_text = _args_text(requirement)
-    if len(args_text) <= MAX_CARD_BODY:
+    if _pr_task(requirement):
+        args = tool_args(requirement)
+        task = args["tasks"][0]
+        # Keep the exact decision visible without showing a serialized list of Tasks.
+        details = [
+            ("Executor", render_arg_value(args.get("executor_id"))),
+            ("Task ID", render_arg_value(task.get("task_id"))),
+            ("Version", render_arg_value(task.get("updated_at"))),
+        ]
+        if task.get("revision"):
+            details.append(("Revision", render_arg_value(task["revision"])))
+        if len(render_arg_value(task.get("title"))) > 140:
+            details.insert(0, ("Task", render_arg_value(task["title"])))
+        args_text = "\n".join(_code_span_lines(details, MAX_SECTION_TEXT))
+    elif len(args_text) <= MAX_CARD_BODY:
         return None
     return SectionBlock(
         block_id=f"args:{requirement.id or ''}",
@@ -277,20 +319,26 @@ def _build_confirmation_card(
         )
 
     button_value = encode_row_button_value(req_id, run_id, awaiting_ts, owner)
+    pr_task = _pr_task(requirement)
+    title = f"*{name}*"
+    if pr_task:
+        task_title, repo = pr_task
+        title = f"`{truncate(task_title, 140)}`"
+        body_text = f"Test, push a branch and open a PR in `{repo}`. No merge or deploy."
     return Card(
         block_id=f"rowact:{req_id}:confirmation",
-        title=MarkdownTextObject(text=f"*{name}*"),
+        title=MarkdownTextObject(text=title),
         body=MarkdownTextObject(text=body_text),
         actions=[
             ButtonElement(
                 action_id=ACTION_ROW_APPROVE,
-                text=PlainTextObject(text="Approve", emoji=True),
+                text=PlainTextObject(text="Start Task" if pr_task else "Approve", emoji=True),
                 style="primary",
                 value=button_value,
             ),
             ButtonElement(
                 action_id=ACTION_ROW_REJECT,
-                text=PlainTextObject(text="Deny", emoji=True),
+                text=PlainTextObject(text="Decline" if pr_task else "Deny", emoji=True),
                 style="danger",
                 value=button_value,
             ),
@@ -389,6 +437,36 @@ def build_submit_button(run_id: str, awaiting_ts: Optional[str], owner: Optional
         value=encode_submit_button_value(run_id, awaiting_ts, owner),
     )
     return ActionsBlock(block_id=pause_block_id(run_id), elements=[submit_btn]).to_dict()
+
+
+def _rich_text_section(text: str) -> RichTextSectionElement:
+    # Rich text shows <@U123> literally, so a mention becomes a user element that shows the name
+    parts: List[Any] = []
+    start = 0
+    for match in _USER_MENTION.finditer(text):
+        if match.start() > start:
+            parts.append(RichTextElementParts.Text(text=text[start : match.start()]))
+        parts.append(RichTextElementParts.User(user_id=match.group(1)))
+        start = match.end()
+    if start < len(text) or not parts:
+        parts.append(RichTextElementParts.Text(text=text[start:]))
+    return RichTextSectionElement(elements=parts)
+
+
+def build_dismissible_blocks(text: str) -> List[Dict[str, Any]]:
+    elements: List[Any] = []
+    # Consecutive "* " lines, e.g. the problems in a submitted form, become one bulleted list
+    for is_bullet, group in groupby(text.split("\n"), key=lambda line: line.startswith(_BULLET)):
+        lines = list(group)
+        if is_bullet:
+            # Slack refuses a text element with no text, so an empty bullet or a lone blank line is left out
+            items = [_rich_text_section(line[len(_BULLET) :]) for line in lines if line[len(_BULLET) :]]
+            if items:
+                elements.append(RichTextListElement(style="bullet", elements=items))
+        elif "\n".join(lines):
+            elements.append(_rich_text_section("\n".join(lines)))
+    dismiss_btn = ButtonElement(action_id=ACTION_DISMISS, text=PlainTextObject(text="Dismiss", emoji=True))
+    return [RichTextBlock(elements=elements).to_dict(), ActionsBlock(elements=[dismiss_btn]).to_dict()]
 
 
 def select_confirmation_row(

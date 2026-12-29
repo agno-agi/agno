@@ -13,13 +13,14 @@ compact is a normal outcome rather than a failure (a session that does not exist
 replaces, so folding a span smaller than that would leave the context BIGGER - which
 is why the server declines instead of obeying:
 
-    compacted         the fold happened; "record" carries the token counts
+    compacted         the fold happened; "record" carries token counts when available
     not_worth_it      with enforce_min_fold_ratio=True: the span is too small to pay for its summary
     nothing_to_fold   the kept tail covers the whole conversation
     already_compacted a previous fold already covers everything foldable
-    no_history        the session exists but has no stored history yet
+    no_history        the session exists but has no history this agent can compact yet
     not_enabled       compaction is not configured on this agent
     summary_failed    the summarizer returned nothing
+    not_supported     on-demand compaction is unavailable for this agent in AgentOS
 
 A UI branches on "compacted" and shows "message" verbatim.
 
@@ -80,7 +81,7 @@ def show(result: dict[str, Any]) -> None:
     print(f"  status : {result['status']}")
     print(f"  message: {result['message']}")
     record = result.get("record")
-    if record:
+    if record and "tokens_before" in record and "tokens_after" in record:
         print(
             f"  tokens : {record['tokens_before']} -> {record['tokens_after']} "
             f"({record['messages_compacted']} messages folded)"

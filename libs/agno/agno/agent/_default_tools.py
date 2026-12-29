@@ -25,7 +25,8 @@ from agno.run import RunContext
 from agno.run.agent import RunOutput
 from agno.session import AgentSession
 from agno.tools.function import Function
-from agno.utils.agent import get_chat_history_json
+from agno.utils.agent import get_chat_history_json, search_chat_history_text
+from agno.utils.callables import _run_bound
 from agno.utils.knowledge import get_agentic_or_user_search_filters, get_user_id_kwarg
 from agno.utils.log import (
     log_debug,
@@ -38,6 +39,7 @@ from agno.utils.timer import Timer
 def get_update_user_memory_function(
     agent: Agent, user_id: Optional[str] = None, run_response: Optional[RunOutput] = None, async_mode: bool = False
 ) -> Function:
+    @_run_bound
     def update_user_memory(task: str) -> str:
         """Use this function to submit a task to modify the Agent's memory.
         Describe the task in detail and be specific.
@@ -56,6 +58,7 @@ def get_update_user_memory_function(
 
         return response
 
+    @_run_bound
     async def aupdate_user_memory(task: str) -> str:
         """Use this function to update the Agent's memory of a user.
         Describe the task in detail and be specific.
@@ -134,6 +137,7 @@ def create_knowledge_search_tool(
 
     if enable_agentic_filters:
 
+        @_run_bound
         def search_knowledge_base_with_filters(query: str, filters: Optional[List[KnowledgeFilter]] = None) -> str:
             """Use this function to search the knowledge base for information about a query.
 
@@ -165,6 +169,7 @@ def create_knowledge_search_tool(
             log_debug(f"Time to get references: {retrieval_timer.elapsed:.4f}s")
             return _format_results(docs)
 
+        @_run_bound
         async def asearch_knowledge_base_with_filters(
             query: str, filters: Optional[List[KnowledgeFilter]] = None
         ) -> str:
@@ -204,6 +209,7 @@ def create_knowledge_search_tool(
 
     else:
 
+        @_run_bound
         def search_knowledge_base(query: str) -> str:
             """Use this function to search the knowledge base for information about a query.
 
@@ -233,6 +239,7 @@ def create_knowledge_search_tool(
             log_debug(f"Time to get references: {retrieval_timer.elapsed:.4f}s")
             return _format_results(docs)
 
+        @_run_bound
         async def asearch_knowledge_base(query: str) -> str:
             """Use this function to search the knowledge base for information about a query.
 
@@ -267,7 +274,29 @@ def create_knowledge_search_tool(
         return Function.from_callable(search_knowledge_base, name="search_knowledge_base")
 
 
+def search_chat_history_function(agent: Agent, session: AgentSession) -> Callable:
+    @_run_bound
+    def search_chat_history(pattern: str, context_lines: int = 2) -> str:
+        """Search the earlier turns of this conversation, including turns that are no longer in context.
+
+        Use this to recover something said earlier: a name, number, path, decision or instruction.
+
+        Args:
+            pattern: Text to find, matched case-insensitively line by line against the user's
+                messages and the replies. Separate alternatives with "|" to find any of them,
+                e.g. "budget|deadline".
+            context_lines: Lines of surrounding context to show around each match (at most 10).
+
+        Returns:
+            str: The matching lines, each labelled with its turn number and who said it.
+        """
+        return search_chat_history_text(session, pattern, context_lines)
+
+    return search_chat_history
+
+
 def get_chat_history_function(agent: Agent, session: AgentSession) -> Callable:
+    @_run_bound
     def get_chat_history(num_chats: Optional[int] = None) -> str:
         """Use this function to get the chat history between the user and agent, oldest first.
 
@@ -291,6 +320,7 @@ def get_chat_history_function(agent: Agent, session: AgentSession) -> Callable:
 
 
 def get_tool_call_history_function(agent: Agent, session: AgentSession) -> Callable:
+    @_run_bound
     def get_tool_call_history(num_calls: int = 3) -> str:
         """Use this function to get the tools called by the agent in reverse chronological order.
 
@@ -337,6 +367,7 @@ def update_session_state_tool(agent: Agent, run_context: RunContext, session_sta
 def make_update_session_state_entrypoint(agent: Agent) -> Callable:
     """Create a closure that binds agent to the update_session_state_tool function."""
 
+    @_run_bound
     def _entrypoint(run_context: RunContext, session_state_updates: dict) -> str:
         """
         Update the shared session state.  Provide any updates as a dictionary of key-value pairs.
@@ -390,6 +421,7 @@ def add_to_knowledge(agent: Agent, query: str, result: str, user_id: Optional[st
 def create_add_to_knowledge_tool(agent: Agent, run_context: Optional[RunContext] = None) -> Function:
     """Create a closure that binds the run's owner to the add_to_knowledge tool."""
 
+    @_run_bound
     def add_to_knowledge_base(query: str, result: str) -> str:
         """Use this function to add information to the knowledge base for future use.
 
@@ -471,6 +503,7 @@ def get_search_past_sessions_function(
     _limit = num_past_sessions_to_search if num_past_sessions_to_search is not None else 20
     _num_runs = num_past_session_runs_in_search if num_past_session_runs_in_search is not None else 3
 
+    @_run_bound
     def search_past_sessions() -> str:
         """List previous chat sessions with short previews.
         Use read_past_session to read the full conversation for a specific session.
@@ -518,6 +551,7 @@ async def aget_search_past_sessions_function(
     _limit = num_past_sessions_to_search if num_past_sessions_to_search is not None else 20
     _num_runs = num_past_session_runs_in_search if num_past_session_runs_in_search is not None else 3
 
+    @_run_bound
     async def search_past_sessions() -> str:
         """List previous chat sessions with short previews.
         Use read_past_session to read the full conversation for a specific session.
@@ -566,6 +600,7 @@ def get_read_past_session_function(
 ) -> Callable:
     """Factory for read_past_session tool."""
 
+    @_run_bound
     def read_past_session(session_id: str, num_runs: Optional[int] = None) -> str:
         """Read the full conversation from a previous session.
         Use search_past_sessions first to find relevant sessions.
@@ -619,6 +654,7 @@ async def aget_read_past_session_function(
     """Async factory for read_past_session tool."""
     from agno.agent import _init
 
+    @_run_bound
     async def read_past_session(session_id: str, num_runs: Optional[int] = None) -> str:
         """Read the full conversation from a previous session.
         Use search_past_sessions first to find relevant sessions.

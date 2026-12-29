@@ -1,12 +1,13 @@
 import sys
 from inspect import isasyncgen, isawaitable
-from typing import Annotated, Any, Callable, Dict, List, Optional, Union
+from typing import Annotated, Any, Awaitable, Callable, Dict, Iterator, List, Literal, Optional, Union
 
 import pytest
-from pydantic import BaseModel, BeforeValidator, ValidationError
+from pydantic import BaseModel, BeforeValidator, Field, ValidationError
 
 import agno.tools.function as function_module
 from agno.models.message import Message
+from agno.registry import Registry
 from agno.run.base import RunContext
 from agno.tools import Toolkit
 from agno.tools.decorator import tool
@@ -347,6 +348,260 @@ def test_function_process_schema_for_strict():
     func.process_schema_for_strict()
     assert "param1" in func.parameters["required"]
     assert "param2" in func.parameters["required"]  # All properties should be required in strict mode
+
+
+@pytest.mark.parametrize("from_callable", [False, True])
+def test_strict_optional_parameter_is_required_but_nullable(from_callable):
+    """Strict mode requires every parameter, so an Optional one must accept null to be left out."""
+
+    def get_component(component_id: str, version: Optional[int] = None) -> str:
+        """Read one component.
+
+        Args:
+            component_id: The component id.
+            version: Stored version. Leave out for the latest.
+        """
+        return component_id
+
+    if from_callable:
+        function = Function.from_callable(get_component, strict=True)
+    else:
+        function = Function(name="get_component", entrypoint=get_component)
+        function.process_entrypoint(strict=True)
+
+    parameters = function.parameters_with_nullable_optionals()
+    assert parameters["required"] == ["component_id", "version"]
+    assert parameters["properties"]["version"]["anyOf"] == [{"type": "integer"}, {"type": "null"}]
+
+
+class _VersionedKit(Toolkit):
+    def __init__(self):
+        super().__init__(name="versioned_kit", tools=[self.read])
+
+    @tool
+    def read(self, item_id: str, version: Optional[int] = None) -> str:
+        """Read one item.
+
+        Args:
+            item_id: The item id.
+            version: Stored version. Leave out for the latest.
+        """
+        return item_id
+
+
+@tool
+def _decorated_read(item_id: str, version: Optional[int] = None) -> str:
+    """Read one item.
+
+    Args:
+        item_id: The item id.
+        version: Stored version. Leave out for the latest.
+    """
+    return item_id
+
+
+@pytest.mark.parametrize("source", ["decorated", "toolkit"])
+def test_strict_keeps_a_decorated_optional_parameter_nullable(source):
+    """@tool builds its schema before strict mode is known; the null branch must still be added."""
+    if source == "decorated":
+        function = _decorated_read._per_run_copy()
+    else:
+        function = _VersionedKit().get_functions()["read"]._per_run_copy()
+
+    function.process_entrypoint(strict=True)
+    parameters = function.parameters_with_nullable_optionals()
+
+    assert parameters["required"] == ["item_id", "version"]
+    assert parameters["properties"]["version"] == {
+        "anyOf": [{"type": "integer"}, {"type": "null"}],
+        "description": "Stored version. Leave out for the latest.",
+    }
+    assert parameters["properties"]["item_id"] == {"type": "string", "description": "The item id."}
+
+
+def _search_with_defaults(query: str, limit: int = 10, max_results: Optional[int] = 5) -> str:
+    """Search.
+
+    Args:
+        query: Text.
+        limit: Row limit.
+        max_results: Result count.
+    """
+    return query
+
+
+@pytest.mark.parametrize("source", ["process_entrypoint", "from_callable", "decorated"])
+def test_strict_does_not_make_a_parameter_with_a_non_none_default_nullable(source):
+    """Leaving out `max_results: Optional[int] = 5` means 5; a null would reach the function as None instead."""
+    if source == "process_entrypoint":
+        function = Function(name="search", entrypoint=_search_with_defaults)
+        function.process_entrypoint(strict=True)
+    elif source == "from_callable":
+        function = Function.from_callable(_search_with_defaults, strict=True)
+    else:
+        function = tool(_search_with_defaults)._per_run_copy()
+        function.process_entrypoint(strict=True)
+
+    parameters = function.parameters_with_nullable_optionals()
+    properties = parameters["properties"]
+    assert parameters["required"] == ["query", "limit", "max_results"]
+    assert properties["limit"] == {"type": "integer", "description": "Row limit."}
+    assert properties["max_results"] == {"type": "integer", "description": "Result count."}
+
+
+def _read_with_unset_versions(
+    item_id: str,
+    required_version: Optional[int],
+    described_version: Optional[int] = Field(description="Version, described only."),
+    field_version: Optional[int] = Field(default=None),
+    tags: Optional[List[str]] = Field(default_factory=list),
+) -> str:
+    """Read one item.
+
+    Args:
+        item_id: The item id.
+        required_version: Version, no default.
+        field_version: Version, defaulted through Field.
+        tags: Tags, built by a factory.
+    """
+    return item_id
+
+
+@pytest.mark.parametrize("from_callable", [False, True])
+def test_strict_makes_an_optional_without_a_default_or_with_a_field_none_default_nullable(from_callable):
+    """No default, or Field(default=None), still means None is what the call gets without a value."""
+    if from_callable:
+        function = Function.from_callable(_read_with_unset_versions, strict=True)
+    else:
+        function = Function(name="read", entrypoint=_read_with_unset_versions)
+        function.process_entrypoint(strict=True)
+
+    properties = function.parameters_with_nullable_optionals()["properties"]
+    for name in ("required_version", "field_version", "described_version"):
+        assert properties[name]["anyOf"] == [{"type": "integer"}, {"type": "null"}], name
+    # Leaving `tags` out means the factory's [], not None.
+    assert "anyOf" not in properties["tags"]
+
+
+def _read_with_an_implicit_optional(item_id: str, version: int = None) -> str:  # type: ignore[assignment]
+    """Read one item.
+
+    Args:
+        item_id: The item id.
+        version: Version.
+    """
+    return item_id
+
+
+@pytest.mark.parametrize("from_callable", [False, True])
+def test_strict_does_not_make_an_implicit_optional_nullable(from_callable):
+    """Python 3.9 and 3.10 hint `version: int = None` as Optional[int]; the validator still rejects None."""
+    if from_callable:
+        function = Function.from_callable(_read_with_an_implicit_optional, strict=True)
+    else:
+        function = Function(name="read", entrypoint=_read_with_an_implicit_optional)
+        function.process_entrypoint(strict=True)
+
+    properties = function.parameters_with_nullable_optionals()["properties"]
+    assert properties["version"] == {"type": "integer", "description": "Version."}
+
+
+def _read_with_two_nullables(item_id: str, version: Optional[int] = None, tag: Union[int, str, None] = None) -> str:
+    """Read one item.
+
+    Args:
+        item_id: The item id.
+        version: Version.
+        tag: Tag.
+    """
+    return item_id
+
+
+def _strict_copies(from_callable: bool):
+    if from_callable:
+        function = Function.from_callable(_read_with_two_nullables, strict=True)
+    else:
+        function = Function(name="read", entrypoint=_read_with_two_nullables)
+        function.process_entrypoint(strict=True)
+    again = function.model_copy(deep=True)
+    again.process_entrypoint(strict=True)
+    return {
+        "built": function,
+        "per_run_copy": function._per_run_copy(),
+        "deep_copy": function.model_copy(deep=True),
+        "processed_again": again,
+        "saved_and_restored": Registry(tools=[function]).rehydrate_function(function.to_dict()),
+    }
+
+
+@pytest.mark.parametrize("from_callable", [False, True])
+def test_the_null_branch_is_added_on_request_and_never_stored(from_callable):
+    """Other providers and saved components read `parameters`, so the null branch only exists in the copy."""
+    for label, function in _strict_copies(from_callable).items():
+        assert function.parameters["properties"]["version"] == {"type": "integer", "description": "Version."}, label
+
+        parameters = function.parameters_with_nullable_optionals()
+
+        properties = parameters["properties"]
+        assert properties["version"]["anyOf"] == [{"type": "integer"}, {"type": "null"}], label
+        assert properties["tag"] == function.parameters["properties"]["tag"], label
+        assert parameters["required"] == ["item_id", "version", "tag"], label
+
+
+def test_strict_leaves_a_dict_inside_a_union_open():
+    """A dict schema's additionalProperties is its value type; closing it would only accept {}."""
+
+    class Query(BaseModel):
+        text: str
+        weights: Optional[Dict[str, float]] = None
+
+    def search(q: Query, tags: Union[Dict[str, int], str] = "x") -> str:
+        return "ok"
+
+    function = Function(name="search", entrypoint=search)
+    function.process_entrypoint(strict=True)
+
+    properties = function.parameters["properties"]
+    weights_dict = properties["q"]["properties"]["weights"]["anyOf"][0]
+    tags_dict = properties["tags"]["anyOf"][0]
+    assert weights_dict["additionalProperties"] == {"type": "number"}
+    assert tags_dict["additionalProperties"] == {"type": "integer"}
+
+
+def test_strict_leaves_a_schema_without_python_types_unchanged():
+    """An MCP tool's entrypoint takes **kwargs, so there is no annotation to say a parameter admits None."""
+
+    def call_tool(**kwargs: Any) -> str:
+        return ""
+
+    function = Function(
+        name="remote",
+        entrypoint=call_tool,
+        skip_entrypoint_processing=True,
+        parameters={"type": "object", "properties": {"version": {"type": "integer"}}, "required": []},
+    )
+    function.process_entrypoint(strict=True)
+    parameters = function.parameters_with_nullable_optionals()
+
+    assert parameters["properties"]["version"] == {"type": "integer"}
+    assert parameters["required"] == ["version"]
+
+
+def test_strict_closes_an_optional_object_parameter():
+    """An Optional object parameter is an anyOf; strict mode must still close the object inside it."""
+
+    class Filter(BaseModel):
+        field: str
+
+    def search(query: str, filter: Optional[Filter] = None) -> str:
+        return query
+
+    function = Function(name="search", entrypoint=search)
+    function.process_entrypoint(strict=True)
+
+    object_schema, null_schema = function.parameters_with_nullable_optionals()["properties"]["filter"]["anyOf"]
+    assert object_schema["additionalProperties"] is False
+    assert null_schema == {"type": "null"}
 
 
 def test_process_schema_for_strict_tolerates_a_schema_without_properties():
@@ -4521,10 +4776,391 @@ def test_user_input_field_to_dict_with_pep604_union_type():
     assert UserInputField(name="count", field_type=int).to_dict()["field_type"] == "int"
     assert UserInputField(name="count", field_type=Optional[int]).to_dict()["field_type"] == "typing.Optional[int]"
 
-    # Round-trip: from_dict maps the names it knows and falls back to str for the
-    # rest, so a union does not survive it. Nothing coerces or validates against
-    # field_type -- the resumed tool call takes the value the caller supplied --
-    # so the fallback costs a descriptive label, not behaviour.
+    # Round-trip: an optional type reads back as the type it wraps. A paused run's
+    # form is built from field_type (MCP elicitation asks for an integer, not text),
+    # so a reloaded run must keep it; names it cannot read still fall back to str.
     restored = UserInputField.from_dict(field.to_dict())
     assert restored.name == "quantity"
-    assert restored.field_type is str
+    assert restored.field_type is int
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_async", [False, True])
+async def test_tool_error_is_not_cached_or_retried(tmp_path, use_async):
+    calls = []
+
+    def save() -> ToolResult:
+        calls.append(1)
+        return ToolResult(content="try later", is_error=True) if len(calls) == 1 else ToolResult(content="ok")
+
+    function = Function(name="save", entrypoint=save, cache_results=True, cache_dir=str(tmp_path))
+    fc = FunctionCall(function=function, arguments={})
+    failed = await fc.aexecute() if use_async else fc.execute()
+    assert failed.status == "failure"
+    assert failed.error == fc.error == "try later"
+    assert len(calls) == 1
+    for _ in range(2):
+        fc = FunctionCall(function=function, arguments={})
+        success = await fc.aexecute() if use_async else fc.execute()
+        assert success.status == "success"
+        assert success.result.content == "ok"
+    assert len(calls) == 2
+    assert success.result.model_dump() == {
+        "content": "ok",
+        "metadata": None,
+        "images": None,
+        "audios": None,
+        "videos": None,
+        "files": None,
+    }
+
+
+@pytest.mark.parametrize("payload", [[], "text", {"x": object()}, {2: "value"}, {"n": float("nan")}])
+def test_structured_content_requires_a_json_object(payload):
+    with pytest.raises(ValidationError, match="structured_content"):
+        ToolResult(content="bad", structured_content=payload)
+
+
+def test_structured_result_validated_before_caching(tmp_path):
+    from datetime import date
+
+    class Item(BaseModel):
+        price: int
+        updated: date
+
+    calls = []
+
+    @tool(output_schema=Item, cache_results=True, cache_dir=str(tmp_path))
+    def lookup() -> ToolResult:
+        calls.append(1)
+        if len(calls) == 1:
+            return ToolResult(content="private", structured_content={"price": "invalid", "updated": "2025-01-01"})
+        return ToolResult(content="ok", structured_content=Item(price=23, updated=date(2025, 1, 1)))
+
+    failed = FunctionCall(function=lookup, arguments={}).execute()
+    assert failed.status == "failure" and "output_schema" in failed.error
+    assert "private" not in str(failed) and "invalid" not in str(failed)
+    for _ in range(2):
+        result = FunctionCall(function=lookup, arguments={}).execute()
+        assert result.status == "success" and isinstance(result.result, ToolResult)
+        assert result.result.structured_content == {"price": 23, "updated": "2025-01-01"}
+    assert calls == [1, 1]
+
+
+def test_output_schema_requires_an_object():
+    with pytest.raises(ValidationError, match="must describe a JSON object"):
+        Function(name="invalid", output_schema=str)
+
+
+def test_output_schema_survives_registry_reload_without_mcp_dependencies(monkeypatch):
+    monkeypatch.setitem(sys.modules, "jsonschema", None)
+
+    class Report(BaseModel):
+        count: int
+        truncated: bool = False
+
+    @tool(output_schema=Report)
+    def report(count: str) -> ToolResult:
+        return ToolResult(content="count", structured_content={"count": 2 if count == "valid" else "2"})
+
+    loaded = Registry(tools=[report]).rehydrate_function(report.to_dict())
+    assert loaded.output_schema is Report
+    success = FunctionCall(function=loaded, arguments={"count": "valid"}).execute()
+    assert success.status == "success" and success.result.structured_content == {"count": 2}
+    assert FunctionCall(function=loaded, arguments={"count": "invalid"}).execute().status == "failure"
+
+
+@pytest.mark.asyncio
+async def test_new_output_contract_does_not_replay_an_incompatible_cached_success(tmp_path):
+    class Details(BaseModel):
+        count: int
+
+    calls = []
+
+    def old() -> ToolResult:
+        return ToolResult(content="old")
+
+    def new() -> ToolResult:
+        calls.append(1)
+        return ToolResult(content="new", structured_content={"count": 1})
+
+    options = dict(name="count", cache_results=True, cache_dir=str(tmp_path))
+    legacy = Function(entrypoint=old, **options)
+    typed = Function(entrypoint=new, output_schema=Details, **options)
+    assert FunctionCall(function=legacy).execute().result.content == "old"
+    assert (await FunctionCall(function=typed).aexecute()).result.content == "new"
+    assert FunctionCall(function=typed).execute().result.structured_content == {"count": 1}
+    assert calls == [1]
+
+
+@pytest.mark.asyncio
+async def test_reusing_a_function_call_clears_the_previous_error():
+    results = iter([ToolResult(content="", is_error=True), ToolResult(content="ok")])
+    fc = FunctionCall(function=Function(name="read", entrypoint=lambda: next(results)))
+    assert fc.execute().status == "failure" and fc.error == ""
+    assert (await fc.aexecute()).status == "success" and fc.error is None
+
+
+def test_serialization_alias_and_excluded_fields_without_jsonschema(monkeypatch):
+    monkeypatch.setitem(sys.modules, "jsonschema", None)
+
+    class Page(BaseModel):
+        name: str = Field(serialization_alias="title")
+        token: str = Field(exclude=True)
+
+    @tool(output_schema=Page)
+    def load() -> ToolResult:
+        return ToolResult(content="ok", structured_content=Page(name="Book", token="internal"))
+
+    result = FunctionCall(function=load).execute()
+    assert result.status == "success" and result.result.structured_content == {"title": "Book"}
+
+
+def test_strict_public_fields_without_jsonschema(monkeypatch):
+    from typing_extensions import NotRequired, TypedDict
+
+    monkeypatch.setitem(sys.modules, "jsonschema", None)
+
+    class Page(BaseModel):
+        id: int = Field(alias="_id")
+
+    class Flags(TypedDict):
+        truncated: NotRequired[bool]
+
+    @tool(output_schema=Page)
+    def read(payload: dict) -> ToolResult:
+        return ToolResult(content="ok", structured_content=payload)
+
+    @tool(output_schema=Flags)
+    def flags(payload: dict) -> ToolResult:
+        return ToolResult(content="ok", structured_content=payload)
+
+    assert FunctionCall(function=read, arguments={"payload": {"_id": 1}}).execute().status == "success"
+    private = {"_id": 1, "internal": "secret"}
+    assert FunctionCall(function=read, arguments={"payload": private}).execute().status == "failure"
+    assert FunctionCall(function=flags, arguments={"payload": {}}).execute().status == "success"
+    assert FunctionCall(function=flags, arguments={"payload": {"truncated": None}}).execute().status == "failure"
+
+
+@pytest.mark.parametrize("bare_sdk", [True, False])
+async def test_nested_output_schema_rejects_undeclared_fields(monkeypatch, bare_sdk):
+    if bare_sdk:
+        monkeypatch.setitem(sys.modules, "jsonschema", None)
+
+    class Page(BaseModel):
+        title: str = Field(alias="name")
+
+    class Report(BaseModel):
+        pages: List[Page]
+        counts: Dict[str, int]
+
+    @tool(output_schema=Report)
+    def report(page: dict) -> ToolResult:
+        return ToolResult(content="found", structured_content={"pages": [page], "counts": {"manual": 1}})
+
+    valid = {"name": "Guide"}
+    extra = {**valid, "internal": "private"}
+    for page in [valid, extra]:
+        call = FunctionCall(function=report, arguments={"page": page})
+        for result in (call.execute(), await call.aexecute()):
+            if page == valid:
+                assert result.status == "success" and result.result.structured_content["pages"] == [valid]
+            else:
+                assert result.status == "failure" and result.result.structured_content is None
+                assert "private" not in result.error
+
+
+@pytest.mark.parametrize("bare_sdk", [True, False])
+@pytest.mark.parametrize("use_async", [True, False])
+async def test_structured_model_keeps_a_default_list_filled_in_place(monkeypatch, bare_sdk, use_async):
+    if bare_sdk:
+        monkeypatch.setitem(sys.modules, "jsonschema", None)
+
+    class Results(BaseModel):
+        hits: List[str] = []
+        note: Optional[str] = None
+
+    @tool(output_schema=Results)
+    def search() -> ToolResult:
+        results = Results()
+        results.hits.append("a")
+        return ToolResult(content="1 hit", structured_content=results)
+
+    call = FunctionCall(function=search)
+    result = await call.aexecute() if use_async else call.execute()
+    assert result.status == "success"
+    assert result.result.structured_content == {"hits": ["a"], "note": None}
+
+
+def test_structured_model_keeps_a_defaulted_union_tag():
+    pytest.importorskip("jsonschema")
+
+    class Film(BaseModel):
+        kind: Literal["film"] = "film"
+        title: str
+
+    class Book(BaseModel):
+        kind: Literal["book"] = "book"
+        title: str
+
+    class Results(BaseModel):
+        item: Union[Film, Book] = Field(discriminator="kind")
+
+    @tool(output_schema=Results)
+    def find() -> ToolResult:
+        return ToolResult(content="found", structured_content=Results(item=Book(title="Atlas")))
+
+    result = FunctionCall(function=find).execute()
+    assert result.status == "success"
+    assert result.result.structured_content == {"item": {"kind": "book", "title": "Atlas"}}
+
+
+@pytest.mark.parametrize("bare_sdk", [True, False])
+@pytest.mark.parametrize("use_async", [True, False])
+async def test_a_schema_mismatch_logs_the_fields_and_not_the_values(monkeypatch, bare_sdk, use_async):
+    if bare_sdk:
+        monkeypatch.setitem(sys.modules, "jsonschema", None)
+    warnings: List[str] = []
+    monkeypatch.setattr(function_module, "log_warning", warnings.append)
+
+    class Row(BaseModel):
+        count: int
+
+    class Table(BaseModel):
+        rows: List[Row]
+
+    @tool(output_schema=Table)
+    def read(payload: dict) -> ToolResult:
+        return ToolResult(content="secret text", structured_content=payload)
+
+    @tool(output_schema=Table)
+    def text_only() -> ToolResult:
+        return ToolResult(content="secret text")
+
+    async def logged(function, arguments):
+        warnings.clear()
+        call = FunctionCall(function=function, arguments=arguments)
+        result = await call.aexecute() if use_async else call.execute()
+        assert result.status == "failure"
+        assert result.error == "Tool structured_content does not match its output_schema."
+        (warning,) = warnings
+        assert "output_schema Table" in warning and "secret" not in warning
+        return warning
+
+    assert "rows.0.count" in await logged(read, {"payload": {"rows": [{"count": "secret value"}]}})
+    assert "rows" in await logged(read, {"payload": {}})
+    assert "internal" in await logged(read, {"payload": {"rows": [], "internal": "secret value"}})
+    assert "structured_content is missing" in await logged(text_only, {})
+
+
+def _details_type():
+    class Details(BaseModel):
+        count: int
+
+    return Details
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize(
+    "returns", [dict, str, None, List[ToolResult], Optional[str], Iterator[ToolResult], "Dict[str, int]"]
+)
+def test_output_schema_rejects_a_return_type_that_cannot_be_a_tool_result(use_async, returns):
+    def sync_read():
+        raise AssertionError("The body must never run")
+
+    async def async_read():
+        raise AssertionError("The body must never run")
+
+    read = async_read if use_async else sync_read
+    read.__annotations__["return"] = returns
+    with pytest.raises(ValidationError, match="annotate the function with -> ToolResult"):
+        tool(output_schema=_details_type())(read)
+    with pytest.raises(ValidationError, match="annotate the function with -> ToolResult"):
+        Function(name="read", entrypoint=read, output_schema=_details_type())
+    # Without an output_schema the same annotation stays valid.
+    assert tool(read).output_schema is None
+
+
+def test_output_schema_rejects_returning_the_schema_type_itself():
+    from typing_extensions import TypedDict
+
+    class Row(TypedDict):
+        count: int
+
+    for schema in (_details_type(), Row):
+
+        def read():
+            raise AssertionError("The body must never run")
+
+        read.__annotations__["return"] = schema
+        with pytest.raises(ValidationError, match="annotated to return " + schema.__name__):
+            tool(output_schema=schema)(read)
+
+
+class _CustomResult(ToolResult):
+    pass
+
+
+@pytest.mark.parametrize(
+    "returns",
+    [
+        ToolResult,
+        _CustomResult,
+        Any,
+        object,
+        Optional[ToolResult],
+        Union[ToolResult, str],
+        Annotated[ToolResult, "note"],
+        Awaitable[ToolResult],
+        "ToolResult",
+        "OnlyKnownToATypeChecker",
+    ],
+)
+def test_output_schema_accepts_a_return_type_that_may_be_a_tool_result(returns):
+    def read():
+        return ToolResult(content="ok", structured_content={"count": 1})
+
+    read.__annotations__["return"] = returns
+    function = tool(output_schema=_details_type())(read)
+    assert FunctionCall(function=function, arguments={}).execute().status == "success"
+
+
+def test_output_schema_accepts_an_unannotated_tool():
+    @tool(output_schema=_details_type())
+    def read():
+        return ToolResult(content="ok", structured_content={"count": 1})
+
+    assert FunctionCall(function=read, arguments={}).execute().status == "success"
+
+
+def test_execution_reuses_the_output_contract(monkeypatch):
+    from typing_extensions import TypedDict
+
+    class Count(TypedDict):
+        count: int
+
+    @tool(output_schema=Count)
+    def lookup(payload: dict) -> ToolResult:
+        return ToolResult(content="found", structured_content=payload)
+
+    plain = Function(name="plain", entrypoint=lambda: "found")
+    lookups = []
+    original = function_module._tool_output_schema
+
+    def track(output_type):
+        lookups.append(output_type)
+        return original(output_type)
+
+    monkeypatch.setattr(function_module, "_tool_output_schema", track)
+    assert not FunctionCall(function=plain).execute().output_validated
+    assert not lookups
+    for payload, status, validated in [
+        ({"count": 3}, "success", True),
+        ({"count": 3, "extra": True}, "success", False),
+        ({"count": "bad"}, "failure", False),
+    ]:
+        lookups.clear()
+        result = FunctionCall(function=lookup, arguments={"payload": payload}).execute()
+        assert result.status == status and result.output_validated is validated
+        assert "output_validated" not in result.model_dump()
+        assert lookups == [Count]

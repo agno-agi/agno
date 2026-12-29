@@ -57,6 +57,12 @@ def test_company_wiki_cannot_be_redirected_by_goal_query(tmp_path, use_async):
     with TestClient(os.get_app()) as client:
         goal = client.post("/company/goals", json={"name": "SDK"}).json()
         goal_url = "/company/goals/" + goal["id"] + "/wiki"
+        # Neither folder holds a page until one is written.
+        assert client.get(goal_url + "/status.md").status_code == 404
+        assert client.get("/company/wiki/status.md").status_code == 404
+        for url, content in ((goal_url, "Goal status"), ("/company/wiki", "Company page")):
+            created = client.put(url + "/status.md", json={"content": content, "expected_version": 0})
+            assert created.status_code == 200, created.text
         original = client.get(goal_url + "/status.md").json()
         company = client.get("/company/wiki/status.md").json()
         query = "?goal_id=" + goal["id"]

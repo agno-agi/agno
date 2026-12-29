@@ -52,15 +52,28 @@ class PublicLimiter:
         from agno.db.postgres._bounded import bounded_engine
 
         self.engine = bounded_engine(engine, capacity=8)
+        # Quota updates span several statements and must roll back as a unit.
+        if engine.get_execution_options().get("agno_pooler_mode") == "statement":
+            raise ValueError(
+                "Public rate limits require transactions, which statement pooling does not support. "
+                "Use a direct, session-pooled or transaction-pooled PostgreSQL connection for AgentOS."
+            )
         self.namespace = namespace
         self.limits = {**DEFAULT_LIMITS, **(limits or {})}
         if set(self.limits) != set(DEFAULT_LIMITS) or any(not isinstance(v, RateLimit) for v in self.limits.values()):
             raise ValueError("Unknown public rate-limit bucket or invalid RateLimit")
         self.ready = False
 
+    @staticmethod
+    def _set_timeouts(conn: Any, budget: WorkBudget) -> None:
+        conn.execute(
+            text("SELECT set_config('statement_timeout', :ms, true), set_config('lock_timeout', :ms, true)"),
+            {"ms": str(max(1, int(min(2.5, budget.remaining()) * 1000)))},
+        )
+
     def _prepare(self, *, budget: WorkBudget) -> None:
         with self.engine.begin() as conn:
-            conn.execute(text("SET LOCAL statement_timeout = '2500ms'"))
+            self._set_timeouts(conn, budget)
             conn.execute(text("SELECT pg_advisory_xact_lock(7148274142891)"))
             conn.execute(
                 text(
@@ -104,10 +117,7 @@ class PublicLimiter:
         ]
         try:
             with self.engine.begin() as conn:
-                conn.execute(
-                    text("SELECT set_config('statement_timeout', :ms, true), set_config('lock_timeout', :ms, true)"),
-                    {"ms": str(max(1, int(min(2.5, budget.remaining()) * 1000)))},
-                )
+                self._set_timeouts(conn, budget)
                 for subject, minute_limit, daily in checks:
                     day_limit = daily or 2**62
                     if cost > min(minute_limit, day_limit):

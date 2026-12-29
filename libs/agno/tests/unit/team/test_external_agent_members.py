@@ -121,7 +121,9 @@ def sdk(monkeypatch) -> _Sdk:
             pass
 
         async def query(self, prompt):
-            self.prompt = prompt
+            # The prompt is one streamed user message.
+            [message] = [m async for m in prompt]
+            self.prompt = message["message"]["content"]
 
         def receive_response(self):
             return query(prompt=self.prompt, options=self.options)
