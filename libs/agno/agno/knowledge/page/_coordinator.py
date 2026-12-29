@@ -195,6 +195,7 @@ class PageCoordinator:
             "big",
             signed=True,
         )
+        self.source_id = _digest(self.backend.table.fullname + ":" + self.namespace + ":source")
         self.catalog: Any = getattr(knowledge, "_page_catalog", None)
         self._pending_publication: Optional[Dict[str, Any]] = None
 
@@ -251,6 +252,7 @@ class PageCoordinator:
                 if not self._setup_complete(conn):
                     conn.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": self.lock_key})
                     self.catalog = setup_db._get_table(table_type="knowledge", create_table_if_not_found=True)
+                    self._check_catalog_owner(conn)
                     budget.remaining()
                     setup_fs._ensure_table()
                     budget.remaining()
@@ -278,7 +280,22 @@ class PageCoordinator:
         self.knowledge._page_catalog = self.catalog
         self.knowledge._page_ready = True
 
-    def _check_binding(self, conn: Any) -> bool:
+    def _check_catalog_owner(self, conn: Any) -> None:
+        # Bindings live beside each files table, but page lookups share the
+        # catalog namespace. The existing source row identifies its files table.
+        conflict = (
+            select(self.catalog.c.id)
+            .where(
+                self.catalog.c.type == "source",
+                self.catalog.c.metadata["_agno"]["namespace"].as_string() == self.namespace,
+                self.catalog.c.id != self.source_id,
+            )
+            .limit(1)
+        )
+        if conn.execute(conflict).first() is not None:
+            raise ValueError("knowledge catalog namespace is bound to another filesystem table")
+
+    def _check_binding(self, conn: Any, *, setup: bool = False) -> bool:
         binding = (
             conn.execute(select(self.binding).where(self.binding.c.namespace == self.namespace))
             .mappings()
@@ -289,6 +306,9 @@ class PageCoordinator:
         if binding["catalog"] != self.catalog.fullname or binding["vectors"] != self.vector.table.fullname:
             raise ValueError("filesystem namespace is bound to another knowledge catalog or vector table")
         self._check_source(binding["source"])
+        # A second files table may have started before the first publication.
+        if setup or binding["source"] is None:
+            self._check_catalog_owner(conn)
         return True
 
     def _check_source(self, bound: Optional[str]) -> None:
@@ -340,7 +360,7 @@ class PageCoordinator:
         # Even the read-only startup path must validate the key used by
         # filesystem upserts. create_all(checkfirst=True) cannot upgrade it.
         self.backend._require_current_schema(conn)
-        if not self._check_binding(conn):
+        if not self._check_binding(conn, setup=True):
             return False
         dimensions = conn.execute(
             text(
@@ -711,7 +731,7 @@ class PageCoordinator:
         self.db._upsert_knowledge_content_on(conn, self.catalog, row)
 
     def _source_attempt(self, conn: Any, source: PageSource, status: str, report: Optional[SyncReport] = None) -> None:
-        ident = _digest(self.backend.table.fullname + ":" + self.namespace + ":source")
+        ident = self.source_id
         old = conn.execute(select(self.catalog).where(self.catalog.c.id == ident)).mappings().first()
         row = (
             KnowledgeRow.model_validate(dict(old))
@@ -1558,6 +1578,13 @@ class PageCoordinator:
                     self._check_source(candidate.url)
                     if bound not in (None, candidate.url):
                         raise ValueError("filesystem namespace is bound to another documentation source")
+                    # Different files tables hold different session locks. Serialize
+                    # the first claim until its source row commits, before fetching.
+                    if bound is None:
+                        self._settings(conn, budget)
+                        key = "agno.page.claim:" + self.catalog.fullname + ":" + self.namespace
+                        conn.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"), {"key": key})
+                        self._check_catalog_owner(conn)
                     source = candidate
                     self._source_attempt(conn, source, "processing")
                 log_debug(f"Discovering documentation pages: namespace={self.namespace}")

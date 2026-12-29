@@ -23,6 +23,7 @@ from agno.vectordb.base import (
     embed_before_replace,
     is_rate_limit_error,
     raise_embedding_failures,
+    raise_search_errors,
 )
 from agno.vectordb.distance import Distance
 from agno.vectordb.opensearch.index import Engine, SpaceType
@@ -474,6 +475,8 @@ class OpenSearch(VectorDb):
             log_debug(f"Index {self.index_name} exists: {exists}")
             return exists
         except Exception as e:
+            if raise_search_errors.get():
+                raise
             logger.error(f"Error checking if index exists: {e}")
             return False
 
@@ -493,6 +496,8 @@ class OpenSearch(VectorDb):
             log_debug(f"Index {self.index_name} exists: {exists}")
             return exists
         except Exception as e:
+            if raise_search_errors.get():
+                raise
             logger.error(f"Error checking if index exists: {e}")
             return False
 
@@ -1674,6 +1679,8 @@ class OpenSearch(VectorDb):
         log_info(f"Performing {search_type} search for: '{query}' (limit: {limit})")
 
         if not self.exists():
+            if raise_search_errors.get():
+                raise RuntimeError(f"Index {self.index_name} does not exist")
             logger.warning(f"Index {self.index_name} does not exist")
             return []
 
@@ -1693,6 +1700,8 @@ class OpenSearch(VectorDb):
             return documents
 
         except Exception as e:
+            if raise_search_errors.get():
+                raise
             logger.error(f"Error during {search_type} search: {e}")
             return []
         finally:

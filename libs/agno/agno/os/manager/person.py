@@ -204,3 +204,7 @@ class TurnContext:
         work = await self.work.aread(run_context, session) if self.work is not None else None
         attention = await self.attention.aread(run_context) if self.attention is not None else None
         return self._join(await self.person.aread(run_context), work, cut, attention)
+
+    # Keep the original readers available to callers that hold the manager's context.
+    read = __call__
+    aread = __acall__

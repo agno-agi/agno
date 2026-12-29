@@ -199,6 +199,7 @@ async def test_a_steps_agent_inside_a_parallel_does_not_pause(server_command, tm
         assert any(
             "a Parallel workflow step cannot pause for it" in result for result in _tool_results(run, "plan_trip")
         )
+        assert all(t.tool_call_error for each in run.step_executor_runs or [] for t in each.tools or [])
     finally:
         await tools.close()
 

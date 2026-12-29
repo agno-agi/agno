@@ -7,7 +7,7 @@ import pytest
 from sqlalchemy import event
 
 from agno.db.postgres import PostgresDb
-from agno.knowledge import DocsKnowledge, Knowledge
+from agno.knowledge import DocsKnowledge, Knowledge, SearchResultFormat
 from agno.knowledge.embedder.openai import OpenAIEmbedder
 from agno.knowledge.page import DocumentationMarkdown, PageSearchConfig, SyncFailed
 from agno.knowledge.page._source import PageSource
@@ -72,6 +72,54 @@ def test_overrides(db):
         )
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("async_mode", [False, True])
+async def test_search_format_inheritance_and_overrides(db, async_mode):
+    import json
+    from unittest.mock import AsyncMock, Mock
+
+    from agno.knowledge.page import SearchHit, SearchResult
+    from agno.run.agent import RunInput
+
+    default = SearchResultFormat(score_field="confidence", score_precision=3, strip_trailing_slash=True)
+    override = SearchResultFormat(score_precision=2)
+    docs = DocsKnowledge(db=db, url=SITE, search_result_format=default)
+    other = DocsKnowledge(db=db, url=SITE, search_result_format=SearchResultFormat(max_output_bytes=128))
+    hit = SearchHit(
+        path="/guide.md",
+        url=SITE + "/",
+        title="Guide",
+        revision="v1",
+        content="Guide text",
+        rank=1,
+        chunk_id="c",
+        score=0.832178,
+    )
+    raw = SearchResult(results=(hit,))
+    docs.search_pages = other.search_pages = Mock(return_value=raw)
+    docs.asearch_pages = other.asearch_pages = AsyncMock(return_value=raw)
+
+    async def search(source, **options):
+        tool = await source.asearch_tool(**options) if async_mode else source.search_tool(**options)
+        result = await tool.ainvoke(query="guide") if async_mode else tool.invoke(query="guide")
+        return result.structured_content
+
+    async def context(**options):
+        provider = docs.context(expand_pages=False, renderer=lambda evidence: json.dumps(evidence.search), **options)
+        turn = RunInput("  guide  ")
+        return json.loads(await provider.__acall__(turn) if async_mode else provider(turn))
+
+    custom = await search(docs, search_result_format=override)
+    assert custom == await context(search_result_format=override) == override.format(raw)
+    assert custom["results"][0]["score"] == 0.83 and custom["results"][0]["url"] == hit.url
+    assert (await search(other)) == {"results": [], "truncated": True, "omitted_count": 1}
+    inherited = await search(docs)
+    assert inherited == await context() == default.format(raw)
+    assert inherited["results"][0]["confidence"] == 0.832 and inherited["results"][0]["url"] == SITE
+    assert docs.search_result_format is default
+    assert docs.get_tools()[0].name == "search_knowledge_base"
+
+
 def test_effective_normalization_version(db, monkeypatch):
     from agno.knowledge.reader.utils import mdx
 
@@ -103,11 +151,12 @@ def test_effective_normalization_version(db, monkeypatch):
 
 
 @pytest.mark.parametrize("url", [LOCAL, "http://localhost:3000", "http://127.0.0.1:8000", "http://[::1]:3000"])
-def test_local_is_explicit_and_instance_scoped(db, url):
-    docs = DocsKnowledge(db=db, url=url, allow_local=True)
+def test_local_url_selects_only_the_configured_origin(db, url):
+    docs = DocsKnowledge(db=db, url=url)
     assert docs.public_url == url
-    with pytest.raises(ValueError):
-        DocsKnowledge(db=db, url=url)
+    assert docs.index_url == url + "/llms.txt"
+    assert docs._local_origin == url
+    assert DocsKnowledge(db=db, url=docs.index_url).id == docs.id
     with pytest.raises(ValueError):
         PageSource(docs.index_url, None, WorkBudget(3))
     with pytest.raises(ValueError):
@@ -117,6 +166,7 @@ def test_local_is_explicit_and_instance_scoped(db, url):
 @pytest.mark.parametrize(
     "url",
     [
+        "http://docs.example.org",
         "http://localhost.example.org",
         "http://localhost@evil",
         "http://10.0.0.1",
@@ -129,10 +179,10 @@ def test_local_is_explicit_and_instance_scoped(db, url):
 )
 def test_reject_untrusted_origins(db, url):
     with pytest.raises(ValueError):
-        DocsKnowledge(db=db, url=url, allow_local=True)
+        DocsKnowledge(db=db, url=url)
 
 
-def test_local_transport_reuses_fetch_bounds_and_never_follows_redirects(monkeypatch):
+def test_local_transport_reuses_fetch_bounds_and_never_follows_redirects(db, monkeypatch):
     requests = []
 
     def handle(request):
@@ -148,7 +198,8 @@ def test_local_transport_reuses_fetch_bounds_and_never_follows_redirects(monkeyp
 
     client = httpx.Client
     monkeypatch.setattr(httpx, "Client", lambda **kwargs: client(transport=httpx.MockTransport(handle), **kwargs))
-    source = PageSource(LOCAL + "/llms.txt", "http://localhost:3000", WorkBudget(5), local_origin=LOCAL)
+    docs = DocsKnowledge(db=db, url=LOCAL + "/llms.txt", public_url="http://localhost:3000")
+    source = PageSource(docs.index_url, docs.public_url, WorkBudget(5), local_origin=docs._local_origin)
     pages = source.discover()
     assert list(pages) == ["/one.md"] and not source.complete
     assert pages["/one.md"].citation_url == "http://localhost:3000/one"
@@ -294,3 +345,85 @@ def test_page_storage_rejects_incompatible_endpoint_before_setup(mode):
         DocsKnowledge(db=database, url=SITE)
     assert "secret" not in str(error.value)
     engine.dispose()
+
+
+def test_saved_page_context_bounds_sync_setup_wait(db, monkeypatch):
+    from unittest.mock import Mock
+
+    from agno.knowledge.page import SearchHit, SearchResult
+
+    docs = DocsKnowledge(db=db, url=SITE)
+    pending = Mock()
+    pending.result.side_effect = TimeoutError()
+    monkeypatch.setattr(docs, "_start_setup", lambda **kwargs: pending)
+    hit = SearchHit(
+        path="/a.md", url=SITE + "/a", title="A", revision="r", content="old excerpt", score=1.0, rank=1, chunk_id="c"
+    )
+    saved = SearchResultFormat().format(SearchResult(results=(hit,)))
+    evidence = docs.context(expansion_timeout=0.05).expand(saved)
+    assert 0 < pending.result.call_args.kwargs["timeout"] <= 0.05
+    pending.cancel.assert_not_called()
+    assert evidence.pages[0].unavailable and "old excerpt" in evidence.render()
+
+
+def test_storage_names_are_independent_and_keep_native_defaults(db):
+    import hashlib
+
+    key = hashlib.sha256(b"manual").hexdigest()[:32]
+    defaults = DocsKnowledge(id="manual", db=db, url=SITE)
+    assert defaults.page_store.namespace == "docs-" + key
+    assert defaults.page_store.backend.table_name == "agno_docs_files"
+    assert defaults.vector_db.table_name == "docs_" + key
+
+    embedder = OpenAIEmbedder(dimensions=512)
+    planner = PageSearchConfig(enable_seqscan=False)
+    docs = DocsKnowledge(
+        id="manual",
+        db=db,
+        url=SITE,
+        namespace="Product Docs",
+        files_table="manual_files",
+        vectors_table="manual_vectors",
+        embedder=embedder,
+        page_search=planner,
+    )
+    store, vector = docs.page_store, docs.vector_db
+    assert store.namespace == "product%20docs"
+    assert store.backend.table_name == "manual_files" and vector.table_name == "manual_vectors"
+    assert store.backend.db_schema == vector.schema == db.db_schema == "manuals"
+    assert store.backend.db_engine is vector.db_engine is db.db_engine
+    assert store.max_file_bytes == 4 * 1024**2 and store.max_namespace_bytes == 256 * 1024**2
+    assert vector.search_type == SearchType.hybrid and vector.vector_index.ef_search == 200
+    assert vector.embedder is embedder and docs._pages().search_config is planner
+
+    partial = DocsKnowledge(id="manual", db=db, url=SITE, files_table="custom")
+    assert partial.page_store.namespace == defaults.page_store.namespace
+    assert partial.vector_db.table_name == defaults.vector_db.table_name
+    assert partial.page_store.backend.table_name == "custom"
+    assert DocsKnowledge(db=db, url=SITE, page_store=store, vectors_table="other").page_store is store
+    assert DocsKnowledge(db=db, url=SITE, namespace="other", vector_db=vector).vector_db is vector
+    for option in ("namespace", "files_table"):
+        with pytest.raises(ValueError, match="page_store"):
+            DocsKnowledge(db=db, url=SITE, page_store=store, **{option: "custom"})
+    with pytest.raises(ValueError, match="vector_db"):
+        DocsKnowledge(db=db, url=SITE, vector_db=vector, vectors_table="custom")
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"namespace": " "},
+        {"namespace": "{user_id}"},
+        {"files_table": "x" * 54},
+        {"files_table": "schema.files"},
+        {"files_table": 123},
+        {"vectors_table": ["invalid"]},
+        {"vectors_table": "unsafe-name"},
+        {"vectors_table": ""},
+        {"files_table": "same", "vectors_table": "same"},
+        {"vectors_table": "agno_docs_files_knowledge"},
+    ],
+)
+def test_invalid_storage_names(db, options):
+    with pytest.raises(ValueError):
+        DocsKnowledge(db=db, url=SITE, **options)

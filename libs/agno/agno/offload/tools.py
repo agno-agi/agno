@@ -12,6 +12,7 @@ from typing import Any, Dict, Optional
 from agno.offload.store import READ_MAX_CHARS
 from agno.run import RunContext
 from agno.tools.function import Function
+from agno.utils.callables import _run_bound
 
 OFFLOAD_INSTRUCTION = (
     "Large tool results are stored as files and shown to you as a short preview with a "
@@ -59,6 +60,7 @@ def get_read_result_function(owner: Any, run_context: RunContext, async_mode: bo
                 header += f" More follows: read from line {page.next_start_line}."
         return f"{header}\n{page.text}"
 
+    @_run_bound
     def read_result(
         result_id: str,
         start_line: int = 1,
@@ -93,6 +95,7 @@ def get_read_result_function(owner: Any, run_context: RunContext, async_mode: bo
         except Exception as e:
             return f"Error reading result: {e}"
 
+    @_run_bound
     async def aread_result(
         result_id: str,
         start_line: int = 1,
@@ -157,6 +160,7 @@ def get_search_result_function(owner: Any, run_context: RunContext, async_mode: 
                 lines.append(f"{match.line_number}: {match.line}")
         return "\n".join(lines)
 
+    @_run_bound
     def search_result(result_id: str, pattern: str, context_lines: int = 0) -> str:
         """Search a stored tool result with a regular expression.
 
@@ -187,6 +191,7 @@ def get_search_result_function(owner: Any, run_context: RunContext, async_mode: 
         except Exception as e:
             return f"Error searching result: {e}"
 
+    @_run_bound
     async def asearch_result(result_id: str, pattern: str, context_lines: int = 0) -> str:
         """Search a stored tool result with a regular expression.
 
