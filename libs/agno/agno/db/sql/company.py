@@ -30,23 +30,15 @@ from agno.db.schemas.tasks import (
 )
 
 
+def _active_parent(parent: Any, parent_id: Any) -> Any:
+    return select(parent.c.id).where(parent.c.id == parent_id, parent.c.deleted_at.is_(None)).exists()
+
+
 def active_parents(stmt: Any, table: Any, goals: Any, projects: Any = None) -> Any:
     """Hide children of archived parents before counting or paging. A record with no Goal has none to hide it."""
-    stmt = stmt.where(
-        or_(
-            table.c.goal_id.is_(None),
-            select(goals.c.id).where(goals.c.id == table.c.goal_id, goals.c.deleted_at.is_(None)).exists(),
-        )
-    )
+    stmt = stmt.where(or_(table.c.goal_id.is_(None), _active_parent(goals, table.c.goal_id)))
     if projects is not None:
-        stmt = stmt.where(
-            or_(
-                table.c.project_id.is_(None),
-                select(projects.c.id)
-                .where(projects.c.id == table.c.project_id, projects.c.deleted_at.is_(None))
-                .exists(),
-            )
-        )
+        stmt = stmt.where(or_(table.c.project_id.is_(None), _active_parent(projects, table.c.project_id)))
     return stmt
 
 
@@ -552,50 +544,67 @@ def restore_project(
 
 
 def goal_counts(
-    sess: Any, goals: Any, projects: Any, tasks: Any, sources: Optional[Any], goal_ids: List[str]
+    sess: Any,
+    goals: Any,
+    projects: Any,
+    tasks: Any,
+    sources: Optional[Any],
+    findings: Optional[Any],
+    goal_ids: List[str],
 ) -> Dict[str, Dict[str, Any]]:
     """One grouped SQL statement for every kind of child on a Goal page."""
     from agno.db.schemas.tasks import TASK_TRANSITIONS
 
     counts: Dict[str, Dict[str, Any]] = {
-        pid: {"projects": 0, "sources": 0, "tasks": dict.fromkeys(TASK_TRANSITIONS, 0)} for pid in goal_ids
+        pid: {"projects": 0, "sources": 0, "findings": 0, "tasks": dict.fromkeys(TASK_TRANSITIONS, 0)}
+        for pid in goal_ids
     }
     if not goal_ids:
         return counts
-    project_query = active_parents(
+    # Check the grouped parent once per group. The other parent can vary between Tasks
+    # in the same group, so its archive filter must run before counting.
+    project_query = (
         select(projects.c.goal_id.label("parent_id"), literal("projects").label("kind"), func.count().label("total"))
         .where(
             projects.c.goal_id.in_(goal_ids),
             projects.c.deleted_at.is_(None),
             projects.c.status.in_(["proposed", "active"]),
         )
-        .group_by(projects.c.goal_id),
-        projects,
-        goals,
+        .group_by(projects.c.goal_id)
+        .having(_active_parent(goals, projects.c.goal_id))
     )
-    task_query = active_parents(
+    task_query = (
         select(tasks.c.goal_id.label("parent_id"), tasks.c.status.label("kind"), func.count().label("total"))
-        .where(tasks.c.goal_id.in_(goal_ids), tasks.c.deleted_at.is_(None))
-        .group_by(tasks.c.goal_id, tasks.c.status),
-        tasks,
-        goals,
-        projects,
+        .where(
+            tasks.c.goal_id.in_(goal_ids),
+            tasks.c.deleted_at.is_(None),
+            or_(tasks.c.project_id.is_(None), _active_parent(projects, tasks.c.project_id)),
+        )
+        .group_by(tasks.c.goal_id, tasks.c.status)
+        .having(_active_parent(goals, tasks.c.goal_id))
     )
     queries = [project_query, task_query]
     if sources is not None:
         queries.append(
-            active_parents(
-                select(
-                    sources.c.goal_id.label("parent_id"), literal("sources").label("kind"), func.count().label("total")
-                )
-                .where(sources.c.goal_id.in_(goal_ids), sources.c.deleted_at.is_(None))
-                .group_by(sources.c.goal_id),
-                sources,
-                goals,
+            select(sources.c.goal_id.label("parent_id"), literal("sources").label("kind"), func.count().label("total"))
+            .where(sources.c.goal_id.in_(goal_ids), sources.c.deleted_at.is_(None))
+            .group_by(sources.c.goal_id)
+            .having(_active_parent(goals, sources.c.goal_id))
+        )
+    if findings is not None:
+        # Slack delivery clears the Inbox. The Goal tab counts a Finding until acknowledgement.
+        queries.append(
+            select(
+                findings.c.goal_id.label("parent_id"),
+                literal("findings").label("kind"),
+                func.count().label("total"),
             )
+            .where(findings.c.goal_id.in_(goal_ids), findings.c.acknowledged_at.is_(None))
+            .group_by(findings.c.goal_id)
+            .having(_active_parent(goals, findings.c.goal_id))
         )
     for row in sess.execute(union_all(*queries)).mappings():
-        if row["kind"] in ("projects", "sources"):
+        if row["kind"] in ("projects", "sources", "findings"):
             counts[row["parent_id"]][row["kind"]] = row["total"]
         else:
             counts[row["parent_id"]]["tasks"][row["kind"]] = row["total"]
@@ -611,13 +620,15 @@ def project_counts(
     counts: Dict[str, Dict[str, Any]] = {pid: {"tasks": dict.fromkeys(TASK_TRANSITIONS, 0)} for pid in project_ids}
     if not project_ids:
         return counts
-    query = active_parents(
+    query = (
         select(tasks.c.project_id, tasks.c.status, func.count().label("total"))
-        .where(tasks.c.project_id.in_(project_ids), tasks.c.deleted_at.is_(None))
-        .group_by(tasks.c.project_id, tasks.c.status),
-        tasks,
-        goals,
-        projects,
+        .where(
+            tasks.c.project_id.in_(project_ids),
+            tasks.c.deleted_at.is_(None),
+            or_(tasks.c.goal_id.is_(None), _active_parent(goals, tasks.c.goal_id)),
+        )
+        .group_by(tasks.c.project_id, tasks.c.status)
+        .having(_active_parent(projects, tasks.c.project_id))
     )
     for row in sess.execute(query).mappings():
         counts[row["project_id"]]["tasks"][row["status"]] = row["total"]
@@ -837,23 +848,34 @@ def update_goal_row(
     return dict(result._mapping) if result else None
 
 
-def initialize_company_details(sess: Any, table: Any, name: str, description: Optional[str]) -> Dict[str, Any]:
-    """Keep one row: configuration fills or updates it until a human edits it, then never overwrites.
-
-    An edit always moves updated_at past created_at, so equal timestamps mean never edited.
-    """
+def insert_company_if_missing(conn: Any, table: Any, name: str, description: Optional[str]) -> None:
+    """Claim the singleton on the caller's transaction without changing an existing row."""
     validate_company_details({"name": name, "description": description})
     from sqlalchemy.dialects.postgresql import insert as pg_insert
     from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
-    insert = pg_insert if sess.bind.dialect.name == "postgresql" else sqlite_insert
+    insert = pg_insert if conn.dialect.name == "postgresql" else sqlite_insert
     now = int(time.time())
-    sess.execute(
+    conn.execute(
         insert(table)
         .values(id="company", name=name, description=description, created_at=now, updated_at=now)
         .on_conflict_do_nothing(index_elements=[table.c.id])
     )
+
+
+def initialize_company_details(
+    sess: Any, table: Any, name: str, description: Optional[str], *, update_existing: bool = True
+) -> Dict[str, Any]:
+    """Keep one row: configuration fills or updates it until a human edits it, then never overwrites.
+
+    An edit always moves updated_at past created_at, so equal timestamps mean never edited.
+    """
+    insert_company_if_missing(sess.connection(), table, name, description)
+    now = int(time.time())
     current = sess.execute(select(table).where(table.c.id == "company")).one()._mapping
+    # A manager without explicit settings may create the row, but never replace another deployment's settings.
+    if not update_existing:
+        return dict(current)
     if current["created_at"] != current["updated_at"] or (current["name"], current["description"]) == (
         name,
         description,

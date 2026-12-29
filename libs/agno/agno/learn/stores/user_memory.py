@@ -34,6 +34,7 @@ from agno.learn.config import LearningMode, UserMemoryConfig
 from agno.learn.schemas import Memories
 from agno.learn.stores.protocol import LearningStore
 from agno.learn.utils import build_learning_id, from_dict_safe, to_dict_safe
+from agno.utils.callables import _run_bound
 from agno.utils.log import (
     log_debug,
     log_warning,
@@ -360,6 +361,7 @@ class UserMemoryStore(LearningStore):
         # Memory update tool (delegates to extraction)
         if self.config.agent_can_update_memories:
 
+            @_run_bound
             def update_user_memory(task: str) -> str:
                 """Save or update information about this user for future conversations.
 
@@ -404,6 +406,7 @@ class UserMemoryStore(LearningStore):
 
         if self.config.agent_can_update_memories:
 
+            @_run_bound
             async def update_user_memory(task: str) -> str:
                 """Save or update information about this user for future conversations.
 

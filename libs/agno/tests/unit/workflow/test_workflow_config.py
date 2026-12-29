@@ -1344,3 +1344,21 @@ class TestGetWorkflowsPagination:
 
         assert len(loaded) == 120
         assert {item.id for item in loaded} == {f"own-workflow-{i:03d}" for i in range(120)}
+
+
+def test_listing_keeps_a_workflow_whose_database_is_not_registered(tmp_path):
+    from agno.db.base import ComponentType
+    from agno.db.sqlite import SqliteDb
+    from agno.workflow.workflow import get_workflows
+
+    db = SqliteDb(id="catalog", db_file=str(tmp_path / "catalog.db"))
+    for db_id in ("catalog", "missing"):
+        db.create_component_with_config(
+            component_id=db_id,
+            component_type=ComponentType.WORKFLOW,
+            name=db_id,
+            config={"name": db_id, "db": {"id": db_id}},
+            stage="published",
+        )
+    listed = {workflow.id: workflow.db for workflow in get_workflows(db=db)}
+    assert listed == {"catalog": db, "missing": None}

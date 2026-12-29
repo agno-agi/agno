@@ -1,12 +1,19 @@
+import collections.abc
 import sys
 import types
 import weakref
 from collections import OrderedDict
 from dataclasses import dataclass
-from functools import lru_cache, partial, wraps
+from datetime import date
+from datetime import time as datetime_time
+from enum import Enum
+from functools import cached_property, lru_cache, partial, wraps
 from importlib.metadata import version
+from inspect import Signature
+from math import isfinite
 from threading import RLock
 from typing import (
+    Annotated,
     Any,
     Awaitable,
     Callable,
@@ -14,6 +21,7 @@ from typing import (
     Iterator,
     List,
     Literal,
+    Mapping,
     Optional,
     Sequence,
     Set,
@@ -28,12 +36,24 @@ from typing import (
 
 from docstring_parser import parse
 from packaging.version import Version
-from pydantic import BaseModel, Field, field_validator, validate_call
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    ValidationError,
+    field_validator,
+    model_serializer,
+    model_validator,
+    validate_call,
+)
 from pydantic.fields import FieldInfo
+from typing_extensions import is_typeddict
 
-from agno.exceptions import AgentRunException, RunCancelledException
+from agno.exceptions import AgentRunException, AgnoError, RunCancelledException
 from agno.media import Audio, File, Image, Video
 from agno.run import RunContext
+from agno.tools._mocks import active_mocks
 from agno.tools.annotations import validate_tool_annotations
 from agno.utils.json_schema import is_origin_union_type
 from agno.utils.log import log_debug, log_exception, log_warning
@@ -48,6 +68,7 @@ from agno.utils.schema import (
     is_framework_typed,
     is_schema_excluded,
     is_union,
+    tool_return_hint,
     unwrap_annotation,
 )
 
@@ -1276,11 +1297,10 @@ RUNTIME_ONLY_FIELDS = (
     # A code-declared trait that discovery reports; the live registry Function
     # owns it, not the persisted config.
     "has_side_effects",
-    # Presentation for people and clients, declared in code alongside the tool.
-    # Restored from the live Function so a reloaded component publishes the same
-    # title and behaviour hints a fresh one does.
+    # Restore the public tool contract from the live Function on component reload.
     "title",
     "annotations",
+    "output_schema",
 )
 
 
@@ -1336,6 +1356,18 @@ def _release_validator_frame_namespace(wrapped: Callable) -> None:
             _release_validator_frame_namespace(contents)
 
 
+def _async_callable(fn: Optional[Callable]) -> Optional[Callable]:
+    """inspect recognises async functions and methods, but misses instances with async __call__."""
+    from inspect import isasyncgenfunction, iscoroutinefunction
+
+    if iscoroutinefunction(fn) or isasyncgenfunction(fn):
+        return fn
+    method = getattr(fn, "__call__", None)
+    if iscoroutinefunction(method) or isasyncgenfunction(method):
+        return method
+    return None
+
+
 class Function(BaseModel):
     """Model for storing functions that can be called by an agent."""
 
@@ -1355,6 +1387,8 @@ class Function(BaseModel):
     # two consistent -- a tool that declares side effects and claims read-only is making
     # opposite claims to agno's own discovery and to an MCP client.
     annotations: Optional[Dict[str, Any]] = None
+    # The public type of ToolResult.structured_content. Restored from the live function.
+    output_schema: Optional[Type[Any]] = Field(default=None, exclude=True)
     # The parameters the functions accepts, described as a JSON Schema object.
     # To describe a function that accepts no parameters, provide the value {"type": "object", "properties": {}}.
     parameters: Dict[str, Any] = Field(
@@ -1456,6 +1490,26 @@ class Function(BaseModel):
     _videos: Optional[Sequence[Video]] = None
     _audios: Optional[Sequence[Audio]] = None
     _files: Optional[Sequence[File]] = None
+
+    @field_validator("output_schema")
+    @classmethod
+    def _validate_output_schema(cls, schema: Optional[Type[Any]]) -> Optional[Type[Any]]:
+        if schema is not None:
+            _tool_output_schema(schema)
+        return schema
+
+    @model_validator(mode="after")
+    def _validate_output_schema_return(self) -> "Function":
+        # Without this, the mismatch only shows once the tool has run, after its side effects.
+        if self.output_schema is not None and self.entrypoint is not None:
+            hint = tool_return_hint(self.entrypoint)
+            if not _may_return_tool_result(hint):
+                raise ValueError(
+                    f"Tool {self.name!r} sets output_schema but is annotated to return "
+                    f"{getattr(hint, '__name__', hint)}. Return a ToolResult with structured_content, "
+                    "and annotate the function with -> ToolResult"
+                )
+        return self
 
     @field_validator("annotations")
     @classmethod
@@ -1579,6 +1633,119 @@ class Function(BaseModel):
             setattr(copied, private_name, private_attr.get_default())
         copied._framework_params = set(self._framework_params) if self._framework_params is not None else None
         return copied
+
+    def _requires_async(self) -> bool:
+        return any(
+            _async_callable(fn) is not None
+            for fn in (self.entrypoint, self.pre_hook, self.post_hook, *(self.tool_hooks or ()))
+        )
+
+    @cached_property
+    def _standalone_cache_namespace(self) -> str:
+        from hashlib import sha256
+        from uuid import uuid4
+
+        # Only module functions have a reusable identity across registrations.
+        # Bound methods and closures may have different backends even with identical names.
+        if (
+            isinstance(self.entrypoint, types.FunctionType)
+            and "<" not in self.entrypoint.__qualname__
+            and _cache_stable(self.entrypoint)
+        ):
+            return sha256(f"{self.entrypoint.__module__}:{self.entrypoint.__qualname__}".encode()).hexdigest()
+        return uuid4().hex
+
+    def _invocation_call(self, arguments: Dict[str, Any]) -> "FunctionCall":
+        from agno.tools.toolkit import _is_connectable
+
+        if getattr(self.entrypoint, "_agno_run_bound", False) is True:
+            raise AgnoError(f"Tool '{self.name}' is bound to a run. Use the original unbound tool for direct calls.")
+        if (
+            self.requires_confirmation
+            or self.prepare_confirmation is not None
+            or self.requires_user_input
+            or self.external_execution
+            or self.approval_type is not None
+            or getattr(self.entrypoint, "_agno_approval_type", None) is not None
+        ):
+            raise AgnoError(
+                f"Tool '{self.name}' requires an Agent or Team for approval, user input or external execution."
+            )
+        if any(
+            _is_connectable(owner)
+            for owner in (self.source_toolkit, self.bound_toolkit, getattr(self.entrypoint, "__self__", None))
+        ):
+            raise AgnoError(f"Tool '{self.name}' requires a managed connection. Use an Agent or Team.")
+
+        function = self._per_run_copy()
+        function.entrypoint = _async_callable(function.entrypoint) or function.entrypoint
+        function.pre_hook = _async_callable(function.pre_hook) or function.pre_hook
+        function.post_hook = _async_callable(function.post_hook) or function.post_hook
+        if function.tool_hooks:
+            function.tool_hooks = [_async_callable(hook) or hook for hook in function.tool_hooks]
+        function.process_entrypoint(strict=bool(function.strict))
+        if function.cache_results:
+            from pathlib import Path
+            from tempfile import gettempdir
+
+            from agno.run.authorization import current_authorization
+
+            # Agent and Team identities do not always contribute to the cache key.
+            # Keep standalone entries separate and never share a scoped caller's results.
+            function.cache_results = current_authorization() is None
+            function.cache_dir = str(
+                Path(function.cache_dir or Path(gettempdir()) / "agno_cache")
+                / "standalone"
+                / self._standalone_cache_namespace
+            )
+        if function.entrypoint is not None:
+            from inspect import signature
+
+            parameters = signature(function.entrypoint).parameters
+            for name in MEDIA_INJECTED_PARAMS:
+                if name in parameters and name in arguments:
+                    setattr(function, f"_{name}", arguments.pop(name))
+        call = FunctionCall(function=function, arguments=arguments)
+        reserved = sorted((call._identity_owned_params() | {"fc"}) & set(arguments))
+        if reserved:
+            raise AgnoError(
+                f"Tool '{self.name}' cannot accept {', '.join(reserved)}: reserved for the Agent or Team running it."
+            )
+        call._standalone = True
+        return call
+
+    def invoke(self, /, **kwargs: Any) -> Any:
+        """Run this tool without a run owner. Return its value, including explicit ToolResult errors."""
+        if self._requires_async():
+            raise AgnoError(f"Tool '{self.name}' requires async execution. Use await tool.ainvoke(...).")
+        return self._invocation_result(self._invocation_call(kwargs).execute())
+
+    async def ainvoke(self, /, **kwargs: Any) -> Any:
+        """Invoke asynchronously. Synchronous tools run in a worker thread."""
+        import asyncio
+
+        if not self._requires_async():
+            return await asyncio.to_thread(self.invoke, **kwargs)
+        return await self._ainvoke(kwargs, in_worker=False)
+
+    async def _ainvoke(self, arguments: Dict[str, Any], *, in_worker: bool) -> Any:
+        import asyncio
+
+        call = self._invocation_call(arguments)
+        entrypoint = call.function.entrypoint
+        if not in_worker and entrypoint is not None and _async_callable(entrypoint) is None:
+            # Async hooks need aexecute, which otherwise runs a sync entrypoint inline.
+            @wraps(entrypoint)
+            async def offload(**arguments: Any) -> Any:
+                return await asyncio.to_thread(entrypoint, **arguments)
+
+            call.function.entrypoint = offload
+        return self._invocation_result(await call.aexecute())
+
+    def _invocation_result(self, outcome: "FunctionExecutionResult") -> Any:
+        if outcome.status == "failure" and not isinstance(outcome.result, ToolResult):
+            raise AgnoError(f"Tool '{self.name}' failed: {outcome.error or 'no result'}")
+        return outcome.result
 
     @classmethod
     def from_callable(cls, c: Callable, name: Optional[str] = None, strict: bool = False) -> "Function":
@@ -2087,6 +2254,11 @@ class Function(BaseModel):
             key_str = f"{self.name}:{identity_str}:{args_str}:{kwargs_str}"
         else:
             key_str = f"{self.name}:{args_str}:{kwargs_str}"
+        if self.output_schema is not None:
+            # A text-only entry or a payload from an earlier contract must
+            # not turn every call into a validation failure until its TTL.
+            schema, _ = _tool_output_schema(self.output_schema)
+            key_str += ":output_schema:" + json.dumps(schema, sort_keys=True)
         return md5(key_str.encode()).hexdigest()
 
     def _get_cache_file_path(self, cache_key: str) -> str:
@@ -2187,6 +2359,8 @@ class Function(BaseModel):
             except Exception as e:
                 raise _StaleCacheEntry(f"the payload is not a valid ToolResult: {e}")
 
+        if isinstance(value, ToolResult) and value.is_error:
+            raise _StaleCacheEntry("a cached result must not be an execution error")
         if _carries_media(value):
             # Media is never written to the cache, so an entry carrying it did
             # not come from here. Rebuilding it would hand the model media that
@@ -2224,6 +2398,8 @@ class Function(BaseModel):
                 log_debug(f"Skipping cache for {self.name}: a result carrying media is not cacheable")
                 return
             if isinstance(result, ToolResult):
+                if result.is_error:
+                    return
                 # Tag the entry so a cache hit restores a ToolResult instead of
                 # handing the model loop a plain dict.
                 cache_data["result"] = result.model_dump()
@@ -2264,6 +2440,8 @@ class Function(BaseModel):
 
 
 class FunctionExecutionResult(BaseModel):
+    # Live only. A successful call can still have no declared output contract.
+    output_validated: bool = Field(default=False, exclude=True, repr=False)
     status: Literal["success", "failure"]
     result: Optional[Any] = None
     error: Optional[str] = None
@@ -2279,6 +2457,11 @@ class FunctionExecutionResult(BaseModel):
 
 class FunctionCall(BaseModel):
     """Model for Function Calls"""
+
+    # Direct invocation must stop if a pre-hook cannot establish the caller's permissions.
+    _standalone: bool = False
+    # Authorization checks the tool as registered, never the evaluation mock bound in its place.
+    _original: Optional[Function] = None
 
     # The function to be called.
     function: Function
@@ -2351,6 +2534,12 @@ class FunctionCall(BaseModel):
         else:
             return await hook(**hook_args)
 
+    def _standalone_failure(self, error: Exception) -> AgnoError:
+        """Direct callers get the original exception as the cause."""
+        failure = AgnoError(f"Tool '{self.function.name}' failed: {str(error) or type(error).__name__}")
+        failure.__cause__ = error
+        return failure
+
     def _handle_pre_hook(self):
         """Handles the pre-hook for the function call."""
         if self.function.pre_hook is not None:
@@ -2370,7 +2559,15 @@ class FunctionCall(BaseModel):
                 # Check if the pre-hook has an fc argument
                 if "fc" in signature(self.function.pre_hook).parameters:
                     pre_hook_args["fc"] = self
-                self._safe_hook_call(self.function.pre_hook, pre_hook_args)
+                result = self._safe_hook_call(self.function.pre_hook, pre_hook_args)
+                if self._standalone:
+                    from inspect import isasyncgen, isawaitable, iscoroutine, isgenerator
+
+                    # A sync wrapper can hide an async check from signature inspection.
+                    if isawaitable(result) or isasyncgen(result) or isgenerator(result):
+                        if iscoroutine(result):
+                            result.close()
+                        raise TypeError("The pre-hook did not run to completion. Use async def for async checks.")
             except AgentRunException as e:
                 log_debug(f"{e.__class__.__name__}: {e}")
                 self.error = str(e)
@@ -2378,6 +2575,8 @@ class FunctionCall(BaseModel):
             except RunCancelledException:
                 raise
             except Exception as e:
+                if self._standalone:
+                    raise AgnoError(f"Tool '{self.function.name}' pre-hook failed: {e}") from e
                 log_warning(f"Error in pre-hook callback: {str(e)}")
                 log_exception(e)
 
@@ -2696,6 +2895,23 @@ class FunctionCall(BaseModel):
             return False
         return self.function._get_cache_key(entrypoint_args, self.arguments) != cache_key
 
+    def _execution_result(self, updated_session_state: Optional[Dict[str, Any]]) -> FunctionExecutionResult:
+        """Record an expected failure before post hooks and the model see the call."""
+        output_validated = False
+        if self.function.output_schema is not None:
+            self.result, output_validated = _validated_tool_result(self.result, self.function.output_schema)
+        self.error = self.result.content if isinstance(self.result, ToolResult) and self.result.is_error else None
+        if self.error is not None:
+            return FunctionExecutionResult(
+                status="failure", result=self.result, error=self.error, updated_session_state=updated_session_state
+            )
+        return FunctionExecutionResult(
+            status="success",
+            result=self.result,
+            updated_session_state=updated_session_state,
+            output_validated=output_validated,
+        )
+
     def _save_entrypoint_result(
         self, cache_key: str, cache_file: str, entrypoint_args: Dict[str, Any], raw_results: List[Any]
     ) -> None:
@@ -2743,11 +2959,20 @@ class FunctionCall(BaseModel):
 
         self.function._save_to_cache(cache_file, result_to_cache)
 
+    def _prepare(self, *, async_mode: bool) -> None:
+        """Bind the active evaluation tool mocks to a call-local Function, once per call."""
+        mocks = active_mocks.get()
+        if mocks is None or self._original is not None:
+            return
+        function = mocks.bind(self, async_mode=async_mode)
+        self._original, self.function = self.function, function
+
     def execute(self) -> FunctionExecutionResult:
         """Run the function with the caller authority appropriate to its owning component."""
         from agno.run.authorization import _authorized_tool_result, _tool_authorization
 
-        with _tool_authorization(self.function) as authority:
+        self._prepare(async_mode=False)
+        with _tool_authorization(self._original or self.function) as authority:
             outcome = self._execute()
             if outcome.status == "success":
                 original_result = outcome.result
@@ -2803,7 +3028,7 @@ class FunctionCall(BaseModel):
 
         # Execute function
         execution_result: FunctionExecutionResult
-        exception_to_raise = None
+        exception_to_raise: Optional[Exception] = None
 
         raw_results: List[Any] = []
         try:
@@ -2831,15 +3056,9 @@ class FunctionCall(BaseModel):
                 # session_state is passed by reference, so mutations made during
                 # generator iteration are already reflected in the original dict.
                 # Returning None prevents stale state from being merged later.
-                execution_result = FunctionExecutionResult(
-                    status="success", result=self.result, updated_session_state=None
-                )
+                execution_result = self._execution_result(updated_session_state=None)
             else:
                 self.result = result
-                # Only cache non-generator results, and never re-save a result
-                # that was just served from cache
-                if cacheable and not from_cache:
-                    self._save_entrypoint_result(cache_key, cache_file, entrypoint_args, raw_results)
 
                 updated_session_state = None
                 run_context = entrypoint_args.get("run_context") or entrypoint_args.get("_agno_run_context")
@@ -2847,9 +3066,9 @@ class FunctionCall(BaseModel):
                     session_state = getattr(run_context, "session_state", None)
                     updated_session_state = session_state if isinstance(session_state, dict) else None
 
-                execution_result = FunctionExecutionResult(
-                    status="success", result=self.result, updated_session_state=updated_session_state
-                )
+                execution_result = self._execution_result(updated_session_state)
+                if cacheable and not from_cache and execution_result.status == "success":
+                    self._save_entrypoint_result(cache_key, cache_file, entrypoint_args, raw_results)
 
         except AgentRunException as e:
             log_debug(f"{e.__class__.__name__}: {e}")
@@ -2863,6 +3082,8 @@ class FunctionCall(BaseModel):
             log_exception(e)
             self.error = str(e)
             execution_result = FunctionExecutionResult(status="failure", error=str(e))
+            if self._standalone:
+                exception_to_raise = self._standalone_failure(e)
 
         finally:
             self._handle_post_hook()
@@ -2900,6 +3121,8 @@ class FunctionCall(BaseModel):
             except RunCancelledException:
                 raise
             except Exception as e:
+                if self._standalone:
+                    raise AgnoError(f"Tool '{self.function.name}' pre-hook failed: {e}") from e
                 log_warning(f"Error in pre-hook callback: {str(e)}")
                 log_exception(e)
 
@@ -3025,7 +3248,8 @@ class FunctionCall(BaseModel):
         """Run the function asynchronously with its owning component's caller authority."""
         from agno.run.authorization import _authorized_tool_result, _tool_authorization
 
-        with _tool_authorization(self.function) as authority:
+        self._prepare(async_mode=True)
+        with _tool_authorization(self._original or self.function) as authority:
             outcome = await self._aexecute()
             if outcome.status == "success":
                 original_result = outcome.result
@@ -3086,7 +3310,7 @@ class FunctionCall(BaseModel):
 
         # Execute function
         execution_result: FunctionExecutionResult
-        exception_to_raise = None
+        exception_to_raise: Optional[Exception] = None
 
         raw_results: List[Any] = []
         try:
@@ -3117,11 +3341,6 @@ class FunctionCall(BaseModel):
                 else:
                     self.result = result  # Sync function, result is already computed
 
-            # Only cache if not a generator, and never re-save a result that
-            # was just served from cache
-            if cacheable and not from_cache:
-                self._save_entrypoint_result(cache_key, cache_file, entrypoint_args, raw_results)
-
             # For generators, don't capture updated_session_state -
             # session_state is passed by reference, so mutations made during
             # generator iteration are already reflected in the original dict.
@@ -3135,9 +3354,9 @@ class FunctionCall(BaseModel):
                     session_state = getattr(run_context, "session_state", None)
                     updated_session_state = session_state if isinstance(session_state, dict) else None
 
-            execution_result = FunctionExecutionResult(
-                status="success", result=self.result, updated_session_state=updated_session_state
-            )
+            execution_result = self._execution_result(updated_session_state)
+            if cacheable and not from_cache and execution_result.status == "success":
+                self._save_entrypoint_result(cache_key, cache_file, entrypoint_args, raw_results)
 
         except AgentRunException as e:
             log_debug(f"{e.__class__.__name__}: {e}")
@@ -3151,6 +3370,8 @@ class FunctionCall(BaseModel):
             log_exception(e)
             self.error = str(e)
             execution_result = FunctionExecutionResult(status="failure", error=str(e))
+            if self._standalone:
+                exception_to_raise = self._standalone_failure(e)
 
         finally:
             if iscoroutinefunction(self.function.post_hook):
@@ -3165,7 +3386,21 @@ class FunctionCall(BaseModel):
 
 
 class ToolResult(BaseModel):
-    """Result from a tool that can include media artifacts."""
+    """A tool's readable answer and optional media.
+
+    Set ``is_error=True`` for an expected failure. Agents and teams receive
+    ``content`` and record a failed call, allowing the model to recover. MCP
+    clients receive the same text unless you supply a separate ``mcp_error``.
+    Only include information safe to share with the caller.
+
+    ``structured_content`` is a public object, separate from model-facing text.
+    Pass a dictionary or Pydantic model. MCP publishes it directly, including
+    an empty object. Without it, successful results retain the original MCP
+    payload containing ``content`` and any nonempty ``metadata``. Declare
+    ``@tool(output_schema=...)`` to validate and publish the successful shape.
+    """
+
+    model_config = ConfigDict(hide_input_in_errors=True)
 
     content: str
     # Holds extra MCP tool data, stored as "meta" and "structured_content". Can be used for any other provider's extra data.
@@ -3174,3 +3409,191 @@ class ToolResult(BaseModel):
     videos: Optional[List[Video]] = None
     audios: Optional[List[Audio]] = None
     files: Optional[List[File]] = None
+
+    is_error: bool = Field(default=False, repr=False)
+    mcp_error: Optional[str] = Field(default=None, repr=False)
+    structured_content: Optional[Union[Mapping[str, Any], BaseModel]] = Field(default=None, repr=False)
+
+    @field_validator("structured_content", mode="before")
+    @classmethod
+    def _public_object(cls, value: Any) -> Any:
+        if value is None:
+            return None
+        if not isinstance(value, (dict, BaseModel)):
+            raise ValueError("structured_content must be a dictionary or a Pydantic model")
+        payload = _public_json(value)
+        if not isinstance(payload, dict):
+            raise ValueError("structured_content must serialize to a JSON object")
+        return payload
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler: SerializerFunctionWrapHandler):
+        # Leave the return type inferred so nested Pydantic schemas retain the model's fields.
+        # Old cache entries must still match their restored model's dump exactly.
+        data = handler(self)
+        if not self.is_error:
+            data.pop("is_error", None)
+        if self.structured_content is None:
+            data.pop("structured_content", None)
+        if self.mcp_error is None:
+            data.pop("mcp_error", None)
+        return data
+
+
+def _may_return_tool_result(hint: Any) -> bool:
+    """False only when a return annotation rules a ToolResult out. Anything unreadable is allowed."""
+    hint = unwrap_annotation(hint)
+    if hint is None or is_typeddict(hint):
+        return False
+    if is_union(hint):
+        return any(_may_return_tool_result(arg) for arg in get_args(hint))
+    origin = get_origin(hint)
+    if origin is Annotated:
+        return _may_return_tool_result(get_args(hint)[0])
+    if origin in (collections.abc.Awaitable, collections.abc.Coroutine):
+        return _may_return_tool_result(get_args(hint)[-1])
+    declared = origin or hint
+    # Any is a class from Python 3.11 on.
+    if not isinstance(declared, type) or declared in (Any, Signature.empty):
+        return True
+    try:
+        return issubclass(declared, ToolResult) or issubclass(ToolResult, declared)
+    except TypeError:
+        return True
+
+
+def _public_json(value: Any) -> Any:
+    """Normalize typed leaves once, without silently stringifying keys or non-finite numbers."""
+    if isinstance(value, BaseModel):
+        value = value.model_dump(mode="json", by_alias=True)
+    if isinstance(value, dict):
+        if not all(isinstance(key, str) for key in value):
+            raise ValueError("structured_content requires string keys")
+        return {key: _public_json(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_public_json(item) for item in value]
+    if isinstance(value, Enum):
+        return _public_json(value.value)
+    if isinstance(value, (date, datetime_time)):
+        return value.isoformat()
+    if value is None or isinstance(value, (str, int)) or (isinstance(value, float) and isfinite(value)):
+        return value
+    raise ValueError("structured_content must contain JSON-compatible values")
+
+
+def _tool_output_schema(output_type: Any) -> Tuple[Dict[str, Any], Callable[[Any], List[str]]]:
+    adapter = _return_type_adapter(output_type)
+    if adapter is None:
+        raise ValueError("output_schema must be a Pydantic model or TypedDict supported by Pydantic")
+    return _compile_tool_output(adapter)
+
+
+@lru_cache(maxsize=128)
+def _compile_tool_output(adapter: Any) -> Tuple[Dict[str, Any], Callable[[Any], List[str]]]:
+    """Compile the public contract once, with a check that lists where an object breaks it.
+
+    The check does not rebuild the object. It names fields and rules, never values.
+    """
+    from pydantic.json_schema import GenerateJsonSchema
+
+    class PublicOutputSchema(GenerateJsonSchema):
+        def model_schema(self, schema: Any) -> Dict[str, Any]:
+            # A subclass or raw dictionary can carry fields a public model
+            # would discard on input. Reject them instead of publishing them.
+            public = super().model_schema(schema)
+            if "properties" in public:
+                public.setdefault("additionalProperties", False)
+            return public
+
+    schema = adapter.json_schema(mode="serialization", schema_generator=PublicOutputSchema)
+    if schema.get("type") != "object":
+        raise ValueError("output_schema must describe a JSON object")
+    try:
+        from jsonschema import Draft202012Validator  # type: ignore[import-untyped]
+    except ImportError:
+        # A bare SDK install has Pydantic but no MCP dependencies. Prefer
+        # the original type for strict JSON validation (including dates and
+        # NotRequired). Serialization-only aliases and excluded fields can
+        # make the public shape different from the constructor's inputs.
+        import json
+
+        # Pydantic normally discards extra keys in nested models, but the
+        # original payload is what we publish. Enforce the closed objects in
+        # the public schema too, including models inside arrays and mappings.
+        same_shape = adapter.json_schema(mode="validation", schema_generator=PublicOutputSchema) == schema
+        validators = [adapter] if same_shape else []
+        if not same_shape or any(d.get("additionalProperties") is False for d in schema.get("$defs", {}).values()):
+            from pydantic import TypeAdapter
+
+            from agno.utils.models.json_schema_model import json_schema_to_model
+
+            validators.append(TypeAdapter(json_schema_to_model(schema)))
+
+        def model_problems(payload: Any) -> List[str]:
+            if schema.get("additionalProperties") is False:
+                undeclared = sorted(payload.keys() - schema.get("properties", {}).keys())
+                if undeclared:
+                    return [f"undeclared fields {undeclared}"]
+            data = json.dumps(payload)
+            for validator in validators:
+                try:
+                    validator.validate_json(data, strict=True)
+                except ValidationError as e:
+                    # The type, not the message: a custom validator can put the input in its message.
+                    return [
+                        f"{'.'.join(map(str, error['loc'])) or '<root>'}: {error['type']}"
+                        for error in e.errors(include_url=False, include_context=False, include_input=False)
+                    ]
+            return []
+
+        return schema, model_problems
+
+    schema_validator = Draft202012Validator(schema, format_checker=Draft202012Validator.FORMAT_CHECKER)
+
+    def schema_problems(payload: Any) -> List[str]:
+        problems = []
+        for error in schema_validator.iter_errors(payload):
+            if error.validator in ("required", "additionalProperties"):
+                rule = error.message  # These two name fields only. Other messages quote the value.
+            elif isinstance(error.validator_value, (str, int, float)):
+                rule = f"does not satisfy {error.validator} {error.validator_value!r}"
+            else:
+                rule = f"does not satisfy {error.validator}"
+            problems.append(f"{'.'.join(map(str, error.absolute_path)) or '<root>'}: {rule}")
+        return problems
+
+    return schema, schema_problems
+
+
+def _declared_output_keys(payload: Mapping[str, Any], schema: Dict[str, Any]) -> bool:
+    # TypedDict allows unknown keys. When scoring a success, reject extra
+    # fields unless the tool explicitly declares an open result object.
+    return (
+        "properties" not in schema
+        or bool(schema.get("additionalProperties"))
+        or payload.keys() <= schema["properties"].keys()
+    )
+
+
+def _validated_tool_result(result: Any, output_type: Type[Any]) -> Tuple[ToolResult, bool]:
+    """Return the safe result and whether its structured output meets the scoring contract."""
+    if not isinstance(result, ToolResult):
+        problems = [f"the tool returned {type(result).__name__}, not a ToolResult"]
+    elif result.is_error:
+        return result, False
+    elif result.structured_content is None:
+        problems = ["structured_content is missing"]
+    else:
+        schema, find_problems = _tool_output_schema(output_type)
+        try:
+            problems = find_problems(result.structured_content)
+        except Exception as e:
+            problems = [f"the check raised {type(e).__name__}"]
+        if not problems:
+            # TypedDict can accept extra keys at runtime. Keep that behavior while
+            # withholding the stricter verdict for undeclared result fields.
+            payload = result.structured_content
+            return result, isinstance(payload, dict) and _declared_output_keys(payload, schema)
+    shown = "; ".join(problems[:5]) + (f"; and {len(problems) - 5} more" if len(problems) > 5 else "")
+    log_warning(f"Tool result does not match output_schema {getattr(output_type, '__name__', output_type)}: {shown}")
+    return ToolResult(content="Tool structured_content does not match its output_schema.", is_error=True), False

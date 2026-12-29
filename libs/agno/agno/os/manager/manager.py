@@ -560,20 +560,17 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
     """
     from agno.company.routines import _RoutineBoundary
     from agno.company.sandbox import _is_sandboxed
-    from agno.db.base import AsyncBaseDb, BaseDb
+    from agno.db.base import BaseDb
     from agno.os.manager.background_runs import BackgroundRunTools
     from agno.os.manager.finished_work import FinishedWorkBoundary
     from agno.os.manager.schedule_control import ScheduleControlTools
+    from agno.registry._reserved import _check_manager_catalog
     from agno.tools.agentos import AgentOSTools
     from agno.tools.studio import StudioTools
     from agno.utils.live_sequence import LiveSequence
 
     db = agent_os.db
-    if db is None:
-        raise ValueError("The manager needs AgentOS(db=...): its conversations, builds and diagnostics live there")
-    if isinstance(db, AsyncBaseDb) or not isinstance(db, BaseDb):
-        raise ValueError("The manager needs a synchronous OS database; the Studio tools write the component catalog")
-    from agno.registry._reserved import _check_manager_catalog
+    assert isinstance(db, BaseDb)  # Validated before AgentOS resolves Goals.
 
     _check_manager_catalog(agent_os, db)
     registry = agent_os.registry
@@ -726,7 +723,7 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
     if company_db is not None:
         from agno.tools.company_files import CompanyFileTools
 
-        tools.append(CompanyFileTools(company_db, user_isolation=user_isolation))
+        tools.append(CompanyFileTools(company_db, config=agent_os.company, user_isolation=user_isolation))
     # What Super Agent is told about its background runs depends on whether its model is sent the block.
     before_each_message.append(BACKGROUND_RUNS_SHOWN_INSTRUCTIONS)
     # A report reads the linked-work block, so a model that is not sent the block gets no report.
@@ -809,7 +806,7 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
     # Who the person is, what needs attention, a message of theirs that
     # a restart cut, then that work, in one message right before theirs. The role store is the
     # Authorization object when it manages roles; agent_os.authorization itself is only a switch.
-    team._message_context = TurnContext(
+    team.context = TurnContext(
         Person(
             lambda: getattr(agent_os, "user_directory", None),
             lambda: getattr(agent_os, "_authz_role_store", None),

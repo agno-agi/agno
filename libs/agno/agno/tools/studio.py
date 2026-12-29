@@ -78,6 +78,7 @@ import json
 import threading
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Literal, Optional, Set, Union, cast
 
+from agno.db.utils import component_config_without_credentials
 from agno.exceptions import SchemaMismatchError
 from agno.run import RunContext
 from agno.run.authorization import arequire_permission, require_permission, requires_permission
@@ -98,7 +99,7 @@ from agno.utils.string import generate_component_id_from_name, validate_componen
 
 if TYPE_CHECKING:
     from agno.agent.agent import Agent
-    from agno.db.base import BaseDb
+    from agno.db.base import AsyncBaseDb, BaseDb
     from agno.models.base import Model
     from agno.registry.registry import Registry
     from agno.scheduler.manager import ScheduleManager
@@ -669,7 +670,7 @@ class StudioTools(Toolkit):
                 return model
         return None
 
-    def _find_db(self, db_id: Optional[str]) -> Optional["BaseDb"]:
+    def _find_db(self, db_id: Optional[str]) -> Optional[Union["BaseDb", "AsyncBaseDb"]]:
         if db_id is None:
             return self.db
         return self.registry.get_db(db_id)
@@ -1879,7 +1880,8 @@ class StudioTools(Toolkit):
         metadata = config.get("metadata")
         if isinstance(metadata, dict):
             view["metadata"] = {k: v for k, v in metadata.items() if k != "studio"}
-        return {k: v for k, v in view.items() if v is not None}
+        # Older versions can contain connections in metadata or nested steps.
+        return component_config_without_credentials({k: v for k, v in view.items() if v is not None}, public=True)
 
     # ------------------------------------------------------------------
     # Discovery
@@ -3171,7 +3173,8 @@ class StudioTools(Toolkit):
                 log_debug(f"StudioTools: edit base deep_copy failed ({copy_error}); editing the rebuilt object.")
             if getattr(component, "id", None) is None:
                 component.id = identifier
-            component.db = self.db
+            if component.db is None:
+                component.db = self.db
             replaced_keys: Set[str] = set()
             pinned_children: Optional[Dict[str, int]] = None
             mutate_err, pinned_children = mutate(component, replaced_keys)

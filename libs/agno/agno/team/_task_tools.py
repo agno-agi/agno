@@ -64,6 +64,7 @@ from agno.team._default_tools import (
 from agno.team._members import member_knowledge_filters, member_storage
 from agno.team.task import TaskList, TaskStatus, save_task_list
 from agno.tools.function import Function
+from agno.utils.callables import _run_bound
 from agno.utils.events import (
     create_team_task_created_event,
     create_team_task_updated_event,
@@ -180,6 +181,7 @@ def _get_task_management_tools(
     # ------------------------------------------------------------------
     # Tool: create_task
     # ------------------------------------------------------------------
+    @_run_bound
     def create_task(
         title: str,
         description: str = "",
@@ -221,6 +223,7 @@ def _get_task_management_tools(
     # ------------------------------------------------------------------
     # Tool: update_task_status
     # ------------------------------------------------------------------
+    @_run_bound
     def update_task_status(
         task_id: str,
         status: str,
@@ -273,6 +276,7 @@ def _get_task_management_tools(
     # ------------------------------------------------------------------
     # Tool: list_tasks
     # ------------------------------------------------------------------
+    @_run_bound
     def list_tasks() -> str:
         """List all tasks with their current status, assignees, and dependencies.
 
@@ -284,6 +288,7 @@ def _get_task_management_tools(
     # ------------------------------------------------------------------
     # Tool: add_task_note
     # ------------------------------------------------------------------
+    @_run_bound
     def add_task_note(task_id: str, note: str) -> str:
         """Add a note to a task for tracking progress or communicating context.
 
@@ -303,6 +308,7 @@ def _get_task_management_tools(
     # ------------------------------------------------------------------
     # Tool: mark_all_complete
     # ------------------------------------------------------------------
+    @_run_bound
     def mark_all_complete(summary: str) -> str:
         """Signal that the overall goal has been achieved. Call this when all tasks are done.
 
@@ -475,6 +481,7 @@ def _get_task_management_tools(
     # ------------------------------------------------------------------
     # Tool: execute_task (sync)
     # ------------------------------------------------------------------
+    @_run_bound
     def execute_task(task_id: str, member_id: str) -> Iterator[Union[RunOutputEvent, TeamRunOutputEvent, str]]:
         """Execute a task by delegating it to a team member. The member will receive the task
         description and return a result.
@@ -656,6 +663,7 @@ def _get_task_management_tools(
     # ------------------------------------------------------------------
     # Tool: execute_task (async)
     # ------------------------------------------------------------------
+    @_run_bound
     async def aexecute_task(
         task_id: str, member_id: str
     ) -> AsyncIterator[Union[RunOutputEvent, TeamRunOutputEvent, str]]:
@@ -848,6 +856,7 @@ def _get_task_management_tools(
     # ------------------------------------------------------------------
     # Tool: execute_tasks_parallel (sync)
     # ------------------------------------------------------------------
+    @_run_bound
     def execute_tasks_parallel(task_ids: List[str]) -> Iterator[Union[RunOutputEvent, TeamRunOutputEvent, str]]:
         """Execute multiple independent tasks in parallel by delegating each to its assigned member.
         All tasks must be pending with no unresolved dependencies.
@@ -1054,6 +1063,7 @@ def _get_task_management_tools(
     # ------------------------------------------------------------------
     # Tool: execute_tasks_parallel (async)
     # ------------------------------------------------------------------
+    @_run_bound
     async def aexecute_tasks_parallel(
         task_ids: List[str],
     ) -> AsyncIterator[Union[RunOutputEvent, TeamRunOutputEvent, str]]:

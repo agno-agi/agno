@@ -29,6 +29,7 @@ from agno.models.base import Model
 from agno.models.message import Message, MessageReferences
 from agno.models.response import ModelResponse
 from agno.run import RunContext
+from agno.run._context import ContextResolution, input_index
 from agno.run.messages import RunMessages
 from agno.run.team import (
     TeamRunOutput,
@@ -1015,21 +1016,6 @@ def _attach_media_to_last_user_message(
     log_warning("Input messages contain no user message; media passed to the run was not sent to the model")
 
 
-def _context_input_index(messages: List[Message], input_start: int) -> Optional[int]:
-    """Where the Team's message context goes: right before the last user message of this run's input.
-
-    A provider that continues from its previous response is sent only what follows the last
-    assistant message, so the context is never placed before one. Input with no user message after
-    its last assistant message takes no context.
-    """
-    for index in range(len(messages) - 1, input_start - 1, -1):
-        if messages[index].role == "user":
-            return index
-        if messages[index].role == "assistant":
-            break
-    return None
-
-
 def _get_run_messages(
     team: "Team",
     *,
@@ -1046,6 +1032,7 @@ def _get_run_messages(
     add_dependencies_to_context: Optional[bool] = None,
     add_session_state_to_context: Optional[bool] = None,
     tools: Optional[List[Union[Function, dict]]] = None,
+    context_resolution: Optional[ContextResolution] = None,
     **kwargs: Any,
 ) -> RunMessages:
     """This function returns a RunMessages object with the following attributes:
@@ -1174,16 +1161,15 @@ def _get_run_messages(
             run_messages.user_message = user_message
             run_messages.messages.append(user_message)
 
-    if team._message_context is not None:
-        index = _context_input_index(run_messages.messages, input_start)
-        if index is not None:
-            text = team._message_context.read(run_context, session)
-            if text is not None:
-                # Sent as a user message of its own and not stored with the run. A provider that
-                # refuses two user messages in a row has to merge them in its own formatter.
-                # A fold after a refused request leaves it out: team/_compaction.py knows it by
-                # being a user message that is not stored and not from history.
-                run_messages.messages.insert(index, Message(role="user", content=text, add_to_agent_memory=False))
+    if team.context is not None:
+        (context_resolution or ContextResolution()).insert(
+            run_messages,
+            input_index(run_messages.messages, input_start),
+            team,
+            run_context,
+            run_response.input,
+            session,
+        )
 
     # Set messages on run_context so tool hooks can access the current message history
     run_context.messages = run_messages.messages
@@ -1207,6 +1193,7 @@ async def _aget_run_messages(
     add_dependencies_to_context: Optional[bool] = None,
     add_session_state_to_context: Optional[bool] = None,
     tools: Optional[List[Union[Function, dict]]] = None,
+    context_resolution: Optional[ContextResolution] = None,
     **kwargs: Any,
 ) -> RunMessages:
     """This function returns a RunMessages object with the following attributes:
@@ -1335,16 +1322,15 @@ async def _aget_run_messages(
             run_messages.user_message = user_message
             run_messages.messages.append(user_message)
 
-    if team._message_context is not None:
-        index = _context_input_index(run_messages.messages, input_start)
-        if index is not None:
-            text = await team._message_context.aread(run_context, session)
-            if text is not None:
-                # Sent as a user message of its own and not stored with the run. A provider that
-                # refuses two user messages in a row has to merge them in its own formatter.
-                # A fold after a refused request leaves it out: team/_compaction.py knows it by
-                # being a user message that is not stored and not from history.
-                run_messages.messages.insert(index, Message(role="user", content=text, add_to_agent_memory=False))
+    if team.context is not None:
+        await (context_resolution or ContextResolution()).ainsert(
+            run_messages,
+            input_index(run_messages.messages, input_start),
+            team,
+            run_context,
+            run_response.input,
+            session,
+        )
 
     # Set messages on run_context so tool hooks can access the current message history
     run_context.messages = run_messages.messages

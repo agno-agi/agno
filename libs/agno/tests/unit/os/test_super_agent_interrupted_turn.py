@@ -465,6 +465,6 @@ def test_the_note_sits_between_who_the_person_is_and_the_work(mode):
 
     context = TurnContext(Person(), Part("WORK"), interrupted=Part("CUT"))
     run_context = RunContext(run_id="r", session_id="s", user_id="jonah")
-    text = context.read(run_context) if mode == "sync" else asyncio.run(context.aread(run_context))
+    text = context(run_context) if mode == "sync" else asyncio.run(context.__acall__(run_context))
     head, middle, tail = text.split("\n\n")
     assert head.startswith("Who you are talking to") and (middle, tail) == ("CUT", "WORK")

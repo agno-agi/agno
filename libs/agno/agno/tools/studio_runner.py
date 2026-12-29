@@ -1792,22 +1792,10 @@ class StudioRunnerTools(Toolkit):
     ) -> None:
         """Refuse a component whose declared routing is not the routing it got.
 
-        A stored db is reconstructed from its own config (postgres, sqlite and
-        clickhouse carry a connection field), resolved from the registry by id,
-        or -- when neither supplies it -- replaced by the catalog db. Only the
-        first of those applies the table overrides the component declared: a
-        registry instance is used as it was registered, and the catalog db is
-        somebody else's store entirely. Either way the component's sessions and
-        memory durably land somewhere other than configured, and nothing in the
-        answer the caller gets back says so.
-
-        The comparison is against the db the component ACTUALLY holds, not
-        against the catalog, because a resolved db is exactly as able to be the
-        wrong one. Comparing what it got is also what keeps this narrow enough
-        to keep: when the routing matches, the component runs, which is what
-        leaves the adapters whose connection cannot serialize (mysql, mongo,
-        redis, json, dynamo) dispatchable. A blanket refusal was reverted
-        before for taking those out."""
+        Compare the actual database after registry lookup, table overrides
+        and any legacy fallback. Adapters without a serialized connection
+        can run when the host provides the declared routing.
+        """
         from agno.utils.db_fallback import db_fallback_divergence
 
         db_config = config.get("db")
@@ -2101,7 +2089,7 @@ class StudioRunnerTools(Toolkit):
             return adapter
 
         try:
-            agent = Agent.from_dict(config, registry=self.registry, strict=for_dispatch)
+            agent = Agent.from_dict(config, db=self.db, registry=self.registry, strict=for_dispatch)
             agent.id = agent_id
             # The catalog db is a fallback only: a config-declared db (resolved
             # by from_dict, possibly with table overrides) must keep winning.
@@ -2124,7 +2112,7 @@ class StudioRunnerTools(Toolkit):
                 config,
                 "agent",
                 agent_id,
-                lambda: Agent.from_dict(config, registry=self.registry, strict=False),
+                lambda: Agent.from_dict(config, db=self.db, registry=self.registry, strict=False),
                 version=resolved_version,
             ) from rehydration_error
         except Exception:

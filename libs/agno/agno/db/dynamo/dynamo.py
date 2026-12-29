@@ -3601,7 +3601,35 @@ class DynamoDb(BaseDb):
         eval_type: Optional[List[EvalType]] = None,
         deserialize: Optional[bool] = True,
         user_id: Optional[str] = None,
+        status: Optional[str] = None,
+        suite_id: Optional[str] = None,
     ) -> Union[List[EvalRunRecord], Tuple[List[Dict[str, Any]], int]]:
+        """Get all eval runs from the database.
+
+        Args:
+            limit (Optional[int]): The maximum number of eval runs to return.
+            page (Optional[int]): The page number.
+            sort_by (Optional[str]): The column to sort by.
+            sort_order (Optional[str]): The order to sort by.
+            agent_id (Optional[str]): The ID of the agent to filter by.
+            team_id (Optional[str]): The ID of the team to filter by.
+            workflow_id (Optional[str]): The ID of the workflow to filter by.
+            model_id (Optional[str]): The ID of the model to filter by.
+            filter_type (Optional[EvalFilterType]): Filter by component type (agent, team, workflow).
+            eval_type (Optional[List[EvalType]]): The type(s) of eval to filter by.
+            deserialize (Optional[bool]): Whether to deserialize the eval runs. Defaults to True.
+            user_id (Optional[str]): If set, only return runs owned by this user.
+            status (Optional[str]): The suite status to filter by (PASS, FAIL, RUNNING, ERROR or CANCELLED).
+            suite_id (Optional[str]): Only runs of this registered suite.
+
+        Returns:
+            Union[List[EvalRunRecord], Tuple[List[Dict[str, Any]], int]]:
+                - When deserialize=True: List of EvalRunRecord objects
+                - When deserialize=False: List of eval run dictionaries and the total count
+
+        Raises:
+            Exception: If an error occurs during retrieval.
+        """
         try:
             table_name = self._get_table("evals")
             if table_name is None:
@@ -3670,6 +3698,16 @@ class DynamoDb(BaseDb):
                 eval_item = deserialize_from_dynamodb_item(item)
                 if eval_item:
                     eval_data.append(eval_item)
+
+            # Filter by status in-memory (stored inside eval_data JSON)
+            if suite_id is not None:
+                eval_data = [r for r in eval_data if (r.get("eval_input") or {}).get("suite_id") == suite_id]
+            if status is not None:
+                eval_data = [
+                    eval_item
+                    for eval_item in eval_data
+                    if ((eval_item.get("eval_data") or {}).get("summary") or {}).get("status") == status
+                ]
 
             # Apply sorting
             eval_data = apply_sorting(eval_data, sort_by, sort_order)
@@ -3762,6 +3800,36 @@ class DynamoDb(BaseDb):
 
         except Exception as e:
             log_error(f"Failed to set owner on eval run {eval_run_id}: {str(e)}")
+            raise e
+
+    def update_eval_run_data(self, eval_run_id: str, eval_data: Dict[str, Any]) -> None:
+        """Replace the eval_data of an existing eval run.
+
+        Args:
+            eval_run_id (str): The ID of the eval run to update.
+            eval_data (Dict[str, Any]): The eval data to store.
+        """
+        if not self.eval_table_name:
+            return
+
+        try:
+            self.client.update_item(
+                TableName=self.eval_table_name,
+                Key={"run_id": {"S": eval_run_id}},
+                UpdateExpression="SET eval_data = :eval_data, updated_at = :updated_at",
+                # Avoid upserting a phantom item when the run doesn't exist.
+                ConditionExpression="attribute_exists(run_id)",
+                ExpressionAttributeValues={
+                    ":eval_data": {"S": json.dumps(eval_data)},
+                    ":updated_at": {"N": str(int(time.time()))},
+                },
+            )
+
+        except self.client.exceptions.ConditionalCheckFailedException:
+            return
+
+        except Exception as e:
+            log_error(f"Failed to update eval data on eval run {eval_run_id}: {str(e)}")
             raise e
 
     # --- Traces ---

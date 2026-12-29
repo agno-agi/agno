@@ -108,6 +108,12 @@ async def test_company_findings_without_goals_or_sources(db):
         columns = inspect(conn).get_columns(db.findings_table_name, schema=schema)
         assert {col["name"] for col in columns if not col["nullable"]} == {"id", "finding", "created_at"}
         table = Table(db.findings_table_name, MetaData(), schema=schema, autoload_with=conn)
+        # Both adapters must index only outstanding Findings by Goal, even with a custom table name.
+        indexes = inspect(conn).get_indexes(db.findings_table_name, schema=schema)
+        (index,) = [idx for idx in indexes if idx["column_names"] == ["goal_id"]]
+        assert not index["unique"]
+        predicate = index["dialect_options"][conn.dialect.name + "_where"]
+        assert str(predicate).strip("()") == "acknowledged_at IS NULL"
         # Bypass the application lookup to test the unique index for NULL goal_id.
         with pytest.raises(IntegrityError):
             conn.execute(table.insert().values(id="duplicate", key="shared", finding="Duplicate", created_at=1))
@@ -173,6 +179,8 @@ async def test_concurrent_reports_and_acknowledgements(db):
     assert delivered["delivery"] == receipt and delivered["acknowledged_at"] is None
     assert (await _call(db, "get_findings", pending_only=True, goal_id="pilots"))[1] == 2
     assert (await _call(db, "get_findings", acknowledged=False, goal_id="pilots"))[1] == 3
+    counts = await _call(db, "get_goal_counts", ["pilots", "other"])
+    assert counts["pilots"]["findings"] == 3 and counts["other"]["findings"] == 1
     assert await _call(db, "record_finding_delivery", changed["id"], dict(receipt, channel_id="C456")) == delivered
     assert await _call(db, "delete_goal", "pilots")
     assert (await _call(db, "get_findings"))[1] == 1

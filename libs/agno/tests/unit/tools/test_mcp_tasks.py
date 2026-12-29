@@ -294,3 +294,77 @@ async def test_toolkit_without_tasks_is_not_affected_by_one_with_tasks(server):
         # fastmcp-tasks is imported now, which makes every plain fastmcp Client advertise tasks
         async with MCPTools(command=command, protocol_mode="auto") as without_tasks:
             assert (await without_tasks.functions["where"].entrypoint()).content == "foreground"
+
+
+# ---------------------------------------------------------------------------
+# Teams: a task run by a team's own toolkit, or by a member's
+# ---------------------------------------------------------------------------
+
+
+def _team(tools, where: str, tool_name: str, arguments: dict):
+    from agno.agent import Agent
+    from agno.team import Team
+    from tests.unit.tools.test_mcp_pause import CallOnceModel
+
+    on_member = where == "member"
+    member = Agent(
+        id="worker",
+        name="Worker",
+        model=CallOnceModel(tool_name if on_member else None, arguments),
+        tools=[tools] if on_member else [],
+        telemetry=False,
+    )
+    delegate = ("delegate_task_to_member", {"member_id": "worker", "task": "go"})
+    return Team(
+        id="task-team",
+        members=[member],
+        model=CallOnceModel(*delegate) if on_member else CallOnceModel(tool_name, arguments),
+        tools=[] if on_member else [tools],
+        telemetry=False,
+    )
+
+
+@requires_fastmcp_tasks
+@pytest.mark.asyncio
+@pytest.mark.parametrize("where", ["team", "member"])
+async def test_a_team_awaits_a_task_and_its_question_is_answered_by_the_handler(server, where):
+    command, _ = server
+    asked = []
+
+    async def handler(message, response_type, params, context, run_context):
+        asked.append(run_context)
+        return {"name": "Agno"}
+
+    async with MCPTools(command=command, enable_tasks=True, elicitation_handler=handler) as tools:
+        team = _team(tools, where, "ask_name", {})
+        run = await team.arun("say hello")
+    results = [str(t.result) for t in run.tools or [] if t.tool_name == "ask_name"] + [
+        str(t.result) for member in run.member_responses or [] for t in member.tools or [] if t.tool_name == "ask_name"
+    ]
+    assert results == ["hello Agno"]
+    # The handler gets the run that made the call: the team's, or the member's
+    [run_context] = asked
+    expected = run.run_id if where == "team" else run.member_responses[0].run_id
+    assert run_context.run_id == expected
+
+
+@requires_fastmcp_tasks
+@pytest.mark.asyncio
+async def test_cancelling_a_team_run_cancels_its_members_task_on_the_server(server):
+    command, mark = server
+    async with MCPTools(command=command, enable_tasks=True) as tools:
+        team = _team(tools, "member", "slow", {"seconds": 30})
+        run_ids: list = []
+
+        async def run_team() -> None:
+            async for event in team.arun("sleep", stream=True, stream_events=True):
+                if getattr(event, "run_id", None) and not run_ids:
+                    run_ids.append(event.run_id)
+
+        running = asyncio.ensure_future(run_team())
+        await asyncio.sleep(2)
+        assert run_ids
+        # The team's cancel reaches its members' runs, and so the task the member is waiting on
+        await team.acancel_run(run_ids[0])
+        await asyncio.wait_for(asyncio.gather(running, return_exceptions=True), 15)
+        assert await _wait_for_mark(mark) == "cancelled"

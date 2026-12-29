@@ -10,6 +10,7 @@ A run checks one last time when its model is about to stop. A steer that arrives
 after that check is not taken in; it is dropped when the run ends for good.
 """
 
+from copy import copy
 from inspect import isawaitable
 from typing import Any, Awaitable, Callable, Iterable, Iterator, List, Optional, Set
 
@@ -290,8 +291,12 @@ class BaseToolBatchCallback:
     stops before that, or whose write failed, finds the steer again when it is resumed.
 
     A fallback model runs on its own copy of the messages: ``for_messages`` gives the callback of
-    that copy. A copy is kept only when its attempt succeeds, so the steers taken into it are
-    acknowledged by ``messages_kept`` and a failed attempt leaves them for the next one.
+    that copy. The steers taken into it are acknowledged by ``messages_kept`` once its attempt
+    succeeded, and an attempt that failed leaves them for the next one.
+
+    The model loop asks this object more than to be called (``before_stop``, ``steers_wait``,
+    ``taken_in``), so code that needs to see each model response does not wrap it in a function:
+    ``observing`` gives a callback that shows it each response first.
     """
 
     def __init__(
@@ -317,6 +322,8 @@ class BaseToolBatchCallback:
         # True on the callback of a fallback attempt, which holds the steers it took in until its messages are kept.
         self._of_attempt = False
         self._held: List[str] = []
+        # Shown each model response before it is stored, the one added last first (see ``observing``).
+        self._observers: List[Callable[[Any], Any]] = []
 
     @property
     def run_id(self) -> Optional[str]:
@@ -334,7 +341,25 @@ class BaseToolBatchCallback:
             session_id=self.session_id,
         )
         attempt._of_attempt = True
+        attempt._observers = list(self._observers)
         return attempt
+
+    def observing(self, observe: Callable[[Any], Any]) -> Any:
+        """This callback, with ``observe`` shown each model response before the run is stored.
+
+        The callback stores what ``observe`` returns, so it may return the response it was given
+        or another view of it. The observer added last is shown the response first. Returns a
+        copy: this callback is left as it is.
+        """
+        observed = copy(self)
+        observed._observers = [*self._observers, observe]
+        observed._held = list(self._held)
+        return observed
+
+    def _observed(self, model_response: Any) -> Any:
+        for observe in reversed(self._observers):
+            model_response = observe(model_response)
+        return model_response
 
 
 class ToolBatchCallback(BaseToolBatchCallback):
@@ -376,6 +401,7 @@ class ToolBatchCallback(BaseToolBatchCallback):
         ack_steers(self.run_id, held)
 
     def _store(self, model_response: Any, taken: List[str]) -> None:
+        model_response = self._observed(model_response)
         if self.checkpoint is not None:
             self.checkpoint(model_response, self.messages)
             if self.db is not None:
@@ -428,6 +454,7 @@ class AsyncToolBatchCallback(BaseToolBatchCallback):
         await aack_steers(self.run_id, held)
 
     async def _store(self, model_response: Any, taken: List[str]) -> None:
+        model_response = self._observed(model_response)
         if self.checkpoint is not None:
             await self.checkpoint(model_response, self.messages)
             if self.db is not None:
