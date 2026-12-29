@@ -30,7 +30,7 @@ def kb(tmp_path, vector_db):
     vector_db.embedder = LocalEmbedder(dimensions=2)
     vector_db.dimensions = 2
     vector_db._replace_ingested_page = vector_db.upsert
-    return Knowledge(name="test", vector_db=vector_db, content_db=SqliteDb(db_file=str(tmp_path / "test.db")))
+    return Knowledge(db=SqliteDb(db_file=str(tmp_path / "test.db")), name="test", vector_db=vector_db)
 
 
 @pytest.fixture
@@ -134,6 +134,12 @@ def test_async_only_gateway_rejected_before_discovery_or_model_selection(kb, sit
         kb.ingest(url=SITE, max_pages=2, model="openai:gpt-6.1-terra")
     discover.assert_not_called()
     select.assert_not_called()
+
+
+def test_ingestion_requires_explicit_storage_before_discovery(kb):
+    for knowledge in (Knowledge(db=kb.db), Knowledge(vector_db=kb.vector_db)):
+        with pytest.raises(ValueError, match="both db and vector_db"):
+            knowledge.ingest(url=SITE)
 
 
 def test_reject_managed_collections_before_discovery(kb):
