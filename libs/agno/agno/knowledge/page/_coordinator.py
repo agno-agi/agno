@@ -129,7 +129,7 @@ class PageCoordinator:
             raise ValueError("page_search must be a PageSearchConfig")
         self.search_config = knowledge.page_search or PageSearchConfig()
         if not isinstance(self.db, PostgresDb) or not isinstance(self.fs, FileSystem):
-            raise ValueError("page_store requires FileSystem and synchronous PostgresDb contents_db")
+            raise ValueError("page_store requires a FileSystem and a synchronous PostgresDb passed as db")
         # Setup can write before the first refresh. Validate the source of the
         # bounded pool here, before any entry point can initialize storage.
         if self.db.db_engine.get_execution_options().get("agno_pooler_mode") in ("transaction", "statement"):
