@@ -41,6 +41,7 @@ def _model(requests):
     transport = _transport(requests)
     return OpenAIResponses(
         id="gpt-5.6-luna",
+        store=False,
         client=OpenAI(api_key="test", http_client=httpx.Client(transport=transport)),
         async_client=AsyncOpenAI(api_key="test", http_client=httpx.AsyncClient(transport=transport)),
     )

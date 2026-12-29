@@ -18,6 +18,7 @@ def _team_run(index: int) -> TeamRunOutput:
         team_id="team-1",
         messages=[
             Message(role="system", content="You lead the team."),
+            Message(role="developer", content="Reply briefly."),
             Message(role="user", content=f"Q{index}"),
             Message(
                 role="assistant",

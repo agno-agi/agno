@@ -146,7 +146,7 @@ class OpenAIResponses(Model):
         # JSON mode needs the word "json" in the input, and it is the system message that carries it.
         if isinstance(response_format, dict) and response_format.get("type") == "json_object":
             return None
-        return messages[0] if len(messages) > 1 and messages[0].role == "system" else None
+        return messages[0] if len(messages) > 1 and messages[0].role in ("system", "developer") else None
 
     def _chained_instructions(
         self,
@@ -810,6 +810,10 @@ class OpenAIResponses(Model):
                     ResponseReasoningItem.model_validate(message.provider_data["reasoning_output"])
                 )
                 replayed_reasoning = True
+
+            # An empty system or developer message is left out: the API rejects one without content
+            if message.role in ["system", "developer"] and not (message.content or message.images or message.files):
+                continue
 
             if message.role in ["user", "system", "developer"]:
                 message_dict: Dict[str, Any] = {

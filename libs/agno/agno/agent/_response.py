@@ -589,7 +589,7 @@ def generate_response_with_output_model(
     if agent.output_model is None:
         return
 
-    messages_for_output_model = get_messages_for_output_model(agent, run_messages.messages)
+    messages_for_output_model = get_messages_for_output_model(agent, run_messages)
     output_model_response: ModelResponse = agent.output_model.response(messages=messages_for_output_model)
 
     # Accumulate output model metrics
@@ -631,7 +631,7 @@ def generate_response_with_output_model_stream(
             store_events=agent.store_events,
         )
 
-    messages_for_output_model = get_messages_for_output_model(agent, run_messages.messages)
+    messages_for_output_model = get_messages_for_output_model(agent, run_messages)
 
     model_response = ModelResponse(content="")
 
@@ -670,7 +670,7 @@ async def agenerate_response_with_output_model(
     if agent.output_model is None:
         return
 
-    messages_for_output_model = get_messages_for_output_model(agent, run_messages.messages)
+    messages_for_output_model = get_messages_for_output_model(agent, run_messages)
     output_model_response: ModelResponse = await agent.output_model.aresponse(messages=messages_for_output_model)
 
     # Accumulate output model metrics
@@ -712,7 +712,7 @@ async def agenerate_response_with_output_model_stream(
             store_events=agent.store_events,
         )
 
-    messages_for_output_model = get_messages_for_output_model(agent, run_messages.messages)
+    messages_for_output_model = get_messages_for_output_model(agent, run_messages)
 
     model_response = ModelResponse(content="")
 

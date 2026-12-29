@@ -58,7 +58,7 @@ async def test_developer_message_reaches_the_request(response_client, mode):
 
     with OpenAI(api_key="test", http_client=httpx.Client(transport=transport)) as client:
         async with AsyncOpenAI(api_key="test", http_client=httpx.AsyncClient(transport=transport)) as async_client:
-            model = OpenAIResponses(id="gpt-5.6-luna", client=client, async_client=async_client)
+            model = OpenAIResponses(id="gpt-5.6-luna", store=False, client=client, async_client=async_client)
             assistant = Message(role="assistant")
             if mode == "sync":
                 model.invoke(messages, assistant)
@@ -76,22 +76,28 @@ async def test_developer_message_reaches_the_request(response_client, mode):
     ]
 
 
-def test_developer_message_is_sent_with_a_role_map_that_does_not_name_it():
-    role_map = {"system": "system", "user": "user", "assistant": "assistant", "tool": "tool"}
-    model = OpenAIResponses(id="gpt-5.6-luna", role_map=role_map)
+def test_messages_are_sent_with_a_role_map_that_does_not_name_their_role():
+    model = OpenAIResponses(id="gpt-5.6-luna", store=False, role_map={"system": "system"})
 
     formatted = model._format_messages(
-        [Message(role="developer", content="Reply in one word."), Message(role="system", content="Be brief.")]
+        [
+            Message(role="developer", content="Reply in one word."),
+            Message(role="system", content="Be brief."),
+            Message(role="user", content="Hello"),
+            Message(role="assistant", content="Hi"),
+        ]
     )
 
     assert formatted == [
         {"role": "developer", "content": "Reply in one word."},
         {"role": "system", "content": "Be brief."},
+        {"role": "user", "content": "Hello"},
+        {"role": "assistant", "content": "Hi"},
     ]
 
 
 def test_role_map_that_names_only_some_roles_formats_every_message():
-    model = OpenAIResponses(id="gpt-5.6-luna", role_map={"system": "developer"})
+    model = OpenAIResponses(id="gpt-5.6-luna", store=False, role_map={"system": "developer"})
 
     formatted = model._format_messages(
         [
@@ -111,7 +117,7 @@ def test_role_map_that_names_only_some_roles_formats_every_message():
 
 
 def test_role_map_that_names_only_some_roles_formats_commentary_sent_with_tool_calls():
-    model = OpenAIResponses(id="gpt-5.6-luna", role_map={"system": "developer"})
+    model = OpenAIResponses(id="gpt-5.6-luna", store=False, role_map={"system": "developer"})
     tool_call = {"id": "fc_1", "call_id": "call_1", "function": {"name": "lookup", "arguments": "{}"}}
 
     formatted = model._format_messages(
@@ -128,3 +134,11 @@ def test_role_map_that_names_only_some_roles_formats_commentary_sent_with_tool_c
     )
 
     assert formatted[1] == {"role": "assistant", "content": "Looking it up.", "phase": "commentary"}
+
+
+def test_developer_message_without_content_is_left_out():
+    model = OpenAIResponses(id="gpt-5.6-luna", store=False)
+
+    formatted = model._format_messages([Message(role="developer"), Message(role="user", content="Hello")])
+
+    assert formatted == [{"role": "user", "content": "Hello"}]

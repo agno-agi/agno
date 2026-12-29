@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 pytest.importorskip("google.genai")
-from google.genai.types import HttpOptions
+from google.genai.types import HttpOptions, Part
 
 from agno.exceptions import ModelProviderError
 from agno.media import File, Image, Video
@@ -1051,7 +1051,7 @@ def test_gemini_api_error_message_uses_a_response_body():
 def _client_recording_requests():
     from unittest.mock import AsyncMock
 
-    from google.genai.types import Candidate, Content, GenerateContentResponse, Part
+    from google.genai.types import Candidate, Content, GenerateContentResponse
 
     response = GenerateContentResponse(
         candidates=[Candidate(content=Content(role="model", parts=[Part.from_text(text="ok")]))]
@@ -1113,14 +1113,16 @@ def test_system_message_without_content_is_left_out():
 
 
 def test_list_content_of_a_system_message_keeps_every_part():
-    from google.genai.types import Part
-
     model = Gemini(api_key="test-key")
     part = Part.from_text(text="Always answer in French.")
 
-    for content in ([{"text": "Be helpful."}, {"text": "Be brief."}], ["Be helpful.", "Be brief."], [part]):
+    for content, expected in (
+        ([{"type": "text", "text": "Be helpful."}, {"text": "Be brief."}], "Be helpful.\n\nBe brief."),
+        (["Be helpful.", "Be brief."], "Be helpful.\n\nBe brief."),
+        ([part], [part]),
+    ):
         _, system_message = model._format_messages([Message(role="system", content=content)])
-        assert system_message == content
+        assert system_message == expected
 
     _, system_message = model._format_messages(
         [
@@ -1129,7 +1131,7 @@ def test_list_content_of_a_system_message_keeps_every_part():
             Message(role="system", content="History system"),
         ]
     )
-    assert system_message == ["Reply in one word.", {"text": "Be helpful."}, part, "History system"]
+    assert system_message == ["Reply in one word.", "Be helpful.", part, "History system"]
 
     # The request config accepts text and parts side by side
     config = model.get_request_params(system_message)["config"]
