@@ -2847,10 +2847,24 @@ class Model(ABC):
         updates: asyncio.Queue = asyncio.Queue()
         latest_updates: Dict[str, Dict[str, Any]] = {}
 
+        def update_response(fc: FunctionCall, fields: Dict[str, Any]) -> ModelResponse:
+            latest_updates[fc.call_id or ""] = {**latest_updates.get(fc.call_id or "", {}), **fields}
+            return ModelResponse(
+                tool_executions=[
+                    ToolExecution(
+                        tool_call_id=fc.call_id,
+                        tool_name=fc.function.name,
+                        tool_args=fc.arguments,
+                        toolkit=fc.function.owning_toolkit,
+                        **fields,
+                    )
+                ],
+                event=ModelResponseEvent.tool_call_updated.value,
+            )
+
         async def run_reporting_updates(fc: FunctionCall) -> Any:
             def report(fields: Dict[str, Any]) -> None:
-                latest_updates[fc.call_id or ""] = {**latest_updates.get(fc.call_id or "", {}), **fields}
-                updates.put_nowait((fc, fields))
+                updates.put_nowait(update_response(fc, fields))
 
             # Inside the call's own task, so only this call's updates are routed here
             with reporting_tool_call_updates(report):
@@ -2868,21 +2882,9 @@ class Model(ABC):
                             next_update.cancel()
                     if not next_update.done() or next_update.cancelled():
                         continue
-                    updated_call, fields = next_update.result()
+                    yield next_update.result()
                 else:
-                    updated_call, fields = updates.get_nowait()
-                yield ModelResponse(
-                    tool_executions=[
-                        ToolExecution(
-                            tool_call_id=updated_call.call_id,
-                            tool_name=updated_call.function.name,
-                            tool_args=updated_call.arguments,
-                            toolkit=updated_call.function.owning_toolkit,
-                            **fields,
-                        )
-                    ],
-                    event=ModelResponseEvent.tool_call_updated.value,
-                )
+                    yield updates.get_nowait()
         except BaseException:
             # The caller was cancelled or stopped reading: cancel the calls, as an awaited gather does
             if not gathering.done():
@@ -2925,44 +2927,49 @@ class Model(ABC):
             elapsed_before_consumption = function_call_timer.elapsed
             function_call_timer.start_time = function_call_timer.start() - elapsed_before_consumption
 
+            # An async generator tool runs as it is iterated, here: its progress joins the events it yields
+            def report(fields: Dict[str, Any]) -> None:
+                event_queue.put_nowait(update_response(function_call, fields))
+
             try:
-                async for item in function_call.result:
-                    # This function yields agent/team/workflow run events
-                    if isinstance(item, _ALL_RUN_OUTPUT_EVENT_TYPES):
-                        # We only capture content events
-                        if isinstance(item, RunContentEvent) or isinstance(item, TeamRunContentEvent):
-                            if item.content is not None and isinstance(item.content, BaseModel):
-                                function_call_output += item.content.model_dump_json()
-                            else:
-                                # Capture output
-                                function_call_output += item.content or ""
+                with reporting_tool_call_updates(report):
+                    async for item in function_call.result:
+                        # This function yields agent/team/workflow run events
+                        if isinstance(item, _ALL_RUN_OUTPUT_EVENT_TYPES):
+                            # We only capture content events
+                            if isinstance(item, RunContentEvent) or isinstance(item, TeamRunContentEvent):
+                                if item.content is not None and isinstance(item.content, BaseModel):
+                                    function_call_output += item.content.model_dump_json()
+                                else:
+                                    # Capture output
+                                    function_call_output += item.content or ""
 
-                            if function_call.function.show_result and item.content is not None:
-                                await event_queue.put(ModelResponse(content=item.content))
-                                continue
+                                if function_call.function.show_result and item.content is not None:
+                                    await event_queue.put(ModelResponse(content=item.content))
+                                    continue
 
-                        if isinstance(item, CustomEvent):
+                            if isinstance(item, CustomEvent):
+                                function_call_output += str(item)
+                                item.tool_call_id = function_call.call_id
+
+                                # For WorkflowCompletedEvent, extract content for final output
+                                from agno.run.workflow import WorkflowCompletedEvent
+
+                                if isinstance(item, WorkflowCompletedEvent):
+                                    if item.content is not None:
+                                        if isinstance(item.content, BaseModel):
+                                            function_call_output += item.content.model_dump_json()
+                                        else:
+                                            function_call_output += str(item.content)
+
+                            # Put the event into the queue to be yielded
+                            await event_queue.put(item)
+
+                        # Yield custom events emitted by the tool
+                        else:
                             function_call_output += str(item)
-                            item.tool_call_id = function_call.call_id
-
-                            # For WorkflowCompletedEvent, extract content for final output
-                            from agno.run.workflow import WorkflowCompletedEvent
-
-                            if isinstance(item, WorkflowCompletedEvent):
-                                if item.content is not None:
-                                    if isinstance(item.content, BaseModel):
-                                        function_call_output += item.content.model_dump_json()
-                                    else:
-                                        function_call_output += str(item.content)
-
-                        # Put the event into the queue to be yielded
-                        await event_queue.put(item)
-
-                    # Yield custom events emitted by the tool
-                    else:
-                        function_call_output += str(item)
-                        if function_call.function.show_result and item is not None:
-                            await event_queue.put(ModelResponse(content=str(item)))
+                            if function_call.function.show_result and item is not None:
+                                await event_queue.put(ModelResponse(content=str(item)))
 
                 # Store the final output for this generator
                 async_generator_outputs[generator_id] = (result, function_call_output, None)

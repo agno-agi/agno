@@ -145,6 +145,36 @@ async def test_concurrent_calls_get_their_own_progress_before_they_complete():
 
 
 @pytest.mark.asyncio
+async def test_an_async_generator_tool_streams_its_progress_as_it_is_iterated():
+    async def export_rows():
+        """Export the rows."""
+        for batch in range(2):
+            report_tool_progress(status="working", message=f"Batch {batch + 1} of 2")
+            await asyncio.sleep(0.01)
+            yield f"batch {batch + 1} exported. "
+
+    events = await _stream(Agent(model=CallsThenAnswers(["export_rows"]), tools=[export_rows], telemetry=False))
+
+    tool_events = [
+        e for e in events if isinstance(e, (ToolCallStartedEvent, ToolCallUpdatedEvent, ToolCallCompletedEvent))
+    ]
+    assert [type(e).__name__ for e in tool_events] == [
+        "ToolCallStartedEvent",
+        "ToolCallUpdatedEvent",
+        "ToolCallUpdatedEvent",
+        "ToolCallCompletedEvent",
+    ]
+    assert [e.tool.progress["message"] for e in tool_events[1:3]] == ["Batch 1 of 2", "Batch 2 of 2"]
+    assert all(e.tool.tool_call_id == "call-export_rows" for e in tool_events)
+    # The yielded output is the result, without the progress; the call keeps the last progress
+    completed = tool_events[-1].tool
+    assert completed.result == "batch 1 exported. batch 2 exported. "
+    assert completed.progress["message"] == "Batch 2 of 2"
+    [run] = [e for e in events if isinstance(e, RunOutput)]
+    assert run.tools[0].progress["message"] == "Batch 2 of 2"
+
+
+@pytest.mark.asyncio
 async def test_a_run_that_does_not_stream_keeps_the_last_progress():
     run = await Agent(model=CallsThenAnswers(["resize_images"]), tools=[resize_images], telemetry=False).arun("go")
     [tool] = run.tools

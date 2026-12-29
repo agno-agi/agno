@@ -14,7 +14,8 @@ def report_tool_progress(
     """Report the running tool call's progress: a status, a message for the person, and any extra data.
 
     The run streams it as a ``ToolCallUpdated`` event, and the call keeps the last one as ``progress``.
-    Works in an async tool an agent runs. Does nothing anywhere else, such as in a sync tool.
+    Works in an async tool an agent runs, a coroutine or an async generator. Does nothing anywhere else, such
+    as in a sync tool.
     """
     _send({"progress": {"status": status, "message": message, "data": dict(data) if data else None}})
 

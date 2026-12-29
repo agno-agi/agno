@@ -7,6 +7,7 @@ Wait for a slow MCP tool that the server runs as a task (the `io.modelcontextpro
 - `server.py`: a local MCP server with two task tools: `generate_report` (about 20 seconds, reporting each step as it goes) and `quarterly_report`, which first asks the user which quarter to cover.
 - `agent.py`: an agent that calls `generate_report` with `enable_tasks=True`.
 - `agentos.py`: the same agent served by AgentOS, to follow the task's status in the run's stream.
+- `parallel_calls.py`: one model response calls `generate_report` as a task alongside two async tools, one reporting its progress. Pass `openai`, `anthropic` or `gemini`.
 - `task_with_input.py`: an agent that calls `quarterly_report`; the task's question is answered on the console by `elicitation_handler`.
 - `team_agent.py`: a team whose member calls `generate_report` as a task. Cancelling the team's run cancels the member's run, and the task on the server.
 - `team_task_with_input.py`: a team whose member calls `quarterly_report`; the task's question is answered by `elicitation_handler`.
