@@ -45,7 +45,12 @@ def waiting_lines(run: RunOutput) -> List[str]:
 
 def _inert(text: Optional[str]) -> RichTextBlock:
     # Model text goes in a TextRun, never in a TextBlock, whose text Teams reads as markdown
-    return RichTextBlock(inlines=[TextRun(text=(text or "")[:_MAX_DISPLAY_CHARS])])
+    return RichTextBlock(inlines=[TextRun(text=_clip(text or ""))])
+
+
+def _clip(text: str) -> str:
+    # As Slack cuts display text: the "…" shows the person that the text goes on
+    return text if len(text) <= _MAX_DISPLAY_CHARS else text[: _MAX_DISPLAY_CHARS - 1] + "…"
 
 
 def _prefill(value: Any) -> Optional[str]:
@@ -107,7 +112,7 @@ def _input(input_id: str, input_field: UserInputField) -> Any:
     field_type = _field_type(input_field)
     if _is_choice(field_type):
         # The pick reaches the tool as text, as in Slack
-        choices = [Choice(title=text[:_MAX_DISPLAY_CHARS], value=text) for text in _choice_values(field_type)]
+        choices = [Choice(title=_clip(text), value=text) for text in _choice_values(field_type)]
         return ChoiceSetInput(
             id=input_id, label=input_field.name, choices=choices, value=_prefill(input_field.value), is_required=True
         )
@@ -165,7 +170,7 @@ def _feedback_rows(req: RunRequirement) -> List[Any]:
         # A question without options is answered with no picks
         if question.options:
             # Sent back by position, so a label may contain a comma
-            choices = [Choice(title=o.label[:_MAX_DISPLAY_CHARS], value=str(i)) for i, o in enumerate(question.options)]
+            choices = [Choice(title=_clip(o.label), value=str(i)) for i, o in enumerate(question.options)]
             rows.append(
                 ChoiceSetInput(
                     id=f"{req.id}.feedback.{q}",

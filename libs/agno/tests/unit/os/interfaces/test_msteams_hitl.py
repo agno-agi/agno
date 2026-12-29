@@ -187,7 +187,9 @@ def test_model_text_is_one_inert_text_run_capped_at_the_display_limit():
         "type": "RichTextBlock",
         "inlines": [{"type": "TextRun", "text": link}],
     }
-    assert _inert("x" * 1_500).inlines[0].text == "x" * 1_000
+    # Cut as Slack cuts display text: the limit holds the "…" that shows something was cut
+    assert _inert("x" * 1_500).inlines[0].text == "x" * 999 + "…"
+    assert _inert("x" * 1_000).inlines[0].text == "x" * 1_000
     assert _inert(None).inlines[0].text == ""
 
 
@@ -516,10 +518,24 @@ def test_display_text_is_capped_but_an_input_value_is_not():
         user_feedback_schema=[UserFeedbackQuestion(question=long, options=[UserFeedbackOption(label=long)])],
     )
     card = pause_card(_paused(form, question), "session-1")
-    assert _texts(card) == ["send_email()", "y" * 1_000, "ask_user()", "y" * 1_000]
+    cut = "y" * 999 + "…"
+    assert _texts(card) == ["send_email()", cut, "ask_user()", cut]
     inputs = _inputs(card)
     assert inputs[f"{form.id}.field.body"]["value"] == long
-    assert inputs[f"{question.id}.feedback.0"]["choices"] == [{"title": "y" * 1_000, "value": "0"}]
+    assert inputs[f"{question.id}.feedback.0"]["choices"] == [{"title": cut, "value": "0"}]
+
+
+def test_a_long_dropdown_choice_is_cut_in_its_title_but_sent_whole():
+    from agno.os.interfaces.msteams.hitl import pause_card
+
+    long = "z" * 1_500
+    form = _requirement(
+        "send_email",
+        requires_user_input=True,
+        user_input_schema=[UserInputField("mode", Literal[long, "short"])],  # type: ignore[valid-type]
+    )
+    choices = _inputs(pause_card(_paused(form), "session-1"))[f"{form.id}.field.mode"]["choices"]
+    assert choices == [{"title": "z" * 999 + "…", "value": long}, {"title": "short", "value": "short"}]
 
 
 def test_the_answered_card_shows_who_answered_and_what_without_reasons():
