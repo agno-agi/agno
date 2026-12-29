@@ -399,6 +399,19 @@ class Qdrant(VectorDb):
             user_id (Optional[str]): Owner of these chunks. ``None`` writes to the shared bucket
         """
         self._validate_batch_size(batch_size)
+        if self.search_type in (SearchType.vector, SearchType.hybrid):
+            for document in documents:
+                document.embed(embedder=self.embedder)
+        self._insert_preembedded(content_hash, documents, filters, user_id=user_id, batch_size=batch_size)
+
+    def _insert_preembedded(
+        self,
+        content_hash: str,
+        documents: List[Document],
+        filters: Optional[Dict[str, Any]],
+        user_id: Optional[str] = None,
+        batch_size: Optional[int] = None,
+    ) -> None:
         # create() only runs for collections that don't exist, so pre-v3 ones are ensured here
         self._ensure_user_id_payload_index_sync()
         log_debug(f"Inserting {len(documents)} documents")
@@ -417,13 +430,11 @@ class Qdrant(VectorDb):
 
             if self.search_type == SearchType.vector:
                 # For vector search, maintain backward compatibility with unnamed vectors
-                document.embed(embedder=self.embedder)
                 vector = document.embedding  # type: ignore
             else:
                 # For other search types, use named vectors
                 vector = {}
                 if self.search_type in [SearchType.hybrid]:
-                    document.embed(embedder=self.embedder)
                     vector[self.dense_vector_name] = document.embedding
 
                 if self.search_type in [SearchType.keyword, SearchType.hybrid]:
