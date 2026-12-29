@@ -81,8 +81,8 @@ _CONFIRM_SECONDS = 24 * 60 * 60
 # Characters of an item's brief or result a check is shown, and Tasks under way it is told of per status.
 _DETAIL_SHOWN = 700
 _UNDERWAY_SHOWN = 15
-# What a check is shown of an item and a receipt does not keep.
-_SHOWN_ONLY = ("detail", "source", "question", "waiting_since")
+# What a check is shown of an item, or its post links to, and a receipt does not keep.
+_SHOWN_ONLY = ("detail", "source", "question", "waiting_since", "github_links")
 # What the receipt of an item passed over keeps: enough to know it again and to read its item.
 _PASSED_KEPT = ("key", "mark", "item_type", "item_id", "kind", "title")
 # Bytes the receipts file may hold, and characters of a post that are the model's.
@@ -183,7 +183,7 @@ def _missing(agent_os: Any) -> Optional[str]:
     if not agent_os._scheduler_enabled:
         return "the scheduler is off. Set AgentOS(scheduler=True)."
     if agent_os._company_db is None:
-        return "Company is off. Set AgentOS(company=...)."
+        return "Goals are off. Set AgentOS(goals=GoalsConfig())."
     if not _channel(config):
         return f"no Slack channel is set. Set {CHANNEL_ENV} or Proactive(channel=...)."
     serving = _slack_interfaces(agent_os, config)
@@ -455,6 +455,8 @@ def _finding(row: Dict[str, Any], goal: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _decision(kind: str, row: Dict[str, Any], goal: Dict[str, Any]) -> Dict[str, Any]:
+    from agno.os.interfaces.slack.results import task_github_links
+
     project = kind == "project_proposed"
     decision: Dict[str, Any] = {
         "item_type": "project" if project else "task",
@@ -484,6 +486,7 @@ def _decision(kind: str, row: Dict[str, Any], goal: Dict[str, Any]) -> Dict[str,
         decision["question"] = str((row.get("result") or {}).get("needs_input"))
         # Each answer a person gave closes one question and opens the next.
         decision["answers"] = len([entry for entry in row.get("transitions") or [] if entry.get("answers")])
+    decision["github_links"] = task_github_links(row, decision["detail"])
     decision["key"] = _key(decision)
     return decision
 
@@ -1170,7 +1173,9 @@ check}. An item you neither raise nor list under later is not shown to you again
 Only a Task's question comes back at the next check. "later" counts only when you raise an item: when \
 "item" is null, everything else shown is passed over.
 The message is at most three sentences: what you found, the decision and what it would change. Use \
-only what you were given. For a Task in review, ask the decision its result leaves to the reviewer. \
+only what you were given. If a related PR matters, say what the evidence establishes about its \
+state and what work remains. AgentOS adds the links. For a Task in review, ask the decision its \
+result leaves to the reviewer. \
 When it gives alternatives, name them in the question so the person can reply with a choice. If \
 the only decision is whether to accept the result, ask that directly. Leave out IDs, greetings and \
 how to reply: AgentOS adds the reply line.\
@@ -1302,6 +1307,8 @@ def _finding_text(decision: Dict[str, Any]) -> str:
 
 def _post_text(answer: str, decision: Dict[str, Any], destination: _Destination, name: str) -> str:
     """The post: what Super Agent wrote, then the one reply that acts on it."""
+    from agno.os.interfaces.slack.results import missing_github_links
+
     if decision["kind"] == "finding":
         return _finding_text(decision)
     mention = f"<@{destination.bot_user_id}>" if destination.bot_user_id else f"@{name}"
@@ -1311,6 +1318,11 @@ def _post_text(answer: str, decision: Dict[str, Any], destination: _Destination,
         # Again until nothing changes: removing one token can leave another behind.
         before, calm = calm, _PING_WORD.sub("", _PING_TOKEN.sub("", calm))
     calm = calm[:_ANSWER_LENGTH].strip()
+    related = missing_github_links(
+        calm, decision.get("github_links", []), destination.interface.ctx.markdown, related=True
+    )
+    if related:
+        calm += "\n\n" + related
     return f"{calm}\n\n{decision['action']['reply'].format(mention=mention)}"
 
 

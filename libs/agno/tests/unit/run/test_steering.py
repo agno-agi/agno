@@ -269,6 +269,41 @@ async def test_a_fallback_attempt_holds_its_steers_until_its_messages_are_kept(m
     assert manager.get_pending_steers(RUN_ID) == []
 
 
+@pytest.mark.parametrize("callback_type", [ToolBatchCallback, AsyncToolBatchCallback])
+@pytest.mark.asyncio
+async def test_a_fallback_call_mirrors_the_steer_before_it_is_stored(manager, callback_type: Any):
+    # A fallback model runs on a copy of the messages, mirrored back to the run's own list as it goes.
+    # The steer it takes in is in the run's list by the time the checkpoint is written.
+    from agno.models.fallback import _FallbackAttempt
+
+    messages = _tool_batch()
+    last_at_checkpoint: List[Any] = []
+
+    def _checkpoint(model_response: Any, live: List[Message]) -> None:
+        last_at_checkpoint.append((messages[-1].id, live is messages))
+
+    async def _acheckpoint(model_response: Any, live: List[Message]) -> None:
+        _checkpoint(model_response, live)
+
+    is_async = callback_type is AsyncToolBatchCallback
+    callback = callback_type(_run(), messages, checkpoint=_acheckpoint if is_async else _checkpoint)
+    attempt = _FallbackAttempt({"messages": messages, "after_tool_results": callback})
+    # The model loop is handed a callback of the same kind, which it can ask before it stops.
+    assert type(attempt.kwargs["after_tool_results"]) is callback_type
+
+    steer = steer_run(RUN_ID, "change course")
+    await _call(attempt.kwargs["after_tool_results"], "", object())
+
+    assert last_at_checkpoint == [(steer.id, False)]
+    assert manager.get_pending_steers(RUN_ID) == [steer]
+
+    if is_async:
+        await attempt.amessages_kept()
+    else:
+        attempt.messages_kept()
+    assert manager.get_pending_steers(RUN_ID) == []
+
+
 def test_steers_are_drained_once_each():
     first, second = RunSteer(content="first"), RunSteer(content="second")
     reported: set = set()

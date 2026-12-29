@@ -975,20 +975,19 @@ class _Answers(_Model):
 async def test_an_interrupting_steer_outlives_the_fallback_model_it_stopped(
     component_type: str, stream: bool, checkpoint: Optional[str], manager: InMemoryRunSteeringManager
 ):
-    # The first fallback is stopped by the steer, takes it in, and then fails: its messages are dropped.
-    # The next fallback starts over, and the steer has to stop it and be taken in again.
+    # The first fallback is stopped by the steer, takes it in, and then fails. The next fallback continues
+    # from the turns it completed: it reads the steer where it was taken in, and is not stopped by it again.
     signals = _Signals()
-    # Like a real model, the last one takes its time over a request: it answers once the steer is in it.
-    stopped, last = _DownAfterTheSteer(signals), _Answers(signals, hang=True)
+    stopped, last = _DownAfterTheSteer(signals), _Answers(signals)
     component = _component(
         signals, _Down(signals), component_type, checkpoint=checkpoint, fallback_models=[stopped, last]
     )
 
     run, steer, _ = await _steer_while_waiting(component, signals, stream=stream)
 
-    assert signals.cancelled == ["model", "model"]
+    assert signals.cancelled == ["model"]
     assert stopped.calls[-1] == [("user", "go"), ("user", STEER)]
-    assert last.calls == [[("user", "go")], [("user", "go"), ("user", STEER)]]
+    assert last.calls == [[("user", "go"), ("user", STEER)]]
     assert run.status == RunStatus.completed and run.content == "answer to the steer"
     assert [m.id for m in run.messages].count(steer.id) == 1
     if checkpoint is None:

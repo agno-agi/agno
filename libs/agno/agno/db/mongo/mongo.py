@@ -3307,6 +3307,8 @@ class MongoDb(BaseDb):
         eval_type: Optional[List[EvalType]] = None,
         deserialize: Optional[bool] = True,
         user_id: Optional[str] = None,
+        status: Optional[str] = None,
+        suite_id: Optional[str] = None,
     ) -> Union[List[EvalRunRecord], Tuple[List[Dict[str, Any]], int]]:
         """Get all eval runs from the database.
 
@@ -3323,6 +3325,8 @@ class MongoDb(BaseDb):
             eval_type (Optional[List[EvalType]]): The type of eval to filter by.
             filter_type (Optional[EvalFilterType]): The type of filter to apply.
             deserialize (Optional[bool]): Whether to deserialize the eval runs. Defaults to True.
+            status (Optional[str]): The suite status to filter by (PASS, FAIL, RUNNING, ERROR or CANCELLED).
+            suite_id (Optional[str]): Only runs of this registered suite.
 
         Returns:
             Union[List[EvalRunRecord], Tuple[List[Dict[str, Any]], int]]:
@@ -3346,6 +3350,10 @@ class MongoDb(BaseDb):
                 query["workflow_id"] = workflow_id
             if model_id is not None:
                 query["model_id"] = model_id
+            if suite_id is not None:
+                query["eval_input.suite_id"] = suite_id
+            if status is not None:
+                query["eval_data.summary.status"] = status
             if user_id is not None:
                 query["user_id"] = user_id
             if eval_type is not None and len(eval_type) > 0:
@@ -3451,6 +3459,26 @@ class MongoDb(BaseDb):
 
         except Exception as e:
             log_error(f"Error setting owner on eval run {eval_run_id}: {str(e)}")
+            raise e
+
+    def update_eval_run_data(self, eval_run_id: str, eval_data: Dict[str, Any]) -> None:
+        """Replace the eval_data of an existing eval run.
+
+        Args:
+            eval_run_id (str): The ID of the eval run to update.
+            eval_data (Dict[str, Any]): The eval data to store.
+        """
+        try:
+            collection = self._get_collection(table_type="evals")
+            if collection is None:
+                return
+
+            collection.update_one(
+                {"run_id": eval_run_id}, {"$set": {"eval_data": eval_data, "updated_at": int(time.time())}}
+            )
+
+        except Exception as e:
+            log_error(f"Error updating eval data on eval run {eval_run_id}: {str(e)}")
             raise e
 
     def migrate_table_from_v1_to_v2(self, v1_db_schema: str, v1_table_name: str, v1_table_type: str):
@@ -4327,7 +4355,15 @@ class MongoDb(BaseDb):
             log_error(f"Error stamping schedule provenance: {e}")
             raise
 
-    def claim_due_schedule(self, worker_id: str, lock_grace_seconds: int = 300) -> Optional[Dict[str, Any]]:
+    def claim_due_schedule(
+        self,
+        worker_id: str,
+        lock_grace_seconds: int = 300,
+        *,
+        exclude_managed_by: Optional[str] = None,
+        exclude_schedule_id: Optional[str] = None,
+        allowed_endpoints_by_owner: Optional[Dict[str, List[str]]] = None,
+    ) -> Optional[Dict[str, Any]]:
         try:
             collection = self._get_collection(table_type="schedules")
             if collection is None:
@@ -4339,6 +4375,18 @@ class MongoDb(BaseDb):
             result = collection.find_one_and_update(
                 {
                     "enabled": True,
+                    **({"managed_by": {"$ne": exclude_managed_by}} if exclude_managed_by is not None else {}),
+                    **({"id": {"$ne": exclude_schedule_id}} if exclude_schedule_id is not None else {}),
+                    **(
+                        {
+                            "$nor": [
+                                {"managed_by": owner, "endpoint": {"$nin": endpoints}}
+                                for owner, endpoints in allowed_endpoints_by_owner.items()
+                            ]
+                        }
+                        if allowed_endpoints_by_owner
+                        else {}
+                    ),
                     "next_run_at": {"$lte": now},
                     "$or": [
                         {"locked_by": None},

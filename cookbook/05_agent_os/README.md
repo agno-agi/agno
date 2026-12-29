@@ -17,7 +17,8 @@ Then open [http://localhost:7777/config](http://localhost:7777/config).
 `GET /config` is the payoff: it describes the registered agent, model,
 database, domains, and enabled interfaces that clients and the control plane
 can use. Open `/openapi.json` or `/docs` to inspect the complete REST route
-surface.
+surface. To turn off the [API docs and schema](./06_customize/#api-documentation),
+pass `docs_enabled=False` to `AgentOS`.
 
 ## Files
 

@@ -1,9 +1,8 @@
 # Super Agent
 
-Super Agent is a team you talk to through AgentOS. It does the work itself with
-direct tools: it checks activity, runs diagnostics, runs existing components and,
-with Company, keeps company work on record. Its one member, Platform Builder,
-builds new components. Start with a model and a database:
+Super Agent can check activity, run diagnostics, run existing components and help
+you manage Goals. Its one member, Platform Builder, builds new components.
+Give Super Agent a model and a synchronous database.
 
 ```python
 from agno.db.sqlite import SqliteDb
@@ -15,6 +14,36 @@ agent_os = AgentOS(
     manager=OSManager(model=OpenAIResponses(id="gpt-5.6-luna")),
 )
 ```
+
+Ask Super Agent to "Create a Goal to improve our documentation." Start a new
+chat and ask which Goals you're working on. On SQLite and PostgreSQL, Goals
+use the AgentOS database by default. You can also [declare Goals in code](../30_company/README.md).
+
+**Upgrading an existing manager?** By default, your deployment now serves
+`/company` routes and gives Super Agent tools for Goals, Tasks and shared files.
+Check access before deploying. Without authorization, anyone who can reach the
+API can use these routes.
+
+When the manager enables Goals automatically, agents, teams and workflows
+listed only in the registry stay off the HTTP API. With a manager, an empty
+`goals=[]` or YAML `goals: []` has the same effect as omitting the list.
+A nonempty list, `goals=GoalsConfig(...)`,
+or `company=CompanyConfig(...)` can expose eligible registry executors through
+their normal routes. To use a registry agent for a Routine or an accepted
+Task with automatic Goals, include it in `AgentOS(agents=[...])`. Use `teams=`
+or `workflows=` for the other executor types.
+
+The manager preserves existing company details and the automation schedule.
+With `scheduler=True`, automation resumes if AgentOS paused it when Company
+was removed. A pause you made stays in effect. Enabled Routines can run.
+Pass `goals=False` to keep Goals off on this instance. This worker leaves
+Company schedules and proactive Slack checks for other workers sharing the
+database. Proactive Slack posts need separate configuration.
+
+If your application already uses the `company` file namespace on the same
+database, the manager starts with Goals off and logs a warning. To enable
+Goals, move the notebook to another namespace or use `goals=GoalsConfig(db=goals_db)`
+with a separate database.
 
 ## Try the examples
 
@@ -212,8 +241,8 @@ Super Agent holds these tools:
   With Company on, `run_routine` runs a Routine now: ask “Run the maintenance Routine now.” It
   starts the run and doesn't wait for it to end. A paused Routine is not run.
 - Docs tools when `access_docs` is on, and `list_files`, `read_file`, `search_content` when `root` is set.
-- Company tools when `company=CompanyConfig(...)` is set: company details, Goals,
-  Projects, Tasks, Sources, playbook, Routines and decisions. See `30_company`.
+- Tools for Goals, Projects, Tasks, Sources, the playbook, Routines and company
+  details unless you set `goals=False`. See `30_company`.
 - Anything passed in `OSManager(tools=...)`.
 
 Its context lists up to 20 components the caller may read and run. Its one
