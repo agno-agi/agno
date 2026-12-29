@@ -126,6 +126,9 @@ class AgentOSScope(str, Enum):
     - agents:read - List all agents
     - teams:read - List all teams
     - workflows:read - List all workflows
+    - interfaces:read - View interfaces
+    - interfaces:write - Create and configure interfaces. Connecting one takes agent_os:admin
+    - interfaces:delete - Disconnect and delete interfaces
     - sessions:read - View session data
     - sessions:write - Create and update sessions
     - sessions:delete - Delete sessions
@@ -535,6 +538,17 @@ def get_default_scope_mappings(*, company: bool = False) -> Dict[str, List[str]]
         "POST /workflows/*/runs/*/continue": ["workflows:run"],
         "POST /workflows/*/runs/*/cancel": ["workflows:run"],
         "POST /workflows/*/runs/*/edit": ["workflows:run"],
+        # Interface management endpoints
+        "GET /interfaces": ["interfaces:read"],
+        "POST /interfaces": ["interfaces:write"],
+        "GET /interfaces/*/slack/manifest": ["interfaces:read"],
+        # Whoever connects a bot knows its signing secret, and can use it to send a message as any user
+        "POST /interfaces/*/slack/setup": ["agent_os:admin"],
+        "PUT /interfaces/*/credentials": ["agent_os:admin"],
+        "DELETE /interfaces/*/credentials": ["interfaces:delete"],
+        "GET /interfaces/*": ["interfaces:read"],
+        "PATCH /interfaces/*": ["interfaces:write"],
+        "DELETE /interfaces/*": ["interfaces:delete"],
         # Session endpoints
         "GET /sessions": ["sessions:read"],
         "GET /sessions/*": ["sessions:read"],

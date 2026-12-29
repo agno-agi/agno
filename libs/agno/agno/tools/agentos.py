@@ -528,7 +528,7 @@ class AgentOSTools(Toolkit):
 
     @requires_permission("agent_os", "admin")
     def list_platform_components(self, limit: int = 50) -> str:
-        """List runtime-built components (agents, teams, workflows) persisted in the database.
+        """List runtime-built components (agents, teams, workflows, interfaces) persisted in the database.
 
         Args:
             limit (int): Maximum number of components to return, newest first. Defaults to 50.
@@ -550,7 +550,7 @@ class AgentOSTools(Toolkit):
 
     @requires_permission("agent_os", "admin")
     async def alist_platform_components(self, limit: int = 50) -> str:
-        """List runtime-built components (agents, teams, workflows) persisted in the database.
+        """List runtime-built components (agents, teams, workflows, interfaces) persisted in the database.
 
         Args:
             limit (int): Maximum number of components to return, newest first. Defaults to 50.

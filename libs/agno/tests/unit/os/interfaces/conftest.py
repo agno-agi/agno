@@ -4,7 +4,7 @@ import hmac
 import json
 import logging
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 from unittest.mock import AsyncMock, Mock, patch
 from urllib.parse import urlencode
 
@@ -221,6 +221,25 @@ def wait_until(condition, timeout: float = 5.0) -> None:
     deadline = time.monotonic() + timeout
     while not condition() and time.monotonic() < deadline:
         time.sleep(0.02)
+
+
+def capture_agno_logs(caplog: Any, monkeypatch: Any) -> Callable[[], str]:
+    """Let caplog see every agno logger at DEBUG, and return a function that gives all the test logged so far.
+
+    The loggers do not propagate, a team or workflow switches between them, and building an agent turns DEBUG off.
+    """
+    monkeypatch.setenv("AGNO_DEBUG", "true")
+    monkeypatch.setattr("agno.utils.log.debug_on", True)
+    caplog.set_level(logging.DEBUG)
+    for name in ("agno", "agno-team", "agno-workflow"):
+        monkeypatch.setattr(logging.getLogger(name), "propagate", True)
+        caplog.set_level(logging.DEBUG, logger=name)
+
+    def logged() -> str:
+        records = [record for when in ("setup", "call", "teardown") for record in caplog.get_records(when)]
+        return "\n".join(logging.Formatter().format(record) for record in records)
+
+    return logged
 
 
 def slack_error(code: str):

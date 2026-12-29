@@ -15,6 +15,7 @@ from agno.db.base import (
     ComponentLastConfigError,
     ComponentVersionConflictError,
     current_version_matches,
+    get_runnable_component,
     project_config_identity,
 )
 from agno.db.base import ComponentType as DbComponentType
@@ -375,6 +376,12 @@ def _validate_pinned_versions_readable(
         raise HTTPException(status_code=404, detail=f"Config {child_id} v{child_version} not found")
 
 
+def _refuse_interface(component_type: Any) -> None:
+    """Interfaces are written through /interfaces, which checks that the caller may run what they serve."""
+    if component_type == ComponentType.INTERFACE:
+        raise HTTPException(status_code=400, detail="Interfaces are managed through the /interfaces endpoints")
+
+
 def _require_write_ownership(existing: Dict[str, Any], scoped_user_id: Optional[str], verb: str = "modify") -> None:
     """Refuse a scoped caller writing to a component it does not own.
 
@@ -384,6 +391,7 @@ def _require_write_ownership(existing: Dict[str, Any], scoped_user_id: Optional[
     the caller cannot see answered 404 there, and a row it can see - shared
     (unowned), or another owner's published one - gets the honest 403 here.
     """
+    _refuse_interface(existing.get("component_type"))
     if scoped_user_id is None:
         return
     owner = existing.get("user_id")
@@ -497,7 +505,7 @@ def _resolve_member_links(
             continue
 
         # Prefer a persisted DB component: create a link so the graph is complete.
-        child_component = db.get_component(child_id)
+        child_component = get_runnable_component(db, child_id)
         if child_component is not None:
             child_version = child_component.get("current_version")
             if child_version is not None:
@@ -554,7 +562,7 @@ def _resolve_step_links(
         # that would reach the db layer as a bind parameter and 500 there.
         if not child_component_id or not isinstance(child_component_id, str):
             return None
-        child_component = db.get_component(child_component_id)
+        child_component = get_runnable_component(db, child_component_id)
         if child_component is None:
             return None
         child_version = child_component.get("current_version")
@@ -683,7 +691,9 @@ def attach_routes(
     )
     async def list_components(
         request: Request,
-        component_type: Optional[ComponentType] = Query(None, description="Filter by type: agent, team, workflow"),
+        component_type: Optional[ComponentType] = Query(
+            None, description="Filter by type: agent, team, workflow, interface"
+        ),
         page: int = Query(1, ge=1, description="Page number"),
         limit: int = Query(20, ge=1, le=100, description="Items per page"),
         include_deleted: bool = Query(
@@ -760,6 +770,7 @@ def attach_routes(
         request: Request,
         body: ComponentCreate,
     ) -> ComponentResponse:
+        _refuse_interface(body.component_type)
         try:
             scoped_user_id = get_scoped_user_id(request)
             component_id = body.component_id

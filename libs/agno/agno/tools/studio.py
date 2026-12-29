@@ -198,6 +198,10 @@ def _version_or_latest(version: Optional[int]) -> Optional[int]:
     return None
 
 
+def _is_interface(row: Optional[Dict[str, Any]]) -> bool:
+    return row is not None and row.get("component_type") == "interface"
+
+
 def _own_row_across_pages(list_components, actor: Optional[str], **query: Any) -> tuple:
     """(rows, total) for a name query, paged until the actor's own row is seen.
 
@@ -1084,7 +1088,11 @@ class StudioTools(Toolkit):
         published one again. An unscoped caller (no run identity) sees
         everything. Seeing is not touching -- mutation stays owner-scoped in
         _check_component_access.
+
+        Nobody sees an interface here: /interfaces manages those.
         """
+        if _is_interface(row):
+            return False
         if actor is None or row is None:
             return True
         owner = row.get("user_id")
@@ -1119,8 +1127,8 @@ class StudioTools(Toolkit):
         """Ownership gate for mutating an existing DB component row.
 
         Returns an error message, or None when the caller may proceed. An
-        unscoped caller (no run identity) may touch anything; a scoped caller
-        may touch only rows it owns.
+        unscoped caller (no run identity) may touch anything but an interface;
+        a scoped caller may touch only rows it owns.
 
         Refusals split on what the caller can already see, so a refusal never
         becomes an existence oracle: a row it cannot see answers the same
@@ -1128,7 +1136,7 @@ class StudioTools(Toolkit):
         (unowned) one, or another owner's published one -- gets an honest,
         structured refusal naming the real obstacle.
         """
-        if self.db is None or actor is None:
+        if self.db is None:
             return None
         # include_deleted: an archived row must still be ownership-checked, or
         # another owner's draft under an archived component could be tombstoned
@@ -1137,13 +1145,17 @@ class StudioTools(Toolkit):
         try:
             row = self.db.get_component(component_id, include_deleted=True)
         except NotImplementedError:
+            if actor is None:
+                return None
             # An adapter without the component catalog cannot gate ownership,
             # and every mutator behind this gate needs the same capability, so
             # the capability refusal is answered here for all of them - this
             # call runs before the tools' try blocks and would otherwise
             # escape the envelope as a raw traceback.
             return ("db_not_configured", "This database does not support the component catalog.")
-        if row is None:
+        if _is_interface(row):
+            return ("component_not_found", f"{noun.capitalize()} not found: {component_id}")
+        if row is None or actor is None:
             return None  # No row: creates proceed; other paths produce their own not-found.
         owner = row.get("user_id")
         if owner == actor:
@@ -1639,6 +1651,14 @@ class StudioTools(Toolkit):
             return None, error_result(code, f"{kind} not found in registry: {name}", name=name)  # type: ignore[arg-type]
         return value, None
 
+    def _list_rows(self, **query: Any) -> tuple:
+        """(rows, total) of the stored agents, teams and workflows, without the interfaces in the same catalog."""
+        from agno.db.base import ComponentType
+
+        assert self.db is not None
+        interfaces, _ = self.db.list_components(component_type=ComponentType.INTERFACE, limit=1000)
+        return self.db.list_components(exclude_component_ids={r["component_id"] for r in interfaces}, **query)
+
     def _component_row(self, identifier: str, actor: Optional[str]) -> tuple:
         """(row, resolved_id, error) for a stored component by exact id, then
         exact display name.
@@ -1659,7 +1679,7 @@ class StudioTools(Toolkit):
 
                 # limit spans the collisions: a published name can match several
                 # owners now, and the actor's own has to be found among them.
-                rows, total = _own_row_across_pages(self.db.list_components, actor, name=identifier, user_id=actor)
+                rows, total = _own_row_across_pages(self._list_rows, actor, name=identifier, user_id=actor)
                 owned_rows = [r for r in rows if actor is not None and r.get("user_id") == actor]
                 if len(owned_rows) == 1:
                     rows, total = owned_rows, 1
@@ -2072,7 +2092,7 @@ class StudioTools(Toolkit):
             from agno.db.base import ComponentType as _CT
 
             try:
-                db_rows, db_total = self.db.list_components(
+                db_rows, db_total = self._list_rows(
                     component_type=_CT(component_type) if component_type else None,
                     limit=self.list_limit,
                     user_id=actor,

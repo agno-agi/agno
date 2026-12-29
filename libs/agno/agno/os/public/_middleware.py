@@ -22,6 +22,7 @@ from starlette.responses import JSONResponse
 from agno.os._public_context import _public_request, _PublicRequest
 from agno.os.auth import _verify_public_run_token, require_verified_public_workflow, verify_internal_service_request
 from agno.os.authz.audit import arecord_decision
+from agno.os.interfaces.managed import is_managed_interface_public_route
 from agno.os.middleware.cors import OriginPolicy
 from agno.os.middleware.user_scope import caller_is_admin
 from agno.os.public import _client_id
@@ -69,6 +70,8 @@ class PublicMiddleware:
         }
         self.oauth_paths = self.policy.oauth_paths
         self.interface_routes = set(getattr(agent_os, "_public_interface_routes", []))
+        # Interfaces stored in the database are added while the app runs, so their webhooks are matched by pattern
+        self.managed_interfaces = getattr(agent_os, "_interface_runtime", None) is not None
 
     def _check_origin(self, request: Request) -> None:
         if not getattr(self.surface, "enforce_browser_origins", False):
@@ -407,7 +410,9 @@ class PublicMiddleware:
 
                 await self.app(scope, receive, private_send)
                 return
-            if (method, path) in self.interface_routes:
+            if (method, path) in self.interface_routes or (
+                self.managed_interfaces and is_managed_interface_public_route(method, path)
+            ):
                 await self.app(scope, receive, send)
                 return
             if self.policy.authenticated_api and path == "/info" and method == "GET":

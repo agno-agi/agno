@@ -26,7 +26,7 @@ from agno.agent import Agent
 from agno.agent.followup import FollowupConfig
 from agno.compaction.compaction import Compaction
 from agno.compression.manager import CompressionManager
-from agno.db.base import AsyncBaseDb, BaseDb, ComponentType, UserMemory
+from agno.db.base import AsyncBaseDb, BaseDb, ComponentType, UserMemory, get_runnable_component
 from agno.eval.base import BaseEval
 from agno.filters import FilterExpr
 from agno.guardrails import BaseGuardrail
@@ -1968,7 +1968,8 @@ def get_team_by_id(
         from agno.utils.component_scope import component_owner_scope
 
         # Only resolve the team if owned by this user, unowned (shared), or published.
-        if user_id is not None and db.get_component(component_id=id, user_id=user_id) is None:
+        component_row = get_runnable_component(db, id, user_id=user_id)
+        if component_row is None:
             return None
 
         if published_only and version is None and label is None:
@@ -1976,7 +1977,6 @@ def get_team_by_id(
             # component is not runnable. Uses the
             # component row rather than get_current_config so third-party
             # adapters with only the old surface keep working.
-            component_row = db.get_component(component_id=id)
             current_version = component_row.get("current_version") if isinstance(component_row, dict) else None
             if current_version is None:
                 return None

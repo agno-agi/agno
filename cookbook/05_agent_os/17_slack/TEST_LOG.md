@@ -44,6 +44,29 @@ reached through a cloudflared tunnel, `slack_bolt` 1.30 and `slack_sdk` 3.43.
 
 ---
 
+### managed_interface.py
+
+**Status:** PASS with a fake Slack server. Not yet run against a real workspace.
+
+**Description:** Tested on 2026-12-29: create an interface, connect it with a
+configuration token and by hand, and change it while AgentOS runs.
+
+**Result:**
+- The example was served unchanged and the README requests were sent to it.
+  Slack's real API answered `invalid_auth` to a made-up configuration token and to
+  a made-up bot token, and neither token was in the server log.
+- Fake Slack server, two AgentOS instances on one database, on SQLite and on
+  PostgreSQL: setup, install callback on the other instance, a signed mention
+  answered with the stored bot token, a repeated event answered once, retargeting
+  to another agent and to a team, disabling, enabling, disconnecting and deleting.
+  Each change applied to the next event on the other instance without a restart.
+- The configuration token, the bot token and the app's secrets were in no
+  response, not in the log and not in the database in plain text.
+- Not tested: a real install, and whether Slack marks the events URL of an app
+  created through `apps.manifest.create` as verified on its own.
+
+---
+
 ### thread_followups.py
 
 **Status:** PASS

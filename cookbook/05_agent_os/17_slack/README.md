@@ -21,6 +21,7 @@ hands each event to the interface. The demo environment installs both.
 | File | What it teaches |
 |---|---|
 | `basic.py` | One persistent Agent; DMs versus channel mention filtering |
+| `managed_interface.py` | Create and connect the Slack interface while AgentOS runs, with no Slack code |
 | `thread_followups.py` | Choose which untagged replies to answer after a mention |
 | `thread_followups_decision_model.py` | Super Agent asks a decision model which untagged replies need an answer before it runs |
 | `streaming_ux.py` | Loading messages, suggested prompts, task cards, long replies, and Stop |
@@ -172,12 +173,110 @@ Open the app's Messages tab, DM it, or mention it in a channel. After the app
 switches to the agent view, reload Slack if the Messages tab still shows the old
 view.
 
+## Connect Slack from AgentOS
+
+`managed_interface.py` has no `Slack(...)` in it. The interface is stored in the
+database like a Studio agent, and AgentOS sets up the Slack app itself. Changes
+apply to the next message, on every replica, without a restart.
+
+AgentOS needs these, once for all interfaces:
+
+| Variable | Purpose |
+|---|---|
+| `AGENTOS_URL` | The public `https://` URL Slack calls. Localhost needs a tunnel, see step 7 above |
+| `AGNO_ENCRYPTION_KEY` | Encrypts the stored tokens and secrets |
+| `OS_SECURITY_KEY` | Creating and connecting interfaces needs an authenticated caller; `authorization=True` works too |
+
+```bash
+export AGENTOS_URL="https://YOUR-PUBLIC-HOST"
+export AGNO_ENCRYPTION_KEY=$(.venvs/demo/bin/python -c "from agno.utils.encryption import generate_encryption_key; print(generate_encryption_key())")
+export OS_SECURITY_KEY="..."
+.venvs/demo/bin/python cookbook/05_agent_os/17_slack/managed_interface.py
+```
+
+Keep the encryption key: without it the stored credentials cannot be read.
+
+### With an App Configuration Token
+
+1. Create the interface and note its `id`:
+
+   ```bash
+   curl -X POST http://localhost:7777/interfaces \
+     -H "Authorization: Bearer $OS_SECURITY_KEY" -H "Content-Type: application/json" \
+     -d '{"platform": "slack", "name": "Support", "agent_id": "support"}'
+   ```
+
+2. On https://api.slack.com/apps, under **Your App Configuration Tokens**,
+   generate a token for your workspace. It can manage every app you own, so
+   AgentOS uses it for this one request and never stores it:
+
+   ```bash
+   curl -X POST http://localhost:7777/interfaces/INTERFACE_ID/slack/setup \
+     -H "Authorization: Bearer $OS_SECURITY_KEY" -H "Content-Type: application/json" \
+     -d '{"configuration_token": "xoxe.xoxp-..."}'
+   ```
+
+3. Open the returned `authorize_url` in a browser and approve the install. Slack
+   sends you back to AgentOS, which stores the bot token.
+4. `GET /interfaces/INTERFACE_ID` now shows `"status": "connected"` and the
+   workspace. Mention the bot in Slack.
+
+### By Hand
+
+Use this when you cannot create a configuration token:
+
+1. `GET /interfaces/INTERFACE_ID/slack/manifest` returns `create_app_url`. It
+   opens Slack with the manifest filled in. Create the app and install it.
+2. Copy the **Bot User OAuth Token** and the **Signing Secret**, and send them:
+
+   ```bash
+   curl -X PUT http://localhost:7777/interfaces/INTERFACE_ID/credentials \
+     -H "Authorization: Bearer $OS_SECURITY_KEY" -H "Content-Type: application/json" \
+     -d '{"bot_token": "xoxb-...", "signing_secret": "..."}'
+   ```
+
+### Change or Remove It
+
+`PATCH /interfaces/INTERFACE_ID` takes any of `name`, `agent_id`, `team_id`,
+`workflow_id`, `enabled` and `preferences`, for example
+`{"agent_id": "release-notes"}` or
+`{"preferences": {"loading_text": "On it..."}}`.
+`DELETE /interfaces/INTERFACE_ID/credentials` disconnects it, and
+`DELETE /interfaces/INTERFACE_ID` removes it. The app stays in Slack until you
+delete it there.
+
+### Good to Know
+
+- **The bot does not answer.** Open the app's **Event Subscriptions** page in
+  Slack. If the request URL is not verified, press **Retry**.
+- **What changes the app in Slack.** Run the setup again with a new configuration
+  token after you change `AGENTOS_URL` (such as a restarted tunnel), rename the
+  interface, or turn on answers without a mention (`reply_to_mentions_only` off or
+  `reply_to_thread_after_mention` on), which need more events. It updates the same
+  app. For an app connected by hand, paste the manifest from `slack/manifest` into
+  the app's settings in Slack.
+- **The workspace requires approval for apps.** Slack shows a request form instead
+  of the install. Once an admin has approved the app, call `slack/setup` without a
+  token for a new link. A link works for 15 minutes.
+- **The app was deleted in Slack.** Disconnect the interface, then set it up again.
+- **Who can connect a bot.** With `authorization=True`, only an admin: whoever
+  knows the signing secret can send the bot a message in anyone's name. Creating
+  and editing an interface takes `interfaces:write`.
+- **Who can use the bot.** Everyone in the workspace, unless AgentOS has a
+  `user_directory`. Then each sender runs as their own user, see
+  [Senders as Users](#senders-as-users-in-the-user-directory).
+- **Your own `JWTMiddleware`** must list `/hooks/slack/*/events`,
+  `/hooks/slack/*/interactions` and `/hooks/slack/oauth/callback` in its
+  `excluded_route_paths`.
+
 ## Routes
 
 | Method | Route | Purpose |
 |---|---|---|
 | `POST` | `/slack/events` | URL verification and incoming Slack events |
 | `POST` | `/slack/interactions` | HITL buttons, form submissions and view choices |
+| `POST` | `/hooks/slack/{interface_id}/events`, `/hooks/slack/{interface_id}/interactions` | The same for an interface created through `/interfaces` |
+| `GET` | `/hooks/slack/oauth/callback` | Where Slack returns after an install |
 
 A request with a missing, bad, or stale signature gets `403`. Custom prefixes
 replace `/slack`; each app in a multi-bot example points its event and
