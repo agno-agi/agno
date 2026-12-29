@@ -24,7 +24,7 @@ from agno.media import Audio, File, Image, Video
 from agno.metrics import RunMetrics, SessionMetrics
 from agno.models.message import Message
 from agno.models.response import ModelResponse
-from agno.run import RunContext
+from agno.run import RunContext, RunStatus
 from agno.run.agent import RunEvent, RunInput, RunOutput, RunOutputEvent
 from agno.run.team import RunOutputEvent as TeamRunOutputEvent
 from agno.run.team import TeamRunOutput
@@ -362,31 +362,19 @@ def collect_joint_files(
 
 
 def store_media_util(run_response: Union[RunOutput, TeamRunOutput], model_response: ModelResponse):
-    """Store media from model response in run_response for persistence"""
-    # Handle generated media fields from ModelResponse (generated media)
-    if model_response.images is not None:
-        for image in model_response.images:
-            if run_response.images is None:
-                run_response.images = []
-            run_response.images.append(image)  # Generated images go to run_response.images
+    """Store media from model response in run_response for persistence.
 
-    if model_response.videos is not None:
-        for video in model_response.videos:
-            if run_response.videos is None:
-                run_response.videos = []
-            run_response.videos.append(video)  # Generated videos go to run_response.videos
-
-    if model_response.audios is not None:
-        for audio in model_response.audios:
-            if run_response.audio is None:
-                run_response.audio = []
-            run_response.audio.append(audio)  # Generated audio go to run_response.audio
-
-    if model_response.files is not None:
-        for file in model_response.files:
-            if run_response.files is None:
-                run_response.files = []
-            run_response.files.append(file)  # Generated files go to run_response.files
+    Media already on the run is not added again: a checkpoint stores what the run has so far,
+    and the end of the run stores it all.
+    """
+    for source, target in (("images", "images"), ("videos", "videos"), ("audios", "audio"), ("files", "files")):
+        stored = getattr(run_response, target)
+        generated = getattr(model_response, source) or []
+        new = [item for item in generated if not any(item is kept for kept in stored or [])]
+        if new and stored is None:
+            setattr(run_response, target, new)
+        elif new:
+            stored.extend(new)
 
 
 def validate_media_object_id(
@@ -579,6 +567,7 @@ def scrub_tool_results_from_run_output(run_response: Union[RunOutput, TeamRunOut
     """
     if not run_response.messages:
         return
+    original = run_response.messages
 
     # Step 1: Collect all tool_call_ids from tool result messages
     tool_call_ids_to_remove = set()
@@ -604,6 +593,7 @@ def scrub_tool_results_from_run_output(run_response: Union[RunOutput, TeamRunOut
             filtered_messages.append(message)
 
     run_response.messages = filtered_messages
+    rebase_checkpoint_index(run_response, original)
 
 
 def scrub_history_messages_from_run_output(run_response: Union[RunOutput, TeamRunOutput]) -> None:
@@ -613,7 +603,18 @@ def scrub_history_messages_from_run_output(run_response: Union[RunOutput, TeamRu
     """
     # Remove messages with from_history=True
     if run_response.messages:
-        run_response.messages = [msg for msg in run_response.messages if not msg.from_history]
+        original = run_response.messages
+        run_response.messages = [msg for msg in original if not msg.from_history]
+        rebase_checkpoint_index(run_response, original)
+
+
+def rebase_checkpoint_index(run_response: Union[RunOutput, TeamRunOutput], original: List[Message]) -> None:
+    """Point last_checkpoint_at_message_index at the same message after some of ``original`` were dropped."""
+    index = getattr(run_response, "last_checkpoint_at_message_index", None)
+    if not isinstance(index, int) or isinstance(index, bool):
+        return
+    kept = {id(message) for message in run_response.messages or []}
+    run_response.last_checkpoint_at_message_index = sum(1 for message in original[:index] if id(message) in kept)
 
 
 def isolate_media_scrub_targets(run_response: Union[RunOutput, TeamRunOutput]) -> None:
@@ -1401,6 +1402,45 @@ async def aexecute_system_message(
         return await system_message(**system_message_args)
     else:
         return system_message(**system_message_args)
+
+
+def resumes_stopped_run(status: Optional[RunStatus], fork: bool) -> bool:
+    """True when a continue carries on, in place, a run that stopped before it finished or paused.
+
+    Such a continue is another attempt at the run, so the pre-hooks that open a run are run again.
+    """
+    return not fork and status in (RunStatus.running, RunStatus.error)
+
+
+def tool_call_limit_left(
+    limit: Optional[int], messages: Sequence[Message], run: Union[RunOutput, TeamRunOutput]
+) -> Optional[int]:
+    """What is left of a run's tool call limit after the tool results the run already has.
+
+    The messages a fork copied from the run it was forked from are not its own, so they are not counted.
+    """
+    if limit is None:
+        return None
+    from agno.offload.types import NEVER_OFFLOADED_TOOLS
+
+    copied = {id(m) for m in (run.messages or [])[: run.forked_from_message_index or 0]}
+    used = sum(
+        1
+        for m in messages
+        if m.tool_call_id and not m.from_history and id(m) not in copied and m.tool_name not in NEVER_OFFLOADED_TOOLS
+    )
+    return max(limit - used, 0)
+
+
+def continue_field_conflict(
+    regenerate: bool, replace_original: Optional[bool], additional_instructions: Optional[str], input: Any
+) -> Optional[str]:
+    """Why a continue call's fields cannot be used together, or None when they can."""
+    if additional_instructions is not None and input is not None:
+        return "Provide either `additional_instructions` or `input`, not both."
+    if replace_original is not None and not regenerate:
+        return "`replace_original` only makes sense with `regenerate=True`."
+    return None
 
 
 def validate_input(

@@ -384,6 +384,39 @@ async def test_cancelling_a_cached_open_leaves_no_lease_behind(tmp_path, roots):
     assert (tmp_path / "cache" / reference.sha256).exists(), "the cached object itself stays"
 
 
+def test_eviction_during_verify_does_not_fail_the_open_or_leak_a_lease(tmp_path, roots):
+    """A peer evicting the canonical name between the lease and os.utime must not matter:
+    the leased hard link is already valid, and the LRU timestamp is moot on an evicted entry.
+    """
+    references = []
+    for index in range(2):
+        (roots["workspace"] / "data.bin").write_bytes(os.urandom(1500))
+        references.append(
+            S3CheckpointStore(BUCKET, prefix="ckpt", region="us-east-1").put(
+                capture(tmp_path / f"src{index}", roots, compress=False)
+            )
+        )
+    cache_dir = tmp_path / "cache"
+    budget = references[0].size + 100
+    s3 = store(cache_dir=cache_dir, cache_bytes=budget)
+    peer = store(cache_dir=cache_dir, cache_bytes=budget)
+
+    with s3.open_archive(references[0]):
+        pass
+
+    verify = s3.cache._verify
+
+    def evict_during_verify(path, reference):
+        verify(path, reference)
+        with peer.open_archive(references[1]):  # naturally evicts references[0]'s canonical name
+            pass
+
+    s3.cache._verify = evict_during_verify
+    with s3.open_archive(references[0]) as leased:
+        assert hashlib.sha256(leased.read_bytes()).hexdigest() == references[0].sha256
+    assert [p.name for p in cache_dir.iterdir() if p.name.startswith(".")] == [], "no .open-* lease is left behind"
+
+
 @pytest.mark.asyncio
 async def test_a_cached_async_open_verifies_off_the_event_loop(tmp_path, roots, monkeypatch):
     s3 = store(cache_dir=tmp_path / "cache")

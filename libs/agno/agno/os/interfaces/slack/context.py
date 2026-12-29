@@ -38,6 +38,7 @@ class SlackContext:
     reply_to_mentions_only: bool = True
     reply_to_thread_after_mention: bool = False
     streaming: bool = True
+    generated_views: bool = True
     loading_messages: Optional[List[str]] = None
     task_display_mode: str = "plan"
     loading_text: str = "Thinking..."
@@ -100,11 +101,14 @@ def build_context(
     default_role: Optional[str] = None,
     authorize_senders: bool = False,
     reply_to_thread_after_mention: bool = False,
+    generated_views: bool = True,
 ) -> SlackContext:
     """Build the SlackContext from the Slack(...) arguments; see Slack.__init__ for each one.
 
     Raises when no agent, team or workflow is given, or the token or the signing secret is missing.
     """
+    if not isinstance(reply_to_thread_after_mention, bool):
+        raise TypeError("reply_to_thread_after_mention must be True or False")
     entity = agent or team or workflow
     if entity is None:
         raise ValueError("Slack requires an agent, team, or workflow")
@@ -129,6 +133,7 @@ def build_context(
         reply_to_mentions_only=reply_to_mentions_only,
         reply_to_thread_after_mention=reply_to_thread_after_mention,
         streaming=streaming,
+        generated_views=generated_views,
         loading_messages=loading_messages,
         task_display_mode=task_display_mode,
         loading_text=loading_text,
@@ -169,6 +174,7 @@ class EventContext:
     action_token: Optional[str] = None
     # What Super Agent posted, the action it asked about, and whether that action still applies
     proactive_thread: Optional[Dict[str, Any]] = None
+    thread_context: Optional[List[Dict[str, str]]] = None
     authority: Any = None
     streaming_message_ts: List[str] = field(default_factory=list)
     stopped: bool = False
@@ -176,10 +182,14 @@ class EventContext:
     stop_notice: Optional[str] = None
     # The run is a durable queue ticket: a worker runs it, and this process only follows its events
     queued: bool = False
+    # The button of a view's choice this turn answers; None for a message
+    choice: Optional[int] = None
+    # This bot's user id as the event names it, so a mention is known while auth.test has not answered
+    bot_user_id: Optional[str] = None
 
 
-def new_event_context(body: Dict[str, Any], ctx: SlackContext) -> EventContext:
-    """The event context of a message, built without awaiting so it can register at once."""
+def new_event_context(body: Dict[str, Any], ctx: SlackContext, choice: Optional[int] = None) -> EventContext:
+    """The event context of a message or a view's choice, built without awaiting so it can register at once."""
     event = body.get("event") or {}
     raw = extract_event_context(event)
     team_id = body.get("team_id") or event.get("team") or ""
@@ -187,7 +197,7 @@ def new_event_context(body: Dict[str, Any], ctx: SlackContext) -> EventContext:
     message_ts = event.get("ts", "")
     owner = raw["user"] or raw["bot_id"]
     return EventContext(
-        run_id=slack_run_id(team_id, ctx.entity_id, channel, message_ts),
+        run_id=slack_run_id(team_id, ctx.entity_id, channel, message_ts, choice),
         session_id="",
         channel=channel,
         thread_ts=raw["thread_id"],
@@ -199,15 +209,17 @@ def new_event_context(body: Dict[str, Any], ctx: SlackContext) -> EventContext:
         text=raw["message_text"],
         event=event,
         action_token=raw.get("action_token"),
+        choice=choice,
     )
 
 
 async def resolve_context(
     event_context: EventContext, body: Dict[str, Any], client: Any, ctx: SlackContext
 ) -> EventContext:
-    """Fill the text, session, user identity and channel name of a registered event context."""
+    """Fill the text, bot user id, session, user identity and channel name of a registered event context."""
     event = event_context.event
     bot_user_id = (body.get("authorizations") or [{}])[0].get("user_id") or ctx.bot_user_id
+    event_context.bot_user_id = bot_user_id
     bot_name = await ctx.bot_names.resolve(client, bot_user_id) if bot_user_id else None
     # Slack escapes &, < and > in message text; identity comes from event["user"], never from the text
     event_context.text = html.unescape(strip_bot_mention(event_context.text, bot_user_id, bot_name))
@@ -240,11 +252,13 @@ async def resolve_context(
 async def resolve_proactive_thread(event_context: EventContext, ctx: SlackContext) -> None:
     """Give a reply under a proactive post its proactive thread, from the receipt AgentOS kept when it posted."""
     company = ctx.company
-    if company is None or event_context.thread_ts == event_context.message_ts:
+    if company is None or not event_context.message_ts or event_context.thread_ts == event_context.message_ts:
         return
     # Read at every reply: a post whose delivery was unsure becomes this thread's once a check confirms it.
     try:
-        event_context.proactive_thread = await company.proactive_thread(event_context.channel, event_context.thread_ts)
+        event_context.proactive_thread = await company.proactive_thread(
+            event_context.channel, event_context.thread_ts, event_context.message_ts
+        )
     except Exception as exc:
         log_warning(f"Could not read the proactive thread for thread {event_context.thread_ts}: {exc}")
 

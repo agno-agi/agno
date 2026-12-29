@@ -5,6 +5,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from agno.db.sqlite.schemas import get_table_schema_definition
+from agno.db.schemas.service_account_tokens import DECLARED_ACCOUNT_COLUMNS
 from agno.db.utils import (
     AGGREGATE_METRICS_KEY_COLUMNS,
     COMPONENT_METRICS_KEY_COLUMNS,
@@ -159,6 +160,8 @@ def is_valid_table(db_engine: Engine, table_name: str, table_type: str) -> bool:
         existing_columns = set(col["name"] for col in existing_columns_info)
 
         # Check if all expected columns exist
+        if table_type == "service_accounts":
+            expected_columns.difference_update(DECLARED_ACCOUNT_COLUMNS)
         missing_columns = expected_columns - existing_columns
         if missing_columns:
             log_warning(f"Missing columns {missing_columns} in table {table_name}")
@@ -193,6 +196,8 @@ async def ais_valid_table(db_engine: AsyncEngine, table_name: str, table_type: s
         async with db_engine.connect() as conn:
             existing_columns = await conn.run_sync(_get_table_columns, table_name)
 
+        if table_type == "service_accounts":
+            expected_columns.difference_update(DECLARED_ACCOUNT_COLUMNS)
         missing_columns = expected_columns - existing_columns
         if missing_columns:
             log_warning(f"Missing columns {missing_columns} in table {table_name}")

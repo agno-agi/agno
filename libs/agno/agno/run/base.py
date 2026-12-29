@@ -47,6 +47,17 @@ class RunContext:
     # Merged AFTER agent.tools during tool resolution
     client_tools: Optional[List[Any]] = None
 
+    def _bind_references(self, output: Any) -> None:
+        # Keep the live output out of dataclass serialization and avoid retaining
+        # the full run after execution. Standalone MCP contexts have no output.
+        from weakref import ref
+
+        self._reference_target = ref(output)
+
+    def _reference_output(self) -> Any:
+        target = getattr(self, "_reference_target", None)
+        return target() if target is not None else None
+
 
 class _EventIndexCarrier:
     """Plain (non-dataclass) base carrying ``event_index``.
@@ -102,6 +113,7 @@ class BaseRunOutputEvent(_EventIndexCarrier):
         "tasks",
         "memories",
         "followups",
+        "decisions",
     )
 
     def to_dict(self) -> Dict[str, Any]:
@@ -138,6 +150,11 @@ class BaseRunOutputEvent(_EventIndexCarrier):
 
         if hasattr(self, "followups") and self.followups is not None:
             _dict["followups"] = self.followups
+
+        if hasattr(self, "decisions") and self.decisions is not None:
+            from agno.models.decision.types import answers_to_dict
+
+            _dict["decisions"] = answers_to_dict(self.decisions)
 
         if hasattr(self, "member_responses") and self.member_responses:
             _dict["member_responses"] = [response.to_dict() for response in self.member_responses]
@@ -254,6 +271,12 @@ class BaseRunOutputEvent(_EventIndexCarrier):
         # Not a dataclass field (see its declaration): pop before
         # construction, restore by assignment after
         event_index = data.pop("event_index", None)
+
+        decisions = data.pop("decisions", None)
+        if decisions:
+            from agno.models.decision.types import answers_from_dict
+
+            data["decisions"] = answers_from_dict(decisions)
 
         tool = data.pop("tool", None)
         if tool:

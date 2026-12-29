@@ -2200,6 +2200,43 @@ def _follow_up(agent: ClaudeAgent, stream: bool, **kwargs: Any) -> Any:
     return events[-1]
 
 
+def test_stream_does_not_trim_an_answer_that_only_ends_with_the_sdk_result(fake_sdk, tmp_db, monkeypatch):
+    _scripted_client(
+        monkeypatch,
+        [
+            [
+                SystemMessage("init", {"session_id": "sdk-1"}),
+                AssistantMessage([TextBlock("The work is done")]),
+                ResultMessage("sdk-1", "done"),
+            ]
+        ],
+    )
+    run = _follow_up(ClaudeAgent(name="Claude 1", id="claude-1", db=tmp_db), True)
+    assert run.content == "The work is done"
+
+
+def test_stream_keeps_progress_out_of_the_completed_answer(fake_sdk, tmp_db, monkeypatch):
+    progress = "Checking the patch."
+    answer = "PR #42 is ready for review.\n\n## Tests\n- **Unit tests** passed."
+    _scripted_client(
+        monkeypatch,
+        [
+            [
+                SystemMessage("init", {"session_id": "sdk-1"}),
+                AssistantMessage([TextBlock(progress)]),
+                AssistantMessage([TextBlock(answer)]),
+                ResultMessage("sdk-1", answer, num_turns=2),
+            ]
+        ],
+    )
+    agent = ClaudeAgent(name="Claude 1", id="claude-1", db=tmp_db)
+    events = list(agent.run("Review", session_id="s", stream=True, yield_run_output=True))
+    assert [event.content for event in events if isinstance(event, RunContentEvent)] == [progress, answer]
+    assert next(event.content for event in events if isinstance(event, RunCompletedEvent)) == answer
+    stored = agent.get_run_output(events[-1].run_id, "s")
+    assert stored.content == stored.messages[-1].content == answer
+
+
 @pytest.mark.parametrize("stream", [False, True])
 def test_the_result_of_a_notice_is_not_taken_as_the_answer(fake_sdk, tmp_db, monkeypatch, stream):
     seen = _scripted_client(

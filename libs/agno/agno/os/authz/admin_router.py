@@ -499,8 +499,8 @@ def get_roles_router(
         Derived from the OS's own route→scope map (so it always matches what the OS
         actually enforces) plus the ``agent_os:admin`` super-scope. Each item is
         parsed into ``{raw, namespace, sub_namespace, permission}`` for a UI to
-        render a resource×action grid. (Single OS: no org-level scopes.) The built-in components
-        (Super Agent, Platform Builder, Mini Agent) are listed by name, to read and to run.
+        render a resource×action grid. (Single OS: no org-level scopes.) Registered agents, teams,
+        workflows and built-in components are listed by ID for read and run grants.
         """
         from agno.os.scopes import get_default_scope_mappings
 
@@ -509,8 +509,14 @@ def get_roles_router(
             mappings = get_default_scope_mappings()
         raws = {scope for required in mappings.values() for scope in required}
         raws.add("agent_os:admin")
+        # Routines report through a tool, so there is no write route to advertise this scope.
+        if "findings:read" in raws:
+            raws.add("findings:write")
         if getattr(request.app.state, "scheduler_account", None):
             raws.add("schedules:run")
+        component_scopes = getattr(request.app.state, "component_scopes", None)
+        if component_scopes is not None:
+            raws.update(component_scopes())
         # A built-in component is reached only by its own scope, never by a type-wide one, so each
         # is listed by name for a role to be given it
         from agno.registry._reserved import MANAGER_RESOURCES

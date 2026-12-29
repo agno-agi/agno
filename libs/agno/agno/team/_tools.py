@@ -33,6 +33,7 @@ from agno.run.team import (
 )
 from agno.session import TeamSession
 from agno.tools import Toolkit
+from agno.tools._mocks import check_tools
 from agno.tools.function import Function, entrypoint_accepts_media
 from agno.tools.toolkit import (
     ToolkitKey,
@@ -504,6 +505,10 @@ def _determine_tools_for_model(
             except Exception as e:
                 log_warning(f"Could not add tool {tool}: {str(e)}")
 
+    check_tools(_functions)
+
+    if _functions or team.context is not None:
+        run_context._bind_references(run_response)
     if _functions:
         # Check if any functions need media before collecting
         needs_media = any(

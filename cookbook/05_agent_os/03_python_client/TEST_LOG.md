@@ -16,8 +16,9 @@ and configuration endpoints, and then terminated it cleanly.
 
 **Observed:** `GET /health` returned HTTP 200 with `status: ok`. `GET /config`
 identified `python-client-demo` and listed agent `assistant`, team
-`research-team`, and workflow `qa-workflow`. OpenAPI contained the agent-run,
-session, memory, knowledge-content, knowledge-search, and evaluation routes.
+`research-team`, and workflow `qa-workflow`; `GET /eval-suites` listed the
+`assistant-quality` suite. OpenAPI contained the agent-run, session, memory,
+knowledge-content, knowledge-search, and evaluation routes.
 
 ---
 
@@ -86,11 +87,17 @@ single result. The content item was deleted successfully.
 **Test mode:** LIVE
 
 **Description:** Ran accuracy and tool-call reliability evaluations, then
-listed and fetched their stored results.
+listed and fetched their stored results, then listed, fetched and ran the
+registered eval suite (a tag subset, in the background, and cancelled in the
+background) and ran cases posted in the request.
 
 **Observed:** The accuracy evaluation scored `10`. The reliability evaluation
 reported `PASSED` with `multiply` in both its passed tool calls and passed
 argument checks. The API listed two stored evaluations and fetched both by ID.
+`list_eval_suites` returned the `assistant-quality` suite with 2 cases; the
+`smoke` tag run passed 1 of 1; the background run returned RUNNING and was
+polled to PASS 2 of 2; the cancelled background run was polled to CANCELLED;
+the posted case passed 1 of 1.
 
 ---
 
@@ -107,5 +114,45 @@ ran the authenticated configuration and model calls.
 `headers={"Authorization": "Bearer <key>"}` to `aget_config()` returned
 `python-client-demo`, and the authenticated agent run returned a successful
 one-sentence confirmation.
+
+---
+
+### 06_auth.py
+
+**Status:** PASS
+
+**Description:** Ran the authenticated client against the local cookbook server over ASGI with an offline model.
+
+**Result:** Configuration discovery and the agent run used the same client-level Bearer header.
+
+---
+
+### 07_background_agent.py
+
+**Status:** PASS
+
+**Description:** Checked readiness and ran the agent with `background=Wait(timeout=300)` against the local cookbook server with an offline model.
+
+**Result:** The run completed, passed the status check and printed the model response.
+
+---
+
+### 08_background_team.py
+
+**Status:** PASS
+
+**Description:** Submitted a background team run on the local cookbook server with an offline model.
+
+**Result:** A second client retrieved the run by its IDs, waited and printed the answer.
+
+---
+
+### 09_background_workflow.py
+
+**Status:** PASS
+
+**Description:** Ran the workflow with `background=Wait(timeout=2400)` over ASGI with an offline model and inspected the step results.
+
+**Result:** No failed steps were reported. The status check passed and the example printed the answer.
 
 ---

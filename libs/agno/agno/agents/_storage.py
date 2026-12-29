@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Type
 from pydantic import BaseModel
 
 from agno.db.base import BaseDb, ComponentType
-from agno.db.utils import resolve_db_from_config
+from agno.db.utils import component_config_without_credentials, db_reference, resolve_db_from_config
 from agno.exceptions import ComponentRehydrationError
 from agno.registry._reserved import RESERVED_MANAGER_IDS, _reserved_manager_id_message
 from agno.run.agent import RunEvent
@@ -196,7 +196,7 @@ def to_dict(agent: "BaseExternalAgent") -> Dict[str, Any]:
             )
         if name == "db":
             if value is not None and hasattr(value, "to_dict"):
-                config["db"] = value.to_dict()
+                config["db"] = db_reference(value.to_dict())
             continue
         if name == "sandbox":
             if value is not None:
@@ -229,7 +229,7 @@ def to_dict(agent: "BaseExternalAgent") -> Dict[str, Any]:
         if _is_default(item, value):
             continue
         config[cls._stored_as.get(name, name)] = _jsonable(agent, name, value)
-    return config
+    return component_config_without_credentials(config)
 
 
 def from_dict(
@@ -237,6 +237,8 @@ def from_dict(
     data: Dict[str, Any],
     registry: Optional["Registry"] = None,
     strict: bool = False,
+    *,
+    db: Optional[BaseDb] = None,
 ) -> "BaseExternalAgent":
     """Rebuild an adapter from a stored config.
 
@@ -275,7 +277,11 @@ def from_dict(
     if "db" in config:
         db_config = config.pop("db")
         if db_config is not None:
-            resolved_db = resolve_db_from_config(db_config, registry=registry) if isinstance(db_config, dict) else None
+            resolved_db = (
+                resolve_db_from_config(db_config, registry=registry, catalog_db=db, strict=strict)
+                if isinstance(db_config, dict)
+                else None
+            )
             if resolved_db is not None:
                 config["db"] = resolved_db
             else:
@@ -400,7 +406,7 @@ def external_agent_from_config(
     """Rebuild a stored external agent the way the db loaders rebuild an Agent."""
     from agno.agents.base import BaseExternalAgent
 
-    agent = BaseExternalAgent.from_dict(_with_component_id(config, id), registry=registry, strict=strict)
+    agent = BaseExternalAgent.from_dict(_with_component_id(config, id), registry=registry, strict=strict, db=db)
     return bind_loaded_agent(agent, id, db, config, strict)
 
 
@@ -492,7 +498,7 @@ def load(
     if config is None:
         return None
 
-    agent = cls.from_dict(_with_component_id(config, id), registry=registry, strict=strict)
+    agent = cls.from_dict(_with_component_id(config, id), registry=registry, strict=strict, db=db)
     return bind_loaded_agent(agent, id, db, config, strict)
 
 

@@ -595,15 +595,33 @@ def get_websocket_router(
                 action="run",
                 admin_scope=ws_admin_scope,
             )
-            # A service-account PAT's scopes are its ACL; it has no subject in a managed store,
-            # so the configured provider would deny every PAT. REST evaluates PATs with the
-            # scope provider (auth._provider_for); the WebSocket does the same.
+            # Legacy PATs carry stored scopes. Declared accounts use the current managed role.
             provider = ws_authorization_provider
-            if ws_is_service_account():
+            service_account = ws_is_service_account()
+            credential = websocket_user_context.get("credential_id")
+            valid = True
+            if service_account and credential:
+                from agno.os.authz.run_context import _refresh_credential_role
+
+                ctx._credential_id = credential
+                valid = await _refresh_credential_role(websocket.app, ctx)
+            elif service_account:
                 from agno.os.auth import _default_authorization_provider
 
                 provider = _default_authorization_provider()
-            allowed = await provider.aauthorize_route(ctx, ws_workflow_run_scopes)
+            allowed = valid and await provider.aauthorize_route(ctx, ws_workflow_run_scopes)
+            public_policy = getattr(websocket.app.state, "public_route_policy", None)
+            required_scopes = ws_workflow_run_scopes
+            if allowed and service_account and public_policy is not None:
+                private_check = await public_policy._check_service_account(
+                    "workflows",
+                    workflow_id,
+                    ctx.scopes,
+                    is_admin=ws_is_admin(),
+                    role_id=ctx.roles[0] if ctx.roles else None,
+                )
+                allowed = private_check.allowed
+                required_scopes = private_check.required_scopes or required_scopes
             # Same access trail the REST gate writes to: the equivalent
             # POST /workflows/{id}/runs decision is recorded, so the streaming
             # transport must not be a blind spot in the audit.
@@ -614,7 +632,7 @@ def get_websocket_router(
                 allowed=allowed,
                 target=f"WS /workflows/{workflow_id or '_'}/runs",
                 principal=ctx.principal_id,
-                required_scopes=ws_workflow_run_scopes,
+                required_scopes=required_scopes,
                 scopes=ctx.scopes,
                 claims=ctx.claims,
                 reason=None if allowed else "ws_workflow_denied",
@@ -638,6 +656,22 @@ def get_websocket_router(
 
         # Store user context from the authenticated identity (JWT or service account)
         websocket_user_context: Dict[str, Any] = {}
+
+        def workflow_authority():
+            # Capture the principal for work that may outlive a subsequent login on this socket.
+            from contextlib import nullcontext
+
+            from agno.run.authorization import RunAuthorization, authorization_scope
+
+            credential = websocket_user_context.get("credential_id")
+            if not credential:
+                return nullcontext()
+            context = AuthorizationContext(
+                principal_id=websocket_user_context["user_id"], roles=[websocket_user_context["role_id"]]
+            )
+            authority = RunAuthorization(ws_authorization_provider, context, service_account=True, enforce_tools=False)
+            authority.context._credential_id = credential
+            return authorization_scope(lambda: authority)
 
         def scope_enforcement_active() -> bool:
             # JWT deployments always enforce scopes. Service-account identities do
@@ -694,6 +728,7 @@ def get_websocket_router(
             shim = SimpleNamespace(
                 state=SimpleNamespace(
                     user_id=websocket_user_context.get("user_id"),
+                    _agno_service_role=websocket_user_context.get("role_id"),
                     scopes=scopes,
                     claims=websocket_user_context.get("payload") or {},
                     admin_scope=ws_admin_scope,
@@ -755,6 +790,8 @@ def get_websocket_router(
                         if account is not None:
                             # Attach the account identity so the same RBAC and
                             # attribution gates that police JWTs apply to PATs.
+                            websocket_user_context["role_id"] = getattr(verification, "role_id", None)
+                            websocket_user_context["credential_id"] = getattr(verification, "credential_id", None)
                             websocket_user_context["user_id"] = account.principal
                             websocket_user_context["scopes"] = list(account.scopes)
                             # Drop the claims of any JWT this socket authenticated with before,
@@ -879,6 +916,8 @@ def get_websocket_router(
                             await websocket_manager.authenticate_websocket(websocket)
 
                             # Store user context from JWT
+                            websocket_user_context.pop("role_id", None)
+                            websocket_user_context.pop("credential_id", None)
                             websocket_user_context["user_id"] = claims["user_id"]
                             websocket_user_context["scopes"] = claims["scopes"]
                             websocket_user_context["payload"] = payload
@@ -962,9 +1001,10 @@ def get_websocket_router(
                         is_admin=is_admin,
                         user_isolation_enabled=ws_user_isolation_enabled,
                     )
-                    await handle_workflow_via_websocket(
-                        websocket, message, os, ws_user_context=websocket_user_context, ws_auth=ws_auth
-                    )
+                    with workflow_authority():
+                        await handle_workflow_via_websocket(
+                            websocket, message, os, ws_user_context=websocket_user_context, ws_auth=ws_auth
+                        )
 
                 elif action == "reconnect":
                     # Force user_id from the authenticated identity for non-admins
@@ -1067,9 +1107,10 @@ def get_websocket_router(
                         is_admin=is_admin,
                         user_isolation_enabled=ws_user_isolation_enabled,
                     )
-                    await handle_workflow_continue_via_websocket(
-                        websocket, message, os, ws_user_context=websocket_user_context, ws_auth=ws_auth
-                    )
+                    with workflow_authority():
+                        await handle_workflow_continue_via_websocket(
+                            websocket, message, os, ws_user_context=websocket_user_context, ws_auth=ws_auth
+                        )
 
                 else:
                     await websocket.send_text(json.dumps({"event": "error", "error": f"Unknown action: {action}"}))

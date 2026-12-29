@@ -61,7 +61,6 @@ def ask_user(message, response_type, params, context):
 async def run_agent(message: str) -> None:
     async with MCPTools(
         command=f"{sys.executable} {SERVER}",
-        protocol_mode="auto",
         enable_tasks=True,
         # Only this example's tool, so the model cannot skip the question by picking generate_report
         include_tools=["quarterly_report"],

@@ -249,7 +249,10 @@ def test_an_acceptance_for_the_same_executor_keeps_the_session():
 def test_a_task_returned_to_backlog_and_accepted_for_another_executor_gets_a_new_session():
     existing = after_attempt()
     backlog = {**existing, **task_transition_fields(existing, "backlog", "Rethink")}
-    assert backlog["executor_id"] is None and task_worker(backlog) == ("agent", "writer")
+    # The return withdraws the acceptance and keeps the executor.
+    assert (backlog["executor_type"], backlog["executor_id"]) == ("agent", "writer")
+    assert backlog["accepted_by"] is None and backlog["accepted_at"] is None
+    assert task_worker(backlog) == ("agent", "writer")
     fields = task_transition_fields(backlog, "ready", "Accepted", "bob", "agent", "editor")
     assert fields["session_id"] != "session-1" and fields["transitions"][-1]["worker_changed"]["session_id"]
     # A proposal that only suggests an executor is with nobody: accepting it for another changes nothing else.
@@ -265,12 +268,13 @@ def test_a_cancelled_proposal_is_with_nobody_and_keeps_what_it_suggests():
     # Accepted for another executor, it changes no worker: the writer never had it.
     accepted_for = task_transition_fields(cancelled, "ready", "Accepted", "bob", "agent", "editor")
     assert "worker_changed" not in accepted_for["transitions"][-1]
-    # Brought back, it suggests what it suggested. A Task that was accepted gives its executor up in Backlog.
+    # Brought back, it suggests what it suggested. A Task that was accepted keeps its executor in Backlog too.
     back = task_transition_fields(cancelled, "backlog", "Brought back", "bob")
     assert "executor_id" not in back and back["accepted_by"] is None
     dropped = {**task_row(), **task_transition_fields(task_row(), "cancelled", "Dropped", "bob")}
     assert task_worker(dropped) == ("agent", "writer")
-    assert task_transition_fields(dropped, "backlog", "Rethink", "bob")["executor_id"] is None
+    rethought = task_transition_fields(dropped, "backlog", "Rethink", "bob")
+    assert "executor_id" not in rethought and rethought["accepted_by"] is None
 
 
 def test_a_proposal_cancelled_after_a_run_goes_to_its_next_executor_in_a_new_session():

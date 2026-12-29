@@ -650,6 +650,7 @@ async def _assert_carried_over(database: _Database) -> None:
 
 async def test_a_3_2_0_database_carries_over(database):
     _write_3_2_0(database)
+    latest = MigrationManager(database.db()).latest_schema_version.public
 
     await MigrationManager(database.db()).up()
 
@@ -657,8 +658,8 @@ async def test_a_3_2_0_database_carries_over(database):
     versions = database.versions()
     assert "agno_company_products" not in versions and "agno_company_products_details" not in versions
     for name in ("agno_company_goals", "agno_company_sources", "agno_company_projects", "agno_company_tasks"):
-        assert versions[name] == "3.3.0"
-    assert versions["agno_schedules"] == "3.3.0" and versions["agno_schedule_runs"] == "3.3.0"
+        assert versions[name] == latest
+    assert versions["agno_schedules"] == latest and versions["agno_schedule_runs"] == latest
     assert versions["agno_company_goals_details"] == "3.0.0"
 
 
@@ -898,10 +899,11 @@ async def test_a_second_run_changes_nothing(database):
 
 async def test_a_database_stamped_by_a_development_build_moves_to_the_release_stamp(database):
     _write_3_2_0(database)
+    latest = MigrationManager(database.db()).latest_schema_version.public
     await MigrationManager(database.db()).up()
     migrated = database.describe(versions=False)
     # Before the release was numbered, a build of this migration stamped the tables 3.2.3.
-    stamped = [name for name, version in database.versions().items() if version == "3.3.0"]
+    stamped = [name for name, version in database.versions().items() if version == latest]
     assert "agno_company_goals" in stamped and "agno_schedules" in stamped
     for name in stamped:
         await _call(database.db().upsert_schema_version, name, "3.2.3")
@@ -911,8 +913,8 @@ async def test_a_database_stamped_by_a_development_build_moves_to_the_release_st
     assert database.describe(versions=False) == migrated
     versions = database.versions()
     for name in ("goals", "sources", "projects", "tasks"):
-        assert versions[f"agno_company_{name}"] == "3.3.0"
-    assert versions["agno_schedules"] == "3.3.0" and versions["agno_schedule_runs"] == "3.3.0"
+        assert versions[f"agno_company_{name}"] == latest
+    assert versions["agno_schedules"] == latest and versions["agno_schedule_runs"] == latest
     # A table the manager does not migrate keeps the stamp it has. Nothing reads that stamp.
     assert versions["agno_runs"] == "3.2.3"
 

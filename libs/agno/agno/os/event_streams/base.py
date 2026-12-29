@@ -78,7 +78,9 @@ class BaseEventStream(ABC):
         finished-work-wins intent, and a newer writer self-heals forward.
         """
 
-    async def reopen_run(self, run_id: str, include_error: bool = False, floor: Optional[int] = None) -> bool:
+    async def reopen_run(
+        self, run_id: str, include_error: bool = False, floor: Optional[int] = None, generation: Optional[int] = None
+    ) -> bool:
         """Atomically reopen a PAUSED run for a continuation leg.
 
         The pause wrote a terminal-for-the-stream state (status + sentinel);
@@ -93,8 +95,9 @@ class BaseEventStream(ABC):
         the queue WORKER re-driving a continuation it has CLAIMED (operator
         requeue of a failed leg): continuation legs never reset the stream,
         so the failed leg's ERROR sentinel would otherwise close tails
-        attached before the redrive's first event. Seam-side callers must
-        never pass it - only the claim holder may re-liven an errored view.
+        attached before the redrive's first event. A caller that does not hold
+        the claim passes it only with ``generation``, so it cannot re-liven
+        the errored view of a newer attempt.
 
         PENDING (and missing state) is reopenable alongside PAUSED: the
         guard exists to protect NEWER states - RUNNING and true terminals -
@@ -108,6 +111,10 @@ class BaseEventStream(ABC):
         outliving the TTL across a deploy) restarts indices at 0 and
         resuming clients, which dedup by index, silently discard every
         post-approval event. A live counter is never regressed (max wins).
+
+        ``generation``: decline when a newer attempt than this one has called
+        begin_attempt. A caller acting on attempt N's end must not reopen the
+        stream of attempt N+1, which may already have ended.
 
         Implementations must make the check-and-flip atomic. This default is
         a best-effort fallback for third-party streams only (it cannot seed

@@ -889,6 +889,20 @@ class ClaudeAgent(BaseExternalAgent):
         tool result that is later in the transcript than every tool result before it and earlier
         than every tool result after it.
         """
+        # The stream includes progress before tool calls. When the SDK identifies the final
+        # answer in that stream, keep the progress in the events, out of the completed reply.
+        answer = run_state.get("stream_result")
+        if (
+            run.status == RunStatus.completed
+            and isinstance(run.content, str)
+            and answer
+            and answer == run_state.get("last_assistant_text")
+            and run.content != answer
+            and run.content.endswith(answer)
+            and run.messages
+            and run.messages[-1].content == run.content
+        ):
+            run.content = run.messages[-1].content = answer
         sdk_session_id = run_state.get("session_id")
         if not sdk_session_id or not run.messages:
             return
@@ -1569,6 +1583,9 @@ class ClaudeAgent(BaseExternalAgent):
                     yield ExternalRunStructuredOutputEvent(
                         run_id=run_id, agent_id=self.get_id(), structured_output=structured_output
                     )
+                elif got_text and isinstance(message.result, str) and message.result.strip():
+                    if kwargs.get("run_state") is not None:
+                        kwargs["run_state"]["stream_result"] = message.result
                 elif not got_text and message.result:
                     yield RunContentEvent(
                         run_id=run_id,
@@ -1578,6 +1595,10 @@ class ClaudeAgent(BaseExternalAgent):
                     )
 
             elif isinstance(message, sdk.AssistantMessage):
+                if kwargs.get("run_state") is not None and not getattr(message, "parent_tool_use_id", None):
+                    kwargs["run_state"]["last_assistant_text"] = "".join(
+                        block.text for block in message.content if isinstance(block, sdk.TextBlock)
+                    )
                 # Always extract tool calls from complete AssistantMessage
                 # (has full name + args). For text, only use if no StreamEvents.
                 for block in message.content:

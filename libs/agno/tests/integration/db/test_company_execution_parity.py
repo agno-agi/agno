@@ -1240,7 +1240,8 @@ async def test_all_framework_executor_ids_are_rejected(system, monkeypatch, kind
         response = await client.post(path + "/runs")
         assert response.status_code == 409, response.text
         assert (await client.get(path)).json()["job_id"] is None
-    resolve.assert_not_called()
+    # A read of the Task resolves the executor it kept in Backlog; the reserved id is never resolved
+    assert executor_id not in [call.args[0] for call in resolve.call_args_list]
 
 
 @pytest.mark.asyncio
@@ -1295,7 +1296,8 @@ async def test_full_queue_returns_a_direct_start_to_backlog(system):
     refused = await client.post(path + "/runs", json={"executor_type": "agent", "executor_id": "writer"})
     assert refused.status_code == 429, refused.text
     saved = (await client.get(path)).json()
-    assert saved["status"] == "backlog" and saved["accepted_at"] is None and saved["executor_id"] is None
+    # The refused start withdraws its acceptance. The executor stays, as the one the Task suggests.
+    assert saved["status"] == "backlog" and saved["accepted_at"] is None and saved["executor_id"] == "writer"
     assert saved["transitions"][-1]["reason"] == "Job queue is full"
 
 
@@ -2380,7 +2382,15 @@ async def test_automation_filters_candidates_before_paging(system, monkeypatch):
             **{
                 key: value
                 for key, value in ready.items()
-                if key not in {"sandboxed", "last_run", "allowed_transitions", "waiting_since", "needs_input"}
+                if key
+                not in {
+                    "sandboxed",
+                    "last_run",
+                    "allowed_transitions",
+                    "waiting_since",
+                    "needs_input",
+                    "pending_approvals",
+                }
             },
             "id": "completed-" + str(index),
             "status": "done",

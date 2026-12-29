@@ -498,3 +498,65 @@ async def test_paused_workflow_fallback_text_counts_step_requirements():
     text = result.content[0].text
     assert text.startswith("This run is paused and has not finished.")
     assert "workflow step approve" in text
+
+
+def test_paused_notice_for_a_link_asks_the_person_to_open_it():
+    """A run waiting for the person to open a link (an MCP URL request) asks for that, not for fields to fill."""
+    from agno.os.mcp_results import paused_notice
+
+    link = {"url": "https://calendar.example.com/connect?t=1", "message": "Sign in to your calendar."}
+    paused = RunOutput(
+        run_id="run-p",
+        session_id="sess-p",
+        agent_id="demo-agent",
+        status=RunStatus.paused,
+        requirements=[
+            RunRequirement(
+                tool_execution=ToolExecution(
+                    tool_name="connect_calendar",
+                    requires_url_action=True,
+                    url_requests=[link],
+                    pause_source="mcp_elicitation",
+                )
+            )
+        ],
+    )
+
+    notice = paused_notice(paused)
+
+    assert "waits for the person to open a link: Sign in to your calendar. https://calendar.example.com" in notice
+    assert "connect_calendar has not finished yet" in notice
+    assert '"confirmation": true' in notice and '"confirmation": false' in notice
+    assert "fill" not in notice
+    assert 'continue_run with run_id "run-p"' in notice
+
+
+def test_paused_notice_for_a_link_inside_a_workflow_step_asks_the_person_to_open_it():
+    """A link an agent asks for inside a workflow step gets the link wording, answered on the step's waiting call."""
+    from agno.os.mcp_results import paused_notice
+    from agno.workflow.types import StepRequirement
+
+    link = {"url": "https://calendar.example.com/connect?t=1", "message": "Sign in to your calendar."}
+    asked = RunRequirement(
+        tool_execution=ToolExecution(
+            tool_name="connect_calendar", requires_url_action=True, url_requests=[link], pause_source="mcp_elicitation"
+        )
+    )
+    paused = WorkflowRunOutput(run_id="run-w", session_id="sess-w", workflow_id="cal-flow", status=RunStatus.paused)
+    paused.step_requirements = [
+        StepRequirement(
+            step_id="step-1",
+            step_name="connect",
+            step_type="Step",
+            requires_executor_input=True,
+            executor_requirements=[asked.to_dict()],
+        )
+    ]
+
+    notice = paused_notice(paused)
+
+    assert "waits for the person to open a link: Sign in to your calendar. https://calendar.example.com" in notice
+    assert "connect_calendar has not finished yet" in notice
+    assert '"confirmation": true on each waiting call in its executor_requirements' in notice
+    assert "fill" not in notice
+    assert 'workflow_id "cal-flow"' in notice

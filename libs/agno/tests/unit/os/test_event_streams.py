@@ -234,6 +234,24 @@ class TestReopenSeedsCounterFromFloor:
         assert idx == 5, f"post-restart continuation must continue at floor+1, got {idx}"
 
     @pytest.mark.asyncio
+    async def test_reopen_for_an_attempt_declines_once_a_newer_one_began(self):
+        from agno.os.event_streams.in_memory import InMemoryEventStream
+        from agno.os.managers import EventsBuffer, SSESubscriberManager
+        from agno.run.base import RunStatus
+
+        stream = InMemoryEventStream(events_buffer=EventsBuffer(), subscriber_manager=SSESubscriberManager())
+        await stream.register_run("r1", RunStatus.running)
+        await stream.begin_attempt("r1", 1)
+        await stream.complete_run("r1", RunStatus.error)
+        # The next attempt starts and fails before the reopen for attempt 1 runs.
+        await stream.begin_attempt("r1", 2)
+        await stream.complete_run("r1", RunStatus.error)
+
+        assert await stream.reopen_run("r1", include_error=True, generation=1) is False
+        assert await stream.get_run_status("r1") == RunStatus.error
+        assert await stream.reopen_run("r1", include_error=True, generation=2) is True
+
+    @pytest.mark.asyncio
     async def test_live_counter_never_regressed(self):
         from agno.os.event_streams.in_memory import InMemoryEventStream
         from agno.os.managers import EventsBuffer, SSESubscriberManager
