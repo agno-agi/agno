@@ -192,6 +192,7 @@ seltz = ["seltz>=0.2.0"]
 superserve = ["superserve"]
 tavily = ["tavily-python>=0.7.9"]
 telegram = ["pyTelegramBotAPI>=4.32.0", "aiohttp"]
+tenki = ["tenki>=0.5.1"]
 todoist = ["todoist-api-python"]
 # Trafilatura 2.0 imports justext.core.define_stoplist, removed in jusText 5.
 trafilatura = ["trafilatura", "justext<5"]
@@ -371,6 +372,7 @@ tools = [
   "agno[superserve]",
   "agno[tavily]",
   "agno[telegram]",
+  "agno[tenki]",
   "agno[todoist]",
   "agno[trafilatura]",
   "agno[twelvelabs]",
@@ -716,6 +718,7 @@ module = [
   "streamlit.*",
   "tavily.*",
   "telebot.*",
+  "tenki.*",
   "textract.*",
   "timeout_decorator.*",
   "tiktoken.*",
