@@ -45,6 +45,9 @@ class HackerNewsTools(Toolkit):
         """
 
         try:
+            if num_stories <= 0:
+                return json.dumps([])
+
             log_debug(f"Getting top {num_stories} stories from Hacker News")
             # Fetch top story IDs
             response = httpx.get("https://hacker-news.firebaseio.com/v0/topstories.json", timeout=self.timeout)

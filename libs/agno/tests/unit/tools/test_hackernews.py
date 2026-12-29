@@ -396,6 +396,15 @@ class TestEdgeCases:
         stories = json.loads(result)
         assert len(stories) == 0
 
+    def test_get_top_stories_negative_count(self, hackernews_tools):
+        """Test requesting a negative number of stories returns an empty list without fetching."""
+        with patch("agno.tools.hackernews.httpx.get") as mock_get:
+            result = hackernews_tools.get_top_hackernews_stories(num_stories=-1)
+
+        stories = json.loads(result)
+        assert stories == []
+        mock_get.assert_not_called()
+
     def test_get_top_stories_more_than_available(self, hackernews_tools):
         """Test requesting more stories than available."""
         mock_story_ids = [1, 2]
