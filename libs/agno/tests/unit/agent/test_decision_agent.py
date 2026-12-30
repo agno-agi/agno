@@ -236,6 +236,30 @@ def test_guardrail_rejection_is_not_retried():
     assert len(calls) == 1
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("use_async", [False, True])
+async def test_extra_run_kwargs_reach_hooks_without_colliding(use_async, stream):
+    seen: Dict[str, Any] = {}
+
+    def guard(run_input, tenant: Optional[str] = None, pre_session: Any = None) -> None:
+        seen.update(tenant=tenant, pre_session=pre_session)
+
+    agent = Agent(model=FakeDecisionModel(), output_schema=Ticket, pre_hooks=[guard])
+    kwargs: Dict[str, Any] = dict(tenant="acme", pre_session="from-caller")
+    if stream:
+        kwargs.update(stream=True, yield_run_output=True)
+    if use_async:
+        result = agent.arun("x", **kwargs)
+        run = [e async for e in result][-1] if stream else await result  # type: ignore[union-attr,misc]
+    else:
+        result = agent.run("x", **kwargs)
+        run = list(result)[-1] if stream else result  # type: ignore[arg-type]
+
+    assert_completed(run)
+    assert seen == {"tenant": "acme", "pre_session": "from-caller"}
+
+
 def test_post_hook_sees_typed_content():
     seen = []
 
