@@ -542,3 +542,32 @@ def test_extract_json_objects_ignores_unmatched_opening_brace():
     assert _extract_json_objects(text) == ['{"a": 1}']
     assert parse_response_dict_str(text) == {"a": 1}
     assert _extract_json_objects('Open { here and { there, then {"a": 1} and {"b": 2}') == ['{"a": 1}', '{"b": 2}']
+
+
+# --- #12732: parse_response_dict_str must only return JSON objects ---
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        '[{"name": "x"}]',
+        "[1, 2, 3]",
+        '"hello"',
+        "42",
+        "true",
+        "null",
+        "```json\n[1, 2]\n```",
+        " thinkingplan</think>[1, 2]",
+    ],
+)
+def test_parse_response_dict_str_rejects_non_object_json(content):
+    assert parse_response_dict_str(content) is None
+
+
+def test_parse_response_dict_str_still_parses_object_json():
+    assert parse_response_dict_str('{"a": 1}') == {"a": 1}
+    assert parse_response_dict_str('```json\n{"a": 1}\n```') == {"a": 1}
+
+
+def test_parse_response_dict_str_still_extracts_object_from_prose():
+    assert parse_response_dict_str('prefix {"a": 1} suffix') == {"a": 1}

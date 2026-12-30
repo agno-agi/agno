@@ -261,7 +261,9 @@ def parse_response_dict_str(content: str) -> Optional[dict]:
 
     # First attempt: try parsing raw content directly (preserves valid JSON with code blocks in strings)
     try:
-        return json.loads(content)
+        parsed = json.loads(content)
+        if isinstance(parsed, dict):
+            return parsed
     except json.JSONDecodeError:
         pass
 
@@ -269,7 +271,9 @@ def parse_response_dict_str(content: str) -> Optional[dict]:
     cleaned_content = _clean_json_content(content)
 
     try:
-        return json.loads(cleaned_content)
+        parsed = json.loads(cleaned_content)
+        if isinstance(parsed, dict):
+            return parsed
     except json.JSONDecodeError as e:
         log_warning(f"Failed to parse cleaned JSON: {str(e)}")
 
