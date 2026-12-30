@@ -7,6 +7,7 @@ The fix is to use ``field(default_factory=lambda: int(time()))`` so each
 instance is stamped at construction time.
 """
 
+import json
 from dataclasses import fields
 from time import sleep, time
 from unittest.mock import patch
@@ -66,6 +67,20 @@ class TestModelResponseCreatedAt:
         response = ModelResponse(created_at=1234567890)
         data = response.to_dict()
         assert data["created_at"] == 1234567890
+
+    def test_citations_serialize_for_json_cache_roundtrip(self):
+        from agno.models.message import Citations, UrlCitation
+
+        citations = Citations(
+            urls=[UrlCitation(url="https://example.com", title="Example")],
+            search_queries=["example"],
+        )
+        response = ModelResponse(content="answer", citations=citations)
+        data = response.to_dict()
+        assert data["citations"] == citations.model_dump(exclude_none=True)
+        # cache_response writes to_dict() with json.dump; must not raise TypeError.
+        assert json.loads(json.dumps(data))["citations"] == data["citations"]
+        assert ModelResponse.from_dict(dict(data)).citations == citations
 
 
 class TestToolExecutionCreatedAt:

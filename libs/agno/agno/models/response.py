@@ -261,6 +261,10 @@ class ModelResponse:
         if self.tool_executions is not None:
             _dict["tool_executions"] = [tool_execution.to_dict() for tool_execution in self.tool_executions]
 
+        # Citations is a Pydantic model; asdict() leaves it as an object, which breaks JSON caching.
+        if self.citations is not None:
+            _dict["citations"] = self.citations.model_dump(exclude_none=True)
+
         # Handle response usage which might be a Pydantic BaseModel
         response_usage = _dict.pop("response_usage", None)
         if response_usage is not None:
