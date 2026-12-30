@@ -71,6 +71,9 @@ def check_type_compatibility(value: Any, expected_type: Type) -> bool:
     if expected_type is Any:
         return True
 
+    if expected_type is float:
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+
     origin = get_origin(expected_type)
     args = get_args(expected_type)
     if is_origin_union_type(origin):

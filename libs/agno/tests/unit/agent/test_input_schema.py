@@ -137,6 +137,22 @@ class ContainerInput(TypedDict, total=False):
     metadata: dict[str, Any]
     note: Any
     count: int
+    price: float
+    coordinates: tuple[float, float]
+    measurements: dict[str, float]
+
+
+@pytest.mark.parametrize("data", [{"price": 2}, {"coordinates": [12, 45.6]}, {"measurements": {"x": 2}}])
+def test_typed_dict_accepts_integers_for_float_fields(data):
+    assert validate_input(json.dumps(data), ContainerInput) == data
+
+
+@pytest.mark.parametrize(
+    "data", [{"price": True}, {"coordinates": [False, 45.6]}, {"measurements": {"x": True}}, {"price": "2"}]
+)
+def test_typed_dict_rejects_non_numbers_for_float_fields(data):
+    with pytest.raises(ValueError, match="expected type"):
+        validate_input(json.dumps(data), ContainerInput)
 
 
 def test_typed_dict_preserves_lists_for_set_and_tuple_fields():
