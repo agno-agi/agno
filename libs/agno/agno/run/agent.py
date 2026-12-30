@@ -165,6 +165,7 @@ class RunEvent(str, Enum):
     tool_call_started = "ToolCallStarted"
     tool_call_completed = "ToolCallCompleted"
     tool_call_error = "ToolCallError"
+    tool_call_updated = "ToolCallUpdated"
 
     reasoning_started = "ReasoningStarted"
     reasoning_step = "ReasoningStep"
@@ -449,6 +450,17 @@ class ToolCallErrorEvent(BaseAgentRunEvent):
 
 
 @dataclass
+class ToolCallUpdatedEvent(BaseAgentRunEvent):
+    """A running tool call reported its progress, in ``tool.progress``: see ``agno.tools.report_tool_progress``.
+
+    An MCP task call reports its task's status as progress, with the task's details in ``tool.mcp_task``.
+    """
+
+    event: str = RunEvent.tool_call_updated.value
+    tool: Optional[ToolExecution] = None
+
+
+@dataclass
 class ParserModelResponseStartedEvent(BaseAgentRunEvent):
     event: str = RunEvent.parser_model_response_started.value
 
@@ -576,6 +588,7 @@ RunOutputEvent = Union[
     ToolCallStartedEvent,
     ToolCallCompletedEvent,
     ToolCallErrorEvent,
+    ToolCallUpdatedEvent,
     ParserModelResponseStartedEvent,
     ParserModelResponseCompletedEvent,
     OutputModelResponseStartedEvent,
@@ -623,6 +636,7 @@ RUN_EVENT_TYPE_REGISTRY = {
     RunEvent.tool_call_started.value: ToolCallStartedEvent,
     RunEvent.tool_call_completed.value: ToolCallCompletedEvent,
     RunEvent.tool_call_error.value: ToolCallErrorEvent,
+    RunEvent.tool_call_updated.value: ToolCallUpdatedEvent,
     RunEvent.parser_model_response_started.value: ParserModelResponseStartedEvent,
     RunEvent.parser_model_response_completed.value: ParserModelResponseCompletedEvent,
     RunEvent.output_model_response_started.value: OutputModelResponseStartedEvent,
