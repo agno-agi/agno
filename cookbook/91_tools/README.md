@@ -24,6 +24,29 @@ def get_weather(city: str) -> str:
 agent = Agent(tools=[get_weather])
 ```
 
+## Report progress from a tool
+
+Run [tool_progress.py](tool_progress.py). An async tool calls `report_tool_progress` with a
+status, a message and optional data while it works. A streaming run sends each report as a
+`ToolCallUpdated` event, and the tool call keeps the last one in `tool.progress`, in
+`ToolCallCompleted` and on the stored run. The report never reaches the result the model reads.
+`tool.progress` is only the last report: a tool that last said `working` still says so once it
+has finished, so go by `ToolCallCompleted` to know the call ended.
+
+```python
+from agno.tools import report_tool_progress
+
+async def resize_images(count: int) -> str:
+    for done in range(count):
+        report_tool_progress(status="working", message=f"Resizing {done + 1} of {count}", data={"done": done})
+        ...
+```
+
+- Async tools an agent runs, a team member's included. A sync tool, or a team's own tool, reports
+  nothing yet: the call does nothing there.
+- An MCP tool running as a task reports its task's status the same way, with the task's details in
+  `tool.mcp_task` (see [mcp/tasks](mcp/tasks/README.md)).
+
 ## Call a tool from Python
 
 Run [direct_invocation.py](direct_invocation.py) without an API key. Both a decorated
