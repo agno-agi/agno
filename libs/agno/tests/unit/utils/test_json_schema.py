@@ -1,4 +1,4 @@
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, make_dataclass
 from typing import Annotated, Any, Dict, List, Literal, Optional, Union
 
 from pydantic import BaseModel, Field
@@ -481,3 +481,48 @@ def test_get_json_schema_dataclass_annotated_fields():
     schema = get_json_schema({"p": Point})
     assert schema["properties"]["p"]["properties"]["x"] == {"type": "integer"}
     assert schema["properties"]["p"]["properties"]["y"] == {"type": "integer"}
+
+
+# --- #12731: dataclass fields with postponed / string annotations ---
+
+@dataclass
+class PostponedQuery:
+    text: "str"
+    limit: "int"
+
+
+@dataclass
+class PostponedOptionalQuery:
+    text: "str"
+    note: "str | None" = None
+
+
+PostponedInner = make_dataclass("PostponedInner", [("x", "int")])
+PostponedOuter = make_dataclass("PostponedOuter", [("inner", "PostponedInner")])
+
+
+def test_get_json_schema_dataclass_postponed_annotations():
+    arg_schema = get_json_schema_for_arg(PostponedQuery)
+    assert arg_schema == {
+        "type": "object",
+        "properties": {"text": {"type": "string"}, "limit": {"type": "integer"}},
+        "additionalProperties": False,
+        "required": ["text", "limit"],
+    }
+
+
+def test_get_json_schema_dataclass_postponed_optional_annotation():
+    arg_schema = get_json_schema_for_arg(PostponedOptionalQuery)
+    assert arg_schema["properties"]["text"] == {"type": "string"}
+    assert arg_schema["properties"]["note"] == {"type": "string"}
+    assert arg_schema["required"] == ["text"]
+
+
+def test_get_json_schema_dataclass_postponed_nested_annotation():
+    arg_schema = get_json_schema_for_arg(PostponedOuter)
+    assert arg_schema["properties"]["inner"] == {
+        "type": "object",
+        "properties": {"x": {"type": "integer"}},
+        "additionalProperties": False,
+        "required": ["x"],
+    }
