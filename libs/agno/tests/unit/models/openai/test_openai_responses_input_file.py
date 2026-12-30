@@ -321,3 +321,18 @@ def test_format_messages_no_files_unchanged():
 
     user_msgs = [m for m in formatted if isinstance(m, dict) and m.get("role") == "user"]
     assert user_msgs[0]["content"] == "Hello"
+
+
+def test_format_messages_in_memory_csv_file_defaults_to_text_csv():
+    """In-memory CSV files (content + filename) should default to text/csv."""
+    model = OpenAIResponses(id="gpt-4o")
+    msg = Message(role="user", content="Analyze this CSV")
+    msg.files = [File(content=b"a,b\n1,2\n", filename="report.csv")]
+
+    formatted = model._format_messages([msg])
+
+    user_msgs = [m for m in formatted if isinstance(m, dict) and m.get("role") == "user"]
+    content = user_msgs[0]["content"]
+    input_files = [c for c in content if c.get("type") == "input_file"]
+    assert len(input_files) == 1
+    assert input_files[0].get("file_data", "").startswith("data:text/csv;base64,")
