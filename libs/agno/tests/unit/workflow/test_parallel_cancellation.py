@@ -1,14 +1,45 @@
-"""Cancellation must wake the parallel stream and stop unfinished branches."""
+"""Cancellation in streaming and non-streaming async parallel workflows."""
 
 import asyncio
 
 import pytest
 
+from agno.exceptions import RunCancelledException
+from agno.run.base import RunStatus
 from agno.run.workflow import StepProgressEvent, WorkflowCancelledEvent, WorkflowCompletedEvent
 from agno.workflow.parallel import Parallel
 from agno.workflow.step import Step
-from agno.workflow.types import StepInput, StepProgress
+from agno.workflow.types import StepInput, StepOutput, StepProgress
 from agno.workflow.workflow import Workflow
+
+
+@pytest.mark.asyncio
+async def test_parallel_cancellation_stops_non_streaming_workflow():
+    following_step_ran = False
+
+    async def cancel(step_input: StepInput):
+        raise RunCancelledException("Branch cancelled")
+
+    async def finish(step_input: StepInput):
+        return StepOutput(content="Done")
+
+    async def following_step(step_input: StepInput):
+        nonlocal following_step_ran
+        following_step_ran = True
+        return StepOutput(content="Unexpected")
+
+    workflow = Workflow(
+        name="Parallel cancellation",
+        steps=[
+            Parallel(Step(name="Finish", executor=finish), Step(name="Cancel", executor=cancel)),
+            Step(name="Next", executor=following_step),
+        ],
+        telemetry=False,
+    )
+
+    result = await workflow.arun(input="go", stream=False)
+    assert result.status == RunStatus.cancelled
+    assert not following_step_ran
 
 
 @pytest.mark.asyncio
