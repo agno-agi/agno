@@ -2062,3 +2062,21 @@ def test_default_chunking_strategy_is_not_shared_between_instances():
     reader_a.chunking_strategy.skip_header = True
 
     assert reader_b.chunking_strategy.skip_header is False
+
+
+def test_excel_reader_xls_real_error_cell_is_not_rendered_as_number(tmp_path: Path):
+    xlwt = pytest.importorskip("xlwt")
+    pytest.importorskip("xlrd")
+
+    workbook = xlwt.Workbook()
+    sheet = workbook.add_sheet("Errors")
+    sheet.row(0).set_cell_error(0, 7)  # xlrd error code 7 is #DIV/0!
+    sheet.write(0, 1, 7)
+
+    file_path = tmp_path / "real_errors.xls"
+    workbook.save(str(file_path))
+
+    documents = ExcelReader(chunk=False).read(file_path)
+
+    assert len(documents) == 1
+    assert documents[0].content == "#DIV/0!, 7"

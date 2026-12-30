@@ -72,6 +72,8 @@ def convert_xls_cell_value(cell_value: Any, cell_type: int, datemode: int) -> An
             return cell_value
     if cell_type == xlrd.XL_CELL_BOOLEAN:
         return bool(cell_value)
+    if cell_type == xlrd.XL_CELL_ERROR:
+        return xlrd.error_text_from_code.get(cell_value, cell_value)
     return cell_value
 
 
