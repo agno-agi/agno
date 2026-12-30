@@ -1144,8 +1144,8 @@ class PgVector(VectorDb):
                     ]
                     stmt = stmt.where(and_(*sqlalchemy_conditions))
 
-            # Apply similarity threshold filter
-            if self.similarity_threshold is not None:
+            # Apply similarity threshold filter (0.0 means no cutoff; L2 cannot convert 0.0 to a distance)
+            if self.similarity_threshold:
                 distance_threshold = score_to_distance_threshold(self.similarity_threshold, self.distance)
                 if self.distance == Distance.max_inner_product:
                     # For inner product, negate threshold since pgvector returns negative values
