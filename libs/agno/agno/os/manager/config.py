@@ -75,8 +75,8 @@ class OSManager:
     and delegated work. Ordinary agents retain their existing tool permissions.
     Direct Python calls and bound interfaces are trusted application entry points.
 
-    With Company on, Super Agent reads and writes the company file tree: the wiki, each Goal's
-    pages and each Task's files, which are stored in the Company database.
+    AgentOS enables Goals by default on supported databases. Super Agent can use the shared
+    wiki, Goal pages and Task files. Pass goals=False to AgentOS to disable these capabilities.
 
     Args:
         name: The manager team's display name.

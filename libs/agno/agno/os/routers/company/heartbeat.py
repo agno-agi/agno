@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from pydantic.json_schema import SkipJsonSchema
 
 from agno.company.declarations import AutoAccept, Goal, Routine, Source
+from agno.company.execution import _unserved_executor_reason
 from agno.company.manager import AsyncCompanyManager, CompanyManager
 from agno.company.routines import (
     _FINDINGS_ONLY_NOTE,
@@ -145,9 +146,10 @@ class RoutineResponse(ScheduleResponse):
         )
     )
     last_run: Optional[RoutineLastRun] = None
+    executor_unavailable_reason: Optional[str] = None
     service_account: Optional[str] = None
     service_account_source: Optional[Literal["deployment", "api"]] = None
-    service_account_status: Optional[Literal["active", "revoked", "expired", "unavailable"]] = None
+    service_account_status: Optional[Literal["active", "disabled", "revoked", "expired", "unavailable"]] = None
     service_account_needs_adoption: bool = False
     deleted_at: Optional[int] = None
     auto_accept_note: Optional[str] = Field(
@@ -366,6 +368,14 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
         # Every field with the value in force, so a policy stored in the earlier shape states what it does.
         return {**policy.model_dump(), "executor_type": kind, "executor_id": policy.default_executor}
 
+    def executor_issue(row):
+        return _unserved_executor_reason(agent_os, row.get("target_type"), row.get("target_id"))
+
+    def require_served(row):
+        reason = executor_issue(row)
+        if reason:
+            raise HTTPException(409, reason)
+
     async def routine_responses(rows):
         from agno.company.routine_binding import bound_account, stored_binding
         from agno.db.schemas.scheduler import Schedule
@@ -408,6 +418,7 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
                     **row,
                     "schedule_type": schedule_type(row),
                     "last_run": latest.get(row["id"]),
+                    "executor_unavailable_reason": executor_issue(row),
                     "deleted_at": row["payload"]["metadata"].get("deleted_at"),
                     "routine_name": row["name"].removeprefix(goal_id + ".") if goal_id else row["name"],
                     "goal_id": goal_id,
@@ -532,6 +543,7 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
         await active_goal(row)
         if not row["enabled"]:
             raise HTTPException(409, "Routine is paused")
+        require_served(row)
         return await call(handlers["trigger_schedule"], routine_id, request)
 
     # Super Agent's chat tools run a Routine through this, as the chatting person.
@@ -591,6 +603,8 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
         row = await routine(routine_id, request)
         await active_goal(row)
         updates: Dict[str, Any] = body.model_dump(exclude_unset=True)
+        if "executor_type" not in updates and "executor_id" not in updates:
+            require_served(row)
         if any(value is None for key, value in updates.items() if key not in {"cron_expr", "service_account"}):
             raise HTTPException(422, "Routine fields cannot be null")
         if "cron_expr" in updates:
@@ -707,6 +721,7 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
         row = await routine(routine_id, request)
         goal_id = row["payload"]["metadata"]["goal_id"]
         stored_goal = await active_goal(row)
+        require_served(row)
         # A disabled on-demand routine still resumes: that is its only checked way back to usable.
         if is_on_demand(row["cron_expr"]) and row["enabled"]:
             raise HTTPException(409, "On-demand Routine is already enabled")

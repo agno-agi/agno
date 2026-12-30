@@ -25,7 +25,7 @@ from agno.agent._init import chat_model
 from agno.agent.followup import FollowupConfig, model_identity
 from agno.db.base import BaseDb, ComponentType, SessionType
 from agno.db.schemas.scheduler import strip_reserved_run_metadata
-from agno.db.utils import resolve_db_from_config
+from agno.db.utils import component_config_without_credentials, db_reference, resolve_db_from_config
 from agno.exceptions import ComponentRehydrationError
 from agno.metrics import SessionMetrics
 from agno.models.base import Model
@@ -927,7 +927,7 @@ def to_dict(agent: Agent) -> Dict[str, Any]:
 
     # --- Database settings ---
     if agent.db is not None and hasattr(agent.db, "to_dict"):
-        config["db"] = agent.db.to_dict()
+        config["db"] = db_reference(agent.db.to_dict())
 
     # --- History settings ---
     if agent.add_history_to_context:
@@ -1078,6 +1078,8 @@ def to_dict(agent: Agent) -> Dict[str, Any]:
         # Skip if callable
     if agent.expected_output is not None:
         config["expected_output"] = agent.expected_output
+    if isinstance(agent.context, str):
+        config["context"] = agent.context
     if agent.additional_context is not None:
         config["additional_context"] = agent.additional_context
     if agent.markdown:
@@ -1197,11 +1199,16 @@ def to_dict(agent: Agent) -> Dict[str, Any]:
     if not agent.telemetry:
         config["telemetry"] = agent.telemetry
 
-    return config
+    return component_config_without_credentials(config)
 
 
 def from_dict(
-    cls: Type[Agent], data: Dict[str, Any], registry: Optional[Registry] = None, strict: bool = False
+    cls: Type[Agent],
+    data: Dict[str, Any],
+    registry: Optional[Registry] = None,
+    strict: bool = False,
+    *,
+    db: Optional[BaseDb] = None,
 ) -> Agent:
     """
     Create an agent from a dictionary.
@@ -1212,10 +1219,10 @@ def from_dict(
         registry: Optional registry for rehydrating tools and schemas
         strict: If True, unresolvable registry references (tools,
             schemas, knowledge) raise ComponentRehydrationError instead of
-            being silently dropped; an unresolvable serialized db config warns
-            and falls back to the caller's db in both modes. Pass False to
+            being silently dropped. Pass False to
             reconstruct as much as possible, e.g. for listings that must show
             degraded components.
+        db: The component catalog, also used to resolve a matching database id.
 
     Returns:
         Agent: Reconstructed agent instance
@@ -1308,7 +1315,7 @@ def from_dict(
 
     # --- Handle DB reconstruction ---
     if "db" in config and isinstance(config["db"], dict):
-        resolved = resolve_db_from_config(config["db"], registry=registry)
+        resolved = resolve_db_from_config(config["db"], registry=registry, catalog_db=db, strict=strict)
         if resolved is not None:
             config["db"] = resolved
         else:
@@ -1512,6 +1519,7 @@ def from_dict(
         description=config.get("description"),
         instructions=config.get("instructions"),
         expected_output=config.get("expected_output"),
+        context=config.get("context") if isinstance(config.get("context"), str) else None,
         additional_context=config.get("additional_context"),
         markdown=config.get("markdown", False),
         add_name_to_context=config.get("add_name_to_context", False),
@@ -1670,7 +1678,7 @@ def load(
     if config is None:
         return None
 
-    agent = cls.from_dict(config, registry=registry, strict=strict)
+    agent = cls.from_dict(config, registry=registry, strict=strict, db=db)
     agent.id = id
     # Only fall back to the caller-provided db if the config didn't
     # reconstruct one. Otherwise we'd clobber any custom table names

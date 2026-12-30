@@ -2353,20 +2353,21 @@ class Model(ABC):
         # Override stop_after_tool_call if set by exception
         if stop_after_tool_call_from_exception:
             function_call_result.stop_after_tool_call = True
+        execution = ToolExecution(
+            tool_call_id=function_call_result.tool_call_id,
+            tool_name=function_call_result.tool_name,
+            tool_args=function_call_result.tool_args,
+            toolkit=function_call.function.owning_toolkit,
+            tool_call_error=function_call_result.tool_call_error,
+            result=str(function_call_result.content),
+            stop_after_tool_call=function_call_result.stop_after_tool_call,
+            metrics=tool_metrics,
+        )
+        if function_execution_result.output_validated:
+            execution._validated_output = (execution.tool_name, execution.result)
         yield ModelResponse(
             content=f"{function_call.get_call_str()} completed in {function_call_timer.elapsed:.4f}s. ",
-            tool_executions=[
-                ToolExecution(
-                    tool_call_id=function_call_result.tool_call_id,
-                    tool_name=function_call_result.tool_name,
-                    tool_args=function_call_result.tool_args,
-                    toolkit=function_call.function.owning_toolkit,
-                    tool_call_error=function_call_result.tool_call_error,
-                    result=str(function_call_result.content),
-                    stop_after_tool_call=function_call_result.stop_after_tool_call,
-                    metrics=tool_metrics,
-                )
-            ],
+            tool_executions=[execution],
             event=ModelResponseEvent.tool_call_completed.value,
             updated_session_state=function_execution_result.updated_session_state,
             # Add media artifacts from function execution
@@ -2418,6 +2419,10 @@ class Model(ABC):
         # Additional messages from function calls that will be added to the function call results
         if additional_input is None:
             additional_input = []
+
+        # Prepare the whole batch first: a call refused here must stop the calls before it too.
+        for fc in function_calls:
+            fc._prepare(async_mode=False)
 
         for fc in function_calls:
             # The read-back tools exist only because offloading replaced a result
@@ -2638,6 +2643,10 @@ class Model(ABC):
             additional_input = []
 
         from agno.offload.types import NEVER_OFFLOADED_TOOLS
+
+        # Prepare the whole batch first: calls run concurrently, so a refusal must precede them all.
+        for fc in function_calls:
+            fc._prepare(async_mode=True)
 
         function_calls_to_run = []
         for fc in function_calls:
@@ -3130,20 +3139,21 @@ class Model(ABC):
             # Override stop_after_tool_call if set by exception
             if stop_after_tool_call_from_exception:
                 function_call_result.stop_after_tool_call = True
+            execution = ToolExecution(
+                tool_call_id=function_call_result.tool_call_id,
+                tool_name=function_call_result.tool_name,
+                tool_args=function_call_result.tool_args,
+                toolkit=function_call.function.owning_toolkit,
+                tool_call_error=function_call_result.tool_call_error,
+                result=str(function_call_result.content),
+                stop_after_tool_call=function_call_result.stop_after_tool_call,
+                metrics=tool_metrics,
+            )
+            if function_execution_result.output_validated:
+                execution._validated_output = (execution.tool_name, execution.result)
             yield ModelResponse(
                 content=f"{function_call.get_call_str()} completed in {function_call_timer.elapsed:.4f}s. ",
-                tool_executions=[
-                    ToolExecution(
-                        tool_call_id=function_call_result.tool_call_id,
-                        tool_name=function_call_result.tool_name,
-                        tool_args=function_call_result.tool_args,
-                        toolkit=function_call.function.owning_toolkit,
-                        tool_call_error=function_call_result.tool_call_error,
-                        result=str(function_call_result.content),
-                        stop_after_tool_call=function_call_result.stop_after_tool_call,
-                        metrics=tool_metrics,
-                    )
-                ],
+                tool_executions=[execution],
                 event=ModelResponseEvent.tool_call_completed.value,
                 updated_session_state=updated_session_state,
                 images=function_execution_result.images,

@@ -94,6 +94,7 @@ from agno.db.utils import (
     build_metrics_from_aggregate_metrics,
     build_single_run_row,
     calculate_date_component_metrics,
+    component_config_without_credentials,
     component_metrics_rows_to_write,
     database_error_message,
     deserialize_run,
@@ -4615,6 +4616,8 @@ class SqliteDb(BaseDb):
         eval_type: Optional[List[EvalType]] = None,
         deserialize: Optional[bool] = True,
         user_id: Optional[str] = None,
+        status: Optional[str] = None,
+        suite_id: Optional[str] = None,
     ) -> Union[List[EvalRunRecord], Tuple[List[Dict[str, Any]], int]]:
         """Get all eval runs from the database.
 
@@ -4631,11 +4634,13 @@ class SqliteDb(BaseDb):
             eval_type (Optional[List[EvalType]]): The type(s) of eval to filter by.
             filter_type (Optional[EvalFilterType]): Filter by component type (agent, team, workflow).
             deserialize (Optional[bool]): Whether to deserialize the eval runs. Defaults to True.
+            status (Optional[str]): The suite status to filter by (PASS, FAIL, RUNNING, ERROR or CANCELLED).
+            suite_id (Optional[str]): Only runs of this registered suite.
 
         Returns:
             Union[List[EvalRunRecord], Tuple[List[Dict[str, Any]], int]]:
                 - When deserialize=True: List of EvalRunRecord objects
-                - When deserialize=False: List of EvalRun dictionaries and total count
+                - When deserialize=False: List of eval run dictionaries and the total count
 
         Raises:
             Exception: If an error occurs during retrieval.
@@ -4660,6 +4665,10 @@ class SqliteDb(BaseDb):
                     stmt = stmt.where(table.c.workflow_id == workflow_id)
                 if model_id is not None:
                     stmt = stmt.where(table.c.model_id == model_id)
+                if suite_id is not None:
+                    stmt = stmt.where(table.c.eval_input["suite_id"].as_string() == suite_id)
+                if status is not None:
+                    stmt = stmt.where(table.c.eval_data["summary"]["status"].as_string() == status)
                 if eval_type is not None and len(eval_type) > 0:
                     stmt = stmt.where(table.c.eval_type.in_(eval_type))
                 if filter_type is not None:
@@ -4762,6 +4771,30 @@ class SqliteDb(BaseDb):
 
         except Exception as e:
             log_error(f"Error setting owner on eval run {eval_run_id}: {str(e)}")
+            raise e
+
+    def update_eval_run_data(self, eval_run_id: str, eval_data: Dict[str, Any]) -> None:
+        """Replace the eval_data of an existing eval run.
+
+        Args:
+            eval_run_id (str): The ID of the eval run to update.
+            eval_data (Dict[str, Any]): The eval data to store.
+        """
+        try:
+            table = self._get_table(table_type="evals")
+            if table is None:
+                return
+
+            with self.Session() as sess, sess.begin():
+                stmt = (
+                    table.update()
+                    .where(table.c.run_id == eval_run_id)
+                    .values(eval_data=eval_data, updated_at=int(time.time()))
+                )
+                sess.execute(stmt)
+
+        except Exception as e:
+            log_error(f"Error updating eval data on eval run {eval_run_id}: {str(e)}")
             raise e
 
     # -- Trace methods --
@@ -5658,6 +5691,7 @@ class SqliteDb(BaseDb):
         Raises:
             ValueError: If creating and component_type is not provided.
         """
+        metadata = component_config_without_credentials(metadata)
         try:
             table = self._get_table(table_type="components", create_table_if_not_found=True)
             if table is None:
@@ -6229,6 +6263,8 @@ class SqliteDb(BaseDb):
                 if link.get("child_version") is None:
                     raise ValueError(f"child_version is required for link to {link['child_component_id']}")
 
+        metadata = component_config_without_credentials(metadata)
+        config = component_config_without_credentials(config)
         try:
             components_table = self._get_table(table_type="components", create_table_if_not_found=True)
             configs_table = self._get_table(table_type="component_configs", create_table_if_not_found=True)
@@ -6550,6 +6586,7 @@ class SqliteDb(BaseDb):
         if stage is not None and stage not in {"draft", "published"}:
             raise ValueError(f"Invalid stage: {stage}")
 
+        config = component_config_without_credentials(config)
         try:
             configs_table = self._get_table(table_type="component_configs", create_table_if_not_found=True)
             components_table = self._get_table(table_type="components")
@@ -6831,7 +6868,9 @@ class SqliteDb(BaseDb):
                         ).scalar()
                         published_config = stored if isinstance(stored, dict) else None
                     if isinstance(published_config, dict):
-                        projection.update(project_config_identity(published_config))
+                        projection.update(
+                            component_config_without_credentials(project_config_identity(published_config))
+                        )
                     projection_update = (
                         components_table.update()
                         .where(
@@ -8406,11 +8445,24 @@ class SqliteDb(BaseDb):
             log_error(f"Error stamping schedule provenance: {e}")
             raise
 
-    def claim_due_schedule(self, worker_id: str, lock_grace_seconds: int = 300) -> Optional[Dict[str, Any]]:
+    def claim_due_schedule(
+        self,
+        worker_id: str,
+        lock_grace_seconds: int = 300,
+        *,
+        exclude_managed_by: Optional[str] = None,
+        exclude_schedule_id: Optional[str] = None,
+        allowed_endpoints_by_owner: Optional[Dict[str, List[str]]] = None,
+    ) -> Optional[Dict[str, Any]]:
         try:
             table = self._get_table(table_type="schedules")
             if table is None:
                 return None
+            from agno.db.sql.scheduler import schedule_claim_filters
+
+            claim_filters = schedule_claim_filters(
+                table, exclude_managed_by, exclude_schedule_id, allowed_endpoints_by_owner
+            )
             now = int(time.time())
             stale_lock_threshold = now - lock_grace_seconds
             with self.Session() as sess, sess.begin():
@@ -8420,6 +8472,7 @@ class SqliteDb(BaseDb):
                     .where(
                         table.c.enabled == True,  # noqa: E712
                         table.c.next_run_at <= now,
+                        *claim_filters,
                         or_(
                             table.c.locked_by.is_(None),
                             table.c.locked_at <= stale_lock_threshold,
@@ -8443,6 +8496,7 @@ class SqliteDb(BaseDb):
                         table.c.id == schedule["id"],
                         table.c.enabled == True,  # noqa: E712
                         table.c.next_run_at <= now,
+                        *claim_filters,
                         or_(
                             table.c.locked_by.is_(None),
                             table.c.locked_at <= stale_lock_threshold,
@@ -9036,7 +9090,9 @@ class SqliteDb(BaseDb):
                 # Build base query with filters
                 base_query = select(table)
                 if not include_revoked:
-                    base_query = base_query.where(table.c.revoked_at.is_(None))
+                    from agno.db.sql.service_accounts import _not_revoked_or_retired
+
+                    base_query = base_query.where(_not_revoked_or_retired(table))
                 if user_id is not None:
                     base_query = base_query.where(or_(table.c.user_id == user_id, table.c.user_id.is_(None)))
 
@@ -9577,14 +9633,16 @@ class SqliteDb(BaseDb):
             row = sess.execute(select(table).where(table.c.id == "company")).first()
             return dict(row._mapping) if row is not None else None
 
-    def initialize_company(self, name: str = "Company", description: Optional[str] = None) -> Dict[str, Any]:
+    def initialize_company(
+        self, name: str = "Company", description: Optional[str] = None, *, update_existing: bool = True
+    ) -> Dict[str, Any]:
         from agno.db.sql.company import initialize_company_details
 
         table = self._get_table(table_type="company", create_table_if_not_found=True)
         if table is None:
             raise RuntimeError("Company details table is unavailable after provisioning")
         with self.Session() as sess, sess.begin():
-            return initialize_company_details(sess, table, name, description)
+            return initialize_company_details(sess, table, name, description, update_existing=update_existing)
 
     def update_company(self, expected_updated_at: int, **fields: Any) -> Optional[Dict[str, Any]]:
         from agno.db.sql.company import update_company_details

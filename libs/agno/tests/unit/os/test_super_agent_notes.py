@@ -37,7 +37,7 @@ def db(tmp_path):
 def build(db, notes, company=True, isolation=True, **options):
     return AgentOS(
         db=db,
-        company=CompanyConfig(model=ScriptedModel()) if company else None,
+        goals=CompanyConfig(model=ScriptedModel()) if company else False,
         manager=OSManager(model=ScriptedModel(), notes=notes, **options.pop("manager", {})),
         user_isolation=isolation,
         telemetry=False,

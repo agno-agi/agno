@@ -109,6 +109,20 @@ def suppress_reranker() -> Iterator[None]:
         _RERANKER_SUPPRESSED.reset(token)
 
 
+# Evaluations must distinguish an outage from a successful empty search.
+raise_search_errors: ContextVar[bool] = ContextVar("agno_raise_search_errors", default=False)
+
+
+@contextmanager
+def strict_search() -> Iterator[None]:
+    """Propagate search failures for this call without changing a shared store."""
+    token = raise_search_errors.set(True)
+    try:
+        yield
+    finally:
+        raise_search_errors.reset(token)
+
+
 class VectorDb(ABC):
     """Base class for Vector Databases"""
 

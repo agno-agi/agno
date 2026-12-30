@@ -24,7 +24,7 @@ def get_company_files_router(agent_os: Any) -> APIRouter:
     )
     auth = get_authentication_dependency(agent_os.settings)
     db = agent_os._company_db
-    files = CompanyFiles(db)
+    files = CompanyFiles(db, config=agent_os.company)
 
     def path_rules(folder: str) -> str:
         """What a path inside the folder must look like. The tree's limits count the folder's own name."""

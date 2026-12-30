@@ -1,7 +1,7 @@
 from dataclasses import asdict, dataclass, field
 from enum import Enum
 from time import time
-from typing import Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from agno.media import Audio, File, Image, Video
 from agno.metrics import MessageMetrics, ToolCallMetrics
@@ -82,6 +82,15 @@ class ToolExecution:
     requires_url_action: Optional[bool] = None
     # Answered like a confirmation: confirmed=True retries the tool (accept), confirmed=False declines
     url_requests: Optional[List[Dict[str, str]]] = None
+
+    if TYPE_CHECKING:
+        # Only present on validated live executions. Keep it out of dataclass serialization.
+        _validated_output: Tuple[Optional[str], Optional[str]] = field(init=False)
+
+    @property
+    def is_paused_mid_call(self) -> bool:
+        """Paused partway through by the tool itself, such as an MCP question: continuing resumes the same call."""
+        return self.result is None and self.is_paused and bool(self.pause_source)
 
     @property
     def is_paused(self) -> bool:

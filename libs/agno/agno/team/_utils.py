@@ -153,7 +153,6 @@ def deep_copy(team: Team, *, update: Optional[Dict[str, Any]] = None) -> Team:
     try:
         new_team = team.__class__(**fields_for_new_team)
         new_team._registry_excluded = team._registry_excluded
-        new_team._message_context = team._message_context
         log_debug(f"Created new {team.__class__.__name__}")
         return new_team
     except Exception as e:
@@ -181,6 +180,10 @@ def _deep_copy_field(team: Team, field_name: str, field_value: Any) -> Any:
             else:
                 copied_members.append(member)
         return copied_members
+
+    # Context callables may hold live services. Resolved text belongs only to the run.
+    if field_name == "context":
+        return field_value
 
     # For tools, return callable factories by reference; share MCP tools but copy others
     if field_name == "tools" and field_value is not None:

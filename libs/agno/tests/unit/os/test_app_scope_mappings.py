@@ -130,3 +130,59 @@ def test_shared_map_does_not_enable_jwt_authorization(tmp_path):
         assert middleware.authorization is False
         assert middleware.scope_mappings is app.state.scope_mappings
         assert middleware.service_account_scope_mappings is app.state.scope_mappings
+
+
+def test_admin_catalog_discovers_registered_components_without_changing_grants(tmp_path):
+    from datetime import datetime, timedelta, timezone
+
+    import jwt
+
+    from agno.agent import Agent
+    from agno.os.authz import Authorization
+    from agno.registry import Registry
+    from agno.team import Team
+    from agno.workflow import Workflow
+
+    secret = "registered-scope-catalog-test-key-32-bytes"
+    registry = Registry(agents=[Agent(id="registry-agent")])
+    os = AgentOS(
+        id="catalog",
+        db=SqliteDb(db_file=str(tmp_path / "catalog.db")),
+        agents=[Agent(id="docs")],
+        teams=[Team(id="reviewers", members=[])],
+        workflows=[Workflow(id="sync-docs", steps=[])],
+        registry=registry,
+        authorization=Authorization(verification_keys=[secret], algorithm="HS256"),
+        telemetry=False,
+    )
+
+    def headers(scope):
+        claims = {
+            "sub": "operator",
+            "aud": os.id,
+            "scopes": [scope],
+            "exp": datetime.now(timezone.utc) + timedelta(minutes=5),
+        }
+        return {"Authorization": "Bearer " + jwt.encode(claims, secret, algorithm="HS256")}
+
+    app = os.get_app()
+    admin = headers("agent_os:admin")
+    with TestClient(app) as client:
+        assert client.get("/authz/scopes", headers=headers("workflows:sync-docs:run")).status_code == 403
+        response = client.get("/authz/scopes", headers=admin)
+        assert response.status_code == 200
+        items = response.json()
+        raw = [item["raw"] for item in items]
+        assert raw == sorted(set(raw))
+        for resource in ("agents:docs", "teams:reviewers", "workflows:sync-docs", "agents:registry-agent"):
+            assert {f"{resource}:read", f"{resource}:run"} <= set(raw)
+        assert {
+            "raw": "workflows:sync-docs:run",
+            "namespace": "workflows",
+            "sub_namespace": "sync-docs",
+            "permission": "run",
+        } in items
+        assert app.state.scope_mappings["POST /workflows/*/runs"] == ["workflows:run"]
+        registry.agents.extend([Agent(id="added-later"), Agent(id="*"), Agent(id="invalid:id")])
+        updated = {item["raw"] for item in client.get("/authz/scopes", headers=admin).json()}
+        assert updated - set(raw) == {"agents:added-later:read", "agents:added-later:run"}

@@ -12,6 +12,10 @@ Answer an MCP server's request for user input, mid tool call, with `elicitation_
 - `pause_agentos.py` — the same agent served by AgentOS, so each question shows as a form in the AgentOS UI.
 - `team_pause_run.py` — the same tool on a member of a team: the member's question pauses the team's run, and the team routes the answer back to it.
 - `team_pause_agentos.py` — that team served by AgentOS, so the member's questions show as forms on the team's chat in the AgentOS UI.
+- `workflow_agent.py` — the same tool on a workflow step's agent: the handler answers, and the workflow never pauses.
+- `workflow_pause_run.py` — the same tool on a workflow step's agent: each question pauses the workflow, and its `acontinue_run` routes the answer back to the step.
+- `workflow_pause_agentos.py` — that workflow served by AgentOS.
+- `workflow_team_pause_run.py` — the same tool on a member of a workflow step's team: each question pauses the workflow, and the answer is routed through the team to the member.
 - `url_mode/`: a tool that asks the user to open a link instead of filling in a form (URL elicitation).
 
 ## How it works
@@ -79,7 +83,7 @@ while response.is_paused:
 - The server's request state expires (10 minutes by default in FastMCP). A late answer fails the tool call, and the model sees the error.
 - The server must ask through `InputRequiredResult`; `ctx.elicit()` needs the open call of `protocol_mode="legacy"`, which cannot pause.
 - The client tells servers it can answer forms and links (the `elicitation` capability), so a server that checks before asking, as AgentOS's MCP server does, still asks. If `"auto"` falls back to the older protocol and the server pushes a question over the open call, it is cancelled with a warning.
-- Works for an agent's run and a team's run with `acontinue_run`, whether the tool is the team's own or a member's: a member's question is lifted to the team run, stamped with the member, and the answer is routed back to it (`team_pause_run.py`). In a workflow step, or with a question that is neither a form of strings, numbers and booleans nor a link (see `url_mode/`), the tool call returns an error instead. A team's `continue_run` (sync) refuses a call paused mid-way, as an agent's does.
+- Works for an agent's run and a team's run with `acontinue_run`, whether the tool is the team's own or a member's: a member's question is lifted to the team run, stamped with the member, and the answer is routed back to it (`team_pause_run.py`). It works for a workflow step's agent or team too: the workflow pauses with a step requirement holding the question, and its `acontinue_run` routes the answer back (`workflow_pause_run.py`, `workflow_team_pause_run.py`). Inside a Parallel step, or with a question that is neither a form of strings, numbers and booleans nor a link (see `url_mode/`), the tool call returns an error instead. A team's or a workflow's `continue_run` (sync) refuses a call paused mid-way, as an agent's does.
 - Not supported with `elicitation_handler`, `enable_tasks` or `session`.
 
 A tool can also ask the user to open a link instead of a form: see [`url_mode/`](url_mode/README.md).
@@ -87,7 +91,7 @@ A tool can also ask the user to open a link instead of a form: see [`url_mode/`]
 ## Run
 
 ```bash
-.venvs/demo/bin/python cookbook/91_tools/mcp/elicitation/agent.py
+python cookbook/91_tools/mcp/elicitation/agent.py
 ```
 
 ```bash
@@ -103,7 +107,23 @@ python cookbook/91_tools/mcp/elicitation/team_pause_run.py
 ```
 
 ```bash
+python cookbook/91_tools/mcp/elicitation/workflow_agent.py
+```
+
+```bash
+python cookbook/91_tools/mcp/elicitation/workflow_pause_run.py
+```
+
+```bash
+python cookbook/91_tools/mcp/elicitation/workflow_team_pause_run.py
+```
+
+```bash
 python cookbook/91_tools/mcp/elicitation/pause_agentos.py
+```
+
+```bash
+python cookbook/91_tools/mcp/elicitation/workflow_pause_agentos.py
 ```
 
 Then connect `http://localhost:7777` at https://os.agno.com, open Trip Agent, and ask "Plan me a trip to Lisbon."

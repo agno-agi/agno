@@ -43,6 +43,8 @@ class StreamState:
 
     skipped: bool = False
     checked_results: List[str] = field(default_factory=list)
+    # What the run's tools returned, which can hold the address of an issue or pull request the reply names
+    tool_results: List[Optional[str]] = field(default_factory=list)
     text_buffer: str = ""
     sent_text: bool = False
     # Set by the first RunContent; RunCompleted content is shown only for a run that streamed none
@@ -51,7 +53,7 @@ class StreamState:
     paused_content: str = ""
     # The run's events come from the durable queue's stream, which can lose some: RunCompleted content fills the gap
     lossy_events: bool = False
-    # Every RunContent of the reply so far, to tell what a lossy stream left out
+    # The full reply, including text recovered from RunCompleted after a gap in the stream
     streamed_content: str = ""
     # An Agent's draft before its output model answers; dropped once the final RunContent arrives
     intermediate_buffer: str = ""
@@ -110,7 +112,9 @@ class StreamState:
         return "error" if self.terminal_status == "error" else "complete"
 
     def append_content(self, text: str) -> None:
-        self.text_buffer += str(text)
+        text = str(text)
+        self.streamed_content += text
+        self.text_buffer += text
 
     def missing_content(self, final: str) -> str:
         """The part of the run's final content that the streamed text lacks; empty when the stream lost nothing."""

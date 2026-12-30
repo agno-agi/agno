@@ -102,7 +102,13 @@ async def test_async_continue_run_passes_run_id_to_message_builder(monkeypatch: 
     captured: dict = {}
 
     async def fake_aget_continue_run_messages(
-        agent, input, session=None, add_history_to_context=None, run_context=None, run_response=None
+        agent,
+        input,
+        session=None,
+        add_history_to_context=None,
+        run_context=None,
+        run_response=None,
+        context_resolution=None,
     ):
         captured["run_id"] = run_response.run_id if run_response is not None else None
         raise _StoppedAtMessageBuilder()
@@ -123,7 +129,13 @@ async def test_async_stream_continue_run_passes_run_id_to_message_builder(monkey
     captured: dict = {}
 
     async def fake_aget_continue_run_messages(
-        agent, input, session=None, add_history_to_context=None, run_context=None, run_response=None
+        agent,
+        input,
+        session=None,
+        add_history_to_context=None,
+        run_context=None,
+        run_response=None,
+        context_resolution=None,
     ):
         captured["run_id"] = run_response.run_id if run_response is not None else None
         raise _StoppedAtMessageBuilder()

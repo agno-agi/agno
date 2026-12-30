@@ -1666,7 +1666,7 @@ def super_agent_prompt(tmp_path, company=True, notes=True, **manager_options):
     if notes:
         manager_options["notes"] = FileSystem(files, namespace="shared-notes")
     manager = OSManager(model=ScriptedModel(), **manager_options)
-    agent_os, db = deployment(tmp_path, manager=manager, **({"company": CompanyConfig()} if company else {}))
+    agent_os, db = deployment(tmp_path, manager=manager, goals=CompanyConfig() if company else False)
     try:
         return " ".join("\n".join(agent_os.manager.instructions()).split())
     finally:

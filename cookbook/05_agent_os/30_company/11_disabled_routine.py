@@ -8,9 +8,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
-from agno.company import Goal, Routine
 from agno.db.sqlite import SqliteDb
-from agno.os import AgentOS, CompanyConfig
+from agno.goals import Goal, Routine
+from agno.os import AgentOS
 from fastapi.testclient import TestClient
 
 if __name__ == "__main__":
@@ -34,7 +34,7 @@ if __name__ == "__main__":
         agent_os = AgentOS(
             db=db,
             agents=[reviewer],
-            company=CompanyConfig(goals=[goal]),
+            goals=[goal],
             telemetry=False,
         )
         with TestClient(agent_os.get_app()) as client:
