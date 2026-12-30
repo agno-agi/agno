@@ -946,13 +946,9 @@ class Parallel:
                 # Signal completion for this step
                 await event_queue.put(("complete", idx, step_outputs, step_session_state))
                 return idx, step_outputs, step_session_state
-            except RunCancelledException:
-                raise
-            except UnresolvableCallableError as unresolved:
-                # A placeholder for an unresolved reference can never succeed,
-                # and raising here would leave the consumer awaiting a
-                # completion that never comes: signal it through the queue.
-                await event_queue.put(("unresolvable", idx, unresolved))
+            except (RunCancelledException, UnresolvableCallableError) as exc:
+                # Raising in the worker would leave the consumer waiting for this step's completion.
+                await event_queue.put(("abort", idx, exc))
                 return idx, [], step_session_state
             except Exception as e:
                 parallel_step_name = getattr(step, "name", f"step_{idx}")
@@ -995,12 +991,13 @@ class Parallel:
                     step_name = getattr(self.steps[step_idx], "name", f"step_{step_idx}")
                     log_debug(f"Parallel step {step_name} async streaming completed")
 
-                elif message_type == "unresolvable":
-                    for task in tasks:
-                        task.cancel()
+                elif message_type == "abort":
                     raise data[0]
 
-            except UnresolvableCallableError:
+            except (RunCancelledException, UnresolvableCallableError, asyncio.CancelledError, GeneratorExit):
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
                 raise
             except Exception:
                 logger.exception("Error processing parallel step events")
