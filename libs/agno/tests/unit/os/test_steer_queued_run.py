@@ -16,7 +16,8 @@ from agno.job_queue.config import QueueConfig
 from agno.job_queue.store import InMemoryQueueStore
 from agno.os import AgentOS
 from agno.os import steering as os_steering
-from agno.os.job_queue import QueueWorker, aaccept_queued_run
+from agno.os.job_queue import QueueWorker, aaccept_queued_run, queue_scope
+from agno.os.utils import stamp_component_version
 from agno.run import RunStatus
 from agno.run import steer as steer_module
 from agno.run.base import CancellationStage
@@ -69,7 +70,7 @@ class _Queue:
         self.store = InMemoryQueueStore()
         self.worker = QueueWorker(
             store=self.store,
-            resolve_component=lambda ctype, cid: self.component if cid == "component-1" else None,
+            resolve_component=lambda ctype, cid, scope=None: self.component if cid == "component-1" else None,
             config=QueueConfig(durable=True, poll_interval=0.02, timeout_seconds=None, retry_delay_seconds=0),
             worker_id="w",
         )
@@ -833,6 +834,58 @@ async def test_a_queued_run_that_carries_more_than_text_is_not_sent(manager, que
     response = await queue.steer(queued_run_id=QUEUED)
 
     assert response.status_code == 422
+    assert "steered_into" not in (await queue.ticket(QUEUED))["payload"]
+    assert manager.get_pending_steers(RUNNING) == []
+
+
+def _pinned(version: int, **kwargs: Any) -> Dict[str, Any]:
+    """The payload the run route queues for a run with an explicit component version."""
+    stamp_component_version(kwargs, version)
+    return {"kwargs": kwargs, "scope": queue_scope(None, version, pinned=version)}
+
+
+@pytest.mark.parametrize("component_type", ["agent", "team"])
+@pytest.mark.parametrize(
+    "running", [_pinned(1), {"scope": queue_scope(None, 1)}], ids=["pinned", "unpinned on the same version"]
+)
+@pytest.mark.asyncio
+async def test_a_queued_run_pinned_to_the_version_that_executes_is_sent(
+    component_type: str, manager, running: Dict[str, Any]
+):
+    queue = _Queue(component_type)
+    await queue.accept(RUNNING, **running)
+    await queue.accept(QUEUED, MESSAGE, **_pinned(1))
+    responses = queue.steer_from_the_tool(queued_run_id=QUEUED)
+
+    assert await queue.run_next() == RUNNING
+    assert await queue.run_next() == QUEUED
+
+    assert [r.status_code for r in responses] == [202]
+    assert [m.content for m in _steer_messages(await queue.run(RUNNING))] == [MESSAGE]
+    assert (await queue.ticket(QUEUED))["status"] == "cancelled"
+
+
+@pytest.mark.parametrize(
+    "running, queued",
+    [
+        (_pinned(2), _pinned(1)),
+        ({"scope": queue_scope(None, 2)}, _pinned(1)),
+        ({}, _pinned(1)),
+        (_pinned(1), _pinned(1, session_state={"plan": "pro"})),
+        (_pinned(1), _pinned(1, metadata={"ticket": "T-1"})),
+    ],
+    ids=["another version", "unpinned on another version", "unknown version", "run settings", "own metadata"],
+)
+@pytest.mark.asyncio
+async def test_a_pinned_queued_run_the_running_run_cannot_stand_in_for_is_not_sent(
+    manager, running: Dict[str, Any], queued: Dict[str, Any]
+):
+    queue = _Queue()
+    await queue.accept(RUNNING, **running)
+    await queue.accept(QUEUED, MESSAGE, **queued)
+    assert (await queue.claim())["id"] == RUNNING  # type: ignore[index]
+
+    assert (await queue.steer(queued_run_id=QUEUED)).status_code == 422
     assert "steered_into" not in (await queue.ticket(QUEUED))["payload"]
     assert manager.get_pending_steers(RUNNING) == []
 
