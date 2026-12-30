@@ -893,11 +893,11 @@ def test_processed_company_tools_preserve_gemini_nullability(tmp_path, use_async
                     "INTEGER"
                     if argument in ("limit", "page", "days", "offset", "content_offset", "max_chars")
                     else "ARRAY"
-                    if argument in ("sources", "routines", "skills", "add", "remove")
+                    if argument in ("sources", "routines", "skills", "add", "remove", "evidence_links")
                     # A decision's context is text; a Task's context is a list of references.
                     or (argument == "context" and name != "log_company_decision")
                     else "BOOLEAN"
-                    if argument in ("enabled", "leave_auto_accept_off")
+                    if argument in ("enabled", "leave_auto_accept_off", "acknowledged", "all_findings")
                     else "STRING"
                 )
                 assert schema.type == ("OBJECT" if argument == "config" else expected_type), (name, argument)

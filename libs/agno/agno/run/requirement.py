@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from agno.models.response import ToolExecution, UserFeedbackQuestion, UserInputField
 
-PauseType = Literal["confirmation", "user_input", "user_feedback", "external_execution"]
+PauseType = Literal["confirmation", "user_input", "user_feedback", "external_execution", "url_action"]
 
 
 @dataclass
@@ -95,9 +95,11 @@ class RunRequirement:
 
     @property
     def _is_open_mid_call_question(self) -> bool:
-        """An unanswered question a tool asked mid-call, such as an MCP server's form."""
+        """An unanswered question a tool asked mid-call, such as an MCP server's form or link."""
         tool = self.tool_execution
-        return bool(tool and tool.pause_source and tool.requires_user_input and self.needs_user_input)
+        if not tool or not tool.pause_source:
+            return False
+        return bool((tool.requires_user_input and self.needs_user_input) or self.needs_url_action)
 
     @property
     def needs_external_execution(self) -> bool:
@@ -109,6 +111,14 @@ class RunRequirement:
         return self.tool_execution.external_execution_required or False
 
     @property
+    def needs_url_action(self) -> bool:
+        """True while the user has not answered a request to open links (MCP URL elicitation)."""
+        if not self.tool_execution or not self.tool_execution.requires_url_action:
+            return False
+        # Answered with confirm() (continue) or reject() (decline)
+        return self.tool_execution.confirmed is None
+
+    @property
     def external_execution_silent(self) -> bool:
         """Return True if this is a silent external execution (no verbose messages)."""
         return bool(
@@ -116,6 +126,11 @@ class RunRequirement:
         )
 
     def confirm(self):
+        if self.needs_url_action:
+            # Done with the links: the tool retries, and its server decides if the step is complete
+            self.confirmation = True
+            self.tool_execution.confirmed = True  # type: ignore[union-attr]
+            return
         if not self.needs_confirmation:
             raise ValueError("This requirement does not require confirmation")
         self.confirmation = True
@@ -201,6 +216,7 @@ class RunRequirement:
             and not self.needs_user_input
             and not self.needs_user_feedback
             and not self.needs_external_execution
+            and not self.needs_url_action
         )
 
     @property
@@ -213,6 +229,8 @@ class RunRequirement:
             return "user_feedback"
         if getattr(tool, "external_execution_required", False):
             return "external_execution"
+        if getattr(tool, "requires_url_action", False):
+            return "url_action"
         if getattr(tool, "requires_user_input", False):
             return "user_input"
         return "confirmation"

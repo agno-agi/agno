@@ -297,7 +297,7 @@ async def test_connected_client_keeps_its_own_sessions_and_runs(db, monkeypatch)
 
     continued: Dict[str, Any] = {}
 
-    async def continue_paused_run(component, *, run_id, session_id, user_id=None, requirements=None):
+    async def continue_paused_run(component, *, run_id, session_id, user_id=None, requirements=None, **claim):
         continued.update(run_id=run_id, session_id=session_id, user_id=user_id)
         return RunOutput(run_id=run_id, session_id=session_id, agent_id=_AGENT_ID, content="continued")
 

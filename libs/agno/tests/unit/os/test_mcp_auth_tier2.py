@@ -28,6 +28,7 @@ from uuid import uuid4  # noqa: E402
 import httpx  # noqa: E402
 from fastapi import FastAPI  # noqa: E402
 from fastmcp.server.auth import RemoteAuthProvider  # noqa: E402
+from starlette.routing import compile_path  # noqa: E402
 from fastmcp.server.auth.providers.jwt import StaticTokenVerifier  # noqa: E402
 from pydantic import AnyHttpUrl  # noqa: E402
 from starlette.middleware import Middleware  # noqa: E402
@@ -249,15 +250,22 @@ async def test_tier2_required_scopes_do_not_block_pat(tmp_path):
     assert response.status_code == 200
 
 
+# Starlette before 1.11.1 ends a route pattern with `$`, which also matches before one trailing newline.
+_ROUTER_MATCHES_TRAILING_NEWLINE = compile_path("/x")[0].match("/x\n") is not None
+
+
 @pytest.mark.parametrize("path", ["/mcp", "/mcp/", "/mcp%0A", "/mcp%0A/"])
 async def test_tier2_authorize_gate_reads_the_path_as_the_router_does(path):
-    """The router also sends ``/mcp`` followed by one newline to the MCP endpoint, so the gate decides for it too."""
+    """Where the router sends ``/mcp`` followed by one newline to the MCP endpoint, the gate decides for it too."""
     headers = {**_MCP_HEADERS, "Authorization": f"Bearer {_EXTERNAL_TOKEN}"}
     async with _http_client(_os(_tier2_provider(), authorize=lambda user_id: False)) as client:
         refused = await client.post(path, json=_MCP_INIT_BODY, headers=headers)
     async with _http_client(_os(_tier2_provider(), authorize=lambda user_id: True)) as client:
         allowed = await client.post(path, json=_MCP_INIT_BODY, headers=headers)
 
+    if "%0A" in path and not _ROUTER_MATCHES_TRAILING_NEWLINE:
+        assert refused.status_code == allowed.status_code == 404
+        return
     assert refused.status_code == 401
     assert refused.json() == {"error": "unauthorized", "detail": "Not authorized for the MCP server."}
     assert allowed.status_code == 200

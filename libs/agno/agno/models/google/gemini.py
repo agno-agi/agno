@@ -21,6 +21,7 @@ from agno.models.google.utils import MALFORMED_FUNCTION_CALL_GUIDANCE, GeminiFin
 from agno.models.message import Citations, Message, UrlCitation
 from agno.models.response import ModelResponse
 from agno.run.agent import RunOutput
+from agno.tools._mocks import active_mocks
 from agno.tools.function import Function
 from agno.utils.gemini import (
     format_function_definitions,
@@ -266,6 +267,14 @@ class Gemini(Model):
         return cleaned_dict
 
     @staticmethod
+    def _format_api_error(e: Exception) -> str:
+        """The provider's message. The async client answers with aiohttp, whose ``text`` is a method, not the body."""
+        text = getattr(getattr(e, "response", None), "text", None)
+        if isinstance(text, str) and text.strip():
+            return text
+        return str(e)
+
+    @staticmethod
     def _format_unexpected_error_message(error: Exception) -> str:
         """Return a loggable message for a generic provider exception.
 
@@ -422,6 +431,10 @@ class Gemini(Model):
 
         # Set tools in config
         if builtin_tools:
+            # Built-in tools are run by Google, not the Agent
+            mocks = active_mocks.get()
+            if mocks is not None:
+                mocks.reject("Provider-hosted tools cannot be intercepted in mocked evaluations")
             if tools:
                 log_info("Built-in tools enabled. External tools will be disabled.")
             config["tools"] = builtin_tools
@@ -598,13 +611,8 @@ class Gemini(Model):
             return model_response
 
         except (ClientError, ServerError) as e:
-            log_error(f"Error from Gemini API: {str(e)}")
-            error_message = str(e)
-            if hasattr(e, "response"):
-                if hasattr(e.response, "text"):
-                    error_message = e.response.text
-                else:
-                    error_message = str(e.response)
+            error_message = self._format_api_error(e)
+            log_error(f"Error from Gemini API: {error_message}")
             raise ModelProviderError(
                 message=error_message,
                 status_code=e.code if hasattr(e, "code") and e.code is not None else 502,
@@ -653,13 +661,8 @@ class Gemini(Model):
             assistant_message.metrics.stop_timer()
 
         except (ClientError, ServerError) as e:
-            log_error(f"Error from Gemini API: {str(e)}")
-            error_message = str(e)
-            if hasattr(e, "response"):
-                if hasattr(e.response, "text"):
-                    error_message = e.response.text
-                else:
-                    error_message = str(e.response)
+            error_message = self._format_api_error(e)
+            log_error(f"Error from Gemini API: {error_message}")
             raise ModelProviderError(
                 message=error_message,
                 status_code=e.code if hasattr(e, "code") and e.code is not None else 502,
@@ -713,13 +716,8 @@ class Gemini(Model):
             return model_response
 
         except (ClientError, ServerError) as e:
-            log_error(f"Error from Gemini API: {str(e)}")
-            error_message = str(e)
-            if hasattr(e, "response"):
-                if hasattr(e.response, "text"):
-                    error_message = e.response.text
-                else:
-                    error_message = str(e.response)
+            error_message = self._format_api_error(e)
+            log_error(f"Error from Gemini API: {error_message}")
             raise ModelProviderError(
                 message=error_message,
                 status_code=e.code if hasattr(e, "code") and e.code is not None else 502,
@@ -771,13 +769,8 @@ class Gemini(Model):
             assistant_message.metrics.stop_timer()
 
         except (ClientError, ServerError) as e:
-            log_error(f"Error from Gemini API: {str(e)}")
-            error_message = str(e)
-            if hasattr(e, "response"):
-                if hasattr(e.response, "text"):
-                    error_message = e.response.text
-                else:
-                    error_message = str(e.response)
+            error_message = self._format_api_error(e)
+            log_error(f"Error from Gemini API: {error_message}")
             raise ModelProviderError(
                 message=error_message,
                 status_code=e.code if hasattr(e, "code") and e.code is not None else 502,
@@ -943,10 +936,17 @@ class Gemini(Model):
             final_message = Content(role=role, parts=message_parts)
             formatted_messages.append(final_message)
 
-        # Merge consecutive messages with the same role (Gemini API rejects consecutive same-role messages)
+        # Merge consecutive messages with the same role (Gemini API rejects consecutive same-role messages).
+        # Function responses are only merged with other function responses (e.g. parallel tool calls):
+        # a function response turn must not carry fresh user input, so a user message that follows
+        # a tool result (e.g. after stop_after_tool_call) is kept as its own turn.
         merged: List[Content] = []
         for msg in formatted_messages:
-            if merged and merged[-1].role == msg.role:
+            if (
+                merged
+                and merged[-1].role == msg.role
+                and self._has_function_response(merged[-1]) == self._has_function_response(msg)
+            ):
                 merged[-1].parts.extend(msg.parts)
             else:
                 merged.append(msg)
@@ -956,6 +956,10 @@ class Gemini(Model):
             merged.append(Content(role="user", parts=[Part.from_text(text="continue")]))
 
         return merged, system_message
+
+    @staticmethod
+    def _has_function_response(content: Content) -> bool:
+        return any(part.function_response is not None for part in content.parts or [])
 
     def _to_function_response_part(self, part: Part) -> Optional[FunctionResponsePart]:
         if not self._supports_multimodal_function_responses():

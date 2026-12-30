@@ -177,7 +177,7 @@ class System:
 
     async def block(self, run_context):
         """The run lines Super Agent is sent with this run."""
-        return "\n".join(lines_of(await self.os.manager._message_context.aread(run_context)))
+        return "\n".join(lines_of(await self.os.manager.context.__acall__(run_context)))
 
 
 @pytest.fixture(autouse=True)

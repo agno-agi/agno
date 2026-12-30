@@ -1,5 +1,6 @@
 import re
 from dataclasses import dataclass, field
+from enum import Enum
 from typing import Any, Dict, List, Optional
 
 from agno.utils.dttm import now_epoch_s, to_epoch_s
@@ -62,6 +63,19 @@ def validate_service_account_update(updates: Dict[str, Any]) -> None:
         )
     if updates.get("revoked_at", ...) is None:
         raise ValueError("revocation is one-way: revoked_at cannot be reset to None")
+
+
+class ServiceAccountType(str, Enum):
+    """How a service account is managed, independent of its lifecycle state."""
+
+    API = "api"
+    DECLARED = "declared"
+    SCHEDULER = "scheduler"
+
+    @property
+    def managed_by(self) -> str:
+        """Keep the existing managed_by spelling for declared accounts."""
+        return "deployment" if self is ServiceAccountType.DECLARED else self.value
 
 
 @dataclass

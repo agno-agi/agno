@@ -186,7 +186,7 @@ class System:
             manager=OSManager(model=self.model, access_docs=False, proactive=setting),
             scheduler=scheduler,
             telemetry=False,
-            **({"company": CompanyConfig()} if company else {}),
+            goals=CompanyConfig() if company else False,
             **settings,
         )
         self.app = self.os.get_app()
@@ -391,7 +391,7 @@ def test_a_check_says_exactly_what_it_still_lacks(tmp_path, monkeypatch):
     assert proactive._missing(System(tmp_path / "off", setting=False).os) is None
     lacks = {
         "no-scheduler": (dict(scheduler=False), "the scheduler is off. Set AgentOS(scheduler=True)."),
-        "no-company": (dict(company=False), "Company is off. Set AgentOS(company=...)."),
+        "no-company": (dict(company=False), "Goals are off. Set AgentOS(goals=GoalsConfig())."),
         "no-slack": (dict(slack=False), "no Slack interface serves Super Agent. Attach Slack(team=agent_os.manager)."),
     }
     for name, (settings, said) in lacks.items():
@@ -521,6 +521,43 @@ def test_startup_says_a_channel_slack_cannot_find_and_agentos_still_starts(tmp_p
     ]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("setting", ["upgraded", "fresh", "paused", "off"])
+async def test_startup_warns_only_when_active_checks_skip_findings(tmp_path, monkeypatch, setting):
+    from agno.os.authz import SCHEDULER
+
+    warned = []
+    monkeypatch.setattr(proactive, "log_warning", warned.append)
+    auth = Authorization(verification_keys=[TOKEN_SECRET], algorithm="HS256")
+    system = System(tmp_path, setting=setting != "off", authorization=auth)
+    try:
+        if setting != "fresh":
+            # An earlier installation and an admin removing these grants leave the same stored role.
+            await auth._aprovision_service_accounts(system.os._service_account_db)
+            await auth.aset_role_scopes(
+                "scheduler", [scope for scope in SCHEDULER if not scope.startswith("findings:")]
+            )
+        if setting == "paused":
+            await proactive._ensure_proactive_schedule(system.os)
+            system.db.update_schedule(PROACTIVE_SCHEDULE_ID, enabled=False)
+            warned.clear()
+        async with system.app.router.lifespan_context(system.app):
+            scopes = await auth.aget_role_scopes("scheduler")
+            finding_scopes = {scope for scope in scopes if scope.startswith("findings:")}
+            if setting == "fresh":
+                assert finding_scopes == {"findings:read", "findings:write"}
+            else:
+                assert not finding_scopes
+            if setting == "upgraded":
+                assert system.db.get_schedule(PROACTIVE_SCHEDULE_ID)["enabled"]
+                assert len(warned) == 1
+                assert "grant findings:read to the 'scheduler' role" in warned[0]
+            else:
+                assert not warned
+    finally:
+        system.close()
+
+
 def test_super_agent_is_told_nothing_about_proactive_posts_while_they_are_off(tmp_path):
     off = System(tmp_path, setting=False)
     assert "Proactive posts:" not in instructions(off)
@@ -573,7 +610,8 @@ def test_the_schedule_executor_runs_the_check_in_this_process(system, monkeypatc
 
     ran = []
 
-    async def check(agent_os, schedule):
+    async def check(agent_os, schedule, *, include_findings):
+        assert include_findings
         ran.append((agent_os, schedule.id))
         return {"status": "success"}
 
@@ -787,6 +825,22 @@ def test_a_check_raises_one_decision_and_says_the_one_reply_that_acts_on_it(syst
     assert "   One reply can: start it, which accepts the proposed Task and starts the work." in run["sent"]
     assert "Would a decision today unblock work" in run["system"] and "you have no tools" in run["system"]
     assert system.db.get_task(task["id"])["status"] == "backlog"
+
+
+def test_proposal_keeps_related_pr_when_the_summary_omits_it(system):
+    task = system.propose()
+    link = "https://github.com/example/site/pull/42"
+    system.put(task["id"], brief=f"Check the earlier fix in {link} before starting.")
+    system.check(item=1, message="Should I investigate?")
+    assert f"Related · [example/site#42]({link})" in system.slack.posts[0]["markdown_text"]
+
+
+def test_proposal_keeps_the_issue_when_the_summary_omits_it(system):
+    task = system.propose()
+    link = "https://github.com/example/site/issues/52"
+    system.put(task["id"], brief=f"Investigate {link}.")
+    system.check(item=1, message="Should I investigate?")
+    assert f"[example/site#52]({link})" in system.slack.posts[0]["markdown_text"]
 
 
 def test_the_settings_own_instructions_are_part_of_what_a_check_is_asked(system):
@@ -1686,7 +1740,7 @@ def test_untagged_followup_under_a_task_result_uses_the_attempt_that_just_finish
     run.assert_awaited_once()
     event = run.await_args.args[0]
     assert "Updated the patch." in event.thread_context[-1]["text"]
-    told = _slack_dependencies(event)[PROACTIVE_THREAD_DEPENDENCY]
+    told = _slack_dependencies(event, ctx)[PROACTIVE_THREAD_DEPENDENCY]
     assert told["item id"] == task["id"] and told["act on version"] == {"attempt": 2}
     assert told["requested action"].startswith("Review the result")
 
@@ -2611,3 +2665,302 @@ def test_a_models_own_searches_servers_and_stores_are_left_out_of_the_check(sett
     assert bare is not model and all(getattr(bare, name) == value for name, value in left.items())
     assert not any(getattr(bare, name, None) for name in proactive._HOSTED_FIELDS)
     assert all(getattr(model, name) == value for name, value in settings.items())
+
+
+def pilot_finding(system, reporter="routine"):
+    from tests.unit.os.routers.test_company_findings import PILOT
+
+    links = PILOT["evidence_links"]
+    for name in ("sales", "engineering"):
+        system.db.create_source(dict(id=name, goal_id=GOAL, reference="#" + name, type="slack", created_at=1))
+    origin = (
+        {"routine_id": "watch", "schedule_run_id": "tick"} if reporter == "routine" else {f"{reporter}_id": "watch"}
+    )
+    row, _ = system.db.create_finding(
+        dict(
+            id="pilot",
+            goal_id=GOAL,
+            **origin,
+            run_id="run",
+            created_at=1,
+            evidence=[
+                dict(source_id=name, link=link, content_hash="abc")
+                for name, link in zip(("sales", "engineering"), links)
+            ],
+            **{k: v for k, v in PILOT.items() if k != "evidence_links"},
+        )
+    )
+    return row
+
+
+@pytest.mark.parametrize("reporter", ["routine", "agent", "team"])
+def test_finding_post_preserves_evidence_without_asking_for_approval(system, tmp_path, reporter):
+    from fastapi.testclient import TestClient
+
+    row = pilot_finding(system, reporter)
+    client = TestClient(system.app)
+    counts = "/company/attention/counts?kind=finding"
+    assert client.get(counts).json()["total_count"] == 1
+    result = system.check(item=1, message="Start work now?")
+    assert tally(result, waiting=1, new=1, posted=1, model_runs=1)
+    (post,) = system.slack.posts
+    assert post["channel"] == CHANNEL_ID and not post["unfurl_links"]
+    assert "Start work" not in post["text"] and "start it" not in post["text"]
+    for field in ("title", "finding", "why_it_matters", "recommendation", "uncertainty"):
+        assert row[field] in post["text"]
+    assert all(item["link"] in post["text"] for item in row["evidence"])
+    ts = system.slack.messages[0]["ts"]
+    assert client.get(counts).json()["total_count"] == 0
+    saved = client.get("/company/findings/pilot").json()
+    assert saved["delivery"]["message_ts"] == ts and saved["delivery"]["channel_id"] == CHANNEL_ID
+    assert saved["acknowledged_at"] is None
+    assert saved[f"{reporter}_id"] == "watch"
+    reply = system.thread(ts)
+    assert reply["item"] == "Finding" and reply["goal id"] == GOAL and reply["item id"] == "pilot"
+    assert "acknowledge_goal_findings" in reply["to act"] and "finding_id" in reply["to act"]
+    assert "requested action" not in reply and reply["original post"] == post["text"]
+    assert system.thread(ts, "another-channel") is None
+    assert not system.db.get_tasks()[0]
+    system.age(91)
+    restarted = system.restart(tmp_path)
+    try:
+        assert tally(restarted.check(), waiting=0, model_runs=0, posted=0)
+        assert not restarted.receipts()
+        assert restarted.db.get_finding("pilot") == saved
+    finally:
+        restarted.close()
+
+
+def test_company_wide_finding_without_a_goal_stays_in_attention(system):
+    system.db.create_finding(dict(id="company", finding="Customers need CSV exports.", created_at=1))
+    assert tally(system.check())
+    assert not system.slack.posts
+    assert system.db.get_findings(company_only=True, pending_only=True)[1] == 1
+
+
+def test_finding_title_stays_out_of_schedule_history(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from agno.company.routines import _CompanyScheduleExecutor
+
+    auth = Authorization(verification_keys=[TOKEN_SECRET], algorithm="HS256")
+    system = System(tmp_path, authorization=auth)
+    try:
+        asyncio.run(auth._aprovision_service_accounts(system.os._service_account_db))
+        row = pilot_finding(system)
+        executor = _CompanyScheduleExecutor(
+            system.os, system.app, base_url="http://agentos", internal_service_token="t"
+        )
+        system.model.plans.append(json.dumps({"item": 1, "message": row["title"]}))
+        run = asyncio.run(executor.execute(ensure(system), system.db, release_schedule=False))
+        assert run["output"]["posted"] == 1 and row["title"] in system.slack.posts[0]["text"]
+        client = TestClient(system.app)
+        reader = headers(["schedules:read"], user="sam")
+        assert client.get("/company/findings/pilot", headers=reader).status_code == 403
+        history = f"/schedules/{PROACTIVE_SCHEDULE_ID}/runs"
+        for path in (history, f"{history}/{run['id']}"):
+            response = client.get(path, headers=reader)
+            assert response.status_code == 200 and run["id"] in response.text
+            assert row["title"] not in response.text
+    finally:
+        system.close()
+
+
+@pytest.mark.parametrize("change", ["acknowledge", "acknowledge_all", "archive"])
+def test_finding_settled_while_choosing_stays_quiet(system, change):
+    pilot_finding(system)
+    system.model.meanwhile = {
+        "acknowledge": lambda: system.db.acknowledge_finding("pilot", "Sam"),
+        "acknowledge_all": lambda: system.db.acknowledge_goal_findings(GOAL, "Sam"),
+        "archive": lambda: system.db.delete_goal(GOAL),
+    }[change]
+    assert system.check(item=1, message="pilot")["output"]["dropped"] == 1
+    assert not system.slack.posts
+
+
+def test_refusal_leaves_a_finding_pending_and_retries_once(system):
+    pilot_finding(system)
+    system.slack.refuses["chat.postMessage"] = slack_refusal("not_in_channel")
+    assert system.check(item=1, message="pilot")["status"] == "failed"
+    assert system.db.get_findings(pending_only=True)[1] == 1
+    system.slack.refuses.clear()
+    assert system.check()["output"]["posted"] == 1
+    assert system.db.get_findings(pending_only=True)[1] == 0
+    assert len(system.slack.posts) == 1
+
+
+@pytest.mark.parametrize("days", [0, 1, 3])
+def test_lost_finding_confirmation_is_recovered_without_sending_again(system, days):
+    pilot_finding(system)
+    system.slack.fails_after_taking = TimeoutError()
+    assert system.check(item=1, message="pilot")["status"] == "failed"
+    assert system.db.get_findings(pending_only=True)[1] == 1
+    system.slack.fails_after_taking = None
+    system.age(days)
+    assert system.check()["output"]["posted"] == 0
+    assert system.db.get_findings(pending_only=True)[1] == 0
+    assert len(system.slack.posts) == 1
+
+
+def test_late_search_for_an_unconfirmed_finding_stops_without_resending(system):
+    pilot_finding(system)
+    system.slack.refuses["chat.postMessage"] = TimeoutError()
+    assert system.check(item=1, message="pilot")["status"] == "failed"
+    system.slack.refuses.clear()
+    system.age(2)
+    for _ in range(2):
+        assert system.check()["output"]["posted"] == 0
+    assert system.slack.calls.count("conversations.history") == 1
+    assert system.slack.calls.count("chat.postMessage") == 1
+    assert system.db.get_findings(pending_only=True)[1] == 1
+
+
+@pytest.mark.parametrize("interruption", ["ratelimited", "timeout", "page_budget", "after_miss"])
+def test_interrupted_late_finding_search_resumes(system, interruption):
+    pilot_finding(system)
+    system.slack.fails_after_taking = TimeoutError()
+    assert system.check(item=1, message="pilot")["status"] == "failed"
+    system.slack.fails_after_taking = None
+    if interruption == "after_miss":
+        # Slack did not show the post on the first pass. The next pass fails just before the cutoff.
+        late = system.slack.messages.pop()
+        assert tally(system.check(), waiting=1)
+        system.slack.messages.append(late)
+    else:
+        system.age(2)
+    if interruption == "page_budget":
+        system.slack.pages_before = proactive._HISTORY_PAGES
+    else:
+        system.slack.refuses["conversations.history"] = (
+            slack_refusal("ratelimited") if interruption == "ratelimited" else TimeoutError()
+        )
+    assert system.check()["output"]["posted"] == 0
+    assert system.db.get_findings(pending_only=True)[1] == 1
+    system.slack.refuses.clear()
+    system.age(3)
+    assert tally(system.check())
+    if interruption == "page_budget":
+        assert system.slack.cursors[-1] == str(proactive._HISTORY_PAGES)
+    assert system.db.get_finding("pilot")["delivery"]["message_ts"] == system.slack.messages[0]["ts"]
+    assert len(system.slack.posts) == 1
+
+
+def test_verified_finding_reply_clears_attention_after_history_search_stops(system):
+    pilot_finding(system)
+    system.slack.fails_after_taking = TimeoutError()
+    assert system.check(item=1, message="pilot")["status"] == "failed"
+    system.slack.fails_after_taking = None
+    system.age(2)
+    late = system.slack.messages.pop()
+    assert tally(system.check(), waiting=1)
+    system.slack.messages.append(late)
+    ts = late["ts"]
+    assert system.thread(ts, "another-channel") is None
+    assert system.thread(f"{int(time.time())}.000000") is None
+    assert system.db.get_findings(pending_only=True)[1] == 1
+    assert system.thread(ts)["item id"] == "pilot"
+    saved = system.db.get_finding("pilot")
+    assert saved["delivery"]["message_ts"] == ts and saved["delivery"]["channel_id"] == CHANNEL_ID
+    assert saved["acknowledged_at"] is None and system.db.get_findings(pending_only=True)[1] == 0
+    assert tally(system.check())
+    assert system.receipts()[0]["state"] == "posted"
+    assert system.slack.calls.count("conversations.history") == 1 and len(system.slack.posts) == 1
+    assert system.thread(ts)["item id"] == "pilot" and system.db.get_finding("pilot") == saved
+
+
+@pytest.mark.asyncio
+async def test_scheduler_needs_live_findings_access_for_discovery_and_retry(tmp_path, monkeypatch):
+    from agno.company.routines import _CompanyScheduleExecutor
+    from agno.os.authz import Role
+
+    auth = Authorization(
+        roles=[Role("owner", scopes=["agent_os:admin"])], verification_keys=[TOKEN_SECRET], algorithm="HS256"
+    )
+    system = System(tmp_path, authorization=auth)
+    try:
+        await auth._aprovision_service_accounts(system.os._service_account_db)
+        defaults = await auth.aget_role_scopes("scheduler")
+        decisions_only = [scope for scope in defaults if not scope.startswith("findings:")]
+        executor = _CompanyScheduleExecutor(
+            system.os, system.app, base_url="http://agentos", internal_service_token="t"
+        )
+        schedule = Schedule.from_dict(await proactive._ensure_proactive_schedule(system.os))
+        row = pilot_finding(system)
+
+        async def check(message=None):
+            if message:
+                system.model.plans.append(json.dumps({"item": 1, "message": message}))
+            return await executor._call_endpoint(schedule)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(system.db, "get_findings", Mock(side_effect=AssertionError("read without permission")))
+            await auth.aset_role_scopes("scheduler", decisions_only)
+            assert tally(await check(), waiting=0, model_runs=0)
+
+        await auth.aset_role_scopes("scheduler", defaults)
+        system.slack.refuses["chat.postMessage"] = slack_refusal("not_in_channel")
+        assert (await check("pilot"))["status"] == "failed"
+        system.slack.refuses.clear()
+
+        # Losing access also suspends delivery of a previously refused post.
+        await auth.aset_role_scopes("scheduler", decisions_only)
+        system.propose()
+        with monkeypatch.context() as patch:
+            patch.setattr(system.db, "get_finding", Mock(side_effect=AssertionError("retry without permission")))
+            assert tally(await check(FOUND), waiting=1, new=1, posted=1, model_runs=1)
+        assert row["title"] not in system.model.runs[-1]["sent"]
+        assert REPLY_LINE in system.slack.posts[0]["markdown_text"]
+        assert system.db.get_finding(row["id"])["delivery"] is None
+
+        # Sharing and recording Slack delivery only require read access.
+        await auth.aset_role_scopes("scheduler", [*decisions_only, "findings:read"])
+        assert tally(await check(), waiting=2, posted=1, model_runs=0)
+        assert row["title"] in system.slack.posts[1]["text"]
+        assert system.db.get_finding(row["id"])["delivery"] is not None
+    finally:
+        system.close()
+
+
+def test_a_finding_shares_the_limit_with_decisions_and_can_be_left_in_attention(system):
+    pilot_finding(system)
+    system.propose()
+    assert system.check(item=2, message=FOUND)["output"]["posted"] == 1
+    assert REPLY_LINE in system.slack.posts[0]["markdown_text"]
+    assert system.db.get_findings(pending_only=True)[1] == 1
+    assert system.check()["output"]["model_runs"] == 0
+
+
+def test_finding_cannot_mention_people_or_post_local_paths(system):
+    row = pilot_finding(system)
+    row.update(finding="<!channel> @here <@U123> <https://bad|hey> & more")
+    row["evidence"] += [
+        {"link": value} for value in ("file:///Users/person/foo", "https://bad|<!here>", "https://a:b@work")
+    ]
+    text = proactive._finding_text(proactive._finding(row, {"name": "Pilot"}))
+    assert all(word not in text for word in ("<!", "@here", "<@", "<https://bad", "/Users", "a:b"))
+    assert "Full evidence on the Goal" in text
+
+
+def test_interrupted_delivery_write_finishes_before_a_second_post(system, monkeypatch):
+    pilot_finding(system)
+    with monkeypatch.context() as patch:
+        patch.setattr(system.db, "record_finding_delivery", Mock(side_effect=RuntimeError("unavailable")))
+        with pytest.raises(RuntimeError, match="unavailable"):
+            system.check(item=1, message="pilot")
+    assert system.receipts()[0]["state"] == "posted"
+    assert system.db.get_findings(pending_only=True)[1] == 1
+    assert system.check()["output"]["posted"] == 0
+    assert system.db.get_findings(pending_only=True)[1] == 0
+    assert len(system.slack.posts) == 1
+
+
+def test_an_unconfirmed_finding_stays_in_attention_without_a_blind_retry(system, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    pilot_finding(system)
+    send = AsyncMock(return_value={"ok": True, "channel": CHANNEL_ID})
+    monkeypatch.setattr(system.slack, "chat_postMessage", send)
+    assert system.check(item=1, message="pilot")["status"] == "failed"
+    assert system.check()["output"]["posted"] == 0
+    assert send.await_count == 1
+    assert system.db.get_findings(pending_only=True)[1] == 1

@@ -289,7 +289,7 @@ def test_the_rules_are_in_the_instructions_of_every_model_and_in_no_message_besi
     def build(model, company):
         return AgentOS(
             db=db,
-            company=CompanyConfig(model=OpenAIResponses(id="x")) if company else None,
+            goals=CompanyConfig(model=OpenAIResponses(id="x")) if company else False,
             manager=OSManager(model=model, access_docs=False),
             telemetry=False,
         ).manager
@@ -304,7 +304,7 @@ def test_the_rules_are_in_the_instructions_of_every_model_and_in_no_message_besi
         assert block in parts and told(manager, RULES_INSTRUCTIONS)
         # The rules come after the fixed text and the company's details, and before the components.
         assert parts.index(block) > max(index for index, part in enumerate(parts) if part is RULES_INSTRUCTIONS)
-        note = manager._message_context.read(context(), None)
+        note = manager.context(context(), None)
         assert note is None or ("Company rules" not in note and "wiki/" not in note)
     # Without Company there is no wiki: nothing is read and nothing is said about rules.
     without_company = build(OpenAIResponses(id="x"), company=False)
@@ -436,15 +436,16 @@ def test_on_a_model_that_chains_the_continued_request_follows_the_one_that_held_
         )
         paused = agent_os.manager.run("Save our pricing.", user_id="alice", session_id="chat", stream=False)
         assert paused.is_paused and len(requests) == 1
-        # The first request of the conversation holds the rules, in the system message.
-        assert block in json.dumps(requests[0]["input"], ensure_ascii=False).encode().decode("unicode_escape")
+        # The first request of the conversation holds the rules, in the system message sent as instructions.
+        assert block in requests[0]["instructions"]
         assert "previous_response_id" not in requests[0]
         paused.requirements[0].confirm()
         done = agent_os.manager.continue_run(run_response=paused, user_id="alice", stream=False)
         assert not done.is_paused and len(requests) == 2
-    # A chained request is sent only what is new, and follows the response that was given the rules:
-    # the provider's copy of the conversation still holds them.
+    # A chained request's input is only what is new. The provider does not keep instructions, so the
+    # rules are sent again.
     assert requests[1]["previous_response_id"] == "resp_1"
+    assert block in requests[1]["instructions"]
     assert [item["type"] for item in requests[1]["input"]] == ["function_call_output"]
     db.close()
 

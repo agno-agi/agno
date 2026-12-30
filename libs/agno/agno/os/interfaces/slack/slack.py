@@ -70,6 +70,7 @@ class Slack(BaseInterface):
         default_role: Optional[str] = None,
         authorize_senders: bool = False,
         reply_to_thread_after_mention: bool = False,
+        generated_views: bool = True,
     ):
         """
         Initialize the Slack interface.
@@ -97,6 +98,7 @@ class Slack(BaseInterface):
             resolve_user_identity: Use the sender's confirmed Slack email as the run's user_id
             respond_to_other_apps: Answer messages posted by other bots
             markdown: Format replies as Slack mrkdwn
+            generated_views: Allow marked replies with native charts, metrics, tables and confirmed choices
             unfurl_links: Let Slack expand link previews in replies
             unfurl_media: Let Slack expand media previews in replies
             approvers: Slack member IDs (e.g., "U0123ABC") who may decide on or stop anyone's run; the owner always can
@@ -119,6 +121,7 @@ class Slack(BaseInterface):
         self.token = token
         self.signing_secret = signing_secret
         self.streaming = streaming
+        self.generated_views = generated_views
         self.loading_messages = loading_messages
         self.task_display_mode = task_display_mode
         self.loading_text = loading_text
@@ -162,6 +165,7 @@ class Slack(BaseInterface):
             reply_to_mentions_only=self.reply_to_mentions_only,
             reply_to_thread_after_mention=self.reply_to_thread_after_mention,
             streaming=self.streaming,
+            generated_views=self.generated_views,
             loading_messages=self.loading_messages,
             task_display_mode=self.task_display_mode,
             loading_text=self.loading_text,

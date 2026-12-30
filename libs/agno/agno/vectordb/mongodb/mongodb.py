@@ -12,7 +12,13 @@ from agno.filters import FilterExpr
 from agno.knowledge.document import Document
 from agno.knowledge.embedder import Embedder
 from agno.utils.log import log_debug, log_error, log_info, log_warning, logger
-from agno.vectordb.base import VectorDb, embed_before_replace, is_rate_limit_error, raise_embedding_failures
+from agno.vectordb.base import (
+    VectorDb,
+    embed_before_replace,
+    is_rate_limit_error,
+    raise_embedding_failures,
+    raise_search_errors,
+)
 from agno.vectordb.distance import Distance
 from agno.vectordb.search import SearchType
 
@@ -661,6 +667,8 @@ class MongoDb(VectorDb):
 
         query_embedding = self.embedder.get_embedding(query)
         if query_embedding is None:
+            if raise_search_errors.get():
+                raise RuntimeError("Missing query embedding")
             log_error(f"Failed to generate embedding for query: {query}")
             return []
 
@@ -715,6 +723,8 @@ class MongoDb(VectorDb):
                 return docs
 
             except Exception:
+                if raise_search_errors.get():
+                    raise
                 logger.exception("Error during vector search")
                 return []
         else:
@@ -820,6 +830,8 @@ class MongoDb(VectorDb):
             log_debug(f"Keyword search completed. Found {len(results)} documents.")
             return results
         except Exception:
+            if raise_search_errors.get():
+                raise
             logger.exception("Error during keyword search")
             return []
 
@@ -853,6 +865,8 @@ class MongoDb(VectorDb):
 
         query_embedding = self.embedder.get_embedding(query)
         if query_embedding is None:
+            if raise_search_errors.get():
+                raise RuntimeError("Missing query embedding")
             log_error(f"Failed to generate embedding for query: {query}")
             return []
 
@@ -1019,12 +1033,16 @@ class MongoDb(VectorDb):
             log_info(f"Hybrid search completed. Found {len(docs)} documents.")
             return docs
         except errors.OperationFailure as e:
+            if raise_search_errors.get():
+                raise
             log_error(
                 f"Error during hybrid search, potentially due to missing or misconfigured Atlas Search index for text search: {e}"
             )
             log_error(f"Details: {e.details}: {str(e)}")
             return []
         except Exception as e:
+            if raise_search_errors.get():
+                raise
             logger.exception("Error during hybrid search")
             import traceback
 
@@ -1306,6 +1324,8 @@ class MongoDb(VectorDb):
             filters = None
         query_embedding = await self.embedder.async_get_embedding(query)
         if query_embedding is None:
+            if raise_search_errors.get():
+                raise RuntimeError("Missing query embedding")
             log_error(f"Failed to generate embedding for query: {query}")
             return []
 

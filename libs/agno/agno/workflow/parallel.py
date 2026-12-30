@@ -1,6 +1,6 @@
 import asyncio
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from contextvars import copy_context
+from contextvars import ContextVar, copy_context
 from copy import copy, deepcopy
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Awaitable, Callable, Dict, Iterator, List, Optional, Union
@@ -41,6 +41,15 @@ WorkflowSteps = List[
         "Workflow",  # type: ignore # noqa: F821 - Nested workflow support
     ]
 ]
+
+
+# Set in each branch's own context: a step inside a Parallel cannot pause its agent's run
+_in_parallel: ContextVar[bool] = ContextVar("agno_workflow_in_parallel", default=False)
+
+
+def running_in_parallel() -> bool:
+    """True while a step runs inside a Parallel, whose branches a workflow's continue cannot resume."""
+    return _in_parallel.get()
 
 
 @dataclass
@@ -345,6 +354,7 @@ class Parallel:
 
         def execute_step_with_index(step_with_index):
             """Execute a single step and preserve its original index"""
+            _in_parallel.set(True)
             idx, step = step_with_index
             # Use the individual session_state copy for this step
             step_session_state = session_state_copies[idx]
@@ -520,6 +530,7 @@ class Parallel:
 
         def execute_step_stream_with_index(step_with_index):
             """Execute a single step with streaming and put events in queue immediately"""
+            _in_parallel.set(True)
             idx, step = step_with_index
             # Use the individual session_state copy for this step
             step_session_state = session_state_copies[idx]
@@ -714,6 +725,7 @@ class Parallel:
 
         async def execute_step_async_with_index(step_with_index):
             """Execute a single step asynchronously and preserve its original index"""
+            _in_parallel.set(True)
             idx, step = step_with_index
             # Use the individual session_state copy for this step
             step_session_state = session_state_copies[idx]
@@ -771,9 +783,8 @@ class Parallel:
         processed_results_with_indices = []
         modified_session_states = []
         for i, result in enumerate(results_with_indices):
-            if isinstance(result, UnresolvableCallableError):
-                # A placeholder for an unresolved reference can never succeed:
-                # converting it to a failed StepOutput would let the run complete.
+            if isinstance(result, (RunCancelledException, UnresolvableCallableError)):
+                # gather returns these as values, but both must stop the workflow.
                 raise result
             if isinstance(result, Exception):
                 step_name = getattr(self.steps[i], "name", f"step_{i}")
@@ -886,6 +897,7 @@ class Parallel:
 
         async def execute_step_stream_async_with_index(step_with_index):
             """Execute a single step with async streaming and yield events immediately"""
+            _in_parallel.set(True)
             idx, step = step_with_index
             # Use the individual session_state copy for this step
             step_session_state = session_state_copies[idx]
@@ -933,13 +945,9 @@ class Parallel:
                 # Signal completion for this step
                 await event_queue.put(("complete", idx, step_outputs, step_session_state))
                 return idx, step_outputs, step_session_state
-            except RunCancelledException:
-                raise
-            except UnresolvableCallableError as unresolved:
-                # A placeholder for an unresolved reference can never succeed,
-                # and raising here would leave the consumer awaiting a
-                # completion that never comes: signal it through the queue.
-                await event_queue.put(("unresolvable", idx, unresolved))
+            except (RunCancelledException, UnresolvableCallableError) as exc:
+                # Raising in the worker would leave the consumer waiting for this step's completion.
+                await event_queue.put(("abort", idx, exc))
                 return idx, [], step_session_state
             except Exception as e:
                 parallel_step_name = getattr(step, "name", f"step_{idx}")
@@ -982,12 +990,13 @@ class Parallel:
                     step_name = getattr(self.steps[step_idx], "name", f"step_{step_idx}")
                     log_debug(f"Parallel step {step_name} async streaming completed")
 
-                elif message_type == "unresolvable":
-                    for task in tasks:
-                        task.cancel()
+                elif message_type == "abort":
                     raise data[0]
 
-            except UnresolvableCallableError:
+            except (RunCancelledException, UnresolvableCallableError, asyncio.CancelledError, GeneratorExit):
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
                 raise
             except Exception:
                 logger.exception("Error processing parallel step events")

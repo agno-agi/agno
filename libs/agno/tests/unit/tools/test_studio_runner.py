@@ -3322,9 +3322,12 @@ class TestDispatchCheckInvariants:
             )
 
         runner = StudioRunnerTools(db=db)
-        for component_id in ("elsewhere", "retabled"):
-            error = _loads(runner.run_agent(component_id, "hi")).get("error", "")
-            assert "somewhere other than configured" in error, component_id
+        error = _loads(runner.run_agent("elsewhere", "hi")).get("error", "")
+        assert "somewhere other than configured" in error
+        # The catalog can now supply its own connection for an override.
+        retabled = runner._agent_for_run("retabled")
+        assert retabled.db.session_table_name == "somewhere_else"
+        assert retabled.db.db_engine is db.db_engine
 
         # The one that names the db it would actually get still dispatches --
         # that is what keeps the unserializable adapters working.
@@ -4515,3 +4518,18 @@ class TestEndToEndSelfDispatchOnce:
         assert model.recorder["finals"] == ["saw-refusal", "saw-success"]
         assert output.content == "saw-success"
         assert model.recorder["provider_calls"] == 4
+
+
+def test_legacy_postgres_rotation_keeps_routing_checks(db):
+    from agno.agent import Agent
+    from agno.db.postgres import PostgresDb
+    from agno.tools.studio_runner import ComponentNotDispatchableError
+
+    runtime = PostgresDb(id="prod", db_url="postgresql://u:new@localhost/db", db_schema="tenant")
+    config = {"db": {**runtime.to_dict(), "db_url": "postgresql://u:old@localhost/db"}}
+    runner = StudioRunnerTools(db=db)
+    agent = Agent(id="legacy", db=runtime)
+    runner._require_matching_db(config, agent, "agent", "legacy")
+    config["db"]["session_table"] = "another_table"
+    with pytest.raises(ComponentNotDispatchableError, match="session_table"):
+        runner._require_matching_db(config, agent, "agent", "legacy")

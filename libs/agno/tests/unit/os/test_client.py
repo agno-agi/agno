@@ -457,6 +457,50 @@ async def test_get_eval_run():
 
 
 @pytest.mark.asyncio
+async def test_run_eval_suite():
+    """Verify run_eval_suite posts the selection to the suite's run route."""
+    client = AgentOSClient(base_url="http://localhost:7777")
+    mock_data = {"id": "run-1", "eval_type": "suite", "eval_data": {"summary": {"total": 1}}}
+    with patch.object(client, "_apost", new_callable=AsyncMock) as mock_post:
+        mock_post.return_value = mock_data
+        eval_run = await client.run_eval_suite("math-quality", tag="smoke")
+
+        assert mock_post.call_args.args[0] == "/eval-suites/math-quality/runs"
+        assert mock_post.call_args.args[1] == {"tag": "smoke", "default_timeout": 120}
+        assert eval_run.id == "run-1"
+
+
+@pytest.mark.asyncio
+async def test_run_eval_suite_from_body():
+    """Verify run_eval_suite_from_body posts the cases to /eval-suites."""
+    from agno.os.routers.evals.schemas import EvalSuiteCaseInput
+
+    client = AgentOSClient(base_url="http://localhost:7777")
+    mock_data = {"id": "run-2", "eval_type": "suite", "eval_data": {"summary": {"total": 1}}}
+    case = EvalSuiteCaseInput(name="mul", agent_id="math-tutor", input="17 * 23", criteria="391")
+    with patch.object(client, "_apost", new_callable=AsyncMock) as mock_post:
+        mock_post.return_value = mock_data
+        eval_run = await client.run_eval_suite_from_body(name="nightly", cases=[case])
+
+        assert mock_post.call_args.args[0] == "/eval-suites"
+        assert mock_post.call_args.args[1]["cases"][0]["agent_id"] == "math-tutor"
+        assert eval_run.id == "run-2"
+
+
+@pytest.mark.asyncio
+async def test_cancel_eval_run():
+    """Verify cancel_eval_run cancels an eval run."""
+    client = AgentOSClient(base_url="http://localhost:7777")
+    with patch.object(client, "_apost", new_callable=AsyncMock) as mock_post:
+        mock_post.return_value = None
+        await client.cancel_eval_run("run-1", db_id="main-db")
+
+        mock_post.assert_called_once()
+        assert mock_post.call_args.args[0] == "/eval-runs/run-1/cancel"
+        assert mock_post.call_args.kwargs["params"] == {"db_id": "main-db"}
+
+
+@pytest.mark.asyncio
 async def test_list_content():
     """Verify list_content returns paginated content."""
     client = AgentOSClient(base_url="http://localhost:7777")
@@ -588,6 +632,41 @@ async def test_run_workflow():
 
         mock_post.assert_called_once()
         assert result.run_id == "run-123"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["agent", "team", "workflow"])
+async def test_edit_queued_run_posts_the_new_message_as_a_form(kind):
+    client = AgentOSClient(base_url="http://localhost:7777")
+    body = {"run_id": "run-123", "session_id": "s1", "status": "PENDING"}
+    with patch.object(client, "_apost", new_callable=AsyncMock) as mock_post:
+        mock_post.return_value = body
+        edit = getattr(client, f"edit_queued_{kind}_run")
+        assert await edit(f"{kind}-1", "run-123", "final wording", session_id="s1") == body
+
+        mock_post.assert_called_once_with(
+            f"/{kind}s/{kind}-1/runs/run-123/edit",
+            {"message": "final wording", "session_id": "s1"},
+            headers=None,
+            as_form=True,
+        )
+
+
+@pytest.mark.parametrize("kind", ["agent", "team", "workflow"])
+def test_edit_queued_run_sync_posts_the_new_message_as_a_form(kind):
+    client = AgentOSClient(base_url="http://localhost:7777")
+    body = {"run_id": "run-123", "session_id": "s1", "status": "PENDING"}
+    with patch.object(client, "_request", return_value=body) as mock_request:
+        edit = getattr(client, f"edit_queued_{kind}_run_sync")
+        assert edit(f"{kind}-1", "run-123", "final wording", session_id="s1") == body
+
+        mock_request.assert_called_once_with(
+            "POST",
+            f"/{kind}s/{kind}-1/runs/run-123/edit",
+            data={"message": "final wording", "session_id": "s1"},
+            headers=None,
+            as_form=True,
+        )
 
 
 @pytest.mark.asyncio

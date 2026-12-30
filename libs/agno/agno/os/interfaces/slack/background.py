@@ -140,7 +140,8 @@ class BackgroundDelivery(_WorkDelivery):
             or not channel
             or not thread_ts
             or parent.user_id != user_id
-            or parent.run_id != slack_run_id(team_id, self.ctx.entity_id, channel, message_ts)
+            or parent.run_id
+            != slack_run_id(team_id, self.ctx.entity_id, channel, message_ts, parent.metadata.get("slack_choice"))
         ):
             return True
         context = RunContext(

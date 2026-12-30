@@ -1,7 +1,7 @@
 from dataclasses import asdict, dataclass, field
 from enum import Enum
 from time import time
-from typing import Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from agno.media import Audio, File, Image, Video
 from agno.metrics import MessageMetrics, ToolCallMetrics
@@ -15,6 +15,8 @@ class ModelResponseEvent(str, Enum):
     tool_call_paused = "ToolCallPaused"
     tool_call_started = "ToolCallStarted"
     tool_call_completed = "ToolCallCompleted"
+    # A tool call that is still running reports news about itself, such as an MCP task's status
+    tool_call_updated = "ToolCallUpdated"
     assistant_response = "AssistantResponse"
     compression_started = "CompressionStarted"
     compression_completed = "CompressionCompleted"
@@ -78,9 +80,36 @@ class ToolExecution:
     # answer to an earlier round (even one asking the same question) cannot answer this one.
     pause_id: Optional[str] = None
 
+    # A mid-call pause that asks the user to open links, each {"url", "message"}, instead of a form
+    requires_url_action: Optional[bool] = None
+    # Answered like a confirmation: confirmed=True retries the tool (accept), confirmed=False declines
+    url_requests: Optional[List[Dict[str, str]]] = None
+
+    # The last progress the running call reported (report_tool_progress): status, message and data.
+    # Only the last report, kept after the call ends: ToolCallCompleted, not this status, says the call is done
+    progress: Optional[Dict[str, Any]] = None
+    # The MCP task a call ran as: task_id, status, status_message, poll_interval_ms, created_at, last_updated_at.
+    # Always the last status the server reported: a cancelled run or a timed-out call shows in the run's or the
+    # call's own outcome, never as a task status the server did not confirm.
+    mcp_task: Optional[Dict[str, Any]] = None
+
+    if TYPE_CHECKING:
+        # Only present on validated live executions. Keep it out of dataclass serialization.
+        _validated_output: Tuple[Optional[str], Optional[str]] = field(init=False)
+
+    @property
+    def is_paused_mid_call(self) -> bool:
+        """Paused partway through by the tool itself, such as an MCP question: continuing resumes the same call."""
+        return self.result is None and self.is_paused and bool(self.pause_source)
+
     @property
     def is_paused(self) -> bool:
-        return bool(self.requires_confirmation or self.requires_user_input or self.external_execution_required)
+        return bool(
+            self.requires_confirmation
+            or self.requires_user_input
+            or self.external_execution_required
+            or self.requires_url_action
+        )
 
     def to_dict(self) -> Dict[str, Any]:
         _dict = asdict(self)
@@ -125,6 +154,10 @@ class ToolExecution:
             resume_state=data.get("resume_state"),
             pause_source=data.get("pause_source"),
             pause_id=data.get("pause_id"),
+            requires_url_action=data.get("requires_url_action"),
+            url_requests=data.get("url_requests"),
+            progress=data.get("progress"),
+            mcp_task=data.get("mcp_task"),
             metrics=ToolCallMetrics.from_dict(data["metrics"]) if data.get("metrics") else None,
             **{"created_at": data["created_at"]} if "created_at" in data else {},
         )
@@ -222,6 +255,9 @@ class ModelResponse:
         """Serialize ModelResponse to dictionary for caching."""
         _dict = asdict(self)
 
+        if self.citations is not None:
+            _dict["citations"] = self.citations.model_dump(mode="json", exclude_none=True)
+
         # Handle special serialization for audio
         if self.audio is not None:
             _dict["audio"] = self.audio.to_dict()
@@ -276,7 +312,7 @@ class ModelResponse:
             data["tool_executions"] = [ToolExecution.from_dict(te) for te in data["tool_executions"]]
 
         # Reconstruct citations
-        if data.get("citations") and isinstance(data["citations"], dict):
+        if isinstance(data.get("citations"), dict):
             data["citations"] = Citations(**data["citations"])
 
         # Reconstruct response usage (Metrics)

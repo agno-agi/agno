@@ -514,6 +514,7 @@ def get_default_scope_mappings(*, company: bool = False) -> Dict[str, List[str]]
         "POST /agents/*/runs": ["agents:run"],
         "POST /agents/*/runs/*/continue": ["agents:run"],
         "POST /agents/*/runs/*/cancel": ["agents:run"],
+        "POST /agents/*/runs/*/edit": ["agents:run"],
         # Team endpoints
         "GET /teams": ["teams:read"],
         "GET /teams/*": ["teams:read"],
@@ -523,6 +524,7 @@ def get_default_scope_mappings(*, company: bool = False) -> Dict[str, List[str]]
         "POST /teams/*/runs": ["teams:run"],
         "POST /teams/*/runs/*/continue": ["teams:run"],
         "POST /teams/*/runs/*/cancel": ["teams:run"],
+        "POST /teams/*/runs/*/edit": ["teams:run"],
         # Workflow endpoints
         "GET /workflows": ["workflows:read"],
         "GET /workflows/*": ["workflows:read"],
@@ -532,6 +534,7 @@ def get_default_scope_mappings(*, company: bool = False) -> Dict[str, List[str]]
         "POST /workflows/*/runs": ["workflows:run"],
         "POST /workflows/*/runs/*/continue": ["workflows:run"],
         "POST /workflows/*/runs/*/cancel": ["workflows:run"],
+        "POST /workflows/*/runs/*/edit": ["workflows:run"],
         # Session endpoints
         "GET /sessions": ["sessions:read"],
         "GET /sessions/*": ["sessions:read"],
@@ -581,10 +584,16 @@ def get_default_scope_mappings(*, company: bool = False) -> Dict[str, List[str]]
         "GET /os/metrics/refresh/status": ["metrics:read"],
         # Evaluation endpoints
         "GET /eval-runs": ["evals:read"],
+        "GET /eval-runs/*/comparison": ["evals:read"],
         "GET /eval-runs/*": ["evals:read"],
         "POST /eval-runs": ["evals:write"],
         "PATCH /eval-runs/*": ["evals:write"],
+        "POST /eval-runs/*/cancel": ["evals:write"],
         "DELETE /eval-runs": ["evals:delete"],
+        "GET /eval-suites": ["evals:read"],
+        "GET /eval-suites/*": ["evals:read"],
+        "POST /eval-suites": ["evals:write"],
+        "POST /eval-suites/*/runs": ["evals:write"],
         # Trace endpoints
         "GET /traces": ["traces:read"],
         "GET /traces/*": ["traces:read"],
@@ -592,6 +601,9 @@ def get_default_scope_mappings(*, company: bool = False) -> Dict[str, List[str]]
         # Service account endpoints
         "POST /service-accounts": ["service_accounts:write"],
         "GET /service-accounts": ["service_accounts:read"],
+        "GET /service-accounts/*": ["service_accounts:read"],
+        "PATCH /service-accounts/*": ["service_accounts:write"],
+        "POST /service-accounts/*": ["service_accounts:write"],
         "DELETE /service-accounts/*": ["service_accounts:delete"],
         # Schedule endpoints
         "GET /schedules": ["schedules:read"],
@@ -648,6 +660,12 @@ def get_default_scope_mappings(*, company: bool = False) -> Dict[str, List[str]]
                 # Company playbook and learning-decision endpoints. Keep nested
                 # wiki routes before goals/*: matching is first-match and *
                 # spans slashes, so the generic Goal pattern also matches wiki.
+                "GET /company/goals/*/findings": ["findings:read"],
+                "GET /company/findings": ["findings:read"],
+                "POST /company/findings/acknowledge": ["findings:read", "findings:write"],
+                "GET /company/findings/*": ["findings:read"],
+                "POST /company/findings/*/acknowledge": ["findings:read", "findings:write"],
+                "POST /company/goals/*/findings/acknowledge": ["findings:read", "findings:write"],
                 "GET /company/goals/*/wiki": ["wiki:read"],
                 "GET /company/goals/*/wiki/*": ["wiki:read"],
                 "PUT /company/goals/*/wiki/*": ["wiki:write"],
@@ -759,6 +777,15 @@ def get_required_scopes_for_route(scope_mappings: Dict[str, List[str]], method: 
         List of required scopes. Empty list [] means no scopes required (allow access).
         Routes not present in scope_mappings also return [], allowing access.
     """
+    scopes = _mapped_scopes(scope_mappings, method, path)
+    # A HEAD request without its own mapping is served by the GET handler, so it needs the GET route's scopes.
+    if scopes is None and method == "HEAD":
+        scopes = _mapped_scopes(scope_mappings, "GET", path)
+    return scopes if scopes is not None else []
+
+
+def _mapped_scopes(scope_mappings: Dict[str, List[str]], method: str, path: str) -> Optional[List[str]]:
+    """The scopes mapped for ``method`` and ``path``, or None when no mapping matches."""
     found = _first_mapping(scope_mappings, method, path)
     for old, new in RENAMED_ROUTE_PREFIXES.items():
         if not _under_prefix(path.removesuffix("\n"), new) or (
@@ -768,7 +795,7 @@ def get_required_scopes_for_route(scope_mappings: Dict[str, List[str]], method: 
         legacy = _first_mapping(scope_mappings, method, old + path[len(new) :])
         if legacy is not None and _under_prefix(legacy[0].split(" ", 1)[1], old):
             return legacy[1]
-    return found[1] if found is not None else []
+    return found[1] if found is not None else None
 
 
 def get_resource_context_from_path(path: str) -> Tuple[Optional[str], Optional[str]]:
@@ -803,6 +830,15 @@ class RouteScopeCheck:
     # trail: ``provider_error`` when the enforcing provider raised (an FGA outage, an unreachable
     # role database) and the gate failed closed.
     reason: Optional[str] = None
+
+
+def _check_named_resource_scopes(
+    scopes: Collection[str], resource_type: str, resource_id: str, actions: Collection[str]
+) -> RouteScopeCheck:
+    """Require each action to name the resource explicitly, excluding global and wildcard grants."""
+    required = [f"{resource_type}:{resource_id}:{action}" for action in actions]
+    allowed = resource_id != "*" and all(scope in scopes for scope in required)
+    return RouteScopeCheck(allowed=allowed, required_scopes=required)
 
 
 def check_route_scopes(

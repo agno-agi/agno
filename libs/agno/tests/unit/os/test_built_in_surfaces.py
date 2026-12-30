@@ -274,8 +274,10 @@ REFUSED_ON_SLACK = f"Not run: Permission required: teams:{MANAGER_TEAM_ID}:run"
 
 
 @pytest.mark.asyncio
-async def test_a_slack_user_mapped_to_a_principal_needs_super_agent_by_name(system):
+async def test_a_slack_user_mapped_to_a_principal_needs_super_agent_by_name(system, monkeypatch):
     pytest.importorskip("slack_bolt")
+    # The refusal note is posted without its wait
+    monkeypatch.setattr("agno.os.interfaces.slack.security._REFUSAL_NOTE_SECONDS", 0)
     ctx = _slack_over_super_agent(system, users={"U_PLAIN": "alice", "U_NAMED": "bob"})
     system.authz.set_role_scopes("every-team", ["teams:run", "teams:*:run"], actor="test")
     system.authz.set_role_scopes("super-agent", [f"teams:{MANAGER_TEAM_ID}:run"], actor="test")
@@ -288,8 +290,10 @@ async def test_a_slack_user_mapped_to_a_principal_needs_super_agent_by_name(syst
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("named", [False, True])
-async def test_a_slack_default_role_needs_super_agent_by_name(system, named):
+async def test_a_slack_default_role_needs_super_agent_by_name(system, monkeypatch, named):
     pytest.importorskip("slack_bolt")
+    # The refusal note is posted without its wait
+    monkeypatch.setattr("agno.os.interfaces.slack.security._REFUSAL_NOTE_SECONDS", 0)
     ctx = _slack_over_super_agent(system, default_role="slack-member")
     scopes = [f"teams:{MANAGER_TEAM_ID}:run"] if named else ["teams:run", "teams:*:run"]
     system.authz.set_role_scopes("slack-member", scopes, actor="test")

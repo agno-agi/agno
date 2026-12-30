@@ -16,8 +16,10 @@
 # pytest libs/agno/tests/integration/db/surrealdb/test_surrealdb_session.py
 # ```
 
+import os
 import time
 from datetime import datetime
+from uuid import uuid4
 
 import pytest
 from surrealdb import RecordID
@@ -31,9 +33,9 @@ from agno.session.team import TeamSession
 enable_debug_mode()
 
 # SurrealDB connection parameters
-SURREALDB_URL = "ws://localhost:8000"
+SURREALDB_URL = os.getenv("SURREALDB_TEST_URL", "ws://localhost:8000")
 SURREALDB_USER = "root"
-SURREALDB_PASSWORD = "root"
+SURREALDB_PASSWORD = os.getenv("SURREALDB_TEST_PASSWORD", "root")
 SURREALDB_NAMESPACE = "test"
 SURREALDB_DATABASE = "test"
 
@@ -81,11 +83,10 @@ def test_crud_sessions(db: SurrealDb):
 
     # rename
     renamed = db.rename_session("1", SessionType.AGENT, "new name", deserialize=False)
-    assert (
-        isinstance(renamed, dict)
-        and renamed.get("agent") == RecordID(db.table_names["agents"], "1")
-        and renamed.get("session_name") == "new name"
-    )
+    assert isinstance(renamed, dict)
+    assert renamed["agent_id"] == "1"
+    assert renamed["session_name"] == "new name"
+    assert renamed["session_data"]["session_name"] == "new name"
 
     # delete
     deleted = db.delete_session("1")
@@ -200,3 +201,22 @@ def test_rename_session_without_type(db: SurrealDb):
     assert isinstance(result, AgentSession)
 
     db.delete_session("rename-none-1")
+
+
+@pytest.mark.parametrize("user_id", [None, "owner"])
+@pytest.mark.parametrize("data", [None, {"session_name": "Old", "session_state": {"count": 1}}])
+def test_rename_updates_session_data_and_search_name(db: SurrealDb, user_id, data):
+    session_id = str(uuid4())
+    try:
+        db.upsert_session(AgentSession(session_id=session_id, agent_id="a", user_id="owner", session_data=data))
+        assert db.rename_session(session_id, SessionType.AGENT, "Invalid", user_id="other") is None
+        renamed = db.rename_session(session_id, SessionType.AGENT, "New", user_id=user_id)
+        expected = {**(data or {}), "session_name": "New"}
+        assert renamed.session_data == expected
+        assert db.get_session(session_id, SessionType.AGENT).session_data == expected
+        raw = db.client.query(
+            "SELECT session_name FROM $record", {"record": RecordID(db.session_table_name, session_id)}
+        )
+        assert raw == [{"session_name": "New"}]
+    finally:
+        db.delete_session(session_id)

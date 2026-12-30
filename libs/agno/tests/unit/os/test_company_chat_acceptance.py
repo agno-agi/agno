@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -325,6 +326,85 @@ def test_a_routine_a_person_creates_through_the_api_accepts_its_own_proposals(po
     assert saved[0]["principal_id"] == saved[1]["principal_id"] == "alice"
     assert saved[0]["scopes"] == saved[1]["scopes"]
     assert first[AUTHORIZATION_KEY].keys() == second[AUTHORIZATION_KEY].keys()
+
+
+@pytest.mark.parametrize("via", ["api", "chat", "sync_chat"])
+def test_another_member_can_trigger_a_findings_only_routine(policy, via, monkeypatch, tmp_path):  # noqa: F811
+    scopes = [*POLICY_SCOPES, "findings:read", "findings:write"]
+    goal_id = goal(policy)
+    path = tmp_path / "notes.md"
+    path.write_text("Acme is ready for testing.")
+    policy.manager.create_source(goal_id=goal_id, type="markdown", reference=str(path))
+    routine = {"goal_id": goal_id, "name": "watch", "skills": ["scan-sources", "report-finding"]}
+    if via == "api":
+        response = policy.client.post("/company/routines", json=routine, headers=policy_headers(scopes))
+        assert response.status_code == 201, response.text
+        created = response.json()
+        note = created["auto_accept_note"]
+    else:
+        tools = company_tools(policy)
+        args = dict(**routine, _agno_run_context=policy_chat(scopes))
+        created = json.loads(
+            asyncio.run(tools.acreate_goal_routine(**args)) if via == "chat" else tools.create_goal_routine(**args)
+        )
+        note = created["auto_accept"]
+
+    routine_id = created["id"]
+    policy.app.state.scheduler_executor = policy.executor
+    monkeypatch.setattr(policy.executor, "_get_client", AsyncMock())
+    monkeypatch.setattr(
+        policy.executor, "_background_run", AsyncMock(return_value={"status": "success", "status_code": 200})
+    )
+    triggered = policy.client.post(
+        f"/company/routines/{routine_id}/trigger", headers=policy_headers(scopes, user="bob")
+    )
+    assert triggered.status_code == 200, triggered.text
+    assert triggered.json()["user_id"] == "bob"
+    assert policy.stored(routine_id)["metadata"]["auto_accept"] is False
+    assert grant(policy, routine_id) is None
+    assert note.startswith("Auto-accept is off") and "Findings" in note
+
+
+@pytest.mark.parametrize("via", ["setup", "chat", "sync_chat"])
+def test_goal_creation_leaves_auto_accept_off_for_findings_only(policy, via):  # noqa: F811
+    scopes = [*POLICY_SCOPES, "findings:read", "findings:write"]
+    routines = [{"name": "watch", "skills": ["report-finding"]}, {"name": "work", "skills": ["propose-task"]}]
+    if via == "setup":
+        response = policy.client.post(
+            "/company/setup", json={"name": "Docs", "routines": routines}, headers=policy_headers(scopes)
+        )
+        assert response.status_code == 201, response.text
+        created = response.json()
+    else:
+        tools = company_tools(policy)
+        args = dict(name="Docs", routines=[Routine(**r) for r in routines], _agno_run_context=policy_chat(scopes))
+        created = json.loads(
+            asyncio.run(tools.acreate_company_goal(**args)) if via == "chat" else tools.create_company_goal(**args)
+        )
+    by_name = {policy.db.get_schedule(i)["name"].split(".", 1)[1]: i for i in created["metadata"]["routine_ids"]}
+    assert "Findings" in created["routines_auto_accept"]["watch"]
+    assert policy.stored(by_name["watch"])["metadata"]["auto_accept"] is False
+    assert grant(policy, by_name["watch"]) is None
+    assert bool(grant(policy, by_name["work"])) == (via != "sync_chat")
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"skills": ["report-finding", "propose-task"]},
+        {"skills": ["report-finding"], "template": "intake"},
+        {"skills": ["report-finding"], "auto_accept": True},
+    ],
+)
+def test_reporting_preserves_proposal_defaults_and_explicit_auto_accept(policy, options):  # noqa: F811
+    response = policy.client.post(
+        "/company/routines",
+        json={"goal_id": goal(policy), "name": "watch", **options},
+        headers=policy_headers([*POLICY_SCOPES, "findings:read", "findings:write"]),
+    )
+    assert response.status_code == 201, response.text
+    assert response.json()["auto_accept_note"].startswith("Auto-accept is on")
+    assert grant(policy, response.json()["id"])["user_id"] == "alice"
 
 
 def test_a_routine_created_with_auto_accept_off_stays_off(policy):  # noqa: F811

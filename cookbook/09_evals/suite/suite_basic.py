@@ -13,7 +13,7 @@ python cookbook/09_evals/suite/suite_basic.py --json-output tmp/evals.json
 import sys
 
 from agno.agent import Agent
-from agno.eval import Case, cli
+from agno.eval import Case, EvalSuite, cli
 from agno.models.openai import OpenAIResponses
 from agno.tools.calculator import CalculatorTools
 
@@ -33,7 +33,6 @@ agent = Agent(
 CASES = (
     Case(
         name="factorial_uses_calculator",
-        agent=agent,
         input="What is 10! (ten factorial)?",
         tags=("smoke",),
         criteria="States that 10! equals 3628800.",
@@ -41,7 +40,6 @@ CASES = (
     ),
     Case(
         name="explains_compound_interest",
-        agent=agent,
         input="Explain compound interest in one short paragraph.",
         criteria="Explains that interest is earned on both the principal and previously earned interest.",
     ),
@@ -50,5 +48,7 @@ CASES = (
 # ---------------------------------------------------------------------------
 # Run Suite
 # ---------------------------------------------------------------------------
+suite = EvalSuite(id="math-tutor", agent=agent, cases=CASES)
+
 if __name__ == "__main__":
-    sys.exit(cli(CASES))
+    sys.exit(cli(suite))

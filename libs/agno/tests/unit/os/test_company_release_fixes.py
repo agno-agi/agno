@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -1237,7 +1238,7 @@ def test_a_whole_tree_search_opens_a_bounded_number_of_goals_and_says_so(system,
     # Each Goal is created a second after the one before, so the newest three are the last three.
     clock = iter(range(1_794_000_000, 1_794_000_100))
     with monkeypatch.context() as patch:
-        patch.setattr("agno.company.manager.time.time", lambda: next(clock))
+        patch.setattr("agno.company.manager.time", SimpleNamespace(time=lambda: next(clock)))
         created = [manager.create(name=f"Goal {index}")["id"] for index in range(6)]
     manager.write_wiki(goal_id=created[-1], path="needle.md", content="recentneedle", expected_version=0)
     manager.write_wiki(goal_id=created[0], path="needle.md", content="oldneedle", expected_version=0)
@@ -1665,7 +1666,7 @@ def super_agent_prompt(tmp_path, company=True, notes=True, **manager_options):
     if notes:
         manager_options["notes"] = FileSystem(files, namespace="shared-notes")
     manager = OSManager(model=ScriptedModel(), **manager_options)
-    agent_os, db = deployment(tmp_path, manager=manager, **({"company": CompanyConfig()} if company else {}))
+    agent_os, db = deployment(tmp_path, manager=manager, goals=CompanyConfig() if company else False)
     try:
         return " ".join("\n".join(agent_os.manager.instructions()).split())
     finally:
@@ -1737,7 +1738,8 @@ def test_the_file_tools_say_that_every_file_is_shared():
         "The tool asks for confirmation",
         "If the person declines, drop the proposal and don’t suggest that rule again",
         # A Routine runs on Mini Agent or a named component, and never on Super Agent.
-        "Mini Agent or a named component runs those instructions on a schedule to propose work",
+        "Mini Agent or a named component runs those instructions on a schedule to find opportunities and propose work",
+        "For discoveries only, leave out propose-task. For proposals only, leave out report-finding.",
         # A Task goes where it belongs, and related Tasks filed alone are offered a Project.
         "Before adding a Task, list the Goals and Projects so you can put it in the right place",
         "offer once to move them into a Project",

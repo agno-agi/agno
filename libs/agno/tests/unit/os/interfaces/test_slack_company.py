@@ -21,6 +21,7 @@ from agno.os.authz import Authorization
 from agno.os.interfaces.slack import delivery as delivery_module
 from agno.os.interfaces.slack.company import _RESULT_EVENT, CompanyBridge, TaskDelivery
 from agno.os.interfaces.slack.helpers import LookupCache
+from agno.os.interfaces.slack.ids import view_choice_block_id
 from agno.registry import Registry
 from agno.run.agent import RunOutput
 from agno.run.base import RunStatus
@@ -201,6 +202,7 @@ def _delivery(
         runs=SimpleNamespace(spawn=asyncio.ensure_future),
         failing=set(),
         markdown=markdown,
+        generated_views=True,
         unfurl_links=True,
         unfurl_media=True,
     )
@@ -317,10 +319,16 @@ def test_the_result_says_what_became_of_the_task_and_what_a_reply_can_ask_for(co
 
 def test_a_question_at_the_end_of_a_long_report_is_shown_once(company):
     db, agent_os, task = company
-    result = {"status": "COMPLETED", "content": "Progress. " * 200 + "Which region?", "needs_input": "Which region?"}
+    link = "https://github.com/example/site/pull/42"
+    result = {
+        "status": "COMPLETED",
+        "content": "Progress. " * 200 + link + "\nWhich region?",
+        "needs_input": "Which region?",
+    }
     _set_task(db, task, result={"run_id": task_run_id(task["id"], 1), **result})
     text = _result_text(db, agent_os, task)
     assert text.count("Which region?") == 1 and "Progress." not in text
+    assert f"[example/site#42]({link})" in text
 
 
 def test_a_long_question_keeps_all_the_options(company):
@@ -406,6 +414,75 @@ def test_a_long_reply_is_cut_and_says_where_the_rest_is(company):
     assert lines[1] == "x" * 700 + "…" and lines[2] == "Full result on the Task in AgentOS."
 
 
+def test_local_result_links_related_pr_from_brief_and_evidence_once(company):
+    db, agent_os, task = company
+    link = "https://github.com/example/site/pull/42"
+    _set_task(
+        db,
+        task,
+        brief=f"See {link}.",
+        evidence=[{"link": link}, {"link": "https://github.com/example/site/issues/5"}],
+        result={"run_id": task_run_id(task["id"], 1), "status": "COMPLETED", "content": "Fixed locally. No PR opened."},
+    )
+    body = _result_text(db, agent_os, task)
+    assert f"Related · [example/site#42]({link})" in body and body.count(link) == 1
+    assert "[example/site#5](https://github.com/example/site/issues/5)" in body
+
+
+def test_task_never_builds_links_from_numbers_and_an_unrelated_repository(company):
+    db, agent_os, task = company
+    link = "https://github.com/upstream/library/issues/6000"
+    _set_task(
+        db,
+        task,
+        title="Fix #52",
+        brief=f"Compare with {link}.",
+        result={"run_id": task_run_id(task["id"], 1), "status": "COMPLETED", "content": "Opened PR #84."},
+    )
+    body = _result_text(db, agent_os, task)
+    assert link in body and body.count("github.com") == 1
+
+
+def test_task_links_do_not_guess_a_repository_or_duplicate_existing_links(company):
+    db, agent_os, task = company
+    link = "https://github.com/example/site/issues/52"
+    _set_task(
+        db,
+        task,
+        title="Review #52 and PR #84",
+        brief=f"See {link} and https://github.com/example/other/pull/11.",
+        result={"run_id": task_run_id(task["id"], 1), "status": "COMPLETED", "content": f"[Issue #52]({link})"},
+    )
+    body = _result_text(db, agent_os, task)
+    assert body.count(link) == 1 and "/pull/84" not in body and "/issues/84" not in body
+    assert "[example/other#11](https://github.com/example/other/pull/11)" in body
+
+
+def test_task_preview_keeps_each_pr_once_including_prs_after_the_cut(company):
+    db, agent_os, task = company
+    first = "https://github.com/example/site/pull/420"
+    second = "https://github.com/example/site/pull/42"
+    content = f"Reviewed {first}. " + "Details " * 150 + f"{second} and {second}/files."
+    _set_task(db, task, result={"run_id": task_run_id(task["id"], 1), "status": "COMPLETED", "content": content})
+    body = _result_text(db, agent_os, task)
+    assert body.count(first) == 1 and body.count(f"[example/site#42]({second})") == 1
+    assert second + "\n" in _result_text(db, agent_os, task, markdown=False)
+
+
+def test_a_shortened_result_and_its_task_share_one_line_of_five_links(company):
+    db, agent_os, task = company
+    cut = [f"https://github.com/example/site/pull/{number}" for number in (41, 42, 43)]
+    held = [f"https://github.com/alice_example/client/{path}" for path in ("pull/42", "issues/5", "issues/6")]
+    result = {"run_id": task_run_id(task["id"], 1), "status": "COMPLETED"}
+    result["content"] = "Details " * 150 + " ".join(cut)
+    _set_task(db, task, brief=" ".join(held), result=result)
+    (line,) = [line for line in _result_text(db, agent_os, task).split("\n\n") if "github.com" in line]
+    assert line == (
+        f"Related · [example/site#41]({cut[0]}) · [example/site#42]({cut[1]}) · [example/site#43]({cut[2]})"
+        f" · [alice_example/client#42]({held[0]}) · [alice_example/client#5]({held[1]}) · 1 more"
+    )
+
+
 def test_task_preview_preserves_the_conclusion_and_pr_link(company):
     db, agent_os, task = company
     summary = "The patch fixes only the first case. The remaining cases are fixed locally. Nothing has been pushed."
@@ -413,7 +490,7 @@ def test_task_preview_preserves_the_conclusion_and_pr_link(company):
     content = summary + "\n\n## Checks\n- **Tests** passed.\n\n" + "Details " * 150 + link
     _set_task(db, task, result={"run_id": task_run_id(task["id"], 1), "status": "COMPLETED", "content": content})
     body = _result_text(db, agent_os, task)
-    assert body.split("\n\n")[1:4] == [summary, f"[PR #42]({link})", "Full result on the Task in AgentOS."]
+    assert body.split("\n\n")[1:4] == [summary, f"[example/site#42]({link})", "Full result on the Task in AgentOS."]
     assert task["id"] not in body
 
 
@@ -696,8 +773,10 @@ async def test_multi_page_sweep_doubles_each_read_from_the_top(company, monkeypa
 # ---------------------------------------------------------------------------
 # Participants: the run's user wrote the Slack message that started the run, in that thread
 # ---------------------------------------------------------------------------
-def _authorized_company(tmp_path, run_user: str, message_ts: str = THREAD, session_owner: Optional[str] = None):
-    auth = Authorization(verification_keys=[SECRET], algorithm="HS256")
+def _authorized_company(
+    tmp_path, run_user: str, message_ts: str = THREAD, session_owner: Optional[str] = None, audit: bool = False
+):
+    auth = Authorization(verification_keys=[SECRET], algorithm="HS256", audit=audit)
     # Super Agent is run through its own scope: a type-wide teams:run does not reach it
     auth.define_role("asker", [f"teams:{ENTITY_ID}:run", "tasks:read"])
     auth.define_role("runner", [f"teams:{ENTITY_ID}:run"])
@@ -714,6 +793,8 @@ def _authorized_company(tmp_path, run_user: str, message_ts: str = THREAD, sessi
 
 USERS = {"U_ALICE": "alice", "U_BOB": "bob", "U_CAROL": "carol"}
 BOB_REPLY = "1708123456.000200"
+# The bot's generated view whose choice Bob answered
+BOB_VIEW = "1708123456.000300"
 
 
 @pytest.mark.parametrize(
@@ -729,15 +810,124 @@ BOB_REPLY = "1708123456.000200"
         ("bob", "1708123456.000999", "U_ALICE", False),
         # Carol wrote the message but can no longer read Tasks.
         ("carol", THREAD, "U_CAROL", False),
+        # Bob's choice on the view offered to him.
+        ("bob", BOB_VIEW, "U_ALICE", True),
+        # Alice's run naming the view offered to Bob.
+        ("alice", BOB_VIEW, "U_ALICE", False),
     ],
-    ids=["root-message", "reply-under-others-root", "other-users-message", "no-such-message", "access-revoked"],
+    ids=[
+        "root-message",
+        "reply-under-others-root",
+        "other-users-message",
+        "no-such-message",
+        "access-revoked",
+        "choice-on-own-view",
+        "choice-on-others-view",
+    ],
 )
 @pytest.mark.asyncio
 async def test_authorization_posts_only_message_authors_task(tmp_path, run_user, message_ts, root_user, posted):
     db, agent_os = _authorized_company(tmp_path, run_user, message_ts, session_owner="alice")
-    slack = FakeSlack(root_user=root_user, replies=[{"user": "U_BOB", "ts": BOB_REPLY}])
+    view = {
+        "user": BOT,
+        "bot_id": "B1",
+        "ts": BOB_VIEW,
+        "blocks": [{"type": "context", "block_id": view_choice_block_id("U_BOB")}],
+    }
+    slack = FakeSlack(root_user=root_user, replies=[{"user": "U_BOB", "ts": BOB_REPLY}, view])
     await _delivery(agent_os, db, slack, users=USERS).sweep()
     assert bool(slack.posted()) is posted
+
+
+@pytest.mark.asyncio
+async def test_a_choice_is_its_owners_turn_before_any_inbound_request(tmp_path):
+    db, agent_os = _authorized_company(tmp_path, "bob", BOB_VIEW, session_owner="alice")
+    view = {
+        "user": BOT,
+        "bot_id": "B1",
+        "ts": BOB_VIEW,
+        "blocks": [{"type": "context", "block_id": view_choice_block_id("U_BOB")}],
+    }
+    slack = FakeSlack(replies=[view])
+    slack.auth_test = AsyncMock(return_value={"user_id": BOT, "bot_id": "B1"})
+    delivery = _delivery(agent_os, db, slack, users=USERS)
+    delivery.ctx.bot_user_id = None
+    await delivery.sweep()
+    assert slack.posted()
+    slack.auth_test.assert_awaited_once()
+
+
+@pytest.mark.parametrize("run_user, decision", [("alice", "access.allowed"), ("carol", "access.denied")])
+@pytest.mark.asyncio
+async def test_a_result_posted_or_held_back_is_recorded_as_a_read_of_its_task(tmp_path, run_user, decision):
+    db, agent_os = _authorized_company(tmp_path, run_user, audit=True)
+    slack = FakeSlack(root_user=f"U_{run_user.upper()}")
+    await _delivery(agent_os, db, slack, users=USERS).sweep()
+    (task,), _ = db.get_tasks()
+    rows = agent_os._company_app.state.authz_audit.read_decisions()
+    # Carol can no longer read Tasks, so her result is held back and recorded as a refused read
+    assert [(row["action"], row["actor"], row["target"]) for row in rows] == [
+        (decision, run_user, f"SLACK /company/tasks/{task['id']}")
+    ]
+
+
+@pytest.mark.parametrize("failing", ["post", "provider", "directory"])
+@pytest.mark.asyncio
+async def test_a_result_retried_after_a_failure_is_recorded_once_posted(tmp_path, monkeypatch, failing):
+    monkeypatch.setattr(delivery_module, "_RETRY_MIN", 0.0)
+    later = time.time() + 120
+    monkeypatch.setattr(delivery_module, "time", SimpleNamespace(time=lambda: later, monotonic=time.monotonic))
+    db, agent_os = _authorized_company(tmp_path, "alice", audit=True)
+    state, slack, down = agent_os._company_app.state, FakeSlack(), [True]
+    original_post, original_check = slack._post, state.authorization_provider.aauthorize_route
+
+    async def post(**kwargs: Any):
+        if failing == "post" and down[0]:
+            raise slack_error("internal_error")
+        return await original_post(**kwargs)
+
+    async def check(*args: Any, **kwargs: Any):
+        if failing == "provider" and down[0]:
+            raise RuntimeError("roles down")
+        return await original_check(*args, **kwargs)
+
+    async def is_disabled(user_id: str) -> bool:
+        if down[0]:
+            raise RuntimeError("directory down")
+        return False
+
+    slack.chat_postMessage.side_effect = post
+    monkeypatch.setattr(state.authorization_provider, "aauthorize_route", check)
+    if failing == "directory":
+        monkeypatch.setattr(state, "user_store", SimpleNamespace(ais_disabled=is_disabled), raising=False)
+        monkeypatch.setattr(state, "user_directory_fail_closed", True, raising=False)
+    delivery = _delivery(agent_os, db, slack, users=USERS)
+
+    await delivery.sweep()
+    down[0] = False
+    await delivery.sweep()
+
+    # A failed post or a check that could not be made is retried; only the post that went through is allowed
+    (task,), _ = db.get_tasks()
+    target = f"SLACK /company/tasks/{task['id']}"
+    rows = sorted((row["action"], row["actor"], row["target"]) for row in state.authz_audit.read_decisions())
+    refused = [] if failing == "post" else [("access.denied", "alice", target)]
+    assert [m["metadata"]["event_payload"] for m in slack.thread] == [{"task_id": task["id"], "attempt": 1}]
+    assert rows == [("access.allowed", "alice", target), *refused]
+
+
+@pytest.mark.asyncio
+async def test_a_second_choice_on_a_view_is_its_owners_turn(tmp_path):
+    from agno.os.interfaces.slack import handlers
+    from agno.os.interfaces.slack.views import SlackView
+
+    # The Task was started from Bob's second choice; both picks are marked on the view, and every button stays
+    db, agent_os = _authorized_company(tmp_path, "bob", BOB_VIEW, session_owner="alice")
+    blocks = SlackView(title="Next", question="What next?", choices=["Review bugs", "Check workload"]).blocks("U_BOB")
+    view = {"user": BOT, "bot_id": "B1", "ts": BOB_VIEW, "blocks": handlers._mark_choices(blocks, [1, 0])}
+    slack = FakeSlack(root_user="U_ALICE", replies=[view])
+    await _delivery(agent_os, db, slack, users=USERS).sweep()
+    assert slack.posted()
 
 
 @pytest.mark.parametrize(

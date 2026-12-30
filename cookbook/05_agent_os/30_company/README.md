@@ -6,8 +6,12 @@ PostgreSQL is supported for production, with the same sync and async methods.
 | File | What it teaches |
 | --- | --- |
 | `01_manage_goals.py` | Create two owners' Goals, list unscoped or by owner, soft-delete, inspect and restore. |
+| [`07_heartbeat.py`](07_heartbeat.py) | Read a Source, check its last read time and deduplicate a Task across scans without a model call. |
 | [`10_customer_feedback/`](10_customer_feedback/README.md) | Live GPT-6.1 Sol feedback review, human acceptance, and a saved product brief through the AgentOS UI. |
 | `21_github_source.py` | A GitHub repository's issues as a Source: a Routine on Mini Agent proposes Tasks with an issue link as evidence, and a second run proposes nothing twice. With `--chat`, a person asks Super Agent to monitor the repository and it creates the Goal, the Source and the Routine. Needs PostgreSQL and `OPENAI_API_KEY`. |
+| [`23_findings.py`](23_findings.py) | Connect two pilot updates, inspect the evidence, acknowledge a Finding and scan again. Uses temporary SQLite and `OPENAI_API_KEY`. |
+| [`24_agent_findings.py`](24_agent_findings.py) | Report a company-wide observation, then report and acknowledge a Finding on a Goal. Uses temporary SQLite and `OPENAI_API_KEY`. |
+| [`25_slack_findings.py`](25_slack_findings.py) | Connect updates from separate Slack channels or two Markdown files on a local AgentOS. Super Agent can share the Finding in its proactive channel and answer questions in the thread. |
 
 Run with the development environment:
 
@@ -15,9 +19,33 @@ Run with the development environment:
 .venv/bin/python cookbook/05_agent_os/30_company/01_manage_goals.py
 ```
 
-For HTTP access, configure `AgentOS(db=db, company=CompanyConfig())` using
-`AgentOS` and `CompanyConfig` from `agno.os`. An explicit `CompanyConfig(db=...)`
-overrides the OS database. Omitting Company leaves its routes and scopes absent.
+## Enable Goals
+
+With `AgentOS(db=db, manager=OSManager(model=model))`, you can create Goals in
+chat or over HTTP. To declare a Goal at startup, pass a list.
+
+```python
+from agno.goals import Goal
+from agno.os import AgentOS, OSManager
+
+docs = Goal(id="docs", name="Improve our documentation")
+agent_os = AgentOS(db=db, manager=OSManager(model=model), goals=[docs])
+```
+
+Without a manager, use `AgentOS(db=db, goals=[docs])` or pass `goals=[]` to start
+without declarations. To use a separate database or model for Goals, import
+`GoalsConfig` from `agno.os` and pass `goals=GoalsConfig(db=goals_db, model=mini_model, goals=[docs])`.
+Super Agent still needs its own synchronous AgentOS database.
+
+The earlier `company=CompanyConfig(...)` and `agno.company` imports still work.
+Use either `goals=` or `company=` in Python. To turn Goals off, remove any
+Goals or Company settings from YAML and pass `goals=False`. Saved work remains
+in the database. See the [manager upgrade notes](../29_manager/README.md).
+
+If you switch from explicit to automatic Goals, check `GET /company/routines`.
+A Routine that uses a registry-only executor reports `executor_unavailable_reason`
+and keeps its saved schedule. To make it runnable, serve the executor on AgentOS
+or change the Routine to use a served executor with `PATCH /company/routines/{id}`.
 
 The routes are `GET` and `POST /company/goals`, `GET`, `PATCH` and
 `DELETE /company/goals/{id}`, and `POST /company/goals/{id}/restore`.
@@ -36,12 +64,124 @@ The HTTP layer records the authenticated caller as the creator. Company records
 are shared: reads need the read scope and writes need the write or delete scope,
 whoever created the Goal. User isolation does not restrict Company records.
 
+### Inspect Source activity and Routine runs
+
+`GET /company/sources?goal_id={id}` returns `last_read_at` in Unix seconds.
+It starts as `null` and resets when the reader changes. A successful index
+scan or document read updates it, including reads outside Routines. Listing
+Sources, echoing a website URL without fetching it and failed reads leave it
+unchanged. Reads preserve the Source's edit time in `updated_at`. If AgentOS
+cannot save the timestamp, it logs a warning and still returns the read result.
+
+In `GET /company/routines/{id}/runs`, a run that reported Findings includes
+`output.findings`. Each reported Finding has an `id`, `key` and `created` flag.
+Use `GET /company/findings/{id}` for the full text and evidence. A repeat
+report has `created: false`. A limit notice has `limit_reached: true` and no ID.
+
+### Report and acknowledge Findings
+
+Super Agent and agents with `CompanyTools` can report a Finding directly.
+For a company-wide observation, omit `goal_id`. You can report before any
+Goals or Sources exist. Explain the basis of the observation in the Finding.
+If you cite Sources, use complete documents read with `read_goal_source` in
+the current run. To report on a Goal, pass its `goal_id` and cite at least
+one document from its Sources. Source pages stay in the conversation even
+when tool results are offloaded. Each read counts toward the tool call limit.
+If a page returns `next_content_offset`, continue reading from that offset
+before citing the document.
+
+Each key identifies one discovery within a Goal or within company-wide
+history. Direct reports record the agent or team and run ID. A Routine
+always uses its configured Goal and records its Routine and schedule run IDs.
+The three-Finding limit covers a whole run, including reports across scopes.
+Members and steps in one Routine share that limit.
+
+Outside a Routine, `list_goal_findings()` and an unfiltered `GET /company/findings` return
+only Findings without a Goal. Pass a Goal ID or use
+`GET /company/goals/{goal_id}/findings` for one Goal. Shared Attention shows
+both. At the database level, `get_findings()` lists both and
+`get_findings(company_only=True)` filters to company-wide observations.
+
+To see one Routine's work across all its runs, use its ID from `GET /company/routines`.
+
+- `GET /company/tasks?routine_id={id}` lists Tasks the Routine proposed.
+- `GET /company/findings?routine_id={id}` lists Findings the Routine reported.
+- `GET /company/goals/{goal_id}/findings?routine_id={id}` restricts those Findings to one Goal.
+
+The filter applies before pagination and combines with `status` for Tasks or
+`acknowledged` for Findings. Repeated reports of the same record appear once.
+See [the heartbeat example](07_heartbeat.py) for both requests.
+
+With `findings:read` and `findings:write`, an agent or Routine can call
+`acknowledge_goal_findings(goal_id="pilots", finding_id="...")` for one Finding
+or `acknowledge_goal_findings(goal_id="pilots", all_findings=True)` for all.
+Routines need the `report-finding` skill and can only acknowledge Findings on their
+own Goal. Ask for this explicitly in the Routine instructions.
+Acknowledgement clears shared Attention for everyone
+and preserves the first acknowledgement, delivery receipts and Goal history.
+The corresponding requests are `POST /company/findings/{id}/acknowledge` and
+`POST /company/goals/{goal_id}/findings/acknowledge`.
+To acknowledge only company-wide Findings, use
+`acknowledge_goal_findings(all_findings=True)` outside a Routine or
+`POST /company/findings/acknowledge`.
+
+### Share Findings in Slack
+
+With proactive checks enabled, Super Agent can share a pending Finding on
+an active Goal. Company-wide Findings without a Goal stay in shared Attention
+until acknowledged. Confirmed Slack delivery clears shared Attention for
+the posted Finding and keeps it in Goal history without acknowledging it.
+Tag the bot in the thread to ask a question or explicitly ask it to acknowledge
+that Finding.
+
+The default scheduler role includes `findings:read` and `findings:write`.
+On an existing deployment, the scheduler needs `findings:read` to share
+Findings. A scheduled job that acknowledges them needs both permissions.
+
+### Enable Findings on an existing deployment
+
+AgentOS preserves saved role permissions on upgrade. Before enabling `report-finding`,
+check the role of the user or service account that runs the Routine. It needs
+`findings:read`, `findings:write` and `sources:read` alongside its existing Goal access.
+The Routine and setup APIs return 403 with the missing permission before saving.
+When an administrator selects a service account, AgentOS checks that account.
+When the administrator clears the selection, it checks the Routine owner.
+Permissions are checked again when the Routine runs.
+Readers need `findings:read` to see Findings and their evidence. Grant
+`findings:write` to anyone who should also report or acknowledge Findings.
+Reporting with citations requires `sources:read`.
+
+As an administrator, inspect `GET /authz/roles/{slug}` first. To add missing
+permissions, use `PATCH /authz/roles/{slug}/scopes` with the appropriate role name
+and body. An upsert replaces an explicit denial for the same scope, so leave out
+any permissions you intend to deny.
+
+| Role | Example request body |
+| --- | --- |
+| Routine worker or person who can acknowledge Findings | `{"upsert":["findings:read","findings:write"]}` |
+| Reader | `{"upsert":["findings:read"]}` |
+
+Super Agent checks the caller’s permissions before creating a Routine with
+`report-finding`. Without Findings access, it defaults to scanning Sources
+and proposing Tasks. Existing Routines keep their configured skills.
+
+Use `skills=["scan-sources", "report-finding"]` for discoveries only. Include
+`"propose-task"` if the Routine should also propose work. Adding `report-finding`
+to a template keeps the template’s tools. A Finding can cite several Slack
+threads. Each Slack Task proposal must cite one thread so repeat scans can
+recognize the same work. If a Routine groups threads by mistake, it can recover
+by proposing a Task for each thread separately in the same run.
+
+When a Routine reports a Finding, the run output includes its ID, key and
+whether it was newly created under `output.findings`. This also works without
+`scan-sources`.
+
 ### Sync a declared Goal on deploy
 
 By default, AgentOS seeds a Goal once. Enable sync to update its name, objective,
 and the Sources and Routines declared on it when the deployment starts. Sync requires a stable ID.
 For an existing Goal, copy its ID from the UI or `GET /company/goals`. For example, add
-this Goal to `CompanyConfig.goals` on an AgentOS with Slack and Mini Agent configured.
+this Goal to the `goals` list on an AgentOS with Slack and Mini Agent configured.
 
 ```python
 from agno.company import Goal, Routine, Source
@@ -293,7 +433,7 @@ restricted agent for unattended work. In a Routine run it holds Company tools
 and the Routine skills only, no Platform Builder, no run or platform tools, and
 proposal-only authority. In a Task run it does the accepted work; see
 "Decisions from chat and Mini Agent Tasks" below. It works with or without `manager=OSManager(...)`. Its
-model is `CompanyConfig(model=...)`, else Super Agent's model when `manager=OSManager(model=...)` is set,
+model is `GoalsConfig(model=...)`, else Super Agent's model when `manager=OSManager(model=...)` is set,
 else the first registry model. The stored schedule, the
 Routine API and the run and session records all name it: endpoint
 `/agents/miniagent/runs`, `target_type` `agent`, `target_id` `miniagent`.
@@ -575,10 +715,11 @@ move them as it starts.
   `company_files_left(db)` lists them, and
   `move_company_files(db, owners={namespace: id})` moves a namespace to the
   owner you name. Both are in `agno.db.migrations.versions.v3_3_0`.
-- The namespace `company` belongs to the Company file system. On an AgentOS
-  with Company, an agent whose own `FileSystem` uses the shared partition of
-  that namespace in the same database is refused when its run starts. Give that
-  filesystem another namespace, and move its files there.
+- Goals use the shared `company` file namespace. If the manager detects an
+  existing notebook there during automatic setup, it logs a warning and starts
+  with Goals off. When you explicitly enable Goals, an agent using that shared
+  namespace in the same database loses access to it. Move the notebook to
+  another namespace or give Goals a separate database first.
 
 **On the File System page.** With Company on, the Company file system is one entry
 of the page: namespace `company`, with `wiki/`, `goals/` and `tasks/` under
@@ -733,14 +874,14 @@ the 50 newest Tasks. When there are more, the reply says how many it searched;
 name a folder, `goals/<goal-id>` or `tasks/<task-id>`, to search another.
 
 A file holds at most 1 MB. The Company file system holds 1 GB in total, across
-every folder; `CompanyConfig(max_filesystem_bytes=...)` sets another limit. Each
+every folder; `GoalsConfig(max_filesystem_bytes=...)` sets another limit. Each
 Task's folder also holds at most 20 MB, so a Task that fills its folder does not
 stop the writes of the wiki, a Goal or another Task. Nothing removes a
 Task's files, not even archiving the Task, because an archived Task can be
 restored. There are no write routes for `tasks/`, and no tool appends to, moves
 or deletes a file in the tree.
 
-With `CompanyConfig`, Super Agent holds the Company tools itself. People do
+Super Agent has the Company tools by default on supported databases. People do
 Company work by talking to Super Agent at `/teams/superagent`. It reads company
 details, Goals, Projects, Tasks, Sources and the playbook, proposes Projects
 and Backlog Tasks, edits owned proposals, writes `status.md` with a version check,
@@ -749,7 +890,7 @@ Sources with permission and Goal ownership. When the person asks, it approves
 a Project, accepts a Task and reviews a finished one; see "Decisions from chat
 and Mini Agent Tasks". Ownership changes, local Source additions, Goal
 maintenance and outbound summaries are
-not among its Company tools. Routines use the model from `CompanyConfig(model=...)`,
+not among its Company tools. Routines use the model from `GoalsConfig(model=...)`,
 otherwise Super Agent's model, otherwise the first registry model. If none exists,
 diagnostics warns, a Routine on Mini Agent fails with that reason, and manual APIs
 still work.
@@ -1166,7 +1307,9 @@ hold the Goal lock until all child updates finish; bulk-update optimization is
 a separate follow-up. The list-page query bound is independent of archive size.
 
 Goal and Project reads also carry `counts`. A Goal has `counts.projects`
-(the number of proposed or active Projects) and `counts.tasks` with integer
+(the number of proposed or active Projects), `counts.routines` and
+`counts.sources` (non-archived Routines and Sources), `counts.findings`
+(Findings not yet acknowledged) and `counts.tasks` with integer
 `backlog`, `ready`, `in_progress`, `in_review`, `done`, and `cancelled` fields.
 A Project has the same `counts.tasks` object. Missing statuses are zero.
 Archived children and children of archived parents contribute nothing, even
@@ -1175,6 +1318,25 @@ when the parent's own read includes archived records. Managers and HTTP use
 twins, issuing one grouped query for the entire returned page. A warmed list
 page uses three SQL statements in total, regardless of the number of cards.
 
+The Goal count matches `GET /company/goals/{id}/findings?acknowledged=false`.
+Sharing a Finding in Slack clears it from the Inbox. It still counts on the
+Goal until someone acknowledges it. The API and Company tools return zero
+for Findings the caller cannot read, including when the caller lacks `findings:read`.
+
+New Findings tables have a partial index on `goal_id` for unacknowledged rows.
+If your database already has a Findings table, add this index once. For
+PostgreSQL with the default names, run this outside a transaction so writes
+can continue during the build.
+
+```sql
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_agno_company_goals_findings_goal_id
+ON ai.agno_company_goals_findings (goal_id)
+WHERE acknowledged_at IS NULL;
+```
+
+For SQLite, omit `CONCURRENTLY` and the `ai.` schema prefix. Adjust the schema
+and table names if you configured a custom database schema or Goals table.
+
 ## Heartbeat
 
 | File | Demonstrates |
@@ -1182,25 +1344,25 @@ page uses three SQL statements in total, regardless of the number of cards.
 | `07_heartbeat.py` | Code-declared Goals, a reader Source, an Intake Skill, scheduler rows and duplicate-free scans without a model call. |
 | `11_disabled_routine.py` | A visible, initially disabled Routine that a human enables through the API used by the UI; activation survives restart. |
 
-Declare `Goal`, `Source` and `Routine` from `agno.company`, then pass
-`CompanyConfig(goals=[...])`. The same declarations work in OS configuration:
+Import `Goal`, `Source` and `Routine` from `agno.goals` and pass `goals=[...]` to
+`AgentOS`. You can also declare them in YAML. Choose one place for declarations.
+The earlier `company.goals` and `company.products` YAML keys still work.
 
 ```yaml
-company:
-  goals:
-    - id: documentation
-      name: Documentation
-      objective: Keep docs current
-      sources:
-        - type: markdown
-          reference: /workspace/docs
-          credential_ref: DOCS_ACCESS_TOKEN
-      routines:
-        - name: intake
-          template: intake
-          executor_type: agent
-          executor_id: source-reader
-          cron: "0 9 * * 1-5"
+goals:
+  - id: documentation
+    name: Documentation
+    objective: Keep docs current
+    sources:
+      - type: markdown
+        reference: /workspace/docs
+        credential_ref: DOCS_ACCESS_TOKEN
+    routines:
+      - name: intake
+        template: intake
+        executor_type: agent
+        executor_id: source-reader
+        cron: "0 9 * * 1-5"
 ```
 
 Set `enabled=False` on a Python `Routine` (or `enabled: false` in YAML) to
@@ -1447,7 +1609,7 @@ timestamp and are not fenced by this comparison.
 
 Each hour it checks Ready Tasks and authorized Routine proposals using the
 scheduler's ordinary claims and release. The cadence is
-`CompanyConfig(cron="0 * * * *")`. The setting must be a cron
+`GoalsConfig(cron="0 * * * *")`. The setting must be a cron
 expression; a changed cron is applied to the existing schedule on restart. A tick
 records history only when it accepts, dispatches, completes, or recovers work, or
 encounters an execution error. Dispatch failures, including unavailable queue
@@ -1481,7 +1643,7 @@ schedule-history row. `/company/attention` includes an `automation_failures` lis
 when actionable failures exist, with `task_id`, `reason` and `count`; `failed`
 counts each active streak once. A changed reason, Task move or successful check
 ends that streak. Refresh deletes completed automation history after
-`CompanyConfig(automation_history_retention_days=30)` days, measured from the most
+`GoalsConfig(automation_history_retention_days=30)` days, measured from the most
 recent occurrence. The setting must be a positive integer. Routine history and
 ordinary executor runs are unaffected. Retention also supports sync and async
 MongoDB schedule storage paired with SQL Company storage. Synchronous
@@ -1593,7 +1755,7 @@ checks and application checks run before Source IO. Source bounds
 and `has_source_evidence` share one fresh evidence read per acceptance.
 
 Applications can add checks with
-`CompanyConfig(acceptance_checks={"custom_check": callable})`. Every built-in
+`GoalsConfig(acceptance_checks={"custom_check": callable})`. Every built-in
 and custom callable has the same `(task, manager)` signature: a copy of the
 proposal and the sync or async Company manager for the configured database.
 A callable may be sync or async and must return exactly `True` to pass. Errors,
@@ -1691,8 +1853,12 @@ Routine(..., auto_accept=AutoAccept(default_executor="codex-engineer"))
 Routine(..., auto_accept=AutoAccept(default_executor="codex-engineer", executors=["writer"]))
 ```
 
-**On by default for a Routine a person creates.** A Routine gets `AutoAccept()` when a
-person creates it and says nothing of `auto_accept`: through `POST /company/routines`,
+**Findings-only Routines default to off.** They cannot propose Tasks, so they
+need no personal grant. Any member with permission to run the Routine can
+trigger it. Existing Routines keep their saved setting.
+
+**Routines that propose work default to on.** A Routine gets `AutoAccept()` when a
+person omits `auto_accept` in `POST /company/routines`,
 `POST /company/setup`, or Super Agent's `create_goal_routine` and `create_company_goal`.
 The policy is authorized as that person and stored with their grant, exactly as when
 they turn it on afterwards, so the Routine's accepted work runs under their permissions
@@ -1878,10 +2044,9 @@ Routine and proposal name, preserving human edits and archives. Intake's Task
 dedupe survives completion and archive; a returned row with `deleted_at` set is
 an archived existing proposal, not newly created work.
 
-Supply Goal declarations in code or YAML, not both. An explicit `CompanyConfig`
-with no Goals can still provide the database/model while YAML declares them.
-Conflicting declaration lists fail clearly at startup instead of silently losing
-one list.
+When YAML declares the Goals, you can still pass `goals=GoalsConfig(model=model)`
+to select a model in Python. AgentOS raises an error if you supply declarations
+in both places.
 
 Summary serializes delivery per Goal with a versioned lease. A live overlapping
 delivery is refused; retry after it finishes. A lost worker's lease expires after

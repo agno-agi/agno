@@ -6,7 +6,7 @@ import asyncio
 import contextvars
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from queue import Empty, Full, Queue
 from typing import Any, Callable
@@ -43,10 +43,10 @@ class BoundedWorkers:
                 return None
             raise
 
-    def run_sync(self, fn: Callable[..., Any], *args: Any, seconds: float, **kwargs: Any) -> Any:
+    def _submit(self, fn: Callable[..., Any], *args: Any, budget: WorkBudget, **kwargs: Any) -> Future[Any]:
+        """Submit one bounded operation whose result may be shared by several callers."""
         if not self._capacity.acquire(blocking=False):
             raise TimeoutError("worker_capacity")
-        budget = WorkBudget(seconds)
         context = contextvars.copy_context()
         try:
             future = self._executor.submit(self._execute, context, fn, args, kwargs, budget)
@@ -54,6 +54,11 @@ class BoundedWorkers:
             self._capacity.release()
             raise
         future.add_done_callback(lambda _: self._capacity.release())
+        return future
+
+    def run_sync(self, fn: Callable[..., Any], *args: Any, seconds: float, **kwargs: Any) -> Any:
+        budget = WorkBudget(seconds)
+        future = self._submit(fn, *args, budget=budget, **kwargs)
         try:
             return future.result(timeout=seconds)
         except FutureTimeoutError as exc:
@@ -64,16 +69,8 @@ class BoundedWorkers:
             raise
 
     async def run(self, fn: Callable[..., Any], *args: Any, seconds: float, **kwargs: Any) -> Any:
-        if not self._capacity.acquire(blocking=False):
-            raise TimeoutError("worker_capacity")
         budget = WorkBudget(seconds)
-        context = contextvars.copy_context()
-        try:
-            future = self._executor.submit(self._execute, context, fn, args, kwargs, budget)
-        except BaseException:
-            self._capacity.release()
-            raise
-        future.add_done_callback(lambda _: self._capacity.release())
+        future = self._submit(fn, *args, budget=budget, **kwargs)
         wrapped = asyncio.wrap_future(future)
         # Retrieve abandoned exceptions without cancelling a worker's completion accounting.
         wrapped.add_done_callback(lambda done: None if done.cancelled() else done.exception())

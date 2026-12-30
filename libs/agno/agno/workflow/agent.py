@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any, Callable, Optional
 from agno.agent import Agent
 from agno.models.base import Model
 from agno.run import RunContext
+from agno.utils.callables import _run_bound
 
 if TYPE_CHECKING:
     from agno.os.managers import WebSocketHandler
@@ -106,6 +107,7 @@ Guidelines:
         from agno.utils.log import log_debug
         from agno.workflow.types import WorkflowExecutionInput
 
+        @_run_bound
         def run_workflow(query: str):
             """
             Execute the complete workflow with the given query.
@@ -223,6 +225,7 @@ Guidelines:
         from agno.utils.log import log_debug
         from agno.workflow.types import WorkflowExecutionInput
 
+        @_run_bound
         async def run_workflow(query: str):
             """
             Execute the complete workflow with the given query asynchronously.

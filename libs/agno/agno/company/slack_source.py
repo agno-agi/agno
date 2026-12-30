@@ -16,6 +16,7 @@ DEFAULT_LOOKBACK_HOURS = 24
 MAX_LOOKBACK_HOURS = 168
 MAX_THREADS = 200
 MAX_REPLIES = 200
+_ONE_THREAD_PER_TASK = "Cite one Slack thread per Task proposal"
 
 _CHANNEL_NAME = re.compile(r"#[^\s#@,<>]{1,80}")
 _CHANNEL_ID = re.compile(r"[CG][A-Z0-9]{5,}")
@@ -676,10 +677,14 @@ def slack_paths_for_links(links: List[str]) -> List[str]:
 
 
 def slack_proposal_key(source: Dict[str, Any], links: List[str], access: Optional[SlackAccess]) -> str:
-    """The identity of a proposal in its Goal: the workspace, the channel and the earliest thread it cites.
+    """The identity of a proposal in its Goal: the workspace, the channel and one thread.
 
     It is the same through whichever Source of the Goal reads the channel, and whatever key the model chose.
     """
+    threads = set(_threads(links))
+    if len(threads) != 1:
+        raise ValueError(_ONE_THREAD_PER_TASK)
+    (thread,) = threads
     config = source.get("config") or {}
     team_id = config.get("team_id") or _workspace(_current(access), source["reference"], None).team_id
-    return f"slack:{team_id}/" + min(_threads(links), key=lambda thread: thread.split("/")[1])
+    return f"slack:{team_id}/{thread}"

@@ -351,3 +351,43 @@ async def test_a_fourth_argument_named_run_context_gets_fastmcps_context(sync):
         return run_context
 
     assert await _wrap_elicitation_handler(positional_only)("q", None, None, "fastmcp-context") == "fastmcp-context"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("where", ["team", "member"])
+async def test_a_teams_question_is_answered_by_the_handler_with_the_run_that_asked(server_command, where):
+    from agno.agent import Agent
+    from agno.team import Team
+    from tests.unit.tools.test_mcp_pause import CallOnceModel
+
+    asked = []
+
+    async def handler(message, response_type, params, context, run_context):
+        asked.append(run_context.run_id)
+        return {"date": "friday", "seats": 2}
+
+    async with MCPTools(command=server_command, elicitation_handler=handler, protocol_mode="auto") as tools:
+        on_member = where == "member"
+        member = Agent(
+            id="booker",
+            name="Booker",
+            model=CallOnceModel("book_guard" if on_member else None, {}),
+            tools=[tools] if on_member else [],
+            telemetry=False,
+        )
+        team = Team(
+            id="booking-team",
+            members=[member],
+            model=CallOnceModel("delegate_task_to_member", {"member_id": "booker", "task": "book"})
+            if on_member
+            else CallOnceModel("book_guard", {}),
+            tools=[] if on_member else [tools],
+            telemetry=False,
+        )
+        run = await team.arun("book a table")
+    calls = [t for t in run.tools or [] if t.tool_name == "book_guard"] + [
+        t for member_run in run.member_responses or [] for t in member_run.tools or [] if t.tool_name == "book_guard"
+    ]
+    assert [str(t.result) for t in calls] == ["booked 2 on friday"]
+    # The run that made the call: the team's own, or the member's
+    assert asked == [run.run_id if where == "team" else run.member_responses[0].run_id]
