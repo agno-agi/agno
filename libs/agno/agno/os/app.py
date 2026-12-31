@@ -1026,13 +1026,6 @@ class AgentOS:
             if self.registry is None:
                 self.registry = Registry()
             self._manager = _build_manager(self, manager_config)
-            if manager_config.manage_knowledge:
-                from agno.os.manager.knowledge import knowledge_workflow
-
-                self._knowledge_workflow = knowledge_workflow(self)
-                if any(w.id == self._knowledge_workflow.id for w in self.registry.workflows):
-                    raise ValueError("manage-knowledge workflow ID already in use")
-                self.registry.exclude_components([self._knowledge_workflow])
             self.agents = list(self.agents or [])
             self.teams = [*(self.teams or []), self._manager.team]
 
@@ -1933,13 +1926,23 @@ class AgentOS:
     def _initialize_workflows(self) -> None:
         """Initialize and configure all workflows for AgentOS usage."""
         # Applications can replace the entire workflow list before resync.
-        operation = self._knowledge_workflow
-        if operation is not None:
+        if self._manager is not None and self._manager.config.manage_knowledge:
+            if self._knowledge_workflow is None:
+                from agno.os.manager.knowledge import knowledge_workflow
+
+                self._knowledge_workflow = knowledge_workflow(self)
+            operation = self._knowledge_workflow
+            assert self.registry is not None
+            if any(w.id == operation.id for w in self.registry.workflows):
+                raise ValueError("manage-knowledge workflow ID already in use")
+            self.registry.exclude_components([operation])
             workflows = self.workflows or []
             if any(w.id == operation.id and w is not operation for w in workflows):
                 raise ValueError("manage-knowledge workflow ID already in use")
             if not any(w is operation for w in workflows):
                 self.workflows = [*workflows, operation]
+        elif self._knowledge_workflow is not None:
+            self.workflows = [w for w in self.workflows or [] if w is not self._knowledge_workflow]
         if not self._workflows:
             return
 
@@ -3725,7 +3728,7 @@ class AgentOS:
         # Validate that all knowledge instances have unique names
         # Duplicate names cause content isolation issues since linked_to uses the name
         self._validate_knowledge_instance_names()
-        if self._manager is not None and self._manager.config.manage_knowledge:
+        if self._knowledge_workflow is not None:
             from agno.os.manager.knowledge import bind_knowledge
 
             bind_knowledge(self)

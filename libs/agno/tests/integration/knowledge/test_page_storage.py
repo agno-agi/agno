@@ -4719,6 +4719,44 @@ def test_managed_status_follows_namespace_across_name_changes(corpus):
 
 
 @pytest.mark.asyncio
+async def test_manager_queued_refresh_rejects_replaced_source(docs_site):
+    import json
+    from unittest.mock import AsyncMock
+
+    from agno.knowledge import DocsKnowledge
+    from agno.os import AgentOS, OSManager
+    from agno.os.manager.background_runs import BackgroundRunTools
+    from agno.run import RunContext
+    from agno.tools.knowledge import KnowledgeManagementTools
+
+    docs, site = docs_site
+    server = AgentOS(
+        db=docs.db,
+        knowledge=[docs],
+        telemetry=False,
+        manager=OSManager(
+            model="openai:gpt-5.6-luna", manage_knowledge=True, access_docs=False, report_finished_work=False
+        ),
+    )
+    app = server.get_app()
+    tools = next(t for t in server.manager.tools if isinstance(t, KnowledgeManagementTools))
+    runner = next(t for t in server.manager.tools if isinstance(t, BackgroundRunTools))
+    runner.astart_background_run = AsyncMock(return_value='{"started": true, "run_id": "queued"}')
+    ctx = RunContext(run_id="r", session_id="s")
+    await tools.arefresh_knowledge(ctx)
+    submitted = json.loads(runner.astart_background_run.await_args.args[2])
+    url = "https://example.org/replacement"
+    site[url + "/llms.txt"] = "- [Other](other.md)"
+    site[url + "/other.md"] = "# Other\n\nReplacement site."
+    replacement = DocsKnowledge(db=docs.db, name=docs.name, url=url, embedder=RecordingEmbedder())
+    server.knowledge = [replacement]
+    server.resync(app)
+    with pytest.raises(ValueError, match="changed"):
+        await server._workflows[0].arun(input=submitted)
+    assert not replacement.list_pages().pages
+
+
+@pytest.mark.asyncio
 async def test_manager_exact_refresh_on_a_combined_docs_and_website_os(docs_site, website_site):
     import json
 

@@ -52,6 +52,8 @@ Run `uvicorn 08_multiple_knowledge_bases:app --port 7777` in place of the single
 
 `OSManager(manage_knowledge=True)` enables management for all eligible local collections discovered by AgentOS. It defaults to False. The tools operate on shared content. Deletion requires confirmation. File and text uploads are disabled. With authorization enabled, grant operators `knowledge:read`, `knowledge:write` and `workflows:manage-knowledge:run` as needed, plus `knowledge:delete` only for operators allowed to delete. The workflow uses AgentOS background execution. Configure a durable queue for deployments that need persisted jobs.
 
+Keep the same collection names and catalog configuration on the server and workers. If a deployment changes a managed site's URL or namespace before a Super Agent refresh starts, the worker refuses the old request. List the collections again before retrying. Turning off `manage_knowledge` and calling `resync(app)` withdraws the tools and prevents queued work from starting. Stop an already running job separately.
+
 ## Try one example at a time
 
 Each script imports the collection from `knowledge.py`. Importing it never starts an ingestion.

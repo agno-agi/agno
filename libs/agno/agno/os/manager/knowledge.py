@@ -16,6 +16,7 @@ from agno.run import RunContext
 from agno.run.authorization import current_authorization
 from agno.tools.knowledge.management import KnowledgeManagementTools, _error, _knowledge_id
 from agno.utils.live_sequence import LiveSequence
+from agno.utils.string import generate_id
 from agno.workflow import HumanReview, OnError, Step, StepInput, StepOutput, Workflow
 from agno.workflow.types import StepProgress
 
@@ -27,6 +28,8 @@ class _Request(BaseModel):
 
     model_config = ConfigDict(extra="forbid", strict=True)
     knowledge_id: str = Field(min_length=1, max_length=128)
+    # An optimistic check only. The worker always resolves the live collection.
+    expected_target: Optional[str] = Field(default=None, max_length=36)
     operation: Literal["ingest_url", "ingest_pages", "refresh_content", "refresh_knowledge"]
     url: Optional[str] = Field(default=None, min_length=1, max_length=2048)
     urls: Optional[List[str]] = Field(default=None, min_length=1, max_length=25)
@@ -50,7 +53,18 @@ class _Request(BaseModel):
         return self
 
 
+def _target(kb: Knowledge) -> str:
+    # The public knowledge ID covers catalog, table and name. Those can
+    # stay the same across a deployment that replaces the managed site.
+    if isinstance(kb, _PageKnowledge):
+        assert kb.page_store is not None
+        return generate_id(json.dumps([type(kb).__name__, kb.index_url, kb.public_url, kb.page_store.namespace]))
+    return "ordinary"
+
+
 def _inventory(os: Any) -> List[Knowledge]:
+    if not os._manager.config.manage_knowledge:
+        return []
     return [kb for kb in os.knowledge_instances if isinstance(kb, Knowledge) and getattr(kb.db, "id", None)]
 
 
@@ -89,17 +103,23 @@ class _ManagerKnowledgeTools(KnowledgeManagementTools):
         request = _Request.model_validate(
             dict(
                 knowledge_id=_knowledge_id(kb),
+                expected_target=_target(kb),
                 operation=operation,
                 **{k: v for k, v in options.items() if k != "model"},
             )
         )
-        return await runner.astart_background_run(
+        receipt = await runner.astart_background_run(
             "workflow",
             _WORKFLOW_ID,
             request.model_dump_json(exclude_none=True),
             _agno_run_context=ctx,
             _agno_team=server.manager,
         )
+        result = json.loads(receipt)
+        if operation.startswith("ingest") and "error" in result and not result.get("started"):
+            size = len(request.urls) if request.urls else request.max_pages
+            self._adjust_ingestion_budget(ctx, kb, -size)
+        return receipt
 
 
 def bind_knowledge(os: Any) -> None:
@@ -197,6 +217,8 @@ def knowledge_workflow(os: Any) -> Workflow:
         # Workflows can also be run directly. Check the live caller even outside a manager turn.
         from agno.os.auth import _authorization_enforced
 
+        if not os._manager.config.manage_knowledge:
+            raise PermissionError("Knowledge management is disabled")
         authority = current_authorization()
         if authority is not None:
             await authority.arequire("knowledge", "write")
@@ -207,6 +229,8 @@ def knowledge_workflow(os: Any) -> Workflow:
         if tools is None:
             raise ValueError("No knowledge bases available")
         kb = tools._resolve(request.knowledge_id, request.operation)
+        if request.expected_target is not None and request.expected_target != _target(kb):
+            raise ValueError("Knowledge source changed after submission. Check the current collection and retry.")
         if isinstance(kb, _PageKnowledge):
             # Only full refresh can prune. An exact repair is still safe
             # when an unrelated portion of the index is temporarily missing.

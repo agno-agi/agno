@@ -113,6 +113,49 @@ async def test_manager_denies_unattributed_calls_and_automatic_removal(tmp_path)
         await tools.aremove_content(ctx, "missing")
 
 
+@pytest.mark.asyncio
+async def test_resync_revokes_manager_access_for_existing_tools_and_queued_jobs(tmp_path):
+    db = SqliteDb(db_file=str(tmp_path / "local.db"))
+    kb = Knowledge(db=db, name="Docs", vector_db=MagicMock())
+    kb.arefresh = AsyncMock(return_value=IngestionReport())
+    config = _manager()
+    server = AgentOS(db=db, knowledge=[kb], manager=config, telemetry=False)
+    app = server.get_app()
+    tools, workflow = _tools(server), server._workflows[0]
+    ctx = RunContext(run_id="test", user_id="alice", session_id="s")
+    key = json.loads(await tools.alist_knowledge_bases(ctx))["knowledge_bases"][0]["id"]
+    config.manage_knowledge = False
+    server.resync(app)
+    assert not server._workflows
+    assert not any(isinstance(t, KnowledgeManagementTools) for t in server.manager.tools)
+    assert not json.loads(await tools.alist_knowledge_bases(ctx)).get("knowledge_bases")
+    with pytest.raises(PermissionError, match="disabled"):
+        await workflow.arun(input={"knowledge_id": key, "operation": "refresh_knowledge"})
+    kb.arefresh.assert_not_awaited()
+    config.manage_knowledge = True
+    server.resync(app)
+    assert server._workflows == [workflow]
+    assert json.loads(await _tools(server).alist_knowledge_bases(ctx))["knowledge_bases"][0]["id"] == key
+
+
+@pytest.mark.asyncio
+async def test_refused_background_submission_does_not_spend_budget(tmp_path):
+    db = SqliteDb(db_file=str(tmp_path / "local.db"))
+    kb = Knowledge(db=db, name="Docs", vector_db=MagicMock())
+    server = AgentOS(db=db, knowledge=[kb], manager=_manager(), telemetry=False)
+    tools = _tools(server)
+    runner = _tools(server, BackgroundRunTools)
+    runner.astart_background_run = AsyncMock(
+        side_effect=['{"error": "already running"}', '{"started": true, "run_id": "next"}']
+    )
+    ctx = RunContext(run_id="r", session_id="s")
+    url = "https://docs.example.org/tools"
+    assert "already running" in await tools.aingest_url(ctx, url)
+    assert json.loads(await tools.aingest_url(ctx, url)).get("started")
+    assert "budget" in await tools.aingest_pages(ctx, [url])
+    assert runner.astart_background_run.await_count == 2
+
+
 def test_strict_targets_and_small_index_guard():
     for invalid in [
         {"operation": "refresh_content"},
