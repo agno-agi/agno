@@ -2,9 +2,10 @@
 
 import asyncio
 import time
+from dataclasses import replace
 from importlib.util import find_spec
 from os import getenv
-from typing import TYPE_CHECKING, Dict, List, Optional, Set
+from typing import TYPE_CHECKING, Awaitable, Callable, Dict, List, Optional, Set
 
 from agno.knowledge.fetcher.base import FetchedPage, PageFetcher, RateLimited, RateLimitPolicy
 from agno.knowledge.fetcher.httpx import HttpxPageFetcher, _failure_reason
@@ -79,11 +80,35 @@ class ParallelPageFetcher:
             return getattr(self.fallback, "extractor_id", "httpx")
         return getattr(self.backend, "extractor_id", "parallel")
 
+    def _batch_results(
+        self, batch: List[str], pages: List[FetchedPage], attempts: List[Dict[str, str]]
+    ) -> List[FetchedPage]:
+        # Retry only URLs from this batch. A provider may omit a page or
+        # supply an unrelated URL. Leave cached provider objects untouched.
+        by_url = {page.url: page for page in pages}
+        results = []
+        for url in batch:
+            page = by_url.get(url) or FetchedPage(url=url, error="not fetched", extractor=self.extractor_id)
+            history = attempts + [{"extractor": page.extractor, "outcome": page.error or "ok"}]
+            results.append(replace(page, attempts=history))
+        return results
+
     # --- async ---
 
     async def afetch_many(self, urls: List[str], *, allowed_hosts: Optional[List[str]] = None) -> List[FetchedPage]:
+        async def fallback(batch: List[str]) -> List[FetchedPage]:
+            return await self.fallback.afetch_many(batch, allowed_hosts=allowed_hosts)
+
+        return await self._afetch_many(urls, allowed_hosts, fallback)
+
+    async def _afetch_many(
+        self,
+        urls: List[str],
+        allowed_hosts: Optional[List[str]],
+        fallback: Callable[[List[str]], Awaitable[List[FetchedPage]]],
+    ) -> List[FetchedPage]:
         if self.backend is None:
-            return await self.fallback.afetch_many(urls, allowed_hosts=allowed_hosts)
+            return await fallback(urls)
 
         results: Dict[str, FetchedPage] = {}
         fetchable: List[str] = []
@@ -110,9 +135,7 @@ class ParallelPageFetcher:
                     try:
                         pages = await self.backend.afetch_many(batch, max_chars=self.max_chars)  # type: ignore[union-attr]
                         state["consecutive_rate_limits"] = 0
-                        for page in pages:
-                            page.attempts = attempts + [{"extractor": page.extractor, "outcome": page.error or "ok"}]
-                        return pages
+                        return self._batch_results(batch, pages, attempts)
                     except RateLimited as e:
                         attempts.append({"extractor": self.extractor_id, "outcome": "rate-limited"})
                         state["consecutive_rate_limits"] += 1
@@ -132,10 +155,8 @@ class ParallelPageFetcher:
                         log_debug(f"{self.extractor_id} fetch failed for batch of {len(batch)}: {e}")
                         break
             # Provider unavailable for this batch: the fallback owns these pages now.
-            pages = await self.fallback.afetch_many(batch, allowed_hosts=allowed_hosts)
-            for page in pages:
-                page.attempts = attempts + page.attempts
-            return pages
+            pages = await fallback(batch)
+            return [replace(page, attempts=attempts + page.attempts) for page in pages if page.url in batch]
 
         batches = [fetchable[i : i + self.batch_size] for i in range(0, len(fetchable), self.batch_size)]
         fallback_extractor = getattr(self.fallback, "extractor_id", "httpx")
@@ -145,13 +166,12 @@ class ParallelPageFetcher:
             retry_pages: Dict[str, FetchedPage] = {}
             if retry_urls:
                 # Pages the provider could not serve fall through to the fallback one level.
-                for fallback_page in await self.fallback.afetch_many(retry_urls, allowed_hosts=allowed_hosts):
+                for fallback_page in await fallback(retry_urls):
                     retry_pages[fallback_page.url] = fallback_page
             for page in batch_pages:
                 replacement = retry_pages.get(page.url)
                 if replacement is not None:
-                    replacement.attempts = page.attempts + replacement.attempts
-                    results[page.url] = replacement
+                    results[page.url] = replace(replacement, attempts=page.attempts + replacement.attempts)
                 else:
                     results[page.url] = page
 
@@ -186,8 +206,7 @@ class ParallelPageFetcher:
                     try:
                         batch_pages = self.backend.fetch_many(batch, max_chars=self.max_chars)
                         consecutive_rate_limits = 0
-                        for page in batch_pages:
-                            page.attempts = attempts + [{"extractor": page.extractor, "outcome": page.error or "ok"}]
+                        batch_pages = self._batch_results(batch, batch_pages, attempts)
                         break
                     except RateLimited as e:
                         attempts.append({"extractor": self.extractor_id, "outcome": "rate-limited"})
@@ -207,8 +226,9 @@ class ParallelPageFetcher:
                         break
             if batch_pages is None:
                 batch_pages = self.fallback.fetch_many(batch, allowed_hosts=allowed_hosts)
-                for page in batch_pages:
-                    page.attempts = attempts + page.attempts
+                batch_pages = [
+                    replace(page, attempts=attempts + page.attempts) for page in batch_pages if page.url in batch
+                ]
 
             fallback_extractor = getattr(self.fallback, "extractor_id", "httpx")
             # Pages the fallback already produced have nowhere further to fall
@@ -220,8 +240,7 @@ class ParallelPageFetcher:
             for page in batch_pages:
                 replacement = retry_pages.get(page.url)
                 if replacement is not None:
-                    replacement.attempts = page.attempts + replacement.attempts
-                    results[page.url] = replacement
+                    results[page.url] = replace(replacement, attempts=page.attempts + replacement.attempts)
                 else:
                     results[page.url] = page
 

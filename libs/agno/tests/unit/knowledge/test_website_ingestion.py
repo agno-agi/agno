@@ -50,6 +50,87 @@ def site(monkeypatch):
     return data
 
 
+@pytest.mark.asyncio
+async def test_ordinary_catalog_io_runs_off_server_loop(kb, site, monkeypatch):
+    import threading
+
+    loop_thread = threading.get_ident()
+    calls = {}
+
+    def observe(name, function):
+        def tracked(*args, **kwargs):
+            calls.setdefault(name, set()).add(threading.get_ident())
+            return function(*args, **kwargs)
+
+        return tracked
+
+    methods = ["get_knowledge_content", "get_knowledge_contents", "upsert_knowledge_content"]
+    for name in methods:
+        monkeypatch.setattr(kb.db, name, observe(name, getattr(kb.db, name)))
+    url = SITE + "/teams/overview.md"
+    assert (await kb.aingest(urls=[url])).indexed == [url]
+    assert (await kb.arefresh()).skipped == [url]
+    assert (await kb.aget_status()).content_count == 1
+    assert await kb.adiscover(url=SITE)
+    for name in methods:
+        assert loop_thread not in calls[name], name
+
+
+def test_unreadable_explicit_index_is_not_successful_ingestion(kb, site, vector_db):
+    url = SITE + "/missing/sitemap.xml"
+    report = kb.ingest(url=url)
+    assert url in report.failed and report.warnings
+    assert not report.selected and not vector_db.writes
+    assert not kb.get_content()[1]
+
+
+def test_explicit_http_fetcher_matches_exact_addresses(kb, site):
+    from agno.knowledge.fetcher.httpx import HttpxPageFetcher
+
+    url = SITE + "/guide/"
+    site[url] = "<main>Read the guide.</main>"
+    kb.fetcher = HttpxPageFetcher()
+    assert kb.ingest(urls=[url]).indexed == [url.rstrip("/")]
+    assert kb.refresh().skipped == [url.rstrip("/")]
+
+
+def test_parallel_default_fallback_rejects_sign_in_pages(kb, site, vector_db):
+    import httpx
+    from agno.knowledge.fetcher.base import FetchedPage
+    from agno.knowledge.fetcher.parallel import ParallelPageFetcher
+
+    url = SITE + "/app"
+    backend = SimpleNamespace(extractor_id="parallel", afetch_many=AsyncMock())
+    kb.fetcher = ParallelPageFetcher(backend=backend)
+    backend.afetch_many.return_value = [FetchedPage(url, "Full instructions", extractor="parallel")]
+    assert kb.ingest(urls=[url]).indexed == [url]
+    backend.afetch_many.return_value = [FetchedPage(url, error="unavailable", extractor="parallel")]
+    site[url] = '<html><main><form>Sign in to continue<input type="password"></form></main></html>'
+    # No real HTTP. The standard website transport is stubbed by the site fixture.
+    response = httpx.Response(
+        200, text=site[url], headers={"Content-Type": "text/html"}, request=httpx.Request("GET", url)
+    )
+    with patch.object(httpx.AsyncClient, "get", return_value=response):
+        report = kb.refresh()
+    assert "sign-in" in report.failed[url]
+    assert len(vector_db.writes) == 1
+
+
+def test_reusing_cached_fetcher_results_keeps_their_original_urls(kb, site):
+    from agno.knowledge.fetcher.base import FetchedPage
+
+    cache = {url: FetchedPage(url, text, extractor="custom") for url, text in site.items() if url.endswith(".md")}
+
+    async def cached(urls, **kwargs):
+        return [cache[url] for url in urls]
+
+    kb.fetcher = SimpleNamespace(afetch_many=cached)
+    report = kb.ingest(url=SITE, max_pages=2, instructions="teams")
+    assert len(report.indexed) == 2
+    assert set(kb.refresh().skipped) == set(report.indexed)
+    assert all(page.url == url and page.title is None for url, page in cache.items())
+
+
 def test_refresh_endpoint_enforces_current_hosts_and_reuses_collection_fetcher(kb, site):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient

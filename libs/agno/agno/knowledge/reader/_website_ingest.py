@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import re
 from collections import deque
+from copy import copy
 from dataclasses import dataclass, field
 from typing import List, Optional
 from urllib.parse import urljoin, urlsplit
@@ -462,13 +463,44 @@ async def _extract(
         hosts = [urlsplit(pages[0].url).hostname or ""]
     urls = [_validate(page.fetch_url or page.url, hosts) for page in pages]
     if page_fetcher is not None:
-        # Explicitly supplied providers own their transport. Do not trust them to
-        # introduce new URLs or associate content with a different source.
+        from agno.knowledge.fetcher.httpx import HttpxPageFetcher
+        from agno.knowledge.fetcher.parallel import ParallelPageFetcher
+
+        # Keep the built-in HTTP path on the bounded website transport, even
+        # when Parallel is unavailable. Explicit proxies and custom fetchers
+        # own their transport. Never mutate a provider shared between runs.
+        http = page_fetcher.fallback if type(page_fetcher) is ParallelPageFetcher else page_fetcher
+        if type(http) is HttpxPageFetcher and http.proxy is None:
+            semaphore = asyncio.Semaphore(http.concurrency)
+            timeout = http.timeout
+
+            async def read_url(url: str) -> FetchedPage:
+                async with semaphore:
+                    try:
+                        result = await asyncio.wait_for(_fetch(_candidate(_validate(url, hosts))), timeout=timeout)
+                    except asyncio.TimeoutError:
+                        return FetchedPage(url, error="timeout")
+                    # Match the exact submitted address before canonicalization.
+                    result.url = url
+                    return result
+
+            async def fallback(batch: List[str]) -> List[FetchedPage]:
+                return list(await asyncio.gather(*(read_url(url) for url in batch)))
+
+            request = (
+                page_fetcher._afetch_many(urls, hosts, fallback)
+                if type(page_fetcher) is ParallelPageFetcher
+                else fallback(urls)
+            )
+        else:
+            request = page_fetcher.afetch_many(urls, allowed_hosts=hosts)
         try:
-            results = await asyncio.wait_for(page_fetcher.afetch_many(urls, allowed_hosts=hosts), timeout=60)
+            results = await asyncio.wait_for(request, timeout=60)
         except Exception as exc:
             return [FetchedPage(url, error=_error(exc)) for url in urls]
-        by_url = {page.url: page for page in results}
+        # Providers may reuse cached objects. Normalizing a citation and title
+        # must not change the fetch URL on a subsequent refresh.
+        by_url = {page.url: copy(page) for page in results}
         fetched = [by_url.get(url, FetchedPage(url, error="not fetched")) for url in urls]
     else:
         limit = asyncio.Semaphore(4)

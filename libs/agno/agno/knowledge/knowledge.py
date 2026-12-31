@@ -834,20 +834,28 @@ class Knowledge(RemoteKnowledge):
     # PUBLIC API - INSERT METHODS
     # ==========================================
 
+    def _thread_local_catalog(self) -> bool:
+        engine = getattr(self.content_db, "db_engine", None)
+        if engine is None:
+            return False
+        from sqlalchemy.pool import SingletonThreadPool
+
+        return isinstance(getattr(engine, "pool", None), SingletonThreadPool)
+
     def _check_sync_catalog(self, async_method: str) -> None:
         # Inside a running loop the sync bridge switches threads. SQLite's
         # thread-local in-memory pool would silently write a different catalog.
         try:
             asyncio.get_running_loop()
         except RuntimeError:
-            pass
-        else:
-            engine = getattr(self.content_db, "db_engine", None)
-            if engine is not None:
-                from sqlalchemy.pool import SingletonThreadPool
+            return
+        if self._thread_local_catalog():
+            raise ValueError(f"Use await knowledge.{async_method}() with in-memory SQLite inside an event loop")
 
-                if isinstance(getattr(engine, "pool", None), SingletonThreadPool):
-                    raise ValueError(f"Use await knowledge.{async_method}() with in-memory SQLite inside an event loop")
+    async def _catalog_io(self, method: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        if self._thread_local_catalog():
+            return method(*args, **kwargs)
+        return await asyncio.to_thread(method, *args, **kwargs)
 
     def discover(
         self, *, url: str, query: str = "", limit: int = 25, user_id: Optional[str] = None
@@ -877,7 +885,7 @@ class Knowledge(RemoteKnowledge):
         if isinstance(self.db, AsyncBaseDb):
             rows, _ = await self.db.get_knowledge_contents(user_id=user_id, **filters)
         else:
-            rows, _ = self.db.get_knowledge_contents(user_id=user_id, **filters)
+            rows, _ = await self._catalog_io(self.db.get_knowledge_contents, user_id=user_id, **filters)
         return [
             self._content_row_to_content(row)
             for row in rows
@@ -1809,7 +1817,7 @@ class Knowledge(RemoteKnowledge):
         filters = self._catalog_filters()
         if isinstance(self.contents_db, AsyncBaseDb):
             return await self.contents_db.get_knowledge_content(content_id, user_id=user_id, **filters)
-        return self.contents_db.get_knowledge_content(content_id, user_id=user_id, **filters)
+        return await self._catalog_io(self.contents_db.get_knowledge_content, content_id, user_id=user_id, **filters)
 
     def _other_website_collection(self, row: KnowledgeRow) -> bool:
         return get_agno_metadata(row.metadata, "source_type") == "website_ingest" and get_agno_metadata(
@@ -4824,7 +4832,16 @@ class Knowledge(RemoteKnowledge):
             if isinstance(self.contents_db, AsyncBaseDb):
                 await self.contents_db.upsert_knowledge_content(knowledge_row=content_row)
             else:
-                self.contents_db.upsert_knowledge_content(knowledge_row=content_row)
+                # An executor write cannot be cancelled once started. Finish it
+                # before reporting cancellation or allowing a retry to race it.
+                write = asyncio.create_task(
+                    self._catalog_io(self.contents_db.upsert_knowledge_content, knowledge_row=content_row)
+                )
+                try:
+                    await asyncio.shield(write)
+                except asyncio.CancelledError:
+                    await asyncio.gather(write, return_exceptions=True)
+                    raise
 
     def _insert_contents_db(self, content: Content, vectors_indexed: Optional[bool] = None):
         """Synchronously add content to contents database."""

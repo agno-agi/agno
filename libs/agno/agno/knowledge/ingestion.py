@@ -241,6 +241,10 @@ async def _ingest(
             report.sources = discovery.sources
             report.warnings.extend(discovery.warnings)
             report.discovered = len(discovery.pages)
+            if not discovery.pages:
+                # No index was usable. Keep this distinct from a valid discovery
+                # where a selector intentionally chose zero relevant pages.
+                report.failed[url] = next(iter(discovery.warnings), "No eligible pages found")
             progress(f"Found {report.discovered:,} pages")
             ranked = await asyncio.to_thread(_rank, discovery.pages, instructions or "", canonical_page_url(url))
             selected = ranked[:max_pages]
