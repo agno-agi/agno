@@ -258,7 +258,10 @@ async def cancel_component_run(
         await queue_worker.acancel_queued(run_id)
     await component.acancel_run(run_id=run_id)
     await acancel_paused_run(
-        getattr(component, "db", None), run_id, component_type=_component_type(component), component_id=component.id
+        getattr(component, "db", None),
+        run_id,
+        component_type=_component_type(component),
+        component_id=getattr(component, "id", None),
     )
 
 
