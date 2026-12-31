@@ -1030,7 +1030,7 @@ def get_chat_history(
         team,
         session_id=session_id,
         last_n_runs=last_n_runs,
-        skip_roles=["system", "tool"],
+        skip_roles=["system", "developer", "tool"],
         skip_member_messages=True,
         skip_statuses=[],
     )
@@ -1050,7 +1050,7 @@ async def aget_chat_history(
         team,
         session_id=session_id,
         last_n_runs=last_n_runs,
-        skip_roles=["system", "tool"],
+        skip_roles=["system", "developer", "tool"],
         skip_member_messages=True,
         skip_statuses=[],
     )

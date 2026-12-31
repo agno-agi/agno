@@ -2,13 +2,14 @@
 Follow an AgentOS run as an MCP task
 ====================================
 
-Start run_agent as a task, or run_team with "team", poll its status, answer the
-question the run asks when it pauses, and print the result. Pass "cancel" to
+Start run_agent as a task, run_team with "team", or run_workflow with
+"workflow", poll its status, answer the question the run asks when it pauses,
+and print the result. Pass "cancel" to
 cancel the task instead once it is working.
 
 Prerequisites: tasks.py must be listening on http://localhost:7777, and
 pip install 'agno[mcp-tasks]' for the tasks client.
-Run: python cookbook/05_agent_os/14_mcp/tasks_client.py [cancel] [team]
+Run: python cookbook/05_agent_os/14_mcp/tasks_client.py [cancel] [team|workflow]
 """
 
 import asyncio
@@ -23,6 +24,7 @@ from mcp_types import ElicitRequestFormParams
 MCP_URL = os.getenv("AGENTOS_MCP_URL", "http://localhost:7777/mcp")
 AGENT_ID = "report-agent"
 TEAM_ID = "report-team"
+WORKFLOW_ID = "report-workflow"
 
 # ---------------------------------------------------------------------------
 # Elicitation Handler
@@ -44,13 +46,13 @@ async def confirm(message, response_type, params, context):
 # ---------------------------------------------------------------------------
 
 
-async def main(cancel: bool, team: bool) -> None:
+async def main(cancel: bool, target: str) -> None:
     message = "The MCP tasks extension"
-    tool, arguments = (
-        ("run_team", {"team_id": TEAM_ID, "message": message})
-        if team
-        else ("run_agent", {"agent_id": AGENT_ID, "message": message})
-    )
+    tool, arguments = {
+        "agent": ("run_agent", {"agent_id": AGENT_ID, "message": message}),
+        "team": ("run_team", {"team_id": TEAM_ID, "message": message}),
+        "workflow": ("run_workflow", {"workflow_id": WORKFLOW_ID, "message": message}),
+    }[target]
     # Tasks exist only on the 2026-07-28 protocol, which mode="auto" negotiates
     async with Client(MCP_URL, mode="auto", elicitation_handler=confirm) as client:
         task = await call_tool_task(client, tool, arguments)
@@ -68,4 +70,6 @@ async def main(cancel: bool, team: bool) -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main(cancel="cancel" in sys.argv[1:], team="team" in sys.argv[1:]))
+    args = sys.argv[1:]
+    target = next((name for name in ("team", "workflow") if name in args), "agent")
+    asyncio.run(main(cancel="cancel" in args, target=target))

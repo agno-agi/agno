@@ -28,11 +28,10 @@ from agno.vectordb.qdrant import Qdrant
 # ---------------------------------------------------------------------------
 # Create Knowledge
 # ---------------------------------------------------------------------------
-# The contents db is what holds the per-page rows (and the digests that make
-# re-ingest refresh only changed pages) — without it, only vectors are stored.
+# SQLite tracks each page and its digest so we can skip unchanged pages.
 knowledge = Knowledge(
+    db=SqliteDb(db_file="tmp/agno_docs_contents.db"),
     name="Agno Docs",
-    contents_db=SqliteDb(db_file="tmp/agno_docs_contents.db"),
     vector_db=Qdrant(
         collection="website-pages",
         url="http://localhost:6333",

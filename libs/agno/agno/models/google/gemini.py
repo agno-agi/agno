@@ -305,7 +305,7 @@ class Gemini(Model):
 
     def get_request_params(
         self,
-        system_message: Optional[str] = None,
+        system_message: Optional[Union[str, List[Any]]] = None,
         response_format: Optional[Union[Dict, Type[BaseModel]]] = None,
         tools: Optional[List[Dict[str, Any]]] = None,
         tool_choice: Optional[Union[str, Dict[str, Any]]] = None,
@@ -798,7 +798,7 @@ class Gemini(Model):
         messages = normalize_tool_messages(messages)
 
         formatted_messages: List = []
-        system_message = None
+        system_contents: List[Any] = []
 
         for message in messages:
             is_tool_result = (
@@ -806,7 +806,13 @@ class Gemini(Model):
             )
             role = message.role
             if role in ["system", "developer"]:
-                system_message = message.content
+                if isinstance(message.content, list):
+                    for part in message.content:
+                        # A text part such as {"type": "text", "text": ...} is sent as its text
+                        is_text_part = isinstance(part, dict) and "text" in part
+                        system_contents.append(part["text"] if is_text_part else part)
+                elif message.content:
+                    system_contents.append(message.content)
                 continue
 
             # Set the role for the message according to Gemini's requirements
@@ -954,6 +960,14 @@ class Gemini(Model):
         # Gemini rejects a request that ends with a model turn, as one does after a reasoning model's output.
         if merged and merged[-1].role == "model":
             merged.append(Content(role="user", parts=[Part.from_text(text="continue")]))
+
+        # Gemini takes one system instruction, so every system message goes into it in order
+        system_message: Optional[Union[str, List[Any]]]
+        if all(isinstance(content, str) for content in system_contents):
+            system_message = "\n\n".join(system_contents) or None
+        else:
+            # Content that is not all plain strings is sent as a list of parts
+            system_message = system_contents
 
         return merged, system_message
 

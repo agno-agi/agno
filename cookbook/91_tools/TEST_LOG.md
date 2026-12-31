@@ -1,5 +1,15 @@
 # Test Log
 
+### tool_progress.py
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/91_tools/tool_progress.py` with `gpt-5.6-luna`. The agent called `resize_images` for 3 images, and the tool reported its progress once per image with `report_tool_progress`. Run on 2026-12-29.
+
+**Result:** The stream printed "Resizing image 1 of 3", "2 of 3" and "3 of 3" as `ToolCallUpdated` events before `ToolCallCompleted` ("Resized 3 images to 200x200 thumbnails."). The run's tool call kept the last progress: status `working`, message "Resizing image 3 of 3", data `{"done": 2, "total": 3}`.
+
+---
+
 ### direct_invocation.py
 
 **Status:** PASS
