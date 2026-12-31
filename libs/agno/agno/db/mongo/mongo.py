@@ -4033,19 +4033,34 @@ class MongoDb(BaseDb):
         Args:
             spans: List of Span objects to store.
         """
+        self._insert_span_batch(spans)
+
+    def _insert_span_batch(self, spans: List) -> bool:
         if not spans:
-            return
+            return False
 
         try:
             collection = self._get_collection(table_type="spans", create_collection_if_not_found=True)
             if collection is None:
-                return
+                return False
 
             span_dicts = [span.to_dict() for span in spans]
-            collection.insert_many(span_dicts)
+            result = collection.insert_many(span_dicts)
+            return bool(result.acknowledged)
 
         except Exception as e:
             log_error(f"Error creating spans batch: {str(e)}")
+            return False
+
+    def _span_rows(self, ids: List[str], *, roots: bool = False) -> List[Dict[str, Any]]:
+        collection = self._get_collection(table_type="spans")
+        if collection is None:
+            return []
+        query = {"trace_id": {"$in": ids}, "parent_span_id": None} if roots else {"span_id": {"$in": ids}}
+        cursor = collection.find(query, {"_id": 0, "trace_id": 1, "span_id": 1, "attributes": 1})
+        return list(cursor)
+
+    _tool_result_storage = "acknowledged"
 
     def get_span(self, span_id: str):
         """Get a single span by its span_id.
@@ -4056,6 +4071,14 @@ class MongoDb(BaseDb):
         Returns:
             Optional[Span]: The span if found, None otherwise.
         """
+        from agno.db.span_storage import restore_spans
+
+        span = self._get_raw_span(span_id)
+        if span is None:
+            return None
+        return restore_spans(self, [span])[0]
+
+    def _get_raw_span(self, span_id: str):
         try:
             from agno.tracing.schemas import Span as SpanSchema
 
@@ -4113,7 +4136,9 @@ class MongoDb(BaseDb):
                 row.pop("_id", None)
                 spans.append(SpanSchema.from_dict(row))
 
-            return spans
+            from agno.db.span_storage import restore_spans
+
+            return restore_spans(self, spans)
 
         except Exception as e:
             log_error(f"Error getting spans: {str(e)}")

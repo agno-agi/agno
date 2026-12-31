@@ -16,3 +16,33 @@
 **Result:** Static checks and import pass. Ran end to end with `CONFIDENT_API_KEY` and `OPENAI_API_KEY` set: both agent runs completed, tool and model calls executed, and span batches were accepted by the Confident AI collector with HTTP 200. Note that `CONFIDENT_OTEL_ENDPOINT` must match the project's region; a US project key against the EU endpoint returns 401 on export.
 
 ---
+
+### compact_tool_results.py
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/observability/compact_tool_results.py` with SQLite and two local OpenTelemetry exporters.
+
+**Result:** The complete model attributes read through Agno matched the original in-memory span.
+
+---
+
+### compact_tool_results.py (default settings)
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/observability/compact_tool_results.py` without passing a compaction flag.
+
+**Result:** The Agno reader restored both input representations and matched the external span.
+
+---
+
+### compact_tool_results.py (incremental history and batch reads)
+
+**Status:** PASS
+
+**Description:** Re-ran `cookbook/observability/compact_tool_results.py` after updating the storage and read paths.
+
+**Result:** SQLite restored the original model attributes and the external exporter retained the full input.
+
+---

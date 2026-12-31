@@ -528,21 +528,48 @@ class ClickhouseDb(BaseDb):
             log_error(f"ClickhouseDb.create_span failed: {e}")
 
     def create_spans(self, spans: List) -> None:
+        self._insert_span_batch(spans)
+
+    def _insert_span_batch(self, spans: List) -> bool:
         if not spans:
-            return
+            return False
         try:
             if self._get_table("spans", create_table_if_not_found=True) is None:
-                return
+                return False
             self._client.insert(
                 table=self.span_table_name,
                 data=[span_to_row(s) for s in spans],
                 column_names=span_columns(),
                 database=self.database,
             )
+            return True
+
         except Exception as e:
             log_error(f"ClickhouseDb.create_spans failed: {e}")
+            return False
+
+    def _span_rows(self, ids: List[str], *, roots: bool = False) -> List[Dict[str, Any]]:
+        qualified = self._get_table("spans")
+        if qualified is None:
+            return []
+        condition = "trace_id IN %(ids)s AND parent_span_id IS NULL" if roots else "span_id IN %(ids)s"
+        result = self._client.query(
+            f"SELECT trace_id, span_id, attributes FROM {qualified} WHERE {condition}",
+            parameters={"ids": tuple(ids)},
+        )
+        return [dict(zip(result.column_names, row)) for row in result.result_rows]
+
+    _tool_result_storage = "acknowledged"
 
     def get_span(self, span_id: str):
+        from agno.db.span_storage import restore_spans
+
+        span = self._get_raw_span(span_id)
+        if span is None:
+            return None
+        return restore_spans(self, [span])[0]
+
+    def _get_raw_span(self, span_id: str):
         try:
             qualified = self._get_table("spans")
             if qualified is None:
@@ -583,7 +610,9 @@ class ClickhouseDb(BaseDb):
             limit_n = max(1, int(limit or 1000))
             sql = f"SELECT {cols} FROM {qualified} {where_sql} ORDER BY start_time ASC LIMIT {limit_n}"
             res = self._client.query(sql, parameters=params)
-            return [row_to_span(dict(zip(res.column_names, r))) for r in res.result_rows]
+            from agno.db.span_storage import restore_spans
+
+            return restore_spans(self, [row_to_span(dict(zip(res.column_names, r))) for r in res.result_rows])
         except Exception as e:
             log_error(f"ClickhouseDb.get_spans failed: {e}")
             return []

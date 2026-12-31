@@ -43,6 +43,7 @@ def setup_tracing(
     max_queue_size: int = 2048,
     max_export_batch_size: int = 512,
     schedule_delay_millis: int = 5000,
+    compact_tool_results: bool = True,
 ) -> None:
     """
     Set up OpenTelemetry tracing with database export for Agno agents.
@@ -59,6 +60,10 @@ def setup_tracing(
 
     Args:
         db: Database instance to store traces (sync or async)
+        compact_tool_results: Store same-trace references to repeated tool results of at least 1024 characters.
+            Agno resolves these on read. Keep source tool spans for the lifetime of their trace.
+            Set False for older readers or direct database access. Stores with per-record expiry or
+            without reference support retain full inputs.
         batch_processing: If True, use BatchSpanProcessor for better performance
                             If False, use SimpleSpanProcessor (immediate export)
         max_queue_size: Maximum queue size for batch processor
@@ -102,7 +107,7 @@ def setup_tracing(
         tracer_provider = TracerProvider(span_limits=span_limits)
 
         # Create database exporter
-        exporter = DatabaseSpanExporter(db=db)
+        exporter = DatabaseSpanExporter(db=db, compact_tool_results=compact_tool_results)
 
         # Configure span processor
         processor: SpanProcessor

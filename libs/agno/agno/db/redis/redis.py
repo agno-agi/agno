@@ -3508,7 +3508,7 @@ class RedisDb(BaseDb):
                 result = self._get_record("traces", trace_id)
                 if result:
                     # Calculate total_spans and error_count
-                    all_spans = self._get_all_records("spans")
+                    all_spans = self._indexed_spans("trace_id", [result["trace_id"]])
                     trace_spans = [s for s in all_spans if s.get("trace_id") == trace_id]
                     result["total_spans"] = len(trace_spans)
                     result["error_count"] = len([s for s in trace_spans if s.get("status_code") == "ERROR"])
@@ -3523,7 +3523,7 @@ class RedisDb(BaseDb):
                     matching.sort(key=lambda x: x.get("start_time", ""), reverse=True)
                     result = matching[0]
                     # Calculate total_spans and error_count
-                    all_spans = self._get_all_records("spans")
+                    all_spans = self._indexed_spans("trace_id", [result["trace_id"]])
                     trace_spans = [s for s in all_spans if s.get("trace_id") == result.get("trace_id")]
                     result["total_spans"] = len(trace_spans)
                     result["error_count"] = len([s for s in trace_spans if s.get("status_code") == "ERROR"])
@@ -3579,7 +3579,6 @@ class RedisDb(BaseDb):
             )
 
             all_traces = self._get_all_records("traces")
-            all_spans = self._get_all_records("spans")
 
             # Apply filters
             filtered_traces = []
@@ -3617,10 +3616,13 @@ class RedisDb(BaseDb):
             # Apply pagination
             paginated_traces = apply_pagination(records=filtered_traces, limit=limit, page=page)
 
+            by_trace: Dict[str, List[Dict[str, Any]]] = {}
+            for item in self._indexed_spans("trace_id", [row["trace_id"] for row in paginated_traces]):
+                by_trace.setdefault(item["trace_id"], []).append(item)
+
             traces = []
             for row in paginated_traces:
-                # Calculate total_spans and error_count
-                trace_spans = [s for s in all_spans if s.get("trace_id") == row.get("trace_id")]
+                trace_spans = by_trace.get(row["trace_id"], [])
                 row["total_spans"] = len(trace_spans)
                 row["error_count"] = len([s for s in trace_spans if s.get("status_code") == "ERROR"])
                 traces.append(TraceSchema.from_dict(row))
@@ -3746,16 +3748,7 @@ class RedisDb(BaseDb):
         Args:
             span: The Span object to store.
         """
-        try:
-            self._store_record(
-                "spans",
-                span.span_id,
-                span.to_dict(),
-                index_fields=["trace_id", "parent_span_id"],
-            )
-
-        except Exception as e:
-            log_error(f"Error creating span: {str(e)}")
+        self._insert_span_batch([span])
 
     def create_spans(self, spans: List) -> None:
         """Create multiple spans in the database as a batch.
@@ -3763,20 +3756,65 @@ class RedisDb(BaseDb):
         Args:
             spans: List of Span objects to store.
         """
+        self._insert_span_batch(spans)
+
+    def _insert_span_batch(self, spans: List) -> bool:
         if not spans:
-            return
+            return False
 
         try:
+            pipeline = self.redis_client.pipeline(transaction=False)
             for span in spans:
-                self._store_record(
-                    "spans",
-                    span.span_id,
-                    span.to_dict(),
-                    index_fields=["trace_id", "parent_span_id"],
-                )
+                key = generate_redis_key(self.db_prefix, "spans", span.span_id)
+                pipeline.set(key, serialize_data(span.to_dict()), ex=self.expire)
+                pipeline.sadd(generate_index_key(self.db_prefix, "spans", "trace_id", span.trace_id), span.span_id)
+                if span.parent_span_id:
+                    pipeline.sadd(
+                        generate_index_key(self.db_prefix, "spans", "parent_span_id", span.parent_span_id), span.span_id
+                    )
+                else:
+                    pipeline.set(
+                        generate_index_key(self.db_prefix, "spans", "root", span.trace_id), span.span_id, ex=self.expire
+                    )
+            return bool(pipeline.execute())
 
         except Exception as e:
             log_error(f"Error creating spans batch: {str(e)}")
+            return False
+
+    def _indexed_spans(self, field: str, values: List[str]) -> List[Dict[str, Any]]:
+        if not values:
+            return []
+        pipeline = self.redis_client.pipeline(transaction=False)
+        for value in values:
+            pipeline.smembers(generate_index_key(self.db_prefix, "spans", field, value))
+        ids = [v.decode() if isinstance(v, bytes) else str(v) for group in pipeline.execute() for v in group]
+        return self._span_rows(ids)
+
+    def _span_rows(self, ids: List[str], *, roots: bool = False) -> List[Dict[str, Any]]:
+        if roots:
+            pipeline = self.redis_client.pipeline(transaction=False)
+            for trace_id in ids:
+                pipeline.get(generate_index_key(self.db_prefix, "spans", "root", trace_id))
+            values = pipeline.execute()
+            legacy = [trace_id for trace_id, value in zip(ids, values) if not value]
+            if legacy:
+                pipeline = self.redis_client.pipeline(transaction=False)
+                for trace_id in legacy:
+                    pipeline.smembers(generate_index_key(self.db_prefix, "spans", "trace_id", trace_id))
+                members = pipeline.execute()
+                values.extend(v for group in members for v in group)
+            ids = [v.decode() if isinstance(v, bytes) else v for v in values if v]
+        if not ids:
+            return []
+        pipeline = self.redis_client.pipeline(transaction=False)
+        for span_id in ids:
+            pipeline.get(generate_redis_key(prefix=self.db_prefix, table_type="spans", key_id=span_id))
+        values = pipeline.execute()
+        rows = [deserialize_data(v.decode() if isinstance(v, bytes) else v) for v in values if v]
+        return [row for row in rows if row and (not roots or not row.get("parent_span_id"))]
+
+    _tool_result_storage = "acknowledged"
 
     def get_span(self, span_id: str):
         """Get a single span by its span_id.
@@ -3787,6 +3825,14 @@ class RedisDb(BaseDb):
         Returns:
             Optional[Span]: The span if found, None otherwise.
         """
+        from agno.db.span_storage import restore_spans
+
+        span = self._get_raw_span(span_id)
+        if span is None:
+            return None
+        return restore_spans(self, [span])[0]
+
+    def _get_raw_span(self, span_id: str):
         try:
             from agno.tracing.schemas import Span as SpanSchema
 
@@ -3818,7 +3864,11 @@ class RedisDb(BaseDb):
         try:
             from agno.tracing.schemas import Span as SpanSchema
 
-            all_spans = self._get_all_records("spans")
+            if trace_id or parent_span_id:
+                field = "parent_span_id" if parent_span_id else "trace_id"
+                all_spans = self._indexed_spans(field, [parent_span_id or trace_id or ""])
+            else:
+                all_spans = self._get_all_records("spans")
 
             # Apply filters
             filtered_spans = []
@@ -3833,7 +3883,9 @@ class RedisDb(BaseDb):
             if limit:
                 filtered_spans = filtered_spans[:limit]
 
-            return [SpanSchema.from_dict(s) for s in filtered_spans]
+            from agno.db.span_storage import restore_spans
+
+            return restore_spans(self, [SpanSchema.from_dict(s) for s in filtered_spans])
 
         except Exception as e:
             log_error(f"Error getting spans: {str(e)}")

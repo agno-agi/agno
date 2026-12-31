@@ -56,7 +56,7 @@ def test_setup_retains_llm_attributes_and_respects_explicit_limits(
     instrumentor = MagicMock()
     monkeypatch.setattr(tracing.trace_api, "get_tracer_provider", lambda: None)
     monkeypatch.setattr(tracing.trace_api, "set_tracer_provider", set_provider)
-    monkeypatch.setattr(tracing, "DatabaseSpanExporter", lambda db: exporter)
+    monkeypatch.setattr(tracing, "DatabaseSpanExporter", lambda db, **kwargs: exporter)
     monkeypatch.setattr(tracing, "AgnoInstrumentor", lambda: instrumentor)
 
     tracing.setup_tracing(db=MagicMock(), batch_processing=batch_processing)
@@ -113,7 +113,7 @@ def test_setup_stores_spans_from_the_real_instrumentor(monkeypatch):
     set_provider = MagicMock()
     monkeypatch.setattr(tracing.trace_api, "get_tracer_provider", lambda: None)
     monkeypatch.setattr(tracing.trace_api, "set_tracer_provider", set_provider)
-    monkeypatch.setattr(tracing, "DatabaseSpanExporter", lambda db: exporter)
+    monkeypatch.setattr(tracing, "DatabaseSpanExporter", lambda db, **kwargs: exporter)
 
     tracing.setup_tracing(db=MagicMock(), batch_processing=False)
     provider = set_provider.call_args.args[0]

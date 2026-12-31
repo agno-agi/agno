@@ -3441,8 +3441,11 @@ class SurrealDb(BaseDb):
         Args:
             spans: List of Span objects to store.
         """
+        self._insert_span_batch(spans)
+
+    def _insert_span_batch(self, spans: List) -> bool:
         if not spans:
-            return
+            return False
 
         try:
             table = self._get_table("spans", create_table_if_not_found=True)
@@ -3459,14 +3462,27 @@ class SurrealDb(BaseDb):
                 if isinstance(span_dict.get("created_at"), str):
                     span_dict["created_at"] = datetime.fromisoformat(span_dict["created_at"].replace("Z", "+00:00"))
 
-                self._query_one(
+                result = self._query_one(
                     "CREATE ONLY $record CONTENT $content",
                     {"record": record, "content": span_dict},
                     dict,
                 )
+                if not result:
+                    return False
+            return True
 
         except Exception as e:
             log_error(f"Error creating spans batch: {str(e)}")
+            return False
+
+    def _span_rows(self, ids: List[str], *, roots: bool = False) -> List[Dict[str, Any]]:
+        table = self._get_table("spans", create_table_if_not_found=False)
+        condition = "trace_id IN $ids AND parent_span_id IS NULL" if roots else "span_id IN $ids"
+        return list(
+            self._query(f"SELECT trace_id, span_id, attributes FROM {table} WHERE {condition}", {"ids": ids}, dict)
+        )
+
+    _tool_result_storage = "acknowledged"
 
     def get_span(self, span_id: str):
         """Get a single span by its span_id.
@@ -3477,6 +3493,14 @@ class SurrealDb(BaseDb):
         Returns:
             Optional[Span]: The span if found, None otherwise.
         """
+        from agno.db.span_storage import restore_spans
+
+        span = self._get_raw_span(span_id)
+        if span is None:
+            return None
+        return restore_spans(self, [span])[0]
+
+    def _get_raw_span(self, span_id: str):
         try:
             table = self._get_table("spans", create_table_if_not_found=False)
             record = RecordID(table, span_id)
@@ -3529,7 +3553,9 @@ class SurrealDb(BaseDb):
             """)
             spans_raw = self._query(query, where_vars, dict)
 
-            return [self._deserialize_span(s) for s in spans_raw]
+            from agno.db.span_storage import restore_spans
+
+            return restore_spans(self, [self._deserialize_span(s) for s in spans_raw])
 
         except Exception as e:
             log_error(f"Error getting spans: {str(e)}")

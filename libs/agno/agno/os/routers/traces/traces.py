@@ -5,6 +5,7 @@ from fastapi import Depends, HTTPException, Query, Request
 from fastapi.routing import APIRouter
 
 from agno.db.base import AsyncBaseDb, BaseDb
+from agno.db.span_storage import trace_inputs as get_trace_inputs
 from agno.exceptions import AgnoError
 from agno.os.auth import get_auth_token_from_request, get_authentication_dependency
 from agno.os.middleware.user_scope import resolve_db_and_scope
@@ -239,17 +240,7 @@ def attach_routes(router: APIRouter, dbs: dict[str, list[Union[BaseDb, AsyncBase
             # Calculate total pages
             total_pages = (total_count + limit - 1) // limit if limit > 0 else 0
 
-            trace_inputs = {}
-            for trace in traces:
-                if isinstance(db, AsyncBaseDb):
-                    spans = await db.get_spans(trace_id=trace.trace_id)
-                else:
-                    spans = db.get_spans(trace_id=trace.trace_id)
-
-                # Find root span and extract input
-                root_span = next((s for s in spans if not s.parent_span_id), None)
-                if root_span and hasattr(root_span, "attributes"):
-                    trace_inputs[trace.trace_id] = root_span.attributes.get("input.value")
+            trace_inputs = await get_trace_inputs(db, [trace.trace_id for trace in traces])
 
             # Build response
             trace_summaries = [

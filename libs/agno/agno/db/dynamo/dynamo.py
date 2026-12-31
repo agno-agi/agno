@@ -4353,6 +4353,11 @@ class DynamoDb(BaseDb):
                     if span.status_code == "ERROR":
                         update_expr += ", error_count :inc"
 
+                    root_id = span.span_id if not span.parent_span_id else None
+                    if root_id:
+                        update_expr = "SET root_span_id = :root " + update_expr
+                        expr_values[":root"] = {"S": root_id}
+
                     self.client.update_item(
                         TableName=traces_table_name,
                         Key={"trace_id": {"S": span.trace_id}},
@@ -4371,13 +4376,16 @@ class DynamoDb(BaseDb):
         Args:
             spans: List of Span objects to store.
         """
+        self._insert_span_batch(spans)
+
+    def _insert_span_batch(self, spans: List) -> bool:
         if not spans:
-            return
+            return False
 
         try:
             table_name = self._get_table("spans", create_table_if_not_found=True)
             if table_name is None:
-                return
+                return False
 
             for i in range(0, len(spans), DYNAMO_BATCH_SIZE_LIMIT):
                 batch = spans[i : i + DYNAMO_BATCH_SIZE_LIMIT]
@@ -4411,6 +4419,11 @@ class DynamoDb(BaseDb):
                         update_expr += ", error_count :error_inc"
                         expr_values[":error_inc"] = {"N": str(error_count)}
 
+                    root_id = next((s.span_id for s in spans if s.trace_id == trace_id and not s.parent_span_id), None)
+                    if root_id:
+                        update_expr = "SET root_span_id = :root " + update_expr
+                        expr_values[":root"] = {"S": root_id}
+
                     self.client.update_item(
                         TableName=traces_table_name,
                         Key={"trace_id": {"S": trace_id}},
@@ -4419,9 +4432,61 @@ class DynamoDb(BaseDb):
                     )
                 except Exception as update_error:
                     log_debug(f"Could not update trace span counts: {update_error}")
+            return True
 
         except Exception as e:
             log_error(f"Error creating spans batch: {str(e)}")
+            return False
+
+    def _span_rows(self, ids: List[str], *, roots: bool = False) -> List[Dict[str, Any]]:
+        table = self._get_table("spans")
+        if table is None:
+            return []
+        items = []
+        if roots:
+            # New traces carry a pointer so an entire page needs only two batch reads.
+            traces = self._get_table("traces")
+            pointers: Dict[str, str] = {}
+            if traces:
+                for start in range(0, len(ids), DYNAMO_BATCH_GET_SIZE_LIMIT):
+                    trace_keys = [{"trace_id": {"S": key}} for key in ids[start : start + DYNAMO_BATCH_GET_SIZE_LIMIT]]
+                    trace_request = {
+                        traces: {
+                            "Keys": trace_keys,
+                            "ConsistentRead": True,
+                            "ProjectionExpression": "trace_id, root_span_id",
+                        }
+                    }
+                    for row in batch_get_with_retry(self.client, trace_request).get(traces, []):
+                        if "root_span_id" in row:
+                            pointers[row["trace_id"]["S"]] = row["root_span_id"]["S"]
+            # Historical traces lack the pointer. Read only roots through the existing index.
+            for trace_id in ids:
+                if trace_id in pointers:
+                    continue
+                query: Dict[str, Any] = {
+                    "TableName": table,
+                    "IndexName": "trace_id-start_time-index",
+                    "KeyConditionExpression": "trace_id = :trace_id",
+                    "ExpressionAttributeValues": {":trace_id": {"S": trace_id}},
+                    "FilterExpression": "attribute_not_exists(parent_span_id)",
+                    "ProjectionExpression": "trace_id, span_id, #attrs",
+                    "ExpressionAttributeNames": {"#attrs": "attributes"},
+                }
+                while True:
+                    page = self.client.query(**query)
+                    items.extend(page.get("Items", []))
+                    if "LastEvaluatedKey" not in page:
+                        break
+                    query["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+            ids = list(set(pointers.values()))
+        for start in range(0, len(ids), DYNAMO_BATCH_GET_SIZE_LIMIT):
+            keys = [{"span_id": {"S": key}} for key in ids[start : start + DYNAMO_BATCH_GET_SIZE_LIMIT]]
+            request = {table: {"Keys": keys, "ConsistentRead": True}}
+            items.extend(batch_get_with_retry(self.client, request).get(table, []))
+        return [deserialize_from_dynamodb_item(item) for item in items if not roots or "parent_span_id" not in item]
+
+    _tool_result_storage = "acknowledged"
 
     def get_span(self, span_id: str):
         """Get a single span by its span_id.
@@ -4432,6 +4497,14 @@ class DynamoDb(BaseDb):
         Returns:
             Optional[Span]: The span if found, None otherwise.
         """
+        from agno.db.span_storage import restore_spans
+
+        span = self._get_raw_span(span_id)
+        if span is None:
+            return None
+        return restore_spans(self, [span])[0]
+
+    def _get_raw_span(self, span_id: str):
         try:
             from agno.tracing.schemas import Span
 
@@ -4543,7 +4616,9 @@ class DynamoDb(BaseDb):
                     span_data["attributes"] = json.loads(span_data["attributes"])
                 spans.append(Span.from_dict(span_data))
 
-            return spans
+            from agno.db.span_storage import restore_spans
+
+            return restore_spans(self, spans)
 
         except Exception as e:
             log_error(f"Error getting spans: {str(e)}")
