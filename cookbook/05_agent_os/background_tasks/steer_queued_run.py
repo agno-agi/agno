@@ -50,7 +50,8 @@ Leave step 4 out and the second message runs as its own run after the first.
 
 The queued run must wait behind the running run in the same session, be yours,
 and carry a text input only. A queued run with session_state, dependencies or
-other run settings is refused with 422 and runs as its own run.
+other run settings is refused with 422 and runs as its own run. A pinned
+version is fine when it is the version the running run executes.
 
 Requirements:
 - PostgreSQL running (./cookbook/scripts/run_pgvector.sh)

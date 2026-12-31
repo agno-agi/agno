@@ -7,6 +7,7 @@ from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from agno.db.schemas.jobs import STEERED_INTO_PAYLOAD_KEY, steered_elsewhere
+from agno.db.schemas.scheduler import COMPONENT_VERSION_METADATA_KEY
 from agno.os.middleware.user_scope import (
     SESSION_ID_REQUIRED,
     ComponentType,
@@ -167,6 +168,16 @@ def _queued_run_started(queued_run_id: str) -> HTTPException:
     )
 
 
+def _only_pins_the_version_of(kwargs: Any, ticket: Optional[Dict[str, Any]]) -> bool:
+    """Whether a queued run's only setting is the component version that ``ticket``'s run executes.
+
+    The scope names the version a run executes even when its caller pinned none.
+    """
+    scope = ((ticket or {}).get("payload") or {}).get("scope") or {}
+    version = scope.get("version")
+    return version is not None and kwargs == {"metadata": {COMPONENT_VERSION_METADATA_KEY: version}}
+
+
 async def _aqueued_input(
     request: Request,
     component: Any,
@@ -174,10 +185,13 @@ async def _aqueued_input(
     component_type: ComponentType,
     component_id: str,
     run_id: str,
+    ticket: Optional[Dict[str, Any]],
     queued_run_id: str,
     scoped_user_id: Optional[str],
 ) -> str:
     """The text of a queued run that may be sent to ``run_id`` as a steer. Raises the HTTP error otherwise.
+
+    ``ticket`` is the queue ticket of ``run_id``.
 
     The queued run must be the caller's, wait behind ``run_id`` in its session and never have
     been claimed. Waiting behind it is what makes the hand-over safe: the worker claims the
@@ -223,7 +237,10 @@ async def _aqueued_input(
     input = payload.get("input")
     if not isinstance(input, str) or not input.strip():
         raise HTTPException(status_code=422, detail="Only a queued run with a text input can be sent as a steer")
-    if payload.get("kwargs") or payload.get("company_task_id") or QueueWorker._requested_from(queued) is not None:
+    # The version the running run executes already is no setting to lose.
+    kwargs = payload.get("kwargs")
+    carries_settings = bool(kwargs) and not _only_pins_the_version_of(kwargs, ticket)
+    if carries_settings or payload.get("company_task_id") or QueueWorker._requested_from(queued) is not None:
         raise HTTPException(
             status_code=422,
             detail="This queued run carries settings a steer cannot carry. It runs as its own run.",
@@ -414,6 +431,7 @@ async def asteer_component_run(
             component_type=component_type,
             component_id=component_id,
             run_id=run_id,
+            ticket=ticket,
             queued_run_id=queued_run_id,
             scoped_user_id=scoped_user_id,
         )
