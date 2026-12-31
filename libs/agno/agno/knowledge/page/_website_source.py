@@ -68,15 +68,17 @@ class WebsitePageSource(PageSource):
             return self.public + url[len(self.base) :]
         return url
 
-    @staticmethod
-    def _targets(page: SourcePage) -> tuple[str, ...]:
+    def _targets(self, page: SourcePage) -> tuple[str, ...]:
         """Try advertised Markdown, its .md export, then the exact rendered URL."""
         if page.rendered_url:
             return (*page.markdown_urls, page.rendered_url)
-        if len(page.markdown_urls) > 1:
-            # Fumadocs also has a conventional HTML route. Only cite it if it works.
+        if not page.markdown_urls:
+            return (page.url,)
+        # Keep the conventional HTML fallback if only the derived .md link remains.
+        previous = self.published.get(page.path)
+        if len(page.markdown_urls) > 1 or (previous and len(previous.markdown_urls) > 1):
             return (*page.markdown_urls, site._rendered_url(page.markdown_urls[-1]))
-        return page.markdown_urls or (page.url,)
+        return page.markdown_urls
 
     def discover(self) -> dict[str, SourcePage]:
         single_page = self.url.endswith(".md") and not site._is_markdown_index(self.url)
@@ -102,12 +104,9 @@ class WebsitePageSource(PageSource):
                 rendered = self._target(candidate.fallback_url) if candidate.fallback_url else None
                 if not markdown:
                     rendered = source
-                previous = paired.get(source) if markdown else self.published.get(path)
-                if previous:
-                    if not rendered:
-                        path, rendered = previous.path, previous.rendered_url
-                    if len(previous.markdown_urls) > len(markdown):
-                        markdown = previous.markdown_urls
+                previous = paired.get(source)
+                if previous and not rendered:
+                    path, rendered = previous.path, previous.rendered_url
                 primary = markdown[0] if markdown else source
                 if path in pages:
                     raise ValueError("Ambiguous page path")
@@ -199,6 +198,10 @@ class WebsitePageSource(PageSource):
             text = self.exports[page.path]
         else:
             page, text = self._fetch_individual(page, max_bytes)
+            # Keep retired Markdown URLs for removal checks, never ahead of a current listing.
+            previous = self.published.get(page.path)
+            if previous and len(previous.markdown_urls) > len(page.markdown_urls):
+                page = replace(page, markdown_urls=previous.markdown_urls)
         # Bound heading repetition before the chunker builds breadcrumbs for every section.
         headings = 0
         fence = None
@@ -212,6 +215,7 @@ class WebsitePageSource(PageSource):
 
     def _fetch_individual(self, page: SourcePage, max_bytes: int) -> tuple[SourcePage, str]:
         targets = self._targets(page)
+        moved_to = None
         for index, target in enumerate(targets):
             expect_markdown = target in page.markdown_urls
             try:
@@ -222,11 +226,13 @@ class WebsitePageSource(PageSource):
                 destination = canonical_page_url(exc.target)
                 if any(canonical_page_url(url) == destination for url in targets[index + 1 :]):
                     continue
-                if self._replacement(page.path, destination):
-                    raise PageMoved(exc.target) from exc
-                raise
+                if self._destinations.get(destination) in (None, page.path):
+                    raise
+                # A Markdown export can move while the rendered page remains live.
+                moved_to = destination
+                continue
             except httpx.HTTPStatusError as exc:
-                if exc.response.status_code not in (404, 410) or target == targets[-1]:
+                if exc.response.status_code not in (404, 410) or (target == targets[-1] and not moved_to):
                     raise
                 continue
             text = raw.decode()
@@ -235,6 +241,9 @@ class WebsitePageSource(PageSource):
                 continue
             break
         else:
+            if moved_to:
+                self.replacement_paths.add(self._destinations[moved_to])
+                raise PageMoved(moved_to)
             raise SyncFailed()
         # Do not add a second copy when the root selects an already indexed locale.
         if (
@@ -268,13 +277,6 @@ class WebsitePageSource(PageSource):
             raise SyncFailed()
         return replace(page, url=final, title=(title or page.title or to_site_path(page.path))[:256]), text
 
-    def _replacement(self, path: str, destination: str) -> bool:
-        replacement = self._destinations.get(destination)
-        if not replacement or replacement == path:
-            return False
-        self.replacement_paths.add(replacement)
-        return True
-
     def _verify_removals(self, pages: dict[str, SourcePage]) -> None:
         """Check all omitted pages before allowing the coordinator to prune any of them."""
         sources = {url for page in pages.values() if page.path not in self.exports for url in self._targets(page)}
@@ -296,7 +298,9 @@ class WebsitePageSource(PageSource):
                         if destination in (self._origin, canonical_page_url(self.base)):
                             self.retained_paths.add(path)
                             break
-                        if self._replacement(path, destination):
+                        replacement = self._destinations.get(destination)
+                        if replacement and replacement != path:
+                            self.replacement_paths.add(replacement)
                             continue
                 except Exception:
                     pass

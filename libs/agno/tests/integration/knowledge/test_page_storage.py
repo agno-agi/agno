@@ -4361,6 +4361,52 @@ def test_website_fumadocs_preserves_candidates_and_updates_citations(website_sit
     assert website.refresh().status == "unchanged"
 
 
+@pytest.mark.parametrize("retired", ["Outdated prices.", 403, (301, "/plans")])
+def test_website_retired_markdown_cannot_override_an_advertised_page(website_site, retired):
+    website, site = website_site
+    assert website.refresh().updated == 3
+
+    # The site stopped advertising Markdown but still lists the live pricing page.
+    site["/llms.txt"] = "- [Start](/start.md)\n- [Plans](/plans)"
+    site["/plans"] = "Subscription plans."
+    site["/pricing.md"] = retired
+    site["/pricing"] = "Updated prices."
+    report = website.refresh()
+    assert report.status == "completed" and not report.deleted
+    assert website.read_page("/pricing").text == "Updated prices."
+    assert website.refresh().status == "unchanged"
+
+
+@pytest.mark.parametrize("rendered", ["Updated prices.", 404])
+def test_website_markdown_redirect_checks_the_rendered_page_before_pruning(website_site, rendered):
+    website, site = website_site
+    assert website.refresh().updated == 3
+    site["/llms.txt"] += "\n- [Plans](/plans)"
+    site["/plans"] = "Subscription plans."
+    site["/pricing.md"] = (301, "/plans")
+    site["/pricing"] = rendered
+    report = website.refresh()
+    assert report.status == "completed"
+    if rendered == 404:
+        assert report.deleted == 1 and report.skipped == 1
+    else:
+        assert not report.deleted and website.read_page("/pricing").text == rendered
+
+
+def test_website_fumadocs_after_advertised_route_disappears(website_site):
+    website, site = website_site
+    original = site["/llms.txt"]
+    site["/llms.txt"] += "\n- [Team](/llms.mdx/team)"
+    site["/team"] = "Rendered team page."
+    assert website.refresh().updated == 4
+    site["/llms.txt"] = original
+    site["/sitemap.md"] = "- [Team](/team.md)"
+    site["/team"] = "Updated team page."
+    report = website.refresh()
+    assert report.status == "completed"
+    assert website.read_page("/team").text == site["/team"]
+
+
 def test_website_listed_alias_requires_published_replacement(website_site):
     website, site = website_site
     assert website.refresh().updated == 3
