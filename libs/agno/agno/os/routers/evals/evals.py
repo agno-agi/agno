@@ -62,6 +62,7 @@ from agno.os.routers.evals.utils import (
     run_performance_eval,
     run_reliability_eval,
     suite_snapshot,
+    suite_snapshot_or_error,
     valid_baseline,
 )
 from agno.os.schema import (
@@ -1165,7 +1166,9 @@ def attach_routes(
             agent_id=agent_id,
             team_id=team_id,
         )
-        suite_snapshot(eval_run.id, eval_run.eval_data, manifest, eval_suite.metrics)
+        eval_run.eval_data = suite_snapshot_or_error(
+            eval_run.id, eval_run.eval_data, manifest, eval_suite.metrics, selected, suite_result.results
+        )
         # Persisted like a single eval run: a failed write is logged and the report is still returned,
         # so the model calls behind it are not lost.
         await async_log_eval(
@@ -1225,14 +1228,7 @@ def attach_routes(
         finally:
             # Flush the last snapshot even on shutdown, then release cancellation tracking.
             try:
-                try:
-                    snapshot = suite_snapshot(eval_run.id, eval_data, manifest, metrics)
-                except Exception as e:
-                    # A custom metric can raise: the row ends ERROR with its cases, never a stuck RUNNING.
-                    log_error(f"Could not measure eval suite run {eval_run.id}: {e}")
-                    if eval_data["summary"]["status"] in ("PASS", "FAIL"):
-                        eval_data = aborted_eval_suite_data(selected, finished, "ERROR", error=str(e))
-                    snapshot = suite_snapshot(eval_run.id, eval_data, manifest)
+                snapshot = suite_snapshot_or_error(eval_run.id, eval_data, manifest, metrics, selected, finished)
                 await asyncio.shield(astore_eval_suite_run_data(db, eval_run.id, snapshot))
             except Exception as e:
                 log_error(f"Could not store the result of eval suite run {eval_run.id}: {e}")

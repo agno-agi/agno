@@ -525,6 +525,24 @@ def suite_snapshot(
     return data
 
 
+def suite_snapshot_or_error(
+    run_id: str,
+    data: Dict[str, Any],
+    manifest: Optional[Dict[str, Any]],
+    metrics: Sequence[Metric],
+    selected: Tuple[Case, ...],
+    finished: List[CaseResult],
+) -> Dict[str, Any]:
+    """The suite snapshot, or when a custom metric raises, its cases without measurements and PASS or FAIL as ERROR"""
+    try:
+        return suite_snapshot(run_id, data, manifest, metrics)
+    except Exception as e:
+        log_warning(f"Could not measure eval suite run {run_id}: {e}")
+        if data["summary"]["status"] in ("PASS", "FAIL"):
+            data = aborted_eval_suite_data(selected, finished, "ERROR", error=str(e))
+        return suite_snapshot(run_id, data, manifest)
+
+
 def _queue_snapshot(
     job: Dict[str, Any],
     saved: Dict[str, Any],
@@ -575,10 +593,9 @@ async def arun_eval_suite_cases(
             raise RunCancelledException(eval_run_id)
         data = SuiteResult(results=finished).to_dict()
         data["summary"].update(total=len(selected), status="RUNNING")
+        snapshot = suite_snapshot_or_error(eval_run_id, data, manifest, metrics, selected, finished)
         try:
-            stored = await astore_eval_suite_run_data(
-                db, eval_run_id, suite_snapshot(eval_run_id, data, manifest, metrics), attempt
-            )
+            stored = await astore_eval_suite_run_data(db, eval_run_id, snapshot, attempt)
         except Exception as e:
             # The final write carries every finished case, so a failed checkpoint only delays progress.
             log_warning(f"Could not store the progress of eval suite run {eval_run_id}: {e}")
@@ -781,12 +798,7 @@ async def arun_queued_eval_suite(
         # the in-process run marks it, and a deleted run stays deleted.
         if await holds_lease():
             cancelled = aborted_eval_suite_data(selected, finished, "CANCELLED")
-            try:
-                snapshot = suite_snapshot(job["id"], cancelled, manifest, eval_suite.metrics)
-            except Exception as e:
-                # A custom metric can raise: the row still ends CANCELLED with its cases.
-                log_error(f"Could not measure eval suite run {job['id']}: {e}")
-                snapshot = suite_snapshot(job["id"], cancelled, manifest)
+            snapshot = suite_snapshot_or_error(job["id"], cancelled, manifest, eval_suite.metrics, selected, finished)
             with suppress(Exception):
                 await astore_eval_suite_run_data(db, job["id"], snapshot, expected_attempt=job.get("attempt"))
         raise

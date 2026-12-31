@@ -282,7 +282,7 @@ class _FallbackAttempt:
                 # It adds to the messages the model reads next (a steer) and stores them (a checkpoint):
                 # it has to act on this attempt's list. The model loop asks it more than to be called,
                 # so it observes the sync instead of being wrapped in a function.
-                self.callback = after_tool_results.for_messages(self.messages).observing(self._synced)
+                self.callback = after_tool_results.for_messages(self.messages)._observing(self._synced)
                 self.kwargs["after_tool_results"] = self.callback
         elif after_tool_results is not None:
             # Returns whatever the callback returns, so an async callback's coroutine is still awaited
@@ -405,7 +405,7 @@ class _CompletedTools:
         after_tool_results = kwargs.get("after_tool_results")
         if isinstance(after_tool_results, BaseToolBatchCallback):
             # The model loop asks this callback more than to be called: it is observed, not wrapped.
-            watched["after_tool_results"] = after_tool_results.observing(self._observed)
+            watched["after_tool_results"] = after_tool_results._observing(self._observed)
             return watched
 
         def _watched(model_response: ModelResponse) -> Any:
@@ -422,7 +422,7 @@ class _CompletedTools:
         watched = dict(kwargs)
         after_tool_results = kwargs.get("after_tool_results")
         if isinstance(after_tool_results, BaseToolBatchCallback):
-            watched["after_tool_results"] = after_tool_results.observing(self._observed)
+            watched["after_tool_results"] = after_tool_results._observing(self._observed)
             return watched
 
         async def _watched(model_response: ModelResponse) -> None:

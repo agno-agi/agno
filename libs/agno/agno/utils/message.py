@@ -36,6 +36,24 @@ def message_from_dict(data: Dict[str, Any], role: str = "user") -> Message:
         return Message(role=role, content=dict_to_json_content(data))
 
 
+def message_input_to_dict(message: Message) -> Dict[str, Any]:
+    """Every field set on a run's input Message, with media content encoded as text."""
+    data = message.model_dump(exclude_none=True)
+    for field in ("images", "audio", "videos", "files", "image_output", "audio_output", "video_output", "file_output"):
+        media = getattr(message, field)
+        if not media:
+            continue
+        # Message.to_dict() is not used: it leaves out citations and extra fields.
+        pairs = zip(media, data[field]) if isinstance(media, (list, tuple)) else [(media, data[field])]
+        for item, dumped in pairs:
+            encoded = item.to_dict()
+            for key in ("content", "filepath"):
+                dumped.pop(key, None)
+                if key in encoded:
+                    dumped[key] = encoded[key]
+    return data
+
+
 def copy_history_message(msg: Message) -> Message:
     """Copy a history message and tag the copy with from_history=True.
 
