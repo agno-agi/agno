@@ -1,5 +1,15 @@
 # Test Log
 
+### parallel_calls.py (openai, anthropic, gemini)
+
+**Status:** PASS
+
+**Description:** One streamed run per provider: `OpenAIResponses` (`gpt-5.6-luna`), `Claude` (`claude-sonnet-5-5`) and `Gemini` (`gemini-3.7-flash`). The agent has `generate_report` from `server.py` (`enable_tasks=True`), `check_inventory` (reports its progress three times with `report_tool_progress`) and `get_exchange_rate` (reports nothing). Asked to call all three at once. Run on 2026-12-29.
+
+**Result:** On all three providers the first model response made all three tool calls, which ran at the same time. The task's updates ("Collecting data", "Analyzing demand", "Writing the report", "Checking figures", then `completed`) interleaved with `check_inventory`'s three progress updates, each naming its own call. Every update came before its call's `ToolCallCompleted`. All three completions came once the 20-second task finished, as on main, where a batch's completions follow its slowest call. The run's tool calls kept the last progress: `completed` for the task, "Checking the south warehouse" with `{"step": 3, "of": 3}` for `check_inventory`, none for `get_exchange_rate`. Each run completed with a summary of the three results. No errors.
+
+---
+
 ### agent.py
 
 **Status:** PASS
@@ -47,6 +57,16 @@
 **Description:** A team (`gpt-5.6-luna`) delegates to a Sales Analyst member whose `quarterly_report` task asks which quarter to cover; `elicitation_handler` answers on the console. Answer `Q2` piped on stdin. Run on 2026-12-15.
 
 **Result:** "The task asks: Which quarter should the sales report cover?"; with `Q2` the team returned the Q2 report: revenue $4.2M, up 8% quarter over quarter, top region EMEA.
+
+---
+
+### agentos.py
+
+**Status:** PASS
+
+**Description:** The Report Agent (`gpt-5.6-luna`) served by AgentOS on port 7777, its `generate_report` tool on `server.py` running as a task (`enable_tasks=True`). `server.py`'s `generate_report` now reports each step's progress. One streamed run over REST (`POST /agents/report-agent/runs`, `stream=true`), then the stored run read back. Run on 2026-12-18.
+
+**Result:** Between `ToolCallStarted` (3s) and `ToolCallCompleted` (23s) the stream sent `ToolCallUpdated` events as the task changed: `working`, then "Collecting data", "Analyzing demand", "Writing the report" and "Checking figures" about 5 seconds apart, then `completed`, each carrying the task id, `poll_interval_ms` 5000 and the task's timestamps. `ToolCallCompleted` and the stored run kept `mcp_task` with status `completed`. Before this change the stream had nothing between `ToolCallStarted` and `ToolCallCompleted`. No server errors.
 
 ---
 

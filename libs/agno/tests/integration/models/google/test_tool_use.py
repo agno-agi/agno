@@ -9,6 +9,15 @@ from agno.tools.websearch import WebSearchTools
 from agno.tools.yfinance import YFinanceTools
 
 
+def get_current_stock_price(symbol: str) -> str:
+    """Get the current price of a stock.
+
+    Args:
+        symbol: The stock ticker symbol.
+    """
+    return f"The current price of {symbol} is 250.5 USD."
+
+
 def test_tool_use():
     def get_weather(city: str) -> str:
         return f"The weather in {city} is sunny."
@@ -173,7 +182,7 @@ def test_tool_use_with_native_structured_outputs():
 
     agent = Agent(
         model=Gemini(id="gemini-3-flash-preview"),
-        tools=[YFinanceTools(cache_results=True)],
+        tools=[get_current_stock_price],
         markdown=True,
         output_schema=StockPrice,
         telemetry=False,
@@ -194,7 +203,7 @@ def test_tool_use_with_json_structured_outputs():
 
     agent = Agent(
         model=Gemini(id="gemini-flash-latest"),
-        tools=[YFinanceTools(cache_results=True)],
+        tools=[get_current_stock_price],
         exponential_backoff=True,
         delay_between_retries=5,
         markdown=True,

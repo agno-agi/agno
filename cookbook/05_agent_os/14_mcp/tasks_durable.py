@@ -1,8 +1,8 @@
 """
-Run agents and teams as MCP tasks on a durable queue
-====================================================
+Run agents, teams and workflows as MCP tasks on a durable queue
+===============================================================
 
-The same report agent and report team as tasks.py, with a durable queue: QueueConfig(durable=True).
+The same report agent, team and workflow as tasks.py, with a durable queue: QueueConfig(durable=True).
 A task's run is then a job in the queue table, not a background run inside the
 worker that took the call. Any worker that shares the database can claim it,
 and it survives a restart of the worker that accepted it. The job carries the
@@ -19,6 +19,7 @@ Run: python cookbook/05_agent_os/14_mcp/tasks_durable.py
 Try: python cookbook/05_agent_os/14_mcp/tasks_client.py
      AGENTOS_MCP_URL=http://localhost:7778/mcp python cookbook/05_agent_os/14_mcp/tasks_client.py
      python cookbook/05_agent_os/14_mcp/tasks_client.py team   (the team, run_team)
+     python cookbook/05_agent_os/14_mcp/tasks_client.py workflow   (the workflow, run_workflow)
 """
 
 import argparse
@@ -29,6 +30,7 @@ from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS, MCPConfig, QueueConfig
 from agno.team import Team
 from agno.tools import tool
+from agno.workflow import Step, Workflow
 
 # ---------------------------------------------------------------------------
 # Create an MCP-enabled AgentOS whose tasks run on a durable queue
@@ -81,12 +83,33 @@ report_team = Team(
     instructions="Delegate the report to the Report Writer, then reply with the report and whether it was published.",
 )
 
+# The same tool in a workflow's agent step: run_workflow's task asks about the step's pause
+report_author = Agent(
+    id="report-author",
+    name="Report Author",
+    model=OpenAIResponses(id="gpt-5.6-luna"),
+    tools=[publish_report],
+    instructions=(
+        "Write a three-sentence report on the topic you are given and publish it with publish_report. "
+        "Do not ask for confirmation in chat: the tool asks the user. "
+        "Then reply with the report and whether it was published."
+    ),
+)
+
+report_workflow = Workflow(
+    id="report-workflow",
+    name="Report Workflow",
+    db=db,
+    steps=[Step(name="write_report", agent=report_author)],
+)
+
 agent_os = AgentOS(
     id="mcp-tasks-durable-os",
-    description="AgentOS that runs agents and teams as MCP tasks on a durable queue.",
+    description="AgentOS that runs agents, teams and workflows as MCP tasks on a durable queue.",
     db=db,
     agents=[report_agent],
     teams=[report_team],
+    workflows=[report_workflow],
     mcp=MCPConfig(default_tools=True, enable_tasks=True),
     # A task's run is a job any worker can claim, and it survives a restart
     queue=QueueConfig(durable=True, poll_interval=0.5),
