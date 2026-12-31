@@ -14,7 +14,7 @@ from agno.os import AgentOS, OSManager, QueueConfig
 from agno.os.authz import Authorization
 from agno.os.authz.provider import AuthorizationContext
 from agno.os.authz.scope_provider import ScopeAuthorizationProvider
-from agno.os.job_queue import QueueWorker
+from agno.os.job_queue import QueueWorker, queue_lifespan
 from agno.os.manager.background_runs import BackgroundRunTools
 from agno.os.manager.knowledge import _Request, _validate_discovery
 from agno.run import RunContext
@@ -35,14 +35,35 @@ def _tools(server, cls=KnowledgeManagementTools):
 def test_removed_knowledge_keyword_explains_search_and_management(tmp_path):
     db = SqliteDb(db_file=str(tmp_path / "local.db"))
     kb = Knowledge(db=db, name="Docs", vector_db=MagicMock())
-    with pytest.raises(TypeError, match="search_knowledge_base.*manage_knowledge=True"):
+    with pytest.raises(TypeError, match="search_knowledge_content.*manage_knowledge=True"):
         OSManager(knowledge=kb)
-    search = KnowledgeManagementTools(knowledge=kb, include_tools=["search_knowledge_base"])
+    search = KnowledgeManagementTools(knowledge=kb, include_tools=["search_knowledge_content"])
     config = _manager(False)
     config.tools = [search]
     server = AgentOS(db=db, manager=config, telemetry=False)
-    assert set(_tools(server).functions) == set(search.async_functions) == {"search_knowledge_base"}
+    assert set(_tools(server).functions) == set(search.async_functions) == {"search_knowledge_content"}
+    assert not search.instructions
     assert not server._workflows
+    with pytest.raises(TypeError, match="manage_knowledge must be a bool"):
+        OSManager(manage_knowledge="yes")
+
+
+def test_management_cannot_shadow_a_published_workflow(tmp_path):
+    from agno.workflow import Step, Workflow
+
+    db = SqliteDb(db_file=str(tmp_path / "local.db"))
+    stored = Workflow(name="Manage Knowledge", steps=[Step(name="Review", agent=Agent(name="Reviewer", model=MODEL))])
+    assert stored.save(db=db) == 1
+    assert stored.id == "manage-knowledge"
+    config = _manager(False)
+    server = AgentOS(db=db, manager=config, telemetry=False)
+    app = server.get_app()
+    config.manage_knowledge = True
+    with pytest.raises(ValueError, match="manage-knowledge.*already in use"):
+        server.resync(app)
+    assert not server.workflows
+    with pytest.raises(ValueError, match="manage-knowledge.*already in use"):
+        AgentOS(db=db, manager=_manager(), telemetry=False)
 
 
 def test_resync_updates_knowledge_instructions(tmp_path):
@@ -165,6 +186,68 @@ async def test_resync_revokes_manager_access_for_existing_tools_and_queued_jobs(
     server.resync(app)
     assert server._workflows == [workflow]
     assert json.loads(await _tools(server).alist_knowledge_bases(ctx))["knowledge_bases"][0]["id"] == key
+
+
+@pytest.mark.asyncio
+async def test_disabling_management_settles_queued_work_without_running_it(tmp_path, monkeypatch):
+    from agno.os.utils import enter_run_route
+
+    db = SqliteDb(db_file=str(tmp_path / "local.db"))
+    kb = Knowledge(db=db, name="Docs", vector_db=MagicMock())
+    kb.arefresh = AsyncMock(return_value=IngestionReport())
+    config = _manager()
+    queue = QueueConfig(durable=True, db=InMemoryQueueStore(), max_attempts=3)
+    server = AgentOS(db=db, knowledge=[kb], manager=config, queue=queue, telemetry=False)
+    app = server.get_app()
+    server._manager_app = app
+    ctx = RunContext(run_id="test", user_id="alice", session_id="s", session_state={})
+    runner = _tools(server, BackgroundRunTools)
+    # Use the production resolver, but control when the worker claims each job.
+    monkeypatch.setattr(QueueWorker, "start", AsyncMock())
+    async with queue_lifespan(app, server):
+        worker = app.state.queue_worker
+        tools = _tools(server)
+        key = json.loads(await tools.alist_knowledge_bases(ctx))["knowledge_bases"][0]["id"]
+        receipt = json.loads(await tools.arefresh_knowledge(ctx))
+        run_id = receipt["run_id"]
+        config.manage_knowledge = False
+        server.resync(app)
+        refused = await enter_run_route(
+            app,
+            None,
+            "POST",
+            "/workflows/manage-knowledge/runs",
+            owner="alice",
+            form={
+                "message": json.dumps({"knowledge_id": key, "operation": "refresh_knowledge"}),
+                "background": "true",
+                "stream": "false",
+            },
+        )
+        assert refused.status_code == 404
+        job = await worker.store.claim_job(worker.worker_id, queue.lock_grace_seconds)
+        await worker._execute_claimed(job)
+        assert (await worker.store.get_job(run_id))["status"] == "failed"
+        result = json.loads(await runner.acheck_background_run(run_id, _agno_run_context=ctx))
+        assert result["status"] == "ERROR" and "disabled" in result["content"]
+        history = await enter_run_route(
+            app,
+            None,
+            "GET",
+            f"/workflows/manage-knowledge/runs/{run_id}",
+            owner="alice",
+            session_id=receipt["session_id"],
+        )
+        assert history.status_code == 200 and history.json()["run_id"] == run_id
+        kb.arefresh.assert_not_awaited()
+
+        config.manage_knowledge = True
+        server.resync(app)
+        retry = json.loads(await _tools(server).arefresh_knowledge(ctx))
+        assert retry.get("started"), retry
+        job = await worker.store.claim_job(worker.worker_id, queue.lock_grace_seconds)
+        await worker._execute_claimed(job)
+        kb.arefresh.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -308,20 +391,20 @@ async def test_closing_progress_stops_ingestion():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("queued", [False, True])
-async def test_check_progress_and_stop_during_a_silent_fetch(tmp_path, monkeypatch, queued):
+@pytest.mark.parametrize("queued,disable", [(False, False), (True, False), (False, True)])
+async def test_check_progress_and_stop_during_a_silent_fetch(tmp_path, monkeypatch, queued, disable):
     db = SqliteDb(db_file=str(tmp_path / "local.db"))
     kb = Knowledge(db=db, name="Docs", vector_db=MagicMock())
     started, stopped = [], []
 
-    async def fetch(url, **kwargs):
+    async def fetch(url, max_bytes):
         started.append(url)
         try:
             await asyncio.Event().wait()
         finally:
             stopped.append(url)
 
-    monkeypatch.setattr("agno.knowledge.reader._website_ingest.afetch_public_page", fetch)
+    monkeypatch.setattr("agno.knowledge.reader.utils.public_fetch._fetch", fetch)
     server = AgentOS(db=db, knowledge=[kb], manager=_manager(), telemetry=False)
     app = server.get_app()
     server._manager_app = app
@@ -350,12 +433,15 @@ async def test_check_progress_and_stop_during_a_silent_fetch(tmp_path, monkeypat
         assert check.get("progress") == "Selected 12 pages (explicit)", check
         assert 0 < len(started) < len(urls)
         in_flight = set(started)
+        if disable:
+            server._manager.config.manage_knowledge = False
+            server.resync(app)
     finally:
         result = json.loads(await runner.astop_background_run(run_id, _agno_run_context=ctx))
         if queued:
             await asyncio.wait_for(execution, 5)
+    assert result["status"] == "CANCELLED", result
     assert set(stopped) == set(started) == in_flight
     assert kb.get_status().content_count == 0
-    assert result["status"] == "CANCELLED", result
     assert "progress" not in json.loads(await runner.acheck_background_run(run_id, _agno_run_context=ctx))
     db.close()

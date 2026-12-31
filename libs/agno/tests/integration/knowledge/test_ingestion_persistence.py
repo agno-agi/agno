@@ -501,13 +501,13 @@ def test_super_agent_ingests_in_the_background_and_product_agent_searches(tmp_pa
         telemetry=False,
     )
 
-    async def fetch(url, **kwargs):
+    async def fetch(url, max_bytes):
         if url == TOOLS:
-            return url, b"<html><main><h1>Tools</h1><p>Register tools with the agent.</p></main></html>"
+            return url, b"<html><main><h1>Tools</h1><p>Register tools with the agent.</p></main></html>", "text/html"
         raise ValueError("Unavailable")
 
     with (
-        patch("agno.knowledge.reader._website_ingest.afetch_public_page", fetch),
+        patch("agno.knowledge.reader.utils.public_fetch._fetch", fetch),
         TestClient(server.get_app()) as client,
     ):
         receipt = json.loads(_request(client, TOOLS))

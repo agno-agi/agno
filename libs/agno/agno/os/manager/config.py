@@ -154,10 +154,12 @@ class OSManager:
     knowledge: InitVar[Optional[Any]] = None
 
     def __post_init__(self, knowledge: Optional[Any] = None) -> None:
-        if knowledge is not None or type(self.manage_knowledge) is not bool:
+        if type(self.manage_knowledge) is not bool:
+            raise TypeError("OSManager.manage_knowledge must be a bool. Register knowledge on AgentOS.")
+        if knowledge is not None:
             raise TypeError(
                 "OSManager(knowledge=...) was removed. For shared search only, use "
-                "OSManager(tools=[KnowledgeManagementTools(knowledge=kb, include_tools=['search_knowledge_base'])]). "
+                "OSManager(tools=[KnowledgeManagementTools(knowledge=kb, include_tools=['search_knowledge_content'])]). "
                 "For management, use AgentOS(knowledge=[kb], manager=OSManager(manage_knowledge=True))."
             )
         if not self.name or not self.name.strip():

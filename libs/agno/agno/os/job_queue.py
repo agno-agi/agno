@@ -30,7 +30,7 @@ if TYPE_CHECKING:
 
 
 class UnbuildableComponent:
-    """A ticket's component exists but cannot be built (its factory raised).
+    """A ticket's component cannot run because its factory raised or it was disabled.
 
     ``row_handle`` reaches the run rows without building the component, so the
     worker and the sweep can still terminalize the run instead of leaving it
@@ -4675,6 +4675,12 @@ async def queue_lifespan(app: Any, agent_os: Any):
             else:
                 resolved = candidate
             break
+        # Resync can withdraw knowledge management between submission and claim.
+        # Keep the run's database reachable so the worker can fail it without retrying.
+        if resolved is None and component_type == "workflow" and not from_db and not from_factory:
+            operation = getattr(agent_os, "_knowledge_workflow", None)
+            if isinstance(operation, Workflow) and operation.id == component_id:
+                return UnbuildableComponent("Knowledge management is disabled", operation, permanent=True)
         if resolved is None and agent_os.db is not None and from_db:
             # Off-registry: the accepting endpoint rehydrated the component
             # from the db (components API / version pin). Replay that load

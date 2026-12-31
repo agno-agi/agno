@@ -173,6 +173,15 @@ def test_registration_defaults():
     ]
     assert list(toolkit.functions.keys()) == expected
     assert list(toolkit.async_functions.keys()) == expected
+    assert "ingest_pages" in toolkit.instructions
+
+
+def test_read_only_toolkit_keeps_only_explicit_instructions():
+    kb, _ = _make_kb()
+    read_only = KnowledgeManagementTools(kb, ingest_url=False, refresh=False, remove_content=False)
+    assert read_only.instructions is None
+    search = KnowledgeManagementTools(kb, include_tools=["search_knowledge_content"], instructions="Cite the source.")
+    assert search.instructions == "Cite the source."
 
 
 def test_ingest_path_is_off_by_default_and_opts_in():

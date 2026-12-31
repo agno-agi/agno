@@ -1927,20 +1927,33 @@ class AgentOS:
         """Initialize and configure all workflows for AgentOS usage."""
         # Applications can replace the entire workflow list before resync.
         if self._manager is not None and self._manager.config.manage_knowledge:
-            if self._knowledge_workflow is None:
-                from agno.os.manager.knowledge import knowledge_workflow
+            from agno.db.base import ComponentType
+            from agno.os.manager.knowledge import knowledge_workflow
 
-                self._knowledge_workflow = knowledge_workflow(self)
-            operation = self._knowledge_workflow
+            operation = self._knowledge_workflow or knowledge_workflow(self)
             assert self.registry is not None
             if any(w.id == operation.id for w in self.registry.workflows):
                 raise ValueError("manage-knowledge workflow ID already in use")
-            self.registry.exclude_components([operation])
             workflows = self.workflows or []
             if any(w.id == operation.id and w is not operation for w in workflows):
                 raise ValueError("manage-knowledge workflow ID already in use")
             if not any(w is operation for w in workflows):
+                # Code workflows take precedence over Studio workflows with the same ID.
+                assert isinstance(self.db, BaseDb) and operation.id is not None
+                try:
+                    stored = self.db.get_component(
+                        operation.id, component_type=ComponentType.WORKFLOW, include_deleted=True
+                    )
+                except NotImplementedError:
+                    stored = None
+                if stored is not None:
+                    raise ValueError(
+                        "manage-knowledge workflow ID already in use by a stored workflow. "
+                        "Migrate it to a different ID before enabling knowledge management."
+                    )
+                self._knowledge_workflow = operation
                 self.workflows = [*workflows, operation]
+            self.registry.exclude_components([operation])
         elif self._knowledge_workflow is not None:
             self.workflows = [w for w in self.workflows or [] if w is not self._knowledge_workflow]
         if not self._workflows:
