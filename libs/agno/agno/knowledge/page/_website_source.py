@@ -257,7 +257,11 @@ class WebsitePageSource(PageSource):
             break
         else:
             if moved_to:
-                self.replacement_paths.add(self._destinations[moved_to])
+                previous = self.published.get(page.path)
+                if previous:
+                    self._verify_removal(previous, checked=targets)
+                if page.path not in self.retained_paths:
+                    self.replacement_paths.add(self._destinations[moved_to])
                 raise PageMoved(moved_to)
             raise SyncFailed()
         # Do not add a second copy when the root selects an already indexed locale.
@@ -324,23 +328,31 @@ class WebsitePageSource(PageSource):
                 # A standalone Markdown page can acquire a rendered path. Require publication there first.
                 self.replacement_paths.add(sources[previous.url])
                 continue
-            targets = dict.fromkeys((*self._targets(previous), previous.url))
-            targets.pop(self.base + "/llms-full.txt", None)
-            for target in targets:
-                try:
-                    self._download(target)
-                except httpx.HTTPStatusError as exc:
-                    if exc.response.status_code in (404, 410):
+            self._verify_removal(previous)
+
+    def _verify_removal(self, previous: SourcePage, *, checked: tuple[str, ...] = ()) -> None:
+        """Check historical URLs that were not already tried while fetching a listed alias."""
+        targets = dict.fromkeys((*self._targets(previous), previous.url))
+        targets.pop(self.base + "/llms-full.txt", None)
+        replacements: set[str] = set()
+        for target in targets:
+            if target in checked:
+                continue
+            try:
+                self._download(target)
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code in (404, 410):
+                    continue
+            except site.PublicRedirectError as exc:
+                if exc.permanent and exc.target:
+                    destination = canonical_page_url(exc.target)
+                    replacement = self._destinations.get(destination)
+                    if replacement and replacement != previous.path:
+                        replacements.add(replacement)
                         continue
-                except site.PublicRedirectError as exc:
-                    # Pruning only runs after the replacement itself has been published.
-                    if exc.permanent and exc.target:
-                        destination = canonical_page_url(exc.target)
-                        replacement = self._destinations.get(destination)
-                        if replacement and replacement != path:
-                            self.replacement_paths.add(replacement)
-                            continue
-                except (httpx.HTTPError, site.PublicFetchError, asyncio.TimeoutError, TimeoutError):
-                    pass
-                self.retained_paths.add(path)
-                break
+            except (httpx.HTTPError, site.PublicFetchError, asyncio.TimeoutError, TimeoutError):
+                pass
+            self.retained_paths.add(previous.path)
+            return
+        # A retained page does not depend on any of the redirect destinations publishing.
+        self.replacement_paths.update(replacements)
