@@ -36,6 +36,7 @@ from typing import (
 
 from agno.exceptions import RunInterrupted
 from agno.models.message import Message
+from agno.models.response import ModelResponse, ModelResponseEvent
 from agno.run.steering_management.base import BaseRunSteeringManager, RunSteer
 from agno.run.steering_management.in_memory_steering_manager import InMemoryRunSteeringManager
 from agno.utils.log import log_warning, logger
@@ -568,6 +569,42 @@ def without_interrupted_text(accumulated: Any, interrupted: Optional[str]) -> An
     if not interrupted or not isinstance(accumulated, str) or not accumulated.endswith(interrupted):
         return accumulated
     return accumulated[: -len(interrupted)] or None
+
+
+# What comes with the text of an answer in a streaming run: on the run's output, and on the response
+# the run adds the model's stream up into.
+_RUN_ANSWER_FIELDS = ("citations", "model_provider_data", "response_audio", "images")
+_STREAMED_ANSWER_FIELDS = ("audio", "images")
+
+
+class StreamedAnswer:
+    """What came with the answer a streaming run adds up, as it stood before the model call that runs.
+
+    A steer that stops a model call, or is taken in as the call ends, replaces the call's answer. The
+    answer's text leaves the run's content (see without_interrupted_text), and so does what came with
+    the text: audio, citations, images and the provider's data. The model reports only the text it had
+    streamed, so the rest is put back as it was when the call started.
+
+    A call whose tools ran stands, with all it and its tools added: nothing is put back then.
+    """
+
+    def __init__(self, run_response: Any, model_response: ModelResponse):
+        self._holders = ((run_response, _RUN_ANSWER_FIELDS), (model_response, _STREAMED_ANSWER_FIELDS))
+        self._before_call: Optional[List[Tuple[Any, str, Any]]] = None
+
+    def follow(self, event: ModelResponse) -> None:
+        """Called with each response of the model's stream, before the run adds it up."""
+        if event.event == ModelResponseEvent.model_request_started.value:
+            # Copies: the audio is added to in place, and so are the lists
+            self._before_call = [
+                (holder, name, copy(getattr(holder, name, None))) for holder, names in self._holders for name in names
+            ]
+        elif event.event in (ModelResponseEvent.tool_call_started.value, ModelResponseEvent.tool_call_completed.value):
+            self._before_call = None
+        elif event.event == ModelResponseEvent.model_request_interrupted.value and self._before_call is not None:
+            for holder, name, value in self._before_call:
+                setattr(holder, name, value)
+            self._before_call = None
 
 
 def _report_dropped(run_id: str, pending: List[RunSteer], dropped: int, run_output: Any) -> None:

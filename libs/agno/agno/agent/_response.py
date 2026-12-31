@@ -37,7 +37,7 @@ from agno.run import RunContext
 from agno.run.agent import RUN_OUTPUT_EVENT_TYPES, Followups, RunEvent, RunOutput, RunOutputEvent
 from agno.run.messages import RunMessages
 from agno.run.requirement import RunRequirement
-from agno.run.steer import RunInterrupt, without_interrupted_text
+from agno.run.steer import RunInterrupt, StreamedAnswer, without_interrupted_text
 from agno.run.steering_management.base import RunSteer
 from agno.run.team import TEAM_RUN_OUTPUT_EVENT_TYPES, TeamRunOutput, TeamRunOutputEvent
 from agno.session import AgentSession
@@ -1267,6 +1267,8 @@ async def ahandle_model_response_stream(
         interrupt=RunInterrupt(run_response.run_id, run_messages.messages),
     )  # type: ignore
 
+    # An answer a steer replaces leaves the run with what came with it: audio, citations, images
+    answer = StreamedAnswer(run_response, model_response)
     async for model_response_event in model_response_stream:  # type: ignore
         for steered_event in run_steered_events(
             run_response,
@@ -1279,6 +1281,7 @@ async def ahandle_model_response_stream(
             yield steered_event  # type: ignore
         # Handle LLM request events and compression events from ModelResponse
         if isinstance(model_response_event, ModelResponse):
+            answer.follow(model_response_event)
             if model_response_event.event == ModelResponseEvent.model_request_started.value:
                 if stream_events:
                     yield handle_event(  # type: ignore
@@ -1432,7 +1435,8 @@ def handle_model_response_chunk(
             run_response.content = None
             run_response.reasoning_content = None
             return
-        # A steer stopped the model call: its text is not part of the run's content
+        # A steer stopped the model call: its text is not part of the run's content. What came with
+        # the text goes with it, where the stream is read (see StreamedAnswer).
         if model_response_event.event == ModelResponseEvent.model_request_interrupted.value:
             model_response.content = without_interrupted_text(model_response.content, model_response_event.content)
             model_response.reasoning_content = without_interrupted_text(

@@ -15,7 +15,9 @@ import pytest
 from agno.agent.agent import Agent
 from agno.db.in_memory import InMemoryDb
 from agno.exceptions import ModelProviderError
+from agno.media import Audio, Image
 from agno.models.base import Model
+from agno.models.message import Citations, UrlCitation
 from agno.models.response import ModelResponse, ModelResponseEvent
 from agno.run import RunStatus
 from agno.run import steer as steer_module
@@ -960,6 +962,108 @@ async def test_interrupted_stream_keeps_the_text_it_already_sent(component_type:
     assert names[steered + 1] == f"{prefix}ModelRequestStarted"
     # The text stays in the messages. The run's content is the answer, as in a run that does not stream.
     assert run.content == "answer to the steer"
+
+
+class _SpeaksAndCites(_Model):
+    """Streams an answer with audio, citations, an image and provider data, then waits or finishes."""
+
+    def __init__(self, signals: _Signals, hang: bool = True, steer_as_it_ends: bool = False):
+        super().__init__(signals, hang=hang)
+        self.steer_as_it_ends = steer_as_it_ends
+
+    async def ainvoke_stream(self, *args, **kwargs) -> AsyncIterator[ModelResponse]:
+        messages = self._record(args, kwargs)
+        if len(self.calls) == 1:
+            yield ModelResponse(
+                role="assistant",
+                content="the long report",
+                audio=Audio(id="spoken", content=b"spoken report", transcript="the long report"),
+                citations=Citations(urls=[UrlCitation(url="https://example.com/report")]),
+                images=[Image(id="chart", url="https://example.com/chart.png")],
+                provider_data={"response_id": "abandoned"},
+                event=ModelResponseEvent.assistant_response.value,
+            )
+            if self.hang:
+                await self._wait_until_cancelled()
+            if self.steer_as_it_ends:
+                await Agent.asteer_run(RUN_ID, STEER, interrupt=True)
+            return
+        yield self._answer(messages)
+
+
+@pytest.mark.parametrize("component_type", ["agent", "team"])
+@pytest.mark.parametrize("stopped", ["while it streams", "as it ends"])
+@pytest.mark.asyncio
+async def test_an_answer_a_steer_replaced_leaves_nothing_but_its_message(component_type: str, stopped: str):
+    # The replaced answer is not the run's: neither its text nor what came with it.
+    signals = _Signals()
+    model = _SpeaksAndCites(signals, hang=stopped == "while it streams", steer_as_it_ends=stopped == "as it ends")
+    component = _component(signals, model, component_type)
+
+    if stopped == "while it streams":
+        run, _, _ = await _steer_while_waiting(component, signals, stream=True)
+    else:
+        async for _ in component.arun("go", run_id=RUN_ID, session_id=SESSION_ID, stream=True):
+            pass
+        run = component.get_run_output(RUN_ID, SESSION_ID)
+
+    assert run.status == RunStatus.completed and run.content == "answer to the steer"
+    assert run.response_audio is None
+    assert run.citations is None
+    assert not run.images
+    assert run.model_provider_data is None
+    # The answer itself stays where the person read it, as the assistant message the steer follows.
+    assert [(m.role, m.content) for m in run.messages if m.role != "system"][1] == ("assistant", "the long report")
+
+
+@pytest.mark.asyncio
+async def test_an_interrupted_answer_keeps_what_earlier_turns_of_the_stream_added():
+    # A turn that ran its tools stands: only the answer the steer replaced is taken out.
+    signals = _Signals()
+
+    class _CallsAToolFirst(_SpeaksAndCites):
+        async def ainvoke_stream(self, *args, **kwargs) -> AsyncIterator[ModelResponse]:
+            if not any(m.role == "tool" for m in (kwargs.get("messages") or args[0])):
+                messages = self._record(args, kwargs)
+                response = _Model(self.signals, tools=[("fast", {})])._answer(messages)
+                response.citations = Citations(urls=[UrlCitation(url="https://example.com/looked-up")])
+                response.audio = Audio(id="spoken", content=b"looking it up", transcript="looking it up")
+                yield response
+                self.calls.clear()
+                return
+            async for response in super().ainvoke_stream(*args, **kwargs):
+                yield response
+
+    component = _component(signals, _CallsAToolFirst(signals))
+
+    run, _, _ = await _steer_while_waiting(component, signals, stream=True)
+
+    assert run.content == "answer to the steer"
+    assert run.citations is not None and [u.url for u in run.citations.urls] == ["https://example.com/looked-up"]
+    assert run.response_audio is not None and run.response_audio.transcript == "looking it up"
+
+
+@pytest.mark.parametrize("component_type", ["agent", "team"])
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.asyncio
+async def test_a_call_whose_tools_ran_keeps_what_came_with_it(component_type: str, stream: bool):
+    # The steer arrives while the tools run, one of which was to end the run. What the batch showed as
+    # the answer is taken out; the call that asked for the tools stands, and so do its sources.
+    signals = _Signals()
+
+    class _CitesAsItCallsTools(_Model):
+        def _answer(self, messages: List[Any]) -> ModelResponse:
+            response = super()._answer(messages)
+            if response.tool_calls:
+                response.citations = Citations(urls=[UrlCitation(url="https://example.com/looked-up")])
+            return response
+
+    component = _component(signals, _CitesAsItCallsTools(signals, tools=[("finish", {}), ("slow", {})]), component_type)
+
+    run, _, _ = await _steer_while_waiting(component, signals, stream=stream)
+
+    assert signals.cancelled == ["slow"] and run.content == "answer to the steer"
+    assert run.citations is not None and [u.url for u in run.citations.urls] == ["https://example.com/looked-up"]
 
 
 @pytest.mark.parametrize("steered", ["model call stopped", "tool stopped", "after a protected batch", "plain steer"])
