@@ -4645,6 +4645,40 @@ def test_website_retained_page_does_not_require_skipped_replacement(website_site
     assert website.refresh().deleted == 1
 
 
+@pytest.mark.parametrize(
+    "markdown", [403, '<html><main><form><input type="password"></form></main></html>'], ids=["forbidden", "sign-in"]
+)
+@pytest.mark.parametrize("skip_replacement", [False, True])
+def test_website_unconfirmed_markdown_survives_rendered_redirect(website_site, markdown, skip_replacement):
+    website, site = website_site
+    assert website.refresh().updated == 3
+
+    site["/pricing.md"] = markdown
+    site["/pricing"] = "Updated rendered prices."
+    assert website.refresh().updated == 1
+    original = website.read_page("/pricing")
+    assert original.text == site["/pricing"]
+
+    site["/llms.txt"] = "- [Prices](/pricing.md)"
+    del site["/start.md"]
+    site["/sitemap.xml"] = "<urlset><url><loc>/pricing</loc></url><url><loc>/plans</loc></url></urlset>"
+    site["/pricing"] = (301, "/plans")
+    site["/plans"] = (302, "/login") if skip_replacement else "Subscription plans."
+    report = website.refresh()
+    assert report.status == "completed" and report.deleted == 1
+    assert website.read_tool().invoke(path="/start.md").is_error
+    assert website.refresh().status == "unchanged"
+    assert website.read_page("/pricing", revision=original.revision) == original
+
+    site["/pricing.md"] = 404
+    if skip_replacement:
+        report = website.refresh()
+        assert "unpublished_replacement" in report.errors and not report.deleted
+        site["/plans"] = "Subscription plans."
+    assert website.refresh().deleted == 1
+    assert website.read_tool().invoke(path="/pricing").is_error
+
+
 @pytest.mark.asyncio
 async def test_exact_paths_never_prune_or_overwrite_full_sync_status(corpus):
     knowledge, _, site = corpus
