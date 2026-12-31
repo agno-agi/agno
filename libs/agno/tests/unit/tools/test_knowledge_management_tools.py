@@ -74,6 +74,8 @@ class StubVectorDb(VectorDb):
     def upsert(self, content_hash: str, documents: List[Document], filters=None, user_id: Optional[str] = None) -> None:
         self.writes.append((content_hash, user_id))
 
+    _replace_ingested_page = upsert
+
     async def async_upsert(
         self, content_hash: str, documents: List[Document], filters=None, user_id: Optional[str] = None
     ) -> None:
@@ -1189,3 +1191,45 @@ def test_refresh_report_samples_each_outcome():
     result = json.loads(_make_toolkit(kb).refresh_knowledge(_ctx()))
     assert not result["ok"] and result["failed_count"] == 50 and result["skipped_count"] == 1950
     assert all(len(result[key]) == 25 for key in ("sources", "selected", "skipped", "failed"))
+
+
+def test_light_rag_sync_uploads(tmp_path):
+    from agno.vectordb.lightrag import LightRag
+
+    kb, _ = _make_kb()
+    kb.vector_db = LightRag()
+    kb.vector_db.insert_file_bytes = AsyncMock(return_value="uploaded")
+    tools = _make_toolkit(kb)
+    path = tmp_path / "notes.txt"
+    path.write_text("upload")
+    assert json.loads(tools.ingest_text(_ctx(), "intro", "hello"))["ok"]
+    assert json.loads(tools.ingest_path(_ctx(), str(path)))["ok"]
+    assert kb.vector_db.insert_file_bytes.await_count == 2
+
+
+def test_reject_same_name_on_shared_vector_store():
+    first, _ = _make_kb()
+    second, _ = _make_kb()
+    second.vector_db = first.vector_db
+    with pytest.raises(ValueError, match="distinct names"):
+        KnowledgeManagementTools([first, second])
+
+
+@pytest.mark.asyncio
+async def test_parallel_url_calls_share_remaining_budget():
+    from agno.knowledge import IngestionReport
+
+    kb, _ = _make_kb()
+    limits = []
+
+    async def ingest(url, max_pages, **kwargs):
+        limits.append(max_pages)
+        await asyncio.sleep(0)
+        return IngestionReport(selected=[url], indexed=[url])
+
+    kb.aingest = ingest
+    tools, ctx = _make_toolkit(kb, max_pages=2), _ctx()
+    results = await asyncio.gather(tools.aingest_url(ctx, PAGE_A), tools.aingest_url(ctx, PAGE_B))
+    assert all(json.loads(result)["ok"] for result in results)
+    assert limits == [2, 1]
+    assert "budget" in await tools.aingest_url(ctx, SITE_URL)

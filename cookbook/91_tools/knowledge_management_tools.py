@@ -16,7 +16,7 @@ page ingestion, use a new collection and verify coverage before retiring the
 old site. The management tools leave the original rows and vectors intact.
 
 Requirements:
-- Qdrant running locally: ./cookbook/scripts/run_qdrant.sh
+- lancedb for local storage and safe replacement of changed pages
 - OPENAI_API_KEY
 
 """
@@ -29,7 +29,7 @@ from agno.knowledge.embedder.openai import OpenAIEmbedder
 from agno.knowledge.knowledge import Knowledge
 from agno.models.openai import OpenAIResponses
 from agno.tools.knowledge import KnowledgeManagementTools
-from agno.vectordb.qdrant import Qdrant
+from agno.vectordb.lancedb import LanceDb
 
 # ---------------------------------------------------------------------------
 # Create Knowledge
@@ -38,9 +38,9 @@ knowledge = Knowledge(
     db=SqliteDb(db_file="tmp/knowledge_contents.db"),
     name="Product Docs",
     allowed_hosts=["docs.agno.com"],
-    vector_db=Qdrant(
-        collection="product-docs",
-        url="http://localhost:6333",
+    vector_db=LanceDb(
+        table_name="product_docs",
+        uri="tmp/knowledge_vectors",
         embedder=OpenAIEmbedder(id="text-embedding-3-small"),
     ),
 )

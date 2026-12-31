@@ -185,6 +185,10 @@ def test_native_upsert_cannot_destroy_an_ingested_page(backend, tmp_path):
         vector = Qdrant(collection="docs", location=":memory:", embedder=embedder)
 
     knowledge = Knowledge(content_db=SqliteDb(db_url="sqlite:///:memory:"), vector_db=vector)
+    tools = KnowledgeManagementTools(knowledge)
+    assert "ingest_pages" in tools.functions
+    for registry in (tools.functions, tools.async_functions):
+        assert {"refresh_knowledge", "refresh_content"}.isdisjoint(registry)
     with patch("agno.knowledge.reader.utils.public_fetch._fetch") as fetch:
         fetch.return_value = (AGENTS, b"<main>Original instructions for agents</main>", "text/html")
         assert knowledge.ingest(url=AGENTS, max_pages=1).indexed == [AGENTS]
@@ -317,6 +321,59 @@ def test_pgvector_failed_replacement_rolls_back(options):
         with engine.begin() as conn:
             conn.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
         engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend", ["chromadb", "lancedb"])
+async def test_management_search_isolates_identical_pages_before_deduplication(backend, tmp_path):
+    pytest.importorskip(backend)
+    pytest.importorskip("bs4")
+    from agno.db.sqlite import SqliteDb
+    from agno.knowledge.document import Document
+    from agno.run import RunContext
+
+    embedder = LocalEmbedder(dimensions=3)
+    if backend == "chromadb":
+        from agno.vectordb.chroma import ChromaDb
+
+        vector = ChromaDb(collection="docs_" + uuid4().hex, embedder=embedder, path=str(tmp_path))
+    else:
+        from agno.vectordb.lancedb import LanceDb
+
+        vector = LanceDb(uri=str(tmp_path / "vectors"), table_name="docs", embedder=embedder)
+        other_handle = LanceDb(uri=str(tmp_path / "vectors"), table_name="docs", embedder=embedder)
+        with pytest.raises(ValueError, match="distinct names"):
+            KnowledgeManagementTools(
+                [
+                    Knowledge(name="Docs", db=SqliteDb(db_file=str(tmp_path / "a.db")), vector_db=vector),
+                    Knowledge(name="Docs", db=SqliteDb(db_file=str(tmp_path / "b.db")), vector_db=other_handle),
+                ]
+            )
+
+    db = SqliteDb(db_file=str(tmp_path / "catalog.db"))
+    bases = [Knowledge(name=name, db=db, vector_db=vector) for name in ("First", "Team's Docs")]
+    tools = KnowledgeManagementTools(bases)
+    ctx = RunContext(run_id="r", session_id="s")
+    with patch("agno.knowledge.reader.utils.public_fetch._fetch") as fetch:
+        fetch.return_value = (AGENTS, b"<main>Instructions for agents</main>", "text/html")
+        for kb in bases:
+            assert (await kb.aingest(urls=[AGENTS])).indexed == [AGENTS]
+    # A third collection fills the entire candidate window with closer matches.
+    vector.insert(
+        content_hash="other",
+        documents=[
+            Document(content=f"tools {i}", content_id=str(i), meta_data={"linked_to": "Other"}) for i in range(101)
+        ],
+    )
+    for kb, entry in zip(bases, json.loads(tools.list_knowledge_bases(ctx))["knowledge_bases"]):
+        expected = {row.id for row in (await kb._owned_contents(None))}
+        assert len(expected) == 1
+        assert ("refresh_content" in entry["capabilities"]) == (backend == "lancedb")
+        for result in (
+            tools.search_knowledge_content(ctx, "tools", knowledge_id=entry["id"]),
+            await tools.asearch_knowledge_content(ctx, "tools", knowledge_id=entry["id"]),
+        ):
+            assert {doc["content_id"] for doc in json.loads(result)["results"]} == expected
 
 
 if __name__ == "__main__":

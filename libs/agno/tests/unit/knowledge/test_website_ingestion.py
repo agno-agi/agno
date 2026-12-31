@@ -973,11 +973,14 @@ async def test_concurrent_json_inserts_keep_all_catalog_rows(tmp_path, vector_db
 
 
 def test_toolkit_hosts_are_normalized_before_checking_collection(kb, site):
-    kb.allowed_hosts = ["docs.example.com"]
+    kb = Knowledge(db=kb.db, vector_db=kb.vector_db, name=kb.name, allowed_hosts=["Docs.Example.com"])
+    assert kb.allowed_hosts == ["docs.example.com"]
     url = SITE + "/teams/overview.md"
-    tools = KnowledgeManagementTools(knowledge=kb, intelligent=True, allowed_hosts=["Docs.Example.com"])
+    tools = KnowledgeManagementTools(knowledge=kb)
     result = tools.ingest_url(RunContext(run_id="r", session_id="s"), url, max_pages=1)
     assert json.loads(result)["indexed"] == [url]
+    other = SITE + "/teams/quickstart.md"
+    assert kb.ingest(urls=[other], allowed_hosts=["Docs.Example.com"]).indexed == [other]
     with pytest.raises(TypeError, match="list of hostnames"):
         kb.ingest(urls=[url], allowed_hosts="docs.example.com")
     with pytest.raises(ValueError, match="Cannot expand"):
@@ -1139,5 +1142,41 @@ def test_legacy_sitemap_requires_explicit_migration(kb, site):
     assert "original reader" in tools.refresh_knowledge(ctx)
     assert "original reader" in tools.ingest_url(ctx, SITE)
     assert "original reader" in tools.ingest_pages(ctx, pages)
+    discovered = {p.url: p.indexed for p in kb.discover(url=SITE)}
+    for page in pages:
+        assert discovered[page + ".md"]
+        assert "original reader" in tools.ingest_pages(ctx, [page + ".md"])
+        assert "original reader" in tools.ingest_url(ctx, page + "/index.md", max_pages=1)
     assert kb.get_content()[1] == total
     assert kb.ingest(urls=pages, user_id="alice").indexed == pages
+
+
+def test_single_page_legacy_url_is_not_reimported(kb, site):
+    from agno.knowledge.document import Document
+    from agno.knowledge.reader.sitemap_reader import SitemapReader
+
+    url = SITE + "/teams/overview"
+    with patch.object(SitemapReader, "read", return_value=[Document(content="Original", meta_data={"url": url})]):
+        kb.insert(url=url, reader=SitemapReader())
+    (row,) = kb.get_content()[0]
+    assert row.metadata["_agno"]["source_type"] == "url"
+    assert "original reader" in kb.refresh().failed[url]
+    assert "original reader" in kb.refresh(content_ids=[row.id]).failed[url]
+    assert "original reader" in kb.ingest(urls=[url + ".md"]).failed[url + ".md"]
+    assert kb.get_content()[1] == 1
+
+
+def test_refresh_shows_failed_page_before_legacy_notices(kb, site):
+    from agno.knowledge.document import Document
+    from agno.knowledge.reader.sitemap_reader import SitemapReader
+
+    docs = [Document(content="legacy", meta_data={"url": f"{SITE}/old/{i}", "source": "sitemap"}) for i in range(30)]
+    with patch.object(SitemapReader, "read", return_value=docs):
+        kb.insert(url=SITE, reader=SitemapReader())
+    page = SITE + "/teams/overview.md"
+    assert kb.ingest(urls=[page]).indexed
+    site.pop(page)
+    ctx = RunContext(run_id="r", session_id="s")
+    result = json.loads(KnowledgeManagementTools(kb).refresh_knowledge(ctx))
+    assert result["failed_count"] > 25
+    assert page in result["failed"]

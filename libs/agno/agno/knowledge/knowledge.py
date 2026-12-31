@@ -5279,7 +5279,8 @@ class Knowledge(RemoteKnowledge):
             content_row.updated_at = int(time.time())
             self.contents_db.upsert_knowledge_content(knowledge_row=content_row)
 
-            if self.vector_db:
+            # LightRAG owns its remote metadata and only supports catalog updates here.
+            if self.vector_db and type(self.vector_db).__name__ != "LightRag":
                 # Strip _agno from metadata sent to vector_db — only user fields should be searchable
                 user_metadata = strip_agno_metadata(content.metadata) or {}
                 self.vector_db.update_metadata(content_id=content.id, metadata=user_metadata)
@@ -5340,7 +5341,8 @@ class Knowledge(RemoteKnowledge):
             else:
                 self.contents_db.upsert_knowledge_content(knowledge_row=content_row)
 
-            if self.vector_db:
+            # LightRAG owns its remote metadata and only supports catalog updates here.
+            if self.vector_db and type(self.vector_db).__name__ != "LightRag":
                 # Strip _agno from metadata sent to vector_db — only user fields should be searchable
                 user_metadata = strip_agno_metadata(content.metadata) or {}
                 self.vector_db.update_metadata(content_id=content.id, metadata=user_metadata)
