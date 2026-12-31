@@ -5790,11 +5790,21 @@ async def _ahandle_team_tool_call_updates(
 
     team.model = cast(Model, team.model)
     _functions = {tool.name: tool for tool in tools if isinstance(tool, Function)}
+    # One for every tool this continue resumes: a steer that stops one keeps the next from starting.
+    interrupt = await RunInterrupt.afor_resumed_tools(run_response.run_id, run_messages.messages)
 
     for _t in run_response.tools or []:
         if _t.requires_confirmation is not None and _t.requires_confirmation is True and _functions:
             if _t.confirmed is not None and _t.confirmed is True and _t.result is None:
-                async for _ in arun_tool(team, run_response, run_messages, _t, functions=_functions, team_mode=True):  # type: ignore
+                async for _ in arun_tool(
+                    team,  # type: ignore[arg-type]
+                    run_response,  # type: ignore[arg-type]
+                    run_messages,
+                    _t,
+                    functions=_functions,
+                    team_mode=True,
+                    interrupt=interrupt,
+                ):
                     pass
             else:
                 reject_tool_call(team, run_messages, _t, functions=_functions)  # type: ignore
@@ -5822,6 +5832,7 @@ async def _ahandle_team_tool_call_updates(
                 _t,
                 functions=_functions,
                 team_mode=True,
+                interrupt=interrupt,
             ):
                 pass
 
@@ -5859,7 +5870,15 @@ async def _ahandle_team_tool_call_updates(
             handle_user_input_update(team, tool=_t)  # type: ignore
             _t.requires_user_input = False
             _t.answered = True
-            async for _ in arun_tool(team, run_response, run_messages, _t, functions=_functions, team_mode=True):  # type: ignore
+            async for _ in arun_tool(
+                team,  # type: ignore[arg-type]
+                run_response,  # type: ignore[arg-type]
+                run_messages,
+                _t,
+                functions=_functions,
+                team_mode=True,
+                interrupt=interrupt,
+            ):
                 pass
 
 
@@ -5888,6 +5907,8 @@ async def _ahandle_team_tool_call_updates_stream(
 
     team.model = cast(Model, team.model)
     _functions = {tool.name: tool for tool in tools if isinstance(tool, Function)}
+    # One for every tool this continue resumes: a steer that stops one keeps the next from starting.
+    interrupt = await RunInterrupt.afor_resumed_tools(run_response.run_id, run_messages.messages)
 
     for _t in run_response.tools or []:
         # Case 1: Handle confirmed tools and execute them
@@ -5901,6 +5922,7 @@ async def _ahandle_team_tool_call_updates_stream(
                     functions=_functions,
                     stream_events=stream_events,  # type: ignore
                     team_mode=True,
+                    interrupt=interrupt,
                 ):
                     yield event  # type: ignore
             else:
@@ -5931,6 +5953,7 @@ async def _ahandle_team_tool_call_updates_stream(
                 functions=_functions,
                 stream_events=stream_events,
                 team_mode=True,
+                interrupt=interrupt,
             ):
                 yield event  # type: ignore
 
@@ -5975,6 +5998,7 @@ async def _ahandle_team_tool_call_updates_stream(
                 functions=_functions,
                 stream_events=stream_events,  # type: ignore
                 team_mode=True,
+                interrupt=interrupt,
             ):
                 yield event  # type: ignore
             _t.requires_user_input = False

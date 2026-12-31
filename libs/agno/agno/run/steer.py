@@ -162,6 +162,25 @@ class RunInterrupt:
         """The run acted on the interrupt: it can be stopped again by a steer it has not seen."""
         self.fired = False
 
+    @classmethod
+    async def afor_resumed_tools(
+        cls, run_id: Optional[str], messages: Optional[List[Message]] = None
+    ) -> "RunInterrupt":
+        """The interrupt of the tools a continued run resumes before it asks the model again.
+
+        The steers that already wait were sent before a person resolved those tools, so they do
+        not stop them: the run takes them in once the tools have run, as it did before. A steer
+        sent from here on stops the tool that runs and keeps the ones after it from starting.
+        """
+        interrupt = cls(run_id, messages)
+        if run_id:
+            try:
+                pending = await _steering_manager.aget_pending_steers(run_id)
+                interrupt._seen.update(steer.id for steer in pending if steer.interrupt)
+            except Exception as e:
+                log_warning(f"Could not look for the steers that wait for run {run_id}: {e}")
+        return interrupt
+
     def for_messages(self, messages: List[Message]) -> "RunInterrupt":
         """The interrupt of a fallback attempt, which runs the model loop on its own copy of the messages.
 
