@@ -1349,7 +1349,7 @@ def get_agent_router(
                 await queue_worker.acancel_queued(run_id)
             await acancel_run(run_id)
             # A paused run is not running anywhere: save it as cancelled
-            from agno.os.services.runs import acancel_paused_run
+            from agno.run.cancel import acancel_paused_run
 
             await acancel_paused_run(
                 getattr(factory, "db", None) or os.db,
@@ -1413,17 +1413,10 @@ def get_agent_router(
             await queue_worker.acancel_queued(run_id)
         # cancel_run always stores cancellation intent (even for not-yet-registered runs
         # in cancel-before-start scenarios), so we always return success.
-        await agent.acancel_run(run_id=run_id)  # type: ignore[union-attr]
-        # A paused run is not running anywhere: save it as cancelled
-        from agno.os.services.runs import acancel_paused_run
-
-        await acancel_paused_run(
-            getattr(agent, "db", None) or os.db,
-            run_id,
-            component_type="agent",
-            component_id=agent_id,
-            session_id=session_id,
-        )
+        if isinstance(agent, Agent):
+            await agent.acancel_run(run_id=run_id, session_id=session_id)
+        else:
+            await agent.acancel_run(run_id=run_id)  # type: ignore[union-attr]
         return JSONResponse(content={}, status_code=200)
 
     @router.post(

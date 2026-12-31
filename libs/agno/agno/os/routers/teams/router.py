@@ -1208,7 +1208,7 @@ def get_team_router(
                 await queue_worker.acancel_queued(run_id)
             await acancel_run(run_id)
             # A paused run is not running anywhere: save it as cancelled
-            from agno.os.services.runs import acancel_paused_run
+            from agno.run.cancel import acancel_paused_run
 
             await acancel_paused_run(
                 getattr(factory, "db", None) or os.db,
@@ -1270,17 +1270,10 @@ def get_team_router(
         queue_worker = getattr(request.app.state, "queue_worker", None)
         if queue_worker is not None:
             await queue_worker.acancel_queued(run_id)
-        await team.acancel_run(run_id=run_id)
-        # A paused run is not running anywhere: save it as cancelled
-        from agno.os.services.runs import acancel_paused_run
-
-        await acancel_paused_run(
-            getattr(team, "db", None) or os.db,
-            run_id,
-            component_type="team",
-            component_id=team_id,
-            session_id=session_id,
-        )
+        if isinstance(team, Team):
+            await team.acancel_run(run_id=run_id, session_id=session_id)
+        else:
+            await team.acancel_run(run_id=run_id)
         return JSONResponse(content={}, status_code=200)
 
     @router.post(

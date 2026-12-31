@@ -17,7 +17,6 @@ from agno.run.requirement import RunRequirement
 from agno.run.team import TeamRunOutput
 from agno.run.workflow import WorkflowRunOutput
 from agno.team.team import Team
-from agno.utils.log import log_debug
 from agno.workflow.workflow import Workflow
 
 AnyRunOutput = Union[RunOutput, TeamRunOutput, WorkflowRunOutput]
@@ -257,60 +256,3 @@ async def cancel_component_run(
     if queue_worker is not None:
         await queue_worker.acancel_queued(run_id)
     await component.acancel_run(run_id=run_id)
-    await acancel_paused_run(
-        getattr(component, "db", None),
-        run_id,
-        component_type=_component_type(component),
-        component_id=getattr(component, "id", None),
-    )
-
-
-def _component_type(component: Any) -> str:
-    if isinstance(component, Team):
-        return "team"
-    if isinstance(component, Workflow):
-        return "workflow"
-    return "agent"
-
-
-async def acancel_paused_run(
-    db: Any, run_id: str, *, component_type: str, component_id: Optional[str], session_id: Optional[str] = None
-) -> bool:
-    """Save a paused run as cancelled, and return whether it was.
-
-    A cancel only asks a running run to stop at its next checkpoint, and a paused run is not running anywhere,
-    so without this it stays PAUSED. The write is one atomic step that applies only while the run is still paused,
-    so a continue that took the run first wins. It needs an adapter with a conditional update (``update_run_if_matches``:
-    Postgres and SQLite); on any other the run stays paused. A run on a durable queue ticket is cancelled by the queue.
-    """
-    from agno.agents._hitl import db_call
-    from agno.remote.base import RemoteDb
-    from agno.run.base import CancellationStage
-
-    if db is None or isinstance(db, RemoteDb):
-        return False
-    stored = await db_call(db, "get_run", run_id)
-    if stored is None or isinstance(stored, dict) or stored.status != RunStatus.paused:
-        return False
-    # Only the component's own run, in the session the caller named
-    if getattr(stored, f"{component_type}_id", None) != component_id:
-        return False
-    if session_id is not None and stored.session_id != session_id:
-        return False
-    # Only as one atomic step that finds the run still paused: a continue that saved the run first must win, and a
-    # read followed by a write cannot promise that. Without it the run stays paused, with the cancel's intent stored
-    if not callable(getattr(db, "update_run_if_matches", None)):
-        log_debug(f"Run {run_id} stays paused: {type(db).__name__} cannot cancel a paused run atomically")
-        return False
-    fields = {"status": RunStatus.cancelled.value, "cancellation_stage": CancellationStage.paused.value}
-    return bool(
-        await db_call(
-            db,
-            "update_run_if_matches",
-            run_id,
-            stored.session_id,
-            {"status": RunStatus.paused.value},
-            fields,
-            user_id=stored.user_id,
-        )
-    )

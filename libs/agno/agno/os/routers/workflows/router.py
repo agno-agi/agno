@@ -2659,7 +2659,7 @@ def get_workflow_router(
                 await queue_worker.acancel_queued(run_id)
             await acancel_run(run_id)
             # A paused run is not running anywhere: save it as cancelled
-            from agno.os.services.runs import acancel_paused_run
+            from agno.run.cancel import acancel_paused_run
 
             await acancel_paused_run(
                 getattr(factory, "db", None) or os.db,
@@ -2721,17 +2721,10 @@ def get_workflow_router(
         queue_worker = getattr(request.app.state, "queue_worker", None)
         if queue_worker is not None:
             await queue_worker.acancel_queued(run_id)
-        await workflow.acancel_run(run_id=run_id)
-        # A paused run is not running anywhere: save it as cancelled
-        from agno.os.services.runs import acancel_paused_run
-
-        await acancel_paused_run(
-            getattr(workflow, "db", None) or os.db,
-            run_id,
-            component_type="workflow",
-            component_id=workflow_id,
-            session_id=session_id,
-        )
+        if isinstance(workflow, Workflow):
+            await workflow.acancel_run(run_id=run_id, session_id=session_id)
+        else:
+            await workflow.acancel_run(run_id=run_id)
         return JSONResponse(content={}, status_code=200)
 
     @router.post(

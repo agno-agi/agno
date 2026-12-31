@@ -14,8 +14,8 @@ from agno.metrics import MessageMetrics
 from agno.models.base import Model
 from agno.models.response import ModelResponse
 from agno.os import AgentOS
-from agno.os.services.runs import acancel_paused_run
 from agno.run.base import CancellationStage, RunStatus
+from agno.run.cancel import acancel_paused_run
 from agno.team import Team
 from agno.tools import tool
 from agno.workflow import Step, Workflow
@@ -71,17 +71,20 @@ def _deploy(step_input: StepInput) -> StepOutput:
     return StepOutput(content="deployed")
 
 
-def _os(kind: str, db: Any) -> AgentOS:
-    """An AgentOS serving one component that pauses for a confirmation."""
+def _component(kind: str, db: Any) -> Any:
+    """A component that pauses for a confirmation."""
     if kind == "agents":
-        agent = Agent(id="ops", model=CallsDeleteFile(), tools=[delete_file], db=db, telemetry=False)
-        return AgentOS(agents=[agent], telemetry=False)
+        return Agent(id="ops", model=CallsDeleteFile(), tools=[delete_file], db=db, telemetry=False)
     if kind == "teams":
         helper = Agent(id="helper", model=CallsDeleteFile(), telemetry=False)
-        team = Team(id="ops", model=CallsDeleteFile(), members=[helper], tools=[delete_file], db=db, telemetry=False)
-        return AgentOS(teams=[team], telemetry=False)
+        return Team(id="ops", model=CallsDeleteFile(), members=[helper], tools=[delete_file], db=db, telemetry=False)
     step = Step(name="deploy", executor=_deploy, human_review=HumanReview(requires_confirmation=True))
-    return AgentOS(workflows=[Workflow(id="ops", steps=[step], db=db, telemetry=False)], telemetry=False)
+    return Workflow(id="ops", steps=[step], db=db, telemetry=False)
+
+
+def _os(kind: str, db: Any) -> AgentOS:
+    """An AgentOS serving one component that pauses for a confirmation."""
+    return AgentOS(**{kind: [_component(kind, db)]}, telemetry=False)
 
 
 @pytest.fixture(params=["sqlite", "in_memory", "json"])
@@ -121,6 +124,17 @@ def test_cancelling_a_paused_run_over_rest_saves_it_as_cancelled(kind, db):
         refused = client.post(f"/{kind}/ops/runs/{run_id}/continue", data={"session_id": "s1", "stream": "false"})
         assert refused.status_code >= 400
         assert db.get_run(run_id).status == RunStatus.cancelled
+
+
+@pytest.mark.parametrize("kind", ["agents", "teams", "workflows"])
+def test_a_rest_cancel_naming_another_session_leaves_the_paused_run(kind, tmp_path):
+    db = SqliteDb(db_file=str(tmp_path / "runs.db"))
+    with TestClient(_os(kind, db).get_app()) as client:
+        created = client.post(f"/{kind}/ops/runs", data={"message": "go", "session_id": "s1", "stream": "false"})
+        run_id = created.json()["run_id"]
+
+        client.post(f"/{kind}/ops/runs/{run_id}/cancel", params={"session_id": "another-session"})
+        assert db.get_run(run_id).status == RunStatus.paused
 
 
 async def _paused_agent_run(db: Any) -> Any:
@@ -166,3 +180,39 @@ async def test_only_the_components_own_paused_run_in_the_named_session_is_cancel
     # Already cancelled: nothing more to do
     assert not await acancel_paused_run(db, run.run_id, component_type="agent", component_id="ops")
     assert db.get_run(run.run_id).status == RunStatus.cancelled
+
+
+@pytest.mark.parametrize("kind", ["agents", "teams", "workflows"])
+def test_cancelling_a_paused_run_from_the_sdk_saves_it_as_cancelled(kind, tmp_path):
+    db = SqliteDb(db_file=str(tmp_path / "runs.db"))
+    component = _component(kind, db)
+    run = component.run("go", session_id="s1")
+    assert db.get_run(run.run_id).status == RunStatus.paused
+
+    assert component.cancel_run(run.run_id)
+    stored = db.get_run(run.run_id)
+    assert stored.status == RunStatus.cancelled
+    assert stored.cancellation_stage == CancellationStage.paused
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["agents", "teams", "workflows"])
+async def test_acancel_run_from_the_sdk_saves_a_paused_run_as_cancelled(kind, tmp_path):
+    db = SqliteDb(db_file=str(tmp_path / "runs.db"))
+    component = _component(kind, db)
+    run = await component.arun("go", session_id="s1")
+    assert db.get_run(run.run_id).status == RunStatus.paused
+
+    assert await component.acancel_run(run.run_id)
+    assert db.get_run(run.run_id).status == RunStatus.cancelled
+
+
+@pytest.mark.parametrize("component_class", [Agent, Team])
+def test_cancel_run_on_the_class_only_stores_the_cancel(component_class, tmp_path):
+    db = SqliteDb(db_file=str(tmp_path / "runs.db"))
+    kind = "agents" if component_class is Agent else "teams"
+    run = _component(kind, db).run("go", session_id="s1")
+
+    # No instance means no db: the cancel is stored for a running run, and the saved run is left as it is
+    component_class.cancel_run(run.run_id)
+    assert db.get_run(run.run_id).status == RunStatus.paused

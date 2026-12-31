@@ -67,11 +67,13 @@ from agno.run.cancel import (
     acancel_run as acancel_run_global,
 )
 from agno.run.cancel import (
+    acancel_paused_run,
     acleanup_member_runs,
     acleanup_run,
     aget_member_run_ids,
     araise_if_cancelled,
     aregister_run,
+    cancel_paused_run,
     cleanup_member_runs,
     cleanup_run,
     get_member_run_ids,
@@ -6582,13 +6584,14 @@ class Workflow:
                     metadata=run_context.metadata,
                 )
 
-    def cancel_run(self, run_id: str) -> bool:
+    def cancel_run(self, run_id: str, session_id: Optional[str] = None) -> bool:
         """Cancel a running workflow execution.
 
         Also stops any agent or team currently running as part of this workflow.
 
         Args:
             run_id (str): The run_id to cancel.
+            session_id (Optional[str]): If given, a paused run is saved as cancelled only in this session.
 
         Returns:
             bool: True if the run was found and marked for cancellation, False otherwise.
@@ -6598,15 +6601,21 @@ class Workflow:
         result = cancel_run_global(run_id)
         for executor_run_id in get_member_run_ids(run_id):
             team_cancel_run(executor_run_id)
-        return result
+        # A paused run is not running anywhere: save it as cancelled
+        self.set_id()
+        return (
+            cancel_paused_run(self.db, run_id, component_type="workflow", component_id=self.id, session_id=session_id)
+            or result
+        )
 
-    async def acancel_run(self, run_id: str) -> bool:
+    async def acancel_run(self, run_id: str, session_id: Optional[str] = None) -> bool:
         """Cancel a running workflow execution (async version).
 
         Also stops any agent or team currently running as part of this workflow.
 
         Args:
             run_id (str): The run_id to cancel.
+            session_id (Optional[str]): If given, a paused run is saved as cancelled only in this session.
 
         Returns:
             bool: True if the run was found and marked for cancellation, False otherwise.
@@ -6616,7 +6625,14 @@ class Workflow:
         result = await acancel_run_global(run_id)
         for executor_run_id in await aget_member_run_ids(run_id):
             await team_acancel_run(executor_run_id)
-        return result
+        # A paused run is not running anywhere: save it as cancelled
+        self.set_id()
+        return (
+            await acancel_paused_run(
+                self.db, run_id, component_type="workflow", component_id=self.id, session_id=session_id
+            )
+            or result
+        )
 
     def _prepare_steps_for_continue(self) -> None:
         """Prepare the steps of a workflow that may not have run yet, including those inside containers.
