@@ -16,10 +16,10 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 
+from agno.knowledge.fetcher.base import FetchedPage, PageFetcher
 from agno.knowledge.ingestion import Candidate
 from agno.knowledge.page._source import PageSource, is_non_page_file
 from agno.knowledge.reader.llms_txt_reader import LLMsTxtReader
-from agno.knowledge.reader.page_fetcher import FetchedPage, PageFetcher
 from agno.knowledge.reader.sitemap_reader import SitemapReader
 from agno.knowledge.reader.utils.mdx import DocumentationMarkdown
 from agno.knowledge.reader.utils.public_fetch import (

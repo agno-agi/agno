@@ -784,3 +784,29 @@ def test_report_url_reuses_original_fetch_and_citation(kb, site, vector_db, suff
     site[url + suffix] = "<main>New instructions</main>"
     assert kb.ingest(url=url, max_pages=1).updated == [url]
     assert vector_db.upserted_documents[-1].meta_data["url"] == url + suffix
+
+
+@pytest.mark.asyncio
+async def test_discover_select_and_refresh_owned_pages(kb, site, vector_db):
+    kb.allowed_hosts = ["docs.example.com"]
+    pages = await kb.adiscover(url=SITE, query="teams", limit=2)
+    assert len(pages) == 2 and not any(p.indexed for p in pages)
+    assert not vector_db.writes
+    with patch("agno.knowledge.reader._website_ingest._discover", side_effect=AssertionError):
+        result = kb.ingest(urls=[p.url for p in pages])
+        assert result.selection == "explicit" and len(result.indexed) == 2
+    assert all(p.indexed for p in kb.discover(url=SITE, query="teams", limit=2))
+    await kb.aingest(urls=[pages[0].url], user_id="alice")
+    assert kb.get_status().content_count == 2
+    assert (await kb.aget_status(user_id="alice")).content_count == 1
+    row = next(c for c in kb.get_content()[0] if c.user_id == "alice")
+    with pytest.raises(ValueError):
+        kb.refresh(content_ids=[row.id])
+    assert len((await kb.arefresh(content_ids=[row.id], user_id="alice")).skipped) == 1
+    assert len(kb.refresh().skipped) == 2
+    with pytest.raises(ValueError):
+        kb.ingest(urls=[pages[0].url, "https://elsewhere.example.com/path"])
+    with pytest.raises(ValueError):
+        kb.ingest(urls=[p.url for p in pages], max_pages=1)
+    with pytest.raises(ValueError):
+        kb.ingest(url=SITE, urls=[])

@@ -4559,3 +4559,22 @@ def test_website_new_pair_cannot_prune_a_published_markdown_page_on_sign_in(webs
     report = website.refresh()
     assert report.status == "partial" and not report.deleted
     assert website.read_tool().invoke(path="/start.md").structured_content == original
+
+
+@pytest.mark.asyncio
+async def test_exact_paths_never_prune_or_overwrite_full_sync_status(corpus):
+    knowledge, _, site = corpus
+    index = "https://docs.example.com/llms.txt"
+    other = "https://docs.example.com/other.md"
+    site[index] += f"\n- [Other]({other})"
+    site[other] = "# Other\n\nMore details."
+    report = knowledge.sync_pages(url=index)
+    assert report.indexed == report.updated == 2
+    site[index] = site[index].splitlines()[0]
+    site["https://docs.example.com/agent.md"] += "Updated."
+    with pytest.raises(ValueError, match="missing"):
+        await knowledge.async_sync_pages(url=index, paths=["/agent.md", "/other.md"])
+    report = await knowledge.async_sync_pages(url=index, paths=["/agent.md"])
+    assert report.changed == 1 and report.indexed == report.deleted == 0
+    assert {p.path for p in knowledge.list_pages().pages} == {"/agent.md", "/other.md"}
+    assert knowledge.get_status().last_sync["indexed"] == 2

@@ -154,11 +154,12 @@ def _alternate_url(page: Content) -> Optional[str]:
     return None
 
 
-def refresh_url(page: Content) -> str:
+def refresh_url(page: Content, *, custom_fetcher: bool = False) -> str:
     """Only a recorded equivalent of the original page can be refreshed."""
     from agno.knowledge.reader._website_ingest import _rendered_url
 
-    _check_direct_refresh(page)
+    if not custom_fetcher:
+        _check_direct_refresh(page)
     source = get_agno_metadata(page.metadata, "source_url")
     target = get_agno_metadata(page.metadata, "fetch_url") or source
     if isinstance(target, str):
@@ -231,6 +232,7 @@ async def _page_row(
             or get_agno_metadata(previous.metadata, "source_url") != url
         ):
             raise PageStorageError("Conflicting website content row")
+        page.metadata = set_agno_metadata(page.metadata, "last_refreshed_at", int(time.time()))
         page.name = previous.name or page.name
         page.created_at = previous.created_at
         page.description = previous.description
@@ -279,6 +281,8 @@ async def record_failure(
         _set_page_source(page, previous, source, custom_fetcher)
         page.status = ContentStatus.FAILED
         page.status_message = error
+    if previous:
+        page.metadata = set_agno_metadata(page.metadata, "last_refreshed_at", int(time.time()))
     page.metadata = set_agno_metadata(page.metadata, "last_error", error)
     await knowledge._ainsert_contents_db(page)
 

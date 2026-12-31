@@ -15,8 +15,8 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, Field, StrictInt
 
 if TYPE_CHECKING:
+    from agno.knowledge.fetcher.base import PageFetcher
     from agno.knowledge.knowledge import Knowledge
-    from agno.knowledge.reader.page_fetcher import PageFetcher
     from agno.models.base import Model
 
 
@@ -25,7 +25,7 @@ class IngestionReport(BaseModel):
 
     sources: list[str] = Field(default_factory=list)
     discovered: int = 0
-    selection: Literal["single", "deterministic", "model", "fallback"] = "deterministic"
+    selection: Literal["single", "explicit", "deterministic", "model", "fallback"] = "deterministic"
     selected: list[str] = Field(default_factory=list)
     indexed: list[str] = Field(default_factory=list)
     updated: list[str] = Field(default_factory=list)
@@ -168,7 +168,8 @@ Developer goal: {instructions or "Help a new user understand and start using thi
 async def _ingest(
     knowledge: Knowledge,
     *,
-    url: str,
+    url: Optional[str],
+    urls: Optional[list[str]],
     max_pages: int,
     instructions: Optional[str],
     model: Optional[Union[Model, str]],
@@ -189,6 +190,21 @@ async def _ingest(
     if instructions and len(instructions) > 2000:
         raise ValueError("instructions must be at most 2000 characters")
 
+    if (url is None) == (urls is None):
+        raise ValueError("Provide exactly one of url or urls")
+    if urls is not None:
+        if not isinstance(urls, list) or not 1 <= len(urls) <= max_pages or not all(isinstance(u, str) for u in urls):
+            raise ValueError("Provide a non-empty list of URLs within max_pages")
+        if instructions or model is not None:
+            raise ValueError("Explicit URLs do not use a selection model or instructions")
+    if knowledge.allowed_hosts is not None:
+        if allowed_hosts is not None and not set(allowed_hosts).issubset(knowledge.allowed_hosts):
+            raise ValueError("Cannot expand the collection's allowed_hosts")
+        if allowed_hosts is None:
+            allowed_hosts = knowledge.allowed_hosts
+    if page_fetcher is None:
+        page_fetcher = knowledge.fetcher
+
     from agno.exceptions import EmbeddingError
     from agno.knowledge._ingest_storage import PageStorageError, page_embedder, record_failure, resolve_page, store_page
     from agno.knowledge.reader._website_ingest import _discover, _extract
@@ -206,23 +222,38 @@ async def _ingest(
                     report.warnings.append("Progress callback failed")
 
     async with page_embedder(knowledge, sync=sync) as embeddings:
-        progress("Discovering pages")
-        discovery = await _discover(url, allowed_hosts, single_page=max_pages == 1)
-        report.sources = discovery.sources
-        report.warnings.extend(discovery.warnings)
-        report.discovered = len(discovery.pages)
-        progress(f"Found {report.discovered:,} pages")
-        ranked = await asyncio.to_thread(_rank, discovery.pages, instructions or "", canonical_page_url(url))
-        selected = ranked[:max_pages]
-        if max_pages == 1:
-            report.selection = "single"
-        elif model is not None and ranked and (len(ranked) > max_pages or instructions):
-            selected = await _select(ranked, min(max_pages, len(ranked)), instructions or "", model, report)
+        if urls is not None:
+            from agno.knowledge.reader._website_ingest import _candidate, _validate
+            from agno.knowledge.reader.utils.url_validation import validate_allowed_hosts
+
+            hosts = validate_allowed_hosts(allowed_hosts)
+            selected = [_candidate(_validate(item, hosts)) for item in urls]
+            report.selection = "explicit"
+            report.sources = list(dict.fromkeys(urls))
+            report.discovered = len(report.sources)
+            if allowed_hosts is None:
+                allowed_hosts = list({urlsplit(item).hostname or "" for item in urls})
+        else:
+            assert url is not None
+            progress("Discovering pages")
+            discovery = await _discover(url, allowed_hosts, single_page=max_pages == 1)
+            report.sources = discovery.sources
+            report.warnings.extend(discovery.warnings)
+            report.discovered = len(discovery.pages)
+            progress(f"Found {report.discovered:,} pages")
+            ranked = await asyncio.to_thread(_rank, discovery.pages, instructions or "", canonical_page_url(url))
+            selected = ranked[:max_pages]
+            if max_pages == 1:
+                report.selection = "single"
+            elif model is not None and ranked and (len(ranked) > max_pages or instructions):
+                selected = await _select(ranked, min(max_pages, len(ranked)), instructions or "", model, report)
         # Two index entries may resolve to the same previously paired page.
         unique: dict[str, Candidate] = {}
         for page in selected:
             try:
-                await resolve_page(knowledge, page, user_id, single_page=max_pages == 1 and page_fetcher is None)
+                await resolve_page(
+                    knowledge, page, user_id, single_page=(urls is not None or max_pages == 1) and page_fetcher is None
+                )
             except PageStorageError as exc:
                 report.failed[page.url] = str(exc)
             if page.url not in unique or page.markdown_url:
@@ -280,4 +311,111 @@ async def _ingest(
         f"Indexed {len(report.indexed)}, updated {len(report.updated)}, skipped {len(report.skipped)}, "
         f"failed {len(report.failed)} in {report.seconds:.1f}s"
     )
+    return report
+
+
+class DiscoveredPage(BaseModel):
+    """Public selection metadata. URL is the exact address to pass to ingest(urls=...)."""
+
+    url: str
+    title: str
+    description: str
+    section: str
+    indexed: bool
+
+
+class KnowledgeStatus(BaseModel):
+    name: Optional[str]
+    content_count: int
+    failed_count: int
+    last_ingested_at: Optional[int] = None
+    last_refreshed_at: Optional[int] = None
+    last_error: Optional[str] = None
+    source: Optional[str] = None
+    last_sync: Optional[dict] = None
+    sync_status: Optional[str] = None
+
+
+async def _discover_pages(
+    knowledge: Knowledge, url: str, query: str, limit: int, user_id: Optional[str]
+) -> list[DiscoveredPage]:
+    from agno.knowledge._ingest_storage import page_id, resolve_page
+    from agno.knowledge.content import ContentStatus
+    from agno.knowledge.reader._website_ingest import _discover
+
+    if knowledge.page_store is not None or type(limit) is not int or not 1 <= limit <= 100 or len(query) > 2000:
+        raise ValueError("Discovery requires ordinary knowledge, limit 1–100 and query up to 2000 characters")
+    discovery = await _discover(url, knowledge.allowed_hosts)
+    ranked = await asyncio.to_thread(_rank, discovery.pages, query, url)
+    results = []
+    for page in ranked[:limit]:
+        target = page.fetch_url or page.url
+        indexed = False
+        if knowledge.db is not None:
+            await resolve_page(knowledge, page, user_id)
+            row = await knowledge.aget_content_by_id(page_id(knowledge, page.url, user_id), user_id=user_id)
+            indexed = bool(row and row.user_id == user_id and row.status == ContentStatus.COMPLETED)
+        results.append(
+            DiscoveredPage(
+                url=target, title=page.title, description=page.description, section=page.section, indexed=indexed
+            )
+        )
+    return results
+
+
+async def _refresh(
+    knowledge: Knowledge,
+    content_ids: Optional[list[str]],
+    user_id: Optional[str],
+    on_progress: Optional[Callable[[str], None]],
+    *,
+    sync: bool,
+) -> IngestionReport:
+    from agno.knowledge.utils import get_agno_metadata
+
+    if knowledge.page_store is not None:
+        raise ValueError("Use sync_pages for managed pages")
+    if content_ids is not None and (not isinstance(content_ids, list) or not content_ids):
+        raise ValueError("Provide a non-empty list of content IDs")
+    from agno.knowledge._ingest_storage import PageStorageError, refresh_url
+
+    rows = {
+        row.id: row
+        for row in await knowledge._owned_contents(user_id)
+        if row.id and get_agno_metadata(row.metadata, "source_type") == "website_ingest"
+    }
+    ids = list(rows) if content_ids is None else list(dict.fromkeys(content_ids))
+    if any(i not in rows for i in ids):
+        raise ValueError("Unknown or non-website content ID")
+    report = IngestionReport(selection="explicit")
+    urls = []
+    for ident in ids:
+        row = rows[ident]
+        try:
+            urls.append(refresh_url(row, custom_fetcher=knowledge.fetcher is not None))
+        except PageStorageError as exc:
+            report.failed[get_agno_metadata(row.metadata, "source_url") or ident] = str(exc)
+    for start in range(0, len(urls), 100):
+        part = await _ingest(
+            knowledge,
+            url=None,
+            urls=urls[start : start + 100],
+            max_pages=100,
+            instructions=None,
+            model=None,
+            user_id=user_id,
+            allowed_hosts=None,
+            page_fetcher=None,
+            on_progress=on_progress,
+            sync=sync,
+        )
+        report.discovered += part.discovered
+        report.seconds += part.seconds
+        report.sources.extend(part.sources)
+        report.selected.extend(part.selected)
+        report.indexed.extend(part.indexed)
+        report.updated.extend(part.updated)
+        report.skipped.extend(part.skipped)
+        report.failed.update(part.failed)
+        report.warnings.extend(part.warnings)
     return report

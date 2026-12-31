@@ -262,7 +262,7 @@ class StubFallback:
 
 def test_backend_resolves_to_none_without_key_or_packages(monkeypatch):
     monkeypatch.delenv("PARALLEL_API_KEY", raising=False)
-    monkeypatch.setattr("agno.knowledge.reader.page_fetcher.find_spec", lambda name: None)
+    monkeypatch.setattr("agno.knowledge.fetcher.parallel.find_spec", lambda name: None)
     fallback = StubFallback()
     fetcher = ParallelPageFetcher(fallback=fallback)
 
@@ -275,7 +275,7 @@ def test_backend_resolves_to_none_without_key_or_packages(monkeypatch):
 @pytest.mark.asyncio
 async def test_no_backend_delegates_async_to_fallback(monkeypatch):
     monkeypatch.delenv("PARALLEL_API_KEY", raising=False)
-    monkeypatch.setattr("agno.knowledge.reader.page_fetcher.find_spec", lambda name: None)
+    monkeypatch.setattr("agno.knowledge.fetcher.parallel.find_spec", lambda name: None)
     fallback = StubFallback()
     fetcher = ParallelPageFetcher(fallback=fallback)
 
@@ -287,7 +287,7 @@ async def test_no_backend_delegates_async_to_fallback(monkeypatch):
 
 def test_no_backend_delegates_sync_to_fallback(monkeypatch):
     monkeypatch.delenv("PARALLEL_API_KEY", raising=False)
-    monkeypatch.setattr("agno.knowledge.reader.page_fetcher.find_spec", lambda name: None)
+    monkeypatch.setattr("agno.knowledge.fetcher.parallel.find_spec", lambda name: None)
     fallback = StubFallback()
     fetcher = ParallelPageFetcher(fallback=fallback)
 

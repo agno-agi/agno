@@ -58,6 +58,7 @@ Each script imports the collection from `knowledge.py`. Importing it never start
 | `python 04_by_topic.py` | Add team and workflow examples without removing existing pages. |
 | `python 05_single_page.py` | Read one Markdown URL directly. |
 | `python 06_refresh.py` | Run asynchronous ingestion twice and inspect unchanged pages. |
+| `python 07_select_pages.py` | Choose up to three missing pages, inspect status and refresh the indexed website pages. |
 
 ## Selection and cost
 
