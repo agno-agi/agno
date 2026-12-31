@@ -7,6 +7,7 @@ from copy import copy, deepcopy
 from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Sequence, Union
 
 from agno.agents.base import run_coroutine_sync
+from agno.db.schemas.knowledge import KnowledgeRow
 from agno.knowledge.content import Content, FileData
 from agno.knowledge.knowledge import Knowledge
 from agno.knowledge.utils import _is_managed_page, get_agno_metadata, strip_agno_metadata
@@ -68,33 +69,41 @@ class _ToolInputError(ValueError):
     """A validation message safe to return to the model."""
 
 
-async def _can_remove(kb: Knowledge, ident: str, owner: Optional[str]) -> bool:
-    # Deletion also updates parent metadata and cascades to child vectors.
-    # Validate the complete affected set before the first destructive call.
-    pending = [(ident, True)]
-    seen = set()
-    while pending:
-        key, cascade = pending.pop()
-        if key in seen:
-            continue
-        seen.add(key)
-        row = await kb._acatalog_row(key, user_id=owner)
-        if (
-            not row
-            or row.user_id != owner
-            or (row.linked_to or "") != (kb.name or "")
-            or kb._other_website_collection(row)
-            or _is_managed_page(row.type, row.metadata)
-        ):
+async def _can_remove(kb: Knowledge, root: KnowledgeRow, owner: Optional[str]) -> bool:
+    # Validate the whole cascade before the first delete. Re-ingesting a
+    # folder also prunes departed files, so it needs the same checks.
+    def owned(row: KnowledgeRow) -> bool:
+        return (
+            row.user_id == owner
+            and (row.linked_to or "") == (kb.name or "")
+            and not kb._other_website_collection(row)
+            and not _is_managed_page(row.type, row.metadata)
+        )
+
+    if not owned(root):
+        return False
+    # Removing a single child also updates its parent's child list.
+    parent = get_agno_metadata(root.metadata, "parent_id")
+    if isinstance(parent, str):
+        parent_row = await kb._acatalog_row(parent, user_id=owner)
+        if not parent_row or not owned(parent_row):
             return False
-        if not cascade:
-            continue
+
+    pending = [root]
+    seen = {root.id}
+    while pending:
+        row = pending.pop()
         children = get_agno_metadata(row.metadata, "children")
-        if isinstance(children, list):
-            pending.extend((child, True) for child in children if isinstance(child, str))
-        parent = get_agno_metadata(row.metadata, "parent_id")
-        if isinstance(parent, str):
-            pending.insert(0, (parent, False))
+        if not isinstance(children, list):
+            continue
+        for key in children:
+            if not isinstance(key, str) or key in seen:
+                return False
+            seen.add(key)
+            child = await kb._acatalog_row(key, user_id=owner)
+            if not child or not owned(child) or get_agno_metadata(child.metadata, "parent_id") != row.id:
+                return False
+            pending.append(child)
     return True
 
 
@@ -195,14 +204,11 @@ class KnowledgeManagementTools(Toolkit):
             names.append("read_page")
             if hasattr(kb, "index_url"):
                 names.extend(["refresh_knowledge", "refresh_content"])
-        else:
-            names.append("remove_content")
-            if kb.vector_db is not None:
-                names.extend(["ingest_text", "ingest_path"])
-                if type(kb.vector_db).__name__ != "LightRag":
-                    names.extend(
-                        ["discover_pages", "ingest_pages", "ingest_url", "refresh_knowledge", "refresh_content"]
-                    )
+        elif kb.vector_db is not None:
+            # A catalog-only handle cannot remove the corresponding vectors.
+            names.extend(["remove_content", "ingest_text", "ingest_path"])
+            if type(kb.vector_db).__name__ != "LightRag":
+                names.extend(["discover_pages", "ingest_pages", "ingest_url", "refresh_knowledge", "refresh_content"])
         return [name for name in names if self._enabled[name]]
 
     def _resolve(self, knowledge_id: Optional[str], operation: str) -> Knowledge:
@@ -355,7 +361,7 @@ class KnowledgeManagementTools(Toolkit):
             if operation == "remove_content":
                 ident = args["content_id"]
                 row = await kb._acatalog_row(ident, user_id=owner)
-                if not row or not await _can_remove(kb, ident, owner):
+                if not row or not await _can_remove(kb, row, owner):
                     return _error("Content not found or not owned, not removed")
                 if await kb.aremove_content_by_id(ident, user_id=owner) is False:
                     return _error("Content not removed (delete refused or vector store failed)")
@@ -373,6 +379,9 @@ class KnowledgeManagementTools(Toolkit):
                 if not os.path.exists(args["path"]):
                     return _error(f"path does not exist: {args['path']}")
                 content = Content(path=args["path"], metadata={"_agno_knowledge_id": _knowledge_id(kb)}, user_id=owner)
+                existing = await kb._acatalog_row(generate_id(kb._build_content_hash(content)), user_id=owner)
+                if existing and not await _can_remove(kb, existing, owner):
+                    return _error("Cannot update this path because its catalog references conflict")
                 started = time.monotonic()
                 await kb.ainsert(path=args["path"], metadata=content.metadata, user_id=owner)
             else:
@@ -386,8 +395,9 @@ class KnowledgeManagementTools(Toolkit):
                     ok=stored.status == "completed", id=ident, name=stored.name, error=_status_message(stored)
                 )
             meta = stored.metadata
+            failures = get_agno_metadata(meta, "failed") or []
             return _result(
-                ok=stored.status == "completed",
+                ok=stored.status == "completed" and not failures,
                 site_id=ident,
                 name=stored.name,
                 status=stored.status,
@@ -398,7 +408,7 @@ class KnowledgeManagementTools(Toolkit):
                     if get_agno_metadata(meta, "children") is not None
                     else {}
                 ),
-                failed=get_agno_metadata(meta, "failed") or [],
+                failed=[{"path": item.get("path"), "error": "File ingestion failed"} for item in failures],
                 seconds=round(time.monotonic() - started, 1),
             )
         except PermissionError:

@@ -814,6 +814,60 @@ def _make_folder() -> str:
     return folder
 
 
+def test_removing_folder_preserves_independently_ingested_file(tmp_path):
+    kb, _ = _make_kb()
+    tools = _make_toolkit(kb)
+    file = tmp_path / "notes.txt"
+    file.write_text("These notes also belong to an independent upload.")
+    folder = json.loads(tools.ingest_path(_ctx(), str(tmp_path)))
+    standalone = json.loads(tools.ingest_path(_ctx(), str(file)))
+    assert folder["ok"] and standalone["ok"]
+    assert json.loads(tools.remove_content(_ctx(), folder["site_id"]))["ok"]
+    assert kb.get_content_by_id(standalone["site_id"]) is not None
+    assert standalone["site_id"] not in kb.vector_db.deleted_content_ids
+
+
+def test_stale_parent_cannot_delete_reassigned_file():
+    kb, _ = _make_kb()
+    tools = _make_toolkit(kb)
+    folder = _make_folder()
+    first = json.loads(tools.ingest_path(_ctx(), folder))["site_id"]
+    second = json.loads(tools.ingest_path(_ctx(), _make_folder()))["site_id"]
+    row = kb.db.get_knowledge_content(first)
+    child = kb.db.get_knowledge_content(second).metadata["_agno"]["children"][0]
+    row.metadata["_agno"]["children"].append(child)
+    kb.db.upsert_knowledge_content(row)
+    assert not json.loads(tools.ingest_path(_ctx(), folder))["ok"]
+    assert not json.loads(tools.remove_content(_ctx(), first))["ok"]
+    assert kb.get_content_by_id(child)
+    assert not kb.vector_db.deleted_content_ids
+
+
+def test_folder_failure_details_are_not_sent_to_the_model():
+    kb, _ = _make_kb()
+    tools = _make_toolkit(kb)
+    original = kb._aload_from_path
+
+    async def fail_one(content, *args, **kwargs):
+        if content.path.endswith("a.txt"):
+            raise RuntimeError("private driver detail")
+        return await original(content, *args, **kwargs)
+
+    with patch.object(kb, "_aload_from_path", side_effect=fail_one):
+        report = json.loads(tools.ingest_path(_ctx(), _make_folder()))
+    assert not report["ok"] and report["pages"] == 1 and len(report["failed"]) == 1
+    assert "private driver detail" not in str(report) + tools.list_content(_ctx())
+
+
+def test_catalog_only_toolkit_cannot_orphan_vectors():
+    kb, _ = _make_kb()
+    ident = json.loads(_make_toolkit(kb).ingest_text(_ctx(), "shared", "text"))["id"]
+    catalog = KnowledgeManagementTools(Knowledge(db=kb.db, name=kb.name))
+    assert not json.loads(catalog.remove_content(_ctx(), ident))["ok"]
+    assert kb.get_content_by_id(ident)
+    assert "remove_content" not in catalog.functions
+
+
 def test_ingest_path_folder_sync_reports_and_writes_rows():
     kb, db_file = _make_kb()
     toolkit = _make_toolkit(kb)
