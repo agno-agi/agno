@@ -159,3 +159,20 @@ def test_text_parts_are_sent_as_converse_text_blocks(model: AwsBedrock, part: An
     _, system = model._format_messages([Message(role="developer", content=[part])])
 
     assert system == [{"text": "be brief"}]
+
+
+@pytest.mark.parametrize("role", ["system", "developer"])
+@pytest.mark.parametrize("part", [{}, 123, {"text": 123}, {"text": ["a"]}])
+def test_unusable_part_is_left_out(role: str, part: Any):
+    client = FakeClient()
+    model = AwsBedrock(id="amazon.nova-lite-v1:0", client=client)
+
+    model.response([Message(role=role, content=[part]), Message(role="user", content="hello")])
+
+    assert "system" not in client.request
+
+
+def test_unusable_parts_do_not_drop_the_others(model: AwsBedrock):
+    _, system = model._format_messages([Message(role="developer", content=[{}, 123, {"text": 123}, INSTRUCTION])])
+
+    assert system == [{"text": INSTRUCTION}]

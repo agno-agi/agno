@@ -336,13 +336,13 @@ class AwsBedrock(Model):
         """Format the content of a system or developer message as blocks of the Converse `system` list."""
         blocks: List[Dict[str, Any]] = []
         for part in content if isinstance(content, list) else [content]:
-            if isinstance(part, dict) and "text" not in part:
+            if isinstance(part, dict) and part and "text" not in part:
                 # Blocks such as cachePoint and guardContent are sent as they are
                 blocks.append(part)
                 continue
-            text = part["text"] if isinstance(part, dict) else part
+            text = part.get("text") if isinstance(part, dict) else part
             # Converse refuses a null or blank text block
-            if text and text.strip():
+            if isinstance(text, str) and text.strip():
                 blocks.append({"text": text})
         return blocks
 
