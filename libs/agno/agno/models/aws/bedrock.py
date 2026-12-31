@@ -331,6 +331,21 @@ class AwsBedrock(Model):
 
         return {k: v for k, v in request_kwargs.items() if v is not None}
 
+    @staticmethod
+    def _format_system_content(content: Optional[Union[List[Any], str]]) -> List[Dict[str, Any]]:
+        """Format the content of a system or developer message as blocks of the Converse `system` list."""
+        blocks: List[Dict[str, Any]] = []
+        for part in content if isinstance(content, list) else [content]:
+            if isinstance(part, dict) and "text" not in part:
+                # Blocks such as cachePoint and guardContent are sent as they are
+                blocks.append(part)
+                continue
+            text = part["text"] if isinstance(part, dict) else part
+            # Converse refuses a null or blank text block
+            if text and text.strip():
+                blocks.append({"text": text})
+        return blocks
+
     def _format_messages(
         self, messages: List[Message], compress_tool_results: bool = False
     ) -> Tuple[List[Dict[str, Any]], Optional[List[Dict[str, Any]]]]:
@@ -350,10 +365,10 @@ class AwsBedrock(Model):
         messages = normalize_tool_messages(messages)
 
         formatted_messages: List[Dict[str, Any]] = []
-        system_message = None
+        system_blocks: List[Dict[str, Any]] = []
         for message in messages:
-            if message.role == "system":
-                system_message = [{"text": message.content}]
+            if message.role in ("system", "developer"):
+                system_blocks.extend(self._format_system_content(message.content))
             elif message.role == "tool":
                 content = message.get_content(use_compressed_content=compress_tool_results)
                 tool_result = {
@@ -512,7 +527,7 @@ class AwsBedrock(Model):
             formatted_messages.append({"role": "user", "content": [{"text": self.trailing_user_message_content}]})
 
         # TODO: Add caching: https://docs.aws.amazon.com/bedrock/latest/userguide/conversation-inference-call.html
-        return formatted_messages, system_message
+        return formatted_messages, system_blocks or None
 
     def count_tokens(
         self,
