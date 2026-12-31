@@ -33,6 +33,7 @@ from agno.models.response import ModelResponse, ModelResponseEvent, ToolExecutio
 from agno.run import RunContext
 from agno.run.agent import RunOutput, RunOutputEvent
 from agno.run.messages import RunMessages
+from agno.run.steer import RunInterrupt
 from agno.session import AgentSession
 from agno.tools import Toolkit
 from agno.tools._mocks import check_tools
@@ -1070,6 +1071,7 @@ async def arun_tool(
     functions: Optional[Dict[str, Function]] = None,
     stream_events: bool = False,
     team_mode: bool = False,
+    interrupt: Optional[RunInterrupt] = None,
 ) -> AsyncIterator[RunOutputEvent]:
     from agno.run.agent import CustomEvent
 
@@ -1087,12 +1089,20 @@ async def arun_tool(
     function_call = agent.model.get_function_call_to_run_from_tool_execution(tool, functions)
     function_call_results: List[Message] = []
 
-    async for call_result in agent.model.arun_function_calls(
+    call: Dict[str, Any] = dict(
         function_calls=[function_call],
         function_call_results=function_call_results,
         skip_pause_check=True,
         result_store=_active_result_store(agent),
-    ):
+    )
+    # With ``interrupt`` a steer stops a tool the run resumes as it stops one of a batch the model
+    # asked for: the call gets a result that says so, and the model call that follows takes the steer in.
+    call_results = (
+        agent.model._arun_function_calls_until_interrupted(interrupt, **call)
+        if interrupt is not None
+        else agent.model.arun_function_calls(**call)
+    )
+    async for call_result in call_results:
         if isinstance(call_result, ModelResponse):
             if call_result.event == ModelResponseEvent.tool_call_started.value:
                 if stream_events:
@@ -1128,6 +1138,8 @@ async def arun_tool(
                 tool_execution = call_result.tool_executions[0]
                 tool.result = tool_execution.result
                 tool.tool_call_error = tool_execution.tool_call_error
+                # Kept with the run: which call a steer stopped
+                tool.interrupted = tool_execution.interrupted
                 tool.metrics = tool_execution.metrics
                 if stream_events:
                     if team_mode:
@@ -1187,6 +1199,7 @@ async def aresume_paused_tool(
     functions: Optional[Dict[str, Function]] = None,
     stream_events: bool = False,
     team_mode: bool = False,
+    interrupt: Optional[RunInterrupt] = None,
 ) -> AsyncIterator[RunOutputEvent]:
     """Resume a tool that paused mid-call, handing it its stored record and the user's answers.
 
@@ -1216,6 +1229,7 @@ async def aresume_paused_tool(
             functions=functions,
             stream_events=stream_events,
             team_mode=team_mode,
+            interrupt=interrupt,
         ):
             yield event
     finally:
@@ -1383,13 +1397,17 @@ async def ahandle_tool_call_updates(
 ):
     agent.model = cast(Model, agent.model)
     _functions = {tool.name: tool for tool in tools if isinstance(tool, Function)}
+    # One for every tool this continue resumes: a steer that stops one keeps the next from starting.
+    interrupt = await RunInterrupt.afor_resumed_tools(run_response.run_id, run_messages.messages)
 
     for _t in run_response.tools or []:
         # Case 1: Handle confirmed tools and execute them
         if _t.requires_confirmation is not None and _t.requires_confirmation is True and _functions:
             # Tool is confirmed and hasn't been run before
             if _t.confirmed is not None and _t.confirmed is True and _t.result is None:
-                async for _ in arun_tool(agent, run_response, run_messages, _t, functions=_functions):
+                async for _ in arun_tool(
+                    agent, run_response, run_messages, _t, functions=_functions, interrupt=interrupt
+                ):
                     pass
             else:
                 reject_tool_call(agent, run_messages, _t, functions=_functions)
@@ -1410,7 +1428,9 @@ async def ahandle_tool_call_updates(
             await _amaybe_create_audit_approval(agent, _t, run_response, "approved")
         # A tool that paused mid-call resumes with the answers, and may ask again
         elif (_t.requires_user_input is True or _t.requires_url_action is True) and _t.resume_state is not None:
-            async for _ in aresume_paused_tool(agent, run_response, run_messages, _t, functions=_functions):
+            async for _ in aresume_paused_tool(
+                agent, run_response, run_messages, _t, functions=_functions, interrupt=interrupt
+            ):
                 pass
         # Case 3a: Agentic user input required
         elif _t.tool_name == "get_user_input" and _t.requires_user_input is not None and _t.requires_user_input is True:
@@ -1435,7 +1455,7 @@ async def ahandle_tool_call_updates(
         # Case 4: Handle user input required tools
         elif _t.requires_user_input is not None and _t.requires_user_input is True:
             handle_user_input_update(agent, tool=_t)
-            async for _ in arun_tool(agent, run_response, run_messages, _t, functions=_functions):
+            async for _ in arun_tool(agent, run_response, run_messages, _t, functions=_functions, interrupt=interrupt):
                 pass
             _t.requires_user_input = False
             _t.answered = True
@@ -1451,6 +1471,8 @@ async def ahandle_tool_call_updates_stream(
 ) -> AsyncIterator[RunOutputEvent]:
     agent.model = cast(Model, agent.model)
     _functions = {tool.name: tool for tool in tools if isinstance(tool, Function)}
+    # One for every tool this continue resumes: a steer that stops one keeps the next from starting.
+    interrupt = await RunInterrupt.afor_resumed_tools(run_response.run_id, run_messages.messages)
 
     for _t in run_response.tools or []:
         # Case 1: Handle confirmed tools and execute them
@@ -1458,7 +1480,13 @@ async def ahandle_tool_call_updates_stream(
             # Tool is confirmed and hasn't been run before
             if _t.confirmed is not None and _t.confirmed is True and _t.result is None:
                 async for event in arun_tool(
-                    agent, run_response, run_messages, _t, functions=_functions, stream_events=stream_events
+                    agent,
+                    run_response,
+                    run_messages,
+                    _t,
+                    functions=_functions,
+                    stream_events=stream_events,
+                    interrupt=interrupt,
                 ):
                     yield event
             else:
@@ -1481,7 +1509,13 @@ async def ahandle_tool_call_updates_stream(
         # A tool that paused mid-call resumes with the answers, and may ask again
         elif (_t.requires_user_input is True or _t.requires_url_action is True) and _t.resume_state is not None:
             async for event in aresume_paused_tool(
-                agent, run_response, run_messages, _t, functions=_functions, stream_events=stream_events
+                agent,
+                run_response,
+                run_messages,
+                _t,
+                functions=_functions,
+                stream_events=stream_events,
+                interrupt=interrupt,
             ):
                 yield event
         # Case 3a: Agentic user input required
@@ -1508,7 +1542,13 @@ async def ahandle_tool_call_updates_stream(
         elif _t.requires_user_input is not None and _t.requires_user_input is True:
             handle_user_input_update(agent, tool=_t)
             async for event in arun_tool(
-                agent, run_response, run_messages, _t, functions=_functions, stream_events=stream_events
+                agent,
+                run_response,
+                run_messages,
+                _t,
+                functions=_functions,
+                stream_events=stream_events,
+                interrupt=interrupt,
             ):
                 yield event
             _t.requires_user_input = False

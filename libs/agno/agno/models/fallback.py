@@ -270,6 +270,10 @@ class _FallbackAttempt:
         self.seed_len = len(self.messages) if self.messages is not None else 0
         self.written: List[Message] = []
         self.handed_over = False
+        # What stops the model loop for a steer goes by the messages too: by the ones this attempt reads.
+        for_messages = getattr(self.kwargs.get("interrupt"), "for_messages", None)
+        if for_messages is not None and self.messages is not None:
+            self.kwargs["interrupt"] = for_messages(self.messages)
         # The run's tool-batch callback as this attempt uses it, when it is one that takes steers in.
         self.callback: Optional[BaseToolBatchCallback] = None
         after_tool_results = self.kwargs.get("after_tool_results")

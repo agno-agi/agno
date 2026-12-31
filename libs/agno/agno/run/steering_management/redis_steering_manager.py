@@ -42,6 +42,8 @@ class RedisRunSteeringManager(BaseRunSteeringManager):
         key_prefix: Prefix for Redis keys. Defaults to "agno:run:steering:".
         ttl_seconds: How long a run's steers wait after the last one was added. Defaults to 3600 (1 hour).
             Set to None to disable expiration.
+        interrupt_poll_seconds: How often a run that is executing looks for a steer that asks it to
+            stop now. Defaults to 0.5.
     """
 
     DEFAULT_TTL_SECONDS = 60 * 60  # 1 hour
@@ -52,6 +54,7 @@ class RedisRunSteeringManager(BaseRunSteeringManager):
         async_redis_client: Optional[Union[AsyncRedis, AsyncRedisCluster]] = None,
         key_prefix: str = "agno:run:steering:",
         ttl_seconds: Optional[int] = DEFAULT_TTL_SECONDS,
+        interrupt_poll_seconds: float = 0.5,
     ):
         if not _redis_available:
             raise ImportError(_redis_import_error)
@@ -61,6 +64,7 @@ class RedisRunSteeringManager(BaseRunSteeringManager):
         self.async_redis_client = async_redis_client
         self.key_prefix = key_prefix
         self.ttl_seconds = ttl_seconds
+        self.interrupt_poll_seconds = interrupt_poll_seconds
 
         if redis_client is None and async_redis_client is None:
             raise ValueError("At least one of redis_client or async_redis_client must be provided")
@@ -80,7 +84,9 @@ class RedisRunSteeringManager(BaseRunSteeringManager):
 
     @staticmethod
     def _encode(steer: RunSteer) -> str:
-        return json.dumps({"id": steer.id, "content": steer.content, "created_at": steer.created_at})
+        return json.dumps(
+            {"id": steer.id, "content": steer.content, "created_at": steer.created_at, "interrupt": steer.interrupt}
+        )
 
     @staticmethod
     def _decode(stored: Iterable[Any]) -> List[Tuple[Any, RunSteer]]:
@@ -90,7 +96,15 @@ class RedisRunSteeringManager(BaseRunSteeringManager):
             try:
                 data = json.loads(raw)
                 steers.append(
-                    (raw, RunSteer(id=str(data["id"]), content=data["content"], created_at=float(data["created_at"])))
+                    (
+                        raw,
+                        RunSteer(
+                            id=str(data["id"]),
+                            content=data["content"],
+                            created_at=float(data["created_at"]),
+                            interrupt=bool(data.get("interrupt", False)),
+                        ),
+                    )
                 )
             except Exception as e:
                 log_warning(f"Skipping a steer that could not be read: {e}")
