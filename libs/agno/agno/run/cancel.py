@@ -86,7 +86,7 @@ class cancel_method:
 
     def __init__(self, func: Callable[..., Any]) -> None:
         self.func = func
-        functools.update_wrapper(self, func)
+        self.__doc__ = func.__doc__
 
     def __get__(self, obj: Any, objtype: Any = None) -> Callable[..., Any]:
         return functools.partial(self.func, obj)
