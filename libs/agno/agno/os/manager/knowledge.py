@@ -14,7 +14,7 @@ from agno.knowledge.page import SyncReport
 from agno.os.manager.background_runs import BackgroundRunTools
 from agno.run import RunContext
 from agno.run.authorization import current_authorization
-from agno.tools.knowledge.management import KnowledgeManagementTools, _knowledge_id
+from agno.tools.knowledge.management import KnowledgeManagementTools, _error, _knowledge_id
 from agno.utils.live_sequence import LiveSequence
 from agno.workflow import HumanReview, OnError, Step, StepInput, StepOutput, Workflow
 from agno.workflow.types import StepProgress
@@ -28,7 +28,7 @@ class _Request(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     knowledge_id: str = Field(min_length=1, max_length=128)
     operation: Literal["ingest_url", "ingest_pages", "refresh_content", "refresh_knowledge"]
-    url: Optional[str] = Field(default=None, max_length=2048)
+    url: Optional[str] = Field(default=None, min_length=1, max_length=2048)
     urls: Optional[List[str]] = Field(default=None, min_length=1, max_length=25)
     content_ids: Optional[List[str]] = Field(default=None, min_length=1, max_length=100)
     instructions: Optional[str] = Field(default=None, max_length=2000)
@@ -39,10 +39,12 @@ class _Request(BaseModel):
         for name, operation in (("url", "ingest_url"), ("urls", "ingest_pages"), ("content_ids", "refresh_content")):
             if (getattr(self, name) is not None) != (self.operation == operation):
                 raise ValueError("Supply only the targets required by this operation")
+        if self.url is not None and not self.url.strip():
+            raise ValueError("Supply a public page URL")
         if self.instructions is not None and self.operation != "ingest_url":
             raise ValueError("Instructions require URL selection")
         if len(self.urls or []) > self.max_pages or any(
-            not item or len(item) > 2048 for item in self.urls or self.content_ids or []
+            not item.strip() or len(item) > 2048 for item in self.urls or self.content_ids or []
         ):
             raise ValueError("Invalid knowledge targets")
         return self
@@ -58,6 +60,25 @@ class _ManagerKnowledgeTools(KnowledgeManagementTools):
         self._runner = ref(runner)
         super().__init__(knowledge=LiveSequence(lambda: _inventory(os)))
 
+    def _sync(self, operation: str, ctx: RunContext, knowledge_id: Optional[str], **args: Any) -> str:
+        if operation.startswith(("ingest_", "refresh_")):
+            # The sync bridge closes its loop as soon as it returns the receipt.
+            return _error("Starting a knowledge job requires an asynchronous Super Agent run.")
+        return super()._sync(operation, ctx, knowledge_id, **args)
+
+    async def _call(self, operation: str, ctx: RunContext, knowledge_id: Optional[str], **args: Any) -> str:
+        from agno.os.auth import _authorization_enforced
+
+        server = self._server()
+        runner = self._runner()
+        if server is None or runner is None:
+            return _error("AgentOS is no longer running")
+        if current_authorization() is None and (server.authorization or _authorization_enforced(server._manager_app)):
+            raise PermissionError("Knowledge management requires an authorized caller")
+        if operation == "remove_content":
+            runner._person(ctx, server._manager_app, "remove knowledge content")
+        return await super()._call(operation, ctx, knowledge_id, **args)
+
     async def _operation(
         self, ctx: RunContext, kb: Knowledge, owner: Optional[str], operation: str, options: Dict[str, Any]
     ) -> str:
@@ -72,11 +93,6 @@ class _ManagerKnowledgeTools(KnowledgeManagementTools):
                 **{k: v for k, v in options.items() if k != "model"},
             )
         )
-        if request.url or request.urls:
-            from agno.knowledge.reader._website_ingest import _validate
-
-            for url in request.urls or [request.url or ""]:
-                _validate(url, kb.allowed_hosts)
         return await runner.astart_background_run(
             "workflow",
             _WORKFLOW_ID,
@@ -92,7 +108,14 @@ def bind_knowledge(os: Any) -> None:
     tools = [tool for tool in team.tools or [] if not isinstance(tool, _ManagerKnowledgeTools)]
     if _inventory(os):
         runner = next(tool for tool in tools if isinstance(tool, BackgroundRunTools))
-        tools.append(_ManagerKnowledgeTools(os, runner))
+        managed = _ManagerKnowledgeTools(os, runner)
+        for tool in os._manager.config.tools:
+            names = set(getattr(tool, "functions", ()) or ()) | set(getattr(tool, "async_functions", ()) or ())
+            names.add(getattr(tool, "name", None) or getattr(tool, "__name__", None))
+            conflicts = names.intersection(managed.functions)
+            if conflicts:
+                raise ValueError(f"OSManager.tools conflicts with manage_knowledge: {', '.join(sorted(conflicts))}")
+        tools.append(managed)
     team.tools = tools
 
 
@@ -185,7 +208,12 @@ def knowledge_workflow(os: Any) -> Workflow:
             raise ValueError("No knowledge bases available")
         kb = tools._resolve(request.knowledge_id, request.operation)
         if isinstance(kb, _PageKnowledge):
-            events = kb.astream_refresh(paths=request.content_ids, validate_discovery=_validate_discovery)
+            # Only full refresh can prune. An exact repair is still safe
+            # when an unrelated portion of the index is temporarily missing.
+            events = kb.astream_refresh(
+                paths=request.content_ids,
+                validate_discovery=_validate_discovery if request.content_ids is None else None,
+            )
             try:
                 async for event in events:
                     if isinstance(event, SyncReport):

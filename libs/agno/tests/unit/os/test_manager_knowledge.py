@@ -50,9 +50,74 @@ def test_opt_in_and_inventory_resync(tmp_path):
     assert sum(isinstance(t, KnowledgeManagementTools) for t in server.manager.tools) == 1
 
 
+def test_resync_preserves_builtin_workflow_identity(tmp_path):
+    from agno.workflow import Workflow
+
+    db = SqliteDb(db_file=str(tmp_path / "local.db"))
+    server = AgentOS(db=db, knowledge=[Knowledge(db=db, name="Docs")], manager=_manager(), telemetry=False)
+    app = server.get_app()
+    original = server._workflows[0]
+    server.workflows = []
+    server.resync(app)
+    assert server._workflows == [original]
+    assert not server.registry.workflows
+    server.workflows = [Workflow(id="manage-knowledge", name="Application workflow")]
+    with pytest.raises(ValueError, match="already in use"):
+        server.resync(app)
+
+
+def test_sync_manager_never_submits_to_a_temporary_loop(tmp_path):
+    db = SqliteDb(db_file=str(tmp_path / "local.db"))
+    kb = Knowledge(db=db, name="Docs", vector_db=MagicMock())
+    server = AgentOS(db=db, knowledge=[kb], manager=_manager(), telemetry=False)
+    runner = _tools(server, BackgroundRunTools)
+    runner.astart_background_run = AsyncMock(return_value='{"started": true}')
+    ctx = RunContext(run_id="r", session_id="s")
+    assert "asynchronous" in _tools(server).refresh_knowledge(ctx)
+    runner.astart_background_run.assert_not_awaited()
+
+
+def test_custom_tool_cannot_shadow_managed_operations(tmp_path):
+    db = SqliteDb(db_file=str(tmp_path / "local.db"))
+    kb = Knowledge(db=db, name="Docs", vector_db=MagicMock())
+    manager = _manager()
+    manager.tools = [KnowledgeManagementTools(kb)]
+    with pytest.raises(ValueError, match="manage_knowledge"):
+        AgentOS(db=db, knowledge=[kb], manager=manager, telemetry=False)
+
+
+@pytest.mark.asyncio
+async def test_manager_denies_unattributed_calls_and_automatic_removal(tmp_path):
+    from agno.db.schemas.scheduler import SCHEDULED_RUN_METADATA_KEY
+
+    db = SqliteDb(db_file=str(tmp_path / "local.db"))
+    kb = Knowledge(db=db, name="Docs")
+    server = AgentOS(
+        db=db,
+        knowledge=[kb],
+        manager=_manager(),
+        telemetry=False,
+        authorization=Authorization(
+            verification_keys=["temporary-secret-for-local-only-mocked-checks"], algorithm="HS256"
+        ),
+    )
+    ctx = RunContext(run_id="r", session_id="s")
+    tools = _tools(server)
+    with pytest.raises(PermissionError):
+        await tools.alist_knowledge_bases(ctx)
+    ctx.authorization = RunAuthorization(
+        ScopeAuthorizationProvider(), AuthorizationContext(principal_id="alice", scopes=["knowledge:delete"])
+    )
+    ctx.metadata = {SCHEDULED_RUN_METADATA_KEY: True}
+    with pytest.raises(PermissionError, match="scheduled"):
+        await tools.aremove_content(ctx, "missing")
+
+
 def test_strict_targets_and_small_index_guard():
     for invalid in [
         {"operation": "refresh_content"},
+        {"operation": "ingest_url", "url": ""},
+        {"operation": "refresh_content", "content_ids": [" "]},
         {"operation": "refresh_knowledge", "content_ids": []},
         {"operation": "refresh_knowledge", "force": True},
         {"operation": "ingest_pages", "urls": ["x"] * 26},

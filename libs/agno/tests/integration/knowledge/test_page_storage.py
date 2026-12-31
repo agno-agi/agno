@@ -4728,7 +4728,11 @@ async def test_manager_exact_refresh_on_a_combined_docs_and_website_os(docs_site
 
     docs, guide = docs_site
     website, site = website_site
-    assert docs.refresh().indexed == 2
+    guide[docs.url + "/llms.txt"] += "\n- [Extra](extra.md)"
+    guide[docs.url + "/extra.md"] = "# Extra\n\nOther instructions."
+    assert docs.refresh().indexed == 3
+    # A partial index is unsafe to prune from, but one exact repair is safe.
+    guide[docs.url + "/llms.txt"] = "- [Agent](agent.md)"
     assert website.refresh().indexed == 3
     os = AgentOS(
         db=docs.db,
@@ -4762,4 +4766,7 @@ async def test_manager_exact_refresh_on_a_combined_docs_and_website_os(docs_site
         else:
             assert website.read_page("/pricing").revision != old_pricing.revision
     status = json.loads(await tools.aget_knowledge_status(ctx, ids["DocsKnowledge"]))
-    assert status["content_count"] == 2 and status["last_sync"]["indexed"] == 2
+    assert status["content_count"] == 3 and status["last_sync"]["indexed"] == 3
+    with pytest.raises(ValueError, match="less than half"):
+        await workflow.arun(input={"operation": "refresh_knowledge", "knowledge_id": ids["DocsKnowledge"]})
+    assert len(docs.list_pages().pages) == 3
