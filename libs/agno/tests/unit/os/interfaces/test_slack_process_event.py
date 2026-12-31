@@ -22,11 +22,12 @@ def _chunk(event, **kwargs):
     return m
 
 
-def _tool_mock(tool_name="search", tool_call_id="call_1", tool_call_error=None):
+def _tool_mock(tool_name="search", tool_call_id="call_1", tool_call_error=None, interrupted=None):
     t = Mock()
     t.tool_name = tool_name
     t.tool_call_id = tool_call_id
     t.tool_call_error = tool_call_error
+    t.interrupted = interrupted
     return t
 
 
@@ -108,6 +109,29 @@ class TestContent:
         chunk = _chunk(RunEvent.run_content.value, content="hello")
         await process_event(RunEvent.run_content.value, chunk, state, stream)
         assert state.text_buffer == "hello"
+
+    @pytest.mark.asyncio
+    async def test_answer_after_a_steer_opens_a_new_message_below_it(self):
+        state = StreamState()
+        stream = _stream()
+        chunk = _chunk(RunEvent.run_content.value, content="rivers and")
+        await process_event(RunEvent.run_content.value, chunk, state, stream)
+        chunk = _chunk(RunEvent.run_steered.value, interrupt=True)
+        await process_event(RunEvent.run_steered.value, chunk, state, stream)
+        # The text shown before the steer stays in the message above it
+        stream.append.assert_awaited_with(markdown_text="rivers and")
+        stream.continue_below.assert_awaited_once()
+        chunk = _chunk(RunEvent.run_content.value, content="Mountains")
+        await process_event(RunEvent.run_content.value, chunk, state, stream)
+        assert state.text_buffer == "Mountains"
+
+    @pytest.mark.asyncio
+    async def test_steer_taken_at_a_tool_batch_also_opens_a_new_message(self):
+        state = StreamState()
+        stream = _stream()
+        chunk = _chunk(RunEvent.run_steered.value, interrupt=False)
+        await process_event(RunEvent.run_steered.value, chunk, state, stream)
+        stream.continue_below.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_intermediate_content_suppressed_for_team(self):

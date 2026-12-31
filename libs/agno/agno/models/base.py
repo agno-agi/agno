@@ -2547,6 +2547,7 @@ class Model(ABC):
                     tool_call_error=True,
                     interrupted=True,
                     result=str(result.content),
+                    interrupted=True,
                 )
             ],
             event=ModelResponseEvent.tool_call_completed.value,

@@ -14,6 +14,7 @@ from agno.os.job_queue import (
 )
 from agno.run.cancel import ais_cancelled, get_cancellation_manager
 from agno.run.cancellation_management.in_memory_cancellation_manager import InMemoryRunCancellationManager
+from agno.run.steer import get_steering_manager
 from agno.utils.log import log_warning
 
 if TYPE_CHECKING:
@@ -156,6 +157,19 @@ async def cancel_reaches(run_id: str) -> bool:
         return True
     ticket = await worker.store.get_job(run_id)
     # A waiting ticket is cancelled in the queue's store, which every replica shares
+    return ticket is None or ticket.get("status") != "running" or ticket.get("locked_by") == worker.worker_id
+
+
+async def steer_reaches(run_id: str) -> bool:
+    """Whether a steer held in this process reaches the run; False for a ticket another replica's worker may run."""
+    worker = get_active_queue_worker()
+    # The in-memory steering manager is read only by runs of this process
+    if worker is None or get_steering_manager().reaches_other_processes:
+        return True
+    ticket = await worker.store.get_job(run_id)
+    # A waiting ticket is claimed by a worker of any replica, unless the queue is this process's own
+    if ticket is not None and ticket.get("status") == "queued":
+        return not getattr(worker.store, "reaches_other_processes", True)
     return ticket is None or ticket.get("status") != "running" or ticket.get("locked_by") == worker.worker_id
 
 

@@ -505,3 +505,38 @@ class TestTableFallback:
         client.chat_stopStream.return_value = {"message": {"blocks": [table]}}
         await make_stream(client).stop("| A |\n|---|")
         client.chat_update.assert_not_awaited()
+
+
+class TestContinueBelow:
+    @pytest.mark.asyncio
+    async def test_text_before_the_first_message_opens_stays_above(self):
+        fake = FakeSlack()
+        stream = make_stream(fake)
+        await stream.append(markdown_text="short")
+        await stream.continue_below()
+        await stream.append(markdown_text="after")
+        await stream.stop()
+        assert [fake.msgs[ts]["text"] for ts in fake.order] == ["short", "after"]
+
+    @pytest.mark.asyncio
+    async def test_rest_of_the_reply_opens_a_new_message(self):
+        fake = FakeSlack()
+        stream = make_stream(fake)
+        await stream.append(markdown_text="x" * 300)
+        await stream.continue_below()
+        await stream.append(markdown_text="after")
+        await stream.stop()
+        assert [fake.msgs[ts]["text"] for ts in fake.order] == ["x" * 300, "after"]
+        assert all(m["stopped"] for m in fake.msgs.values())
+
+    @pytest.mark.asyncio
+    async def test_plain_message_reply_posts_what_it_has_before_the_answer(self):
+        fake = FakeSlack()
+        fake.fail_next["start"] = ["user_not_found", "user_not_found"]
+        fake.chat_postMessage = AsyncMock(return_value={"ok": True})
+        stream = make_stream(fake)
+        await stream.append(markdown_text="r" * 120)
+        await stream.continue_below()
+        await stream.append(markdown_text="after")
+        await stream.stop()
+        assert [c.kwargs["text"] for c in fake.chat_postMessage.await_args_list] == ["r" * 120, "after"]

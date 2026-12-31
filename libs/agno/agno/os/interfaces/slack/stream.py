@@ -149,6 +149,32 @@ class SlackStream:
             if flush_error is not None:
                 raise flush_error
 
+    async def continue_below(self) -> None:
+        """End the current message, so the rest of the reply opens a new one below what the thread got since."""
+        async with self._lock:
+            if self._closed:
+                return
+            # Text still buffered belongs above: it is sent first, which opens the message when none is open yet
+            if self._pending:
+                await self._flush(None)
+            if self._fallback:
+                await self._post_fallback()
+                return
+            if self._ts is None:
+                return
+            # A card still in progress moves on to the next message, as a rotation carries it
+            if self._open_cards("in_progress"):
+                await self._rotate()
+                return
+            await self._close_message(self._ts, None, "processing")
+            self._cancel_timer()
+            self._ts = None
+            self._chars = 0
+            self._text = ""
+            self._prefix_chars = 0
+            self._cards = {}
+            self._carried = 0
+
     def close(self) -> None:
         """Release the timer of a reply that ends without a stop, e.g. on cancellation."""
         self._closed = True

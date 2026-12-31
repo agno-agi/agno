@@ -39,6 +39,8 @@ class SlackContext:
     reply_to_thread_after_mention: bool = False
     streaming: bool = True
     generated_views: bool = True
+    steer: bool = True
+    steer_interrupt: bool = True
     loading_messages: Optional[List[str]] = None
     task_display_mode: str = "plan"
     loading_text: str = "Thinking..."
@@ -102,6 +104,8 @@ def build_context(
     authorize_senders: bool = False,
     reply_to_thread_after_mention: bool = False,
     generated_views: bool = True,
+    steer: bool = True,
+    steer_interrupt: bool = True,
 ) -> SlackContext:
     """Build the SlackContext from the Slack(...) arguments; see Slack.__init__ for each one.
 
@@ -134,6 +138,8 @@ def build_context(
         reply_to_thread_after_mention=reply_to_thread_after_mention,
         streaming=streaming,
         generated_views=generated_views,
+        steer=steer,
+        steer_interrupt=steer_interrupt,
         loading_messages=loading_messages,
         task_display_mode=task_display_mode,
         loading_text=loading_text,
