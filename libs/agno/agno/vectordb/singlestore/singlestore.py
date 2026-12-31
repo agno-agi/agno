@@ -291,7 +291,7 @@ class SingleStore(VectorDb):
                     record_id = self._scoped_record_id(base_id, content_hash, user_id)
                     _id = record_id
 
-                    meta_data_json = json.dumps(document.meta_data)
+                    meta_data_json = json.dumps({**(document.meta_data or {}), **(filters or {})})
                     usage_json = json.dumps(document.usage)
 
                     # Convert embedding list to SingleStore VECTOR format
@@ -373,7 +373,7 @@ class SingleStore(VectorDb):
                     record_id = self._scoped_record_id(base_id, content_hash, user_id)
                     _id = record_id
 
-                    meta_data_json = json.dumps(document.meta_data)
+                    meta_data_json = json.dumps({**(document.meta_data or {}), **(filters or {})})
                     usage_json = json.dumps(document.usage)
 
                     # Convert embedding list to SingleStore VECTOR format
@@ -737,7 +737,7 @@ class SingleStore(VectorDb):
                 record_id = self._scoped_record_id(base_id, content_hash, user_id)
                 _id = record_id
 
-                meta_data_json = json.dumps(document.meta_data)
+                meta_data_json = json.dumps({**(document.meta_data or {}), **(filters or {})})
                 usage_json = json.dumps(document.usage)
 
                 # Convert embedding list to SingleStore VECTOR format
@@ -834,7 +834,7 @@ class SingleStore(VectorDb):
                 record_id = self._scoped_record_id(base_id, content_hash, user_id)
                 _id = record_id
 
-                meta_data_json = json.dumps(document.meta_data)
+                meta_data_json = json.dumps({**(document.meta_data or {}), **(filters or {})})
                 usage_json = json.dumps(document.usage)
 
                 # Convert embedding list to SingleStore VECTOR format
