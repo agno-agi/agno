@@ -1,7 +1,9 @@
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Dict, List, Optional, Tuple, Union
+from uuid import uuid4
 
 from pydantic import BaseModel
 
@@ -588,6 +590,16 @@ class StepOutput:
     # processes it.
     requires_iteration_review_pause: bool = False
 
+    # Outside the dataclass fields so the constructor and asdict() stay compatible.
+    _missing_success = False
+
+    @property
+    def explicit_success(self) -> Optional[bool]:
+        """Return a boolean outcome, or None for missing or malformed stored evidence."""
+        if not isinstance(self.success, bool) or (self._missing_success and self.success):
+            return None
+        return self.success
+
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary"""
         # Handle the unified content field
@@ -621,6 +633,10 @@ class StepOutput:
             "is_paused": self.is_paused,
         }
 
+        # Keep the legacy success default in memory without manufacturing evidence on a round trip.
+        if self._missing_success and self.success is True:
+            del result["success"]
+
         # Add nested steps if they exist
         if self.steps:
             result["steps"] = [step.to_dict() if hasattr(step, "to_dict") else step for step in self.steps]
@@ -650,7 +666,7 @@ class StepOutput:
         if steps_data:
             steps = [cls.from_dict(step_data) for step_data in steps_data]
 
-        return cls(
+        result = cls(
             step_name=data.get("step_name"),
             step_id=data.get("step_id"),
             step_type=data.get("step_type"),
@@ -669,6 +685,9 @@ class StepOutput:
             is_paused=data.get("is_paused", False),
             steps=steps,
         )
+        if "success" not in data:
+            result._missing_success = True
+        return result
 
 
 @dataclass
@@ -902,6 +921,9 @@ class StepRequirement:
     timeout_at: Optional[datetime] = None
     on_timeout: Union[OnTimeout, str] = OnTimeout.cancel
 
+    # Names this pause: a step that pauses again, as a loop's does, gets a new id. None when stored before ids
+    id: Optional[str] = dataclass_field(default_factory=lambda: str(uuid4()))
+
     def confirm(self) -> None:
         """Confirm the step execution."""
         self.confirmed = True
@@ -1116,6 +1138,7 @@ class StepRequirement:
         on_reject_str = self.on_reject.value if isinstance(self.on_reject, OnReject) else self.on_reject
 
         result: Dict[str, Any] = {
+            "id": self.id,
             "step_id": self.step_id,
             "step_name": self.step_name,
             "step_index": self.step_index,
@@ -1198,6 +1221,7 @@ class StepRequirement:
             timeout_at = datetime.fromisoformat(raw)
 
         requirement = cls(
+            id=data.get("id"),
             step_id=data["step_id"],
             step_name=data.get("step_name"),
             step_index=data.get("step_index"),

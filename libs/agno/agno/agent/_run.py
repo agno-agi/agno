@@ -48,6 +48,7 @@ from agno.models.fallback import acall_model_with_fallback, call_model_with_fall
 from agno.models.message import Message
 from agno.models.response import ModelResponse, merge_tool_executions
 from agno.run import CancellationStage, RunContext, RunStatus
+from agno.run._context import ContextError, ContextResolution
 from agno.run.agent import (
     RunCancelledEvent,
     RunCompletedEvent,
@@ -429,6 +430,7 @@ def _run(
     try:
         # Set up retry logic
         num_attempts = agent.retries + 1
+        context_resolution = ContextResolution() if agent.context is not None else None
         for attempt in range(num_attempts):
             if attempt > 0:
                 log_debug(f"Retrying Agent run {run_response.run_id}. Attempt {attempt + 1} of {num_attempts}...")
@@ -507,6 +509,7 @@ def _run(
                 # 6. Prepare run messages
                 run_messages = get_run_messages(
                     agent,
+                    context_resolution=context_resolution,
                     run_response=run_response,
                     run_context=run_context,
                     input=run_input.input_content,
@@ -730,7 +733,7 @@ def _run(
                 return run_response
 
             except Exception as e:
-                if attempt < num_attempts - 1:
+                if attempt < num_attempts - 1 and not isinstance(e, ContextError):
                     # Calculate delay with exponential backoff if enabled
                     if agent.exponential_backoff:
                         delay = agent.delay_between_retries * (2**attempt)
@@ -837,6 +840,7 @@ def _run_stream(
     try:
         # Set up retry logic
         num_attempts = agent.retries + 1
+        context_resolution = ContextResolution() if agent.context is not None else None
         for attempt in range(num_attempts):
             if attempt > 0:
                 log_debug(f"Retrying Agent run {run_response.run_id}. Attempt {attempt + 1} of {num_attempts}...")
@@ -916,6 +920,7 @@ def _run_stream(
                 # 6. Prepare run messages
                 run_messages = get_run_messages(
                     agent,
+                    context_resolution=context_resolution,
                     run_response=run_response,
                     input=run_input.input_content,
                     session=agent_session,
@@ -1273,7 +1278,7 @@ def _run_stream(
                     yield run_response
                 break
             except Exception as e:
-                if attempt < num_attempts - 1:
+                if attempt < num_attempts - 1 and not isinstance(e, ContextError):
                     # Calculate delay with exponential backoff if enabled
                     if agent.exponential_backoff:
                         delay = agent.delay_between_retries * (2**attempt)
@@ -1307,6 +1312,7 @@ def _run_stream(
                     )
 
                 yield run_error
+                break
     finally:
         # Cancel background futures on error (wait_for_thread_tasks_stream handles waiting on success)
         for future in (memory_future, learning_future):
@@ -1624,6 +1630,7 @@ async def _arun(
     num_attempts = agent.retries + 1
 
     try:
+        context_resolution = ContextResolution() if agent.context is not None else None
         for attempt in range(num_attempts):
             if attempt > 0:
                 log_debug(f"Retrying Agent run {run_response.run_id}. Attempt {attempt + 1} of {num_attempts}...")
@@ -1706,6 +1713,7 @@ async def _arun(
                 # 6. Prepare run messages
                 run_messages = await aget_run_messages(
                     agent,
+                    context_resolution=context_resolution,
                     run_response=run_response,
                     run_context=run_context,
                     input=run_input.input_content,
@@ -1950,7 +1958,7 @@ async def _arun(
                 return run_response
             except Exception as e:
                 # Check if this is the last attempt
-                if attempt < num_attempts - 1:
+                if attempt < num_attempts - 1 and not isinstance(e, ContextError):
                     # Calculate delay with exponential backoff if enabled
                     if agent.exponential_backoff:
                         delay = agent.delay_between_retries * (2**attempt)
@@ -2231,6 +2239,7 @@ async def _arun_stream(
     # Set up retry logic
     num_attempts = agent.retries + 1
     try:
+        context_resolution = ContextResolution() if agent.context is not None else None
         for attempt in range(num_attempts):
             if attempt > 0:
                 log_debug(f"Retrying Agent run {run_response.run_id}. Attempt {attempt + 1} of {num_attempts}...")
@@ -2323,6 +2332,7 @@ async def _arun_stream(
                 # 6. Prepare run messages
                 run_messages = await aget_run_messages(
                     agent,
+                    context_resolution=context_resolution,
                     run_response=run_response,
                     run_context=run_context,
                     input=run_input.input_content,
@@ -2700,7 +2710,7 @@ async def _arun_stream(
                 break
             except Exception as e:
                 # Check if this is the last attempt
-                if attempt < num_attempts - 1:
+                if attempt < num_attempts - 1 and not isinstance(e, ContextError):
                     # Calculate delay with exponential backoff if enabled
                     if agent.exponential_backoff:
                         delay = agent.delay_between_retries * (2**attempt)
@@ -2736,6 +2746,7 @@ async def _arun_stream(
 
                 # Yield the error event
                 yield run_error
+                break
     finally:
         # Always disconnect connectable tools
         disconnect_connectable_tools(agent)
@@ -3382,6 +3393,24 @@ def _sync_requirements_with_tools(run_response: RunOutput, updated_tools: List[A
                 req.tool_execution = updated_tools_map[req.tool_execution.tool_call_id]
 
 
+def _restore_approval_fields(run_response: RunOutput, session: Any, run_id: str) -> None:
+    """The approval a paused call needs is the stored run's own: a caller's run object cannot drop it."""
+    stored_run = next((run for run in getattr(session, "runs", None) or [] if run.run_id == run_id), None)
+    if stored_run is None or stored_run is run_response:
+        return
+    stored = {
+        tool.tool_call_id: tool
+        for tool in getattr(stored_run, "tools", None) or []
+        if tool.result is None and tool.is_paused
+    }
+    held = [req.tool_execution for req in run_response.requirements or [] if req.tool_execution is not None]
+    for tool in [*(run_response.tools or []), *held]:
+        original = stored.get(tool.tool_call_id)
+        if original is not None:
+            tool.approval_type = original.approval_type
+            tool.approval_id = original.approval_id
+
+
 def _apply_requirement_tools(run_response: RunOutput, requirements: List[Any]) -> None:
     """Set the continue requirements on the run and merge their tool executions into run_response.tools.
 
@@ -3392,9 +3421,7 @@ def _apply_requirement_tools(run_response: RunOutput, requirements: List[Any]) -
     tool too, and takes only the client's answers (see ``_merge_mid_call_answers``).
     """
     # A call paused mid-call keeps its stored tool even when no other tool comes with the continue
-    kept_mid_call = any(
-        tool.result is None and tool.is_paused and tool.pause_source for tool in run_response.tools or []
-    )
+    kept_mid_call = any(tool.is_paused_mid_call for tool in run_response.tools or [])
     run_requirements, requirements = _merge_mid_call_answers(run_response, requirements)
     run_response.requirements = run_requirements
     updated_tools = [req.tool_execution for req in requirements if req.tool_execution is not None]
@@ -3403,10 +3430,13 @@ def _apply_requirement_tools(run_response: RunOutput, requirements: List[Any]) -
         # providers send none and a fallback like call_{i} is used), and a new call
         # sharing an executed call's id must still take its requirement.
         updated_tools_map = {tool.tool_call_id: tool for tool in updated_tools}
-        # The toolkit and a pause's resume record and marker are the run's own, not a client decision
+        # The toolkit, the approval a call needs and a pause's resume record and marker are the run's own,
+        # not a client decision
         for tool in run_response.tools:
             if tool.result is None and tool.is_paused and tool.tool_call_id in updated_tools_map:
                 updated_tools_map[tool.tool_call_id].toolkit = tool.toolkit
+                updated_tools_map[tool.tool_call_id].approval_type = tool.approval_type
+                updated_tools_map[tool.tool_call_id].approval_id = tool.approval_id
                 updated_tools_map[tool.tool_call_id].resume_state = tool.resume_state
                 updated_tools_map[tool.tool_call_id].pause_source = tool.pause_source
         run_response.tools = [
@@ -3438,11 +3468,7 @@ def _merge_mid_call_answers(run_response: RunOutput, requirements: List[Any]) ->
         if req.tool_execution is not None and req.tool_execution.pause_source and req.is_resolved()
     ]
     answered_ids = {req.id for req in answered}
-    live = {
-        tool.tool_call_id: tool
-        for tool in run_response.tools or []
-        if tool.result is None and tool.is_paused and tool.pause_source
-    }
+    live = {tool.tool_call_id: tool for tool in run_response.tools or [] if tool.is_paused_mid_call}
     if not live:
         others = [req for req in requirements if req.id not in answered_ids]
         return answered + others, others
@@ -3692,6 +3718,7 @@ def continue_run_dispatch(
             fork = True
         # If regenerated_from lineage applies, record it before truncating.
         original_run_id_for_lineage = run_response.run_id if regenerate else None
+        approval_run_id = run_response.run_id
         run_response = _apply_continue_modifiers(run_response, fork, continue_index)
         if regenerate and original_run_id_for_lineage:
             run_response.regenerated_from = original_run_id_for_lineage
@@ -3699,6 +3726,12 @@ def continue_run_dispatch(
                 # Mark the original run as REGENERATED so history builders skip it.
                 _mark_run_regenerated(agent, agent_session, original_run_id_for_lineage)
         input_messages = run_response.messages or []
+        if approval_run_id is not None:
+            from agno.run.approval import apply_approval_rejections
+
+            # A call whose approval was rejected is refused on the caller's run object too
+            _restore_approval_fields(run_response, agent_session, approval_run_id)
+            apply_approval_rejections(agent.db, approval_run_id, run_response)
     elif run_id is not None:
         # The run is continued from a run_id.
         run_response = cast(Optional[RunOutput], _stored_run)
@@ -3761,6 +3794,10 @@ def continue_run_dispatch(
         # If we have requirements, get the updated tools and set them in the run_response
         if requirements is not None:
             _apply_requirement_tools(run_response, requirements)
+            from agno.run.approval import apply_approval_rejections
+
+            # A call whose approval was rejected is refused, whatever the client sent
+            apply_approval_rejections(agent.db, run_id, run_response)
 
         else:
             # No tools / requirements in the body. Two cases:
@@ -5026,6 +5063,7 @@ async def _acontinue_run(
     # Resolve retry parameters
     try:
         num_attempts = agent.retries + 1
+        context_resolution = ContextResolution() if agent.context is not None else None
         for attempt in range(num_attempts):
             try:
                 # Bind run_messages early — cancellation can fire before run_messages
@@ -5103,12 +5141,19 @@ async def _acontinue_run(
                     if not fork and run_response.status == RunStatus.completed:
                         fork = True
                     original_run_id_for_lineage = run_response.run_id if regenerate else None
+                    approval_run_id = run_response.run_id
                     run_response = _apply_continue_modifiers(run_response, fork, continue_index)
                     if regenerate and original_run_id_for_lineage:
                         run_response.regenerated_from = original_run_id_for_lineage
                         if replace_original is not False and run_response.forked_from_run_id:
                             await _amark_run_regenerated(agent, agent_session, original_run_id_for_lineage)
                     input_messages = run_response.messages or []
+                    if approval_run_id is not None:
+                        from agno.run.approval import aapply_approval_rejections
+
+                        # A call whose approval was rejected is refused on the caller's run object too
+                        _restore_approval_fields(run_response, agent_session, approval_run_id)
+                        await aapply_approval_rejections(agent.db, approval_run_id, run_response)
                 elif run_id is not None:
                     # The run is continued from a run_id.
                     run_response = cast(Optional[RunOutput], dependency_run)
@@ -5164,6 +5209,10 @@ async def _acontinue_run(
                     # If we have requirements, get the updated tools and set them in the run_response
                     if requirements is not None:
                         _apply_requirement_tools(run_response, requirements)
+                        from agno.run.approval import aapply_approval_rejections
+
+                        # A call whose approval was rejected is refused, whatever the client sent
+                        await aapply_approval_rejections(agent.db, run_id, run_response)
 
                     else:
                         # No tools / requirements in the body. Two cases:
@@ -5253,7 +5302,9 @@ async def _acontinue_run(
                     add_history_to_context=(
                         add_history_to_context if add_history_to_context is not None else agent.add_history_to_context
                     ),
+                    run_context=run_context,
                     run_response=run_response,
+                    context_resolution=context_resolution,
                 )
 
                 # Resume the run metrics timer: the run's duration runs from its start to its end, the wait included
@@ -5590,6 +5641,7 @@ async def _acontinue_run_stream(
     # Resolve retry parameters
     try:
         num_attempts = agent.retries + 1
+        context_resolution = ContextResolution() if agent.context is not None else None
         for attempt in range(num_attempts):
             try:
                 # Bind run_messages early — cancellation can fire before run_messages
@@ -5664,12 +5716,19 @@ async def _acontinue_run_stream(
                     if not fork and run_response.status == RunStatus.completed:
                         fork = True
                     original_run_id_for_lineage = run_response.run_id if regenerate else None
+                    approval_run_id = run_response.run_id
                     run_response = _apply_continue_modifiers(run_response, fork, continue_index)
                     if regenerate and original_run_id_for_lineage:
                         run_response.regenerated_from = original_run_id_for_lineage
                         if replace_original is not False and run_response.forked_from_run_id:
                             await _amark_run_regenerated(agent, agent_session, original_run_id_for_lineage)
                     input_messages = run_response.messages or []
+                    if approval_run_id is not None:
+                        from agno.run.approval import aapply_approval_rejections
+
+                        # A call whose approval was rejected is refused on the caller's run object too
+                        _restore_approval_fields(run_response, agent_session, approval_run_id)
+                        await aapply_approval_rejections(agent.db, approval_run_id, run_response)
 
                 elif run_id is not None:
                     # The run is continued from a run_id.
@@ -5726,6 +5785,10 @@ async def _acontinue_run_stream(
                     # If we have requirements, get the updated tools and set them in the run_response
                     if requirements is not None:
                         _apply_requirement_tools(run_response, requirements)
+                        from agno.run.approval import aapply_approval_rejections
+
+                        # A call whose approval was rejected is refused, whatever the client sent
+                        await aapply_approval_rejections(agent.db, run_id, run_response)
 
                     else:
                         # No tools / requirements in the body. Two cases:
@@ -5816,7 +5879,9 @@ async def _acontinue_run_stream(
                     add_history_to_context=(
                         add_history_to_context if add_history_to_context is not None else agent.add_history_to_context
                     ),
+                    run_context=run_context,
                     run_response=run_response,
+                    context_resolution=context_resolution,
                 )
 
                 # Resume the run metrics timer: the run's duration runs from its start to its end, the wait included

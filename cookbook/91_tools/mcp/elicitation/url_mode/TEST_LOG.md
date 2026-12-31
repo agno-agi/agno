@@ -29,3 +29,23 @@
 **Result:** `continue` before signing in: the team paused again on the same link with "The sign-in is not finished yet." After pressing Connect on the page, `continue` completed the run: "Your calendar is connected successfully." `decline`: the team reported the calendar was not connected.
 
 ---
+
+### workflow_link_handler.py
+
+**Status:** PASS
+
+**Description:** A workflow whose step's Calendar Agent (`gpt-5.6-luna`) calls `connect_calendar` on `link_server.py`; `elicitation_handler` shows the link and asks for Continue or Decline. Driven by a script acting as the user, with real HTTP requests to the page. Run on 2026-12-15.
+
+**Result:** `continue` before signing in: asked again with "The sign-in is not finished yet." After pressing Connect, `continue` completed: "Your calendar is connected." `decline`: "Your calendar wasn't connected." The workflow never paused.
+
+---
+
+### workflow_link_run.py
+
+**Status:** PASS
+
+**Description:** A workflow whose step's Calendar Agent calls `connect_calendar` with `pause_on_elicitation=True`: the link pauses the workflow with a step requirement; `confirm()` or `reject()` and the workflow's `acontinue_run` route the reply back. Driven by a script acting as the user, with real HTTP requests to the page. Run on 2026-12-15.
+
+**Result:** "Step 'Connect' asks:" the sign-in link. `continue` before signing in paused the workflow again on the same link; after pressing Connect, `continue` completed: "Your calendar is connected." `decline`: "Calendar connection was canceled."
+
+---

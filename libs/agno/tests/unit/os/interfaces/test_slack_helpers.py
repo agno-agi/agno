@@ -10,6 +10,7 @@ from agno.os.interfaces.slack.helpers import (
     download_event_files_async,
     extract_event_context,
     member_name,
+    post_ephemeral,
     resolve_session_id,
     resolve_slack_user,
     run_error_reply,
@@ -21,6 +22,8 @@ from agno.os.interfaces.slack.helpers import (
     upload_response_media_async,
 )
 from agno.os.interfaces.slack.state import StreamState
+
+from .conftest import slack_error
 
 
 class TestTaskId:
@@ -708,3 +711,23 @@ def test_run_error_reply_maps_input_errors():
     assert run_error_reply(UnsupportedMediaError("x"), "fallback", "files") == "files"
     assert run_error_reply(InputCheckError("say less"), "fallback", "files") == "say less"
     assert run_error_reply(RuntimeError("boom"), "fallback", "files") == "fallback"
+
+
+@pytest.mark.asyncio
+async def test_post_ephemeral_shows_the_text_only_when_slack_refuses_the_layout():
+    for failure, posted in [(slack_error("invalid_blocks"), True), (slack_error("channel_not_found"), False)]:
+        client = AsyncMock()
+        client.chat_postEphemeral.side_effect = [failure, {"ok": True}]
+        assert await post_ephemeral(client, "C1", "U1", "Already submitted.") is posted
+        calls = client.chat_postEphemeral.await_args_list
+        assert "blocks" in calls[0].kwargs
+        # Only a refused layout is posted again, as the plain text
+        assert [("blocks" in call.kwargs) for call in calls[1:]] == ([False] if posted else [])
+
+
+@pytest.mark.asyncio
+async def test_post_ephemeral_shows_a_labelled_mention_as_the_user():
+    client = AsyncMock()
+    await post_ephemeral(client, "C1", "U2", "Only <@U1|alice> can stop this.")
+    section = client.chat_postEphemeral.await_args.kwargs["blocks"][0]["elements"][0]
+    assert {"type": "user", "user_id": "U1"} in section["elements"]

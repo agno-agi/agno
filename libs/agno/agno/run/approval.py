@@ -187,6 +187,11 @@ def _build_approval_dict(
         context["tool_names"] = tool_names
     if source_name:
         context["source_name"] = source_name
+    from agno.db.schemas.scheduler import COMPANY_TASK_METADATA_KEY
+
+    task_id = (getattr(run_response, "metadata", None) or {}).get(COMPANY_TASK_METADATA_KEY)
+    if task_id:
+        context["company_task_id"] = task_id
 
     return {
         "id": str(uuid4()),
@@ -418,11 +423,93 @@ def create_audit_approval(
 # ---------------------------------------------------------------------------
 
 
+def _refuse_rejected_call(tool: Any) -> None:
+    """Refuse a rejected user-input or external-execution call."""
+    tool.confirmed = False
+    # A call paused mid-call is declined by its own tool, which resumes to tell its server
+    if getattr(tool, "pause_source", None):
+        return
+    tool.answered = True
+    tool.requires_user_input = False
+    tool.external_execution_required = False
+    tool.requires_confirmation = True
+
+
+# Where an approver's edited arguments sit in resolution_data: {tool_call_id: {argument: value}}.
+EDITED_TOOL_ARGS_KEY = "tool_args"
+
+
+def _tool_value(tool: Any, name: str) -> Any:
+    return tool.get(name) if isinstance(tool, dict) else getattr(tool, name, None)
+
+
+def _takes_edited_args(tool: Any) -> bool:
+    """Only an approval that waits on a plain confirmation: user input and external results have their own data."""
+    return bool(
+        _tool_value(tool, "approval_type") == "required"
+        and _tool_value(tool, "requires_confirmation")
+        and not _tool_value(tool, "requires_user_input")
+        and not _tool_value(tool, "external_execution_required")
+    )
+
+
+def edited_tool_args(tool: Any, resolution_data: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """The arguments an approver changed for this tool call, as stored on its approval.
+
+    Only the arguments the call already has are taken: anything else in the edit is left out.
+    The tool is a ToolExecution or its stored dict.
+    """
+    edits = (resolution_data or {}).get(EDITED_TOOL_ARGS_KEY)
+    call_id = _tool_value(tool, "tool_call_id")
+    if not isinstance(edits, dict) or call_id is None or not isinstance(edits.get(call_id), dict):
+        return {}
+    if not _takes_edited_args(tool):
+        return {}
+    current = _tool_value(tool, "tool_args") or {}
+    return {name: value for name, value in edits[call_id].items() if name in current}
+
+
+def check_edited_tool_args(
+    approval: Dict[str, Any], status: str, resolution_data: Optional[Dict[str, Any]]
+) -> Optional[str]:
+    """Why the edited arguments in resolution_data cannot be taken for this approval, or None."""
+    edits = (resolution_data or {}).get(EDITED_TOOL_ARGS_KEY)
+    if edits is None:
+        return None
+    tools = [(requirement or {}).get("tool_execution") or {} for requirement in approval.get("requirements") or []]
+    # A user-input field with the same name takes its flat answer under this key: that is an answer, not an edit.
+    if any(
+        tool.get("requires_user_input")
+        and any(
+            isinstance(field, dict) and field.get("name") == EDITED_TOOL_ARGS_KEY
+            for field in tool.get("user_input_schema") or []
+        )
+        for tool in tools
+    ):
+        return None
+    if not isinstance(edits, dict) or not all(isinstance(args, dict) for args in edits.values()):
+        return "tool_args must map a tool call id to the arguments to change"
+    if not edits:
+        return None
+    if status != "approved":
+        return "Arguments can only be edited when the approval is approved"
+    calls = {tool["tool_call_id"]: tool for tool in tools if tool.get("tool_call_id")}
+    for call_id, args in edits.items():
+        if call_id not in calls:
+            return f"Tool call '{call_id}' is not part of this approval"
+        if not _takes_edited_args(calls[call_id]):
+            return f"Tool call '{call_id}' waits on more than a confirmation, so its arguments cannot be edited"
+        unknown = sorted(set(args) - set(calls[call_id].get("tool_args") or {}))
+        if unknown:
+            return f"Tool call '{call_id}' has no argument named {', '.join(unknown)}"
+    return None
+
+
 def _apply_approval_to_tools(tools: List[Any], approval_status: str, resolution_data: Optional[Dict[str, Any]]) -> None:
     """Apply approval resolution status to tools that require approval.
 
     For 'approved': sets confirmed=True, applies resolution_data to user_input/external_execution fields.
-    For 'rejected': sets confirmed=False.
+    For 'rejected': sets confirmed=False, and refuses a user-input or external-execution call.
     """
     for tool in tools:
         if getattr(tool, "approval_type", None) != "required":
@@ -432,6 +519,14 @@ def _apply_approval_to_tools(tools: List[Any], approval_status: str, resolution_
             # Confirmation tools
             if getattr(tool, "requires_confirmation", False):
                 tool.confirmed = True
+                edits = edited_tool_args(tool, resolution_data)
+                if edits:
+                    # A null edit removes the argument: an optional one takes its default, and a required one
+                    # fails the call instead of running it with None.
+                    merged = {**(tool.tool_args or {}), **edits}
+                    tool.tool_args = {
+                        name: value for name, value in merged.items() if value is not None or name not in edits
+                    }
 
             # User input tools: apply resolution_data values to user_input_schema
             if getattr(tool, "requires_user_input", False) and resolution_data:
@@ -448,10 +543,8 @@ def _apply_approval_to_tools(tools: List[Any], approval_status: str, resolution_
         elif approval_status == "rejected":
             if getattr(tool, "requires_confirmation", False):
                 tool.confirmed = False
-            if getattr(tool, "requires_user_input", False):
-                tool.confirmed = False
-            if getattr(tool, "external_execution_required", False):
-                tool.confirmed = False
+            if getattr(tool, "requires_user_input", False) or getattr(tool, "external_execution_required", False):
+                _refuse_rejected_call(tool)
 
 
 def _get_approval_for_run(db: Any, run_id: str) -> Optional[Dict[str, Any]]:
@@ -721,14 +814,7 @@ def _sync_requirements_after_approval(run_response: Any, approval_status: str, o
                 req.external_execution_result = te.result
         elif approval_status == "rejected":
             if getattr(te, "requires_user_input", False) or getattr(te, "external_execution_required", False):
-                # A rejected tool is routed through the reject lane the
-                # dispatchers already handle: nothing left to answer,
-                # execution refused.
-                te.answered = True
-                te.requires_user_input = False
-                te.external_execution_required = False
-                te.requires_confirmation = True
-                te.confirmed = False
+                _refuse_rejected_call(te)
             if te.confirmed is False:
                 req.confirmation = False
 
@@ -795,11 +881,49 @@ def _tools_to_gate(run_response: Any) -> List[Any]:
     return gated
 
 
+def _refuse_rejected_calls(run_response: Any, pairs: List[tuple]) -> None:
+    for tool, record in pairs:
+        if record is not None and record.get("status") == "rejected":
+            _apply_approval_to_tools([tool], "rejected", None)
+            _sync_requirements_after_approval(run_response, "rejected", only_tool=tool)
+
+
+def apply_approval_rejections(db: Any, run_id: str, run_response: Any) -> None:
+    """Refuse the calls whose approval was rejected; every other call stays as the caller set it.
+
+    For a continue that carries the caller's own decisions (requirements or a run object):
+    a rejection always wins, while an approved or pending record leaves the caller's decision alone.
+    """
+    if db is None:
+        return
+    required_tools = _tools_to_gate(run_response)
+    if not required_tools:
+        return
+    _refuse_rejected_calls(run_response, _group_tools_by_approval(db, run_id, run_response, required_tools))
+
+
+async def aapply_approval_rejections(db: Any, run_id: str, run_response: Any) -> None:
+    """Async variant of apply_approval_rejections."""
+    if db is None:
+        return
+    required_tools = _tools_to_gate(run_response)
+    if not required_tools:
+        return
+    _refuse_rejected_calls(run_response, await _agroup_tools_by_approval(db, run_id, run_response, required_tools))
+
+
 def _attach_resolved_approval(run_response: Any, approval: Dict[str, Any]) -> None:
     """Expose the resolved approval record to post-hooks via run_response.metadata["approval"]."""
     if run_response.metadata is None:
         run_response.metadata = {}
     run_response.metadata["approval"] = approval
+
+
+def apply_approval_record(run_response: Any, tool: Any, record: Dict[str, Any]) -> None:
+    """Apply one approval record's decision to its tool and to the requirement that holds it."""
+    status = record.get("status", "pending")
+    _apply_approval_to_tools([tool], status, record.get("resolution_data"))
+    _sync_requirements_after_approval(run_response, status, only_tool=tool)
 
 
 def check_and_apply_approval_resolution(db: Any, run_id: str, run_response: Any) -> None:
@@ -828,8 +952,7 @@ def check_and_apply_approval_resolution(db: Any, run_id: str, run_response: Any)
 
     for tool, record in pairs:
         assert record is not None
-        _apply_approval_to_tools([tool], record.get("status", "pending"), record.get("resolution_data"))
-        _sync_requirements_after_approval(run_response, record.get("status", "pending"), only_tool=tool)
+        apply_approval_record(run_response, tool, record)
 
     # pairs holds only calls this continue runs, so pairs[0] is the current call's record.
     _attach_resolved_approval(run_response, pairs[0][1])
@@ -854,8 +977,7 @@ async def acheck_and_apply_approval_resolution(db: Any, run_id: str, run_respons
 
     for tool, record in pairs:
         assert record is not None
-        _apply_approval_to_tools([tool], record.get("status", "pending"), record.get("resolution_data"))
-        _sync_requirements_after_approval(run_response, record.get("status", "pending"), only_tool=tool)
+        apply_approval_record(run_response, tool, record)
 
     # pairs holds only calls this continue runs, so pairs[0] is the current call's record.
     _attach_resolved_approval(run_response, pairs[0][1])

@@ -33,6 +33,7 @@ from agno.run.team import (
 )
 from agno.session import TeamSession
 from agno.tools import Toolkit
+from agno.tools._mocks import check_tools
 from agno.tools.function import Function, entrypoint_accepts_media
 from agno.tools.toolkit import (
     ToolkitKey,
@@ -504,6 +505,10 @@ def _determine_tools_for_model(
             except Exception as e:
                 log_warning(f"Could not add tool {tool}: {str(e)}")
 
+    check_tools(_functions)
+
+    if _functions or team.context is not None:
+        run_context._bind_references(run_response)
     if _functions:
         # Check if any functions need media before collecting
         needs_media = any(
@@ -537,6 +542,7 @@ def get_member_information(team: "Team", run_context: Optional["RunContext"] = N
 def _get_history_for_member_agent(
     team: "Team", session: TeamSession, member_agent: Union[Agent, "Team"]
 ) -> List[Message]:
+    from agno.compaction import _conversation
     from agno.team.team import Team
 
     log_debug(f"Adding messages from history for {member_agent.name}")
@@ -557,12 +563,14 @@ def _get_history_for_member_agent(
     # Only skip messages from history when system_message_role is NOT a standard conversation role.
     # Standard conversation roles ("user", "assistant", "tool") should never be filtered
     # to preserve conversation continuity.
-    skip_role = team.system_message_role if team.system_message_role not in ["user", "assistant", "tool"] else None
+    # The member's runs hold the member's own system message, so its role is the one skipped
+    member_role = member_agent.system_message_role
+    skip_role = member_role if member_role not in ["user", "assistant", "tool"] else None
 
     history = session.get_messages(
         last_n_runs=member_agent.num_history_runs or team.num_history_runs,
         limit=member_agent.num_history_messages,
-        skip_roles=[skip_role] if skip_role else None,
+        skip_roles=_conversation.history_skip_roles(skip_role),
         member_ids=[member_agent_id] if member_agent_id else None,
         team_id=member_team_id,
     )

@@ -59,3 +59,43 @@
 **Result:** The run paused with a requirement stamped `member_agent_name` "Trip Planner", `pause_source` `mcp_elicitation` and a `city` field; continued with `Porto` it paused again with `nights`; continued with `4` it completed with a four-night Lisbon itinerary arriving from Porto. The first pass found the team routes returning the paused call's `resume_state` (requirements, member runs, stored events, session runs); after the fix no response carries it, while storage keeps it. The form itself was not checked in the UI.
 
 ---
+
+### workflow_agent.py
+
+**Status:** PASS
+
+**Description:** A workflow whose step's Booking Agent (`gpt-5.6-luna`) calls `book_table` on `server.py`, which elicits party size and time; `elicitation_handler` answers on the console. Answers `4` and `7pm` piped on stdin. Run on 2026-12-15.
+
+**Result:** "The server asks: Booking a table at Luigi's. How many people, and what time?"; the workflow returned "Your table at Luigi's is booked for 4 people at 7:00 PM." It never paused.
+
+---
+
+### workflow_pause_run.py
+
+**Status:** PASS
+
+**Description:** A workflow whose step's Trip Planner (`gpt-5.6-luna`) calls `plan_trip` on `pause_server.py` with `pause_on_elicitation=True`. Each question pauses the workflow with a step requirement holding the agent's question; the script answers it and calls the workflow's `acontinue_run`. Answers piped on stdin. Run on 2026-12-15.
+
+**Result:** "Step 'Plan' asks: Planning a trip to Lisbon. Which city do you fly from?"; continued with `Porto`, the workflow paused again on "How many nights do you stay?"; continued with `4`, it completed: "Your Lisbon trip is planned for 4 nights, flying from Porto."
+
+---
+
+### workflow_pause_agentos.py
+
+**Status:** PASS
+
+**Description:** The Trip Workflow served by AgentOS on port 7777. Driven through the REST calls the AgentOS UI makes: `POST /workflows/trip-workflow/runs`, then `POST /workflows/trip-workflow/runs/{run_id}/continue` with the step requirement, its agent's form fields filled in. Run on 2026-12-15.
+
+**Result:** The run paused with a step requirement for step `Plan` holding a `plan_trip` question (`pause_source` `mcp_elicitation`, field `city`); continued with `Porto` it paused on `nights`; continued with `4` it completed with a four-night Lisbon plan from Porto. No response, and no session run, carried `resume_state`. The form itself was not checked in the UI.
+
+---
+
+---
+
+### workflow_team_pause_run.py
+
+**Status:** PASS
+
+**Description:** A workflow whose `Plan` step runs the Travel Team (`gpt-5.6-luna`); the team's Trip Planner member calls `plan_trip` on `pause_server.py` with `pause_on_elicitation=True`. Each question pauses the workflow with a step requirement stamped with the member; answers `Porto` and `4` piped on stdin. Run on 2026-12-16, five times.
+
+**Result:** "Step 'Plan', Trip Planner asks: Planning a trip to Lisbon. Which city do you fly from?"; continued with `Porto`, the workflow paused again on "How many nights do you stay?"; continued with `4`, the member's tool returned "Planned 4 nights in Lisbon, flying from Porto." and the workflow completed with the itinerary. In one of five runs the team's model called `plan_trip` a second time, which asked the first question again as a new call.

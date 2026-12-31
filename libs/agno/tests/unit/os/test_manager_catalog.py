@@ -78,7 +78,7 @@ def build(tmp_path, agents=None, company=False, **kwargs):
         db=db,
         agents=agents if agents is not None else [],
         manager=OSManager(model=model),
-        company=CompanyConfig(model=RecordingModel()) if company else None,
+        goals=CompanyConfig(model=RecordingModel()) if company else False,
         telemetry=False,
         **kwargs,
     )

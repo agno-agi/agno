@@ -28,6 +28,7 @@ class VoyageAIEmbedder(Embedder):
     max_retries: Optional[int] = None
     timeout: Optional[float] = None
     client_params: Optional[Dict[str, Any]] = None
+    _client_fields = ("voyage_client", "async_client")
     voyage_client: Optional[VoyageClient] = None
     async_client: Optional[AsyncVoyageClient] = None
 
@@ -46,6 +47,7 @@ class VoyageAIEmbedder(Embedder):
         if self.client_params:
             _client_params.update(self.client_params)
         self.voyage_client = VoyageClient(**_client_params)
+        self._default_client = self.voyage_client
         return self.voyage_client
 
     @property
@@ -63,6 +65,7 @@ class VoyageAIEmbedder(Embedder):
         if self.client_params:
             _client_params.update(self.client_params)
         self.async_client = AsyncVoyageClient(**_client_params)
+        self._default_async_client = self.async_client
         return self.async_client
 
     def _response(self, text: str) -> EmbeddingsObject:

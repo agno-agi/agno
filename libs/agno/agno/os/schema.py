@@ -19,7 +19,7 @@ from agno.agent.factory import AgentFactory
 from agno.agent.protocol import AgentProtocol
 from agno.agent.remote import RemoteAgent
 from agno.db.base import SessionType
-from agno.db.utils import detect_session_type
+from agno.db.utils import component_config_without_credentials, detect_session_type
 from agno.os.config import (
     ChatConfig,
     CompanySectionConfig,
@@ -1123,7 +1123,8 @@ class SessionRunPreviewSchema(BaseModel):
     """Lightweight session-run listing entry: the shape a queue tray or
     session sidebar polls for. Deliberately excludes messages, events, media,
     metrics and step results - the full shapes stay on the default listing
-    and the single-run endpoint. Previews are truncated to 280 characters."""
+    and the single-run endpoint. The input is whole, so a client can show and
+    edit it; the output preview is truncated to 280 characters."""
 
     run_id: str = Field(..., description="Unique identifier for the run")
     run_index: Optional[int] = Field(None, description="0-based position of the run in its session")
@@ -1135,7 +1136,7 @@ class SessionRunPreviewSchema(BaseModel):
     status: Optional[str] = Field(
         None, description="Run status (PENDING, RUNNING, PAUSED, COMPLETED, CANCELLED, ERROR, REGENERATED)"
     )
-    run_input: Optional[str] = Field(None, description="Input preview, truncated")
+    run_input: Optional[str] = Field(None, description="Input provided to the run, in full")
     content_preview: Optional[str] = Field(None, description="Output content preview, truncated")
     created_at: Optional[datetime] = Field(None, description="Run creation timestamp")
 
@@ -1158,7 +1159,7 @@ class SessionRunPreviewSchema(BaseModel):
             workflow_id=getattr(run, "workflow_id", None),
             user_id=getattr(run, "user_id", None),
             status=getattr(run, "status", None),
-            run_input=cls._preview(getattr(run, "run_input", None)),
+            run_input=getattr(run, "run_input", None),
             content_preview=cls._preview(getattr(run, "content", None)),
             created_at=getattr(run, "created_at", None),
         )
@@ -1305,6 +1306,10 @@ class WorkflowRunSchema(BaseModel):
 
     @classmethod
     def from_dict(cls, run_response: Dict[str, Any]) -> "WorkflowRunSchema":
+        from agno.os.utils import public_payload
+
+        # A step's paused executor carries server-only fields, as an agent's run does
+        run_response = public_payload(run_response)
         run_input = get_run_input(run_response, is_workflow_run=True)
         return cls(
             run_id=run_response.get("run_id", ""),
@@ -1473,6 +1478,12 @@ class ComponentResponse(BaseModel):
     # Set only on archived (soft-deleted) rows, so a mixed list can label them.
     deleted_at: Optional[int] = None
 
+    @field_validator("metadata", mode="before")
+    @classmethod
+    def _hide_database_connections(cls, value: Any) -> Any:
+        """Legacy catalog rows can still carry connection details."""
+        return component_config_without_credentials(value, public=True)
+
 
 class ConfigCreate(BaseModel):
     config: Dict[str, Any] = Field(..., description="The configuration data")
@@ -1494,6 +1505,12 @@ class ComponentConfigResponse(BaseModel):
     notes: Optional[str] = None
     created_at: int
     updated_at: Optional[int] = None
+
+    @field_validator("config", mode="before")
+    @classmethod
+    def _hide_database_connections(cls, value: Any) -> Any:
+        """Legacy catalog rows can still carry connection details."""
+        return component_config_without_credentials(value, public=True)
 
 
 class ComponentUpdate(BaseModel):

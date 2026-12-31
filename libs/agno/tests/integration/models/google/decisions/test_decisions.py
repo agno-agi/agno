@@ -1,9 +1,7 @@
 import os
-
-import pytest
-
 from typing import Literal
 
+import pytest
 from pydantic import BaseModel, Field
 
 from agno.models.decision import Choice, Noul, Score

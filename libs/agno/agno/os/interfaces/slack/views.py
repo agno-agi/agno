@@ -31,7 +31,12 @@ from slack_sdk.models.blocks import (
 from slack_sdk.models.blocks.basic_components import PlainTextObject
 from slack_sdk.models.blocks.block_elements import ButtonElement
 
-from agno.os.interfaces.slack.helpers import escape_slack_text, slack_delivery_kwargs, slack_error_code
+from agno.os.interfaces.slack.helpers import (
+    REJECTED_LAYOUT_CODES,
+    escape_slack_text,
+    slack_delivery_kwargs,
+    slack_error_code,
+)
 from agno.os.interfaces.slack.ids import (
     VIEW_CHOICE_LIMIT,
     parse_view_choice_block_id,
@@ -63,10 +68,6 @@ _TITLE_LIMIT = 50
 _TABLE_CHAR_LIMIT = 10_000
 # The view's text version, which Slack receives with its blocks
 _FALLBACK_CHAR_LIMIT = 12_000
-# Codes Slack gives a layout it refuses; the view is then posted again as text
-_REJECTED_LAYOUT_CODES = frozenset(
-    {"invalid_blocks", "invalid_blocks_format", "msg_blocks_too_long", "invalid_arguments"}
-)
 
 
 def _as_text(value: Any) -> Any:
@@ -318,6 +319,6 @@ async def post_view(
     try:
         await client.chat_postMessage(**kwargs, blocks=view.blocks(event.owner))
     except SlackApiError as exc:
-        if slack_error_code(exc) not in _REJECTED_LAYOUT_CODES:
+        if slack_error_code(exc) not in REJECTED_LAYOUT_CODES:
             raise
         await client.chat_postMessage(**kwargs)

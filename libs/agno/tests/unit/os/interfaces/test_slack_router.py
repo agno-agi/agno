@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 from slack_bolt.async_app import AsyncApp
 
 from agno.os.interfaces.slack import Slack
-from agno.os.interfaces.slack.ids import ACTION_SUBMIT
+from agno.os.interfaces.slack.ids import ACTION_DISMISS, ACTION_SUBMIT
 from agno.os.interfaces.slack.router import attach_routes
 from agno.run.base import RunStatus
 
@@ -47,8 +47,16 @@ def handlers():
         patch(f"{_ROUTER}.handle_assistant_thread_started", new_callable=AsyncMock) as thread_started,
         patch(f"{_ROUTER}.handle_session_stopped", new_callable=AsyncMock) as stopped,
         patch(f"{_ROUTER}.hitl.handle_submit", new_callable=AsyncMock) as submit,
+        patch(f"{_ROUTER}.handle_dismiss", new_callable=AsyncMock) as dismiss,
     ):
-        yield {"message": message, "home": home, "thread_started": thread_started, "stopped": stopped, "submit": submit}
+        yield {
+            "message": message,
+            "home": home,
+            "thread_started": thread_started,
+            "stopped": stopped,
+            "submit": submit,
+            "dismiss": dismiss,
+        }
 
 
 class TestSignatureAndBody:
@@ -246,6 +254,13 @@ class TestListeners:
             wait_until(lambda: handlers["submit"].called)
         assert response.status_code == 200
         assert handlers["submit"].call_args.args[0]["actions"][0]["action_id"] == ACTION_SUBMIT
+
+    def test_dismiss_action_is_acked_and_handed_off(self, handlers):
+        with TestClient(build_app(make_agent_mock())) as client:
+            response = make_signed_request(client, make_action_body(ACTION_DISMISS), path="/interactions")
+            wait_until(lambda: handlers["dismiss"].called)
+        assert response.status_code == 200
+        assert handlers["dismiss"].call_args.args[0]["actions"][0]["action_id"] == ACTION_DISMISS
 
     @pytest.mark.parametrize(
         "body",

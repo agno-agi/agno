@@ -35,6 +35,7 @@ from agno.metrics import RunMetrics
 from agno.models.message import Message, MessageReferences
 from agno.models.response import ModelResponse
 from agno.run import RunContext
+from agno.run._context import ContextResolution, continued_input_index, input_index
 from agno.run.agent import RunOutput
 from agno.run.messages import RunMessages
 from agno.session import AgentSession, TeamSession
@@ -136,7 +137,7 @@ def _fetch(agent: "Agent", session: AgentSession, skip_role: Optional[str]) -> _
         return session.get_messages(
             last_n_runs=last_n_runs,
             limit=limit,
-            skip_roles=[skip_role] if skip_role else None,
+            skip_roles=_conversation.history_skip_roles(skip_role),
             agent_id=agent.id if agent.team_id is not None else None,
         )
 
@@ -1369,6 +1370,7 @@ def get_run_messages(
     add_dependencies_to_context: Optional[bool] = None,
     add_session_state_to_context: Optional[bool] = None,
     tools: Optional[List[Union[Function, dict]]] = None,
+    context_resolution: Optional[ContextResolution] = None,
     **kwargs: Any,
 ) -> RunMessages:
     """This function returns a RunMessages object with the following attributes:
@@ -1475,6 +1477,7 @@ def get_run_messages(
             run_messages.messages += history_copy
 
     # 4. Add user message to run_messages
+    input_start = len(run_messages.messages)
     user_message: Optional[Message] = None
 
     # 4.1 Build user message if input is None, str or list and not a list of Message/dict objects
@@ -1562,6 +1565,16 @@ def get_run_messages(
 
         refresh_messages_media(run_messages.messages, media_storage)
 
+    if agent.context is not None:
+        (context_resolution or ContextResolution()).insert(
+            run_messages,
+            input_index(run_messages.messages, input_start),
+            agent,
+            run_context,
+            run_response.input,
+            session,
+        )
+
     # Set messages on run_context so tool hooks can access the current message history
     run_context.messages = run_messages.messages
 
@@ -1584,6 +1597,7 @@ async def aget_run_messages(
     add_dependencies_to_context: Optional[bool] = None,
     add_session_state_to_context: Optional[bool] = None,
     tools: Optional[List[Union[Function, dict]]] = None,
+    context_resolution: Optional[ContextResolution] = None,
     **kwargs: Any,
 ) -> RunMessages:
     """This function returns a RunMessages object with the following attributes:
@@ -1690,6 +1704,7 @@ async def aget_run_messages(
             run_messages.messages += history_copy
 
     # 4. Add user message to run_messages
+    input_start = len(run_messages.messages)
     user_message: Optional[Message] = None
 
     # 4.1 Build user message if input is None, str or list and not a list of Message/dict objects
@@ -1776,6 +1791,16 @@ async def aget_run_messages(
         from agno.utils.media_offload import arefresh_messages_media
 
         await arefresh_messages_media(run_messages.messages, media_storage)
+
+    if agent.context is not None:
+        await (context_resolution or ContextResolution()).ainsert(
+            run_messages,
+            input_index(run_messages.messages, input_start),
+            agent,
+            run_context,
+            run_response.input,
+            session,
+        )
 
     # Set messages on run_context so tool hooks can access the current message history
     run_context.messages = run_messages.messages
@@ -1879,6 +1904,7 @@ def get_continue_run_messages(
     add_history_to_context: Optional[bool] = None,
     run_context: Optional[RunContext] = None,
     run_response: Optional[RunOutput] = None,
+    context_resolution: Optional[ContextResolution] = None,
 ) -> RunMessages:
     """Build the messages that resume a paused run, reading offloaded media back first.
 
@@ -1892,6 +1918,18 @@ def get_continue_run_messages(
         from agno.utils.media_offload import refresh_messages_media
 
         refresh_messages_media(run_messages.messages, media_storage)
+    # The stored run holds no context message, so a paused run looks it up again when it resumes.
+    if agent.context is not None and run_context is not None and run_response is not None:
+        resolution = context_resolution or ContextResolution()
+        if resolution.continues(run_response):
+            resolution.insert(
+                run_messages,
+                continued_input_index(run_messages.messages),
+                agent,
+                run_context,
+                run_response.input,
+                session,
+            )
     return run_messages
 
 
@@ -1902,6 +1940,7 @@ async def aget_continue_run_messages(
     add_history_to_context: Optional[bool] = None,
     run_context: Optional[RunContext] = None,
     run_response: Optional[RunOutput] = None,
+    context_resolution: Optional[ContextResolution] = None,
 ) -> RunMessages:
     """Async variant of :func:`get_continue_run_messages`."""
     run_messages = _build_continue_run_messages(
@@ -1912,6 +1951,17 @@ async def aget_continue_run_messages(
         from agno.utils.media_offload import arefresh_messages_media
 
         await arefresh_messages_media(run_messages.messages, media_storage)
+    if agent.context is not None and run_context is not None and run_response is not None:
+        resolution = context_resolution or ContextResolution()
+        if resolution.continues(run_response):
+            await resolution.ainsert(
+                run_messages,
+                continued_input_index(run_messages.messages),
+                agent,
+                run_context,
+                run_response.input,
+                session,
+            )
     return run_messages
 
 
@@ -1970,13 +2020,16 @@ def get_messages_for_parser_model_stream(
     ]
 
 
-def get_messages_for_output_model(agent: Agent, messages: List[Message]) -> List[Message]:
+def get_messages_for_output_model(agent: Agent, run_messages: RunMessages) -> List[Message]:
     """Get the messages for the output model."""
+    # The run keeps this list, so the output model's answer is the one stored in the session
+    messages = run_messages.messages
 
     if agent.output_model_prompt is not None:
         system_message_exists = False
         for message in messages:
-            if message.role == "system":
+            # Only the agent's own system message is replaced, never a message the caller added
+            if message is run_messages.system_message:
                 system_message_exists = True
                 message.content = agent.output_model_prompt
                 break
@@ -1984,7 +2037,8 @@ def get_messages_for_output_model(agent: Agent, messages: List[Message]) -> List
             messages.insert(0, Message(role="system", content=agent.output_model_prompt))
 
     # Remove the last assistant message from the messages list
-    messages.pop(-1)
+    if messages and messages[-1].role == "assistant":
+        messages.pop(-1)
 
     return messages
 

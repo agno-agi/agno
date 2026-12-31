@@ -22,6 +22,7 @@ ACTION_FEEDBACK_SELECT = "feedback_select"
 ACTION_EXTERNAL_RESULT = "external_result"
 ACTION_INPUT_FIELD_PREFIX = "input_field:"
 ACTION_VIEW_CHOICE_PREFIX = "agno_view_choice:"
+ACTION_DISMISS = "dismiss"
 # A view offers at most this many choices, one button each
 VIEW_CHOICE_LIMIT = 5
 

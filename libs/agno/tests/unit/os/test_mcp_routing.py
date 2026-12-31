@@ -7,7 +7,7 @@ from fastapi import FastAPI
 
 from agno.agent import Agent
 from agno.db.postgres import PostgresDb
-from agno.os import AgentOS, CORSConfig, MCPConfig
+from agno.os import AgentOS, CORSConfig, MCPConfig, create_dev_token
 from agno.os.config import AuthorizationConfig
 from agno.os.public import PublicSurface
 from agno.os.public._limits import Admission
@@ -32,7 +32,9 @@ class Limiter:
 
 
 @asynccontextmanager
-async def client(*, host="mcp.example.com", mounted=False, origin_regex=None, enforce_origins=False, **options):
+async def client(
+    *, host="mcp.example.com", mounted=False, origin_regex=None, enforce_origins=False, docs_enabled=None, **options
+):
     surface = PublicSurface(mcp=True, enforce_browser_origins=enforce_origins)
     limiter = Limiter()
     surface._limiter = limiter
@@ -44,6 +46,7 @@ async def client(*, host="mcp.example.com", mounted=False, origin_regex=None, en
         authorization=True,
         authorization_config=AuthorizationConfig(verification_keys=[KEY], algorithm="HS256"),
         public=surface,
+        docs_enabled=docs_enabled,
         mcp=MCPConfig(tools=[echo], default_tools=False, stateless=True, root_host="mcp.example.com", **options),
         auto_provision_dbs=False,
         telemetry=False,
@@ -63,6 +66,18 @@ def result(response):
     if response.headers["content-type"].startswith("text/event-stream"):
         return json.loads(next(line[6:] for line in response.text.splitlines() if line.startswith("data: ")))
     return response.json()
+
+
+async def test_disabled_docs_keep_public_mcp_and_protected_api():
+    async with client(docs_enabled=False) as (http, limiter):
+        token = create_dev_token("operator", secret=KEY, scopes=["agent_os:admin"])
+        for path in ("/docs", "/redoc", "/openapi.json"):
+            assert (await http.get(path)).status_code == 401
+            assert (await http.get(path, headers={"Authorization": f"Bearer {token}"})).status_code == 404
+        response = await http.post("/mcp", headers=HEADERS, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+        assert [tool["name"] for tool in result(response)["result"]["tools"]] == ["echo"]
+        assert limiter.calls == 1
+        assert (await http.get("/config")).status_code == 401
 
 
 @pytest.mark.parametrize("mounted", [False, True])

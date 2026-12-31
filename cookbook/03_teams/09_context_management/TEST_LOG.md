@@ -154,3 +154,13 @@ Ran with `.venv/bin/python`, `gpt-5.6-luna` and PostgreSQL from `./cookbook/scri
 **Result:** The member's history was folded twice (6807 -> 1234 and 2102 -> 1338 tokens). Both records carry `owner_id=researcher`. The leader's threshold of 100,000 was not reached, so it has no record.
 
 ---
+
+### turn_context.py
+
+**Status:** PASS
+
+**Description:** Supplied a project name and the current blocker count to a team leader through a callable.
+
+**Result:** The leader delegated the update to the writer with both values. The final answer reported three open release blockers for Atlas.
+
+---

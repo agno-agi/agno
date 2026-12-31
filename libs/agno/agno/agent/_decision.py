@@ -83,6 +83,7 @@ def validate_decision_agent(agent: "Agent", output_schema: Optional[Any], requir
         "instructions": agent.instructions is not None,
         "system_message": agent.system_message is not None,
         "expected_output": agent.expected_output is not None,
+        "context": agent.context is not None,
         "additional_context": agent.additional_context is not None,
         "additional_input": bool(agent.additional_input),
         "add_name_to_context": agent.add_name_to_context,

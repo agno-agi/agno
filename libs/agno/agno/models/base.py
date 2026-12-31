@@ -54,6 +54,7 @@ from agno.tools.function import (
     UserFeedbackQuestion,
     UserInputField,
 )
+from agno.tools.call_updates import reporting_tool_call_updates
 from agno.tools.input_required import ToolInputRequired
 from agno.utils.log import log_debug, log_error, log_info, log_warning
 from agno.utils.model_retry import backoff_delay, next_retry_delay
@@ -2353,20 +2354,21 @@ class Model(ABC):
         # Override stop_after_tool_call if set by exception
         if stop_after_tool_call_from_exception:
             function_call_result.stop_after_tool_call = True
+        execution = ToolExecution(
+            tool_call_id=function_call_result.tool_call_id,
+            tool_name=function_call_result.tool_name,
+            tool_args=function_call_result.tool_args,
+            toolkit=function_call.function.owning_toolkit,
+            tool_call_error=function_call_result.tool_call_error,
+            result=str(function_call_result.content),
+            stop_after_tool_call=function_call_result.stop_after_tool_call,
+            metrics=tool_metrics,
+        )
+        if function_execution_result.output_validated:
+            execution._validated_output = (execution.tool_name, execution.result)
         yield ModelResponse(
             content=f"{function_call.get_call_str()} completed in {function_call_timer.elapsed:.4f}s. ",
-            tool_executions=[
-                ToolExecution(
-                    tool_call_id=function_call_result.tool_call_id,
-                    tool_name=function_call_result.tool_name,
-                    tool_args=function_call_result.tool_args,
-                    toolkit=function_call.function.owning_toolkit,
-                    tool_call_error=function_call_result.tool_call_error,
-                    result=str(function_call_result.content),
-                    stop_after_tool_call=function_call_result.stop_after_tool_call,
-                    metrics=tool_metrics,
-                )
-            ],
+            tool_executions=[execution],
             event=ModelResponseEvent.tool_call_completed.value,
             updated_session_state=function_execution_result.updated_session_state,
             # Add media artifacts from function execution
@@ -2418,6 +2420,10 @@ class Model(ABC):
         # Additional messages from function calls that will be added to the function call results
         if additional_input is None:
             additional_input = []
+
+        # Prepare the whole batch first: a call refused here must stop the calls before it too.
+        for fc in function_calls:
+            fc._prepare(async_mode=False)
 
         for fc in function_calls:
             # The read-back tools exist only because offloading replaced a result
@@ -2639,6 +2645,10 @@ class Model(ABC):
 
         from agno.offload.types import NEVER_OFFLOADED_TOOLS
 
+        # Prepare the whole batch first: calls run concurrently, so a refusal must precede them all.
+        for fc in function_calls:
+            fc._prepare(async_mode=True)
+
         function_calls_to_run = []
         for fc in function_calls:
             # The read-back tools exist only because offloading replaced a result
@@ -2833,9 +2843,58 @@ class Model(ABC):
         # A bare await loses both; replicating them needs Task.cancelling(),
         # which requires Python 3.11.
         clock_offset = time() - perf_counter()
-        results = await asyncio.gather(
-            *(self.arun_function_call(fc) for fc in function_calls_to_run), return_exceptions=True
-        )
+        # A running call can report its progress, such as its MCP task's status: streamed while the calls run
+        updates: asyncio.Queue = asyncio.Queue()
+        latest_updates: Dict[str, Dict[str, Any]] = {}
+
+        def update_response(fc: FunctionCall, fields: Dict[str, Any]) -> ModelResponse:
+            latest_updates[fc.call_id or ""] = {**latest_updates.get(fc.call_id or "", {}), **fields}
+            return ModelResponse(
+                tool_executions=[
+                    ToolExecution(
+                        tool_call_id=fc.call_id,
+                        tool_name=fc.function.name,
+                        tool_args=fc.arguments,
+                        toolkit=fc.function.owning_toolkit,
+                        **fields,
+                    )
+                ],
+                event=ModelResponseEvent.tool_call_updated.value,
+            )
+
+        async def run_reporting_updates(fc: FunctionCall) -> Any:
+            def report(fields: Dict[str, Any]) -> None:
+                updates.put_nowait(update_response(fc, fields))
+
+            # Inside the call's own task, so only this call's updates are routed here
+            with reporting_tool_call_updates(report):
+                return await self.arun_function_call(fc)
+
+        gathering = asyncio.gather(*(run_reporting_updates(fc) for fc in function_calls_to_run), return_exceptions=True)
+        try:
+            while not gathering.done() or not updates.empty():
+                if updates.empty():
+                    next_update = asyncio.ensure_future(updates.get())
+                    try:
+                        await asyncio.wait({gathering, next_update}, return_when=asyncio.FIRST_COMPLETED)
+                    finally:
+                        if not next_update.done():
+                            next_update.cancel()
+                    if not next_update.done() or next_update.cancelled():
+                        continue
+                    yield next_update.result()
+                else:
+                    yield updates.get_nowait()
+        except BaseException:
+            # The caller was cancelled or stopped reading: cancel the calls, as an awaited gather does
+            if not gathering.done():
+                gathering.cancel()
+                try:
+                    await gathering
+                except BaseException:
+                    pass
+            raise
+        results = gathering.result()
 
         # Separate async generators from other results for concurrent processing
         async_generator_results: List[Any] = []
@@ -2868,44 +2927,49 @@ class Model(ABC):
             elapsed_before_consumption = function_call_timer.elapsed
             function_call_timer.start_time = function_call_timer.start() - elapsed_before_consumption
 
+            # An async generator tool runs as it is iterated, here: its progress joins the events it yields
+            def report(fields: Dict[str, Any]) -> None:
+                event_queue.put_nowait(update_response(function_call, fields))
+
             try:
-                async for item in function_call.result:
-                    # This function yields agent/team/workflow run events
-                    if isinstance(item, _ALL_RUN_OUTPUT_EVENT_TYPES):
-                        # We only capture content events
-                        if isinstance(item, RunContentEvent) or isinstance(item, TeamRunContentEvent):
-                            if item.content is not None and isinstance(item.content, BaseModel):
-                                function_call_output += item.content.model_dump_json()
-                            else:
-                                # Capture output
-                                function_call_output += item.content or ""
+                with reporting_tool_call_updates(report):
+                    async for item in function_call.result:
+                        # This function yields agent/team/workflow run events
+                        if isinstance(item, _ALL_RUN_OUTPUT_EVENT_TYPES):
+                            # We only capture content events
+                            if isinstance(item, RunContentEvent) or isinstance(item, TeamRunContentEvent):
+                                if item.content is not None and isinstance(item.content, BaseModel):
+                                    function_call_output += item.content.model_dump_json()
+                                else:
+                                    # Capture output
+                                    function_call_output += item.content or ""
 
-                            if function_call.function.show_result and item.content is not None:
-                                await event_queue.put(ModelResponse(content=item.content))
-                                continue
+                                if function_call.function.show_result and item.content is not None:
+                                    await event_queue.put(ModelResponse(content=item.content))
+                                    continue
 
-                        if isinstance(item, CustomEvent):
+                            if isinstance(item, CustomEvent):
+                                function_call_output += str(item)
+                                item.tool_call_id = function_call.call_id
+
+                                # For WorkflowCompletedEvent, extract content for final output
+                                from agno.run.workflow import WorkflowCompletedEvent
+
+                                if isinstance(item, WorkflowCompletedEvent):
+                                    if item.content is not None:
+                                        if isinstance(item.content, BaseModel):
+                                            function_call_output += item.content.model_dump_json()
+                                        else:
+                                            function_call_output += str(item.content)
+
+                            # Put the event into the queue to be yielded
+                            await event_queue.put(item)
+
+                        # Yield custom events emitted by the tool
+                        else:
                             function_call_output += str(item)
-                            item.tool_call_id = function_call.call_id
-
-                            # For WorkflowCompletedEvent, extract content for final output
-                            from agno.run.workflow import WorkflowCompletedEvent
-
-                            if isinstance(item, WorkflowCompletedEvent):
-                                if item.content is not None:
-                                    if isinstance(item.content, BaseModel):
-                                        function_call_output += item.content.model_dump_json()
-                                    else:
-                                        function_call_output += str(item.content)
-
-                        # Put the event into the queue to be yielded
-                        await event_queue.put(item)
-
-                    # Yield custom events emitted by the tool
-                    else:
-                        function_call_output += str(item)
-                        if function_call.function.show_result and item is not None:
-                            await event_queue.put(ModelResponse(content=str(item)))
+                            if function_call.function.show_result and item is not None:
+                                await event_queue.put(ModelResponse(content=str(item)))
 
                 # Store the final output for this generator
                 async_generator_outputs[generator_id] = (result, function_call_output, None)
@@ -3130,20 +3194,24 @@ class Model(ABC):
             # Override stop_after_tool_call if set by exception
             if stop_after_tool_call_from_exception:
                 function_call_result.stop_after_tool_call = True
+            execution = ToolExecution(
+                tool_call_id=function_call_result.tool_call_id,
+                tool_name=function_call_result.tool_name,
+                tool_args=function_call_result.tool_args,
+                toolkit=function_call.function.owning_toolkit,
+                tool_call_error=function_call_result.tool_call_error,
+                result=str(function_call_result.content),
+                stop_after_tool_call=function_call_result.stop_after_tool_call,
+                metrics=tool_metrics,
+                # The last progress the call reported, such as its MCP task's final status
+                progress=latest_updates.get(function_call.call_id or "", {}).get("progress"),
+                mcp_task=latest_updates.get(function_call.call_id or "", {}).get("mcp_task"),
+            )
+            if function_execution_result.output_validated:
+                execution._validated_output = (execution.tool_name, execution.result)
             yield ModelResponse(
                 content=f"{function_call.get_call_str()} completed in {function_call_timer.elapsed:.4f}s. ",
-                tool_executions=[
-                    ToolExecution(
-                        tool_call_id=function_call_result.tool_call_id,
-                        tool_name=function_call_result.tool_name,
-                        tool_args=function_call_result.tool_args,
-                        toolkit=function_call.function.owning_toolkit,
-                        tool_call_error=function_call_result.tool_call_error,
-                        result=str(function_call_result.content),
-                        stop_after_tool_call=function_call_result.stop_after_tool_call,
-                        metrics=tool_metrics,
-                    )
-                ],
+                tool_executions=[execution],
                 event=ModelResponseEvent.tool_call_completed.value,
                 updated_session_state=updated_session_state,
                 images=function_execution_result.images,

@@ -23,7 +23,10 @@ class CodeScorer:
     `run.get_content_as_string()` exists but is lossy.
     """
 
-    def __init__(self, fn: Callable[[AnyRunOutput, Any], Any], *, pass_threshold: float = 0.5) -> None:
+    def __init__(
+        self, fn: Callable[[AnyRunOutput, Any], Any], *, pass_threshold: float = 0.5, name: Union[str, None] = None
+    ) -> None:
+        self.name = name
         self.fn = fn
         self.pass_threshold = pass_threshold
 

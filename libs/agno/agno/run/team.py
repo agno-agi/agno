@@ -5,6 +5,7 @@ from time import time
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Union, get_args
 
 from pydantic import BaseModel
+from pydantic_core import to_json
 
 from agno.media import Audio, File, Image, Video
 from agno.metrics import RunMetrics
@@ -22,6 +23,7 @@ from agno.utils.media import (
     reconstruct_response_audio,
     reconstruct_videos,
 )
+from agno.utils.message import message_input_to_dict
 
 if TYPE_CHECKING:
     from agno.compaction.types import CompactionRecord
@@ -51,10 +53,11 @@ class TeamRunInput:
 
         if isinstance(self.input_content, (str)):
             return self.input_content
+        # Message is a BaseModel, but model_dump_json fails on its media bytes, so it is matched first
+        elif isinstance(self.input_content, Message):
+            return to_json(message_input_to_dict(self.input_content)).decode("utf-8")
         elif isinstance(self.input_content, BaseModel):
             return self.input_content.model_dump_json(exclude_none=True)
-        elif isinstance(self.input_content, Message):
-            return json.dumps(self.input_content.to_dict(), ensure_ascii=False)
         elif isinstance(self.input_content, list):
             try:
                 return json.dumps(self.to_dict().get("input_content"), ensure_ascii=False)
@@ -70,10 +73,10 @@ class TeamRunInput:
         if self.input_content is not None:
             if isinstance(self.input_content, (str)):
                 result["input_content"] = self.input_content
+            elif isinstance(self.input_content, Message):
+                result["input_content"] = message_input_to_dict(self.input_content)
             elif isinstance(self.input_content, BaseModel):
                 result["input_content"] = self.input_content.model_dump(exclude_none=True)
-            elif isinstance(self.input_content, Message):
-                result["input_content"] = self.input_content.to_dict()
             elif isinstance(self.input_content, list):
                 serialized_items: List[Any] = []
                 for item in self.input_content:
@@ -864,6 +867,13 @@ class TeamRunOutput:
         if not self.requirements:
             return []
         return [requirement for requirement in self.requirements if not requirement.is_resolved()]
+
+    def raise_for_status(self) -> None:
+        """Raise RunStatusError unless this run completed successfully. Inspect the exception's status for pauses or cancellation."""
+        if self.status != RunStatus.completed:
+            from agno.exceptions import RunStatusError
+
+            raise RunStatusError(self)
 
     @property
     def is_paused(self):

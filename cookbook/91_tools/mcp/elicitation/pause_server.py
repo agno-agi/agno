@@ -18,7 +18,9 @@ mcp = FastMCP("trips")
 
 def ask(message: str, properties: dict) -> ElicitRequest:
     schema = {"type": "object", "properties": properties, "required": list(properties)}
-    return ElicitRequest(params=ElicitRequestFormParams(message=message, requested_schema=schema))
+    return ElicitRequest(
+        params=ElicitRequestFormParams(message=message, requested_schema=schema)
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -32,7 +34,12 @@ async def plan_trip(destination: str, ctx: Context):
     state = ctx.request_state
     if not state:
         return InputRequiredResult(
-            input_requests={"origin": ask(f"Planning a trip to {destination}. Which city do you fly from?", {"city": {"type": "string"}})},
+            input_requests={
+                "origin": ask(
+                    f"Planning a trip to {destination}. Which city do you fly from?",
+                    {"city": {"type": "string"}},
+                )
+            },
             request_state="origin",
         )
     # The user can decline a question: the tool decides what to do without the answer
@@ -43,7 +50,11 @@ async def plan_trip(destination: str, ctx: Context):
     if state == "origin":
         origin = ctx.input_responses["origin"].content["city"]
         return InputRequiredResult(
-            input_requests={"stay": ask("How many nights do you stay?", {"nights": {"type": "integer"}})},
+            input_requests={
+                "stay": ask(
+                    "How many nights do you stay?", {"nights": {"type": "integer"}}
+                )
+            },
             request_state=f"stay|{origin}",
         )
     origin = state.split("|", 1)[1]

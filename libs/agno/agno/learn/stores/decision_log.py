@@ -31,6 +31,7 @@ from agno.learn.config import DecisionLogConfig, LearningMode
 from agno.learn.schemas import DecisionLog
 from agno.learn.stores.protocol import LearningStore
 from agno.learn.utils import from_dict_safe, to_dict_safe, values_match_query
+from agno.utils.callables import _run_bound
 from agno.utils.log import (
     log_debug,
     log_warning,
@@ -429,7 +430,7 @@ class DecisionLogStore(LearningStore):
                 log_warning(f"Error logging decision: {str(e)}")
                 return f"Error: {e}"
 
-        return log_decision
+        return _run_bound(log_decision, user_id, agent_id, team_id, session_id)
 
     async def _abuild_log_decision_tool(
         self,
@@ -477,7 +478,7 @@ class DecisionLogStore(LearningStore):
                 log_warning(f"Error logging decision: {str(e)}")
                 return f"Error: {e}"
 
-        return log_decision
+        return _run_bound(log_decision, user_id, agent_id, team_id, session_id)
 
     def _build_record_outcome_tool(
         self,
@@ -520,7 +521,7 @@ class DecisionLogStore(LearningStore):
                 log_warning(f"Error recording outcome: {str(e)}")
                 return f"Error: {e}"
 
-        return record_outcome
+        return _run_bound(record_outcome, agent_id, team_id)
 
     async def _abuild_record_outcome_tool(
         self,
@@ -551,7 +552,7 @@ class DecisionLogStore(LearningStore):
                 log_warning(f"Error recording outcome: {str(e)}")
                 return f"Error: {e}"
 
-        return record_outcome
+        return _run_bound(record_outcome, agent_id, team_id)
 
     def _build_search_decisions_tool(
         self,
@@ -607,7 +608,7 @@ class DecisionLogStore(LearningStore):
                 log_warning(f"Error searching decisions: {str(e)}")
                 return f"Error: {e}"
 
-        return search_decisions
+        return _run_bound(search_decisions, agent_id, session_id)
 
     async def _abuild_search_decisions_tool(
         self,
@@ -651,7 +652,7 @@ class DecisionLogStore(LearningStore):
                 log_warning(f"Error searching decisions: {str(e)}")
                 return f"Error: {e}"
 
-        return search_decisions
+        return _run_bound(search_decisions, agent_id, session_id)
 
     # =========================================================================
     # Read Operations

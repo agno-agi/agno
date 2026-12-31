@@ -16,12 +16,14 @@ from httpx import HTTPStatusError
 from rich import box
 from rich.panel import Panel
 from starlette.requests import Request
+from starlette.routing import Route
 
 from agno.agent import Agent, AgentFactory, RemoteAgent
 from agno.agent.protocol import AgentProtocol
 from agno.agents.base import BaseExternalAgent
 from agno.db.base import AsyncBaseDb, BaseDb
 from agno.db.utils import database_error_message
+from agno.eval.suite import EvalSuite
 from agno.exceptions import AgentBusyError, AgnoError, MigrationRequiredError, SessionBusyError
 from agno.job_queue import QueueConfig
 from agno.knowledge.knowledge import Knowledge
@@ -77,7 +79,8 @@ from agno.os.routers.session import get_session_router
 from agno.os.routers.teams import get_team_router
 from agno.os.routers.traces import get_traces_router
 from agno.os.routers.workflows import get_workflow_router
-from agno.os.settings import AgnoAPISettings
+from agno.os.settings import AgentOSSettings
+from agno.os.settings import AgnoAPISettings as AgnoAPISettings
 from agno.os.utils import (
     _generate_knowledge_id,
     _is_cors_middleware,
@@ -108,8 +111,8 @@ if TYPE_CHECKING:
     # runtime here would break `import agno.os` when the extra is not installed.
     from fastmcp.server.auth import AuthProvider
 
-    from agno.company.config import CompanyConfig
     from agno.fs import FileSystem
+    from agno.goals import Goal, GoalsConfig
     from agno.os.authz.audit import AuditSink
     from agno.os.authz.authorization import Authorization
     from agno.os.authz.provider import AuthorizationProvider
@@ -270,6 +273,8 @@ async def interface_lifespan(_, agent_os: "AgentOS"):
 @asynccontextmanager
 async def db_lifespan(app: FastAPI, agent_os: "AgentOS"):
     """Initializes databases in the event loop and closes them on shutdown."""
+    # Database initialization creates the parent table, so detect a fresh install first.
+    create_credentials = await agent_os._should_provision_credentials()
     if agent_os.auto_provision_dbs:
         agent_os._initialize_sync_databases()
         await agent_os._initialize_async_databases()
@@ -280,8 +285,7 @@ async def db_lifespan(app: FastAPI, agent_os: "AgentOS"):
         if agent_os._authz_role_store is not None:
             # Roles an async database deferred are stored first, so the policy check sees them too
             await agent_os._authz_role_store._aapply_pending_setup()
-            await agent_os._authz_role_store._aprovision_service_accounts(agent_os._service_account_db)
-            await agent_os._authz_role_store._araise_if_former_manager_policies()
+            await agent_os._ainitialize_service_accounts(app, create_credentials=create_credentials)
 
         yield
     finally:
@@ -308,17 +312,21 @@ async def scheduler_lifespan(app: FastAPI, agent_os: "AgentOS"):
     if internal_token is None:
         raise ValueError("internal_service_token must be set when scheduler is enabled")
 
+    from agno.company.execution import _served_routine_endpoints
     from agno.company.routines import _AUTOMATION_CRON, _ensure_automation_schedule
-
-    # Reconcile before the poller can claim a stale Company schedule.
-    await _ensure_automation_schedule(
-        agent_os.db,
-        enabled=agent_os.company is not None,
-        cron_expr=agent_os.company.cron if agent_os.company is not None else _AUTOMATION_CRON,
-    )
+    from agno.db.schemas.scheduler import PROACTIVE_SCHEDULE_ID
     from agno.os.manager.proactive import _ensure_proactive_schedule
 
-    await _ensure_proactive_schedule(agent_os)
+    # Proactive Slack checks also depend on Goals but predate the Company owner tag.
+    if not agent_os._goals_disabled:
+        await _ensure_automation_schedule(
+            agent_os.db,
+            enabled=agent_os.company is not None,
+            cron_expr=agent_os.company.cron if agent_os.company is not None else _AUTOMATION_CRON,
+            preserve_cron=agent_os._implicit_goals,
+        )
+        await _ensure_proactive_schedule(agent_os)
+
     executor: ScheduleExecutor
     if agent_os.company is not None:
         from agno.company.routines import _CompanyScheduleExecutor
@@ -337,6 +345,9 @@ async def scheduler_lifespan(app: FastAPI, agent_os: "AgentOS"):
         db=agent_os.db,
         executor=executor,
         poll_interval=agent_os._scheduler_poll_interval,
+        exclude_managed_by="company" if agent_os._goals_disabled else None,
+        exclude_schedule_id=PROACTIVE_SCHEDULE_ID if agent_os._goals_disabled else None,
+        allowed_endpoints_by_owner=partial(_served_routine_endpoints, agent_os) if agent_os._implicit_goals else None,
     )
 
     app.state.scheduler_executor = executor
@@ -421,6 +432,17 @@ def _combine_app_lifespans(lifespans: list) -> Any:
     return combined_lifespan
 
 
+def _fastapi_docs_routes(app: FastAPI) -> List[Route]:
+    """Identify FastAPI's built-in docs without matching application handlers at the same paths."""
+    paths = {
+        "openapi": app.openapi_url,
+        "swagger_ui_html": app.docs_url,
+        "swagger_ui_redirect": app.swagger_ui_oauth2_redirect_url,
+        "redoc_html": app.redoc_url,
+    }
+    return [route for route in app.routes if type(route) is Route and paths.get(route.name) == route.path]
+
+
 def _get_disabled_feature_router(prefix: str, tag: str, requires: str) -> APIRouter:
     """Return a stub router that returns 503 for a feature that requires a missing dependency."""
     detail = f"{tag} not available: pass a `{requires}` to AgentOS to enable this feature."
@@ -442,6 +464,74 @@ def _get_disabled_feature_router(prefix: str, tag: str, requires: str) -> APIRou
         raise HTTPException(status_code=503, detail=detail)
 
     return router
+
+
+def _resolve_goals(
+    goals: Optional[Union["GoalsConfig", List["Goal"], Literal[False]]],
+    company: Optional["GoalsConfig"],
+    config: Optional[AgentOSConfig],
+    db: Optional[Union[BaseDb, AsyncBaseDb]],
+    *,
+    manager_enabled: bool,
+) -> Optional["GoalsConfig"]:
+    """Combine runtime resources and declarations without mutating the caller's configuration."""
+    from dataclasses import replace
+
+    from agno.goals import GoalsConfig
+
+    settings = config.company if config else None
+    declarations = config.goals if config else None
+    legacy = goals is None and declarations is None
+    if goals is not None and company is not None:
+        raise ValueError("Pass either goals= or company= to AgentOS, not both")
+    if goals is False:
+        if settings is not None or declarations is not None:
+            raise ValueError("goals=False conflicts with goals or company in config.yaml")
+        return None
+
+    # An empty declaration list must not opt a manager into exposing registry-only routes.
+    if (
+        manager_enabled
+        and settings is None
+        and company is None
+        and not declarations
+        and (goals is None or (isinstance(goals, list) and not goals))
+    ):
+        return None
+
+    if isinstance(goals, list):
+        company = GoalsConfig(goals=goals)
+    elif isinstance(goals, GoalsConfig):
+        company = goals
+    elif goals is not None:
+        raise TypeError("AgentOS.goals must be a list of Goal declarations, GoalsConfig, False or None")
+
+    if settings is not None:
+        if declarations is not None and settings.goals:
+            raise ValueError("Declare Goals in either goals or company.goals in config.yaml")
+        if declarations is None:
+            declarations = settings.goals
+    if declarations is not None:
+        if company is None:
+            company = GoalsConfig(goals=declarations)
+        elif company.goals and declarations:
+            raise ValueError("Declare Company Goals in code or config.yaml, not both")
+        elif not company.goals:
+            company = replace(company, goals=declarations)
+
+    # Preserve legacy adapters that only implement part of the Company API.
+    if company is not None and not legacy:
+        storage = company.db if company.db is not None else db
+        if storage is None or not _supports_goals(storage):
+            raise ValueError("Goals need a supported database. Set AgentOS(db=...) or GoalsConfig(db=...).")
+    return company
+
+
+def _supports_goals(db: Union[BaseDb, AsyncBaseDb]) -> bool:
+    """Check for an adapter implementation without connecting or provisioning tables."""
+    if isinstance(db, AsyncBaseDb):
+        return type(db).create_goal is not AsyncBaseDb.create_goal
+    return isinstance(db, BaseDb) and type(db).create_goal is not BaseDb.create_goal
 
 
 class AgentOS:
@@ -467,7 +557,7 @@ class AgentOS:
         cors: Optional[CORSConfig] = None,
         media_storage: Optional[Union[MediaStorage, AsyncMediaStorage]] = None,
         config: Optional[Union[str, AgentOSConfig]] = None,
-        settings: Optional[AgnoAPISettings] = None,
+        settings: Optional[AgentOSSettings] = None,
         lifespan: Optional[Any] = None,
         mcp: Optional[Union[bool, MCPConfig]] = None,
         mcp_server: Optional[Union[bool, MCPConfig]] = None,
@@ -487,8 +577,12 @@ class AgentOS:
         internal_service_token: Optional[str] = None,
         public: Optional[Any] = None,
         manager: Optional[Union[bool, "OSManager"]] = None,
-        company: Optional["CompanyConfig"] = None,
+        company: Optional["GoalsConfig"] = None,
         filesystem: Optional[Union["FileSystem", List["FileSystem"]]] = None,
+        *,
+        goals: Optional[Union["GoalsConfig", List["Goal"], Literal[False]]] = None,
+        docs_enabled: Optional[bool] = None,
+        evals: Optional[List[EvalSuite]] = None,
     ):
         """Initialize AgentOS.
 
@@ -507,11 +601,17 @@ class AgentOS:
             workflows: List of workflows to include in the OS
             knowledge: List of knowledge bases to include in the OS
             interfaces: List of interfaces to include in the OS
-            manager: Adds an OS Manager team to the OS.
-            company: Enable Company Goals, inheriting db unless a Company database is provided.
+            manager: Enable Super Agent. Requires a synchronous db. Enables Goals by default
+                on supported databases, including the Company routes and tools. Scheduling remains opt-in.
+            goals: A list of Goal declarations or a GoalsConfig instance. Pass False to disable Goals.
+            company: Earlier name for the Goals configuration. Use either company or goals.
             a2a_interface: Whether to expose the OS agents and teams in an A2A server
             config: Configuration file path or AgentOSConfig instance
-            settings: API settings for the OS
+            settings: AgentOSSettings for this instance. By default, AgentOS reads settings from the environment.
+            docs_enabled: Serve Swagger UI at ``/docs``, ReDoc at ``/redoc`` and the schema at ``/openapi.json``.
+                Overrides ``settings.docs_enabled``, which defaults to ``DOCS_ENABLED`` or ``True`` if unset.
+                Passing ``False`` also disables FastAPI's built-in docs on a supplied ``base_app`` and puts
+                those paths behind authentication.
             lifespan: Optional lifespan context manager for the FastAPI app
             mcp: Serve the OS over MCP (Model Context Protocol) at ``/mcp``. Pass
                 ``True`` for the default surface (all default tools), or an
@@ -587,7 +687,22 @@ class AgentOS:
             filesystem: A FileSystem, or a list of them, to include in the OS. Each one is listed in
                 /config and browsable through the /filesystem routes whether or not an agent holds
                 it. An agent gets file tools on one only by holding it.
+            evals: List of eval suites to include in the OS
         """
+        from agno.os.manager import OSManager
+
+        if manager is not None and not isinstance(manager, (bool, OSManager)):
+            raise TypeError("AgentOS.manager must be True, False, None, or OSManager")
+        if manager:
+            if db is None:
+                raise ValueError("The manager needs AgentOS(db=...). Set a database for the manager.")
+            if isinstance(db, AsyncBaseDb) or not isinstance(db, BaseDb):
+                raise ValueError(
+                    "The manager needs a synchronous OS database; the Studio tools write the component catalog"
+                )
+
+        self.config = load_yaml_config(config) if isinstance(config, str) else config
+        company = _resolve_goals(goals, company, self.config, db, manager_enabled=bool(manager))
         if (
             not agents
             and not workflows
@@ -601,15 +716,16 @@ class AgentOS:
                 "Either agents, teams, workflows, knowledge bases, a filesystem or a database must be provided."
             )
 
-        self.config = load_yaml_config(config) if isinstance(config, str) else config
-
         self.agents: Optional[List[Union[Agent, RemoteAgent, AgentProtocol, AgentFactory]]] = agents
         self.teams: Optional[List[Union[Team, RemoteTeam, TeamFactory]]] = teams
         self.workflows: Optional[List[Union[Workflow, RemoteWorkflow, WorkflowFactory]]] = workflows
         self.a2a_interface = a2a_interface
         self.knowledge = knowledge
+        self.evals = evals
+        self._eval_suites: Optional[List[EvalSuite]] = None
         self.filesystems: List["FileSystem"] = self._normalize_filesystems(filesystem)
-        self.settings: AgnoAPISettings = settings or AgnoAPISettings()
+        self.settings = settings if settings is not None else AgentOSSettings()
+        self._docs_enabled = docs_enabled
         self.auto_provision_dbs = auto_provision_dbs
         self._app_set = False
 
@@ -626,6 +742,7 @@ class AgentOS:
 
         self.name = name
 
+        self._explicit_id = id
         self.id = id
         if not self.id:
             self.id = generate_id(self.name) if self.name else str(uuid4())
@@ -633,38 +750,11 @@ class AgentOS:
         self.version = version
         self.description = description
         self.db = db
-        if (
-            company is not None
-            and company.goals
-            and self.config is not None
-            and self.config.company is not None
-            and self.config.company.goals
-        ):
-            raise ValueError("Declare Company Goals in code or config.yaml, not both")
-        if self.config is not None and self.config.company is not None and (company is None or not company.goals):
-            from agno.company.config import CompanyConfig
-
-            if company is None:
-                company = CompanyConfig(goals=self.config.company.goals)
-            else:
-                from dataclasses import replace
-
-                company = replace(company, goals=self.config.company.goals)
-        self.company = company
-        self._company_db = (company.db if company.db is not None else db) if company is not None else None
-        # Whether Company still has to start, because a database was not migrated yet.
-        self._company_start_pending = False
-        if company is not None and self._company_db is not None:
-            from agno.company.filesystem import reserve_company_namespace, set_company_filesystem_bytes
-
-            reserve_company_namespace(self._company_db)
-            set_company_filesystem_bytes(self._company_db, company.max_filesystem_bytes)
         self.checkpoint = checkpoint
 
         self.telemetry = telemetry
         self.tracing = tracing
 
-        self._public_explicit_id = id
         self.public = public
         self.mcp_config: Optional[MCPConfig] = None
         # ``mcp_server`` is the deprecated alias for ``mcp``.
@@ -755,6 +845,38 @@ class AgentOS:
         # auth it is advisory -- the user_id is self-asserted, so it scopes a run's own writes but
         # is not a boundary. Kept as a peer of the directory: both key off identity, not roles.
         self.user_isolation = user_isolation
+
+        self._goals_disabled = goals is False
+        self._implicit_goals = False
+        if manager and company is None and not self._goals_disabled:
+            from agno.goals import GoalsConfig
+
+            if db is None or not _supports_goals(db):
+                self._goals_disabled = True
+                log_warning(
+                    "Goals disabled: the manager database does not support Goals. Pass goals=GoalsConfig(db=...) to use a separate database."
+                )
+            elif self._goals_namespace_in_use(db, manager if isinstance(manager, OSManager) else None):
+                # Skip Company schedules on this worker just as for an explicit opt-out.
+                self._goals_disabled = True
+                log_warning(
+                    "Goals disabled: the 'company' file namespace is already in use. "
+                    "Move the notebook to another namespace or pass goals=GoalsConfig(db=...) with a separate database."
+                )
+            else:
+                company = GoalsConfig()
+                self._implicit_goals = True
+
+        self.company = company
+        self._company_db = (company.db if company.db is not None else db) if company is not None else None
+        # Whether Company still has to start, because a database was not migrated yet.
+        self._company_start_pending = False
+        if company is not None and self._company_db is not None:
+            from agno.company.filesystem import reserve_company_namespace, set_company_filesystem_bytes
+
+            reserve_company_namespace(self._company_db)
+            set_company_filesystem_bytes(self._company_db, company.max_filesystem_bytes)
+
         # One audit switch, on the Authorization object, for BOTH trails: the CHANGE log (who
         # edited roles/users -> authz_audit) and the DECISION log (every allow/deny ->
         # authz_decisions). It is an authorization concern because a trail is only accountability
@@ -854,7 +976,6 @@ class AgentOS:
         # Create the manager using this OS's registry and database, then initialize
         # it with the other components. Keep its members and tools out of the registry
         # so Studio cannot add them to new components.
-        from agno.os.manager import OSManager
         from agno.os.manager.manager import _build_manager
 
         self._manager_catalog_checked: Set[int] = set()
@@ -872,12 +993,15 @@ class AgentOS:
         self._schedule_api_enable: Any = None
         self._schedule_api_delete: Any = None
         if self.company is not None:
-            from agno.company.execution import _mount_executors
             from agno.company.mini_agent import _build_mini_agent
 
-            _mount_executors(self)
+            # Only explicit configuration opts registry-only components into HTTP routes.
+            if not self._implicit_goals:
+                from agno.company.execution import _mount_executors
 
-            # CompanyConfig's model, else Super Agent's when it is on, else the registry's first model.
+                _mount_executors(self)
+
+            # The Goals model, else Super Agent's when it is on, else the registry's first model.
             company_model = self.company.model
             if company_model is None and isinstance(manager, OSManager):
                 company_model = manager.model
@@ -888,8 +1012,7 @@ class AgentOS:
             self._mini_agent = _build_mini_agent(self, company_model, tool_call_limit=limits.tool_call_limit)
             if self._mini_agent is None:
                 self._mini_agent_unavailable_reason = (
-                    "Mini Agent unavailable: configure CompanyConfig(model=...), OSManager(model=...) "
-                    "or Registry(models=[...])"
+                    "Mini Agent unavailable: configure GoalsConfig(model=...), OSManager(model=...) or Registry(models=[...])"
                     if company_model is None
                     else "Mini Agent unavailable: Company requires a database"
                 )
@@ -897,8 +1020,6 @@ class AgentOS:
         self._manager: Optional["_Manager"] = None
         self._manager_app: Optional[Any] = None
         self._schedule_app: Optional[FastAPI] = None
-        if manager is not None and not isinstance(manager, (bool, OSManager)):
-            raise TypeError("AgentOS.manager must be True, False, None, or OSManager")
         if manager:
             manager_config = manager if isinstance(manager, OSManager) else OSManager()
             if self.registry is None:
@@ -942,9 +1063,15 @@ class AgentOS:
 
         # Check for duplicate IDs
         self._raise_if_duplicate_ids()
+        self._drop_invalid_eval_suites()
 
         if self.tracing:
             self._setup_tracing()
+
+    @property
+    def goals(self) -> Optional["GoalsConfig"]:
+        """The resolved Goals configuration, also available through the earlier company attribute."""
+        return self.company
 
     @property
     def manager(self) -> Optional[Team]:
@@ -1081,6 +1208,8 @@ class AgentOS:
 
         # Check for duplicate IDs
         self._raise_if_duplicate_ids()
+        self._drop_invalid_eval_suites()
+        app.state.eval_suites = self._eval_suites
         self._auto_discover_databases()
         self._auto_discover_media_storage()
         self._auto_discover_knowledge_instances()
@@ -1167,6 +1296,8 @@ class AgentOS:
                 dbs=self.dbs,
                 agents=self._agents or None,  # type: ignore[arg-type]
                 teams=self._teams or None,  # type: ignore[arg-type]
+                settings=self.settings,
+                eval_suites=self._eval_suites,
             ),
             get_metrics_router(
                 dbs=self.dbs,
@@ -1194,9 +1325,11 @@ class AgentOS:
             updated_routers.append(get_heartbeat_router(self))
             updated_routers.append(get_projects_router(db=self._company_db, settings=self.settings))
             updated_routers.append(
-                get_tasks_router(db=self._company_db, settings=self.settings, registry=self.registry)
+                get_tasks_router(db=self._company_db, settings=self.settings, registry=self.registry, agent_os=self)
             )
-            updated_routers.append(get_playbook_router(db=self._company_db, settings=self.settings))
+            updated_routers.append(
+                get_playbook_router(db=self._company_db, settings=self.settings, config=self.company)
+            )
             updated_routers.append(get_company_runs_router(self))
             updated_routers.append(get_company_files_router(self))
         # Routes that require a database
@@ -1387,6 +1520,59 @@ class AgentOS:
 
         if duplicate_ids:
             raise ValueError(f"Duplicate IDs found in AgentOS: {', '.join(repr(id_) for id_ in duplicate_ids)}")
+
+    def _drop_invalid_eval_suites(self) -> None:
+        """Keep only the eval suites this OS can serve: a unique id, at least one case, and every case
+        running the same local agent or team registered on this OS.
+
+        Any other suite is dropped with a warning instead of raising: an eval suite is optional, so a
+        misconfigured one must never stop the OS.
+        """
+        agents = self._agents
+        teams = self._teams
+        registered: List[EvalSuite] = []
+        seen_ids: set[str] = set()
+        for eval_suite in self.evals or []:
+            if not isinstance(eval_suite, EvalSuite):
+                log_warning(
+                    f"{type(eval_suite).__name__} is not served: AgentOS requires an EvalSuite targeting a registered agent or team."
+                )
+                continue
+            if not eval_suite.id or not eval_suite.cases:
+                log_warning(f"Eval suite '{eval_suite.id}' is not served: it needs an id and at least one case.")
+                continue
+            if eval_suite.id in seen_ids:
+                log_warning(f"Eval suite '{eval_suite.id}' is not served: another eval suite already uses this id.")
+                continue
+            try:
+                cases = eval_suite._resolve()
+                for case in cases:
+                    case._validate_ready()
+            except (TypeError, ValueError) as exc:
+                log_warning(f"Eval suite '{eval_suite.id}' is not served: {exc}")
+                continue
+            unregistered = [
+                case
+                for case in cases
+                if (case.agent is not None and not any(case.agent is agent for agent in agents))
+                or (case.team is not None and not any(case.team is team for team in teams))
+            ]
+            if unregistered:
+                log_warning(
+                    f"Eval suite '{eval_suite.id}' is not served: case '{unregistered[0].name}' runs an agent or "
+                    "team that is not registered on this AgentOS. Pass the same object in agents= or teams=."
+                )
+                continue
+            # One target per suite, as every eval stamps exactly one agent or team.
+            if len({id(case.agent if case.agent is not None else case.team) for case in cases}) > 1:
+                log_warning(
+                    f"Eval suite '{eval_suite.id}' is not served: its cases run more than one agent or team. "
+                    "Split it into one suite per agent or team."
+                )
+                continue
+            seen_ids.add(eval_suite.id)
+            registered.append(eval_suite)
+        self._eval_suites = registered or None
 
     @property
     def _agents(self) -> List[Agent]:
@@ -1582,6 +1768,51 @@ class AgentOS:
             )
         )
 
+    def _goals_namespace_in_use(self, db: Union[BaseDb, AsyncBaseDb], manager: Optional["OSManager"]) -> bool:
+        """Do not take over an application store when enabling Goals by default."""
+        from agno.company.filesystem import COMPANY_NAMESPACE, _has_unclaimed_company_files, company_filesystem
+        from agno.fs import FileSystem
+        from agno.fs.toolkit import FileSystemTools
+        from agno.os.routers.filesystem.utils import _filesystem_key
+
+        try:
+            store = company_filesystem(db)
+        except NotImplementedError:
+            return False
+
+        def application_stores() -> Iterator[FileSystem]:
+            # File browsing groups stores by backend and namespace, even for a
+            # user-scoped declaration. A Company store would hide the private one.
+            yield from self.filesystems
+            if manager and manager.notes and not manager.notes.user_scoped:
+                yield manager.notes
+            for owner in (manager, self.registry, *self._iter_component_carriers()):
+                declared = getattr(owner, "filesystem", None)
+                stores = list(declared) if isinstance(declared, list) else [declared]
+                tools = getattr(owner, "tools", None)
+                if isinstance(tools, list):
+                    stores.extend(tool.fs for tool in tools if isinstance(tool, FileSystemTools))
+                # Agent initialization assigns this same ID later, after namespace reservation.
+                component_id = None
+                if isinstance(owner, (Agent, Team)):
+                    component_id = owner.id
+                    if component_id is None and owner.name:
+                        component_id = generate_id_from_name(owner.name)
+                agent_id = component_id if isinstance(owner, Agent) else None
+                team_id = component_id if isinstance(owner, Team) else None
+                for fs in stores:
+                    if fs is True and agent_id == COMPANY_NAMESPACE:
+                        yield FileSystem(owner.db or db, namespace=agent_id)
+                    elif isinstance(fs, FileSystem):
+                        if component_id == COMPANY_NAMESPACE:
+                            fs = fs.resolve(agent_id=agent_id, team_id=team_id)
+                        yield fs
+
+        key = _filesystem_key(store)
+        return any(
+            fs.namespace == COMPANY_NAMESPACE and _filesystem_key(fs) == key for fs in application_stores()
+        ) or _has_unclaimed_company_files(db, store)
+
     def _company_filesystem(self) -> Optional["FileSystem"]:
         """The Company filesystem, when Company is on and its database can hold files."""
         if self._company_db is None:
@@ -1589,7 +1820,7 @@ class AgentOS:
         from agno.company.filesystem import company_filesystem
 
         try:
-            return company_filesystem(self._company_db)
+            return company_filesystem(self._company_db, config=self.company)
         except NotImplementedError:
             return None
 
@@ -2171,6 +2402,15 @@ class AgentOS:
         setup_tracing_for_os(db=db)
 
     def get_app(self) -> FastAPI:
+        # Pick up caller changes before routers capture settings for authentication.
+        overrides = {}
+        if self._docs_enabled is not None:
+            overrides["docs_enabled"] = self._docs_enabled
+        if self.authorization and not self.settings.authorization_enabled:
+            overrides["authorization_enabled"] = True
+        if overrides:
+            self.settings = self.settings.model_copy(update=overrides)
+
         if self.public is not None:
             from agno.os.public import PublicSurface
 
@@ -2190,6 +2430,10 @@ class AgentOS:
             # a second copy of every route.
             if self._base_app_prepared:
                 return fastapi_app
+
+            if self._docs_enabled is False:
+                for route in _fastapi_docs_routes(fastapi_app):
+                    fastapi_app.router.routes.remove(route)
 
             # Initialize MCP server if enabled
             if self.mcp and self._mcp_app is None:
@@ -2353,6 +2597,8 @@ class AgentOS:
                 dbs=self.dbs,
                 agents=self._agents or None,  # type: ignore[arg-type]
                 teams=self._teams or None,  # type: ignore[arg-type]
+                settings=self.settings,
+                eval_suites=self._eval_suites,
             ),
             get_metrics_router(
                 dbs=self.dbs,
@@ -2379,8 +2625,10 @@ class AgentOS:
             routers.append(get_goals_router(db=self._company_db, settings=self.settings, schedule_db=self.db))
             routers.append(get_heartbeat_router(self))
             routers.append(get_projects_router(db=self._company_db, settings=self.settings))
-            routers.append(get_tasks_router(db=self._company_db, settings=self.settings, registry=self.registry))
-            routers.append(get_playbook_router(db=self._company_db, settings=self.settings))
+            routers.append(
+                get_tasks_router(db=self._company_db, settings=self.settings, registry=self.registry, agent_os=self)
+            )
+            routers.append(get_playbook_router(db=self._company_db, settings=self.settings, config=self.company))
             routers.append(get_company_runs_router(self))
             routers.append(get_company_files_router(self))
         # Routes that require a database
@@ -2517,6 +2765,8 @@ class AgentOS:
             if not getattr(interface, "authenticates_own_requests", False):
                 scope_mappings.update(interface.get_scope_mappings())
         fastapi_app.state.scope_mappings = scope_mappings
+        # Discovery follows live registrations without adding grants to route requirements.
+        fastapi_app.state.component_scopes = self._component_scopes
 
         # Update CORS middleware
         origin_policy = update_cors_middleware(
@@ -2532,6 +2782,8 @@ class AgentOS:
         # This allows middleware (like JWT) to access these values
         fastapi_app.state.agent_os_id = self.id
         fastapi_app.state.cors_allowed_origins = self.cors_allowed_origins
+        # The schedule permission check resolves a suite run endpoint to the suite's agent or team
+        fastapi_app.state.eval_suites = self._eval_suites
 
         # Store internal service token for scheduler auth bypass
         if self._internal_service_token:
@@ -2560,15 +2812,12 @@ class AgentOS:
                 "development. To enforce it, set AgentOS(authorization=True) and configure JWT_VERIFICATION_KEY "
                 "or JWT_JWKS_FILE."
             )
-        if self.authorization:
-            # Set authorization_enabled flag on settings so security key validation is skipped
-            self.settings.authorization_enabled = True
-            if jwt_env_configured and bool(security_key):
-                log_warning(
-                    "Both JWT configuration (JWT_VERIFICATION_KEY or JWT_JWKS_FILE) and OS_SECURITY_KEY are set. "
-                    "With authorization=True, only JWT authorization will be used. "
-                    "Consider removing OS_SECURITY_KEY from your environment."
-                )
+        if self.authorization and jwt_env_configured and security_key:
+            log_warning(
+                "Both JWT configuration (JWT_VERIFICATION_KEY or JWT_JWKS_FILE) and OS_SECURITY_KEY are set. "
+                "With authorization=True, only JWT authorization will be used. "
+                "Consider removing OS_SECURITY_KEY from your environment."
+            )
 
         # The verifier is the *capability* to check ``agno_pat_`` tokens and exists
         # whenever there is a db to verify against. It must be on app.state even when
@@ -2674,6 +2923,33 @@ class AgentOS:
             self._schedule_app = fastapi_app
         return fastapi_app
 
+    async def _should_provision_credentials(self) -> bool:
+        store = self._authz_role_store
+        if not self.auto_provision_dbs or store is None or not store._has_declared_accounts:
+            return False
+        db = self._service_account_db
+        engine = getattr(db, "db_engine", None)
+        if engine is None or engine.dialect.name not in ("sqlite", "postgresql"):
+            return False
+        from agno.db.sql.service_account_tokens import _is_new_account_table
+
+        return await _is_new_account_table(db)
+
+    async def _ainitialize_service_accounts(self, app: FastAPI, *, create_credentials: bool) -> None:
+        from agno.os.service_accounts import _prepare_credentials
+
+        if self._authz_role_store is None:
+            return
+        await self._authz_role_store._aprovision_service_accounts(self._service_account_db)
+        await self._authz_role_store._araise_if_former_manager_policies()
+        # An unnamed app has a random runtime ID. Its database is the stable namespace.
+        await _prepare_credentials(
+            app,
+            deployment_id=(self.id or "") if self._explicit_id or self.name else "",
+            explicit_id=bool(self._explicit_id),
+            create=create_credentials,
+        )
+
     def _get_service_account_verifier(self) -> Optional[Any]:
         """Get (lazily creating) the verifier for service account tokens.
 
@@ -2686,7 +2962,8 @@ class AgentOS:
 
             self._service_account_verifier = ServiceAccountVerifier(
                 db=self._service_account_db,
-                cache_ttl_seconds=self.settings.service_account_cache_ttl_seconds,
+                # Public deployments must see revocation on every replica before admitting a private run.
+                cache_ttl_seconds=0 if self.public is not None else self.settings.service_account_cache_ttl_seconds,
             )
         return self._service_account_verifier
 
@@ -2857,7 +3134,10 @@ class AgentOS:
         # (e.g. A2A) stay behind AuthMiddleware, so enabling authentication protects them
         # too. Passing excluded_route_paths replaces the middleware defaults, so custom,
         # interface, and MCP exclusions are merged with the defaults here.
-        excluded_route_paths: Optional[List[str]] = None
+        public_paths = ["/", "/health", "/info"]
+        # The docs paths stay public unless the caller passed docs_enabled=False.
+        if self._docs_enabled is not False:
+            public_paths += ["/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"]
         interface_prefixes: List[str] = []
         if self.interfaces:
             interface_prefixes = [
@@ -2894,24 +3174,9 @@ class AgentOS:
 
             server_card_paths = [MCP_SERVER_CARD_PATH]
         excluded_routes = (self.authorization_config.excluded_route_paths or []) if self.authorization_config else []
-        if excluded_routes or interface_prefixes or mcp_auth_paths or server_card_paths:
-            excluded_route_paths = (
-                [
-                    "/",
-                    "/health",
-                    "/info",
-                    "/docs",
-                    "/redoc",
-                    "/openapi.json",
-                    "/docs/oauth2-redirect",
-                ]
-                + excluded_routes
-                + interface_prefixes
-                + mcp_auth_paths
-                + server_card_paths
-            )
-
-        middleware_kwargs["excluded_route_paths"] = excluded_route_paths
+        middleware_kwargs["excluded_route_paths"] = (
+            public_paths + excluded_routes + interface_prefixes + mcp_auth_paths + server_card_paths
+        )
 
         class _AppAuthMiddleware(AuthMiddleware):
             @staticmethod
@@ -2922,6 +3187,23 @@ class AgentOS:
                 self.scope_mappings = self.service_account_scope_mappings = self._route_scope_mappings(scope_mappings)
 
         fastapi_app.add_middleware(_AppAuthMiddleware, **middleware_kwargs)
+
+    def _component_scopes(self) -> Iterator[str]:
+        """Named grants for registered components, including remote and factory-backed routes."""
+        for kind in ("agents", "teams", "workflows"):
+            for source in (self, self.registry):
+                for component in getattr(source, kind, None) or ():
+                    component_id = getattr(component, "id", None)
+                    # A wildcard grants the entire resource type. Colons delimit scope segments.
+                    if (
+                        not isinstance(component_id, str)
+                        or not component_id
+                        or "*" in component_id
+                        or ":" in component_id
+                    ):
+                        continue
+                    yield f"{kind}:{component_id}:read"
+                    yield f"{kind}:{component_id}:run"
 
     def _admin_api_routers(self) -> List[Any]:
         """The admin-API routers to mount, so there is never a manual ``include_router``.
