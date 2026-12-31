@@ -96,6 +96,7 @@ def test_explicit_http_fetcher_matches_exact_addresses(kb, site):
 
 def test_parallel_default_fallback_rejects_sign_in_pages(kb, site, vector_db):
     import httpx
+
     from agno.knowledge.fetcher.base import FetchedPage
     from agno.knowledge.fetcher.parallel import ParallelPageFetcher
 
