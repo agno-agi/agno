@@ -867,7 +867,7 @@ def attach_routes(router: APIRouter, knowledge_instances: List[Union[Knowledge, 
             if page_id(knowledge, source_url, existing.user_id) != content_id:
                 raise HTTPException(status_code=404, detail="Page not found in this knowledge base")
             try:
-                fetch_url = refresh_url(existing, custom_fetcher=knowledge.fetcher is not None)
+                fetch_url = refresh_url(existing, fetcher=knowledge.fetcher)
                 # Reject a stale source before acknowledging background work.
                 _validate(fetch_url, knowledge.allowed_hosts)
             except ValueError as exc:

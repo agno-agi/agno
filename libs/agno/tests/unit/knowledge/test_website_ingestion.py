@@ -46,6 +46,11 @@ def site(monkeypatch):
     async def fetch(url, **kwargs):
         return url, data[url].encode()
 
+    async def http_fetch(url, max_bytes):
+        final, body = await fetch(url)
+        return final, body, "text/html"
+
+    monkeypatch.setattr("agno.knowledge.reader.utils.public_fetch._fetch", http_fetch)
     monkeypatch.setattr("agno.knowledge.reader._website_ingest.afetch_public_page", fetch)
     return data
 
@@ -626,7 +631,8 @@ def test_refresh_preserves_edited_name(kb, site):
 
 
 @pytest.mark.parametrize("extractor", ["parallel", "httpx"])
-def test_agentos_cannot_replace_custom_extraction_with_raw_html(kb, site, vector_db, extractor):
+@pytest.mark.parametrize("collection_default", [True, False])
+def test_agentos_cannot_replace_custom_extraction_with_raw_html(kb, site, vector_db, extractor, collection_default):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
@@ -634,6 +640,10 @@ def test_agentos_cannot_replace_custom_extraction_with_raw_html(kb, site, vector
     from agno.os.routers.knowledge import get_knowledge_router
 
     url = SITE + "/app"
+    if collection_default:
+        from agno.knowledge.fetcher.httpx import HttpxPageFetcher
+
+        kb.fetcher = HttpxPageFetcher()
     site[url] = "<main>Enable JavaScript to view this page.</main>"
     page = FetchedPage(url, "Full rendered instructions", extractor=extractor)
     fetcher = SimpleNamespace(afetch_many=AsyncMock(return_value=[page]))
@@ -644,6 +654,7 @@ def test_agentos_cannot_replace_custom_extraction_with_raw_html(kb, site, vector
     response = TestClient(app).post(f"/knowledge/content/{row.id}/refresh")
     assert response.status_code == 400
     assert "page_fetcher" in response.json()["detail"]
+    assert "page_fetcher" in kb.refresh().failed[url]
     assert url in kb.ingest(url=url, max_pages=1).failed
     assert kb.ingest(url=url, max_pages=1, page_fetcher=fetcher).skipped == [url]
     assert len(vector_db.writes) == 1
@@ -948,3 +959,89 @@ async def test_discover_select_and_refresh_owned_pages(kb, site, vector_db):
         kb.ingest(urls=[p.url for p in pages], max_pages=1)
     with pytest.raises(ValueError):
         kb.ingest(url=SITE, urls=[])
+
+
+@pytest.mark.asyncio
+async def test_concurrent_json_inserts_keep_all_catalog_rows(tmp_path, vector_db):
+    from agno.db.json import JsonDb
+
+    kb = Knowledge(db=JsonDb(db_path=str(tmp_path)), vector_db=vector_db)
+    names = {f"doc-{i}" for i in range(10)}
+    await asyncio.gather(*(kb.ainsert(name=name, text_content=name) for name in names))
+    rows, _ = await kb.aget_content()
+    assert {row.name for row in rows} == names
+
+
+def test_toolkit_hosts_are_normalized_before_checking_collection(kb, site):
+    kb.allowed_hosts = ["docs.example.com"]
+    url = SITE + "/teams/overview.md"
+    tools = KnowledgeManagementTools(knowledge=kb, intelligent=True, allowed_hosts=["Docs.Example.com"])
+    result = tools.ingest_url(RunContext(run_id="r", session_id="s"), url, max_pages=1)
+    assert json.loads(result)["indexed"] == [url]
+    with pytest.raises(TypeError, match="list of hostnames"):
+        kb.ingest(urls=[url], allowed_hosts="docs.example.com")
+    with pytest.raises(ValueError, match="Cannot expand"):
+        kb.ingest(urls=[url], allowed_hosts=["other.example.com"])
+
+
+def test_selection_reuses_rendered_row_and_citation(kb, site, vector_db):
+    url = SITE + "/teams/overview"
+    site[url] = "<main>Old version</main>"
+    assert kb.ingest(urls=[url]).indexed == [url]
+    page = next(p for p in kb.discover(url=SITE) if p.url == url + ".md")
+    assert page.indexed
+    with patch("agno.knowledge.reader._website_ingest._discover", side_effect=AssertionError):
+        assert kb.ingest(urls=[page.url]).updated == [url]
+    assert kb.get_status().content_count == 1
+    assert vector_db.upserted_documents[-1].meta_data["url"] == url
+    assert kb.refresh().skipped == [url]
+    # An independent Markdown request by another owner has no such pairing.
+    assert kb.ingest(urls=[page.url], user_id="alice").indexed == [page.url]
+
+
+@pytest.mark.parametrize("http_fetcher", [False, True])
+def test_discovered_markdown_can_fall_back_to_rendered_page(kb, site, http_fetcher):
+    import httpx
+
+    from agno.knowledge.fetcher.httpx import HttpxPageFetcher
+
+    url = SITE + "/teams/overview"
+    site[SITE + "/llms.txt"] = "- [Overview](/llms.mdx/teams/overview)"
+    site[url] = "<main>Useful instructions</main>"
+    kb.fetcher = HttpxPageFetcher() if http_fetcher else None
+    page = next(p for p in kb.discover(url=SITE) if p.url == url + ".md")
+
+    async def fetch(target, *args, **kwargs):
+        if target == page.url:
+            httpx.Response(404, request=httpx.Request("GET", target)).raise_for_status()
+        body = site[target].encode()
+        return (target, body, "text/html") if http_fetcher else (target, body)
+
+    with (
+        patch("agno.knowledge.reader._website_ingest.afetch_public_page", fetch),
+        patch("agno.knowledge.reader.utils.public_fetch._fetch", fetch),
+    ):
+        assert kb.ingest(urls=[page.url]).indexed == [url]
+        assert kb.refresh().skipped == [url]
+    assert kb.get_content()[0][0].metadata["_agno"]["fetch_url"] == url
+
+
+def test_refresh_preserves_other_provider_batches_on_timeout(kb, site):
+    from agno.knowledge.fetcher.base import FetchedPage
+
+    urls = [f"{SITE}/guide/{i}" for i in range(25)]
+
+    async def fetch(batch, **kwargs):
+        if slow and urls[0] in batch:
+            raise asyncio.TimeoutError
+        return [FetchedPage(url, "Guide") for url in batch]
+
+    slow = False
+    kb.fetcher = SimpleNamespace(afetch_many=fetch)
+    assert kb.ingest(urls=urls).indexed == urls
+    slow = True
+    report = kb.refresh()
+    assert report.failed[urls[0]] == "timeout"
+    assert report.skipped
+    assert set(report.skipped) | set(report.failed) == set(urls)
+    assert kb.get_status().failed_count == len(report.failed)

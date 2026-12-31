@@ -615,3 +615,27 @@ def test_missing_pypdf_names_the_extra(monkeypatch):
     assert not page.ok
     assert page.error == "pdf support requires the `agno[pdf]` extra (pypdf)"
     assert page.attempts == [{"extractor": "httpx", "outcome": page.error}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("parallel", [False, True])
+async def test_website_extraction_preserves_pdf_and_charset(monkeypatch, parallel):
+    from agno.knowledge.ingestion import Candidate
+    from agno.knowledge.reader._website_ingest import _extract
+    from agno.knowledge.reader.utils import public_fetch
+
+    urls = ["https://example.com/doc.pdf", "https://example.com/guide"]
+
+    async def download(url, max_bytes):
+        if url == urls[0]:
+            return url, _build_pdf(PDF_TEXT), "application/pdf"
+        return url, b"<main>Caf\xe9</main>", "text/html; charset=iso-8859-1"
+
+    monkeypatch.setattr(public_fetch, "_fetch", download)
+    fetcher = (
+        ParallelPageFetcher(backend=StubBackend([lambda _: []], fetch_batch_limit=2))
+        if parallel
+        else HttpxPageFetcher()
+    )
+    pages = await _extract([Candidate(url) for url in urls], page_fetcher=fetcher)
+    assert [page.content for page in pages] == [PDF_TEXT, "Café"]

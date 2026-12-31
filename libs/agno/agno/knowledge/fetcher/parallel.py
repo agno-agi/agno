@@ -106,6 +106,8 @@ class ParallelPageFetcher:
         urls: List[str],
         allowed_hosts: Optional[List[str]],
         fallback: Callable[[List[str]], Awaitable[List[FetchedPage]]],
+        *,
+        timeout: Optional[float] = None,
     ) -> List[FetchedPage]:
         if self.backend is None:
             return await fallback(urls)
@@ -133,7 +135,8 @@ class ParallelPageFetcher:
                     if state["tripped"]:
                         break
                     try:
-                        pages = await self.backend.afetch_many(batch, max_chars=self.max_chars)  # type: ignore[union-attr]
+                        request = self.backend.afetch_many(batch, max_chars=self.max_chars)  # type: ignore[union-attr]
+                        pages = await asyncio.wait_for(request, timeout=timeout)
                         state["consecutive_rate_limits"] = 0
                         return self._batch_results(batch, pages, attempts)
                     except RateLimited as e:

@@ -179,6 +179,7 @@ async def _ingest(
     page_fetcher: Optional[PageFetcher],
     on_progress: Optional[Callable[[str], None]],
     sync: bool = False,
+    refreshing: bool = False,
 ) -> IngestionReport:
     if knowledge.page_store is not None:
         raise ValueError("Managed pages must be changed through sync_pages or DocsKnowledge.refresh")
@@ -198,11 +199,15 @@ async def _ingest(
             raise ValueError("Provide a non-empty list of URLs within max_pages")
         if instructions or model is not None:
             raise ValueError("Explicit URLs do not use a selection model or instructions")
+    from agno.knowledge.reader.utils.url_validation import validate_allowed_hosts
+
+    allowed_hosts = validate_allowed_hosts(allowed_hosts)
     if knowledge.allowed_hosts is not None:
         if allowed_hosts is not None and not set(allowed_hosts).issubset(knowledge.allowed_hosts):
             raise ValueError("Cannot expand the collection's allowed_hosts")
         if allowed_hosts is None:
             allowed_hosts = knowledge.allowed_hosts
+    override = page_fetcher is not None
     if page_fetcher is None:
         page_fetcher = knowledge.fetcher
 
@@ -225,10 +230,12 @@ async def _ingest(
     async with page_embedder(knowledge, sync=sync) as embeddings:
         if urls is not None:
             from agno.knowledge.reader._website_ingest import _candidate, _validate
-            from agno.knowledge.reader.utils.url_validation import validate_allowed_hosts
 
-            hosts = validate_allowed_hosts(allowed_hosts)
-            selected = [_candidate(_validate(item, hosts)) for item in urls]
+            selected = []
+            for item in urls:
+                target = _validate(item, allowed_hosts)
+                known = None if refreshing else knowledge._discovered_pages.get((user_id, target))
+                selected.append(copy(known) if known else _candidate(target))
             report.selection = "explicit"
             report.sources = list(dict.fromkeys(urls))
             report.discovered = len(report.sources)
@@ -277,7 +284,7 @@ async def _ingest(
                     status = await store_page(
                         knowledge,
                         source=page,
-                        custom_fetcher=page_fetcher is not None,
+                        fetcher_override=override,
                         title=title,
                         text=result.content,
                         extractor=result.extractor,
@@ -306,7 +313,7 @@ async def _ingest(
                     source=page,
                     error=error,
                     user_id=user_id,
-                    custom_fetcher=page_fetcher is not None,
+                    fetcher_override=override,
                 )
             except Exception:
                 report.warnings.append(f"Could not save failure status for {page.url}")
@@ -352,8 +359,17 @@ async def _discover_pages(
     discovery = await _discover(url, knowledge.allowed_hosts)
     ranked = await asyncio.to_thread(_rank, discovery.pages, query, url)
     results = []
+    recent = knowledge._discovered_pages
+    # Keep the advertised pair before resolve_page applies any stored aliases.
+    # Explicit ingestion can then reuse discovery without crawling the index again.
     for page in ranked[:limit]:
         target = page.fetch_url or page.url
+        key = (user_id, target)
+        recent.pop(key, None)
+        if page.fallback_url:
+            if len(recent) >= 1000:
+                recent.pop(next(iter(recent)), None)
+            recent[key] = copy(page)
         indexed = False
         if knowledge.db is not None:
             await resolve_page(knowledge, page, user_id)
@@ -400,7 +416,7 @@ async def _refresh(
     for ident in ids:
         row = rows[ident]
         try:
-            target = refresh_url(row, custom_fetcher=knowledge.fetcher is not None)
+            target = refresh_url(row, fetcher=knowledge.fetcher)
             urls.append(_validate(target, hosts))
         except (PageStorageError, ValueError) as exc:
             report.failed[get_agno_metadata(row.metadata, "source_url") or ident] = str(exc)
@@ -417,6 +433,7 @@ async def _refresh(
             page_fetcher=None,
             on_progress=on_progress,
             sync=sync,
+            refreshing=True,
         )
         report.discovered += part.discovered
         report.seconds += part.seconds

@@ -35,7 +35,7 @@ from agno.exceptions import EmbeddingError
 from agno.filters import EQ, FilterExpr
 from agno.knowledge.content import Content, ContentAuth, ContentStatus, FileData
 from agno.knowledge.document import Document
-from agno.knowledge.ingestion import DiscoveredPage, IngestionReport, KnowledgeStatus
+from agno.knowledge.ingestion import Candidate, DiscoveredPage, IngestionReport, KnowledgeStatus
 from agno.knowledge.page import (
     GrepResult,
     PageContext,
@@ -176,6 +176,7 @@ class Knowledge(RemoteKnowledge):
 
         from agno.knowledge.reader.utils.url_validation import validate_allowed_hosts
 
+        self._discovered_pages: Dict[Tuple[Optional[str], str], Candidate] = {}
         self.fetcher = fetcher
         self.allowed_hosts = validate_allowed_hosts(allowed_hosts)
         self.name = name
@@ -853,7 +854,11 @@ class Knowledge(RemoteKnowledge):
             raise ValueError(f"Use await knowledge.{async_method}() with in-memory SQLite inside an event loop")
 
     async def _catalog_io(self, method: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
-        if self._thread_local_catalog():
+        from agno.db.json import JsonDb
+
+        # JsonDb updates a whole file per upsert. Keep calls on the same loop
+        # serialized so concurrent inserts cannot replace each other's rows.
+        if self._thread_local_catalog() or isinstance(self.content_db, JsonDb):
             return method(*args, **kwargs)
         return await asyncio.to_thread(method, *args, **kwargs)
 
