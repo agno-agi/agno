@@ -149,10 +149,16 @@ class QueuedJob:
 
 
 def job_is_editable(job: Dict[str, Any]) -> bool:
-    """True while a run ticket's input can still be replaced: queued, never claimed, never continued."""
+    """True while a run ticket's input can still be replaced: queued, never claimed, never continued.
+
+    Not once the ticket was sent to a run as a steer: that run holds the input it had then, and the
+    worker settles the ticket as delivered when the run took it in, whatever the ticket says by then.
+    """
+    payload = job.get("payload") or {}
     return (
         job.get("job_type", "run") == "run"
         and job.get("status") == "queued"
         and not job.get("attempt")
-        and not (job.get("payload") or {}).get("continue")
+        and not payload.get("continue")
+        and STEERED_INTO_PAYLOAD_KEY not in payload
     )

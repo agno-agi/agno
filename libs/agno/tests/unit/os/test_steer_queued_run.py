@@ -115,6 +115,11 @@ class _Queue:
         params = {"session_id": session_id} if session_id else {}
         return await self.client.post(f"/{route}/component-1/runs/{run_id}/steer", data=data, params=params)
 
+    async def edit(self, run_id: str, message: str) -> httpx.Response:
+        route = "teams" if self.component_type == "team" else "agents"
+        data = {"message": message, "session_id": SESSION_ID}
+        return await self.client.post(f"/{route}/component-1/runs/{run_id}/edit", data=data)
+
     async def ticket(self, run_id: str) -> Dict[str, Any]:
         ticket = await self.store.get_job(run_id)
         assert ticket is not None
@@ -939,3 +944,77 @@ async def test_a_queued_run_needs_a_queue(manager):
 
     assert response.status_code == 409
     assert "no queue" in response.json()["detail"]
+
+
+# -- Editing a queued run that is sent as a steer -------------------------------
+
+EDITED = "check the metrics instead"
+
+
+@pytest.mark.parametrize("component_type", ["agent", "team"])
+@pytest.mark.asyncio
+async def test_a_queued_run_sent_as_a_steer_can_no_longer_be_edited(component_type: str, manager):
+    # The running run holds the text as a steer. An edit accepted now would be skipped as delivered
+    # when the run takes the earlier text in.
+    queue = _Queue(component_type)
+    await _held(queue)
+    assert (await queue.steer(queued_run_id=QUEUED)).status_code == 202
+
+    response = await queue.edit(QUEUED, EDITED)
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == f"Run {QUEUED} was sent to run {RUNNING} as a steer and can no longer be edited"
+    assert (await queue.ticket(QUEUED))["payload"]["input"] == MESSAGE
+    assert (await queue.run(QUEUED)).input.input_content == MESSAGE
+    assert [(s.id, s.content) for s in manager.get_pending_steers(RUNNING)] == [(QUEUED, MESSAGE)]
+
+
+@pytest.mark.asyncio
+async def test_a_queued_run_can_be_edited_before_it_is_sent_as_a_steer(manager):
+    queue = _Queue()
+    await _held(queue)
+
+    assert (await queue.edit(QUEUED, EDITED)).status_code == 200
+    assert (await queue.steer(queued_run_id=QUEUED)).status_code == 202
+
+    assert [(s.id, s.content) for s in manager.get_pending_steers(RUNNING)] == [(QUEUED, EDITED)]
+
+
+@pytest.mark.asyncio
+async def test_a_queued_run_edited_while_it_is_sent_is_held_as_edited(manager, monkeypatch):
+    # The edit lands after the handler read the ticket and before it records the hand-over: it was
+    # accepted, so its text is the one the running run is sent.
+    queue = _Queue()
+    await _held(queue)
+    record = queue.store.steer_job
+
+    async def _edited_first(job_id: str, steered_into: Dict[str, Any]) -> bool:
+        assert (await queue.edit(job_id, EDITED)).status_code == 200
+        return await record(job_id, steered_into)
+
+    monkeypatch.setattr(queue.store, "steer_job", _edited_first)
+
+    response = await queue.steer(queued_run_id=QUEUED)
+
+    assert response.status_code == 202
+    assert (await queue.ticket(QUEUED))["payload"]["input"] == EDITED
+    assert [(s.id, s.content) for s in manager.get_pending_steers(RUNNING)] == [(QUEUED, EDITED)]
+
+
+@pytest.mark.asyncio
+async def test_a_queued_run_edited_to_no_text_while_it_is_sent_is_not_held(manager, monkeypatch):
+    queue = _Queue()
+    await _held(queue)
+    record = queue.store.steer_job
+
+    async def _edited_first(job_id: str, steered_into: Dict[str, Any]) -> bool:
+        assert await queue.store.edit_job(job_id, {"not": "text"}) is not None
+        return await record(job_id, steered_into)
+
+    monkeypatch.setattr(queue.store, "steer_job", _edited_first)
+
+    response = await queue.steer(queued_run_id=QUEUED)
+
+    # Nothing is held, so the queued run executes with its edited input when its turn comes.
+    assert response.status_code == 422
+    assert manager.get_pending_steers(RUNNING) == []

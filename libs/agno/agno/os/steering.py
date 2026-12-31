@@ -219,15 +219,21 @@ async def _aqueued_input(
             detail=f"Run {queued_run_id} does not wait behind run {run_id}, so it cannot be sent to it as a steer",
         )
 
-    # A steer carries text. A queued run that carries more keeps it by running as its own run.
-    input = payload.get("input")
-    if not isinstance(input, str) or not input.strip():
-        raise HTTPException(status_code=422, detail="Only a queued run with a text input can be sent as a steer")
+    input = _text_input(payload)
     if payload.get("kwargs") or payload.get("company_task_id") or QueueWorker._requested_from(queued) is not None:
         raise HTTPException(
             status_code=422,
             detail="This queued run carries settings a steer cannot carry. It runs as its own run.",
         )
+    return input
+
+
+def _text_input(payload: Dict[str, Any]) -> str:
+    """The input of a queued run as a steer can carry it. Raises the HTTP error for any other input."""
+    # A steer carries text. A queued run that carries more keeps it by running as its own run.
+    input = payload.get("input")
+    if not isinstance(input, str) or not input.strip():
+        raise HTTPException(status_code=422, detail="Only a queued run with a text input can be sent as a steer")
     return input
 
 
@@ -250,7 +256,11 @@ async def _aleft_the_queue(request: Request, run_id: str, queued_run_id: str) ->
     input must not be held as a steer any more: the claim decides from what is held then whether
     the run executes, and a cancel withdraws what is held then. None when the ticket cannot be read.
     """
-    ticket = await _aread_ticket(request, queued_run_id)
+    return _left_the_queue(await _aread_ticket(request, queued_run_id), run_id, queued_run_id)
+
+
+def _left_the_queue(ticket: Optional[Dict[str, Any]], run_id: str, queued_run_id: str) -> Optional[HTTPException]:
+    """``_aleft_the_queue`` for a ticket that was read already."""
     if ticket is None:
         return None
     if ticket.get("status") == "cancelled":
@@ -432,10 +442,16 @@ async def asteer_component_run(
             if ticket is not None and steered_elsewhere(ticket.get("payload"), {"run_id": run_id}):
                 raise _queued_run_sent_elsewhere(queued_run_id, ticket.get("payload") or {})
             raise _queued_run_started(queued_run_id)
-        left = await _aleft_the_queue(request, run_id, queued_run_id)
+        recorded_on = await _aread_ticket(request, queued_run_id)
+        left = _left_the_queue(recorded_on, run_id, queued_run_id)
         if left is not None:
             # Cancelled or claimed since the record: nothing is held, so the run is not stopped for it either.
             raise left
+        if recorded_on is not None:
+            # A ticket with the record is not edited any more (see job_is_editable), so its input is
+            # settled now. An edit accepted between the read above and the record changed it: the
+            # text that is held is the one the ticket holds, not the one read before.
+            input = _text_input(recorded_on.get("payload") or {})
         named["steer_id"] = queued_run_id
     elif steer_id is not None:
         # The steer of a queued run is held under that run's id, and the worker tells by the id

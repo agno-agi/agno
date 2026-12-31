@@ -1137,6 +1137,18 @@ class TestSteerJobParity:
         assert (await steer_store.get_job("r1"))["payload"]["steered_into"] == STEERED_INTO
 
     @pytest.mark.asyncio
+    async def test_a_ticket_sent_as_a_steer_is_no_longer_edited(self, steer_store):
+        # The run it was sent to holds the input it had: an edit would be skipped as delivered.
+        await steer_store.enqueue_job(make_job("r1"))
+        assert (await steer_store.edit_job("r1", "edited before"))["payload"]["input"] == "edited before"
+        await steer_store.steer_job("r1", STEERED_INTO)
+
+        assert await steer_store.edit_job("r1", "edited after") is None
+
+        job = await steer_store.get_job("r1")
+        assert (job["payload"]["input"], job["payload"]["steered_into"]) == ("edited before", STEERED_INTO)
+
+    @pytest.mark.asyncio
     async def test_a_claimed_ticket_is_not_recorded(self, steer_store):
         await steer_store.enqueue_job(make_job("r1"))
         await steer_store.claim_job("w1")

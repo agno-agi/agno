@@ -1863,7 +1863,8 @@ class QueueWorker:
         """Replace the input of a run no worker has claimed: run row first, ticket second.
 
         Returns the updated ticket, or None when the run can no longer be
-        edited. The ticket's compare-and-set decides the edit: when a claim
+        edited: it was claimed, or sent to a run as a steer, which holds the
+        input it had then. The ticket's compare-and-set decides the edit: when a claim
         wins it, the run executes its original input and its own saves put
         that input back on the row. Raises NotImplementedError for a
         sandboxed agent."""
@@ -4616,8 +4617,8 @@ async def aedit_queued_run(
     """Edit a queued run for the run routes, or raise the HTTP error that says why not.
 
     404 for a run with no ticket the caller can see, 409 once the run has
-    started or settled, 501 when the queue store cannot edit a ticket or the
-    agent runs in a sandbox."""
+    started or settled or was sent to a run as a steer, 501 when the queue
+    store cannot edit a ticket or the agent runs in a sandbox."""
     from fastapi import HTTPException
 
     if user_scoped and not session_id:
@@ -4640,6 +4641,20 @@ async def aedit_queued_run(
     except NotImplementedError as e:
         raise HTTPException(status_code=501, detail=str(e))
     if edited is None:
+        from agno.db.schemas.jobs import STEERED_INTO_PAYLOAD_KEY
+
+        try:
+            refused = await queue_worker.store.get_job(run_id)
+        except Exception:
+            refused = None
+        steered_into = ((refused or {}).get("payload") or {}).get(STEERED_INTO_PAYLOAD_KEY)
+        if (refused or {}).get("status") == "queued" and isinstance(steered_into, dict):
+            # The run it was sent to holds the input it had then: see job_is_editable.
+            target = steered_into.get("run_id")
+            raise HTTPException(
+                status_code=409,
+                detail=f"Run {run_id} was sent to run {target} as a steer and can no longer be edited",
+            )
         raise HTTPException(status_code=409, detail="Run is no longer waiting in the queue and cannot be edited")
     return {"run_id": run_id, "session_id": edited["session_id"], "status": "PENDING"}
 

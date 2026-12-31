@@ -1259,7 +1259,7 @@ def get_agent_router(
             200: {"description": "Queued run updated"},
             400: {"description": "Invalid input", "model": BadRequestResponse},
             404: {"description": "Queued run not found", "model": NotFoundResponse},
-            409: {"description": "Run has already started or settled"},
+            409: {"description": "Run has already started or settled, or was sent to a run as a steer"},
             501: {"description": "The queue store cannot edit a queued run"},
         },
         dependencies=[Depends(require_resource_access("agents", "run", "agent_id"))],
