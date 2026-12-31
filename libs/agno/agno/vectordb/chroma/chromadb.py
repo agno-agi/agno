@@ -398,6 +398,17 @@ class ChromaDb(VectorDb):
             user_id (Optional[str]): Owner to route the write to. ``None`` writes to the
                 base collection, the shared bucket scoped searches also read.
         """
+        for document in documents:
+            document.embed(embedder=self.embedder)
+        self._insert_preembedded(content_hash, documents, filters, user_id=user_id)
+
+    def _insert_preembedded(
+        self,
+        content_hash: str,
+        documents: List[Document],
+        filters: Optional[Dict[str, Any]],
+        user_id: Optional[str] = None,
+    ) -> None:
         log_info(f"Inserting {len(documents)} documents")
         ids: List = []
         docs: List = []
@@ -408,7 +419,6 @@ class ChromaDb(VectorDb):
 
         id_counts: Dict[str, int] = {}
         for document in documents:
-            document.embed(embedder=self.embedder)
             cleaned_content = document.content.replace("\x00", "\ufffd")
             # Include content_hash in ID to ensure uniqueness across different content hashes
             base_id = document.id or md5(cleaned_content.encode()).hexdigest()
