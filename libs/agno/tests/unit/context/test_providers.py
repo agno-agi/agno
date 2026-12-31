@@ -7,15 +7,20 @@ The full end-to-end behaviour is covered by the cookbooks.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 
 import pytest
 from sqlalchemy import create_engine
 
+from agno import __version__ as AGNO_VERSION
+from agno.context.calendar import GoogleCalendarContextProvider
 from agno.context.database import DatabaseContextProvider
 from agno.context.fs import FilesystemContextProvider
-from agno.context.gdrive import GDriveContextProvider
+from agno.context.gdrive import GoogleDriveContextProvider
+from agno.context.gmail import GmailContextProvider
+from agno.context.google import validate_google_credentials
 from agno.context.mcp import MCPContextProvider
 from agno.context.mode import ContextMode
 from agno.context.slack import SlackContextProvider
@@ -124,6 +129,64 @@ def test_workspace_context_excludes_agent_scratch_and_plural_venvs(tmp_path: Pat
     result = json.loads(workspace.search_content("marker", limit=10))
     assert result["matches_found"] == 1
     assert result["files"][0]["file"] == "src/app.py"
+
+
+def test_workspace_context_refuses_excluded_paths_by_name(tmp_path: Path):
+    (tmp_path / ".env").write_text("OPENAI_API_KEY=sk-live-secret\n")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "app.py").write_text("# app")
+
+    p = WorkspaceContextProvider(root=tmp_path, mode=ContextMode.tools)
+    workspace = p.get_tools()[0]
+    out = workspace.read_file(".env")
+    assert out == "Error: path is excluded from this workspace: .env"
+    assert "sk-live-secret" not in out
+    assert ".env" not in [e["path"] for e in json.loads(workspace.list_files())["files"]]
+    assert "# app" in workspace.read_file("src/app.py")
+
+
+def test_workspace_context_allow_paths_passes_through(tmp_path: Path):
+    (tmp_path / ".env").write_text("OPENAI_API_KEY=sk-live-secret\n")
+    (tmp_path / ".env.example").write_text("OPENAI_API_KEY=\n")
+
+    p = WorkspaceContextProvider(root=tmp_path, mode=ContextMode.tools, allow_paths=[".env.example"])
+    workspace = p.get_tools()[0]
+    assert "OPENAI_API_KEY=" in workspace.read_file(".env.example")
+    assert workspace.read_file(".env") == "Error: path is excluded from this workspace: .env"
+
+
+def test_workspace_context_instructions_describe_excludes_as_access_boundary(tmp_path: Path):
+    tools_mode = WorkspaceContextProvider(root=tmp_path, mode=ContextMode.tools)
+    default_mode = WorkspaceContextProvider(root=tmp_path)
+    assert "cannot be read by name" in tools_mode.instructions()
+    assert "cannot be read by name" in default_mode.instructions()
+    assert "cannot be read by name" in default_mode._build_agent().instructions
+
+
+def test_workspace_context_instructions_follow_exclusion_config(tmp_path: Path):
+    none = WorkspaceContextProvider(root=tmp_path, mode=ContextMode.tools, exclude_patterns=[])
+    assert "No paths are excluded." in none.instructions()
+    assert "cannot be read by name" not in none.instructions()
+    assert "No paths are excluded." in none._build_agent().instructions
+    assert "cannot be read by name" not in none._build_agent().instructions
+    custom = WorkspaceContextProvider(root=tmp_path, exclude_patterns=["secrets.*"])
+    assert "configured exclude patterns" in custom.instructions()
+    assert "cannot be read by name" in custom.instructions()
+    assert "configured exclude patterns" in custom._build_agent().instructions
+
+
+def test_workspace_context_rejects_exclude_pattern_with_separator(tmp_path: Path):
+    with pytest.raises(ValueError, match="path separator"):
+        WorkspaceContextProvider(root=tmp_path, exclude_patterns=["dist/"])
+
+
+def test_workspace_context_validates_allow_paths_at_construction(tmp_path: Path):
+    with pytest.raises(TypeError, match="allow_paths"):
+        WorkspaceContextProvider(root=tmp_path, allow_paths=".env.example")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="allow_paths"):
+        WorkspaceContextProvider(root=tmp_path, allow_paths=["../outside"])
+    with pytest.raises(ValueError, match="names the workspace root"):
+        WorkspaceContextProvider(root=tmp_path, allow_paths=["."])
 
 
 # ---------------------------------------------------------------------------
@@ -236,7 +299,10 @@ def test_parallel_mcp_backend_builds_mcp_tools_with_bearer_header():
     mcp_tools = tools[0]
     params = mcp_tools.server_params
     assert params.url == "https://search.parallel.ai/mcp"
-    assert params.headers == {"Authorization": "Bearer secret"}
+    assert params.headers == {
+        "User-Agent": f"agno/{AGNO_VERSION}",
+        "Authorization": "Bearer secret",
+    }
     assert mcp_tools.include_tools == ["web_search", "web_fetch"]
     assert mcp_tools.timeout_seconds == 60
 
@@ -245,7 +311,9 @@ def test_parallel_mcp_backend_keyless_has_no_auth_header(monkeypatch):
     monkeypatch.delenv("PARALLEL_API_KEY", raising=False)
     b = ParallelMCPBackend()
     tools = b.get_tools()
-    assert tools[0].server_params.headers is None
+    headers = tools[0].server_params.headers
+    assert headers == {"User-Agent": f"agno/{AGNO_VERSION}"}
+    assert "Authorization" not in headers
 
 
 def test_parallel_mcp_backend_custom_timeout_propagates():
@@ -382,6 +450,41 @@ def test_db_read_false_drops_query_tool():
     assert [t.name for t in p.get_tools()] == ["update_crm"]
 
 
+def test_db_write_tools_replace_default_toolset():
+    from agno.tools import tool
+    from agno.tools.sql import SQLTools
+
+    @tool(name="create_crm_record")
+    def _create_crm_record(payload: str) -> str:
+        return "ok"
+
+    engine = create_engine("sqlite:///:memory:")
+    p = DatabaseContextProvider(
+        id="crm",
+        sql_engine=engine,
+        readonly_engine=engine,
+        write_tools=[_create_crm_record],
+    )
+    agent = p._ensure_write_agent()
+    assert agent.tools is not None
+    assert len(agent.tools) == 1
+    assert agent.tools[0] is _create_crm_record
+    assert not any(isinstance(t, SQLTools) for t in agent.tools)
+
+
+def test_db_default_write_agent_keeps_sqltools():
+    from agno.tools.sql import SQLTools
+
+    engine = create_engine("sqlite:///:memory:")
+    p = DatabaseContextProvider(
+        id="crm",
+        sql_engine=engine,
+        readonly_engine=engine,
+    )
+    agent = p._ensure_write_agent()
+    assert any(isinstance(t, SQLTools) for t in agent.tools or [])
+
+
 # ---------------------------------------------------------------------------
 # Slack
 # ---------------------------------------------------------------------------
@@ -431,6 +534,30 @@ def test_slack_status_reports_configured():
     assert "token configured" in status.detail
 
 
+def test_slack_write_tools_replace_default_toolset():
+    from agno.tools import tool
+    from agno.tools.slack import SlackTools
+
+    @tool(name="post_release_note")
+    def _post_release_note(text: str) -> str:
+        return "ok"
+
+    p = SlackContextProvider(token="xoxb-x", write_tools=[_post_release_note])
+    agent = p._ensure_write_agent()
+    assert agent.tools is not None
+    assert len(agent.tools) == 1
+    assert agent.tools[0] is _post_release_note
+    assert not any(isinstance(t, SlackTools) for t in agent.tools)
+
+
+def test_slack_default_write_agent_keeps_slack_tools():
+    from agno.tools.slack import SlackTools
+
+    p = SlackContextProvider(token="xoxb-x")
+    agent = p._ensure_write_agent()
+    assert any(isinstance(t, SlackTools) for t in agent.tools or [])
+
+
 def test_slack_read_surfaces_are_split_by_mode():
     p = SlackContextProvider(token="xoxb-x")
     bot_tools = p._ensure_bot_read_tools()
@@ -441,6 +568,26 @@ def test_slack_read_surfaces_are_split_by_mode():
     assert "search_workspace" in assisted_tools.functions
     assert "get_channel_history" in assisted_tools.functions
     assert "get_thread" in assisted_tools.functions
+
+
+def test_slack_bot_token_without_user_token_excludes_search_messages():
+    """Without a user token, search_messages should not be registered."""
+    p = SlackContextProvider(token="xoxb-x")
+    bot_tools = p._ensure_bot_read_tools()
+    assisted_tools = p._ensure_assisted_read_tools()
+
+    assert "search_messages" not in bot_tools.functions
+    assert "search_messages" not in assisted_tools.functions
+
+
+def test_slack_user_token_enables_search_messages():
+    """With a user token, search_messages should be registered."""
+    p = SlackContextProvider(token="xoxb-x", user_token="xoxp-user")
+    bot_tools = p._ensure_bot_read_tools()
+    assisted_tools = p._ensure_assisted_read_tools()
+
+    assert "search_messages" in bot_tools.functions
+    assert "search_messages" in assisted_tools.functions
 
 
 def test_slack_read_instructions_override_both_read_agents(monkeypatch):
@@ -601,33 +748,260 @@ def test_slack_agent_mode_surface_is_query_only():
 # ---------------------------------------------------------------------------
 
 
-def test_gdrive_requires_service_account_path(monkeypatch):
+def test_gdrive_defaults_to_oauth_when_no_sa(monkeypatch):
+    """GDrive supports OAuth — status reports unauthenticated when no token."""
     monkeypatch.delenv("GOOGLE_SERVICE_ACCOUNT_FILE", raising=False)
-    with pytest.raises(ValueError, match="GOOGLE_SERVICE_ACCOUNT_FILE"):
-        GDriveContextProvider()
-
-
-def test_gdrive_status_reports_missing_sa_file(tmp_path):
-    missing = tmp_path / "no-such-sa.json"
-    p = GDriveContextProvider(service_account_path=str(missing))
+    p = GoogleDriveContextProvider()
     status = p.status()
     assert status.ok is False
-    assert "service account file not found" in status.detail
+    assert "not authenticated" in status.detail
 
 
-def test_gdrive_status_ok_when_sa_file_exists(tmp_path):
+def test_gdrive_status_fails_for_missing_sa_file(tmp_path):
+    """When SA path points to nonexistent file, status reports failure."""
+    missing = tmp_path / "missing.json"
+    p = GoogleDriveContextProvider(service_account_path=str(missing))
+    status = p.status()
+    assert status.ok is False
+    assert "not found" in status.detail
+
+
+def test_gdrive_status_fails_for_invalid_sa_json(tmp_path):
+    """When SA file is not valid JSON, status reports failure."""
+    bad_sa = tmp_path / "bad.json"
+    bad_sa.write_text("not valid json")
+    p = GoogleDriveContextProvider(service_account_path=str(bad_sa))
+    status = p.status()
+    assert status.ok is False
+    assert "invalid" in status.detail
+
+
+def test_gdrive_status_reports_service_account_email(tmp_path, monkeypatch):
+    """When SA file is valid, status includes the service account email."""
+    from unittest.mock import MagicMock
+
     sa = tmp_path / "sa.json"
     sa.write_text("{}")
-    p = GDriveContextProvider(service_account_path=str(sa))
-    assert p.status().ok is True
+
+    mock_creds = MagicMock()
+    mock_creds.service_account_email = "test@test-project.iam.gserviceaccount.com"
+
+    def mock_from_sa_file(path):
+        return mock_creds
+
+    import google.oauth2.service_account as sa_module
+
+    monkeypatch.setattr(sa_module.Credentials, "from_service_account_file", mock_from_sa_file)
+
+    p = GoogleDriveContextProvider(service_account_path=str(sa))
+    status = p.status()
+    assert status.ok is True
+    assert "service_account" in status.detail
+    assert "test@test-project.iam.gserviceaccount.com" in status.detail
 
 
-def test_gdrive_default_surface_is_single_query_tool(tmp_path):
-    sa = tmp_path / "sa.json"
-    sa.write_text("{}")
-    p = GDriveContextProvider(service_account_path=str(sa))
+def test_gdrive_default_surface_is_single_query_tool(monkeypatch):
+    monkeypatch.delenv("GOOGLE_SERVICE_ACCOUNT_FILE", raising=False)
+    p = GoogleDriveContextProvider()
     tools = p.get_tools()
     assert [t.name for t in tools] == ["query_gdrive"]
+
+
+# ---------------------------------------------------------------------------
+# Gmail
+# ---------------------------------------------------------------------------
+
+
+def test_gmail_requires_delegated_user_with_sa(tmp_path, monkeypatch):
+    """Gmail SA requires delegated_user because SAs have no inbox."""
+    monkeypatch.delenv("GOOGLE_DELEGATED_USER", raising=False)
+    sa = tmp_path / "sa.json"
+    sa.write_text("{}")
+    with pytest.raises(ValueError, match="delegated_user"):
+        GmailContextProvider(service_account_path=str(sa))
+
+
+def test_gmail_status_fails_for_missing_sa_file(tmp_path):
+    missing = tmp_path / "missing.json"
+    p = GmailContextProvider(service_account_path=str(missing), delegated_user="user@example.com")
+    status = p.status()
+    assert status.ok is False
+    assert "not found" in status.detail
+
+
+def test_gmail_status_reports_oauth_not_authenticated(monkeypatch):
+    monkeypatch.delenv("GOOGLE_SERVICE_ACCOUNT_FILE", raising=False)
+    p = GmailContextProvider(token_path="/nonexistent/token.json")
+    status = p.status()
+    assert status.ok is False
+    assert "not authenticated" in status.detail
+
+
+def test_gmail_default_surface_is_single_query_tool(monkeypatch):
+    monkeypatch.delenv("GOOGLE_SERVICE_ACCOUNT_FILE", raising=False)
+    p = GmailContextProvider()
+    tools = p.get_tools()
+    assert [t.name for t in tools] == ["query_gmail"]
+
+
+def test_gmail_write_enabled_adds_update_tool(monkeypatch):
+    monkeypatch.delenv("GOOGLE_SERVICE_ACCOUNT_FILE", raising=False)
+    p = GmailContextProvider(write=True)
+    tools = p.get_tools()
+    assert [t.name for t in tools] == ["query_gmail", "update_gmail"]
+
+
+def test_gmail_write_tools_replace_default_toolkit(monkeypatch):
+    from agno.tools import tool
+    from agno.tools.google.gmail import GmailTools
+
+    monkeypatch.delenv("GOOGLE_SERVICE_ACCOUNT_FILE", raising=False)
+
+    @tool(name="create_draft_only")
+    def _create_draft_only(subject: str) -> str:
+        return "ok"
+
+    p = GmailContextProvider(write=True, write_tools=[_create_draft_only])
+    agent = p._ensure_write_agent()
+    assert agent.tools is not None
+    assert len(agent.tools) == 1
+    assert agent.tools[0] is _create_draft_only
+    assert not any(isinstance(t, GmailTools) for t in agent.tools)
+
+
+def test_gmail_default_write_agent_keeps_gmail_toolkit(monkeypatch):
+    from agno.tools.google.gmail import GmailTools
+
+    monkeypatch.delenv("GOOGLE_SERVICE_ACCOUNT_FILE", raising=False)
+    p = GmailContextProvider(write=True)
+    agent = p._ensure_write_agent()
+    assert any(isinstance(t, GmailTools) for t in agent.tools or [])
+
+
+# ---------------------------------------------------------------------------
+# Calendar
+# ---------------------------------------------------------------------------
+
+
+def test_calendar_does_not_require_delegated_user(tmp_path, monkeypatch):
+    """Calendar SA can use its own calendar, unlike Gmail."""
+    from unittest.mock import MagicMock
+
+    sa = tmp_path / "sa.json"
+    sa.write_text("{}")
+
+    mock_creds = MagicMock()
+    mock_creds.service_account_email = "test@test-project.iam.gserviceaccount.com"
+
+    def mock_from_sa_file(path):
+        return mock_creds
+
+    import google.oauth2.service_account as sa_module
+
+    monkeypatch.setattr(sa_module.Credentials, "from_service_account_file", mock_from_sa_file)
+
+    p = GoogleCalendarContextProvider(service_account_path=str(sa))
+    status = p.status()
+    assert status.ok is True
+
+
+def test_calendar_status_fails_for_missing_sa_file(tmp_path):
+    missing = tmp_path / "missing.json"
+    p = GoogleCalendarContextProvider(service_account_path=str(missing))
+    status = p.status()
+    assert status.ok is False
+    assert "not found" in status.detail
+
+
+def test_calendar_status_reports_oauth_not_authenticated(monkeypatch):
+    monkeypatch.delenv("GOOGLE_SERVICE_ACCOUNT_FILE", raising=False)
+    p = GoogleCalendarContextProvider(token_path="/nonexistent/token.json")
+    status = p.status()
+    assert status.ok is False
+    assert "not authenticated" in status.detail
+
+
+def test_calendar_default_surface_is_single_query_tool(monkeypatch):
+    monkeypatch.delenv("GOOGLE_SERVICE_ACCOUNT_FILE", raising=False)
+    p = GoogleCalendarContextProvider()
+    tools = p.get_tools()
+    assert [t.name for t in tools] == ["query_calendar"]
+
+
+def test_calendar_write_enabled_adds_update_tool(monkeypatch):
+    monkeypatch.delenv("GOOGLE_SERVICE_ACCOUNT_FILE", raising=False)
+    p = GoogleCalendarContextProvider(write=True)
+    tools = p.get_tools()
+    assert [t.name for t in tools] == ["query_calendar", "update_calendar"]
+
+
+def test_calendar_write_toolkit_includes_find_available_slots(monkeypatch):
+    """Write agent needs find_available_slots to schedule meetings."""
+    monkeypatch.delenv("GOOGLE_SERVICE_ACCOUNT_FILE", raising=False)
+    p = GoogleCalendarContextProvider(write=True)
+    write_toolkit = p._build_write_toolkit()
+    assert "find_available_slots" in write_toolkit.functions
+
+
+# ---------------------------------------------------------------------------
+# validate_google_credentials helper
+# ---------------------------------------------------------------------------
+
+
+def test_validate_google_credentials_sa_file_not_found():
+    status = validate_google_credentials(
+        provider_id="test",
+        sa_path="/nonexistent/sa.json",
+        token_path=None,
+    )
+    assert status.ok is False
+    assert "not found" in status.detail
+
+
+def test_validate_google_credentials_sa_invalid_json(tmp_path):
+    bad = tmp_path / "bad.json"
+    bad.write_text("not json")
+    status = validate_google_credentials(
+        provider_id="test",
+        sa_path=str(bad),
+        token_path=None,
+    )
+    assert status.ok is False
+    assert "invalid" in status.detail
+
+
+def test_validate_google_credentials_oauth_not_authenticated():
+    status = validate_google_credentials(
+        provider_id="test",
+        sa_path=None,
+        token_path="/nonexistent/token.json",
+    )
+    assert status.ok is False
+    assert "not authenticated" in status.detail
+
+
+def test_validate_google_credentials_oauth_valid_token(tmp_path):
+    token = tmp_path / "token.json"
+    token.write_text(
+        json.dumps(
+            {
+                "token": "ya29.valid",
+                "refresh_token": "1//refresh",
+                "token_uri": "https://oauth2.googleapis.com/token",
+                "client_id": "client.apps.googleusercontent.com",
+                "client_secret": "secret",
+                "scopes": ["https://www.googleapis.com/auth/gmail.readonly"],
+            }
+        )
+    )
+    status = validate_google_credentials(
+        provider_id="test",
+        sa_path=None,
+        token_path=str(token),
+    )
+    # Token will be expired (no expiry set), but has refresh_token
+    assert status.ok is True
+    assert "oauth" in status.detail
 
 
 # ---------------------------------------------------------------------------
@@ -733,3 +1107,68 @@ async def test_mcp_aclose_noop_when_never_connected():
     p = MCPContextProvider("srv", transport="streamable-http", url="https://example.com/mcp")
     # Must not raise even though asetup was never called.
     await p.aclose()
+
+
+@pytest.mark.asyncio
+async def test_mcp_ensure_session_resets_on_cancelled_connect():
+    """A query_timeout deadline cancels _connect mid-handshake (CancelledError).
+    _ensure_session must clear the partial toolkit so the next query reconnects
+    fresh, instead of caching a half-connected MCPTools that wedges the provider."""
+    p = MCPContextProvider("srv", transport="streamable-http", url="https://example.com/mcp")
+
+    class _PartialTools:
+        initialized = False
+
+        async def _connect(self):
+            raise asyncio.CancelledError()
+
+    p._tools = _PartialTools()  # type: ignore[assignment]
+    p._tool_descriptions = [("stale", "d", "a")]
+
+    with pytest.raises(asyncio.CancelledError):
+        await p._ensure_session()
+
+    assert p._tools is None
+    assert p._tool_descriptions == []
+
+
+# ---------------------------------------------------------------------------
+# query_timeout plumbing — every concrete provider forwards the knob to the
+# base class, where the query-tool deadline reads it.
+# ---------------------------------------------------------------------------
+
+
+def test_query_timeout_reaches_base_from_every_provider(tmp_path: Path, monkeypatch):
+    monkeypatch.delenv("GOOGLE_SERVICE_ACCOUNT_FILE", raising=False)
+    engine = create_engine("sqlite:///:memory:")
+    providers = [
+        FilesystemContextProvider(root=tmp_path, query_timeout=2.5),
+        WorkspaceContextProvider(root=tmp_path, query_timeout=2.5),
+        WebContextProvider(backend=ExaBackend(api_key="x"), query_timeout=2.5),
+        DatabaseContextProvider(sql_engine=engine, readonly_engine=engine, query_timeout=2.5),
+        SlackContextProvider(token="xoxb-x", query_timeout=2.5),
+        GmailContextProvider(query_timeout=2.5),
+        GoogleCalendarContextProvider(query_timeout=2.5),
+        GoogleDriveContextProvider(query_timeout=2.5),
+        MCPContextProvider("srv", transport="streamable-http", url="https://example.com/mcp", query_timeout=2.5),
+    ]
+    for p in providers:
+        assert p.query_timeout == 2.5, type(p).__name__
+
+
+def test_query_timeout_defaults_to_none_per_provider(tmp_path: Path, monkeypatch):
+    monkeypatch.delenv("GOOGLE_SERVICE_ACCOUNT_FILE", raising=False)
+    engine = create_engine("sqlite:///:memory:")
+    providers = [
+        FilesystemContextProvider(root=tmp_path),
+        WorkspaceContextProvider(root=tmp_path),
+        WebContextProvider(backend=ExaBackend(api_key="x")),
+        DatabaseContextProvider(sql_engine=engine, readonly_engine=engine),
+        SlackContextProvider(token="xoxb-x"),
+        GmailContextProvider(),
+        GoogleCalendarContextProvider(),
+        GoogleDriveContextProvider(),
+        MCPContextProvider("srv", transport="streamable-http", url="https://example.com/mcp"),
+    ]
+    for p in providers:
+        assert p.query_timeout is None, type(p).__name__

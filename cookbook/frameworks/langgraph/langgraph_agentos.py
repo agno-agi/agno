@@ -8,7 +8,7 @@ Requirements:
     pip install langgraph langchain-openai
 
 Usage:
-    .venvs/demo/bin/python cookbook/frameworks/langgraph_agentos.py
+    .venvs/demo/bin/python cookbook/frameworks/langgraph/langgraph_agentos.py
 
 Then call the API:
     # Streaming
@@ -27,7 +27,7 @@ Then call the API:
 """
 
 from agno.agents.langgraph import LangGraphAgent
-from agno.os.app import AgentOS
+from agno.os import AgentOS
 from langchain_openai import ChatOpenAI
 from langgraph.graph import MessagesState, StateGraph
 

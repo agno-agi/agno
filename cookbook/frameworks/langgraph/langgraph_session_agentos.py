@@ -8,7 +8,7 @@ Requirements:
     pip install langgraph langchain-openai langchain-community
 
 Usage:
-    python cookbook/frameworks/langgraph/langgraph_tools_agentos.py
+    python cookbook/frameworks/langgraph/langgraph_session_agentos.py
 
 Then call the API:
     # Streaming
@@ -28,7 +28,7 @@ Then call the API:
 
 from agno.agents.langgraph import LangGraphAgent
 from agno.db.postgres import PostgresDb
-from agno.os.app import AgentOS
+from agno.os import AgentOS
 from langchain_community.tools import DuckDuckGoSearchResults
 from langchain_openai import ChatOpenAI
 from langgraph.graph import MessagesState, StateGraph
@@ -78,4 +78,4 @@ agent_os = AgentOS(agents=[agent])
 app = agent_os.get_app()
 
 if __name__ == "__main__":
-    agent_os.serve(app="langgraph_tools_agentos:app", reload=True)
+    agent_os.serve(app="langgraph_session_agentos:app", reload=True)

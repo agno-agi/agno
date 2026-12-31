@@ -9,6 +9,15 @@ from agno.tools.websearch import WebSearchTools
 from agno.tools.yfinance import YFinanceTools
 
 
+def get_current_stock_price(symbol: str) -> str:
+    """Get the current price of a stock.
+
+    Args:
+        symbol: The stock ticker symbol.
+    """
+    return f"The current price of {symbol} is 250.5 USD."
+
+
 def test_tool_use():
     def get_weather(city: str) -> str:
         return f"The weather in {city} is sunny."
@@ -43,7 +52,9 @@ def test_tool_use_stream():
         telemetry=False,
     )
 
-    response_stream = agent.run("What is the weather in Tokyo?", stream=True, stream_events=True)
+    response_stream = agent.run(
+        "Use the get_weather tool to check the weather in Tokyo.", stream=True, stream_events=True
+    )
 
     responses = []
     tool_call_seen = False
@@ -96,7 +107,9 @@ async def test_async_tool_use_stream():
         telemetry=False,
     )
 
-    response_stream = agent.arun("What is the weather in Tokyo?", stream=True, stream_events=True)
+    response_stream = agent.arun(
+        "Use the get_weather tool to check the weather in Tokyo.", stream=True, stream_events=True
+    )
 
     responses = []
     tool_call_seen = False
@@ -158,6 +171,10 @@ def test_tool_use_tool_choice_auto():
     assert response.content is not None
 
 
+# Known Gemini issue: the model can answer a native-structured-output request with a
+# function_call part and the run then never completes. Bound the test so a hang fails
+# in 2 minutes instead of stalling the CI job into its 30-minute timeout.
+@pytest.mark.timeout(120)
 def test_tool_use_with_native_structured_outputs():
     class StockPrice(BaseModel):
         price: float = Field(..., description="The price of the stock")
@@ -165,7 +182,7 @@ def test_tool_use_with_native_structured_outputs():
 
     agent = Agent(
         model=Gemini(id="gemini-3-flash-preview"),
-        tools=[YFinanceTools(cache_results=True)],
+        tools=[get_current_stock_price],
         markdown=True,
         output_schema=StockPrice,
         telemetry=False,
@@ -186,7 +203,7 @@ def test_tool_use_with_json_structured_outputs():
 
     agent = Agent(
         model=Gemini(id="gemini-flash-latest"),
-        tools=[YFinanceTools(cache_results=True)],
+        tools=[get_current_stock_price],
         exponential_backoff=True,
         delay_between_retries=5,
         markdown=True,

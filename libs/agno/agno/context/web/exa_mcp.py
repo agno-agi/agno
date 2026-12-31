@@ -11,6 +11,7 @@ the SDK path is available.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Sequence
 from os import getenv
 from typing import Any
@@ -52,7 +53,7 @@ class ExaMCPBackend(ContextBackend):
         return Status(ok=True, detail=f"mcp.exa.ai ({'keyed' if self.api_key else 'keyless'})")
 
     async def astatus(self) -> Status:
-        return self.status()
+        return await asyncio.to_thread(self.status)
 
     def get_tools(self) -> list:
         if self._mcp_tools is None:
@@ -60,14 +61,12 @@ class ExaMCPBackend(ContextBackend):
         return [self._mcp_tools]
 
     def _build_tools(self) -> Any:
-        from datetime import timedelta
-
         from agno.tools.mcp import MCPTools
         from agno.tools.mcp.params import StreamableHTTPClientParams
 
         server_params = StreamableHTTPClientParams(
             url=self.url,
-            timeout=timedelta(seconds=self.timeout_seconds),
+            timeout=float(self.timeout_seconds),
         )
         return MCPTools(
             server_params=server_params,

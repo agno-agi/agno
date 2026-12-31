@@ -1,11 +1,14 @@
 import inspect
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Awaitable, Callable, Dict, Iterator, List, Optional, Union
 from uuid import uuid4
 
+from agno.exceptions import RunCancelledException
+from agno.media.storage.base import AsyncMediaStorage, MediaStorage
 from agno.registry import Registry
 from agno.run.agent import RunOutputEvent
 from agno.run.base import RunContext
+from agno.run.cancel import araise_if_cancelled, raise_if_cancelled
 from agno.run.team import TeamRunOutputEvent
 from agno.run.workflow import (
     ConditionExecutionCompletedEvent,
@@ -14,10 +17,19 @@ from agno.run.workflow import (
     WorkflowRunOutputEvent,
 )
 from agno.session.workflow import WorkflowSession
-from agno.utils.log import log_debug, log_error, logger
+from agno.utils.log import log_debug, log_error, log_warning, logger
 from agno.workflow.cel import CEL_AVAILABLE, evaluate_cel_condition_evaluator, is_cel_expression
-from agno.workflow.step import Step
-from agno.workflow.types import HumanReview, OnReject, StepInput, StepOutput, StepRequirement, StepType
+from agno.workflow.step import Step, UnresolvableCallableError
+from agno.workflow.types import (
+    ErrorRequirement,
+    HumanReview,
+    OnError,
+    OnReject,
+    StepInput,
+    StepOutput,
+    StepRequirement,
+    StepType,
+)
 
 # Constants for condition branch identifiers
 CONDITION_BRANCH_IF = "if"
@@ -73,6 +85,12 @@ class Condition:
             - "else" (default): Execute `else_steps` if provided, otherwise skip
             - "skip": Skip the entire condition (both branches)
             - "cancel": Cancel the workflow
+
+    Error Handling:
+        The `on_error` field controls what happens when a sub-step within the condition fails:
+        - "skip" (default): Log the error, add it to results, and stop executing remaining sub-steps
+        - "fail": Re-raise the exception, causing the entire workflow to fail
+        - "pause": Pause the workflow and allow user to decide (retry or skip) via HITL
     """
 
     steps: WorkflowSteps
@@ -93,40 +111,12 @@ class Condition:
     name: Optional[str] = None
     description: Optional[str] = None
 
-    # Human-in-the-loop (HITL) configuration
-    # If True, the condition will pause before execution and require user confirmation
-    # User confirms -> execute `steps` (if branch)
-    # User rejects -> behavior depends on on_reject setting
-    requires_confirmation: bool = False
-    # Message to display to the user when requesting confirmation
-    confirmation_message: Optional[str] = None
-    # What to do when condition is rejected:
-    # - "else" (default): Execute else_steps branch if provided, otherwise skip
-    # - "skip": Skip entire condition (both branches)
-    # - "cancel": Cancel the workflow
-    on_reject: Union[OnReject, str] = OnReject.else_branch
-
-    # HumanReview config (alternative to flat params above)
-    human_review: Optional[HumanReview] = None
+    human_review: HumanReview = field(default_factory=lambda: HumanReview(on_reject=OnReject.else_branch))
 
     def __post_init__(self) -> None:
-        if self.human_review is not None:
-            pass  # Use the explicit config
-        else:
-            self.human_review = HumanReview(
-                requires_confirmation=self.requires_confirmation,
-                confirmation_message=self.confirmation_message,
-                on_reject=self.on_reject,
-            )
-
         from agno.workflow.types import validate_human_review_for_condition
 
         validate_human_review_for_condition(self.human_review)
-
-        # Backward compat attributes
-        self.requires_confirmation = self.human_review.requires_confirmation
-        self.confirmation_message = self.human_review.confirmation_message
-        self.on_reject = self.human_review.on_reject
 
     def to_dict(self) -> Dict[str, Any]:
         result: Dict[str, Any] = {
@@ -169,22 +159,41 @@ class Condition:
         Returns:
             StepRequirement configured for this condition's HITL needs.
         """
-        on_reject = self.human_review.on_reject if self.human_review else self.on_reject
+        on_reject = self.human_review.on_reject
         return StepRequirement(
             step_id=str(uuid4()),
             step_name=self.name or f"condition_{step_index + 1}",
             step_index=step_index,
             step_type="Condition",
-            requires_confirmation=self.human_review.requires_confirmation
-            if self.human_review
-            else self.requires_confirmation,
-            confirmation_message=(
-                self.human_review.confirmation_message if self.human_review else self.confirmation_message
-            )
+            requires_confirmation=self.human_review.requires_confirmation,
+            confirmation_message=self.human_review.confirmation_message
             or f"Execute condition '{self.name or 'condition'}'? (yes=if branch, no=else branch)",
             on_reject=on_reject.value if isinstance(on_reject, OnReject) else str(on_reject),
             requires_user_input=False,
             step_input=step_input,
+        )
+
+    def create_error_requirement(
+        self,
+        step_index: int,
+        error: Exception,
+    ) -> ErrorRequirement:
+        """Create an ErrorRequirement for HITL pause on error.
+
+        Args:
+            step_index: Index of the condition in the workflow.
+            error: The exception that was raised.
+
+        Returns:
+            ErrorRequirement configured for error handling.
+        """
+        return ErrorRequirement(
+            step_id=str(uuid4()),
+            step_name=self.name or f"condition_{step_index + 1}",
+            step_index=step_index,
+            error_message=str(error),
+            error_type=type(error).__name__,
+            retry_count=0,
         )
 
     @classmethod
@@ -194,26 +203,41 @@ class Condition:
         registry: Optional["Registry"] = None,
         db: Optional[Any] = None,
         links: Optional[List[Dict[str, Any]]] = None,
+        strict: bool = False,
+        branch_suffix: str = "",
     ) -> "Condition":
         from agno.workflow.loop import Loop
         from agno.workflow.parallel import Parallel
         from agno.workflow.router import Router
         from agno.workflow.steps import Steps
 
-        def deserialize_step(step_data: Dict[str, Any]) -> Any:
+        def deserialize_step(step_data: Dict[str, Any], suffix: Optional[str] = None) -> Any:
+            suffix = branch_suffix if suffix is None else suffix
             step_type = step_data.get("type", "Step")
             if step_type == "Loop":
-                return Loop.from_dict(step_data, registry=registry, db=db, links=links)
+                return Loop.from_dict(
+                    step_data, registry=registry, db=db, links=links, strict=strict, branch_suffix=suffix
+                )
             elif step_type == "Parallel":
-                return Parallel.from_dict(step_data, registry=registry, db=db, links=links)
+                return Parallel.from_dict(
+                    step_data, registry=registry, db=db, links=links, strict=strict, branch_suffix=suffix
+                )
             elif step_type == "Steps":
-                return Steps.from_dict(step_data, registry=registry, db=db, links=links)
+                return Steps.from_dict(
+                    step_data, registry=registry, db=db, links=links, strict=strict, branch_suffix=suffix
+                )
             elif step_type == "Condition":
-                return cls.from_dict(step_data, registry=registry, db=db, links=links)
+                return cls.from_dict(
+                    step_data, registry=registry, db=db, links=links, strict=strict, branch_suffix=suffix
+                )
             elif step_type == "Router":
-                return Router.from_dict(step_data, registry=registry, db=db, links=links)
+                return Router.from_dict(
+                    step_data, registry=registry, db=db, links=links, strict=strict, branch_suffix=suffix
+                )
             else:
-                return Step.from_dict(step_data, registry=registry, db=db, links=links)
+                return Step.from_dict(
+                    step_data, registry=registry, db=db, links=links, strict=strict, branch_suffix=suffix
+                )
 
         evaluator_data = data.get("evaluator", True)
         evaluator_type = data.get("evaluator_type")
@@ -229,30 +253,36 @@ class Condition:
                 evaluator = evaluator_data
             else:
                 # Function name - look up in registry
-                if registry:
-                    func = registry.get_function(evaluator_data)
-                    if func is None:
-                        raise ValueError(f"Evaluator function '{evaluator_data}' not found in registry")
-                    evaluator = func
-                else:
-                    raise ValueError(f"Registry required to deserialize evaluator function '{evaluator_data}'")
+                func = registry.get_function(evaluator_data) if registry else None
+                if func is None:
+                    if registry:
+                        message = f"Evaluator function '{evaluator_data}' not found in registry"
+                    else:
+                        message = f"Registry required to deserialize evaluator function '{evaluator_data}'"
+                    if strict:
+                        from agno.exceptions import ComponentRehydrationError
+
+                        raise ComponentRehydrationError(message)
+                    from agno.workflow.step import _unresolvable_callable_placeholder
+
+                    log_warning(message)
+                    func = _unresolvable_callable_placeholder("Condition evaluator", evaluator_data)
+                evaluator = func
         else:
             raise ValueError(f"Invalid evaluator type in data: {type(evaluator_data).__name__}")
 
-        # Build HumanReview from serialized data
         if data.get("human_review"):
             human_review = HumanReview.from_dict(data["human_review"])
         else:
-            human_review = HumanReview(
-                requires_confirmation=data.get("requires_confirmation", False),
-                confirmation_message=data.get("confirmation_message"),
-                on_reject=data.get("on_reject", "else"),
-            )
+            from agno.workflow.utils.hitl import drop_legacy_hitl_keys
+
+            drop_legacy_hitl_keys(data, StepType.CONDITION)
+            human_review = HumanReview(on_reject=OnReject.else_branch)
 
         return cls(
             evaluator=evaluator,
             steps=[deserialize_step(step) for step in data.get("steps", [])],
-            else_steps=[deserialize_step(step) for step in data.get("else_steps", [])],
+            else_steps=[deserialize_step(step, suffix=branch_suffix + "#else") for step in data.get("else_steps", [])],
             name=data.get("name"),
             description=data.get("description"),
             human_review=human_review,
@@ -261,6 +291,7 @@ class Condition:
     def _prepare_steps(self):
         """Prepare the steps for execution - mirrors workflow logic"""
         from agno.agent.agent import Agent
+        from agno.agents.base import BaseExternalAgent
         from agno.team.team import Team
         from agno.workflow.loop import Loop
         from agno.workflow.parallel import Parallel
@@ -275,7 +306,7 @@ class Condition:
             for step in steps:
                 if callable(step) and hasattr(step, "__name__"):
                     prepared.append(Step(name=step.__name__, description="User-defined callable step", executor=step))
-                elif isinstance(step, Agent):
+                elif isinstance(step, (Agent, BaseExternalAgent)):
                     prepared.append(Step(name=step.name, description=step.description, agent=step))
                 elif isinstance(step, Team):
                     prepared.append(Step(name=step.name, description=step.description, team=step))
@@ -303,11 +334,13 @@ class Condition:
         current_images = step_input.images or []
         current_videos = step_input.videos or []
         current_audio = step_input.audio or []
+        current_files = step_input.files or []
 
         if isinstance(step_outputs, list):
             all_images = sum([out.images or [] for out in step_outputs], [])
             all_videos = sum([out.videos or [] for out in step_outputs], [])
             all_audio = sum([out.audio or [] for out in step_outputs], [])
+            all_files = sum([out.files or [] for out in step_outputs], [])
             # Use the last output's content for chaining
             previous_step_content = step_outputs[-1].content if step_outputs else None
         else:
@@ -315,6 +348,7 @@ class Condition:
             all_images = step_outputs.images or []
             all_videos = step_outputs.videos or []
             all_audio = step_outputs.audio or []
+            all_files = step_outputs.files or []
             previous_step_content = step_outputs.content
 
         updated_previous_step_outputs = {}
@@ -331,9 +365,15 @@ class Condition:
             images=current_images + all_images,
             videos=current_videos + all_videos,
             audio=current_audio + all_audio,
+            files=current_files + all_files,
         )
 
-    def _evaluate_condition(self, step_input: StepInput, session_state: Optional[Dict[str, Any]] = None) -> bool:
+    def _evaluate_condition(
+        self,
+        step_input: StepInput,
+        session_state: Optional[Dict[str, Any]] = None,
+        run_context: Optional[RunContext] = None,
+    ) -> bool:
         """Evaluate the condition and return boolean result.
 
         Supports:
@@ -356,10 +396,12 @@ class Condition:
                 return False
 
         if callable(self.evaluator):
-            if session_state is not None and self._evaluator_has_session_state_param():
-                result = self.evaluator(step_input, session_state=session_state)  # type: ignore[call-arg]
-            else:
-                result = self.evaluator(step_input)
+            # Build kwargs based on what parameters the evaluator accepts
+            kwargs: Dict[str, Any] = {}
+            if run_context is not None and self._evaluator_has_run_context_param():
+                kwargs["run_context"] = run_context
+
+            result = self.evaluator(step_input, **kwargs)  # type: ignore[call-arg]
 
             if isinstance(result, bool):
                 return result
@@ -369,7 +411,12 @@ class Condition:
 
         return False
 
-    async def _aevaluate_condition(self, step_input: StepInput, session_state: Optional[Dict[str, Any]] = None) -> bool:
+    async def _aevaluate_condition(
+        self,
+        step_input: StepInput,
+        session_state: Optional[Dict[str, Any]] = None,
+        run_context: Optional[RunContext] = None,
+    ) -> bool:
         """Async version of condition evaluation.
 
         Supports:
@@ -392,18 +439,15 @@ class Condition:
                 return False
 
         if callable(self.evaluator):
-            has_session_state = session_state is not None and self._evaluator_has_session_state_param()
+            # Build kwargs based on what parameters the evaluator accepts
+            kwargs: Dict[str, Any] = {}
+            if run_context is not None and self._evaluator_has_run_context_param():
+                kwargs["run_context"] = run_context
 
             if inspect.iscoroutinefunction(self.evaluator):
-                if has_session_state:
-                    result = await self.evaluator(step_input, session_state=session_state)  # type: ignore[call-arg]
-                else:
-                    result = await self.evaluator(step_input)
+                result = await self.evaluator(step_input, **kwargs)  # type: ignore[call-arg]
             else:
-                if has_session_state:
-                    result = self.evaluator(step_input, session_state=session_state)  # type: ignore[call-arg]
-                else:
-                    result = self.evaluator(step_input)
+                result = self.evaluator(step_input, **kwargs)  # type: ignore[call-arg]
 
             if isinstance(result, bool):
                 return result
@@ -413,14 +457,14 @@ class Condition:
 
         return False
 
-    def _evaluator_has_session_state_param(self) -> bool:
-        """Check if the evaluator function has a session_state parameter"""
+    def _evaluator_has_run_context_param(self) -> bool:
+        """Check if the evaluator function has a run_context parameter"""
         if not callable(self.evaluator):
             return False
 
         try:
             sig = inspect.signature(self.evaluator)
-            return "session_state" in sig.parameters
+            return "run_context" in sig.parameters
         except Exception:
             return False
 
@@ -435,6 +479,7 @@ class Condition:
         user_id: Optional[str] = None,
         workflow_run_response: Optional[WorkflowRunOutput] = None,
         store_executor_outputs: bool = True,
+        workflow_media_storage: Optional[Union[MediaStorage, AsyncMediaStorage]] = None,
         run_context: Optional[RunContext] = None,
         session_state: Optional[Dict[str, Any]] = None,
         workflow_session: Optional[WorkflowSession] = None,
@@ -482,9 +527,13 @@ class Condition:
         else:
             # Evaluate the condition
             if run_context is not None and run_context.session_state is not None:
-                condition_result = self._evaluate_condition(step_input, session_state=run_context.session_state)
+                condition_result = self._evaluate_condition(
+                    step_input, session_state=run_context.session_state, run_context=run_context
+                )
             else:
-                condition_result = self._evaluate_condition(step_input, session_state=session_state)
+                condition_result = self._evaluate_condition(
+                    step_input, session_state=session_state, run_context=run_context
+                )
 
             log_debug(f"Condition {self.name} evaluated to: {condition_result}")
 
@@ -520,6 +569,7 @@ class Condition:
                     user_id=user_id,
                     workflow_run_response=workflow_run_response,
                     store_executor_outputs=store_executor_outputs,
+                    workflow_media_storage=workflow_media_storage,
                     run_context=run_context,
                     session_state=session_state,
                     workflow_session=workflow_session,
@@ -570,9 +620,21 @@ class Condition:
                     current_step_input, step_output, condition_step_outputs
                 )
 
+            except RunCancelledException:
+                raise
+            except UnresolvableCallableError:
+                # A placeholder for an unresolved reference can never succeed:
+                # converting it to a failed StepOutput would let the run complete.
+                raise
             except Exception as e:
                 step_name = getattr(step, "name", f"step_{i}")
                 logger.exception(f"Condition step {step_name} failed")
+
+                # Check the condition's on_error setting
+                if self.human_review.on_error == OnError.fail or self.human_review.on_error == OnError.pause:
+                    raise
+
+                # OnError.skip: log error and break
                 error_output = StepOutput(
                     step_name=step_name,
                     content=f"Step {step_name} failed: {str(e)}",
@@ -605,6 +667,7 @@ class Condition:
         workflow_run_response: Optional[WorkflowRunOutput] = None,
         step_index: Optional[Union[int, tuple]] = None,
         store_executor_outputs: bool = True,
+        workflow_media_storage: Optional[Union[MediaStorage, AsyncMediaStorage]] = None,
         run_context: Optional[RunContext] = None,
         session_state: Optional[Dict[str, Any]] = None,
         parent_step_id: Optional[str] = None,
@@ -677,9 +740,13 @@ class Condition:
         else:
             # Evaluate the condition
             if run_context is not None and run_context.session_state is not None:
-                condition_result = self._evaluate_condition(step_input, session_state=run_context.session_state)
+                condition_result = self._evaluate_condition(
+                    step_input, session_state=run_context.session_state, run_context=run_context
+                )
             else:
-                condition_result = self._evaluate_condition(step_input, session_state=session_state)
+                condition_result = self._evaluate_condition(
+                    step_input, session_state=session_state, run_context=run_context
+                )
             log_debug(f"Condition {self.name} evaluated to: {condition_result}")
 
             if stream_events and workflow_run_response:
@@ -729,6 +796,8 @@ class Condition:
         condition_step_outputs: Dict[str, StepOutput] = {}
 
         for i, step in enumerate(steps_to_execute):
+            if workflow_run_response and workflow_run_response.run_id:
+                raise_if_cancelled(workflow_run_response.run_id)
             try:
                 step_outputs_for_step: List[StepOutput] = []
 
@@ -750,6 +819,7 @@ class Condition:
                     workflow_run_response=workflow_run_response,
                     step_index=child_step_index,
                     store_executor_outputs=store_executor_outputs,
+                    workflow_media_storage=workflow_media_storage,
                     run_context=run_context,
                     session_state=session_state,
                     parent_step_id=conditional_step_id,
@@ -805,9 +875,21 @@ class Condition:
                             current_step_input, step_outputs_for_step, condition_step_outputs
                         )
 
+            except RunCancelledException:
+                raise
+            except UnresolvableCallableError:
+                # A placeholder for an unresolved reference can never succeed:
+                # converting it to a failed StepOutput would let the run complete.
+                raise
             except Exception as e:
                 step_name = getattr(step, "name", f"step_{i}")
                 logger.exception(f"Condition step {step_name} streaming failed")
+
+                # Check the condition's on_error setting
+                if self.human_review.on_error == OnError.fail or self.human_review.on_error == OnError.pause:
+                    raise
+
+                # OnError.skip: log error and break
                 error_output = StepOutput(
                     step_name=step_name,
                     content=f"Step {step_name} failed: {str(e)}",
@@ -852,6 +934,7 @@ class Condition:
         user_id: Optional[str] = None,
         workflow_run_response: Optional[WorkflowRunOutput] = None,
         store_executor_outputs: bool = True,
+        workflow_media_storage: Optional[Union[MediaStorage, AsyncMediaStorage]] = None,
         run_context: Optional[RunContext] = None,
         session_state: Optional[Dict[str, Any]] = None,
         workflow_session: Optional[WorkflowSession] = None,
@@ -899,9 +982,13 @@ class Condition:
         else:
             # Evaluate the condition
             if run_context is not None and run_context.session_state is not None:
-                condition_result = await self._aevaluate_condition(step_input, session_state=run_context.session_state)
+                condition_result = await self._aevaluate_condition(
+                    step_input, session_state=run_context.session_state, run_context=run_context
+                )
             else:
-                condition_result = await self._aevaluate_condition(step_input, session_state=session_state)
+                condition_result = await self._aevaluate_condition(
+                    step_input, session_state=session_state, run_context=run_context
+                )
             log_debug(f"Condition {self.name} evaluated to: {condition_result}")
 
             # Determine which steps to execute
@@ -937,6 +1024,7 @@ class Condition:
                     user_id=user_id,
                     workflow_run_response=workflow_run_response,
                     store_executor_outputs=store_executor_outputs,
+                    workflow_media_storage=workflow_media_storage,
                     run_context=run_context,
                     session_state=session_state,
                     workflow_session=workflow_session,
@@ -985,9 +1073,21 @@ class Condition:
                     current_step_input, step_output, condition_step_outputs
                 )
 
+            except RunCancelledException:
+                raise
+            except UnresolvableCallableError:
+                # A placeholder for an unresolved reference can never succeed:
+                # converting it to a failed StepOutput would let the run complete.
+                raise
             except Exception as e:
                 step_name = getattr(step, "name", f"step_{i}")
                 logger.exception(f"Condition step {step_name} async failed")
+
+                # Check the condition's on_error setting
+                if self.human_review.on_error == OnError.fail or self.human_review.on_error == OnError.pause:
+                    raise
+
+                # OnError.skip: log error and break
                 error_output = StepOutput(
                     step_name=step_name,
                     content=f"Step {step_name} failed: {str(e)}",
@@ -1020,6 +1120,7 @@ class Condition:
         workflow_run_response: Optional[WorkflowRunOutput] = None,
         step_index: Optional[Union[int, tuple]] = None,
         store_executor_outputs: bool = True,
+        workflow_media_storage: Optional[Union[MediaStorage, AsyncMediaStorage]] = None,
         run_context: Optional[RunContext] = None,
         session_state: Optional[Dict[str, Any]] = None,
         parent_step_id: Optional[str] = None,
@@ -1092,9 +1193,13 @@ class Condition:
         else:
             # Evaluate the condition
             if run_context is not None and run_context.session_state is not None:
-                condition_result = await self._aevaluate_condition(step_input, session_state=run_context.session_state)
+                condition_result = await self._aevaluate_condition(
+                    step_input, session_state=run_context.session_state, run_context=run_context
+                )
             else:
-                condition_result = await self._aevaluate_condition(step_input, session_state=session_state)
+                condition_result = await self._aevaluate_condition(
+                    step_input, session_state=session_state, run_context=run_context
+                )
             log_debug(f"Condition {self.name} evaluated to: {condition_result}")
 
             if stream_events and workflow_run_response:
@@ -1145,6 +1250,8 @@ class Condition:
         condition_step_outputs: Dict[str, StepOutput] = {}
 
         for i, step in enumerate(steps_to_execute):
+            if workflow_run_response and workflow_run_response.run_id:
+                await araise_if_cancelled(workflow_run_response.run_id)
             try:
                 step_outputs_for_step: List[StepOutput] = []
 
@@ -1166,6 +1273,7 @@ class Condition:
                     workflow_run_response=workflow_run_response,
                     step_index=child_step_index,
                     store_executor_outputs=store_executor_outputs,
+                    workflow_media_storage=workflow_media_storage,
                     run_context=run_context,
                     session_state=session_state,
                     parent_step_id=conditional_step_id,
@@ -1221,9 +1329,21 @@ class Condition:
                             current_step_input, step_outputs_for_step, condition_step_outputs
                         )
 
+            except RunCancelledException:
+                raise
+            except UnresolvableCallableError:
+                # A placeholder for an unresolved reference can never succeed:
+                # converting it to a failed StepOutput would let the run complete.
+                raise
             except Exception as e:
                 step_name = getattr(step, "name", f"step_{i}")
                 logger.exception(f"Condition step {step_name} async streaming failed")
+
+                # Check the condition's on_error setting
+                if self.human_review.on_error == OnError.fail or self.human_review.on_error == OnError.pause:
+                    raise
+
+                # OnError.skip: log error and break
                 error_output = StepOutput(
                     step_name=step_name,
                     content=f"Step {step_name} failed: {str(e)}",

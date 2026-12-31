@@ -1,6 +1,9 @@
 """Tests for CodeChunking wrapper around chonkie's CodeChunker."""
 
+import re
+import time
 from typing import Sequence
+from unittest.mock import patch
 
 import pytest
 
@@ -12,6 +15,33 @@ try:
     import tree_sitter_language_pack  # noqa: F401
 except ImportError:
     pytestmark = pytest.mark.skip(reason="tree-sitter-language-pack not installed")
+
+PARSERS = ["python", "javascript"]
+DOWNLOAD_ATTEMPTS = 4
+TRANSIENT_DOWNLOAD_ERROR = re.compile(r"http status: (429|5\d\d)|timed? ?out|connection", re.IGNORECASE)
+
+
+@pytest.fixture(scope="module", autouse=True)
+def preloaded_parsers():
+    """Fetch the parsers these tests use, retrying transient download failures."""
+    import tree_sitter_language_pack as language_pack
+
+    for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
+        try:
+            language_pack.download(PARSERS)
+            break
+        except RuntimeError as error:
+            if attempt == DOWNLOAD_ATTEMPTS or not TRANSIENT_DOWNLOAD_ERROR.search(str(error)):
+                raise
+            time.sleep(2**attempt)
+
+    # chonkie calls download_all() until 20 languages are listed, and auto-detection tries only
+    # listed languages, but download() does not add to that list.
+    with (
+        patch("tree_sitter_language_pack.download_all"),
+        patch("tree_sitter_language_pack.downloaded_languages", return_value=PARSERS),
+    ):
+        yield
 
 
 @pytest.fixture
@@ -78,10 +108,15 @@ def test_code_chunking_word_tokenizer(sample_python_code):
 
 def test_code_chunking_gpt2_tokenizer(sample_python_code):
     """Test with gpt2 tokenizer."""
+    from chonkie.tokenizer import InvalidTokenizerError
+
     chunker = CodeChunking(tokenizer="gpt2", chunk_size=30, language="python")
     doc = Document(content=sample_python_code, name="test.py")
 
-    chunks = chunker.chunk(doc)
+    try:
+        chunks = chunker.chunk(doc)
+    except InvalidTokenizerError as e:
+        pytest.skip(f"Tokenizer could not be downloaded: {e}")
 
     assert len(chunks) > 0
     assert all(chunk.content for chunk in chunks)
@@ -89,10 +124,15 @@ def test_code_chunking_gpt2_tokenizer(sample_python_code):
 
 def test_code_chunking_cl100k_tokenizer(sample_python_code):
     """Test with cl100k_base tokenizer."""
+    from chonkie.tokenizer import InvalidTokenizerError
+
     chunker = CodeChunking(tokenizer="cl100k_base", chunk_size=30, language="python")
     doc = Document(content=sample_python_code, name="test.py")
 
-    chunks = chunker.chunk(doc)
+    try:
+        chunks = chunker.chunk(doc)
+    except InvalidTokenizerError as e:
+        pytest.skip(f"Tokenizer could not be downloaded: {e}")
 
     assert len(chunks) > 0
     assert all(chunk.content for chunk in chunks)

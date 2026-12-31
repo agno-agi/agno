@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 from dataclasses import dataclass
 from datetime import datetime
 from os import getenv
@@ -13,6 +14,7 @@ from typing import (
     List,
     Literal,
     Optional,
+    Set,
     Tuple,
     Type,
     Union,
@@ -21,39 +23,79 @@ from typing import (
 )
 from uuid import uuid4
 
-from fastapi import WebSocket
 from pydantic import BaseModel
 
 if TYPE_CHECKING:
+    from fastapi import WebSocket
+
     from agno.os.managers import WebSocketHandler
+    from agno.tools.component import ComponentTool
+else:
+    # fastapi only ships with the "os" extra. Binding WebSocket loosely keeps
+    # the websocket annotations resolvable by get_type_hints() -- and with
+    # them Function.from_callable() on run methods -- without importing it.
+    WebSocket = Any
 
 from agno.agent.agent import Agent
+from agno.agents.base import BaseExternalAgent
 from agno.db.base import AsyncBaseDb, BaseDb, ComponentType, SessionType
-from agno.db.utils import resolve_db_from_config
+from agno.db.schemas.scheduler import strip_reserved_run_metadata
+from agno.db.utils import component_config_without_credentials, db_reference, resolve_db_from_config
 from agno.exceptions import InputCheckError, OutputCheckError, RunCancelledException
 from agno.media import Audio, File, Image, Video
+from agno.media.storage.base import AsyncMediaStorage, MediaStorage
+from agno.metrics import RunMetrics, SessionMetrics
 from agno.models.message import Message
-from agno.models.metrics import RunMetrics, SessionMetrics
 from agno.registry import Registry
-from agno.run import RunContext, RunStatus
-from agno.run.agent import RunContentEvent, RunEvent, RunOutput
+from agno.registry._reserved import RESERVED_MANAGER_IDS, _reserved_manager_id_message
+from agno.run import CancellationStage, RunContext, RunStatus
+from agno.run.agent import (
+    RunCancelledEvent as AgentRunCancelledEvent,
+)
+from agno.run.agent import (
+    RunCompletedEvent as AgentRunCompletedEvent,
+)
+from agno.run.agent import (
+    RunContentEvent,
+    RunEvent,
+    RunOutput,
+)
+from agno.run.agent import (
+    RunErrorEvent as AgentRunErrorEvent,
+)
 from agno.run.cancel import (
     acancel_run as acancel_run_global,
 )
 from agno.run.cancel import (
+    acleanup_member_runs,
     acleanup_run,
+    aget_member_run_ids,
     araise_if_cancelled,
     aregister_run,
+    cleanup_member_runs,
     cleanup_run,
+    get_member_run_ids,
     raise_if_cancelled,
     register_run,
 )
 from agno.run.cancel import (
     cancel_run as cancel_run_global,
 )
+from agno.run.concurrency import SSE_KEEPALIVE_INTERVAL_SECONDS, background_run_slot
+from agno.run.status_persist import apersist_run_transition
+from agno.run.team import (
+    RunCancelledEvent as TeamRunCancelledEvent,
+)
+from agno.run.team import (
+    RunCompletedEvent as TeamRunCompletedEvent,
+)
 from agno.run.team import RunContentEvent as TeamRunContentEvent
+from agno.run.team import (
+    RunErrorEvent as TeamRunErrorEvent,
+)
 from agno.run.team import TeamRunEvent
 from agno.run.workflow import (
+    StepCompletedEvent,
     StepContinuedEvent,
     StepErrorEvent,
     StepExecutorContinuedEvent,
@@ -61,6 +103,7 @@ from agno.run.workflow import (
     StepOutputReviewEvent,
     WorkflowCancelledEvent,
     WorkflowCompletedEvent,
+    WorkflowPausedEvent,
     WorkflowRunEvent,
     WorkflowRunOutput,
     WorkflowRunOutputEvent,
@@ -91,9 +134,10 @@ from agno.workflow.condition import Condition
 from agno.workflow.loop import Loop
 from agno.workflow.parallel import Parallel
 from agno.workflow.router import Router
-from agno.workflow.step import Step
+from agno.workflow.step import Step, UnresolvableCallableError, _aclose_stream, running_as_workflow_step
 from agno.workflow.steps import Steps
 from agno.workflow.types import (
+    OnError,
     StepInput,
     StepMetrics,
     StepOutput,
@@ -124,6 +168,33 @@ from agno.workflow.utils import (
 # Set to prevent background tasks from being garbage-collected
 _workflow_background_tasks: set[asyncio.Task[None]] = set()
 
+
+def _link_steps_to_db(steps: Any, db: Any) -> None:
+    """Record the workflow's database on its steps, at any depth, so a step can read the workflow session.
+
+    A nested workflow links its own steps when it prepares them."""
+    for item in steps if isinstance(steps, list) else []:
+        if isinstance(item, Step):
+            item._workflow_db = db
+        elif isinstance(item, list):
+            _link_steps_to_db(item, db)
+        elif isinstance(item, (Steps, Loop, Parallel, Condition, Router)):
+            for attr in ("steps", "else_steps", "choices"):
+                _link_steps_to_db(getattr(item, attr, None), db)
+
+
+def _prepare_nested_steps(steps: Any) -> None:
+    """Wrap the agents, teams, functions and workflows inside container steps in Steps, at any depth.
+
+    A container wraps its own entries when it executes. A workflow that continues a paused run without
+    having executed the container first needs them wrapped to find the step that owns a paused executor."""
+    for item in steps if isinstance(steps, list) else []:
+        if isinstance(item, (Steps, Loop, Parallel, Condition, Router)):
+            item._prepare_steps()
+            for attr in ("steps", "else_steps"):
+                _prepare_nested_steps(getattr(item, attr, None))
+
+
 STEP_TYPE_MAPPING = {
     Step: StepType.STEP,
     Steps: StepType.STEPS,
@@ -132,6 +203,18 @@ STEP_TYPE_MAPPING = {
     Condition: StepType.CONDITION,
     Router: StepType.ROUTER,
 }
+
+# Cancel raises immediately on every event. Only terminal events bypass so the
+# executor's own cancel handler can yield them to the stream. RunError is
+# included so an error that lands on the same tick as cancel isn't dropped.
+_EXECUTOR_CANCEL_BYPASS_EVENT_TYPES = (
+    AgentRunCancelledEvent,
+    AgentRunCompletedEvent,
+    AgentRunErrorEvent,
+    TeamRunCancelledEvent,
+    TeamRunCompletedEvent,
+    TeamRunErrorEvent,
+)
 
 
 # Any step-like component that can appear in a workflow (top-level or nested).
@@ -150,6 +233,73 @@ WorkflowStep = Union[
         Union[StepOutput, Awaitable[StepOutput], Iterator[StepOutput], AsyncIterator[StepOutput]],
     ],
 ]
+
+
+def _mark_workflow_run_cancelled(
+    workflow_run_response: WorkflowRunOutput,
+    error: Union[RunCancelledException, asyncio.CancelledError, KeyboardInterrupt, GeneratorExit],
+) -> None:
+    """Set status, cancellation stage and content together for a cancelled
+    workflow run. Only a run cancellation is a stage; task-level interrupts
+    (shutdown, a disconnected streaming task, a KeyboardInterrupt) leave it
+    unknown, matching the agent and team handlers."""
+    workflow_run_response.status = RunStatus.cancelled
+    if isinstance(error, RunCancelledException):
+        workflow_run_response.cancellation_stage = CancellationStage.executing
+    workflow_run_response.content = _normalize_workflow_cancellation_reason(workflow_run_response, error)
+
+
+def _normalize_workflow_cancellation_reason(
+    workflow_run_response: WorkflowRunOutput,
+    error: Union[RunCancelledException, asyncio.CancelledError, KeyboardInterrupt, GeneratorExit],
+) -> str:
+    """Return a non-empty, human-readable reason for a cancelled workflow run."""
+    if isinstance(error, RunCancelledException):
+        return str(error) or f"Workflow run {workflow_run_response.run_id} was cancelled"
+    return "Operation cancelled by user"
+
+
+def _step_on_error(step: Union[Step, Condition]) -> Union[OnError, str]:
+    """Read on_error from a Step or Condition's human_review.
+
+    Falls back to "fail" when human_review is missing (e.g. mid-construction).
+    """
+    hr = getattr(step, "human_review", None)
+    if hr is None:
+        return "fail"
+    return hr.on_error
+
+
+def _check_failed_step(step: Any, output: StepOutput, run: WorkflowRunOutput, outputs: list) -> None:
+    """Honor a Step's explicit failure policy and retain its structured report.
+
+    Composite success flags also summarize tolerated child failures. Their own
+    exception policies decide whether execution aborts; do not reinterpret the
+    aggregate flag as a new exception at the workflow boundary.
+    """
+    if (
+        not output.success
+        and isinstance(step, Step)
+        and _step_on_error(step) == OnError.fail
+        and not getattr(step, "skip_on_failure", False)
+    ):
+        run.step_results = list(outputs)
+        raise RuntimeError(output.error or f"Step {output.step_name} reported failure")
+
+
+def _record_failed_step(step: Any, error: Exception, run: WorkflowRunOutput, outputs: list) -> None:
+    """Keep exhausted exception diagnostics alongside already completed steps."""
+    if not outputs or not isinstance(outputs[-1], StepOutput) or outputs[-1].step_id != getattr(step, "step_id", None):
+        outputs.append(
+            StepOutput(
+                step_name=getattr(step, "name", None),
+                step_id=getattr(step, "step_id", None),
+                success=False,
+                error=str(error),
+                content=str(error),
+            )
+        )
+    run.step_results = list(outputs)
 
 
 def _find_inner_step_by_executor(
@@ -226,7 +376,30 @@ def _find_paused_executor_run(
     )
 
 
-def _apply_requirements_to_run_response(run_response: Any, requirements: list) -> None:
+def _has_mid_call_pause(run_response: Any) -> bool:
+    """True when an agent's or a team's own call is paused after asking its user mid-call."""
+    from agno.run.agent import RunOutput
+    from agno.run.team import TeamRunOutput
+
+    return isinstance(run_response, (RunOutput, TeamRunOutput)) and any(
+        tool.is_paused_mid_call for tool in run_response.tools or []
+    )
+
+
+def _refuse_mid_call_pauses(run_response: Any) -> None:
+    """Refuse a sync continue when the executor's run, or a team member's run in it, is paused mid-call."""
+    from agno.agent._tools import _refuse_mid_call_pause
+    from agno.run.agent import RunOutput
+    from agno.run.team import TeamRunOutput
+
+    if isinstance(run_response, (RunOutput, TeamRunOutput)):
+        _refuse_mid_call_pause(run_response)  # type: ignore[arg-type]
+    if isinstance(run_response, TeamRunOutput):
+        for member_run in run_response.member_responses or []:
+            _refuse_mid_call_pauses(member_run)
+
+
+def _apply_requirements_to_run_response(run_response: Any, requirements: list) -> Optional[list]:
     """Apply resolved requirements to a paused run_response before continuing.
 
     This mirrors the logic in agent/_run.py continue_run (run_id branch):
@@ -234,7 +407,29 @@ def _apply_requirements_to_run_response(run_response: Any, requirements: list) -
     agent knows which tools are confirmed/answered.
     """
     if not requirements:
-        return
+        return None
+
+    from agno.run.team import TeamRunOutput
+
+    if isinstance(run_response, TeamRunOutput):
+        from agno.team._run import _apply_requirements_payload
+
+        # A team binds the reply to its stored requirements, its members' included, as its own continue does:
+        # a client may send only the field values, and the stored call then reads as answered
+        _apply_requirements_payload(run_response, requirements)
+        sent = {getattr(req, "id", None) for req in requirements}
+        return [req.to_dict() for req in run_response.requirements or [] if req.id in sent]
+
+    if _has_mid_call_pause(run_response):
+        from agno.agent._run import _apply_requirement_tools
+
+        # An agent's call paused mid-call (an MCP tool asking its user) keeps its stored tool and takes only
+        # an answer to its current round, as the agent's own continue applies it
+        _apply_requirement_tools(run_response, requirements)
+        # The step requirement records the run's requirements, answered as applied: a client may send only
+        # the field values, and its copy would still read as open
+        sent = {getattr(req, "id", None) for req in requirements}
+        return [req.to_dict() for req in run_response.requirements or [] if req.id in sent]
 
     run_response.requirements = requirements
     updated_tools = [req.tool_execution for req in requirements if req.tool_execution is not None]
@@ -243,6 +438,7 @@ def _apply_requirements_to_run_response(run_response: Any, requirements: list) -
         run_response.tools = [updated_tools_map.get(tool.tool_call_id, tool) for tool in run_response.tools]
     elif updated_tools:
         run_response.tools = updated_tools
+    return None
 
 
 def _create_skipped_step_output(
@@ -270,11 +466,158 @@ def _create_skipped_step_output(
     )
 
 
+class WorkflowLinkCollisionError(ValueError):
+    """Raised when a save produces two different pins for one link key."""
+
+
+# Container step types, as serialized by each container's ``to_dict``. A
+# config walked from the db has dicts where an in-process workflow has step
+# objects, and both must produce the same links.
+_CONTAINER_STEP_TYPES = {"parallel", "loop", "steps", "condition"}
+
+
+def _step_link_children(step: Any) -> Optional[Tuple[List[Any], List[Any]]]:
+    """The nested steps of a container step, as (steps, else_steps).
+
+    Returns None for a leaf step, which is what carries the links. Accepts
+    either a step object or its serialized dict.
+    """
+    if isinstance(step, dict):
+        step_type = str(step.get("type") or "Step").strip().lower()
+        if step_type == "router":
+            return list(step.get("choices") or []), []
+        if step_type in _CONTAINER_STEP_TYPES:
+            return list(step.get("steps") or []), list(step.get("else_steps") or [])
+        return None
+    if isinstance(step, Router):
+        return list(getattr(step, "choices", None) or []), []
+    if isinstance(step, (Parallel, Loop, Steps, Condition)):
+        return list(getattr(step, "steps", None) or []), list(getattr(step, "else_steps", None) or [])
+    return None
+
+
+def _step_link_specs(step: Any, position: int) -> List[Dict[str, Any]]:
+    """Unpinned links for one leaf step, from a step object or its dict.
+
+    The dict branch mirrors ``Step.get_links`` exactly - same order, same
+    ``step_id or name`` key - so a workflow written from a config produces the
+    same rows as one written from live objects.
+    """
+    if isinstance(step, Step):
+        return step.get_links(position=position)
+    if not isinstance(step, dict):
+        return []
+    link_key = step.get("step_id") or step.get("name")
+    links: List[Dict[str, Any]] = []
+    for config_key, link_kind in (
+        ("agent_id", "step_agent"),
+        ("team_id", "step_team"),
+        ("workflow_id", "step_workflow"),
+    ):
+        child_component_id = step.get(config_key)
+        if not child_component_id:
+            continue
+        links.append(
+            {
+                "link_kind": link_kind,
+                "link_key": link_key,
+                "child_component_id": child_component_id,
+                "child_version": None,
+                "position": position,
+            }
+        )
+    return links
+
+
+def derive_step_links(
+    steps: Any,
+    *,
+    pin_child: Callable[[Dict[str, Any]], Optional[Dict[str, Any]]],
+    on_step: Optional[Callable[[Any], None]] = None,
+    workflow_id: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """Build a workflow version's ``component_links`` rows from its steps.
+
+    Every surface that persists a workflow config - the SDK save, the studio
+    tools and the REST config routes - must derive the same rows, or the same
+    workflow pins different children depending on how it was written and the
+    archive/publish guards that read those rows disagree with each other. The
+    traversal, the link keys, the positions and the collision rule live here so
+    there is one answer; each caller supplies only how a child is pinned.
+
+    Args:
+        steps: The workflow's steps, as step objects or serialized dicts.
+        pin_child: Called with each unpinned link; returns the link to keep
+            (usually with ``child_version`` filled in) or None to drop it.
+        on_step: Called with each leaf step before its links are pinned, for
+            callers that persist a step's children first.
+        workflow_id: The parent workflow id, named in the collision error.
+
+    Returns:
+        The links to persist, deduplicated on (link_kind, link_key).
+
+    Raises:
+        WorkflowLinkCollisionError: If one link key would pin two different
+            children or versions.
+    """
+    collected: List[Dict[str, Any]] = []
+
+    def walk(step: Any, position: int, key_suffix: str) -> None:
+        children = _step_link_children(step)
+        if children is None:
+            if on_step is not None:
+                on_step(step)
+            for link in _step_link_specs(step, position):
+                if key_suffix:
+                    link["link_key"] = f"{link.get('link_key')}{key_suffix}"
+                pinned = pin_child(link)
+                if pinned is not None:
+                    collected.append(pinned)
+            return
+        nested_steps, else_steps = children
+        for nested_position, nested_step in enumerate(nested_steps):
+            walk(nested_step, nested_position, key_suffix)
+        # The links table keys on (link_kind, link_key); an else-step that
+        # shares a name with an if-step must not collide with it.
+        for nested_position, nested_step in enumerate(else_steps):
+            walk(nested_step, nested_position, f"{key_suffix}#else")
+
+    for position, step in enumerate(steps if isinstance(steps, list) else []):
+        walk(step, position, "")
+
+    # A remaining duplicate (steps sharing a name across containers) would fail
+    # the whole write, and silently dropping one of two different pins would
+    # float that child to its latest version forever.
+    seen_links: Dict[tuple, Dict[str, Any]] = {}
+    deduped_links: List[Dict[str, Any]] = []
+    for link in collected:
+        dedupe_key = (link.get("link_kind"), link.get("link_key"))
+        existing = seen_links.get(dedupe_key)
+        if existing is not None:
+            if (existing.get("child_component_id"), existing.get("child_version")) == (
+                link.get("child_component_id"),
+                link.get("child_version"),
+            ):
+                continue
+            raise WorkflowLinkCollisionError(
+                f"Workflow '{workflow_id}' produces two different links for key "
+                f"'{link.get('link_key')}' ('{existing.get('child_component_id')}' "
+                f"v{existing.get('child_version')} and "
+                f"'{link.get('child_component_id')}' v{link.get('child_version')}); "
+                "give steps distinct names so every pin is kept."
+            )
+        seen_links[dedupe_key] = link
+        deduped_links.append(link)
+    return deduped_links
+
+
 def _step_from_dict(
     data: Dict[str, Any],
     registry: Optional["Registry"] = None,
     db: Optional["BaseDb"] = None,
     links: Optional[List[Dict[str, Any]]] = None,
+    strict: bool = False,
+    branch_suffix: str = "",
 ) -> Union[Step, Steps, Loop, Parallel, Condition, Router]:
     """
     Deserialize a step from a dictionary based on its type.
@@ -291,17 +634,21 @@ def _step_from_dict(
     step_type = data.get("type", "Step")
 
     if step_type == "Loop":
-        return Loop.from_dict(data, registry=registry, db=db, links=links)
+        return Loop.from_dict(data, registry=registry, db=db, links=links, strict=strict, branch_suffix=branch_suffix)
     elif step_type == "Parallel":
-        return Parallel.from_dict(data, registry=registry, db=db, links=links)
+        return Parallel.from_dict(
+            data, registry=registry, db=db, links=links, strict=strict, branch_suffix=branch_suffix
+        )
     elif step_type == "Steps":
-        return Steps.from_dict(data, registry=registry, db=db, links=links)
+        return Steps.from_dict(data, registry=registry, db=db, links=links, strict=strict, branch_suffix=branch_suffix)
     elif step_type == "Condition":
-        return Condition.from_dict(data, registry=registry, db=db, links=links)
+        return Condition.from_dict(
+            data, registry=registry, db=db, links=links, strict=strict, branch_suffix=branch_suffix
+        )
     elif step_type == "Router":
-        return Router.from_dict(data, registry=registry, db=db, links=links)
+        return Router.from_dict(data, registry=registry, db=db, links=links, strict=strict, branch_suffix=branch_suffix)
     elif step_type == "Step":
-        return Step.from_dict(data, registry=registry, db=db, links=links)
+        return Step.from_dict(data, registry=registry, db=db, links=links, strict=strict, branch_suffix=branch_suffix)
     else:
         raise ValueError(f"Unknown step type: {step_type}")
 
@@ -327,6 +674,27 @@ WorkflowSteps = Union[
         ]
     ],
 ]
+
+
+def _record_input_media(
+    run_response: "WorkflowRunOutput",
+    images: List[Image],
+    videos: List[Video],
+    audio: List[Audio],
+    files: List[File],
+) -> None:
+    """Put the caller's input media on the run so a pause persists it.
+
+    The lists are the same objects the executor extends, so the run tracks them.
+    """
+    if images:
+        run_response.images = images
+    if videos:
+        run_response.videos = videos
+    if audio:
+        run_response.audio = audio
+    if files:
+        run_response.files = files
 
 
 @dataclass
@@ -371,6 +739,11 @@ class Workflow:
 
     # Persist the events on the run response
     store_events: bool = False
+    # If True, store media in run output
+    store_media: bool = True
+    # If set, media is uploaded here before DB persistence when store_media is True, and only
+    # references are stored. With store_media False, media is not offloaded.
+    media_storage: Optional[Union[MediaStorage, AsyncMediaStorage]] = None
     # Events to skip when persisting the events on the run response
     events_to_skip: Optional[List[Union[WorkflowRunEvent, RunEvent, TeamRunEvent]]] = None
 
@@ -406,6 +779,7 @@ class Workflow:
 
     def __init__(
         self,
+        *,
         id: Optional[str] = None,
         name: Optional[str] = None,
         description: Optional[str] = None,
@@ -422,6 +796,8 @@ class Workflow:
         stream_events: bool = False,
         stream_executor_events: bool = True,
         store_events: bool = False,
+        store_media: bool = True,
+        media_storage: Optional[Union[MediaStorage, AsyncMediaStorage]] = None,
         events_to_skip: Optional[List[Union[WorkflowRunEvent, RunEvent, TeamRunEvent]]] = None,
         store_executor_outputs: bool = True,
         input_schema: Optional[Type[BaseModel]] = None,
@@ -446,6 +822,8 @@ class Workflow:
         self.debug_mode = debug_mode
         self.debug_level = debug_level
         self.store_events = store_events
+        self.store_media = store_media
+        self.media_storage = media_storage
         self.events_to_skip = events_to_skip or []
         self.stream = stream
         self.stream_executor_events = stream_executor_events
@@ -456,7 +834,8 @@ class Workflow:
         self.add_dependencies_to_context = add_dependencies_to_context
         self.add_session_state_to_context = add_session_state_to_context
 
-        # Component metadata (set by get_workflows during DB loading)
+        # Component metadata: the stored version and stage, set when loaded from the db.
+        # None on a workflow defined in code.
         self._version: Optional[int] = None
         self._stage: Optional[str] = None
 
@@ -466,6 +845,8 @@ class Workflow:
         self.add_workflow_history_to_steps = add_workflow_history_to_steps
         self.num_history_runs = num_history_runs
         self._workflow_session: Optional[WorkflowSession] = None
+        # The db the cached session was loaded from; the cache is only valid for that db
+        self._cached_session_db: Optional[Union[BaseDb, AsyncBaseDb]] = None
         self.stream_events = stream_events
 
         # Warn if workflow history is enabled without a database
@@ -474,6 +855,32 @@ class Workflow:
                 "Workflow history is enabled (add_workflow_history_to_steps=True) but no database is configured. "
                 "History won't be persisted. Add a database to persist runs across executions. "
             )
+
+    def as_tool(
+        self,
+        name: Optional[str] = None,
+        description: Optional[str] = None,
+        title: Optional[str] = None,
+        annotations: Optional[Dict[str, Any]] = None,
+    ) -> "ComponentTool":
+        """Publish this workflow as a tool with its own model-facing name, description,
+        title, and behaviour annotations.
+
+        Returns a declarative :class:`~agno.tools.component.ComponentTool` marker
+        for surfaces that turn components into tools -- today the AgentOS MCP server:
+        ``MCPConfig(tools=[brief.as_tool(name="ask_brief", description=...)])``. Every
+        override is optional; the tool name must be a valid tool identifier (start
+        with a letter or underscore, then letters/digits/hyphens/underscores). The
+        workflow id remains the continue_run handle and the scope segment.
+
+        ``title`` is the human-facing display name; ``annotations`` are MCP behaviour
+        hints (``readOnlyHint``, ``destructiveHint``, ``idempotentHint``,
+        ``openWorldHint``) merged over the publishing surface's defaults -- see
+        :mod:`agno.tools.annotations`.
+        """
+        from agno.tools.component import ComponentTool
+
+        return ComponentTool(component=self, name=name, description=description, title=title, annotations=annotations)
 
     def set_id(self) -> None:
         if self.id is None:
@@ -487,13 +894,20 @@ class Workflow:
         *,
         dependencies: Optional[Dict[str, Any]] = None,
         metadata: Optional[Dict[str, Any]] = None,
+        session_metadata: Optional[Dict[str, Any]] = None,
         add_dependencies_to_context: Optional[bool] = None,
         add_session_state_to_context: Optional[bool] = None,
     ) -> Dict[str, Any]:
         """Resolve run-level params: call-site > self.<field> > None.
 
+        ``session_metadata`` is the session-stored metadata read by the dispatch
+        function; it sits between workflow defaults and call-site values in the
+        metadata merge (self < session < call-site).
+
         Returns a dict of resolved values ready to pass to RunContext().
         """
+        from copy import deepcopy
+
         from agno.utils.merge_dict import merge_dictionaries
 
         # dependencies: merge run level with self.dependencies (run level wins on conflicts)
@@ -506,15 +920,18 @@ class Workflow:
         elif self.dependencies is not None:
             resolved_dependencies = self.dependencies.copy()
 
-        # metadata: merge call-site with self.metadata (self wins on conflicts)
+        # metadata: layered merge, call-site wins (self < session < call-site),
+        # matching how Agent resolves. Each layer is deep-copied before it is
+        # merged, so no nested dict in the result aliases a source dict — in
+        # particular self.metadata, whose nested dicts must never be mutated by
+        # an in-run write to run_context.metadata (merge_dictionaries recurses
+        # in place).
         resolved_metadata: Optional[Dict[str, Any]] = None
-        if metadata is not None and self.metadata is not None:
-            resolved_metadata = metadata.copy()
-            merge_dictionaries(resolved_metadata, self.metadata)
-        elif metadata is not None:
-            resolved_metadata = metadata.copy()
-        elif self.metadata is not None:
-            resolved_metadata = self.metadata.copy()
+        for layer in (self.metadata, session_metadata, metadata):
+            if layer is not None:
+                if resolved_metadata is None:
+                    resolved_metadata = {}
+                merge_dictionaries(resolved_metadata, deepcopy(layer))
 
         return {
             "dependencies": resolved_dependencies,
@@ -576,7 +993,7 @@ class Workflow:
     def initialize_workflow(self):
         if self.id is None:
             self.set_id()
-            log_debug(f"Generated new workflow_id: {self.id}")
+            log_debug(f"Generated new workflow_id: {self.id}", log_level=2)
 
     def _initialize_session(
         self,
@@ -593,7 +1010,7 @@ class Workflow:
                 # We make the session_id sticky to the agent instance if no session_id is provided
                 self.session_id = session_id
 
-        log_debug(f"Session ID: {session_id}", center=True)
+        log_debug(f"Session: {session_id}")
 
         # Use the default user_id when necessary
         if user_id is None or user_id == "":
@@ -785,19 +1202,86 @@ class Workflow:
 
         return session.session_data["session_state"]  # type: ignore
 
-    async def adelete_session(self, session_id: str, user_id: Optional[str] = None):
-        """Delete the current session and save to storage"""
+    async def adelete_session(self, session_id: str, user_id: Optional[str] = None, delete_media: bool = False):
+        """Async variant of :meth:`delete_session`."""
         if self.db is None:
             return
-        # -*- Delete session
-        await self.db.delete_session(session_id=session_id, user_id=user_id)  # type: ignore
 
-    def delete_session(self, session_id: str, user_id: Optional[str] = None):
-        """Delete the current session and save to storage"""
+        keys: List[str] = []
+        storage = self.media_storage
+        if delete_media:
+            from agno.utils.media_offload import session_media_keys
+
+            if storage is None:
+                log_warning("delete_media=True but no media_storage is configured; no objects were deleted.")
+            else:
+                try:
+                    if self._has_async_db():
+                        session = await self.db.get_session(session_id=session_id, user_id=user_id)  # type: ignore
+                    else:
+                        session = self.db.get_session(session_id=session_id, user_id=user_id)
+                except Exception as e:
+                    log_warning(f"Could not read session {session_id} for media deletion: {e}")
+                    session = None
+                if session is not None:
+                    keys = session_media_keys(session, [session_id], storage)
+        elif storage is not None:
+            log_debug("delete_media=False, keeping any offloaded media, pass delete_media=True to delete it too")
+
+        # -*- Delete session
+        if self._has_async_db():
+            await self.db.delete_session(session_id=session_id, user_id=user_id)  # type: ignore
+        else:
+            self.db.delete_session(session_id=session_id, user_id=user_id)
+
+        if keys and storage is not None:
+            from agno.utils.media_offload import adelete_media_keys
+
+            await adelete_media_keys(keys, storage)
+
+    def delete_session(self, session_id: str, user_id: Optional[str] = None, delete_media: bool = False):
+        """Delete the current session and save to storage.
+
+        ``delete_media`` deletes the session's offloaded objects along with it.
+        """
+        if self._has_async_db():
+            raise ValueError("Cannot use sync delete_session() with an async database. Use adelete_session() instead.")
+
         if self.db is None:
             return
+
+        keys: List[str] = []
+        storage = self.media_storage
+        if delete_media:
+            from agno.media.storage.base import AsyncMediaStorage
+            from agno.utils.media_offload import session_media_keys
+
+            if storage is None:
+                log_warning("delete_media=True but no media_storage is configured; no objects were deleted.")
+            else:
+                # Refused before the row is deleted: raising afterwards would leave the object
+                # with nothing pointing at it, which is what reading the keys first exists to avoid.
+                if isinstance(storage, AsyncMediaStorage):
+                    raise ValueError(
+                        "Cannot use sync delete_session() with an AsyncMediaStorage. Use adelete_session() instead."
+                    )
+                try:
+                    session = self.db.get_session(session_id=session_id, user_id=user_id)
+                except Exception as e:
+                    log_warning(f"Could not read session {session_id} for media deletion: {e}")
+                    session = None
+                if session is not None:
+                    keys = session_media_keys(session, [session_id], storage)
+        elif storage is not None:
+            log_debug("delete_media=False, keeping any offloaded media, pass delete_media=True to delete it too")
+
         # -*- Delete session
         self.db.delete_session(session_id=session_id, user_id=user_id)
+
+        if keys and storage is not None:
+            from agno.utils.media_offload import delete_media_keys
+
+            delete_media_keys(keys, storage)  # type: ignore[arg-type]
 
     # -*- Serialization Functions
     def to_dict(self) -> Dict[str, Any]:
@@ -830,7 +1314,7 @@ class Workflow:
 
         # --- Database settings ---
         if self.db is not None and hasattr(self.db, "to_dict"):
-            config["db"] = self.db.to_dict()
+            config["db"] = db_reference(self.db.to_dict())
 
         # --- History settings ---
         config["add_workflow_history_to_steps"] = self.add_workflow_history_to_steps
@@ -842,6 +1326,7 @@ class Workflow:
         config["stream_events"] = self.stream_events
         config["stream_executor_events"] = self.stream_executor_events
         config["store_events"] = self.store_events
+        config["store_media"] = self.store_media
         config["store_executor_outputs"] = self.store_executor_outputs
 
         # --- Schema settings ---
@@ -869,7 +1354,7 @@ class Workflow:
         if self.steps and isinstance(self.steps, list):
             config["steps"] = [step.to_dict() for step in self.steps if hasattr(step, "to_dict")]
 
-        return config
+        return component_config_without_credentials(config)
 
     @classmethod
     def from_dict(
@@ -878,6 +1363,7 @@ class Workflow:
         db: Optional["BaseDb"] = None,
         links: Optional[List[Dict[str, Any]]] = None,
         registry: Optional[Registry] = None,
+        strict: bool = False,
     ) -> "Workflow":
         """
         Create a Workflow from a dictionary.
@@ -887,18 +1373,34 @@ class Workflow:
             db: Optional database for loading agents/teams in steps
             links: Optional links for this workflow version
             registry: Optional registry for rehydrating executors
+            strict: If True, unresolvable references raise
+                ComponentRehydrationError instead of degrading: the workflow's
+                input schema, and the step-level agents, teams and callable
+                refs (executors, evaluators, selectors, end conditions) the
+                flag is passed down to. A database reference must match the
+                catalog or a registered database.
 
         Returns:
             Workflow: Reconstructed workflow instance
+
+        Raises:
+            ComponentRehydrationError: If strict and a registry reference cannot be resolved.
         """
+        from agno.exceptions import ComponentRehydrationError
+
         config = data.copy()
+
+        component_label = f"Workflow '{config.get('id') or config.get('name') or '<unknown>'}'"
 
         # --- Handle DB reconstruction ---
         if "db" in config and isinstance(config["db"], dict):
-            resolved = resolve_db_from_config(config["db"], registry=registry)
+            resolved = resolve_db_from_config(config["db"], registry=registry, catalog_db=db, strict=strict)
             if resolved is not None:
                 config["db"] = resolved
             else:
+                # Only postgres, sqlite and clickhouse serialize a type; on other
+                # backends the caller's own db is the fallback, in both modes.
+                log_warning(f"{component_label} has a serialized db config that could not be resolved.")
                 del config["db"]
 
         # --- Handle Schema reconstruction ---
@@ -906,6 +1408,12 @@ class Workflow:
             schema_cls = registry.get_schema(config["input_schema"]) if registry else None
             if schema_cls:
                 config["input_schema"] = schema_cls
+            elif strict:
+                raise ComponentRehydrationError(
+                    f"{component_label} references input schema '{config['input_schema']}' which was "
+                    "not found in the registry. Register the schema, or pass strict=False to load "
+                    "the component without it."
+                )
             else:
                 log_warning(f"Input schema {config['input_schema']} not found in registry, skipping.")
                 del config["input_schema"]
@@ -913,7 +1421,10 @@ class Workflow:
         # --- Handle steps reconstruction ---
         steps: Optional[WorkflowSteps] = None
         if "steps" in config and config["steps"]:
-            steps = [_step_from_dict(step_data, db=db, links=links, registry=registry) for step_data in config["steps"]]
+            steps = [
+                _step_from_dict(step_data, db=db, links=links, registry=registry, strict=strict)
+                for step_data in config["steps"]
+            ]
             del config["steps"]
 
         return cls(
@@ -937,11 +1448,12 @@ class Workflow:
             stream_events=config.get("stream_events", False),
             stream_executor_events=config.get("stream_executor_events", True),
             store_events=config.get("store_events", False),
+            store_media=config.get("store_media", True),
             store_executor_outputs=config.get("store_executor_outputs", True),
             # --- Schema settings ---
             input_schema=config.get("input_schema"),
             # --- Metadata and run-level params ---
-            metadata=config.get("metadata"),
+            metadata=strip_reserved_run_metadata(config.get("metadata")),
             dependencies=config.get("dependencies"),
             add_dependencies_to_context=config.get("add_dependencies_to_context"),
             add_session_state_to_context=config.get("add_session_state_to_context"),
@@ -983,54 +1495,49 @@ class Workflow:
         # Track saved entity versions for pinning links
         saved_versions: Dict[str, int] = {}
 
-        # Collect all links
-        all_links: List[Dict[str, Any]] = []
+        def _save_step_children(step: Any) -> None:
+            """Save a step's agent/team/workflow so its link can pin a version."""
+            if not isinstance(step, Step):
+                return
 
-        def _save_step_agents(
-            step: Any,
-            position: int,
-            saved_versions: Dict[str, int],
-            all_links: List[Dict[str, Any]],
-        ) -> None:
-            """Recursively save agents/teams in steps, including nested containers."""
-            if isinstance(step, Step):
-                # Save agent if present
-                if step.agent and isinstance(step.agent, Agent):
-                    agent_version = step.agent.save(
-                        db=db_,
-                        stage=stage,
-                        label=label,
-                        notes=notes,
-                    )
-                    if step.agent.id is not None and agent_version is not None:
-                        saved_versions[step.agent.id] = agent_version
+            # Save agent if present. An external agent is saved the same way: its link needs a version too.
+            if step.agent and isinstance(step.agent, (Agent, BaseExternalAgent)):
+                agent_version = step.agent.save(
+                    db=db_,
+                    stage=stage,
+                    label=label,
+                    notes=notes,
+                )
+                if step.agent.id is not None and agent_version is not None:
+                    saved_versions[step.agent.id] = agent_version
 
-                # Save team if present
-                if step.team and isinstance(step.team, Team):
-                    team_version = step.team.save(db=db_, stage=stage, label=label, notes=notes)
-                    if step.team.id is not None and team_version is not None:
-                        saved_versions[step.team.id] = team_version
+            # Save team if present
+            if step.team and isinstance(step.team, Team):
+                team_version = step.team.save(db=db_, stage=stage, label=label, notes=notes)
+                if step.team.id is not None and team_version is not None:
+                    saved_versions[step.team.id] = team_version
 
-                # Add links with position and pinned version
-                for link in step.get_links(position=position):
-                    if link["child_component_id"] in saved_versions:
-                        link["child_version"] = saved_versions[link["child_component_id"]]
-                    all_links.append(link)
+            # Save nested workflow if present; without a saved version its
+            # step_workflow link cannot be written and the save would fail.
+            if step.workflow is not None and isinstance(step.workflow, Workflow):
+                workflow_version = step.workflow.save(db=db_, stage=stage, label=label, notes=notes)
+                if step.workflow.id is not None and workflow_version is not None:
+                    saved_versions[step.workflow.id] = workflow_version
 
-            elif isinstance(step, (Parallel, Loop, Steps, Condition)):
-                # Recursively process nested steps
-                for nested_position, nested_step in enumerate(step.steps):
-                    _save_step_agents(nested_step, nested_position, saved_versions, all_links)
-
-            elif isinstance(step, Router):
-                # Router uses 'choices' instead of 'steps'
-                for nested_position, nested_step in enumerate(step.choices):
-                    _save_step_agents(nested_step, nested_position, saved_versions, all_links)
+        def _pin_saved_version(link: Dict[str, Any]) -> Dict[str, Any]:
+            """Pin a link at the version this save just wrote for that child."""
+            child_component_id = link.get("child_component_id")
+            if child_component_id in saved_versions:
+                link["child_version"] = saved_versions[child_component_id]
+            return link
 
         try:
-            steps_to_save = self.steps if isinstance(self.steps, list) else []
-            for position, step in enumerate(steps_to_save):
-                _save_step_agents(step, position, saved_versions, all_links)
+            all_links = derive_step_links(
+                self.steps,
+                pin_child=_pin_saved_version,
+                on_step=_save_step_children,
+                workflow_id=self.id,
+            )
 
             db_.upsert_component(
                 component_id=self.id,
@@ -1050,6 +1557,10 @@ class Workflow:
 
             return config.get("version")
 
+        except WorkflowLinkCollisionError:
+            # The refusal must reach the caller: returning None here would
+            # read as an I/O failure and hide that the snapshot was rejected.
+            raise
         except Exception as e:
             log_error(f"Error saving workflow: {str(e)}")
             return None
@@ -1063,6 +1574,8 @@ class Workflow:
         registry: Optional["Registry"] = None,
         label: Optional[str] = None,
         version: Optional[int] = None,
+        strict: bool = False,
+        published_only: bool = False,
     ) -> Optional["Workflow"]:
         """
         Load a workflow by id.
@@ -1071,10 +1584,26 @@ class Workflow:
             id: The id of the workflow to load.
             db: The database to load the workflow from.
             label: The label of the workflow to load.
+            strict: If True, unresolvable registry references
+                raise ComponentRehydrationError instead of being silently dropped.
 
         Returns:
             The workflow loaded from the database or None if not found.
         """
+        from agno.exceptions import ComponentRehydrationError
+
+        if id in RESERVED_MANAGER_IDS:
+            raise ComponentRehydrationError(_reserved_manager_id_message(id))
+
+        if published_only and version is None and label is None:
+            # Dispatch semantics on demand: resolve strictly through the live
+            # pointer instead of the current-or-latest-draft read fallback.
+            component_row = db.get_component(component_id=id)
+            current_version = component_row.get("current_version") if isinstance(component_row, dict) else None
+            if current_version is None:
+                return None
+            version = current_version
+
         # TODO: Use db.load_component_graph instead of get_config
         data: Optional[Dict[str, Any]] = db.get_config(component_id=id, label=label, version=version)
         if data is None:
@@ -1084,7 +1613,15 @@ class Workflow:
         if config is None:
             return None
 
-        workflow = cls.from_dict(config, db=db, registry=registry)
+        # Links for this config version carry the step-member versions pinned
+        # at save time, so step agents/teams load at those versions.
+        resolved_version = data.get("version")
+        try:
+            links = db.get_links(component_id=id, version=resolved_version) if resolved_version else []
+        except NotImplementedError:
+            links = []
+
+        workflow = cls.from_dict(config, db=db, links=links, registry=registry, strict=strict)
 
         workflow.id = id
         # Only fall back to the caller-provided db if the config didn't
@@ -1092,6 +1629,10 @@ class Workflow:
         # (session_table, memory_table, ...) that were serialized with the
         # workflow.
         if workflow.db is None:
+            if strict:
+                from agno.utils.db_fallback import require_db_fallback_matches
+
+                require_db_fallback_matches(config, db, "workflow", id)
             workflow.db = db
 
         return workflow
@@ -1101,6 +1642,7 @@ class Workflow:
         *,
         db: Optional["BaseDb"] = None,
         hard_delete: bool = False,
+        require_no_dependents: bool = True,
     ) -> bool:
         """
         Delete the workflow component.
@@ -1120,9 +1662,13 @@ class Workflow:
         if self.id is None:
             raise ValueError("Cannot delete workflow without an id")
 
-        return db_.delete_component(component_id=self.id, hard_delete=hard_delete)
+        return db_.delete_component(
+            component_id=self.id, hard_delete=hard_delete, require_no_dependents=require_no_dependents
+        )
 
-    async def aget_run_output(self, run_id: str, session_id: Optional[str] = None) -> Optional[WorkflowRunOutput]:
+    async def aget_run_output(
+        self, run_id: str, session_id: Optional[str] = None, user_id: Optional[str] = None
+    ) -> Optional[WorkflowRunOutput]:
         """Get a RunOutput from the database."""
         if self._workflow_session is not None:
             run_response = self._workflow_session.get_run(run_id=run_id)
@@ -1132,7 +1678,7 @@ class Workflow:
                 log_warning(f"RunOutput {run_id} not found in AgentSession {self._workflow_session.session_id}")
                 return None
         else:
-            workflow_session = await self.aget_session(session_id=session_id)  # type: ignore
+            workflow_session = await self.aget_session(session_id=session_id, user_id=user_id)  # type: ignore
             if workflow_session is not None:
                 run_response = workflow_session.get_run(run_id=run_id)
                 if run_response is not None:
@@ -1141,7 +1687,9 @@ class Workflow:
                     log_warning(f"RunOutput {run_id} not found in AgentSession {session_id}")
         return None
 
-    def get_run_output(self, run_id: str, session_id: Optional[str] = None) -> Optional[WorkflowRunOutput]:
+    def get_run_output(
+        self, run_id: str, session_id: Optional[str] = None, user_id: Optional[str] = None
+    ) -> Optional[WorkflowRunOutput]:
         """Get a RunOutput from the database."""
         if self._workflow_session is not None:
             run_response = self._workflow_session.get_run(run_id=run_id)
@@ -1151,7 +1699,7 @@ class Workflow:
                 log_warning(f"RunOutput {run_id} not found in AgentSession {self._workflow_session.session_id}")
                 return None
         else:
-            workflow_session = self.get_session(session_id=session_id)
+            workflow_session = self.get_session(session_id=session_id, user_id=user_id)
             if workflow_session is not None:
                 run_response = workflow_session.get_run(run_id=run_id)
                 if run_response is not None:
@@ -1200,6 +1748,27 @@ class Workflow:
                 log_warning(f"No run responses found in WorkflowSession {session_id}")
                 return None
 
+    def _get_cached_session(self, session_id: str, user_id: Optional[str] = None) -> Optional[WorkflowSession]:
+        """Return the cached session if it matches session_id/user_id and the current db."""
+        cached = getattr(self, "_workflow_session", None)
+        if cached is None:
+            return None
+        if getattr(self, "_cached_session_db", None) is not self.db:
+            # The cached session was loaded from a previously assigned db; serving it
+            # would leak that db's runs into the current one, so drop it.
+            self._workflow_session = None
+            self._cached_session_db = None
+            return None
+        if cached.session_id != session_id:
+            return None
+        if user_id is not None and cached.user_id != user_id:
+            return None
+        return cached
+
+    def _set_cached_session(self, session: WorkflowSession) -> None:
+        self._workflow_session = session
+        self._cached_session_db = self.db
+
     def read_or_create_session(
         self,
         session_id: str,
@@ -1208,27 +1777,29 @@ class Workflow:
         from time import time
 
         # Returning cached session if we have one
-        if (
-            self._workflow_session is not None
-            and self._workflow_session.session_id == session_id
-            and (user_id is None or self._workflow_session.user_id == user_id)
-        ):
-            return self._workflow_session
+        cached_session = self._get_cached_session(session_id, user_id=user_id)
+        if cached_session is not None:
+            return cached_session
+
+        if self._has_async_db():
+            raise ValueError(
+                "Cannot use sync read_or_create_session() with an async database. Use aread_or_create_session() instead."
+            )
 
         # Try to load from database
         workflow_session = None
         if self.db is not None:
-            log_debug(f"Reading WorkflowSession: {session_id}")
+            log_debug(f"Reading WorkflowSession: {session_id}", log_level=2)
 
             workflow_session = cast(WorkflowSession, self._read_session(session_id=session_id, user_id=user_id))
 
         if workflow_session is None:
             # Creating new session if none found
-            log_debug(f"Creating new WorkflowSession: {session_id}")
+            log_debug(f"Creating new WorkflowSession: {session_id}", log_level=2)
+            from copy import deepcopy
+
             session_data = {}
             if self.session_state is not None:
-                from copy import deepcopy
-
                 session_data["session_state"] = deepcopy(self.session_state)
             workflow_session = WorkflowSession(
                 session_id=session_id,
@@ -1236,13 +1807,14 @@ class Workflow:
                 user_id=user_id,
                 workflow_data=self._get_workflow_data(),
                 session_data=session_data,
-                metadata=self.metadata,
+                # Copy so the session record never aliases the shared Workflow's dict
+                metadata=deepcopy(self.metadata),
                 created_at=int(time()),
             )
 
         # Cache the session if relevant
         if workflow_session is not None and self.cache_session:
-            self._workflow_session = workflow_session
+            self._set_cached_session(workflow_session)
 
         return workflow_session
 
@@ -1254,27 +1826,24 @@ class Workflow:
         from time import time
 
         # Returning cached session if we have one
-        if (
-            self._workflow_session is not None
-            and self._workflow_session.session_id == session_id
-            and (user_id is None or self._workflow_session.user_id == user_id)
-        ):
-            return self._workflow_session
+        cached_session = self._get_cached_session(session_id, user_id=user_id)
+        if cached_session is not None:
+            return cached_session
 
         # Try to load from database
         workflow_session = None
         if self.db is not None:
-            log_debug(f"Reading WorkflowSession: {session_id}")
+            log_debug(f"Reading WorkflowSession: {session_id}", log_level=2)
 
             workflow_session = cast(WorkflowSession, await self._aread_session(session_id=session_id, user_id=user_id))
 
         if workflow_session is None:
             # Creating new session if none found
-            log_debug(f"Creating new WorkflowSession: {session_id}")
+            log_debug(f"Creating new WorkflowSession: {session_id}", log_level=2)
+            from copy import deepcopy
+
             session_data = {}
             if self.session_state is not None:
-                from copy import deepcopy
-
                 session_data["session_state"] = deepcopy(self.session_state)
             workflow_session = WorkflowSession(
                 session_id=session_id,
@@ -1282,13 +1851,14 @@ class Workflow:
                 user_id=user_id,
                 workflow_data=self._get_workflow_data(),
                 session_data=session_data,
-                metadata=self.metadata,
+                # Copy so the session record never aliases the shared Workflow's dict
+                metadata=deepcopy(self.metadata),
                 created_at=int(time()),
             )
 
         # Cache the session if relevant
         if workflow_session is not None and self.cache_session:
-            self._workflow_session = workflow_session
+            self._set_cached_session(workflow_session)
 
         return workflow_session
 
@@ -1337,6 +1907,9 @@ class Workflow:
 
         session_id_to_load = session_id or self.session_id
 
+        if self._has_async_db():
+            raise ValueError("Cannot use sync get_session() with an async database. Use aget_session() instead.")
+
         # Try to load from database
         if self.db is not None and session_id_to_load is not None:
             workflow_session = cast(WorkflowSession, self._read_session(session_id=session_id_to_load, user_id=user_id))
@@ -1353,6 +1926,11 @@ class Workflow:
         Returns:
             Optional[WorkflowSession]: The saved WorkflowSession or None if not saved.
         """
+        if not self.store_media:
+            self._scrub_workflow_session_media(session)
+        elif self.media_storage is not None and not self._db_persists_runs_separately():
+            await self._aoffload_workflow_session_media(session)
+
         if self.db is not None and session.session_data is not None:
             if session.session_data.get("session_state") is not None:
                 session.session_data["session_state"].pop("current_session_id", None)
@@ -1371,7 +1949,7 @@ class Workflow:
             if result is None:
                 log_warning(f"WorkflowSession not persisted (ownership mismatch): {session.session_id}")
             else:
-                log_debug(f"Created or updated WorkflowSession record: {session.session_id}")
+                log_debug(f"Created or updated WorkflowSession record: {session.session_id}", log_level=2)
 
     def save_session(self, session: WorkflowSession) -> None:
         """Save the WorkflowSession to storage
@@ -1379,6 +1957,14 @@ class Workflow:
         Returns:
             Optional[WorkflowSession]: The saved WorkflowSession or None if not saved.
         """
+        if self._has_async_db():
+            raise ValueError("Cannot use sync save_session() with an async database. Use asave_session() instead.")
+
+        if not self.store_media:
+            self._scrub_workflow_session_media(session)
+        elif self.media_storage is not None and not self._db_persists_runs_separately():
+            self._offload_workflow_session_media(session)
+
         if self.db is not None and session.session_data is not None:
             if session.session_data.get("session_state") is not None:
                 session.session_data["session_state"].pop("current_session_id", None)
@@ -1393,7 +1979,157 @@ class Workflow:
             if result is None:
                 log_warning(f"WorkflowSession not persisted (ownership mismatch): {session.session_id}")
             else:
-                log_debug(f"Created or updated WorkflowSession record: {session.session_id}")
+                log_debug(f"Created or updated WorkflowSession record: {session.session_id}", log_level=2)
+
+    def _persist_cancelled_run_in_background(
+        self, workflow_run_response: WorkflowRunOutput, session: WorkflowSession
+    ) -> None:
+        """Persist a cancelled workflow run on a detached background task.
+
+        On a client disconnect the request runs inside an anyio cancel scope; awaiting the
+        session write inline lets it be re-cancelled mid-flight, losing the run. Scheduling
+        it on _workflow_background_tasks runs the write to completion outside that scope.
+        """
+        from agno.run.concurrency import is_worker_managed
+
+        if workflow_run_response.run_id and is_worker_managed(workflow_run_response.run_id):
+            # Worker-claimed durable run: the cancellation reaching this helper
+            # is the QueueWorker's wait_for timeout or shutdown drain, not a
+            # client disconnect. The worker owns the terminal write (fenced,
+            # true cause); an unfenced CANCELLED here lands first and splits
+            # the run row from the ticket.
+            return
+
+        async def _persist() -> None:
+            try:
+                self._update_session_metrics(session=session, workflow_run_response=workflow_run_response)
+                session.upsert_run(run=workflow_run_response)
+                await self._apersist_session_and_run(session=session, run=workflow_run_response)
+                if workflow_run_response.run_id:
+                    await acleanup_run(workflow_run_response.run_id)
+                    await acleanup_member_runs(workflow_run_response.run_id)
+            except Exception as store_err:
+                log_warning(f"Failed to persist cancelled run: {store_err}")
+
+        task = asyncio.create_task(_persist())
+        _workflow_background_tasks.add(task)
+        task.add_done_callback(_workflow_background_tasks.discard)
+
+    def _db_persists_runs_separately(self) -> bool:
+        """True when the db adapter has its own runs storage, so the session row carries no runs.
+
+        Adapters ported to the runs table override ``upsert_run``; the rest write every run onto
+        the session row, so their media has to be offloaded on the session pass. ``InMemoryDb``
+        overrides it yet still writes runs onto the session row, but nothing durable holds those bytes.
+        """
+        if self.db is None:
+            return False
+        # Read off the type, not the instance, so an adapter without upsert_run answers False.
+        upsert_run = getattr(type(self.db), "upsert_run", None)
+        return upsert_run is not None and upsert_run not in (BaseDb.upsert_run, AsyncBaseDb.upsert_run)
+
+    def _scrub_workflow_session_media(self, session: WorkflowSession) -> None:
+        """Drop media from the session's runs before persisting, for store_media=False.
+
+        The persisted copies lose their media while the run the caller holds keeps it.
+        """
+        if not session.runs:
+            return
+
+        import copy
+
+        from agno.utils.agent import scrub_workflow_media
+
+        new_runs = []
+        for run in session.runs:
+            try:
+                # Copy inside the guard: an uncopyable payload must not take the session save down.
+                run_copy = copy.deepcopy(run)
+            except Exception as e:
+                log_warning(f"Could not copy run for the media scrub, scrubbing in place: {e}")
+                run_copy = run
+            scrub_workflow_media(run_copy)
+            new_runs.append(run_copy)
+        session.runs = new_runs
+
+    def _offload_workflow_session_media(self, session: WorkflowSession) -> None:
+        """Offload media in the session's runs to external storage before persisting.
+
+        Only for adapters that still write runs onto the session row; everywhere else ``save_run``
+        offloads the single run being written. The offload runs on deep copies, so the run output
+        the caller holds keeps its inline media, and already-offloaded media is skipped.
+        """
+        if not session.runs:
+            return
+
+        import copy
+
+        from agno.media.storage.base import AsyncMediaStorage, MediaStorage
+
+        media_storage = self.media_storage
+        if not isinstance(media_storage, (MediaStorage, AsyncMediaStorage)):
+            log_warning("media_storage is not a MediaStorage or AsyncMediaStorage. Skipping media offload.")
+            return
+        # Raised outside the per-run guard: an async backend on a sync run is a configuration error.
+        if isinstance(media_storage, AsyncMediaStorage):
+            raise ValueError("Cannot use sync run() with an AsyncMediaStorage. Use arun() instead.")
+
+        from agno.utils.media_offload import offload_cache_for, offload_workflow_media
+
+        new_runs = []
+        for run in session.runs:
+            try:
+                # Copy inside the guard so an uncopyable payload falls back to inline storage.
+                run_copy = copy.deepcopy(run)
+                offload_workflow_media(run_copy, media_storage, session.session_id, cache=offload_cache_for(run))
+            except Exception as e:
+                log_warning(f"Media offload failed, falling back to inline storage: {e}")
+                run_copy = run
+            new_runs.append(run_copy)
+        session.runs = new_runs
+
+    async def _aoffload_workflow_session_media(self, session: WorkflowSession) -> None:
+        """Async variant of ``_offload_workflow_session_media``."""
+        if not session.runs:
+            return
+
+        import copy
+
+        from agno.media.storage.base import AsyncMediaStorage, MediaStorage
+
+        media_storage = self.media_storage
+        # Resolve the backend up front: with nothing to offload to, skip deep-copying the run history.
+        if not isinstance(media_storage, (MediaStorage, AsyncMediaStorage)):
+            log_warning("media_storage is not a MediaStorage or AsyncMediaStorage. Skipping media offload.")
+            return
+
+        new_runs = []
+        for run in session.runs:
+            try:
+                # Copy inside the guard so an uncopyable payload falls back to inline storage.
+                run_copy = copy.deepcopy(run)
+                if isinstance(media_storage, AsyncMediaStorage):
+                    from agno.utils.media_offload import aoffload_workflow_media, offload_cache_for
+
+                    await aoffload_workflow_media(
+                        run_copy, media_storage, session.session_id, cache=offload_cache_for(run)
+                    )
+                else:
+                    # Sync storage in an async run — offload in a worker thread, not on the event loop.
+                    from agno.utils.media_offload import offload_cache_for, offload_workflow_media
+
+                    await asyncio.to_thread(
+                        offload_workflow_media,
+                        run_copy,
+                        media_storage,
+                        session.session_id,
+                        offload_cache_for(run),
+                    )
+            except Exception as e:
+                log_warning(f"Media offload failed, falling back to inline storage: {e}")
+                run_copy = run
+            new_runs.append(run_copy)
+        session.runs = new_runs
 
     def get_chat_history(
         self, session_id: Optional[str] = None, last_n_runs: Optional[int] = None
@@ -1445,31 +2181,34 @@ class Workflow:
 
     # -*- Session Database Functions
     async def _aread_session(self, session_id: str, user_id: Optional[str] = None) -> Optional[WorkflowSession]:
-        """Get a Session from the database."""
-        try:
-            if not self.db:
-                raise ValueError("Db not initialized")
-            if self._has_async_db():
-                session = await self.db.get_session(
-                    session_id=session_id, session_type=SessionType.WORKFLOW, user_id=user_id
-                )  # type: ignore
-            else:
-                session = self.db.get_session(session_id=session_id, session_type=SessionType.WORKFLOW, user_id=user_id)
-            return session if isinstance(session, (WorkflowSession, type(None))) else None
-        except Exception as e:
-            log_warning(f"Error getting session from db: {str(e)}")
-            return None
+        """Get a Session from the database.
+
+        Read errors propagate. Do NOT coerce failures to None here: an empty result
+        is indistinguishable from "row does not exist", and the caller will happily
+        create a fresh session with the same id and overwrite the real row on the
+        next write. This is how a transient Postgres failover wiped six weeks of
+        conversation history in a real incident. Let the exception surface and
+        fail the run loudly -- a failed run is recoverable, a wiped session is not.
+        """
+        if not self.db:
+            raise ValueError("Db not initialized")
+        if self._has_async_db():
+            session = await self.db.get_session(
+                session_id=session_id, session_type=SessionType.WORKFLOW, user_id=user_id
+            )  # type: ignore
+        else:
+            session = self.db.get_session(session_id=session_id, session_type=SessionType.WORKFLOW, user_id=user_id)
+        return session if isinstance(session, (WorkflowSession, type(None))) else None
 
     def _read_session(self, session_id: str, user_id: Optional[str] = None) -> Optional[WorkflowSession]:
-        """Get a Session from the database."""
-        try:
-            if not self.db:
-                raise ValueError("Db not initialized")
-            session = self.db.get_session(session_id=session_id, session_type=SessionType.WORKFLOW, user_id=user_id)
-            return session if isinstance(session, (WorkflowSession, type(None))) else None
-        except Exception as e:
-            log_warning(f"Error getting session from db: {str(e)}")
-            return None
+        """Sync twin of :meth:`_aread_session`. Same rationale: do NOT swallow errors."""
+        if self._has_async_db():
+            raise ValueError("Cannot use sync _read_session() with an async database. Use _aread_session() instead.")
+
+        if not self.db:
+            raise ValueError("Db not initialized")
+        session = self.db.get_session(session_id=session_id, session_type=SessionType.WORKFLOW, user_id=user_id)
+        return session if isinstance(session, (WorkflowSession, type(None))) else None
 
     async def _aupsert_session(self, session: WorkflowSession) -> Optional[WorkflowSession]:
         """Upsert a Session into the database."""
@@ -1484,6 +2223,11 @@ class Workflow:
 
     def _upsert_session(self, session: WorkflowSession) -> Optional[WorkflowSession]:
         """Upsert a Session into the database."""
+        if self._has_async_db():
+            raise ValueError(
+                "Cannot use sync _upsert_session() with an async database. Use _aupsert_session() instead."
+            )
+
         try:
             if not self.db:
                 raise ValueError("Db not initialized")
@@ -1493,18 +2237,338 @@ class Workflow:
             log_warning(f"Error upserting session into db: {str(e)}")
             return None
 
-    def _update_metadata(self, session: WorkflowSession):
-        """Update the extra_data in the session"""
-        from agno.utils.merge_dict import merge_dictionaries
+    def save_run(
+        self,
+        run: "WorkflowRunOutput",
+        session_id: str,
+        user_id: Optional[str] = None,
+        run_index: Optional[int] = None,
+    ) -> None:
+        """Persist a single run to the database (O(1) write).
 
-        # Read metadata from the database
-        if session.metadata is not None:
-            # If metadata is set in the workflow, update the database metadata with the workflow's metadata
-            if self.metadata is not None:
-                # Updates workflow's session metadata in place
-                merge_dictionaries(session.metadata, self.metadata)
-            # Update the current metadata with the metadata from the database which is updated in place
-            self.metadata = session.metadata
+        Silently no-ops on adapters that have not implemented ``upsert_run`` yet.
+        """
+        if not self.db:
+            return
+        if not self.store_media:
+            run = self._scrub_run_media_copy(run)
+        elif self._db_persists_runs_separately():
+            # On un-ported adapters the upsert below is a no-op, so save_session offloads instead.
+            run = self._offload_run_media_copy(run, session_id)
+        try:
+            from agno.run.status_persist import persist_worker_owned_run
+
+            # Queue-worker-owned runs save through the attempt-fenced
+            # primitive; a zombie attempt's write is refused, not applied
+            if persist_worker_owned_run(self.db, run, session_id=session_id, user_id=user_id):
+                return
+            self.db.upsert_run(run=run, session_id=session_id, user_id=user_id, run_index=run_index)  # type: ignore[union-attr]
+        except NotImplementedError:
+            log_debug(f"{type(self.db).__name__} does not implement upsert_run; skipping per-run write")
+        except Exception as e:
+            log_warning(f"Error upserting run into db: {str(e)}")
+
+    async def asave_run(
+        self,
+        run: "WorkflowRunOutput",
+        session_id: str,
+        user_id: Optional[str] = None,
+        run_index: Optional[int] = None,
+    ) -> None:
+        """Async variant of ``save_run``."""
+        if not self.db:
+            return
+        if not self.store_media:
+            run = self._scrub_run_media_copy(run)
+        elif self._db_persists_runs_separately():
+            run = await self._aoffload_run_media_copy(run, session_id)
+        try:
+            from agno.run.status_persist import apersist_worker_owned_run
+
+            # Queue-worker-owned runs save through the attempt-fenced
+            # primitive; a zombie attempt's write is refused, not applied
+            if await apersist_worker_owned_run(self.db, run, session_id=session_id, user_id=user_id):
+                return
+            if self._has_async_db():
+                await self.db.upsert_run(run=run, session_id=session_id, user_id=user_id, run_index=run_index)  # type: ignore[union-attr,misc]
+            else:
+                self.db.upsert_run(run=run, session_id=session_id, user_id=user_id, run_index=run_index)  # type: ignore[union-attr]
+        except NotImplementedError:
+            log_debug(f"{type(self.db).__name__} does not implement upsert_run; skipping per-run write")
+        except Exception as e:
+            log_warning(f"Error upserting run into db: {str(e)}")
+
+    def _scrub_run_media_copy(self, run: "WorkflowRunOutput") -> "WorkflowRunOutput":
+        """Drop media from a deep copy of ``run`` before it is written to the runs table.
+
+        Mirrors _scrub_workflow_session_media for the per-run write path: the persisted
+        copy loses its media while the run the caller holds keeps it.
+        """
+        import copy
+
+        from agno.utils.agent import scrub_workflow_media
+
+        try:
+            # Copy inside the guard: an uncopyable payload must not take the run save down.
+            run_copy = copy.deepcopy(run)
+        except Exception as e:
+            log_warning(f"Could not copy run for the media scrub, scrubbing in place: {e}")
+            run_copy = run
+        scrub_workflow_media(run_copy)
+        return run_copy
+
+    def _offload_run_media_copy(self, run: "WorkflowRunOutput", session_id: str) -> "WorkflowRunOutput":
+        """Offload media on a deep copy of ``run`` before it is written to the runs table.
+
+        The copy keeps the caller's run output inline; already-offloaded media is skipped, and the
+        original run is returned when offload is not configured or fails.
+        """
+        if self.media_storage is None or not self.store_media:
+            return run
+
+        import copy
+
+        from agno.media.storage.base import AsyncMediaStorage, MediaStorage
+
+        if not isinstance(self.media_storage, (MediaStorage, AsyncMediaStorage)):
+            log_warning("media_storage is not a MediaStorage or AsyncMediaStorage. Skipping media offload.")
+            return run
+        # Raised outside the guard below: an async backend on a sync run is a configuration error.
+        if isinstance(self.media_storage, AsyncMediaStorage):
+            raise ValueError("Cannot use sync run() with an AsyncMediaStorage. Use arun() instead.")
+
+        from agno.utils.media_offload import offload_cache_for, offload_workflow_media
+
+        try:
+            # Copy inside the guard so an uncopyable payload falls back to inline storage.
+            run_copy = copy.deepcopy(run)
+            offload_workflow_media(run_copy, self.media_storage, session_id, cache=offload_cache_for(run))
+        except Exception as e:
+            log_warning(f"Media offload failed, falling back to inline storage: {e}")
+            return run
+        return run_copy
+
+    async def _afull_run_media_copy(self, run: "WorkflowRunOutput", session_id: str) -> "WorkflowRunOutput":
+        """The copy of ``run`` that may be written whole, honouring ``store_media``.
+
+        ``full_run`` writes the fields it is handed verbatim, so this makes the same choice
+        ``asave_run`` makes: offload when ``store_media`` is on, scrub when it is off.
+        """
+        if not self.store_media:
+            return self._scrub_run_media_copy(run)
+        return await self._aoffload_run_media_copy(run, session_id)
+
+    async def _aoffload_run_media_copy(self, run: "WorkflowRunOutput", session_id: str) -> "WorkflowRunOutput":
+        """Async variant of ``_offload_run_media_copy``."""
+        if self.media_storage is None or not self.store_media:
+            return run
+
+        import copy
+
+        from agno.media.storage.base import AsyncMediaStorage, MediaStorage
+
+        try:
+            # Copy inside the guard so an uncopyable payload falls back to inline storage.
+            run_copy = copy.deepcopy(run)
+            if isinstance(self.media_storage, AsyncMediaStorage):
+                from agno.utils.media_offload import aoffload_workflow_media, offload_cache_for
+
+                await aoffload_workflow_media(run_copy, self.media_storage, session_id, cache=offload_cache_for(run))
+            elif isinstance(self.media_storage, MediaStorage):
+                # Sync storage in an async run — offload in a worker thread, not on the event loop.
+                from agno.utils.media_offload import offload_cache_for, offload_workflow_media
+
+                await asyncio.to_thread(
+                    offload_workflow_media,
+                    run_copy,
+                    self.media_storage,
+                    session_id,
+                    offload_cache_for(run),
+                )
+            else:
+                log_warning("media_storage is not a MediaStorage or AsyncMediaStorage. Skipping media offload.")
+                return run
+        except Exception as e:
+            log_warning(f"Media offload failed, falling back to inline storage: {e}")
+            return run
+        return run_copy
+
+    def _persist_session_and_run(self, session: WorkflowSession, run: "WorkflowRunOutput") -> None:
+        """Persist the session row + this single run (both O(1) writes).
+
+        Replaces the v2.x pattern where ``save_session`` rewrote every run on
+        the session. Computes ``run_index`` from the session's in-memory runs
+        list (call ``session.upsert_run(run=...)`` before invoking this).
+        """
+        from agno.session._utils import resolve_run_index
+
+        run_index = resolve_run_index(session, run)
+        self.save_session(session=session)
+        self.save_run(
+            run=run,
+            session_id=session.session_id,
+            user_id=session.user_id,
+            run_index=run_index,
+        )
+
+    def _refresh_executor_run_media(self, executor: Any, run_response: Any) -> None:
+        """Read the paused executor's offloaded media back before it rebuilds its messages.
+
+        An executor refreshes against its own backend, and inside a workflow the backend is the
+        workflow's, so without this the resumed model sees empty media where it saw an image.
+        """
+        if not self.store_media or self.media_storage is None:
+            return
+        # Its own backend means its own continue_run already refreshes.
+        if getattr(executor, "media_storage", None) is not None:
+            return
+        messages = getattr(run_response, "messages", None)
+        if not messages:
+            return
+        from agno.utils.media_offload import refresh_messages_media
+
+        refresh_messages_media(messages, self.media_storage)
+
+    async def _arefresh_executor_run_media(self, executor: Any, run_response: Any) -> None:
+        """Async variant of :meth:`_refresh_executor_run_media`."""
+        if not self.store_media or self.media_storage is None:
+            return
+        if getattr(executor, "media_storage", None) is not None:
+            return
+        messages = getattr(run_response, "messages", None)
+        if not messages:
+            return
+        from agno.utils.media_offload import arefresh_messages_media
+
+        await arefresh_messages_media(messages, self.media_storage)
+
+    async def _apersist_session_and_run(self, session: WorkflowSession, run: "WorkflowRunOutput") -> None:
+        """Async variant of ``_persist_session_and_run``."""
+        from agno.session._utils import resolve_run_index
+
+        run_index = resolve_run_index(session, run)
+        await self.asave_session(session=session)
+        await self.asave_run(
+            run=run,
+            session_id=session.session_id,
+            user_id=session.user_id,
+            run_index=run_index,
+        )
+
+    def _error_events(
+        self, error: Exception, run: WorkflowRunOutput, step: Optional[WorkflowStep] = None
+    ) -> List[WorkflowRunOutputEvent]:
+        """Register failure reports and the terminal event before error persistence."""
+        from agno.run.workflow import WorkflowErrorEvent
+
+        events: List[WorkflowRunOutputEvent] = []
+        # Resolve this run's failed step, rather than carrying an inner workflow's
+        # step identity on the exception as it propagates through outer workflows.
+        output = run.step_results[-1] if run.step_results else None
+        if (
+            step is not None
+            and isinstance(output, StepOutput)
+            and not output.success
+            and output.step_id == getattr(step, "step_id", None)
+            and (output.step_id is not None or output.step_name == getattr(step, "name", None))
+            and isinstance(self.steps, list)
+        ):
+            step_index = next((index for index, candidate in enumerate(self.steps) if candidate is step), None)
+            if step_index is not None:
+                # Function outputs have no executor token stream. Agent/team and
+                # nested workflow outputs already reach consumers through theirs.
+                if output.executor_type == "function":
+                    events.append(self._transform_step_output_to_event(output, run, step_index=step_index))
+                events.append(
+                    StepErrorEvent(
+                        run_id=run.run_id or "",
+                        workflow_id=self.id,
+                        workflow_name=self.name,
+                        session_id=run.session_id,
+                        step_name=output.step_name,
+                        step_index=step_index,
+                        step_id=output.step_id,
+                        error=str(error),
+                    )
+                )
+        events.append(
+            WorkflowErrorEvent(
+                run_id=run.run_id or "",
+                workflow_id=self.id,
+                workflow_name=self.name,
+                session_id=run.session_id,
+                error=str(error),
+                error_type=getattr(error, "type", None),
+                error_id=getattr(error, "error_id", None),
+                additional_data=getattr(error, "additional_data", None),
+            )
+        )
+        return [self._handle_event(event, run) for event in events]
+
+    def _persist_errored_run_stream(self, session: WorkflowSession, run: "WorkflowRunOutput") -> None:
+        """Persist an errored streaming run and finish its terminal bookkeeping.
+
+        Foreground streaming re-raises step exceptions past the fall-through
+        terminal persist, so without this the ERROR run would never reach the
+        runs store (breaking ``get_run``/history and ``/resume`` after a
+        restart). Mirrors the cancelled branch. Guarded so a persistence
+        failure never masks the original exception being re-raised.
+        """
+        if run.metrics:
+            run.metrics.stop_timer()
+        try:
+            self._update_session_metrics(session=session, workflow_run_response=run)
+            session.upsert_run(run=run)
+            self._persist_session_and_run(session=session, run=run)
+        except Exception as store_err:
+            log_warning(f"Failed to persist errored run: {store_err}")
+        cleanup_run(run.run_id)  # type: ignore
+        cleanup_member_runs(run.run_id)  # type: ignore
+        try:
+            from agno.os.managers import event_buffer
+
+            event_buffer.set_run_completed(run.run_id, run.status or RunStatus.error)  # type: ignore
+        except Exception as buffer_err:
+            log_debug(f"Failed to mark run as completed in buffer: {buffer_err}")
+
+    async def _apersist_errored_run_stream(self, session: WorkflowSession, run: "WorkflowRunOutput") -> None:
+        """Async variant of ``_persist_errored_run_stream``."""
+        if run.metrics:
+            run.metrics.stop_timer()
+        try:
+            self._update_session_metrics(session=session, workflow_run_response=run)
+            session.upsert_run(run=run)
+            # asave_* absorbs a sync DB; branching would take the sync media path, which raises on an async backend.
+            await self._apersist_session_and_run(session=session, run=run)
+        except Exception as store_err:
+            log_warning(f"Failed to persist errored run: {store_err}")
+        await acleanup_run(run.run_id)  # type: ignore
+        await acleanup_member_runs(run.run_id)  # type: ignore
+        try:
+            from agno.os.managers import event_buffer
+
+            event_buffer.set_run_completed(run.run_id, run.status or RunStatus.error)  # type: ignore
+        except Exception as buffer_err:
+            log_debug(f"Failed to mark run as completed in buffer: {buffer_err}")
+
+    def _update_metadata(self, session: WorkflowSession):
+        """Merge the workflow's metadata into the session's metadata.
+
+        Workflow metadata provides defaults; the session's own stored values win
+        on conflict, matching _resolve_run_params (self < session), so a value
+        set on the session is not overwritten by a workflow default and persists
+        across runs. Only the session is updated; the shared Workflow instance
+        is never mutated.
+        """
+        if session.metadata is not None and self.metadata is not None:
+            from copy import deepcopy
+
+            from agno.utils.merge_dict import merge_dictionaries
+
+            merged = deepcopy(self.metadata)
+            merge_dictionaries(merged, session.metadata)
+            session.metadata.clear()
+            session.metadata.update(merged)
 
     def _load_session_state(self, session: WorkflowSession, session_state: Dict[str, Any]):
         """Load and return the stored session_state from the database, optionally merging it with the given one"""
@@ -1546,7 +2610,7 @@ class Workflow:
             for step in self.steps:  # type: ignore
                 if callable(step):
                     step_type = StepType.STEP
-                elif isinstance(step, Agent) or isinstance(step, Team):
+                elif isinstance(step, (Agent, BaseExternalAgent)) or isinstance(step, Team):
                     step_type = StepType.STEP
                 elif isinstance(step, Workflow):
                     step_type = StepType.WORKFLOW
@@ -1586,11 +2650,72 @@ class Workflow:
             except RuntimeError:
                 pass
 
+    async def _aterminalize_workflow_agent_run(
+        self, workflow_run_response: WorkflowRunOutput, session_id: Optional[str], user_id: Optional[str]
+    ) -> None:
+        """Resolve a workflow-agent producer's status from the executed run.
+
+        The tool and direct-answer paths persist their own run output. The
+        producer holds a separate pending/running placeholder, so stream
+        exhaustion alone cannot determine whether execution succeeded.
+        """
+        if workflow_run_response.status in (RunStatus.running, RunStatus.pending):
+            persist_session_id = session_id or workflow_run_response.session_id
+            if persist_session_id is None or workflow_run_response.run_id is None:
+                return
+            try:
+                executed_run = await self.aget_run_output(
+                    run_id=workflow_run_response.run_id, session_id=persist_session_id, user_id=user_id
+                )
+                if executed_run is not None and executed_run.status in (
+                    RunStatus.completed,
+                    RunStatus.error,
+                    RunStatus.cancelled,
+                    RunStatus.paused,
+                ):
+                    workflow_run_response.status = executed_run.status
+                    return
+                workflow_run_response.status = RunStatus.completed
+                await apersist_run_transition(
+                    self, "workflow", persist_session_id, workflow_run_response, user_id=user_id
+                )
+            except Exception:
+                log_warning(f"Failed to persist terminal status for workflow-agent run {workflow_run_response.run_id}")
+
+    async def _apublish_stream_event(
+        self,
+        event: Any,
+        run_id: str,
+        websocket_handler: Optional["WebSocketHandler"] = None,
+    ) -> Optional[int]:
+        """Publish one streamed event to the event stream and, when a
+        websocket_handler is attached, over the original socket with the
+        assigned index.
+
+        All events - the workflow's own and enriched child agent/team events -
+        are published under the WORKFLOW run id, so clients replay one unified
+        stream from any replica. Publishing is best-effort: a transport failure
+        never fails the run."""
+        from agno.os.event_streams import get_event_stream
+
+        event_index: Optional[int] = None
+        try:
+            event_index = await get_event_stream().add_event(run_id, event)
+        except Exception:
+            log_warning(f"Failed to publish event to event stream for workflow run {run_id}")
+
+        if websocket_handler:
+            try:
+                asyncio.create_task(websocket_handler.handle_event(event, event_index=event_index, run_id=run_id))
+            except RuntimeError:
+                pass
+
+        return event_index
+
     def _handle_event(
         self,
         event: "WorkflowRunOutputEvent",
         workflow_run_response: WorkflowRunOutput,
-        websocket_handler: Optional["WebSocketHandler"] = None,
     ) -> "WorkflowRunOutputEvent":
         """Handle workflow events for storage - similar to Team._handle_event"""
         from agno.run.agent import RunOutput
@@ -1599,6 +2724,9 @@ class Workflow:
 
         if isinstance(event, (RunOutput, TeamRunOutput)):
             return event
+
+        if isinstance(event, WorkflowCompletedEvent) and event.metrics is None:
+            event.metrics = workflow_run_response.metrics
 
         if self.store_events:
             # Check if this event type should be skipped
@@ -1619,72 +2747,9 @@ class Workflow:
                     workflow_run_response.events = []
                 workflow_run_response.events.append(event)
 
-        # Add to event buffer for reconnection support
-        # Use workflow_run_id for agent/team events, run_id for workflow events
-        buffer_run_id = None
-        event_index = None
-        if hasattr(event, "workflow_run_id") and event.workflow_run_id:
-            # Agent/Team event - use workflow_run_id
-            buffer_run_id = event.workflow_run_id
-        elif hasattr(event, "run_id") and event.run_id:
-            # Workflow event - use run_id
-            buffer_run_id = event.run_id
-
-        if buffer_run_id:
-            try:
-                from agno.os.managers import event_buffer
-
-                # add_event now returns the event_index
-                event_index = event_buffer.add_event(buffer_run_id, event)  # type: ignore
-            except Exception as e:
-                # Don't fail workflow execution if buffering fails
-                log_debug(f"Failed to add event to buffer: {e}")
-
-        # Broadcast to WebSocket if available (async context only)
-        # Include event_index for frontend reconnection support
-        if websocket_handler:
-            import asyncio
-
-            try:
-                loop = asyncio.get_running_loop()
-                if loop:
-                    # Pass event_index and run_id to websocket handler
-                    asyncio.create_task(
-                        websocket_handler.handle_event(event, event_index=event_index, run_id=buffer_run_id)
-                    )
-            except RuntimeError:
-                pass
-
-        # ALSO broadcast through websocket manager for reconnected clients
-        # This ensures clients who reconnect after workflow started still receive events
-        if buffer_run_id and websocket_handler:
-            try:
-                import asyncio
-
-                from agno.os.managers import websocket_manager
-
-                loop = asyncio.get_running_loop()
-                if loop:
-                    # Format the event for broadcast
-                    event_dict = event.model_dump() if hasattr(event, "model_dump") else event.to_dict()
-                    if event_index is not None:
-                        event_dict["event_index"] = event_index
-                    if "run_id" not in event_dict:
-                        event_dict["run_id"] = buffer_run_id
-
-                    # Broadcast to registered websocket (if different from original)
-                    import json
-
-                    from agno.utils.serialize import json_serializer
-
-                    asyncio.create_task(
-                        websocket_manager.broadcast_to_run(
-                            buffer_run_id, json.dumps(event_dict, default=json_serializer)
-                        )
-                    )
-            except Exception as e:
-                log_debug(f"Failed to broadcast through manager: {e}")
-
+        # Transport (event-stream publish + WebSocket delivery) happens in the
+        # background producers via _apublish_stream_event - this handler only
+        # shapes and stores the event.
         return event
 
     def _enrich_event_with_workflow_context(
@@ -1923,12 +2988,7 @@ class Workflow:
                 call_kwargs.update(kwargs)
                 break
 
-        try:
-            return func(**call_kwargs)
-        except TypeError:
-            # If signature inspection fails, fall back to original method
-            logger.exception("Function signature inspection failed. Falling back to original calling convention.")
-            return func(**kwargs)
+        return func(**call_kwargs)
 
     def _accumulate_partial_step_data(
         self, event: Union[RunContentEvent, TeamRunContentEvent], partial_step_content: str
@@ -1956,24 +3016,39 @@ class Workflow:
         workflow_run_response.status = RunStatus.running
 
         if callable(self.steps):
-            if iscoroutinefunction(self.steps) or isasyncgenfunction(self.steps):
-                raise ValueError("Cannot use async function with synchronous execution")
-            elif isgeneratorfunction(self.steps):
-                content = ""
-                for chunk in self.steps(self, execution_input, **kwargs):
-                    # Check for cancellation while consuming generator
+            try:
+                if iscoroutinefunction(self.steps) or isasyncgenfunction(self.steps):
+                    raise ValueError("Cannot use async function with synchronous execution")
+                elif isgeneratorfunction(self.steps):
+                    content = ""
+                    for chunk in self._call_custom_function(self.steps, execution_input, **kwargs):
+                        # Check for cancellation while consuming generator
+                        raise_if_cancelled(workflow_run_response.run_id)  # type: ignore
+                        if hasattr(chunk, "content") and chunk.content is not None and isinstance(chunk.content, str):
+                            content += chunk.content
+                        else:
+                            content += str(chunk)
+                    workflow_run_response.content = content
+                else:
+                    # Execute the workflow with the custom executor
                     raise_if_cancelled(workflow_run_response.run_id)  # type: ignore
-                    if hasattr(chunk, "content") and chunk.content is not None and isinstance(chunk.content, str):
-                        content += chunk.content
-                    else:
-                        content += str(chunk)
-                workflow_run_response.content = content
-            else:
-                # Execute the workflow with the custom executor
-                raise_if_cancelled(workflow_run_response.run_id)  # type: ignore
-                workflow_run_response.content = self._call_custom_function(self.steps, execution_input, **kwargs)  # type: ignore[arg-type]
+                    workflow_run_response.content = self._call_custom_function(self.steps, execution_input, **kwargs)  # type: ignore[arg-type]
 
-            workflow_run_response.status = RunStatus.completed
+                workflow_run_response.status = RunStatus.completed
+            except RunCancelledException as e:
+                logger.info(f"Workflow run {workflow_run_response.run_id} was cancelled")
+                _mark_workflow_run_cancelled(workflow_run_response, e)
+            finally:
+                if workflow_run_response.metrics:
+                    workflow_run_response.metrics.stop_timer()
+                try:
+                    self._update_session_metrics(session=session, workflow_run_response=workflow_run_response)
+                    session.upsert_run(run=workflow_run_response)
+                    self._persist_session_and_run(session=session, run=workflow_run_response)
+                except Exception as store_err:
+                    log_warning(f"Failed to persist workflow run: {store_err}")
+                cleanup_run(workflow_run_response.run_id)  # type: ignore
+                cleanup_member_runs(workflow_run_response.run_id)  # type: ignore
         else:
             try:
                 # Track outputs from each step for enhanced data flow
@@ -1988,11 +3063,19 @@ class Workflow:
                 output_audio: List[Audio] = (execution_input.audio or []).copy()  # Start with input audio
                 shared_files: List[File] = execution_input.files or []
                 output_files: List[File] = (execution_input.files or []).copy()  # Start with input files
+                _record_input_media(workflow_run_response, output_images, output_videos, output_audio, output_files)
+
+                # Track current step so the cancel handler can record a placeholder
+                # for the in-flight step (mirrors _execute_stream's behaviour).
+                current_step_name = ""
+                current_step = None
 
                 for i, step in enumerate(self.steps):  # type: ignore[arg-type]
                     raise_if_cancelled(workflow_run_response.run_id)  # type: ignore
                     step_name = getattr(step, "name", f"step_{i + 1}")
-                    log_debug(f"Executing step {i + 1}/{self._get_step_count()}: {step_name}")
+                    current_step_name = step_name
+                    current_step = step
+                    log_debug(f"Step started: {step_name} step={i + 1}/{self._get_step_count()} streaming=false")
 
                     # Create enhanced StepInput
                     step_input = self._create_step_input(
@@ -2028,6 +3111,7 @@ class Workflow:
                             workflow_run_response=workflow_run_response,
                             run_context=run_context,
                             store_executor_outputs=self.store_executor_outputs,
+                            workflow_media_storage=self.media_storage,
                             workflow_session=session,
                             add_workflow_history_to_steps=self.add_workflow_history_to_steps
                             if self.add_workflow_history_to_steps
@@ -2037,15 +3121,23 @@ class Workflow:
                             add_dependencies_to_context=add_dependencies_to_context,
                             add_session_state_to_context=add_session_state_to_context,
                         )
+                    except RunCancelledException:
+                        raise
+                    except UnresolvableCallableError:
+                        # A placeholder for an unresolved reference executed: skipping
+                        # would silently complete a run that could not do its work.
+                        raise
                     except Exception as step_error:
                         # Handle step execution error based on on_error policy
-                        step_on_error = getattr(step, "on_error", "fail") if isinstance(step, Step) else "fail"
+                        step_on_error = _step_on_error(step) if isinstance(step, (Step, Condition)) else "fail"
 
                         if step_on_error == "pause":
                             # Pause workflow and let user decide to retry or skip
                             log_debug(f"Step '{step_name}' failed with on_error='pause' - pausing workflow")
 
-                            error_requirement = cast(Step, step).create_error_requirement(i, step_error)
+                            error_requirement = cast(Union[Step, Condition], step).create_error_requirement(
+                                i, step_error
+                            )
 
                             # Store the paused state
                             workflow_run_response.status = RunStatus.paused
@@ -2057,7 +3149,7 @@ class Workflow:
                             # Save the session with paused state
                             self._update_session_metrics(session=session, workflow_run_response=workflow_run_response)
                             session.upsert_run(run=workflow_run_response)
-                            self.save_session(session=session)
+                            self._persist_session_and_run(session=session, run=workflow_run_response)
 
                             return workflow_run_response
                         elif step_on_error == "skip":
@@ -2067,7 +3159,7 @@ class Workflow:
                                 step_name, getattr(step, "step_id", str(uuid4())), step_error
                             )
                         else:
-                            # Default behavior: re-raise the exception
+                            _record_failed_step(step, step_error, workflow_run_response, collected_step_outputs)
                             raise
 
                     # Check if executor (agent/team) is paused for tool-level HITL
@@ -2130,6 +3222,7 @@ class Workflow:
                     # Update the workflow-level previous_step_outputs dictionary
                     previous_step_outputs[step_name] = step_output
                     collected_step_outputs.append(step_output)
+                    _check_failed_step(step, step_output, workflow_run_response, collected_step_outputs)
 
                     # Update shared media for next step
                     shared_images.extend(step_output.images or [])
@@ -2183,12 +3276,46 @@ class Workflow:
                 # Store error response
                 workflow_run_response.status = RunStatus.error
                 workflow_run_response.content = f"Validation failed: {str(e)} | Check: {e.check_trigger}"
-
+                if current_step is not None:
+                    _record_failed_step(current_step, e, workflow_run_response, collected_step_outputs)
+                workflow_run_response.step_results = list(collected_step_outputs)
                 raise e
             except RunCancelledException as e:
                 logger.info(f"Workflow run {workflow_run_response.run_id} was cancelled")
-                workflow_run_response.status = RunStatus.cancelled
-                workflow_run_response.content = str(e)
+                _mark_workflow_run_cancelled(workflow_run_response, e)
+
+                # If cancel fired inside a step, append a placeholder so the
+                # in-flight step is visible in step_results (mirrors the streaming
+                # variant; non-streaming has no partial content to record).
+                if current_step is not None and not any(
+                    getattr(so, "step_name", None) == current_step_name for so in collected_step_outputs
+                ):
+                    collected_step_outputs.append(
+                        StepOutput(
+                            step_name=current_step_name,
+                            step_id=getattr(current_step, "step_id", None),
+                            step_type=StepType.STEP,
+                            executor_type=getattr(current_step, "executor_type", None),
+                            executor_name=getattr(current_step, "executor_name", None),
+                            content=None,
+                            success=False,
+                            error="Cancelled during execution",
+                        )
+                    )
+
+                # Preserve any completed step outputs before cancellation
+                if collected_step_outputs:
+                    workflow_run_response.step_results = collected_step_outputs
+                    # Stop the timer here so duration is captured before _aggregate_workflow_metrics
+                    # creates a fresh WorkflowMetrics; the finally below is a no-op once the new
+                    # metrics has timer=None (so this is not a double-call).
+                    if workflow_run_response.metrics:
+                        workflow_run_response.metrics.stop_timer()
+
+                    workflow_run_response.metrics = self._aggregate_workflow_metrics(
+                        collected_step_outputs,
+                        workflow_run_response.metrics,  # type: ignore[arg-type]
+                    )
             except Exception as e:
                 import traceback
 
@@ -2196,19 +3323,23 @@ class Workflow:
                 logger.exception("Workflow execution failed")
                 # Store error response
                 workflow_run_response.status = RunStatus.error
+                workflow_run_response.step_results = list(collected_step_outputs)
                 workflow_run_response.content = f"Workflow execution failed: {e}"
                 raise e
 
             finally:
-                # Stop timer on error
                 if workflow_run_response.metrics:
                     workflow_run_response.metrics.stop_timer()
 
-                self._update_session_metrics(session=session, workflow_run_response=workflow_run_response)
-                session.upsert_run(run=workflow_run_response)
-                self.save_session(session=session)
+                try:
+                    self._update_session_metrics(session=session, workflow_run_response=workflow_run_response)
+                    session.upsert_run(run=workflow_run_response)
+                    self._persist_session_and_run(session=session, run=workflow_run_response)
+                except Exception as store_err:
+                    log_warning(f"Failed to persist workflow run: {store_err}")
                 # Always clean up the run tracking
                 cleanup_run(workflow_run_response.run_id)  # type: ignore
+                cleanup_member_runs(workflow_run_response.run_id)  # type: ignore
 
         # Log Workflow Telemetry
         if self.telemetry:
@@ -2242,23 +3373,71 @@ class Workflow:
         yield self._handle_event(workflow_started_event, workflow_run_response)
 
         if callable(self.steps):
-            if iscoroutinefunction(self.steps) or isasyncgenfunction(self.steps):
-                raise ValueError("Cannot use async function with synchronous execution")
-            elif isgeneratorfunction(self.steps):
-                content = ""
-                for chunk in self._call_custom_function(self.steps, execution_input, **kwargs):  # type: ignore[arg-type]
+            try:
+                if iscoroutinefunction(self.steps) or isasyncgenfunction(self.steps):
+                    raise ValueError("Cannot use async function with synchronous execution")
+                elif isgeneratorfunction(self.steps):
+                    content = ""
+                    for chunk in self._call_custom_function(self.steps, execution_input, **kwargs):  # type: ignore[arg-type]
+                        raise_if_cancelled(workflow_run_response.run_id)  # type: ignore
+                        # Update the run_response with the content from the result
+                        if hasattr(chunk, "content") and chunk.content is not None and isinstance(chunk.content, str):
+                            content += chunk.content
+                            yield chunk
+                        else:
+                            content += str(chunk)
+                    workflow_run_response.content = content
+                else:
                     raise_if_cancelled(workflow_run_response.run_id)  # type: ignore
-                    # Update the run_response with the content from the result
-                    if hasattr(chunk, "content") and chunk.content is not None and isinstance(chunk.content, str):
-                        content += chunk.content
-                        yield chunk
-                    else:
-                        content += str(chunk)
-                workflow_run_response.content = content
-            else:
-                raise_if_cancelled(workflow_run_response.run_id)  # type: ignore
-                workflow_run_response.content = self._call_custom_function(self.steps, execution_input, **kwargs)
-            workflow_run_response.status = RunStatus.completed
+                    workflow_run_response.content = self._call_custom_function(self.steps, execution_input, **kwargs)
+                workflow_run_response.status = RunStatus.completed
+            except RunCancelledException as e:
+                logger.info(f"Workflow run {workflow_run_response.run_id} was cancelled during streaming")
+                _mark_workflow_run_cancelled(workflow_run_response, e)
+                if workflow_run_response.metrics:
+                    workflow_run_response.metrics.stop_timer()
+                try:
+                    self._update_session_metrics(session=session, workflow_run_response=workflow_run_response)
+                    session.upsert_run(run=workflow_run_response)
+                    self._persist_session_and_run(session=session, run=workflow_run_response)
+                except Exception as store_err:
+                    log_warning(f"Failed to persist cancelled run: {store_err}")
+                cleanup_run(workflow_run_response.run_id)  # type: ignore
+                cleanup_member_runs(workflow_run_response.run_id)  # type: ignore
+
+                cancelled_event = WorkflowCancelledEvent(
+                    run_id=workflow_run_response.run_id or "",
+                    workflow_id=self.id,
+                    workflow_name=self.name,
+                    session_id=session.session_id,
+                    reason=str(e),
+                    content=str(e),
+                )
+                yield self._handle_event(cancelled_event, workflow_run_response)
+
+                workflow_completed_event = WorkflowCompletedEvent(
+                    run_id=workflow_run_response.run_id or "",
+                    content=workflow_run_response.content,
+                    workflow_name=workflow_run_response.workflow_name,
+                    workflow_id=workflow_run_response.workflow_id,
+                    session_id=workflow_run_response.session_id,
+                    metadata=workflow_run_response.metadata,
+                    run_output=workflow_run_response,
+                )
+                yield self._handle_event(workflow_completed_event, workflow_run_response)
+
+                if self.telemetry:
+                    self._log_workflow_telemetry(session_id=session.session_id, run_id=workflow_run_response.run_id)
+                return
+            except Exception as e:
+                logger.exception("Workflow execution failed")
+                workflow_run_response.content = str(e)
+                workflow_run_response.status = RunStatus.error
+                error_events = self._error_events(e, workflow_run_response)
+                self._persist_errored_run_stream(session=session, run=workflow_run_response)
+                for error_event in error_events:
+                    yield error_event
+                raise e
 
         else:
             try:
@@ -2274,6 +3453,7 @@ class Workflow:
                 output_audio: List[Audio] = (execution_input.audio or []).copy()  # Start with input audio
                 shared_files: List[File] = execution_input.files or []
                 output_files: List[File] = (execution_input.files or []).copy()  # Start with input files
+                _record_input_media(workflow_run_response, output_images, output_videos, output_audio, output_files)
 
                 early_termination = False
 
@@ -2281,17 +3461,19 @@ class Workflow:
                 current_step_name = ""
                 current_step = None
                 partial_step_content = ""
+                cancelled_step_output: Optional[StepOutput] = None
 
                 for i, step in enumerate(self.steps):  # type: ignore[arg-type]
                     raise_if_cancelled(workflow_run_response.run_id)  # type: ignore
                     step_name = getattr(step, "name", f"step_{i + 1}")
-                    log_debug(f"Streaming step {i + 1}/{self._get_step_count()}: {step_name}")
+                    log_debug(f"Step started: {step_name} step={i + 1}/{self._get_step_count()} streaming=true")
 
                     # Track current step for cancellation handler
                     current_step_name = step_name
                     current_step = step
                     # Reset partial data for this step
                     partial_step_content = ""
+                    cancelled_step_output = None
 
                     # Create enhanced StepInput
                     step_input = self._create_step_input(
@@ -2342,6 +3524,7 @@ class Workflow:
                             run_context=run_context,
                             step_index=i,
                             store_executor_outputs=self.store_executor_outputs,
+                            workflow_media_storage=self.media_storage,
                             workflow_session=session,
                             add_workflow_history_to_steps=self.add_workflow_history_to_steps
                             if self.add_workflow_history_to_steps
@@ -2351,7 +3534,10 @@ class Workflow:
                             add_dependencies_to_context=add_dependencies_to_context,
                             add_session_state_to_context=add_session_state_to_context,
                         ):
-                            raise_if_cancelled(workflow_run_response.run_id)  # type: ignore
+                            if isinstance(event, StepOutput):
+                                cancelled_step_output = event
+                            if not isinstance(event, _EXECUTOR_CANCEL_BYPASS_EVENT_TYPES):
+                                raise_if_cancelled(workflow_run_response.run_id)  # type: ignore
 
                             # Accumulate partial data from streaming events
                             partial_step_content = self._accumulate_partial_step_data(event, partial_step_content)  # type: ignore
@@ -2380,6 +3566,7 @@ class Workflow:
                                         return
 
                                 collected_step_outputs.append(step_output)
+                                _check_failed_step(step, step_output, workflow_run_response, collected_step_outputs)
 
                                 # Update the workflow-level previous_step_outputs dictionary
                                 previous_step_outputs[step_name] = step_output
@@ -2435,21 +3622,31 @@ class Workflow:
                                 enriched_event = self._enrich_event_with_workflow_context(
                                     event, workflow_run_response, step_index=i, step=step
                                 )
-                                if self.stream_executor_events:
+                                if self.stream_executor_events or isinstance(
+                                    event, _EXECUTOR_CANCEL_BYPASS_EVENT_TYPES
+                                ):
                                     yield self._handle_event(enriched_event, workflow_run_response)  # type: ignore
+                    except RunCancelledException:
+                        raise
+                    except UnresolvableCallableError:
+                        # A placeholder for an unresolved reference executed: skipping
+                        # would silently complete a run that could not do its work.
+                        raise
                     except Exception as step_error:
                         step_error_occurred = True
                         step_error_exception = step_error
 
                     # Handle step execution error based on on_error policy
                     if step_error_occurred and step_error_exception is not None:
-                        step_on_error = getattr(step, "on_error", "fail") if isinstance(step, Step) else "fail"
+                        step_on_error = _step_on_error(step) if isinstance(step, (Step, Condition)) else "fail"
 
                         if step_on_error == "pause":
                             # Pause workflow and let user decide to retry or skip
                             log_debug(f"Step '{step_name}' failed with on_error='pause' - pausing workflow")
 
-                            error_requirement = cast(Step, step).create_error_requirement(i, step_error_exception)
+                            error_requirement = cast(Union[Step, Condition], step).create_error_requirement(
+                                i, step_error_exception
+                            )
 
                             # Store the paused state
                             workflow_run_response.status = RunStatus.paused
@@ -2474,7 +3671,7 @@ class Workflow:
                             # Save the session with paused state
                             self._update_session_metrics(session=session, workflow_run_response=workflow_run_response)
                             session.upsert_run(run=workflow_run_response)
-                            self.save_session(session=session)
+                            self._persist_session_and_run(session=session, run=workflow_run_response)
 
                             return
                         elif step_on_error == "skip":
@@ -2484,9 +3681,12 @@ class Workflow:
                                 step_name, getattr(step, "step_id", str(uuid4())), step_error_exception
                             )
                             collected_step_outputs.append(step_output)
+                            _check_failed_step(step, step_output, workflow_run_response, collected_step_outputs)
                             previous_step_outputs[step_name] = step_output
                         else:
-                            # Default behavior: re-raise the exception
+                            _record_failed_step(
+                                step, step_error_exception, workflow_run_response, collected_step_outputs
+                            )
                             raise step_error_exception
 
                     # Post-execution output review check
@@ -2598,32 +3798,29 @@ class Workflow:
 
             except (InputCheckError, OutputCheckError) as e:
                 log_error(f"Validation failed | Check: {e.check_trigger}")
-
-                from agno.run.workflow import WorkflowErrorEvent
-
-                error_event = WorkflowErrorEvent(
-                    run_id=workflow_run_response.run_id or "",
-                    workflow_id=self.id,
-                    workflow_name=self.name,
-                    session_id=session.session_id,
-                    error=str(e),
-                )
-
-                yield error_event
-
-                # Update workflow_run_response with error
-                workflow_run_response.content = error_event.error
+                workflow_run_response.content = str(e)
                 workflow_run_response.status = RunStatus.error
+                if current_step is not None:
+                    _record_failed_step(current_step, e, workflow_run_response, collected_step_outputs)
+                workflow_run_response.step_results = list(collected_step_outputs)
+                error_events = self._error_events(e, workflow_run_response, step=current_step)
+                self._persist_errored_run_stream(session=session, run=workflow_run_response)
+                for error_event in error_events:
+                    yield error_event
+                raise e
             except RunCancelledException as e:
                 # Handle run cancellation during streaming
                 logger.info(f"Workflow run {workflow_run_response.run_id} was cancelled during streaming")
-                workflow_run_response.status = RunStatus.cancelled
-                workflow_run_response.content = str(e)
+                _mark_workflow_run_cancelled(workflow_run_response, e)
 
                 # Capture partial progress from the step that was cancelled mid-stream
-                if partial_step_content:
+                if cancelled_step_output is not None:
+                    cancelled_step_output.success = False
+                    cancelled_step_output.error = "Cancelled during execution"
+                    collected_step_outputs.append(cancelled_step_output)
+                elif partial_step_content:
                     logger.info(
-                        f"Step with name  '{current_step_name}' was cancelled. Setting its partial progress as step output."
+                        f"Step with name '{current_step_name}' was cancelled. Setting its partial progress as step output."
                     )
                     partial_step_output = StepOutput(
                         step_name=current_step_name,
@@ -2637,17 +3834,26 @@ class Workflow:
                     )
                     collected_step_outputs.append(partial_step_output)
 
+                # Stop the timer for the Run duration before aggregation preserves it
+                if workflow_run_response.metrics:
+                    workflow_run_response.metrics.stop_timer()
+
                 # Preserve all progress (completed steps + partial step) before cancellation
                 if collected_step_outputs:
                     workflow_run_response.step_results = collected_step_outputs
-                    # Stop the timer for the Run duration
-                    if workflow_run_response.metrics:
-                        workflow_run_response.metrics.stop_timer()
-
                     workflow_run_response.metrics = self._aggregate_workflow_metrics(
                         collected_step_outputs,
                         workflow_run_response.metrics,  # type: ignore[arg-type]
                     )
+
+                try:
+                    self._update_session_metrics(session=session, workflow_run_response=workflow_run_response)
+                    session.upsert_run(run=workflow_run_response)
+                    self._persist_session_and_run(session=session, run=workflow_run_response)
+                except Exception as store_err:
+                    log_warning(f"Failed to persist cancelled run: {store_err}")
+                cleanup_run(workflow_run_response.run_id)  # type: ignore
+                cleanup_member_runs(workflow_run_response.run_id)  # type: ignore
 
                 cancelled_event = WorkflowCancelledEvent(
                     run_id=workflow_run_response.run_id or "",
@@ -2655,26 +3861,36 @@ class Workflow:
                     workflow_name=self.name,
                     session_id=session.session_id,
                     reason=str(e),
+                    content=str(e),
                 )
                 yield self._handle_event(cancelled_event, workflow_run_response)
+
+                # Emit terminal completed event so clients have a single stream-end sentinel
+                # (mirrors agent/team _build_cancel_terminal_events pattern).
+                workflow_completed_event = WorkflowCompletedEvent(
+                    run_id=workflow_run_response.run_id or "",
+                    content=workflow_run_response.content,
+                    workflow_name=workflow_run_response.workflow_name,
+                    workflow_id=workflow_run_response.workflow_id,
+                    session_id=workflow_run_response.session_id,
+                    step_results=workflow_run_response.step_results,  # type: ignore[arg-type]
+                    metadata=workflow_run_response.metadata,
+                    run_output=workflow_run_response,  # Include full run output for nested workflows
+                )
+                yield self._handle_event(workflow_completed_event, workflow_run_response)
+
+                if self.telemetry:
+                    self._log_workflow_telemetry(session_id=session.session_id, run_id=workflow_run_response.run_id)
+                return
             except Exception as e:
                 logger.exception("Workflow execution failed")
-
-                from agno.run.workflow import WorkflowErrorEvent
-
-                error_event = WorkflowErrorEvent(
-                    run_id=workflow_run_response.run_id or "",
-                    workflow_id=self.id,
-                    workflow_name=self.name,
-                    session_id=session.session_id,
-                    error=str(e),
-                )
-
-                yield error_event
-
-                # Update workflow_run_response with error
-                workflow_run_response.content = error_event.error
+                workflow_run_response.content = str(e)
                 workflow_run_response.status = RunStatus.error
+                workflow_run_response.step_results = list(collected_step_outputs)
+                error_events = self._error_events(e, workflow_run_response, step=current_step)
+                self._persist_errored_run_stream(session=session, run=workflow_run_response)
+                for error_event in error_events:
+                    yield error_event
                 raise e
 
         # Yield workflow completed event
@@ -2685,21 +3901,11 @@ class Workflow:
             workflow_id=workflow_run_response.workflow_id,
             session_id=workflow_run_response.session_id,
             step_results=workflow_run_response.step_results,  # type: ignore
+            step_executor_runs=workflow_run_response.step_executor_runs,
             metadata=workflow_run_response.metadata,
             run_output=workflow_run_response,  # Include full run output for nested workflows
         )
         yield self._handle_event(workflow_completed_event, workflow_run_response)
-
-        # Mark run as completed in event buffer
-        try:
-            from agno.os.managers import event_buffer
-
-            event_buffer.set_run_completed(
-                workflow_run_response.run_id,  # type: ignore
-                workflow_run_response.status or RunStatus.completed,
-            )
-        except Exception as e:
-            log_debug(f"Failed to mark run as completed in buffer: {e}")
 
         # Stop timer on error
         if workflow_run_response.metrics:
@@ -2708,10 +3914,11 @@ class Workflow:
         # Store the completed workflow response
         self._update_session_metrics(session=session, workflow_run_response=workflow_run_response)
         session.upsert_run(run=workflow_run_response)
-        self.save_session(session=session)
+        self._persist_session_and_run(session=session, run=workflow_run_response)
 
         # Always clean up the run tracking
         cleanup_run(workflow_run_response.run_id)  # type: ignore
+        cleanup_member_runs(workflow_run_response.run_id)  # type: ignore
 
         # Log Workflow Telemetry
         if self.telemetry:
@@ -2747,47 +3954,39 @@ class Workflow:
                 call_kwargs.update(kwargs)
                 break
 
-        try:
-            # Check if it's an async generator function
-            if isasyncgenfunction(func):
-                # For async generators, call the function and return the async generator directly
-                return func(**call_kwargs)  # type: ignore
-            else:
-                # For regular async functions, await the result
-                return await func(**call_kwargs)  # type: ignore
-        except TypeError as e:
-            # If signature inspection fails, fall back to original method
-            log_warning(
-                f"Async function signature inspection failed. Falling back to original calling convention.: {str(e)}"
-            )
-
-            if isasyncgenfunction(func):
-                # For async generators, use the same signature inspection logic in fallback
-                return func(**call_kwargs)  # type: ignore
-            else:
-                # For regular async functions, use the same signature inspection logic in fallback
-                return await func(**call_kwargs)  # type: ignore
+        if isasyncgenfunction(func):
+            # For async generators, call the function and return the async generator directly
+            return func(**call_kwargs)  # type: ignore
+        # For regular async functions, await the result
+        return await func(**call_kwargs)  # type: ignore
 
     async def _aload_or_create_session(
         self, session_id: str, user_id: Optional[str], session_state: Optional[Dict[str, Any]]
-    ) -> Tuple[WorkflowSession, Dict[str, Any]]:
+    ) -> Tuple[WorkflowSession, Dict[str, Any], Optional[Dict[str, Any]]]:
         """Load or create session from database, update metadata, and prepare session state.
 
         Returns:
-            Tuple of (workflow_session, prepared_session_state)
+            Tuple of (workflow_session, prepared_session_state, session_metadata),
+            where session_metadata is a snapshot of the session-stored metadata
+            taken before _update_metadata merges self.metadata into the session.
         """
+        from copy import deepcopy
+
         # Read existing session from database
         if self._has_async_db():
             workflow_session = await self.aread_or_create_session(session_id=session_id, user_id=user_id)
         else:
             workflow_session = self.read_or_create_session(session_id=session_id, user_id=user_id)
+        # Snapshot BEFORE _update_metadata merges self.metadata into the session dict,
+        # so the session layer keeps the session's own values (self < session < call-site).
+        session_metadata = deepcopy(workflow_session.metadata)
         self._update_metadata(session=workflow_session)
 
         # Update session state from DB
         _session_state = session_state if session_state is not None else {}
         _session_state = self._load_session_state(session=workflow_session, session_state=_session_state)
 
-        return workflow_session, _session_state
+        return workflow_session, _session_state, session_metadata
 
     async def _aexecute(
         self,
@@ -2805,8 +4004,10 @@ class Workflow:
         from inspect import isasyncgenfunction, iscoroutinefunction, isgeneratorfunction
 
         await aregister_run(run_context.run_id)
-        # Read existing session from database
-        workflow_session, run_context.session_state = await self._aload_or_create_session(
+        # Read existing session from database. run_context is already resolved at this
+        # point, so the session-metadata snapshot cannot reach this run's metadata here;
+        # arun() pre-reads the session for that when the DB is sync.
+        workflow_session, run_context.session_state, _ = await self._aload_or_create_session(
             session_id=session_id, user_id=user_id, session_state=run_context.session_state
         )
 
@@ -2816,28 +4017,42 @@ class Workflow:
             # Execute the workflow with the custom executor
             content = ""
 
-            if iscoroutinefunction(self.steps):  # type: ignore
-                workflow_run_response.content = await self._acall_custom_function(self.steps, execution_input, **kwargs)
-            elif isgeneratorfunction(self.steps):
-                for chunk in self.steps(self, execution_input, **kwargs):  # type: ignore[arg-type]
-                    if hasattr(chunk, "content") and chunk.content is not None and isinstance(chunk.content, str):
-                        content += chunk.content
-                    else:
-                        content += str(chunk)
-                workflow_run_response.content = content
-            elif isasyncgenfunction(self.steps):  # type: ignore
-                async_gen = await self._acall_custom_function(self.steps, execution_input, **kwargs)
-                async for chunk in async_gen:
+            try:
+                if iscoroutinefunction(self.steps):  # type: ignore
                     await araise_if_cancelled(workflow_run_response.run_id)  # type: ignore
-                    if hasattr(chunk, "content") and chunk.content is not None and isinstance(chunk.content, str):
-                        content += chunk.content
-                    else:
-                        content += str(chunk)
-                workflow_run_response.content = content
-            else:
-                await araise_if_cancelled(workflow_run_response.run_id)  # type: ignore
-                workflow_run_response.content = self._call_custom_function(self.steps, execution_input, **kwargs)
-            workflow_run_response.status = RunStatus.completed
+                    workflow_run_response.content = await self._acall_custom_function(
+                        self.steps, execution_input, **kwargs
+                    )
+                elif isgeneratorfunction(self.steps):
+                    await araise_if_cancelled(workflow_run_response.run_id)  # type: ignore
+                    for chunk in self._call_custom_function(self.steps, execution_input, **kwargs):  # type: ignore[arg-type]
+                        if hasattr(chunk, "content") and chunk.content is not None and isinstance(chunk.content, str):
+                            content += chunk.content
+                        else:
+                            content += str(chunk)
+                    workflow_run_response.content = content
+                elif isasyncgenfunction(self.steps):  # type: ignore
+                    async_gen = await self._acall_custom_function(self.steps, execution_input, **kwargs)
+                    async for chunk in async_gen:
+                        await araise_if_cancelled(workflow_run_response.run_id)  # type: ignore
+                        if hasattr(chunk, "content") and chunk.content is not None and isinstance(chunk.content, str):
+                            content += chunk.content
+                        else:
+                            content += str(chunk)
+                    workflow_run_response.content = content
+                else:
+                    await araise_if_cancelled(workflow_run_response.run_id)  # type: ignore
+                    workflow_run_response.content = self._call_custom_function(self.steps, execution_input, **kwargs)
+                workflow_run_response.status = RunStatus.completed
+            except (RunCancelledException, asyncio.CancelledError, KeyboardInterrupt) as e:
+                # Persistence happens below after the if/else; just mark cancelled and fall through
+                logger.info(f"Workflow run {workflow_run_response.run_id} was cancelled")
+                _mark_workflow_run_cancelled(workflow_run_response, e)
+                # Client disconnect: persist on a detached task, then re-raise.
+                # cancel_run() and Ctrl-C fall through to the inline persist below.
+                if isinstance(e, asyncio.CancelledError):
+                    self._persist_cancelled_run_in_background(workflow_run_response, workflow_session)
+                    raise
 
         else:
             try:
@@ -2853,11 +4068,19 @@ class Workflow:
                 output_audio: List[Audio] = (execution_input.audio or []).copy()  # Start with input audio
                 shared_files: List[File] = execution_input.files or []
                 output_files: List[File] = (execution_input.files or []).copy()  # Start with input files
+                _record_input_media(workflow_run_response, output_images, output_videos, output_audio, output_files)
+
+                # Track current step so the cancel handler can record a placeholder
+                # for the in-flight step (mirrors _aexecute_stream's behaviour).
+                current_step_name = ""
+                current_step = None
 
                 for i, step in enumerate(self.steps):  # type: ignore[arg-type]
                     await araise_if_cancelled(workflow_run_response.run_id)  # type: ignore
                     step_name = getattr(step, "name", f"step_{i + 1}")
-                    log_debug(f"Async Executing step {i + 1}/{self._get_step_count()}: {step_name}")
+                    current_step_name = step_name
+                    current_step = step
+                    log_debug(f"Step started: {step_name} step={i + 1}/{self._get_step_count()} streaming=false")
 
                     # Create enhanced StepInput
                     step_input = self._create_step_input(
@@ -2893,6 +4116,7 @@ class Workflow:
                             workflow_run_response=workflow_run_response,
                             run_context=run_context,
                             store_executor_outputs=self.store_executor_outputs,
+                            workflow_media_storage=self.media_storage,
                             workflow_session=workflow_session,
                             add_workflow_history_to_steps=self.add_workflow_history_to_steps
                             if self.add_workflow_history_to_steps
@@ -2902,15 +4126,23 @@ class Workflow:
                             add_dependencies_to_context=add_dependencies_to_context,
                             add_session_state_to_context=add_session_state_to_context,
                         )
+                    except RunCancelledException:
+                        raise
+                    except UnresolvableCallableError:
+                        # A placeholder for an unresolved reference executed: skipping
+                        # would silently complete a run that could not do its work.
+                        raise
                     except Exception as step_error:
                         # Handle step execution error based on on_error policy
-                        step_on_error = getattr(step, "on_error", "fail") if isinstance(step, Step) else "fail"
+                        step_on_error = _step_on_error(step) if isinstance(step, (Step, Condition)) else "fail"
 
                         if step_on_error == "pause":
                             # Pause workflow and let user decide to retry or skip
                             log_debug(f"Step '{step_name}' failed with on_error='pause' - pausing workflow")
 
-                            error_requirement = cast(Step, step).create_error_requirement(i, step_error)
+                            error_requirement = cast(Union[Step, Condition], step).create_error_requirement(
+                                i, step_error
+                            )
 
                             # Store the paused state
                             workflow_run_response.status = RunStatus.paused
@@ -2924,10 +4156,7 @@ class Workflow:
                                 session=workflow_session, workflow_run_response=workflow_run_response
                             )
                             workflow_session.upsert_run(run=workflow_run_response)
-                            if self._has_async_db():
-                                await self.asave_session(session=workflow_session)
-                            else:
-                                self.save_session(session=workflow_session)
+                            await self._apersist_session_and_run(session=workflow_session, run=workflow_run_response)
 
                             return workflow_run_response
                         elif step_on_error == "skip":
@@ -2937,7 +4166,7 @@ class Workflow:
                                 step_name, getattr(step, "step_id", str(uuid4())), step_error
                             )
                         else:
-                            # Default behavior: re-raise the exception
+                            _record_failed_step(step, step_error, workflow_run_response, collected_step_outputs)
                             raise
 
                     # Check if executor (agent/team) is paused for tool-level HITL
@@ -2998,6 +4227,7 @@ class Workflow:
                     # Update the workflow-level previous_step_outputs dictionary
                     previous_step_outputs[step_name] = step_output
                     collected_step_outputs.append(step_output)
+                    _check_failed_step(step, step_output, workflow_run_response, collected_step_outputs)
 
                     # Update shared media for next step
                     shared_images.extend(step_output.images or [])
@@ -3051,16 +4281,57 @@ class Workflow:
                 # Store error response
                 workflow_run_response.status = RunStatus.error
                 workflow_run_response.content = f"Validation failed: {str(e)} | Check: {e.check_trigger}"
-
+                if current_step is not None:
+                    _record_failed_step(current_step, e, workflow_run_response, collected_step_outputs)
+                workflow_run_response.step_results = list(collected_step_outputs)
+                await self._apersist_errored_run_stream(session=workflow_session, run=workflow_run_response)
                 raise e
-            except RunCancelledException as e:
+            except (RunCancelledException, asyncio.CancelledError, KeyboardInterrupt) as e:
                 logger.info(f"Workflow run {workflow_run_response.run_id} was cancelled")
-                workflow_run_response.status = RunStatus.cancelled
-                workflow_run_response.content = str(e)
+                _mark_workflow_run_cancelled(workflow_run_response, e)
+
+                # If cancel fired inside a step, append a placeholder so the
+                # in-flight step is visible in step_results (mirrors the streaming
+                # variant; non-streaming has no partial content to record).
+                if current_step is not None and not any(
+                    getattr(so, "step_name", None) == current_step_name for so in collected_step_outputs
+                ):
+                    collected_step_outputs.append(
+                        StepOutput(
+                            step_name=current_step_name,
+                            step_id=getattr(current_step, "step_id", None),
+                            step_type=StepType.STEP,
+                            executor_type=getattr(current_step, "executor_type", None),
+                            executor_name=getattr(current_step, "executor_name", None),
+                            content=None,
+                            success=False,
+                            error="Cancelled during execution",
+                        )
+                    )
+
+                # Preserve any completed step outputs before cancellation
+                if collected_step_outputs:
+                    workflow_run_response.step_results = collected_step_outputs
+                    # Stop the timer for the Run duration
+                    if workflow_run_response.metrics:
+                        workflow_run_response.metrics.stop_timer()
+
+                    workflow_run_response.metrics = self._aggregate_workflow_metrics(
+                        collected_step_outputs,
+                        workflow_run_response.metrics,  # type: ignore[arg-type]
+                    )
+
+                # Client disconnect: persist on a detached task, then re-raise.
+                # cancel_run() and Ctrl-C fall through to the inline persist below.
+                if isinstance(e, asyncio.CancelledError):
+                    self._persist_cancelled_run_in_background(workflow_run_response, workflow_session)
+                    raise
             except Exception as e:
                 logger.exception("Workflow execution failed")
                 workflow_run_response.status = RunStatus.error
+                workflow_run_response.step_results = list(collected_step_outputs)
                 workflow_run_response.content = f"Workflow execution failed: {e}"
+                await self._apersist_errored_run_stream(session=workflow_session, run=workflow_run_response)
                 raise e
 
         # Stop timer on error
@@ -3069,12 +4340,10 @@ class Workflow:
 
         self._update_session_metrics(session=workflow_session, workflow_run_response=workflow_run_response)
         workflow_session.upsert_run(run=workflow_run_response)
-        if self._has_async_db():
-            await self.asave_session(session=workflow_session)
-        else:
-            self.save_session(session=workflow_session)
+        await self._apersist_session_and_run(session=workflow_session, run=workflow_run_response)
         # Always clean up the run tracking
         await acleanup_run(workflow_run_response.run_id)  # type: ignore
+        await acleanup_member_runs(workflow_run_response.run_id)  # type: ignore
 
         # Log Workflow Telemetry
         if self.telemetry:
@@ -3090,7 +4359,6 @@ class Workflow:
         workflow_run_response: WorkflowRunOutput,
         run_context: RunContext,
         stream_events: bool = False,
-        websocket_handler: Optional["WebSocketHandler"] = None,
         background_tasks: Optional[Any] = None,
         add_dependencies_to_context: Optional[bool] = None,
         add_session_state_to_context: Optional[bool] = None,
@@ -3101,8 +4369,10 @@ class Workflow:
 
         await aregister_run(run_context.run_id)
 
-        # Read existing session from database
-        workflow_session, run_context.session_state = await self._aload_or_create_session(
+        # Read existing session from database. run_context is already resolved at this
+        # point, so the session-metadata snapshot cannot reach this run's metadata here;
+        # arun() pre-reads the session for that when the DB is sync.
+        workflow_session, run_context.session_state, _ = await self._aload_or_create_session(
             session_id=session_id, user_id=user_id, session_state=run_context.session_state
         )
 
@@ -3114,34 +4384,89 @@ class Workflow:
             workflow_id=workflow_run_response.workflow_id,
             session_id=workflow_run_response.session_id,
         )
-        yield self._handle_event(workflow_started_event, workflow_run_response, websocket_handler=websocket_handler)
+        yield self._handle_event(workflow_started_event, workflow_run_response)
 
         if callable(self.steps):
-            if iscoroutinefunction(self.steps):  # type: ignore
-                workflow_run_response.content = await self._acall_custom_function(self.steps, execution_input, **kwargs)
-            elif isgeneratorfunction(self.steps):
-                content = ""
-                for chunk in self.steps(self, execution_input, **kwargs):  # type: ignore[arg-type]
-                    if hasattr(chunk, "content") and chunk.content is not None and isinstance(chunk.content, str):
-                        content += chunk.content
-                        yield chunk
-                    else:
-                        content += str(chunk)
-                workflow_run_response.content = content
-            elif isasyncgenfunction(self.steps):  # type: ignore
-                content = ""
-                async_gen = await self._acall_custom_function(self.steps, execution_input, **kwargs)
-                async for chunk in async_gen:
+            try:
+                if iscoroutinefunction(self.steps):  # type: ignore
                     await araise_if_cancelled(workflow_run_response.run_id)  # type: ignore
-                    if hasattr(chunk, "content") and chunk.content is not None and isinstance(chunk.content, str):
-                        content += chunk.content
-                        yield chunk
-                    else:
-                        content += str(chunk)
-                workflow_run_response.content = content
-            else:
-                workflow_run_response.content = self.steps(self, execution_input, **kwargs)
-            workflow_run_response.status = RunStatus.completed
+                    workflow_run_response.content = await self._acall_custom_function(
+                        self.steps, execution_input, **kwargs
+                    )
+                elif isgeneratorfunction(self.steps):
+                    content = ""
+                    for chunk in self._call_custom_function(self.steps, execution_input, **kwargs):  # type: ignore[arg-type]
+                        await araise_if_cancelled(workflow_run_response.run_id)  # type: ignore
+                        if hasattr(chunk, "content") and chunk.content is not None and isinstance(chunk.content, str):
+                            content += chunk.content
+                            yield chunk
+                        else:
+                            content += str(chunk)
+                    workflow_run_response.content = content
+                elif isasyncgenfunction(self.steps):  # type: ignore
+                    content = ""
+                    async_gen = await self._acall_custom_function(self.steps, execution_input, **kwargs)
+                    async for chunk in async_gen:
+                        await araise_if_cancelled(workflow_run_response.run_id)  # type: ignore
+                        if hasattr(chunk, "content") and chunk.content is not None and isinstance(chunk.content, str):
+                            content += chunk.content
+                            yield chunk
+                        else:
+                            content += str(chunk)
+                    workflow_run_response.content = content
+                else:
+                    await araise_if_cancelled(workflow_run_response.run_id)  # type: ignore
+                    workflow_run_response.content = self._call_custom_function(self.steps, execution_input, **kwargs)
+                workflow_run_response.status = RunStatus.completed
+            except RunCancelledException as e:
+                logger.info(f"Workflow run {workflow_run_response.run_id} was cancelled during streaming")
+                _mark_workflow_run_cancelled(workflow_run_response, e)
+                if workflow_run_response.metrics:
+                    workflow_run_response.metrics.stop_timer()
+                try:
+                    self._update_session_metrics(session=workflow_session, workflow_run_response=workflow_run_response)
+                    workflow_session.upsert_run(run=workflow_run_response)
+                    await self._apersist_session_and_run(session=workflow_session, run=workflow_run_response)
+                except Exception as store_err:
+                    log_warning(f"Failed to persist cancelled run: {store_err}")
+                await acleanup_run(workflow_run_response.run_id)  # type: ignore
+                await acleanup_member_runs(workflow_run_response.run_id)  # type: ignore
+
+                cancelled_event = WorkflowCancelledEvent(
+                    run_id=workflow_run_response.run_id or "",
+                    workflow_id=self.id,
+                    workflow_name=self.name,
+                    session_id=workflow_session.session_id,
+                    reason=str(e),
+                    content=str(e),
+                )
+                yield self._handle_event(cancelled_event, workflow_run_response)
+
+                workflow_completed_event = WorkflowCompletedEvent(
+                    run_id=workflow_run_response.run_id or "",
+                    content=workflow_run_response.content,
+                    workflow_name=workflow_run_response.workflow_name,
+                    workflow_id=workflow_run_response.workflow_id,
+                    session_id=workflow_run_response.session_id,
+                    metadata=workflow_run_response.metadata,
+                    run_output=workflow_run_response,
+                )
+                yield self._handle_event(workflow_completed_event, workflow_run_response)
+
+                if self.telemetry:
+                    await self._alog_workflow_telemetry(
+                        session_id=workflow_session.session_id, run_id=workflow_run_response.run_id
+                    )
+                return
+            except Exception as e:
+                logger.exception("Workflow execution failed")
+                workflow_run_response.content = str(e)
+                workflow_run_response.status = RunStatus.error
+                error_events = self._error_events(e, workflow_run_response)
+                await self._apersist_errored_run_stream(session=workflow_session, run=workflow_run_response)
+                for error_event in error_events:
+                    yield error_event
+                raise e
 
         else:
             try:
@@ -3157,6 +4482,7 @@ class Workflow:
                 output_audio: List[Audio] = (execution_input.audio or []).copy()  # Start with input audio
                 shared_files: List[File] = execution_input.files or []
                 output_files: List[File] = (execution_input.files or []).copy()  # Start with input files
+                _record_input_media(workflow_run_response, output_images, output_videos, output_audio, output_files)
 
                 early_termination = False
 
@@ -3164,17 +4490,19 @@ class Workflow:
                 current_step_name = ""
                 current_step = None
                 partial_step_content = ""
+                cancelled_step_output: Optional[StepOutput] = None
 
                 for i, step in enumerate(self.steps):  # type: ignore[arg-type]
                     if workflow_run_response.run_id:
                         await araise_if_cancelled(workflow_run_response.run_id)
                     step_name = getattr(step, "name", f"step_{i + 1}")
-                    log_debug(f"Async streaming step {i + 1}/{self._get_step_count()}: {step_name}")
+                    log_debug(f"Step started: {step_name} step={i + 1}/{self._get_step_count()} streaming=true")
 
                     current_step_name = step_name
                     current_step = step
                     # Reset partial data for this step
                     partial_step_content = ""
+                    cancelled_step_output = None
 
                     # Create enhanced StepInput
                     step_input = self._create_step_input(
@@ -3205,9 +4533,7 @@ class Workflow:
                             paused_event = create_step_paused_event(
                                 workflow_run_response, step, step_name, i, pause_result
                             )
-                        yield self._handle_event(
-                            paused_event, workflow_run_response, websocket_handler=websocket_handler
-                        )
+                        yield self._handle_event(paused_event, workflow_run_response)
 
                         await asave_paused_session(self, workflow_session, workflow_run_response)
                         return
@@ -3216,6 +4542,7 @@ class Workflow:
                     step_error_occurred = False
                     step_output = None
                     step_error_exception = None
+                    draining_after_cancel = False
                     try:
                         async for event in step.aexecute_stream(  # type: ignore[union-attr]
                             step_input,
@@ -3227,6 +4554,7 @@ class Workflow:
                             run_context=run_context,
                             step_index=i,
                             store_executor_outputs=self.store_executor_outputs,
+                            workflow_media_storage=self.media_storage,
                             workflow_session=workflow_session,
                             add_workflow_history_to_steps=self.add_workflow_history_to_steps
                             if self.add_workflow_history_to_steps
@@ -3236,8 +4564,22 @@ class Workflow:
                             add_dependencies_to_context=add_dependencies_to_context,
                             add_session_state_to_context=add_session_state_to_context,
                         ):
-                            if workflow_run_response.run_id:
-                                await araise_if_cancelled(workflow_run_response.run_id)
+                            is_bypass = isinstance(event, _EXECUTOR_CANCEL_BYPASS_EVENT_TYPES)
+                            if workflow_run_response.run_id and not draining_after_cancel and not is_bypass:
+                                try:
+                                    await araise_if_cancelled(workflow_run_response.run_id)
+                                except RunCancelledException:
+                                    # Drain the executor generator so its own RunCancelled/RunCompleted
+                                    # terminal events (which are in the bypass tuple) can still surface
+                                    # in the stream. Cancellation is re-raised after the loop exits.
+                                    draining_after_cancel = True
+                                    if isinstance(event, StepOutput):
+                                        cancelled_step_output = event
+                                    continue
+                            if draining_after_cancel and not is_bypass:
+                                if isinstance(event, StepOutput):
+                                    cancelled_step_output = event
+                                continue
 
                             # Accumulate partial data from streaming events
                             partial_step_content = self._accumulate_partial_step_data(event, partial_step_content)  # type: ignore
@@ -3265,6 +4607,7 @@ class Workflow:
                                         return
 
                                 collected_step_outputs.append(step_output)
+                                _check_failed_step(step, step_output, workflow_run_response, collected_step_outputs)
 
                                 # Update the workflow-level previous_step_outputs dictionary
                                 previous_step_outputs[step_name] = step_output
@@ -3312,32 +4655,41 @@ class Workflow:
                                 enriched_event = self._enrich_event_with_workflow_context(
                                     event, workflow_run_response, step_index=i, step=step
                                 )
-                                yield self._handle_event(
-                                    enriched_event, workflow_run_response, websocket_handler=websocket_handler
-                                )  # type: ignore
+                                yield self._handle_event(enriched_event, workflow_run_response)  # type: ignore
 
                             else:
                                 # Enrich other events with workflow context before yielding
                                 enriched_event = self._enrich_event_with_workflow_context(
                                     event, workflow_run_response, step_index=i, step=step
                                 )
-                                if self.stream_executor_events:
-                                    yield self._handle_event(
-                                        enriched_event, workflow_run_response, websocket_handler=websocket_handler
-                                    )  # type: ignore
+                                if self.stream_executor_events or isinstance(
+                                    event, _EXECUTOR_CANCEL_BYPASS_EVENT_TYPES
+                                ):
+                                    yield self._handle_event(enriched_event, workflow_run_response)  # type: ignore
+
+                        if draining_after_cancel:
+                            raise RunCancelledException(f"Run {workflow_run_response.run_id} was cancelled")
+                    except RunCancelledException:
+                        raise
+                    except UnresolvableCallableError:
+                        # A placeholder for an unresolved reference executed: skipping
+                        # would silently complete a run that could not do its work.
+                        raise
                     except Exception as step_error:
                         step_error_occurred = True
                         step_error_exception = step_error
 
                     # Handle step execution error based on on_error policy
                     if step_error_occurred and step_error_exception is not None:
-                        step_on_error = getattr(step, "on_error", "fail") if isinstance(step, Step) else "fail"
+                        step_on_error = _step_on_error(step) if isinstance(step, (Step, Condition)) else "fail"
 
                         if step_on_error == "pause":
                             # Pause workflow and let user decide to retry or skip
                             log_debug(f"Step '{step_name}' failed with on_error='pause' - pausing workflow")
 
-                            error_requirement = cast(Step, step).create_error_requirement(i, step_error_exception)
+                            error_requirement = cast(Union[Step, Condition], step).create_error_requirement(
+                                i, step_error_exception
+                            )
 
                             # Store the paused state
                             workflow_run_response.status = RunStatus.paused
@@ -3357,19 +4709,14 @@ class Workflow:
                                 step_id=getattr(step, "step_id", None),
                                 error=str(step_error_exception),
                             )
-                            yield self._handle_event(
-                                error_paused_event, workflow_run_response, websocket_handler=websocket_handler
-                            )
+                            yield self._handle_event(error_paused_event, workflow_run_response)
 
                             # Save the session with paused state
                             self._update_session_metrics(
                                 session=workflow_session, workflow_run_response=workflow_run_response
                             )
                             workflow_session.upsert_run(run=workflow_run_response)
-                            if self._has_async_db():
-                                await self.asave_session(session=workflow_session)
-                            else:
-                                self.save_session(session=workflow_session)
+                            await self._apersist_session_and_run(session=workflow_session, run=workflow_run_response)
 
                             return
                         elif step_on_error == "skip":
@@ -3379,9 +4726,12 @@ class Workflow:
                                 step_name, getattr(step, "step_id", str(uuid4())), step_error_exception
                             )
                             collected_step_outputs.append(step_output)
+                            _check_failed_step(step, step_output, workflow_run_response, collected_step_outputs)
                             previous_step_outputs[step_name] = step_output
                         else:
-                            # Default behavior: re-raise the exception
+                            _record_failed_step(
+                                step, step_error_exception, workflow_run_response, collected_step_outputs
+                            )
                             raise step_error_exception
 
                     # Post-execution output review check
@@ -3411,9 +4761,7 @@ class Workflow:
                                 if review_result.step_requirement
                                 else None,
                             )
-                            yield self._handle_event(
-                                review_event, workflow_run_response, websocket_handler=websocket_handler
-                            )
+                            yield self._handle_event(review_event, workflow_run_response)
                             await asave_paused_session(self, workflow_session, workflow_run_response)
                             return
 
@@ -3452,9 +4800,7 @@ class Workflow:
                             step_id=getattr(step, "step_id", None),
                             output_review_message=getattr(req, "output_review_message", None),
                         )
-                        yield self._handle_event(
-                            review_event, workflow_run_response, websocket_handler=websocket_handler
-                        )
+                        yield self._handle_event(review_event, workflow_run_response)
                         await asave_paused_session(self, workflow_session, workflow_run_response)
                         return
 
@@ -3497,32 +4843,29 @@ class Workflow:
 
             except (InputCheckError, OutputCheckError) as e:
                 log_error(f"Validation failed | Check: {e.check_trigger}")
-
-                from agno.run.workflow import WorkflowErrorEvent
-
-                error_event = WorkflowErrorEvent(
-                    run_id=workflow_run_response.run_id or "",
-                    workflow_id=self.id,
-                    workflow_name=self.name,
-                    session_id=session_id,
-                    error=str(e),
-                )
-
-                yield error_event
-
-                # Update workflow_run_response with error
-                workflow_run_response.content = error_event.error
+                workflow_run_response.content = str(e)
                 workflow_run_response.status = RunStatus.error
-            except RunCancelledException as e:
+                if current_step is not None:
+                    _record_failed_step(current_step, e, workflow_run_response, collected_step_outputs)
+                workflow_run_response.step_results = list(collected_step_outputs)
+                error_events = self._error_events(e, workflow_run_response, step=current_step)
+                await self._apersist_errored_run_stream(session=workflow_session, run=workflow_run_response)
+                for error_event in error_events:
+                    yield error_event
+                raise e
+            except (RunCancelledException, asyncio.CancelledError, KeyboardInterrupt, GeneratorExit) as e:
                 # Handle run cancellation during streaming
                 logger.info(f"Workflow run {workflow_run_response.run_id} was cancelled during streaming")
-                workflow_run_response.status = RunStatus.cancelled
-                workflow_run_response.content = str(e)
+                _mark_workflow_run_cancelled(workflow_run_response, e)
 
                 # Capture partial progress from the step that was cancelled mid-stream
-                if partial_step_content:
+                if cancelled_step_output is not None:
+                    cancelled_step_output.success = False
+                    cancelled_step_output.error = "Cancelled during execution"
+                    collected_step_outputs.append(cancelled_step_output)
+                elif partial_step_content:
                     logger.info(
-                        f"Step with name  '{current_step_name}' was cancelled. Setting its partial progress as step output."
+                        f"Step with name '{current_step_name}' was cancelled. Setting its partial progress as step output."
                     )
                     partial_step_output = StepOutput(
                         step_name=current_step_name,
@@ -3536,17 +4879,33 @@ class Workflow:
                     )
                     collected_step_outputs.append(partial_step_output)
 
+                # Stop the timer for the Run duration before aggregation preserves it
+                if workflow_run_response.metrics:
+                    workflow_run_response.metrics.stop_timer()
+
                 # Preserve all progress (completed steps + partial step) before cancellation
                 if collected_step_outputs:
                     workflow_run_response.step_results = collected_step_outputs
-                    # Stop the timer for the Run duration
-                    if workflow_run_response.metrics:
-                        workflow_run_response.metrics.stop_timer()
-
                     workflow_run_response.metrics = self._aggregate_workflow_metrics(
                         collected_step_outputs,
                         workflow_run_response.metrics,  # type: ignore[arg-type]
                     )
+
+                # Client disconnect: persist on a detached task, then re-raise.
+                # GeneratorExit is raised when the SSE StreamingResponse closes the generator on disconnect.
+                # cancel_run() and Ctrl-C fall through to the inline persist below.
+                if isinstance(e, (asyncio.CancelledError, GeneratorExit)):
+                    self._persist_cancelled_run_in_background(workflow_run_response, workflow_session)
+                    raise
+
+                try:
+                    self._update_session_metrics(session=workflow_session, workflow_run_response=workflow_run_response)
+                    workflow_session.upsert_run(run=workflow_run_response)
+                    await self._apersist_session_and_run(session=workflow_session, run=workflow_run_response)
+                except Exception as store_err:
+                    log_warning(f"Failed to persist cancelled run: {store_err}")
+                await acleanup_run(workflow_run_response.run_id)  # type: ignore
+                await acleanup_member_runs(workflow_run_response.run_id)  # type: ignore
 
                 cancelled_event = WorkflowCancelledEvent(
                     run_id=workflow_run_response.run_id or "",
@@ -3554,30 +4913,42 @@ class Workflow:
                     workflow_name=self.name,
                     session_id=session_id,
                     reason=str(e),
+                    content=str(e),
                 )
                 yield self._handle_event(
                     cancelled_event,
                     workflow_run_response,
-                    websocket_handler=websocket_handler,
                 )
+
+                # Emit terminal completed event so clients have a single stream-end sentinel
+                # (mirrors agent/team _build_cancel_terminal_events pattern).
+                workflow_completed_event = WorkflowCompletedEvent(
+                    run_id=workflow_run_response.run_id or "",
+                    content=workflow_run_response.content,
+                    workflow_name=workflow_run_response.workflow_name,
+                    workflow_id=workflow_run_response.workflow_id,
+                    session_id=workflow_run_response.session_id,
+                    step_results=workflow_run_response.step_results,  # type: ignore[arg-type]
+                    metadata=workflow_run_response.metadata,
+                    run_output=workflow_run_response,  # Include full run output for nested workflows
+                )
+                yield self._handle_event(
+                    workflow_completed_event,
+                    workflow_run_response,
+                )
+
+                if self.telemetry:
+                    await self._alog_workflow_telemetry(session_id=session_id, run_id=workflow_run_response.run_id)
+                return
             except Exception as e:
                 logger.exception("Workflow execution failed")
-
-                from agno.run.workflow import WorkflowErrorEvent
-
-                error_event = WorkflowErrorEvent(
-                    run_id=workflow_run_response.run_id or "",
-                    workflow_id=self.id,
-                    workflow_name=self.name,
-                    session_id=session_id,
-                    error=str(e),
-                )
-
-                yield error_event
-
-                # Update workflow_run_response with error
-                workflow_run_response.content = error_event.error
+                workflow_run_response.content = str(e)
                 workflow_run_response.status = RunStatus.error
+                workflow_run_response.step_results = list(collected_step_outputs)
+                error_events = self._error_events(e, workflow_run_response, step=current_step)
+                await self._apersist_errored_run_stream(session=workflow_session, run=workflow_run_response)
+                for error_event in error_events:
+                    yield error_event
                 raise e
 
         # Yield workflow completed event
@@ -3587,22 +4958,12 @@ class Workflow:
             workflow_name=workflow_run_response.workflow_name,
             workflow_id=workflow_run_response.workflow_id,
             session_id=workflow_run_response.session_id,
-            step_results=workflow_run_response.step_results,  # type: ignore[arg-type]
+            step_results=workflow_run_response.step_results,  # type: ignore
+            step_executor_runs=workflow_run_response.step_executor_runs,  # type: ignore[arg-type]
             metadata=workflow_run_response.metadata,
             run_output=workflow_run_response,  # Include full run output for nested workflows
         )
-        yield self._handle_event(workflow_completed_event, workflow_run_response, websocket_handler=websocket_handler)
-
-        # Mark run as completed in event buffer
-        try:
-            from agno.os.managers import event_buffer
-
-            event_buffer.set_run_completed(
-                workflow_run_response.run_id,  # type: ignore
-                workflow_run_response.status or RunStatus.completed,
-            )
-        except Exception as e:
-            log_debug(f"Failed to mark run as completed in buffer: {e}")
+        yield self._handle_event(workflow_completed_event, workflow_run_response)
 
         # Stop timer on error
         if workflow_run_response.metrics:
@@ -3611,10 +4972,7 @@ class Workflow:
         # Store the completed workflow response
         self._update_session_metrics(session=workflow_session, workflow_run_response=workflow_run_response)
         workflow_session.upsert_run(run=workflow_run_response)
-        if self._has_async_db():
-            await self.asave_session(session=workflow_session)
-        else:
-            self.save_session(session=workflow_session)
+        await self._apersist_session_and_run(session=workflow_session, run=workflow_run_response)
 
         # Log Workflow Telemetry
         if self.telemetry:
@@ -3622,6 +4980,7 @@ class Workflow:
 
         # Always clean up the run tracking
         await acleanup_run(workflow_run_response.run_id)  # type: ignore
+        await acleanup_member_runs(workflow_run_response.run_id)  # type: ignore
 
     async def _arun_background(
         self,
@@ -3649,7 +5008,7 @@ class Workflow:
         session_id, user_id = self._initialize_session(session_id=session_id, user_id=user_id)
 
         # Read existing session from database
-        workflow_session, session_state = await self._aload_or_create_session(
+        workflow_session, session_state, session_metadata = await self._aload_or_create_session(
             session_id=session_id, user_id=user_id, session_state=session_state
         )
 
@@ -3657,6 +5016,7 @@ class Workflow:
         resolved = self._resolve_run_params(
             dependencies=dependencies,
             metadata=metadata,
+            session_metadata=session_metadata,
             add_dependencies_to_context=add_dependencies_to_context,
             add_session_state_to_context=add_session_state_to_context,
         )
@@ -3672,6 +5032,9 @@ class Workflow:
             metadata=resolved["metadata"],
         )
 
+        # Register the run for cancellation tracking before spawning the detached task
+        await aregister_run(run_context.run_id)
+
         self._prepare_steps()
 
         # Create workflow run response with PENDING status
@@ -3684,18 +5047,29 @@ class Workflow:
             workflow_name=self.name,
             created_at=int(datetime.now().timestamp()),
             status=RunStatus.pending,
+            # Caller metadata persists on the run, as agents and teams already
+            # do: the run routes read it back, e.g. the pinned component
+            # version a draft preview must continue on.
+            metadata=run_context.metadata,
         )
 
         # Start the run metrics timer
         workflow_run_response.metrics = WorkflowMetrics(steps={})
         workflow_run_response.metrics.start_timer()
 
-        # Store PENDING response immediately
+        # Store PENDING response immediately - the workflow-agent case
+        # included. The placeholder is what makes the 202'd run id visible to
+        # pollers and verifiable by tenant-scoped cancel BEFORE execution
+        # starts writing; without it the run 404s while queued and (on the
+        # non-durable path, which has no ticket to fall back on) is fully
+        # invisible. Reconciliation is by construction: the workflow-agent
+        # tool and the direct-answer branch both persist the real run under
+        # THIS run id (see agent.py's run_workflow), and upsert_run replaces
+        # by run_id - the same contract the stream producers already rely on.
+        # The old "0 of N steps" duplicate belonged to the era when the tool
+        # minted a fresh id; id-reuse retired it.
         workflow_session.upsert_run(run=workflow_run_response)
-        if self._has_async_db():
-            await self.asave_session(session=workflow_session)
-        else:
-            self.save_session(session=workflow_session)
+        await self._apersist_session_and_run(session=workflow_session, run=workflow_run_response)
 
         # Prepare execution input
         inputs = WorkflowExecutionInput(
@@ -3707,53 +5081,112 @@ class Workflow:
             files=files,  # type: ignore
         )
 
-        self.update_agents_and_teams_session_info()
-
         async def execute_workflow_background():
-            """Simple background execution"""
+            """Background execution: waits for a concurrency slot (background_run_slot);
+            the run stays PENDING while waiting in line and can be cancelled without
+            consuming a slot."""
+
+            # The run a WorkflowAgent stored, which is not the placeholder above.
+            ended_run: Any = None
             try:
-                # Update status to RUNNING and save
-                workflow_run_response.status = RunStatus.running
-                if self._has_async_db():
-                    await self.asave_session(session=workflow_session)
-                else:
-                    self.save_session(session=workflow_session)
+                async with background_run_slot(run_id=workflow_run_response.run_id):
+                    if self.agent is not None:
+                        # WorkflowAgent case: _aexecute_workflow_agent owns the
+                        # run rows and reuses this run id - its persist replaces
+                        # the PENDING placeholder pre-persisted above (upsert by
+                        # run_id), yielding a single run per turn.
+                        ended_run = await self._aexecute_workflow_agent(
+                            user_input=input,  # type: ignore
+                            execution_input=inputs,
+                            run_context=run_context,
+                            stream=False,
+                            **kwargs,
+                        )
+                    else:
+                        # Update status to RUNNING and save (atomic helper:
+                        # row-locked patch when the DB supports it, fresh-read +
+                        # save otherwise)
+                        workflow_run_response.status = RunStatus.running
+                        await apersist_run_transition(
+                            self, "workflow", session_id, workflow_run_response, user_id=user_id
+                        )
+                        await self._aexecute(
+                            session_id=session_id,
+                            user_id=user_id,
+                            execution_input=inputs,
+                            workflow_run_response=workflow_run_response,
+                            run_context=run_context,
+                            session_state=session_state,
+                            add_dependencies_to_context=resolved["add_dependencies_to_context"],
+                            add_session_state_to_context=resolved["add_session_state_to_context"],
+                            **kwargs,
+                        )
 
-                if self.agent is not None:
-                    self._aexecute_workflow_agent(
-                        user_input=input,  # type: ignore
-                        execution_input=inputs,
-                        run_context=run_context,
-                        stream=False,
-                        **kwargs,
-                    )
-                else:
-                    await self._aexecute(
-                        session_id=session_id,
-                        user_id=user_id,
-                        execution_input=inputs,
-                        workflow_run_response=workflow_run_response,
-                        run_context=run_context,
-                        session_state=session_state,
-                        add_dependencies_to_context=resolved["add_dependencies_to_context"],
-                        add_session_state_to_context=resolved["add_session_state_to_context"],
-                        **kwargs,
-                    )
+                    log_debug(f"Background execution completed with status: {workflow_run_response.status}")
 
-                log_debug(f"Background execution completed with status: {workflow_run_response.status}")
+            except RunCancelledException:
+                # Cancelled while waiting for a slot — execution never started,
+                # so persist CANCELLED and deregister the run here.
+                log_info(f"Background run {workflow_run_response.run_id} cancelled while waiting for a slot")
+                workflow_run_response.status = RunStatus.cancelled
+                workflow_run_response.cancellation_stage = CancellationStage.pending
+                try:
+                    await apersist_run_transition(self, "workflow", session_id, workflow_run_response, user_id=user_id)
+                except Exception:
+                    # A failed persist must not skip the cleanup below (parity
+                    # with the agent/team twins): the atomic primitive raises
+                    # rather than silently falling back, so this is reachable
+                    log_error(f"Failed to persist cancelled state for background run {run_id}", exc_info=True)
+                await acleanup_run(run_id)
+            except asyncio.CancelledError:
+                # Task-level shutdown, not run-cancellation: best-effort persist
+                # so pollers are not left with a stuck PENDING/RUNNING run
+                from agno.run.concurrency import is_worker_managed
 
+                if is_worker_managed(getattr(workflow_run_response, "run_id", None) or ""):
+                    raise  # worker-claimed: the QueueWorker owns this terminal
+                if workflow_run_response.status == RunStatus.paused:
+                    # The leg already PAUSED and parked valid, continuable HITL
+                    # state (persisted by the leg itself) - a routine deploy's
+                    # shutdown must not stamp CANCELLED over it. This in-memory
+                    # check is the ONLY protection off-Postgres: adapters without
+                    # the atomic primitive reach the whole-session fallback, which
+                    # no DB-side guard covers.
+                    raise
+                with contextlib.suppress(Exception):
+                    workflow_run_response.status = RunStatus.cancelled
+                    await apersist_run_transition(self, "workflow", session_id, workflow_run_response, user_id=user_id)
+                raise
             except Exception as e:
                 logger.exception("Background workflow execution failed")
                 workflow_run_response.status = RunStatus.error
                 workflow_run_response.content = f"Background execution failed: {str(e)}"
-                if self._has_async_db():
-                    await self.asave_session(session=workflow_session)
-                else:
-                    self.save_session(session=workflow_session)
+                error_run = await self._afull_run_media_copy(workflow_run_response, session_id)
+                await apersist_run_transition(
+                    self,
+                    "workflow",
+                    session_id,
+                    error_run,
+                    user_id=user_id,
+                    full_run=True,
+                )
+            finally:
+                from agno.run.background import _notify_run_requester
+
+                _notify_run_requester(
+                    ended_run if isinstance(ended_run, WorkflowRunOutput) else workflow_run_response,
+                    # A WorkflowAgent that runs its workflow stores a run without the starting metadata.
+                    started_with=workflow_run_response.metadata,
+                )
 
         # Create and start asyncio task
         loop = asyncio.get_running_loop()
-        loop.create_task(execute_workflow_background())
+        task = loop.create_task(
+            execute_workflow_background(),
+            name=f"workflow-background-{workflow_run_response.run_id}",
+        )
+        _workflow_background_tasks.add(task)
+        task.add_done_callback(_workflow_background_tasks.discard)
 
         # Return SAME object that will be updated by background execution
         return workflow_run_response
@@ -3786,7 +5219,7 @@ class Workflow:
         session_id, user_id = self._initialize_session(session_id=session_id, user_id=user_id)
 
         # Read existing session from database
-        workflow_session, session_state = await self._aload_or_create_session(
+        workflow_session, session_state, session_metadata = await self._aload_or_create_session(
             session_id=session_id, user_id=user_id, session_state=session_state
         )
 
@@ -3794,6 +5227,7 @@ class Workflow:
         resolved = self._resolve_run_params(
             dependencies=dependencies,
             metadata=metadata,
+            session_metadata=session_metadata,
             add_dependencies_to_context=add_dependencies_to_context,
             add_session_state_to_context=add_session_state_to_context,
         )
@@ -3809,6 +5243,9 @@ class Workflow:
             metadata=resolved["metadata"],
         )
 
+        # Register the run for cancellation tracking before spawning the detached task
+        await aregister_run(run_context.run_id)
+
         self._prepare_steps()
 
         # Create workflow run response with PENDING status
@@ -3821,6 +5258,10 @@ class Workflow:
             workflow_name=self.name,
             created_at=int(datetime.now().timestamp()),
             status=RunStatus.pending,
+            # Caller metadata persists on the run, as agents and teams already
+            # do: the run routes read it back, e.g. the pinned component
+            # version a draft preview must continue on.
+            metadata=run_context.metadata,
         )
 
         # Start the run metrics timer
@@ -3837,38 +5278,70 @@ class Workflow:
             files=files,  # type: ignore
         )
 
-        self.update_agents_and_teams_session_info()
+        # Persist the PENDING run so it is visible (e.g. to polling) while it
+        # waits for a concurrency slot.
+        workflow_session.upsert_run(run=workflow_run_response)
+        await self.asave_session(session=workflow_session)
 
         async def execute_workflow_background_stream():
-            """Background execution with streaming and WebSocket broadcasting"""
+            """Background execution with streaming and WebSocket broadcasting.
+
+            Execution waits for a concurrency slot (background_run_slot); the run
+            stays PENDING while waiting in line and can be cancelled without
+            consuming a slot."""
+            from agno.os.event_streams import get_event_stream
+
+            event_stream = get_event_stream()
+            publish_run_id = run_context.run_id or workflow_run_response.run_id or ""
+
+            # Pre-register so reconnecting clients can attach while queued
             try:
+                await event_stream.register_run(publish_run_id, RunStatus.pending)
+            except Exception:
+                log_warning(f"Failed to register workflow run {publish_run_id} with event stream")
+
+            slot_cm = background_run_slot(run_id=run_context.run_id)
+            slot_held = False
+            try:
+                await slot_cm.__aenter__()
+                slot_held = True
+
+                # Transition to RUNNING now that a slot is held - in BOTH
+                # branches, so pollers never see an executing run as PENDING
+                # (which now specifically means "queued for a slot")
+                workflow_run_response.status = RunStatus.running
+                await apersist_run_transition(self, "workflow", session_id, workflow_run_response, user_id=user_id)
+                with contextlib.suppress(Exception):
+                    # Fail-open: coordination writes must not kill the run
+                    await event_stream.set_run_status(publish_run_id, RunStatus.running)
+
                 if self.agent is not None:
+                    # websocket_handler deliberately NOT passed down: every
+                    # broadcast site in _aexecute_workflow_agent yields the
+                    # same event, so delivering from this loop (with the
+                    # event-stream index attached) replaces the internal
+                    # index-less broadcasts without dropping or doubling frames
                     result = self._aexecute_workflow_agent(
                         user_input=input,  # type: ignore
                         run_context=run_context,
                         execution_input=inputs,
                         stream=True,
-                        websocket_handler=websocket_handler,
                         **kwargs,
                     )
-                    # For streaming, result is an async iterator
                     async for event in result:  # type: ignore
-                        # Events are automatically broadcast by _handle_event in the agent execution
-                        # We just consume them here to drive the execution
-                        pass
+                        if isinstance(event, WorkflowRunOutput):
+                            continue
+                        await self._apublish_stream_event(event, publish_run_id, websocket_handler=websocket_handler)
+                    # The workflow-agent generator maintains its own run output
+                    # and never mutates workflow_run_response: adopt the final
+                    # status from the run row so terminal persistence and
+                    # complete_run below see COMPLETED/PAUSED, not a stale
+                    # RUNNING
+                    await self._aterminalize_workflow_agent_run(workflow_run_response, session_id, user_id)
                     log_debug(
                         f"Background streaming execution (workflow agent) completed with status: {workflow_run_response.status}"
                     )
                 else:
-                    # Update status to RUNNING and save
-                    workflow_run_response.status = RunStatus.running
-
-                    workflow_session.upsert_run(run=workflow_run_response)
-                    if self._has_async_db():
-                        await self.asave_session(session=workflow_session)
-                    else:
-                        self.save_session(session=workflow_session)
-
                     # Execute with streaming - consume all events (they're auto-broadcast via _handle_event)
                     async for event in self._aexecute_stream(
                         session_id=session_id,
@@ -3877,29 +5350,111 @@ class Workflow:
                         workflow_run_response=workflow_run_response,
                         stream_events=stream_events,
                         run_context=run_context,
-                        websocket_handler=websocket_handler,
                         add_dependencies_to_context=resolved["add_dependencies_to_context"],
                         add_session_state_to_context=resolved["add_session_state_to_context"],
                         **kwargs,
                     ):
-                        # Events are automatically broadcast by _handle_event
-                        # We just consume them here to drive the execution
-                        pass
+                        if isinstance(event, WorkflowRunOutput):
+                            continue
+                        await self._apublish_stream_event(event, publish_run_id, websocket_handler=websocket_handler)
 
                 log_debug(f"Background streaming execution completed with status: {workflow_run_response.status}")
 
+                # If the workflow paused, emit a WorkflowPausedEvent carrying the
+                # full paused state so the client has step_requirements for the
+                # continue request.
+                if workflow_run_response.is_paused:
+                    paused_event = WorkflowPausedEvent(
+                        run_id=workflow_run_response.run_id or "",
+                        workflow_id=workflow_run_response.workflow_id,
+                        workflow_name=workflow_run_response.workflow_name,
+                        session_id=workflow_run_response.session_id,
+                        status=workflow_run_response.status.value
+                        if hasattr(workflow_run_response.status, "value")
+                        else workflow_run_response.status,
+                        paused_step_index=workflow_run_response.paused_step_index,
+                        paused_step_name=workflow_run_response.paused_step_name,
+                        pause_kind=workflow_run_response.pause_kind,
+                        step_requirements=workflow_run_response.step_requirements,
+                        step_results=workflow_run_response.step_results,
+                        step_executor_runs=workflow_run_response.step_executor_runs,
+                        content=workflow_run_response.content,
+                        metadata=workflow_run_response.metadata,
+                    )
+                    self._handle_event(paused_event, workflow_run_response)
+                    await self._apublish_stream_event(paused_event, publish_run_id, websocket_handler=websocket_handler)
+
+            except asyncio.CancelledError:
+                # Task-level shutdown, not run-cancellation: best-effort persist
+                # so pollers are not left with a run stuck at PENDING/RUNNING
+                # (parity with the non-stream producer)
+                from agno.run.concurrency import is_worker_managed
+
+                if is_worker_managed(getattr(workflow_run_response, "run_id", None) or ""):
+                    raise  # worker-claimed: the QueueWorker owns this terminal
+                if workflow_run_response.status == RunStatus.paused:
+                    # The leg already PAUSED and parked valid, continuable HITL
+                    # state (persisted by the leg itself) - a routine deploy's
+                    # shutdown must not stamp CANCELLED over it. This in-memory
+                    # check is the ONLY protection off-Postgres: adapters without
+                    # the atomic primitive reach the whole-session fallback, which
+                    # no DB-side guard covers.
+                    raise
+                with contextlib.suppress(Exception):
+                    workflow_run_response.status = RunStatus.cancelled
+                    await apersist_run_transition(self, "workflow", session_id, workflow_run_response, user_id=user_id)
+                raise
+            except RunCancelledException:
+                # Cancelled while waiting for a slot — execution never started, so
+                # persist CANCELLED and deregister the run here.
+                log_info(f"Background stream run {run_context.run_id} cancelled while waiting for a slot")
+                workflow_run_response.status = RunStatus.cancelled
+                workflow_run_response.cancellation_stage = CancellationStage.pending
+                try:
+                    await apersist_run_transition(self, "workflow", session_id, workflow_run_response, user_id=user_id)
+                except Exception:
+                    # A failed persist must not skip the cleanup below (parity
+                    # with the agent/team twins)
+                    log_error(
+                        f"Failed to persist cancelled state for background stream run {run_context.run_id}",
+                        exc_info=True,
+                    )
+                await acleanup_run(run_context.run_id)
             except Exception as e:
                 logger.exception("Background streaming workflow execution failed")
                 workflow_run_response.status = RunStatus.error
                 workflow_run_response.content = f"Background streaming execution failed: {str(e)}"
-                if self._has_async_db():
-                    await self.asave_session(session=workflow_session)
-                else:
-                    self.save_session(session=workflow_session)
+                error_run = await self._afull_run_media_copy(workflow_run_response, session_id)
+                await apersist_run_transition(
+                    self,
+                    "workflow",
+                    session_id,
+                    error_run,
+                    user_id=user_id,
+                    full_run=True,
+                )
+            finally:
+                if slot_held:
+                    await slot_cm.__aexit__(None, None, None)
+
+                # Mark run terminal in the event stream and wake all tails
+                # (shielded to survive task cancellation). A pause is terminal
+                # for THIS attempt; the continue-run resumes the stream.
+                try:
+                    await asyncio.shield(
+                        event_stream.complete_run(publish_run_id, workflow_run_response.status or RunStatus.completed)
+                    )
+                except (Exception, asyncio.CancelledError):
+                    log_warning(f"Failed to mark workflow run {publish_run_id} as completed in event stream")
 
         # Create and start asyncio task for background streaming execution
         loop = asyncio.get_running_loop()
-        loop.create_task(execute_workflow_background_stream())
+        task = loop.create_task(
+            execute_workflow_background_stream(),
+            name=f"workflow-background-stream-ws-{workflow_run_response.run_id}",
+        )
+        _workflow_background_tasks.add(task)
+        task.add_done_callback(_workflow_background_tasks.discard)
 
         # Return SAME object that will be updated by background execution
         return workflow_run_response
@@ -3925,7 +5480,7 @@ class Workflow:
 
         1. Persists RUNNING status in DB
         2. Spawns a detached asyncio.Task that runs _aexecute_stream
-        3. Buffers events (via event_buffer) and publishes to SSE subscribers
+        3. Publishes events through the event stream (buffer + live tails on any replica)
         4. Yields SSE-formatted strings via an asyncio.Queue
 
         The detached task keeps running even if the client disconnects.
@@ -3942,7 +5497,7 @@ class Workflow:
         session_id, user_id = self._initialize_session(session_id=session_id, user_id=user_id)
 
         # Read existing session from database
-        workflow_session, session_state = await self._aload_or_create_session(
+        workflow_session, session_state, _ = await self._aload_or_create_session(
             session_id=session_id, user_id=user_id, session_state=session_state
         )
 
@@ -3951,12 +5506,18 @@ class Workflow:
             session_id=session_id,
             user_id=user_id,
             session_state=session_state,
+            workflow_id=self.id,
+            workflow_name=self.name,
             dependencies=dependencies,
         )
 
+        # Register the run for cancellation tracking before spawning the detached task
+        await aregister_run(run_context.run_id)
+
         self._prepare_steps()
 
-        # Create workflow run response with RUNNING status
+        # Create workflow run response with PENDING status. Execution (and the
+        # RUNNING transition) waits for a concurrency slot.
         workflow_run_response = WfRunOutput(
             run_id=run_id,
             input=input,
@@ -3965,21 +5526,26 @@ class Workflow:
             workflow_id=self.id,
             workflow_name=self.name,
             created_at=int(datetime.now().timestamp()),
-            status=RunStatus.running,
+            status=RunStatus.pending,
         )
 
         # Start the run metrics timer
         workflow_run_response.metrics = WorkflowMetrics(steps={})
         workflow_run_response.metrics.start_timer()
 
-        # Persist RUNNING status so the run is visible in the DB immediately
+        # Persist PENDING status so the run is visible in the DB immediately
         workflow_session.upsert_run(run=workflow_run_response)
-        if self._has_async_db():
-            await self.asave_session(session=workflow_session)
-        else:
-            self.save_session(session=workflow_session)
+        await self._apersist_session_and_run(session=workflow_session, run=workflow_run_response)
 
-        log_info(f"Background stream workflow run {run_id} persisted with RUNNING status")
+        # Pre-register with the event stream so reconnecting clients can attach
+        # and wait while the run is still queued (no events buffered yet).
+        from agno.os.event_streams import get_event_stream
+
+        with contextlib.suppress(Exception):
+            # Fail-open: a Redis blip must not strand an accepted run
+            await get_event_stream().register_run(run_id, RunStatus.pending)
+
+        log_info(f"Background stream workflow run {run_id} persisted with PENDING status")
 
         # Prepare execution input
         inputs = WorkflowExecutionInput(
@@ -3991,22 +5557,29 @@ class Workflow:
             files=files,  # type: ignore
         )
 
-        self.update_agents_and_teams_session_info()
-
         # Create queue for forwarding SSE strings to the caller
         sse_queue: asyncio.Queue[Optional[str]] = asyncio.Queue()
 
         # Spawn detached background task
         async def _background_producer() -> None:
-            from agno.os.managers import event_buffer, sse_subscriber_manager
+            from agno.os.event_streams import get_event_stream
             from agno.os.utils import format_sse_event_with_index
 
-            # _handle_event (called inside _aexecute_stream) already adds events to
-            # event_buffer.  We must NOT add them again here to avoid duplication.
-            # Instead, we read the current buffer count to derive the event_index
-            # that _handle_event just assigned.
+            event_stream = get_event_stream()
 
+            slot_cm = background_run_slot(run_id=run_id)
+            slot_held = False
             try:
+                await slot_cm.__aenter__()
+                slot_held = True
+
+                # Transition to RUNNING now that a slot is held (atomic helper)
+                workflow_run_response.status = RunStatus.running
+                await apersist_run_transition(self, "workflow", session_id, workflow_run_response, user_id=user_id)
+                with contextlib.suppress(Exception):
+                    # Fail-open: coordination writes must not kill the run
+                    await event_stream.set_run_status(run_id, RunStatus.running)
+
                 if self.agent is not None:
                     result = self._aexecute_workflow_agent(
                         user_input=input,  # type: ignore
@@ -4019,25 +5592,19 @@ class Workflow:
                         if isinstance(event, WfRunOutput):
                             continue
 
-                        # Get the monotonic index that _handle_event already assigned
-                        event_index = event_buffer.get_last_index(run_id)
+                        # Publish to the event stream (buffer + live tails on any
+                        # replica); the stream owns index assignment
+                        event_index = await self._apublish_stream_event(event, run_id)
 
-                        # Format as SSE
+                        # Format as SSE for the primary queue (original client)
                         sse_data = format_sse_event_with_index(event, event_index=event_index, run_id=run_id)
-
-                        # Push to primary queue (original client)
                         try:
                             await sse_queue.put(sse_data)
                         except Exception:
                             log_warning(f"Failed to push SSE data to queue for workflow run {run_id}")
-
-                        # Publish to SSE subscribers (resumed clients)
-                        try:
-                            await sse_subscriber_manager.publish(
-                                run_id, event_index if event_index is not None else -1, sse_data
-                            )
-                        except Exception:
-                            log_warning(f"Failed to publish SSE data to subscribers for workflow run {run_id}")
+                    # Same stale-status issue as the WS producer: the
+                    # workflow-agent generator never mutates workflow_run_response
+                    await self._aterminalize_workflow_agent_run(workflow_run_response, session_id, user_id)
                 else:
                     async for event in self._aexecute_stream(
                         session_id=session_id,
@@ -4052,71 +5619,103 @@ class Workflow:
                         if isinstance(event, WfRunOutput):
                             continue
 
-                        # Get the monotonic index that _handle_event already assigned
-                        event_index = event_buffer.get_last_index(run_id)
+                        # Publish to the event stream (buffer + live tails on any
+                        # replica); the stream owns index assignment
+                        event_index = await self._apublish_stream_event(event, run_id)
 
-                        # Format as SSE
+                        # Format as SSE for the primary queue (original client)
                         sse_data = format_sse_event_with_index(event, event_index=event_index, run_id=run_id)
-
-                        # Push to primary queue (original client)
                         try:
                             await sse_queue.put(sse_data)
                         except Exception:
                             log_warning(f"Failed to push SSE data to queue for workflow run {run_id}")
 
-                        # Publish to SSE subscribers (resumed clients)
-                        try:
-                            await sse_subscriber_manager.publish(
-                                run_id, event_index if event_index is not None else -1, sse_data
-                            )
-                        except Exception:
-                            log_warning(f"Failed to publish SSE data to subscribers for workflow run {run_id}")
-
                 log_debug(
                     f"Background stream workflow run {run_id} completed with status: {workflow_run_response.status}"
                 )
 
+            except asyncio.CancelledError:
+                # Task-level shutdown, not run-cancellation: best-effort persist
+                # so pollers are not left with a run stuck at PENDING/RUNNING
+                # (parity with the non-stream producer)
+                from agno.run.concurrency import is_worker_managed
+
+                if is_worker_managed(getattr(workflow_run_response, "run_id", None) or ""):
+                    raise  # worker-claimed: the QueueWorker owns this terminal
+                if workflow_run_response.status == RunStatus.paused:
+                    # The leg already PAUSED and parked valid, continuable HITL
+                    # state (persisted by the leg itself) - a routine deploy's
+                    # shutdown must not stamp CANCELLED over it. This in-memory
+                    # check is the ONLY protection off-Postgres: adapters without
+                    # the atomic primitive reach the whole-session fallback, which
+                    # no DB-side guard covers.
+                    raise
+                with contextlib.suppress(Exception):
+                    workflow_run_response.status = RunStatus.cancelled
+                    await apersist_run_transition(self, "workflow", session_id, workflow_run_response, user_id=user_id)
+                raise
+            except RunCancelledException:
+                # Cancelled while waiting for a slot — execution never started, so
+                # persist CANCELLED and deregister the run here.
+                log_info(f"Background stream workflow run {run_id} cancelled while waiting for a slot")
+                try:
+                    workflow_run_response.status = RunStatus.cancelled
+                    workflow_run_response.cancellation_stage = CancellationStage.pending
+                    await apersist_run_transition(self, "workflow", session_id, workflow_run_response, user_id=user_id)
+                except Exception:
+                    log_error(
+                        f"Failed to persist cancelled state for background stream workflow run {run_id}", exc_info=True
+                    )
+                await acleanup_run(run_id)
             except Exception:
                 log_error(f"Background stream workflow run {run_id} failed", exc_info=True)
                 # Persist ERROR status
                 try:
                     workflow_run_response.status = RunStatus.error
-                    workflow_session.upsert_run(run=workflow_run_response)
-                    if self._has_async_db():
-                        await self.asave_session(session=workflow_session)
-                    else:
-                        self.save_session(session=workflow_session)
+                    error_run = await self._afull_run_media_copy(workflow_run_response, session_id)
+                    await apersist_run_transition(
+                        self, "workflow", session_id, error_run, user_id=user_id, full_run=True
+                    )
                 except Exception:
                     log_error(
                         f"Failed to persist error state for background stream workflow run {run_id}", exc_info=True
                     )
 
             finally:
+                if slot_held:
+                    await slot_cm.__aexit__(None, None, None)
+
                 # Signal primary queue FIRST — unblocks the original client
                 try:
                     await sse_queue.put(None)
                 except Exception:
                     log_warning(f"Failed to signal primary queue for workflow run {run_id} completion")
 
-                # Mark run completed in event buffer
+                # Mark run terminal in the event stream and wake all tails
+                # (shielded to survive task cancellation)
                 try:
-                    event_buffer.set_run_completed(run_id, workflow_run_response.status or RunStatus.completed)
-                except Exception:
-                    log_warning(f"Failed to mark workflow run {run_id} as completed in event buffer")
-
-                # Signal SSE subscribers that run is done (shielded to survive task cancellation)
-                try:
-                    await asyncio.shield(sse_subscriber_manager.complete(run_id))
+                    await asyncio.shield(
+                        event_stream.complete_run(run_id, workflow_run_response.status or RunStatus.completed)
+                    )
                 except (Exception, asyncio.CancelledError):
-                    log_warning(f"Failed to signal SSE subscribers for workflow run {run_id} completion")
+                    log_warning(f"Failed to mark workflow run {run_id} as completed in event stream")
 
-        task = asyncio.create_task(_background_producer())
+        task = asyncio.create_task(
+            _background_producer(),
+            name=f"workflow-background-stream-{run_id}",
+        )
         _workflow_background_tasks.add(task)
         task.add_done_callback(_workflow_background_tasks.discard)
 
-        # Yield SSE strings from the queue
+        # Yield SSE strings from the queue. Emit SSE keepalive comments on idle
+        # so proxies do not kill the connection while the run waits for a slot
+        # (or during long silent stretches of execution).
         while True:
-            sse_data = await sse_queue.get()
+            try:
+                sse_data = await asyncio.wait_for(sse_queue.get(), timeout=SSE_KEEPALIVE_INTERVAL_SECONDS)
+            except asyncio.TimeoutError:
+                yield ": keepalive\n\n"
+                continue
             if sse_data is None:
                 break
             yield sse_data
@@ -4127,7 +5726,10 @@ class Workflow:
         _session_id = session_id if session_id is not None else self.session_id
 
         if self.db is not None and _session_id is not None:
-            session = await self.db.aget_session(session_id=_session_id, session_type=SessionType.WORKFLOW)  # type: ignore
+            if self._has_async_db():
+                session = await self.db.get_session(session_id=_session_id, session_type=SessionType.WORKFLOW)  # type: ignore
+            else:
+                session = self.db.get_session(session_id=_session_id, session_type=SessionType.WORKFLOW)
             if session and isinstance(session, WorkflowSession) and session.runs:
                 # Find the run by ID
                 for run in session.runs:
@@ -4138,6 +5740,9 @@ class Workflow:
 
     def get_run(self, run_id: str, session_id: Optional[str] = None) -> Optional[WorkflowRunOutput]:
         """Get the status and details of a background workflow run - SIMPLIFIED"""
+        if self._has_async_db():
+            raise ValueError("Cannot use sync get_run() with an async database. Use aget_run() instead.")
+
         # Use provided session_id or fall back to self.session_id
         _session_id = session_id if session_id is not None else self.session_id
 
@@ -4267,9 +5872,7 @@ class Workflow:
         Yields:
             WorkflowRunOutputEvent: Events from workflow execution (agent events are filtered)
         """
-        from typing import get_args
-
-        from agno.run.workflow import WorkflowCompletedEvent, WorkflowRunOutputEvent
+        from agno.run.workflow import WORKFLOW_RUN_OUTPUT_EVENT_TYPES, WorkflowCompletedEvent, WorkflowErrorEvent
 
         # Initialize agent with stream_events=True so tool yields events
         self._initialize_workflow_agent(session, execution_input, run_context=run_context, stream=stream)
@@ -4287,8 +5890,11 @@ class Workflow:
 
         log_debug(f"Executing workflow agent with streaming - input: {agent_input}...")
 
-        # Create a workflow run response upfront for potential direct answer (will be used only if workflow is not executed)
-        run_id = str(uuid4())
+        # Create a workflow run response upfront for potential direct answer (will be used only if workflow is not executed).
+        # Reuse the caller's run id so a direct answer IS the polled run (the
+        # background path no longer pre-persists an empty outer run for the
+        # workflow-agent case, so there is no placeholder to merge with).
+        run_id = run_context.run_id or str(uuid4())
         direct_reply_run_response = WorkflowRunOutput(
             run_id=run_id,
             input=execution_input.input,
@@ -4297,6 +5903,10 @@ class Workflow:
             workflow_id=self.id,
             workflow_name=self.name,
             created_at=int(datetime.now().timestamp()),
+            # Caller metadata persists on the run, as the non-agent workflow
+            # paths already do: the run routes read it back, e.g. the pinned
+            # component version a draft preview must continue on.
+            metadata=run_context.metadata,
         )
 
         # Yield WorkflowAgentStartedEvent at the beginning (stored in direct_reply_run_response)
@@ -4317,11 +5927,14 @@ class Workflow:
             dependencies=run_context.dependencies,  # Pass context dynamically per-run
             session_state=run_context.session_state,  # Pass session state dynamically per-run
         ):  # type: ignore
-            if isinstance(event, tuple(get_args(WorkflowRunOutputEvent))):
+            if isinstance(event, WORKFLOW_RUN_OUTPUT_EVENT_TYPES):
                 yield event  # type: ignore[misc]
 
-                # Track if workflow was executed by checking for WorkflowCompletedEvent
-                if isinstance(event, WorkflowCompletedEvent):
+                # A tool failure is still an executed workflow. The model can catch
+                # its exception and answer, but must not replace the saved ERROR run.
+                if isinstance(event, WorkflowCompletedEvent) or (
+                    isinstance(event, WorkflowErrorEvent) and event.run_id == run_id
+                ):
                     workflow_executed = True
             elif isinstance(event, (RunContentEvent, TeamRunContentEvent)):
                 if event.step_name is None:
@@ -4379,17 +5992,15 @@ class Workflow:
 
             # Update the run in session
             session.upsert_run(run=workflow_run_response)
-            # Save session
-            self.save_session(session=session)
+            # Persist session row + the changed run (O(1))
+            self._persist_session_and_run(session=session, run=workflow_run_response)
 
         else:
             # Workflow was executed by the tool
             reloaded_session = self.get_session(session_id=session.session_id)
 
-            if reloaded_session and reloaded_session.runs and len(reloaded_session.runs) > 0:
-                # Get the last run (which is the one just created by the tool)
-                last_run = reloaded_session.runs[-1]
-
+            executed_run = reloaded_session.get_run(run_id) if reloaded_session else None
+            if reloaded_session and executed_run is not None:
                 # Yield WorkflowAgentCompletedEvent
                 agent_completed_event = WorkflowAgentCompletedEvent(
                     run_id=agent_response.run_id if agent_response else None,
@@ -4400,16 +6011,18 @@ class Workflow:
                 )
                 yield agent_completed_event
 
-                # Update the last run with workflow_agent_run
-                last_run.workflow_agent_run = agent_response
+                # Update the executed run with workflow_agent_run
+                executed_run.workflow_agent_run = agent_response
 
                 # Store the full agent RunOutput and establish parent-child relationship
                 if agent_response:
-                    agent_response.parent_run_id = last_run.run_id
-                    agent_response.workflow_id = last_run.workflow_id
+                    agent_response.parent_run_id = executed_run.run_id
+                    agent_response.workflow_id = executed_run.workflow_id
 
-                # Save the reloaded session (which has the updated run)
-                self.save_session(session=reloaded_session)
+                # v3: save_session only writes the session row; the mutated run
+                # must be re-persisted to the runs table for workflow_agent_run
+                # to survive a reload.
+                self._persist_session_and_run(session=reloaded_session, run=executed_run)
 
             else:
                 log_warning("Could not reload session or no runs found after workflow execution")
@@ -4469,8 +6082,10 @@ class Workflow:
 
         # Handle direct answer case (no workflow execution)
         if not workflow_executed:
-            # Create a new workflow run output for the direct answer
-            run_id = str(uuid4())
+            # Persist the direct answer under the CALLER'S run identity: a
+            # background 202's run_id must reach a terminal state under that
+            # same id, or pollers wait on RUNNING forever.
+            run_id = run_context.run_id or str(uuid4())
             workflow_run_response = WorkflowRunOutput(
                 run_id=run_id,
                 input=execution_input.input,
@@ -4482,6 +6097,10 @@ class Workflow:
                 content=agent_response.content,
                 status=RunStatus.completed,
                 workflow_agent_run=agent_response,
+                # Caller metadata persists on the run, as the non-agent workflow
+                # paths already do: the run routes read it back, e.g. the pinned
+                # component version a draft preview must continue on.
+                metadata=run_context.metadata,
             )
 
             # Store the full agent RunOutput and establish parent-child relationship
@@ -4491,7 +6110,7 @@ class Workflow:
 
             # Update the run in session
             session.upsert_run(run=workflow_run_response)
-            self.save_session(session=session)
+            self._persist_session_and_run(session=session, run=workflow_run_response)
 
             log_debug(f"Agent decision: workflow_executed={workflow_executed}")
 
@@ -4500,28 +6119,28 @@ class Workflow:
             # Workflow was executed by the tool
             reloaded_session = self.get_session(session_id=session.session_id)
 
-            if reloaded_session and reloaded_session.runs and len(reloaded_session.runs) > 0:
-                # Get the last run (which is the one just created by the tool)
-                last_run = reloaded_session.runs[-1]
-
-                # Update the last run directly with workflow_agent_run
-                last_run.workflow_agent_run = agent_response
+            executed_run = reloaded_session.get_run(run_context.run_id) if reloaded_session else None
+            if reloaded_session and executed_run is not None:
+                # Update the executed run directly with workflow_agent_run
+                executed_run.workflow_agent_run = agent_response
 
                 # Store the full agent RunOutput and establish parent-child relationship
                 if agent_response:
-                    agent_response.parent_run_id = last_run.run_id
-                    agent_response.workflow_id = last_run.workflow_id
+                    agent_response.parent_run_id = executed_run.run_id
+                    agent_response.workflow_id = executed_run.workflow_id
 
-                # Save the reloaded session (which has the updated run)
-                self.save_session(session=reloaded_session)
+                # v3: save_session only writes the session row; the mutated run
+                # must be re-persisted to the runs table for workflow_agent_run
+                # to survive a reload.
+                self._persist_session_and_run(session=reloaded_session, run=executed_run)
 
-                # Return the last run directly (WRO2 from inner workflow)
-                return last_run
+                # Return the executed run directly (WRO2 from inner workflow)
+                return executed_run
             else:
                 log_warning("Could not reload session or no runs found after workflow execution")
                 # Return a placeholder error response
                 return WorkflowRunOutput(
-                    run_id=str(uuid4()),
+                    run_id=run_context.run_id or str(uuid4()),
                     input=execution_input.input,
                     session_id=session.session_id,
                     user_id=session.user_id,
@@ -4530,6 +6149,7 @@ class Workflow:
                     created_at=int(datetime.now().timestamp()),
                     content="Error: Workflow execution failed",
                     status=RunStatus.error,
+                    metadata=run_context.metadata,
                 )
 
     def _async_initialize_workflow_agent(
@@ -4565,7 +6185,10 @@ class Workflow:
         session_state: Optional[Dict[str, Any]],
     ) -> Tuple[WorkflowSession, Dict[str, Any]]:
         """Helper to load or create session for workflow agent execution"""
-        return await self._aload_or_create_session(session_id=session_id, user_id=user_id, session_state=session_state)
+        workflow_session, _session_state, _ = await self._aload_or_create_session(
+            session_id=session_id, user_id=user_id, session_state=session_state
+        )
+        return workflow_session, _session_state
 
     def _aexecute_workflow_agent(
         self,
@@ -4649,9 +6272,7 @@ class Workflow:
         Yields:
             WorkflowRunOutputEvent: Events from workflow execution (agent events are filtered)
         """
-        from typing import get_args
-
-        from agno.run.workflow import WorkflowCompletedEvent, WorkflowRunOutputEvent
+        from agno.run.workflow import WORKFLOW_RUN_OUTPUT_EVENT_TYPES, WorkflowCompletedEvent, WorkflowErrorEvent
 
         logger.info("Workflow agent enabled - async streaming mode")
         log_debug(f"User input: {agent_input}")
@@ -4675,8 +6296,11 @@ class Workflow:
 
         log_debug(f"Executing async workflow agent with streaming - input: {agent_input}...")
 
-        # Create a workflow run response upfront for potential direct answer (will be used only if workflow is not executed)
-        run_id = str(uuid4())
+        # Create a workflow run response upfront for potential direct answer (will be used only if workflow is not executed).
+        # Reuse the caller's run id so a direct answer IS the polled run (the
+        # background path no longer pre-persists an empty outer run for the
+        # workflow-agent case, so there is no placeholder to merge with).
+        run_id = run_context.run_id or str(uuid4())
         direct_reply_run_response = WorkflowRunOutput(
             run_id=run_id,
             input=execution_input.input,
@@ -4685,6 +6309,10 @@ class Workflow:
             workflow_id=self.id,
             workflow_name=self.name,
             created_at=int(datetime.now().timestamp()),
+            # Caller metadata persists on the run, as the non-agent workflow
+            # paths already do: the run routes read it back, e.g. the pinned
+            # component version a draft preview must continue on.
+            metadata=run_context.metadata,
         )
 
         # Yield WorkflowAgentStartedEvent at the beginning (stored in direct_reply_run_response)
@@ -4706,12 +6334,14 @@ class Workflow:
             dependencies=run_context.dependencies,  # Pass context dynamically per-run
             session_state=run_context.session_state,  # Pass session state dynamically per-run
         ):  # type: ignore
-            if isinstance(event, tuple(get_args(WorkflowRunOutputEvent))):
+            if isinstance(event, WORKFLOW_RUN_OUTPUT_EVENT_TYPES):
                 yield event  # type: ignore[misc]
 
-                if isinstance(event, WorkflowCompletedEvent):
+                if isinstance(event, WorkflowCompletedEvent) or (
+                    isinstance(event, WorkflowErrorEvent) and event.run_id == run_id
+                ):
                     workflow_executed = True
-                    log_debug("Workflow execution detected via WorkflowCompletedEvent")
+                    log_debug("Workflow execution detected via terminal event")
 
             elif isinstance(event, (RunContentEvent, TeamRunContentEvent)):
                 if event.step_name is None:
@@ -4775,11 +6405,8 @@ class Workflow:
 
             # Update the run in session
             session.upsert_run(run=workflow_run_response)
-            # Save session
-            if self._has_async_db():
-                await self.asave_session(session=session)
-            else:
-                self.save_session(session=session)
+            # Persist session row + the changed run (O(1))
+            await self._apersist_session_and_run(session=session, run=workflow_run_response)
 
         else:
             # Workflow was executed by the tool
@@ -4788,10 +6415,8 @@ class Workflow:
             else:
                 reloaded_session = self.get_session(session_id=session.session_id)
 
-            if reloaded_session and reloaded_session.runs and len(reloaded_session.runs) > 0:
-                # Get the last run (which is the one just created by the tool)
-                last_run = reloaded_session.runs[-1]
-
+            executed_run = reloaded_session.get_run(run_id) if reloaded_session else None
+            if reloaded_session and executed_run is not None:
                 # Yield WorkflowAgentCompletedEvent
                 agent_completed_event = WorkflowAgentCompletedEvent(
                     run_id=agent_response.run_id if agent_response else None,
@@ -4805,19 +6430,18 @@ class Workflow:
 
                 yield agent_completed_event
 
-                # Update the last run with workflow_agent_run
-                last_run.workflow_agent_run = agent_response
+                # Update the executed run with workflow_agent_run
+                executed_run.workflow_agent_run = agent_response
 
                 # Store the full agent RunOutput and establish parent-child relationship
                 if agent_response:
-                    agent_response.parent_run_id = last_run.run_id
-                    agent_response.workflow_id = last_run.workflow_id
+                    agent_response.parent_run_id = executed_run.run_id
+                    agent_response.workflow_id = executed_run.workflow_id
 
-                # Save the reloaded session (which has the updated run)
-                if self._has_async_db():
-                    await self.asave_session(session=reloaded_session)
-                else:
-                    self.save_session(session=reloaded_session)
+                # v3: save_session only writes the session row; the mutated run
+                # must be re-persisted to the runs table for workflow_agent_run
+                # to survive a reload.
+                await self._apersist_session_and_run(session=reloaded_session, run=executed_run)
 
             else:
                 log_warning("Could not reload session or no runs found after workflow execution")
@@ -4874,8 +6498,10 @@ class Workflow:
 
         # Handle direct answer case (no workflow execution)
         if not workflow_executed:
-            # Create a new workflow run output for the direct answer
-            run_id = str(uuid4())
+            # Persist the direct answer under the CALLER'S run identity: a
+            # background 202's run_id must reach a terminal state under that
+            # same id, or pollers wait on RUNNING forever.
+            run_id = run_context.run_id or str(uuid4())
             workflow_run_response = WorkflowRunOutput(
                 run_id=run_id,
                 input=execution_input.input,
@@ -4887,6 +6513,10 @@ class Workflow:
                 content=agent_response.content,
                 status=RunStatus.completed,
                 workflow_agent_run=agent_response,
+                # Caller metadata persists on the run, as the non-agent workflow
+                # paths already do: the run routes read it back, e.g. the pinned
+                # component version a draft preview must continue on.
+                metadata=run_context.metadata,
             )
 
             # Store the full agent RunOutput and establish parent-child relationship
@@ -4894,12 +6524,9 @@ class Workflow:
                 agent_response.parent_run_id = workflow_run_response.run_id
                 agent_response.workflow_id = workflow_run_response.workflow_id
 
-            # Update the run in session
+            # Update the run in session, persist session row + the changed run (O(1))
             session.upsert_run(run=workflow_run_response)
-            if self._has_async_db():
-                await self.asave_session(session=session)
-            else:
-                self.save_session(session=session)
+            await self._apersist_session_and_run(session=session, run=workflow_run_response)
 
             log_debug(f"Agent decision: workflow_executed={workflow_executed}")
 
@@ -4917,35 +6544,33 @@ class Workflow:
             else:
                 reloaded_session = self.get_session(session_id=session.session_id)
 
-            if reloaded_session and reloaded_session.runs and len(reloaded_session.runs) > 0:
-                # Get the last run (which is the one just created by the tool)
-                last_run = reloaded_session.runs[-1]
-                log_debug(f"Retrieved latest workflow run: {last_run.run_id}")
-                log_debug(f"Total workflow runs in session: {len(reloaded_session.runs)}")
+            executed_run = reloaded_session.get_run(run_context.run_id) if reloaded_session else None
+            if reloaded_session and executed_run is not None:
+                log_debug(f"Retrieved executed workflow run: {executed_run.run_id}")
+                log_debug(f"Total workflow runs in session: {len(reloaded_session.runs or [])}")
 
-                # Update the last run with workflow_agent_run
-                last_run.workflow_agent_run = agent_response
+                # Update the executed run with workflow_agent_run
+                executed_run.workflow_agent_run = agent_response
 
                 # Store the full agent RunOutput and establish parent-child relationship
                 if agent_response:
-                    agent_response.parent_run_id = last_run.run_id
-                    agent_response.workflow_id = last_run.workflow_id
+                    agent_response.parent_run_id = executed_run.run_id
+                    agent_response.workflow_id = executed_run.workflow_id
 
-                # Save the reloaded session (which has the updated run)
-                if self._has_async_db():
-                    await self.asave_session(session=reloaded_session)
-                else:
-                    self.save_session(session=reloaded_session)
+                # v3: save_session only writes the session row; the mutated run
+                # must be re-persisted to the runs table for workflow_agent_run
+                # to survive a reload.
+                await self._apersist_session_and_run(session=reloaded_session, run=executed_run)
 
                 log_debug(f"Agent decision: workflow_executed={workflow_executed}")
 
-                # Return the last run directly (WRO2 from inner workflow)
-                return last_run
+                # Return the executed run directly (WRO2 from inner workflow)
+                return executed_run
             else:
                 log_warning("Could not reload session or no runs found after workflow execution")
                 # Return a placeholder error response
                 return WorkflowRunOutput(
-                    run_id=str(uuid4()),
+                    run_id=run_context.run_id or str(uuid4()),
                     input=execution_input.input,
                     session_id=session.session_id,
                     user_id=session.user_id,
@@ -4954,29 +6579,70 @@ class Workflow:
                     created_at=int(datetime.now().timestamp()),
                     content="Error: Workflow execution failed",
                     status=RunStatus.error,
+                    metadata=run_context.metadata,
                 )
 
     def cancel_run(self, run_id: str) -> bool:
         """Cancel a running workflow execution.
 
+        Also stops any agent or team currently running as part of this workflow.
+
         Args:
             run_id (str): The run_id to cancel.
 
         Returns:
             bool: True if the run was found and marked for cancellation, False otherwise.
         """
-        return cancel_run_global(run_id)
+        from agno.team._run import cancel_run as team_cancel_run
+
+        result = cancel_run_global(run_id)
+        for executor_run_id in get_member_run_ids(run_id):
+            team_cancel_run(executor_run_id)
+        return result
 
     async def acancel_run(self, run_id: str) -> bool:
         """Cancel a running workflow execution (async version).
 
+        Also stops any agent or team currently running as part of this workflow.
+
         Args:
             run_id (str): The run_id to cancel.
 
         Returns:
             bool: True if the run was found and marked for cancellation, False otherwise.
         """
-        return await acancel_run_global(run_id)
+        from agno.team._run import acancel_run as team_acancel_run
+
+        result = await acancel_run_global(run_id)
+        for executor_run_id in await aget_member_run_ids(run_id):
+            await team_acancel_run(executor_run_id)
+        return result
+
+    def _prepare_steps_for_continue(self) -> None:
+        """Prepare the steps of a workflow that may not have run yet, including those inside containers.
+
+        A run prepares the top-level steps and each container prepares its own as it executes. A continued
+        run goes straight to the paused step, which may sit inside a container that has not executed here."""
+        self._prepare_steps()
+        if isinstance(self.steps, list):
+            _prepare_nested_steps(self.steps)
+            _link_steps_to_db(self.steps, self.db)
+
+    def _restore_paused_step_ids(self, run_response: WorkflowRunOutput) -> None:
+        """Re-apply the original run's step_ids onto this freshly copied workflow.
+
+        The OS re-copies the workflow per request, and each copy mints fresh step_ids. A
+        continued run is the same logical run, so restore the persisted ids onto the steps
+        being resumed - clients correlate a step's pause/continue lifecycle by step_id.
+        """
+        steps: List[Any] = self.steps if isinstance(self.steps, list) else []
+        for step_req in run_response.step_requirements or []:
+            index = step_req.step_index
+            if step_req.step_id is None or not isinstance(index, int) or not (0 <= index < len(steps)):
+                continue
+            resumed_step = steps[index]
+            if hasattr(resumed_step, "step_id"):
+                resumed_step.step_id = step_req.step_id
 
     @overload
     def continue_run(
@@ -5059,6 +6725,10 @@ class Workflow:
         """
         if self._has_async_db():
             raise Exception("`continue_run()` is not supported with an async DB. Please use `acontinue_run()`.")
+        # Same reason as in run(): the resume's persist is guarded and would downgrade a raise
+        # from the offload to a warning.
+        if self.store_media and isinstance(self.media_storage, AsyncMediaStorage):
+            raise ValueError("Cannot use sync continue_run() with an AsyncMediaStorage. Use acontinue_run() instead.")
 
         # Get run_response from storage if not provided
         if run_response is None:
@@ -5072,13 +6742,15 @@ class Workflow:
         if run_response.status != RunStatus.paused:
             raise ValueError(f"Cannot continue a run that is not paused. Current status: {run_response.status}")
 
-        # Update step requirements if provided
-        if step_requirements is not None:
-            run_response.step_requirements = step_requirements
+        # A workflow given only a name gets its id on its first run, so a new instance has none yet.
+        # It takes the paused run's: the agents and teams it continues are marked with it.
+        if self.id is None:
+            self.id = run_response.workflow_id
+        self.initialize_workflow()
 
         # The active requirement is the last one in the list (earlier entries are
         # resolved history from previous pause/continue cycles).
-        _all_reqs = run_response.step_requirements or []
+        _all_reqs = (step_requirements if step_requirements is not None else run_response.step_requirements) or []
         _active_reqs = _all_reqs[-1:] if _all_reqs else []
 
         # Check for executor HITL requirements (these bypass normal resolution checks)
@@ -5087,6 +6759,18 @@ class Workflow:
             if step_req.requires_executor_input:
                 executor_step_req = step_req
                 break
+        if executor_step_req is not None:
+            try:
+                paused_executor_run = _find_paused_executor_run(run_response, executor_step_req.executor_run_id)
+            except ValueError:
+                # No stored run to check: the continue fails or finishes later, as it would without this check
+                paused_executor_run = None
+            # A call paused mid-call resumes only on acontinue_run: refuse before the run changes
+            _refuse_mid_call_pauses(paused_executor_run)
+
+        # Update step requirements if provided, once the run may be continued
+        if step_requirements is not None:
+            run_response.step_requirements = step_requirements
 
         # Check for timeout on active requirements
         for step_req in _active_reqs:
@@ -5138,6 +6822,7 @@ class Workflow:
                 if rejected_step.max_retries and rejected_step.retry_count >= rejected_step.max_retries:
                     # Max retries reached — cancel
                     run_response.status = RunStatus.cancelled
+                    run_response.cancellation_stage = CancellationStage.paused
                     run_response.content = (
                         f"Max retries ({rejected_step.max_retries}) reached for step '{rejected_step.step_name}'"
                     )
@@ -5146,7 +6831,7 @@ class Workflow:
                         _session = self.get_session(session_id=session_id)
                         if _session:
                             _session.upsert_run(run=run_response)
-                            self.save_session(session=_session)
+                            self._persist_session_and_run(session=_session, run=run_response)
                     if stream:
 
                         def max_retry_generator() -> Iterator[WorkflowRunOutputEvent]:
@@ -5156,6 +6841,7 @@ class Workflow:
                                 workflow_name=self.name,
                                 session_id=run_response.session_id,
                                 reason=str(run_response.content) if run_response.content else None,
+                                content=str(run_response.content) if run_response.content else None,
                             )
 
                         return max_retry_generator()
@@ -5190,6 +6876,7 @@ class Workflow:
             else:
                 # Cancel workflow (default behavior for "cancel")
                 run_response.status = RunStatus.cancelled
+                run_response.cancellation_stage = CancellationStage.paused
                 run_response.content = f"Workflow cancelled: Step '{rejected_step.step_name}' was rejected"
 
                 # Save and return
@@ -5198,7 +6885,7 @@ class Workflow:
                     session = self.get_session(session_id=session_id)
                     if session:
                         session.upsert_run(run=run_response)
-                        self.save_session(session=session)
+                        self._persist_session_and_run(session=session, run=run_response)
 
                 if stream:
 
@@ -5209,6 +6896,7 @@ class Workflow:
                             workflow_name=self.name,
                             session_id=run_response.session_id,
                             reason=str(run_response.content) if run_response.content else None,
+                            content=str(run_response.content) if run_response.content else None,
                         )
 
                     return cancelled_generator()
@@ -5224,6 +6912,10 @@ class Workflow:
         paused_step_index = run_response.paused_step_index
         if paused_step_index is None:
             raise ValueError("Cannot continue run - no paused step index found")
+
+        # A fresh workflow may still need to wrap its executors in Steps before restoring their IDs.
+        self._prepare_steps_for_continue()
+        self._restore_paused_step_ids(run_response)
 
         # Extract user input and router selection from active (last) requirement only.
         # With accumulated requirements, old resolved ones must NOT be picked up.
@@ -5250,8 +6942,8 @@ class Workflow:
 
         # Track that this step's HITL has been resolved for this run
         # We pass this info via kwargs so _continue_execute knows to skip the HITL check
-        # Note: We do NOT modify step.requires_confirmation directly as that would
-        # mutate the workflow definition and affect future runs
+        # Note: We do NOT modify step.human_review.requires_confirmation directly as that
+        # would mutate the workflow definition and affect future runs
         kwargs["hitl_resolved_for_step"] = paused_step_index
 
         # Pass executor requirement through for routing back to the paused agent/team
@@ -5277,17 +6969,26 @@ class Workflow:
         run_response.status = RunStatus.running
         run_response.error_requirements = None
 
-        # Create run context
+        # Create run context. The steps see the metadata the run started with, which is stored on the
+        # paused run. It carries the dispatch lineage: without it a continue would reset the dispatch guard.
+        # The context shares the stored dict, as on a fresh run, so a step's write is stored with the run.
         run_context = RunContext(
             run_id=run_response.run_id or str(uuid4()),
             session_id=session_id,
             user_id=run_response.user_id,
             session_state=session.session_data.get("session_state", {}) if session.session_data else {},
+            workflow_id=self.id,
+            workflow_name=self.name,
+            metadata=run_response.metadata,
         )
 
-        # Create execution input from the original input
+        # Media comes off the paused run; WorkflowRunOutput.input carries none of its own.
         execution_input = WorkflowExecutionInput(
             input=run_response.input,
+            images=run_response.images,
+            videos=run_response.videos,
+            audio=run_response.audio,
+            files=run_response.files,
         )
 
         # Store user input in kwargs to pass to continue_execute
@@ -5450,6 +7151,7 @@ class Workflow:
                             session_id=workflow_run_response.session_id,
                             step_name=step_name,
                             step_index=i,
+                            step_id=getattr(step, "step_id", None),
                             executor_name=executor_step_req.executor_name,
                             executor_type=executor_step_req.executor_type,
                         ),
@@ -5460,6 +7162,8 @@ class Workflow:
                         step_req=executor_step_req,
                         workflow_run_response=workflow_run_response,
                     )
+
+                    raise_if_cancelled(workflow_run_response.run_id)  # type: ignore
 
                     if is_executor_pause(step_output):
                         resolved = resolve_executor_pause(step, workflow_run_response)
@@ -5483,6 +7187,7 @@ class Workflow:
 
                     previous_step_outputs[step_name] = step_output
                     collected_step_outputs.append(step_output)
+                    _check_failed_step(step, step_output, workflow_run_response, collected_step_outputs)
                     shared_images.extend(step_output.images or [])
                     shared_videos.extend(step_output.videos or [])
                     shared_audio.extend(step_output.audio or [])
@@ -5550,6 +7255,7 @@ class Workflow:
                         workflow_run_response=workflow_run_response,
                         run_context=run_context,
                         store_executor_outputs=self.store_executor_outputs,
+                        workflow_media_storage=self.media_storage,
                         workflow_session=session,
                         add_workflow_history_to_steps=self.add_workflow_history_to_steps
                         if self.add_workflow_history_to_steps
@@ -5562,6 +7268,7 @@ class Workflow:
                     # Update tracking
                     previous_step_outputs[step_name] = step_output
                     collected_step_outputs.append(step_output)
+                    _check_failed_step(step, step_output, workflow_run_response, collected_step_outputs)
 
                     shared_images.extend(step_output.images or [])
                     shared_videos.extend(step_output.videos or [])
@@ -5624,6 +7331,7 @@ class Workflow:
                                 workflow_run_response=workflow_run_response,
                                 run_context=run_context,
                                 store_executor_outputs=self.store_executor_outputs,
+                                workflow_media_storage=self.media_storage,
                                 workflow_session=session,
                                 add_workflow_history_to_steps=self.add_workflow_history_to_steps
                                 if self.add_workflow_history_to_steps
@@ -5654,6 +7362,7 @@ class Workflow:
                     # Update tracking
                     previous_step_outputs[step_name] = step_output
                     collected_step_outputs.append(step_output)
+                    _check_failed_step(step, step_output, workflow_run_response, collected_step_outputs)
 
                     shared_images.extend(step_output.images or [])
                     shared_videos.extend(step_output.videos or [])
@@ -5705,6 +7414,7 @@ class Workflow:
                             session_id=workflow_run_response.session_id,
                             step_name=step_name,
                             step_index=i,
+                            step_id=getattr(step, "step_id", None),
                         ),
                         workflow_run_response,
                     )
@@ -5736,6 +7446,7 @@ class Workflow:
                         workflow_run_response=workflow_run_response,
                         run_context=run_context,
                         store_executor_outputs=self.store_executor_outputs,
+                        workflow_media_storage=self.media_storage,
                         workflow_session=session,
                         add_workflow_history_to_steps=self.add_workflow_history_to_steps
                         if self.add_workflow_history_to_steps
@@ -5744,15 +7455,21 @@ class Workflow:
                         background_tasks=background_tasks,
                         **extra_kwargs,
                     )
+                except RunCancelledException:
+                    raise
+                except UnresolvableCallableError:
+                    # A placeholder for an unresolved reference executed: skipping
+                    # would silently complete a run that could not do its work.
+                    raise
                 except Exception as step_error:
                     # Handle step execution error based on on_error policy
-                    step_on_error = getattr(step, "on_error", "fail") if isinstance(step, Step) else "fail"
+                    step_on_error = _step_on_error(step) if isinstance(step, (Step, Condition)) else "fail"
 
                     if step_on_error == "pause":
                         # Pause workflow and let user decide to retry or skip
                         log_debug(f"Step '{step_name}' failed with on_error='pause' - pausing workflow")
 
-                        error_requirement = cast(Step, step).create_error_requirement(i, step_error)
+                        error_requirement = cast(Union[Step, Condition], step).create_error_requirement(i, step_error)
 
                         # Store the paused state
                         workflow_run_response.status = RunStatus.paused
@@ -5764,7 +7481,7 @@ class Workflow:
                         # Save the session with paused state
                         self._update_session_metrics(session=session, workflow_run_response=workflow_run_response)
                         session.upsert_run(run=workflow_run_response)
-                        self.save_session(session=session)
+                        self._persist_session_and_run(session=session, run=workflow_run_response)
 
                         return workflow_run_response
                     elif step_on_error == "skip":
@@ -5774,7 +7491,7 @@ class Workflow:
                             step_name, getattr(step, "step_id", str(uuid4())), step_error
                         )
                     else:
-                        # Default behavior: re-raise the exception
+                        _record_failed_step(step, step_error, workflow_run_response, collected_step_outputs)
                         raise
 
                 # Check if executor (agent/team) is paused for tool-level HITL
@@ -5838,6 +7555,7 @@ class Workflow:
 
                 previous_step_outputs[step_name] = step_output
                 collected_step_outputs.append(step_output)
+                _check_failed_step(step, step_output, workflow_run_response, collected_step_outputs)
 
                 shared_images.extend(step_output.images or [])
                 shared_videos.extend(step_output.videos or [])
@@ -5861,11 +7579,22 @@ class Workflow:
 
         except RunCancelledException as e:
             logger.info(f"Workflow run {workflow_run_response.run_id} was cancelled")
-            workflow_run_response.status = RunStatus.cancelled
-            workflow_run_response.content = str(e)
+            _mark_workflow_run_cancelled(workflow_run_response, e)
+            # Preserve any completed step outputs before cancellation
+            if collected_step_outputs:
+                workflow_run_response.step_results = collected_step_outputs
+                # Stop the timer for the Run duration
+                if workflow_run_response.metrics:
+                    workflow_run_response.metrics.stop_timer()
+
+                workflow_run_response.metrics = self._aggregate_workflow_metrics(
+                    collected_step_outputs,
+                    workflow_run_response.metrics,  # type: ignore[arg-type]
+                )
         except Exception as e:
             logger.exception("Workflow execution failed")
             workflow_run_response.status = RunStatus.error
+            workflow_run_response.step_results = list(collected_step_outputs)
             workflow_run_response.content = f"Workflow execution failed: {e}"
             raise e
         finally:
@@ -5874,8 +7603,9 @@ class Workflow:
 
             self._update_session_metrics(session=session, workflow_run_response=workflow_run_response)
             session.upsert_run(run=workflow_run_response)
-            self.save_session(session=session)
+            self._persist_session_and_run(session=session, run=workflow_run_response)
             cleanup_run(workflow_run_response.run_id)  # type: ignore
+            cleanup_member_runs(workflow_run_response.run_id)  # type: ignore
 
         if self.telemetry:
             self._log_workflow_telemetry(session_id=session.session_id, run_id=workflow_run_response.run_id)
@@ -5925,12 +7655,16 @@ class Workflow:
                     requirements.append(req_data)
 
         # Apply resolved requirements to the paused run_response (update tool states)
-        _apply_requirements_to_run_response(paused_run_response, requirements)
+        applied = _apply_requirements_to_run_response(paused_run_response, requirements)
+        if applied is not None:
+            step_req.executor_requirements = applied
+        self._refresh_executor_run_media(executor, paused_run_response)
 
         # Call executor's continue_run with the stored run_response
-        continued_response = executor.continue_run(
-            run_response=paused_run_response,
-        )
+        with running_as_workflow_step(executor, self.id):
+            continued_response = executor.continue_run(
+                run_response=paused_run_response,
+            )
 
         # Store executor response for potential chained HITL
         inner_step._store_executor_response(workflow_run_response, continued_response)
@@ -5984,24 +7718,29 @@ class Workflow:
 
         # Find the paused executor run and apply resolved requirements
         paused_run_response = _find_paused_executor_run(workflow_run_response, step_req.executor_run_id)
-        _apply_requirements_to_run_response(paused_run_response, requirements)
+        applied = _apply_requirements_to_run_response(paused_run_response, requirements)
+        if applied is not None:
+            step_req.executor_requirements = applied
+        self._refresh_executor_run_media(executor, paused_run_response)
 
-        # Call executor's continue_run with the stored run_response (streaming)
-        response_stream = executor.continue_run(
-            run_response=paused_run_response,
-            stream=True,
-            yield_run_output=True,
-        )
+        # Call executor's continue_run with the stored run_response (streaming).
+        with running_as_workflow_step(executor, self.id):
+            response_stream = executor.continue_run(
+                run_response=paused_run_response,
+                stream=True,
+                stream_events=True,
+                yield_run_output=True,
+            )
 
-        # Iterate over stream events, yielding them for the user to see
-        active_executor_run_response = None
-        for event in response_stream:
-            if isinstance(event, (RunOutput, TeamRunOutput)):
-                active_executor_run_response = event
-                continue
-            if stream_executor_events:
-                enriched_event = inner_step._enrich_event_with_context(event, workflow_run_response, step_index)
-                yield enriched_event
+            # Iterate over stream events, yielding them for the user to see
+            active_executor_run_response = None
+            for event in response_stream:
+                if isinstance(event, (RunOutput, TeamRunOutput)):
+                    active_executor_run_response = event
+                    continue
+                if stream_executor_events:
+                    enriched_event = inner_step._enrich_event_with_context(event, workflow_run_response, step_index)
+                    yield enriched_event
 
         # Process the final response into a StepOutput
         if active_executor_run_response is None:
@@ -6012,6 +7751,21 @@ class Workflow:
             step_output = inner_step._process_step_output(active_executor_run_response)
             if hasattr(active_executor_run_response, "is_paused") and active_executor_run_response.is_paused:
                 step_output.is_paused = True
+
+        # If the step finished (not paused again), emit StepCompletedEvent so the
+        # step's lifecycle closes — mirrors the emission in Step.execute_stream.
+        if not step_output.is_paused:
+            yield StepCompletedEvent(
+                run_id=workflow_run_response.run_id or "",
+                workflow_name=workflow_run_response.workflow_name or "",
+                workflow_id=workflow_run_response.workflow_id or "",
+                session_id=workflow_run_response.session_id or "",
+                step_name=inner_step.name,
+                step_index=step_index,
+                step_id=getattr(inner_step, "step_id", None),
+                content=step_output.content,
+                step_response=step_output,
+            )
 
         yield step_output
 
@@ -6056,23 +7810,33 @@ class Workflow:
 
         # Find the paused executor run and apply resolved requirements
         paused_run_response = _find_paused_executor_run(workflow_run_response, step_req.executor_run_id)
-        _apply_requirements_to_run_response(paused_run_response, requirements)
+        applied = _apply_requirements_to_run_response(paused_run_response, requirements)
+        if applied is not None:
+            step_req.executor_requirements = applied
+        await self._arefresh_executor_run_media(executor, paused_run_response)
 
-        # Call executor's acontinue_run with the stored run_response (streaming)
-        response_stream = executor.acontinue_run(
-            run_response=paused_run_response,
-            stream=True,
-            yield_run_output=True,
-        )
+        # Call executor's acontinue_run with the stored run_response (streaming).
+        # stream_events=True ensures RunCompleted/RunError lifecycle events are emitted.
+        with running_as_workflow_step(executor, self.id):
+            response_stream = executor.acontinue_run(
+                run_response=paused_run_response,
+                stream=True,
+                stream_events=True,
+                yield_run_output=True,
+            )
 
-        active_executor_run_response = None
-        async for event in response_stream:
-            if isinstance(event, (RunOutput, TeamRunOutput)):
-                active_executor_run_response = event
-                continue
-            if stream_executor_events:
-                enriched_event = inner_step._enrich_event_with_context(event, workflow_run_response, step_index)
-                yield enriched_event
+            active_executor_run_response = None
+            try:
+                async for event in response_stream:
+                    if isinstance(event, (RunOutput, TeamRunOutput)):
+                        active_executor_run_response = event
+                        continue
+                    if stream_executor_events:
+                        enriched_event = inner_step._enrich_event_with_context(event, workflow_run_response, step_index)
+                        yield enriched_event
+            finally:
+                # End the executor's stream while it is still marked, as Step.aexecute_stream does.
+                await _aclose_stream(response_stream)
 
         if active_executor_run_response is None:
             step_output = StepOutput(content="")
@@ -6082,6 +7846,22 @@ class Workflow:
             step_output = inner_step._process_step_output(active_executor_run_response)
             if hasattr(active_executor_run_response, "is_paused") and active_executor_run_response.is_paused:
                 step_output.is_paused = True
+
+        # If the step finished (not paused again), emit StepCompletedEvent so the
+        # step's lifecycle closes — mirrors the emission in Step.aexecute_stream.
+        # When the executor re-paused, the caller emits StepExecutorPaused instead.
+        if not step_output.is_paused:
+            yield StepCompletedEvent(
+                run_id=workflow_run_response.run_id or "",
+                workflow_name=workflow_run_response.workflow_name or "",
+                workflow_id=workflow_run_response.workflow_id or "",
+                session_id=workflow_run_response.session_id or "",
+                step_name=inner_step.name,
+                step_index=step_index,
+                step_id=getattr(inner_step, "step_id", None),
+                content=step_output.content,
+                step_response=step_output,
+            )
 
         yield step_output
 
@@ -6122,12 +7902,16 @@ class Workflow:
 
         # Find the paused executor run and apply resolved requirements
         paused_run_response = _find_paused_executor_run(workflow_run_response, step_req.executor_run_id)
-        _apply_requirements_to_run_response(paused_run_response, requirements)
+        applied = _apply_requirements_to_run_response(paused_run_response, requirements)
+        if applied is not None:
+            step_req.executor_requirements = applied
+        await self._arefresh_executor_run_media(executor, paused_run_response)
 
         # Call executor's acontinue_run with the stored run_response
-        continued_response = await executor.acontinue_run(
-            run_response=paused_run_response,
-        )
+        with running_as_workflow_step(executor, self.id):
+            continued_response = await executor.acontinue_run(
+                run_response=paused_run_response,
+            )
 
         # Store executor response for potential chained HITL
         inner_step._store_executor_response(workflow_run_response, continued_response)
@@ -6158,6 +7942,7 @@ class Workflow:
         **kwargs: Any,
     ) -> Iterator[WorkflowRunOutputEvent]:
         """Continue executing a workflow from a specific step index with streaming."""
+        current_step = None
         try:
             # Initialize execution state (restores step outputs and media from previous execution)
             state = ContinueExecutionState(workflow_run_response, execution_input)
@@ -6197,6 +7982,7 @@ class Workflow:
 
             # Continue from the paused step
             for i, step in enumerate(self.steps[start_step_index:], start=start_step_index):  # type: ignore[arg-type, index]
+                current_step = step
                 raise_if_cancelled(workflow_run_response.run_id)  # type: ignore
                 step_name = getattr(step, "name", f"step_{i + 1}")
                 log_debug(f"Streaming continued step {i + 1}/{self._get_step_count()}: {step_name}")
@@ -6229,6 +8015,7 @@ class Workflow:
                             session_id=workflow_run_response.session_id,
                             step_name=step_name,
                             step_index=i,
+                            step_id=getattr(step, "step_id", None),
                             executor_name=executor_step_req.executor_name,
                             executor_type=executor_step_req.executor_type,
                         ),
@@ -6242,6 +8029,7 @@ class Workflow:
                         stream_executor_events=self.stream_executor_events,
                         step_index=i,
                     ):
+                        raise_if_cancelled(workflow_run_response.run_id)  # type: ignore
                         if isinstance(event, StepOutput):
                             step_output = event
                         else:
@@ -6250,6 +8038,8 @@ class Workflow:
                                 event, workflow_run_response, step_index=i, step=step
                             )
                             yield self._handle_event(enriched_event, workflow_run_response)  # type: ignore
+
+                    raise_if_cancelled(workflow_run_response.run_id)  # type: ignore
 
                     if step_output is None:
                         step_output = StepOutput(content="")
@@ -6272,6 +8062,7 @@ class Workflow:
 
                     previous_step_outputs[step_name] = step_output
                     collected_step_outputs.append(step_output)
+                    _check_failed_step(step, step_output, workflow_run_response, collected_step_outputs)
                     shared_images.extend(step_output.images or [])
                     shared_videos.extend(step_output.videos or [])
                     shared_audio.extend(step_output.audio or [])
@@ -6360,6 +8151,7 @@ class Workflow:
                         run_context=run_context,
                         step_index=i,
                         store_executor_outputs=self.store_executor_outputs,
+                        workflow_media_storage=self.media_storage,
                         workflow_session=session,
                         add_workflow_history_to_steps=self.add_workflow_history_to_steps
                         if self.add_workflow_history_to_steps
@@ -6368,6 +8160,8 @@ class Workflow:
                         background_tasks=background_tasks,
                         force_else_branch=True,
                     ):
+                        if not isinstance(event, _EXECUTOR_CANCEL_BYPASS_EVENT_TYPES):
+                            raise_if_cancelled(workflow_run_response.run_id)  # type: ignore
                         if isinstance(event, StepOutput):
                             condition_step_output = event
                         elif isinstance(event, WorkflowRunOutputEvent):  # type: ignore
@@ -6379,7 +8173,7 @@ class Workflow:
                             enriched_event = self._enrich_event_with_workflow_context(
                                 event, workflow_run_response, step_index=i, step=step
                             )
-                            if self.stream_executor_events:
+                            if self.stream_executor_events or isinstance(event, _EXECUTOR_CANCEL_BYPASS_EVENT_TYPES):
                                 yield self._handle_event(enriched_event, workflow_run_response)  # type: ignore
 
                     if condition_step_output is None:
@@ -6462,6 +8256,7 @@ class Workflow:
                                 run_context=run_context,
                                 step_index=i,
                                 store_executor_outputs=self.store_executor_outputs,
+                                workflow_media_storage=self.media_storage,
                                 workflow_session=session,
                                 add_workflow_history_to_steps=self.add_workflow_history_to_steps
                                 if self.add_workflow_history_to_steps
@@ -6469,6 +8264,8 @@ class Workflow:
                                 num_history_runs=self.num_history_runs,
                                 background_tasks=background_tasks,
                             ):
+                                if not isinstance(event, _EXECUTOR_CANCEL_BYPASS_EVENT_TYPES):
+                                    raise_if_cancelled(workflow_run_response.run_id)  # type: ignore
                                 if isinstance(event, StepOutput):
                                     router_step_output = event
                                 elif isinstance(event, WorkflowRunOutputEvent):  # type: ignore
@@ -6480,7 +8277,9 @@ class Workflow:
                                     enriched_event = self._enrich_event_with_workflow_context(
                                         event, workflow_run_response, step_index=i, step=step
                                     )
-                                    if self.stream_executor_events:
+                                    if self.stream_executor_events or isinstance(
+                                        event, _EXECUTOR_CANCEL_BYPASS_EVENT_TYPES
+                                    ):
                                         yield self._handle_event(enriched_event, workflow_run_response)  # type: ignore
                         finally:
                             # Restore original selector even if execution fails
@@ -6577,6 +8376,7 @@ class Workflow:
                             session_id=workflow_run_response.session_id,
                             step_name=step_name,
                             step_index=i,
+                            step_id=getattr(step, "step_id", None),
                         ),
                         workflow_run_response,
                     )
@@ -6607,6 +8407,7 @@ class Workflow:
                 step_error_occurred = False
                 step_error_exception = None
                 step_output = None
+                draining_after_cancel = False
                 try:
                     for event in step.execute_stream(  # type: ignore[union-attr]
                         step_input,
@@ -6618,6 +8419,7 @@ class Workflow:
                         run_context=run_context,
                         step_index=i,
                         store_executor_outputs=self.store_executor_outputs,
+                        workflow_media_storage=self.media_storage,
                         workflow_session=session,
                         add_workflow_history_to_steps=self.add_workflow_history_to_steps
                         if self.add_workflow_history_to_steps
@@ -6625,7 +8427,18 @@ class Workflow:
                         num_history_runs=self.num_history_runs,
                         background_tasks=background_tasks,
                     ):
-                        raise_if_cancelled(workflow_run_response.run_id)  # type: ignore
+                        is_bypass = isinstance(event, _EXECUTOR_CANCEL_BYPASS_EVENT_TYPES)
+                        if not draining_after_cancel and not is_bypass:
+                            try:
+                                raise_if_cancelled(workflow_run_response.run_id)  # type: ignore
+                            except RunCancelledException:
+                                # Drain the executor generator so its own RunCancelled/RunCompleted
+                                # terminal events (which are in the bypass tuple) can still surface
+                                # in the stream. Cancellation is re-raised after the loop exits.
+                                draining_after_cancel = True
+                                continue
+                        if draining_after_cancel and not is_bypass:
+                            continue
 
                         if isinstance(event, StepOutput):
                             step_output = event
@@ -6650,6 +8463,7 @@ class Workflow:
                                     return
 
                             collected_step_outputs.append(step_output)
+                            _check_failed_step(step, step_output, workflow_run_response, collected_step_outputs)
                             previous_step_outputs[step_name] = step_output
 
                             step_output_event = self._transform_step_output_to_event(
@@ -6695,20 +8509,31 @@ class Workflow:
                             enriched_event = self._enrich_event_with_workflow_context(
                                 event, workflow_run_response, step_index=i, step=step
                             )
-                            if self.stream_executor_events:
+                            if self.stream_executor_events or isinstance(event, _EXECUTOR_CANCEL_BYPASS_EVENT_TYPES):
                                 yield self._handle_event(enriched_event, workflow_run_response)  # type: ignore
+
+                    if draining_after_cancel:
+                        raise RunCancelledException(f"Run {workflow_run_response.run_id} was cancelled")
+                except RunCancelledException:
+                    raise
+                except UnresolvableCallableError:
+                    # A placeholder for an unresolved reference executed: skipping
+                    # would silently complete a run that could not do its work.
+                    raise
                 except Exception as step_error:
                     step_error_occurred = True
                     step_error_exception = step_error
 
                 # Handle step execution error based on on_error policy
                 if step_error_occurred and step_error_exception is not None:
-                    step_on_error = getattr(step, "on_error", "fail") if isinstance(step, Step) else "fail"
+                    step_on_error = _step_on_error(step) if isinstance(step, (Step, Condition)) else "fail"
 
                     if step_on_error == "pause":
                         log_debug(f"Step '{step_name}' failed with on_error='pause' - pausing workflow")
 
-                        error_requirement = cast(Step, step).create_error_requirement(i, step_error_exception)
+                        error_requirement = cast(Union[Step, Condition], step).create_error_requirement(
+                            i, step_error_exception
+                        )
 
                         workflow_run_response.status = RunStatus.paused
                         workflow_run_response.error_requirements = [error_requirement]
@@ -6730,7 +8555,7 @@ class Workflow:
 
                         self._update_session_metrics(session=session, workflow_run_response=workflow_run_response)
                         session.upsert_run(run=workflow_run_response)
-                        self.save_session(session=session)
+                        self._persist_session_and_run(session=session, run=workflow_run_response)
 
                         return
                     elif step_on_error == "skip":
@@ -6739,8 +8564,10 @@ class Workflow:
                             step_name, getattr(step, "step_id", str(uuid4())), step_error_exception
                         )
                         collected_step_outputs.append(step_output)
+                        _check_failed_step(step, step_output, workflow_run_response, collected_step_outputs)
                         previous_step_outputs[step_name] = step_output
                     else:
+                        _record_failed_step(step, step_error_exception, workflow_run_response, collected_step_outputs)
                         raise step_error_exception
 
                 # Post-execution output review check
@@ -6825,8 +8652,18 @@ class Workflow:
 
         except RunCancelledException as e:
             logger.info(f"Workflow run {workflow_run_response.run_id} was cancelled")
-            workflow_run_response.status = RunStatus.cancelled
-            workflow_run_response.content = str(e)
+            _mark_workflow_run_cancelled(workflow_run_response, e)
+            # Preserve any completed step outputs before cancellation
+            if collected_step_outputs:
+                workflow_run_response.step_results = collected_step_outputs
+                # Stop the timer for the Run duration
+                if workflow_run_response.metrics:
+                    workflow_run_response.metrics.stop_timer()
+
+                workflow_run_response.metrics = self._aggregate_workflow_metrics(
+                    collected_step_outputs,
+                    workflow_run_response.metrics,  # type: ignore[arg-type]
+                )
 
             cancelled_event = WorkflowCancelledEvent(
                 run_id=workflow_run_response.run_id or "",
@@ -6834,13 +8671,22 @@ class Workflow:
                 workflow_name=self.name,
                 session_id=session.session_id,
                 reason=str(e),
+                content=str(e),
             )
             yield self._handle_event(cancelled_event, workflow_run_response)
         except Exception as e:
             logger.exception("Workflow execution failed")
             workflow_run_response.status = RunStatus.error
+            workflow_run_response.step_results = list(collected_step_outputs)
             workflow_run_response.content = f"Workflow execution failed: {e}"
+            error_events = self._error_events(e, workflow_run_response, step=current_step)
+            self._persist_errored_run_stream(session=session, run=workflow_run_response)
+            for error_event in error_events:
+                yield error_event
             raise e
+        finally:
+            cleanup_run(workflow_run_response.run_id)  # type: ignore
+            cleanup_member_runs(workflow_run_response.run_id)  # type: ignore
 
         # Yield workflow completed event
         workflow_completed_event = WorkflowCompletedEvent(
@@ -6850,6 +8696,7 @@ class Workflow:
             workflow_id=workflow_run_response.workflow_id,
             session_id=workflow_run_response.session_id,
             step_results=workflow_run_response.step_results,  # type: ignore
+            step_executor_runs=workflow_run_response.step_executor_runs,
             metadata=workflow_run_response.metadata,
         )
         yield self._handle_event(workflow_completed_event, workflow_run_response)
@@ -6859,8 +8706,7 @@ class Workflow:
 
         self._update_session_metrics(session=session, workflow_run_response=workflow_run_response)
         session.upsert_run(run=workflow_run_response)
-        self.save_session(session=session)
-        cleanup_run(workflow_run_response.run_id)  # type: ignore
+        self._persist_session_and_run(session=session, run=workflow_run_response)
 
         if self.telemetry:
             self._log_workflow_telemetry(session_id=session.session_id, run_id=workflow_run_response.run_id)
@@ -6875,6 +8721,9 @@ class Workflow:
         step_requirements: Optional[List[StepRequirement]] = None,
         stream: Literal[False] = False,
         stream_events: Optional[bool] = None,
+        background: Optional[bool] = False,
+        websocket: Optional[WebSocket] = None,
+        enable_websocket: bool = False,
     ) -> WorkflowRunOutput: ...
 
     @overload
@@ -6887,6 +8736,9 @@ class Workflow:
         step_requirements: Optional[List[StepRequirement]] = None,
         stream: Literal[True] = True,
         stream_events: Optional[bool] = None,
+        background: Optional[bool] = False,
+        websocket: Optional[WebSocket] = None,
+        enable_websocket: bool = False,
     ) -> AsyncIterator[WorkflowRunOutputEvent]: ...
 
     async def acontinue_run(
@@ -6898,6 +8750,9 @@ class Workflow:
         step_requirements: Optional[List[StepRequirement]] = None,
         stream: Optional[bool] = None,
         stream_events: Optional[bool] = None,
+        background: Optional[bool] = False,
+        websocket: Optional[WebSocket] = None,
+        enable_websocket: bool = False,
         **kwargs: Any,
     ) -> Union[WorkflowRunOutput, AsyncIterator[WorkflowRunOutputEvent]]:
         """Continue a paused workflow run after step confirmation (async version).
@@ -6955,6 +8810,12 @@ class Workflow:
         # Validate the run is paused
         if run_response.status != RunStatus.paused:
             raise ValueError(f"Cannot continue a run that is not paused. Current status: {run_response.status}")
+
+        # A workflow given only a name gets its id on its first run, so a new instance has none yet.
+        # It takes the paused run's: the agents and teams it continues are marked with it.
+        if self.id is None:
+            self.id = run_response.workflow_id
+        self.initialize_workflow()
 
         # Update step requirements if provided
         if step_requirements is not None:
@@ -7021,6 +8882,7 @@ class Workflow:
                 # Retry the rejected step
                 if rejected_step.max_retries and rejected_step.retry_count >= rejected_step.max_retries:
                     run_response.status = RunStatus.cancelled
+                    run_response.cancellation_stage = CancellationStage.paused
                     run_response.content = (
                         f"Max retries ({rejected_step.max_retries}) reached for step '{rejected_step.step_name}'"
                     )
@@ -7029,7 +8891,7 @@ class Workflow:
                         _session = await self.aget_session(session_id=session_id)
                         if _session:
                             _session.upsert_run(run=run_response)
-                            await self.asave_session(session=_session)
+                            await self._apersist_session_and_run(session=_session, run=run_response)
                     if stream:
 
                         async def max_retry_generator() -> AsyncIterator[WorkflowRunOutputEvent]:
@@ -7039,6 +8901,7 @@ class Workflow:
                                 workflow_name=self.name,
                                 session_id=run_response.session_id,
                                 reason=str(run_response.content) if run_response.content else None,
+                                content=str(run_response.content) if run_response.content else None,
                             )
 
                         return max_retry_generator()
@@ -7071,6 +8934,7 @@ class Workflow:
             else:
                 # Cancel workflow (default behavior for "cancel")
                 run_response.status = RunStatus.cancelled
+                run_response.cancellation_stage = CancellationStage.paused
                 run_response.content = f"Workflow cancelled: Step '{rejected_step.step_name}' was rejected"
 
                 # Save and return
@@ -7079,7 +8943,7 @@ class Workflow:
                     session = await self.aget_session(session_id=session_id)
                     if session:
                         session.upsert_run(run=run_response)
-                        await self.asave_session(session=session)
+                        await self._apersist_session_and_run(session=session, run=run_response)
 
                 if stream:
 
@@ -7090,6 +8954,7 @@ class Workflow:
                             workflow_name=self.name,
                             session_id=run_response.session_id,
                             reason=str(run_response.content) if run_response.content else None,
+                            content=str(run_response.content) if run_response.content else None,
                         )
 
                     return cancelled_generator()
@@ -7105,6 +8970,10 @@ class Workflow:
         paused_step_index = run_response.paused_step_index
         if paused_step_index is None:
             raise ValueError("Cannot continue run - no paused step index found")
+
+        # A fresh workflow may still need to wrap its executors in Steps before restoring their IDs.
+        self._prepare_steps_for_continue()
+        self._restore_paused_step_ids(run_response)
 
         # Extract user input and router selection from active (last) requirement only.
         # With accumulated requirements, old resolved ones must NOT be picked up.
@@ -7131,8 +9000,8 @@ class Workflow:
 
         # Track that this step's HITL has been resolved for this run
         # We pass this info via kwargs so _acontinue_execute knows to skip the HITL check
-        # Note: We do NOT modify step.requires_confirmation directly as that would
-        # mutate the workflow definition and affect future runs
+        # Note: We do NOT modify step.human_review.requires_confirmation directly as that
+        # would mutate the workflow definition and affect future runs
         kwargs["hitl_resolved_for_step"] = paused_step_index
 
         # Pass executor requirement through for routing back to the paused agent/team
@@ -7154,21 +9023,35 @@ class Workflow:
         if session is None:
             raise ValueError(f"Could not find session with id {session_id}")
 
-        # Update run status to running
-        run_response.status = RunStatus.running
+        # Persist immediately so any reload sees fresh state rather than stale
+        # PAUSED. Foreground continues execute now (RUNNING); background
+        # continues first wait for a concurrency slot (PENDING-means-queued -
+        # the slot holder transitions to RUNNING when execution actually starts).
+        run_response.status = RunStatus.pending if background else RunStatus.running
         run_response.error_requirements = None
+        session.upsert_run(run=run_response)
+        await self._apersist_session_and_run(session=session, run=run_response)
 
-        # Create run context
+        # Create run context. The steps see the metadata the run started with, which is stored on the
+        # paused run. It carries the dispatch lineage: without it a continue would reset the dispatch guard.
+        # The context shares the stored dict, as on a fresh run, so a step's write is stored with the run.
         run_context = RunContext(
             run_id=run_response.run_id or str(uuid4()),
             session_id=session_id,
             user_id=run_response.user_id,
             session_state=session.session_data.get("session_state", {}) if session.session_data else {},
+            workflow_id=self.id,
+            workflow_name=self.name,
+            metadata=run_response.metadata,
         )
 
-        # Create execution input from the original input
+        # Media comes off the paused run; WorkflowRunOutput.input carries none of its own.
         execution_input = WorkflowExecutionInput(
             input=run_response.input,
+            images=run_response.images,
+            videos=run_response.videos,
+            audio=run_response.audio,
+            files=run_response.files,
         )
 
         # Store user input in kwargs to pass to continue_execute
@@ -7223,6 +9106,41 @@ class Workflow:
             kwargs["remove_last_output"] = True
             start_index = paused_step_index
 
+        # Wire up WebSocket transport for streaming events.
+        #
+        # Three params govern this (mirrors arun()):
+        #   - websocket: the live WebSocket connection to broadcast events on.
+        #   - enable_websocket: explicit opt-in for WebSocket transport in
+        #     background streaming (vs. the default SSE/in-memory queue).
+        #   - background: run execution in a detached asyncio.Task (survives
+        #     client disconnect).
+        websocket_handler = None
+        if websocket:
+            from agno.os.managers import WebSocketHandler
+
+            websocket_handler = WebSocketHandler(websocket=websocket)
+
+        # Backward compat: if websocket is passed, treat as enable_websocket=True
+        if websocket and not enable_websocket:
+            enable_websocket = True
+
+        # Background + Streaming + WebSocket: real-time events broadcast via
+        # WebSocketHandler in a detached task. The returned WorkflowRunOutput is
+        # the same object the background task mutates as execution progresses.
+        if background and stream and enable_websocket:
+            if not websocket:
+                raise ValueError("enable_websocket=True requires a websocket parameter")
+            return await self._acontinue_run_background_stream_ws(
+                session=session,
+                execution_input=execution_input,
+                workflow_run_response=run_response,
+                run_context=run_context,
+                start_step_index=start_index,
+                stream_events=stream_events or False,
+                websocket_handler=websocket_handler,
+                **kwargs,
+            )
+
         if stream:
             return self._acontinue_execute_stream(
                 session=session,
@@ -7254,6 +9172,7 @@ class Workflow:
         **kwargs: Any,
     ) -> WorkflowRunOutput:
         """Continue executing a workflow from a specific step index (async version)."""
+        _system_cancelled = False
         try:
             # Initialize execution state (restores step outputs and media from previous execution)
             state = ContinueExecutionState(workflow_run_response, execution_input)
@@ -7323,6 +9242,7 @@ class Workflow:
                             session_id=workflow_run_response.session_id,
                             step_name=step_name,
                             step_index=i,
+                            step_id=getattr(step, "step_id", None),
                             executor_name=executor_step_req.executor_name,
                             executor_type=executor_step_req.executor_type,
                         ),
@@ -7333,6 +9253,8 @@ class Workflow:
                         step_req=executor_step_req,
                         workflow_run_response=workflow_run_response,
                     )
+
+                    await araise_if_cancelled(workflow_run_response.run_id)  # type: ignore
 
                     if is_executor_pause(step_output):
                         resolved = resolve_executor_pause(step, workflow_run_response)
@@ -7351,6 +9273,7 @@ class Workflow:
 
                     previous_step_outputs[step_name] = step_output
                     collected_step_outputs.append(step_output)
+                    _check_failed_step(step, step_output, workflow_run_response, collected_step_outputs)
                     shared_images.extend(step_output.images or [])
                     shared_videos.extend(step_output.videos or [])
                     shared_audio.extend(step_output.audio or [])
@@ -7420,6 +9343,7 @@ class Workflow:
                         workflow_run_response=workflow_run_response,
                         run_context=run_context,
                         store_executor_outputs=self.store_executor_outputs,
+                        workflow_media_storage=self.media_storage,
                         workflow_session=session,
                         add_workflow_history_to_steps=self.add_workflow_history_to_steps
                         if self.add_workflow_history_to_steps
@@ -7432,6 +9356,7 @@ class Workflow:
                     # Update tracking
                     previous_step_outputs[step_name] = step_output
                     collected_step_outputs.append(step_output)
+                    _check_failed_step(step, step_output, workflow_run_response, collected_step_outputs)
 
                     shared_images.extend(step_output.images or [])
                     shared_videos.extend(step_output.videos or [])
@@ -7492,6 +9417,7 @@ class Workflow:
                                 workflow_run_response=workflow_run_response,
                                 run_context=run_context,
                                 store_executor_outputs=self.store_executor_outputs,
+                                workflow_media_storage=self.media_storage,
                                 workflow_session=session,
                                 add_workflow_history_to_steps=self.add_workflow_history_to_steps
                                 if self.add_workflow_history_to_steps
@@ -7522,6 +9448,7 @@ class Workflow:
                     # Update tracking
                     previous_step_outputs[step_name] = step_output
                     collected_step_outputs.append(step_output)
+                    _check_failed_step(step, step_output, workflow_run_response, collected_step_outputs)
 
                     shared_images.extend(step_output.images or [])
                     shared_videos.extend(step_output.videos or [])
@@ -7565,6 +9492,7 @@ class Workflow:
                             session_id=workflow_run_response.session_id,
                             step_name=step_name,
                             step_index=i,
+                            step_id=getattr(step, "step_id", None),
                         ),
                         workflow_run_response,
                     )
@@ -7596,6 +9524,7 @@ class Workflow:
                         workflow_run_response=workflow_run_response,
                         run_context=run_context,
                         store_executor_outputs=self.store_executor_outputs,
+                        workflow_media_storage=self.media_storage,
                         workflow_session=session,
                         add_workflow_history_to_steps=self.add_workflow_history_to_steps
                         if self.add_workflow_history_to_steps
@@ -7604,14 +9533,20 @@ class Workflow:
                         background_tasks=background_tasks,
                         **extra_kwargs,
                     )
+                except RunCancelledException:
+                    raise
+                except UnresolvableCallableError:
+                    # A placeholder for an unresolved reference executed: skipping
+                    # would silently complete a run that could not do its work.
+                    raise
                 except Exception as step_error:
                     # Handle step execution error based on on_error policy
-                    step_on_error = getattr(step, "on_error", "fail") if isinstance(step, Step) else "fail"
+                    step_on_error = _step_on_error(step) if isinstance(step, (Step, Condition)) else "fail"
 
                     if step_on_error == "pause":
                         log_debug(f"Step '{step_name}' failed with on_error='pause' - pausing workflow")
 
-                        error_requirement = cast(Step, step).create_error_requirement(i, step_error)
+                        error_requirement = cast(Union[Step, Condition], step).create_error_requirement(i, step_error)
 
                         workflow_run_response.status = RunStatus.paused
                         workflow_run_response.error_requirements = [error_requirement]
@@ -7621,7 +9556,7 @@ class Workflow:
 
                         self._update_session_metrics(session=session, workflow_run_response=workflow_run_response)
                         session.upsert_run(run=workflow_run_response)
-                        await self.asave_session(session=session)
+                        await self._apersist_session_and_run(session=session, run=workflow_run_response)
 
                         return workflow_run_response
                     elif step_on_error == "skip":
@@ -7630,6 +9565,7 @@ class Workflow:
                             step_name, getattr(step, "step_id", str(uuid4())), step_error
                         )
                     else:
+                        _record_failed_step(step, step_error, workflow_run_response, collected_step_outputs)
                         raise
 
                 # Check if executor (agent/team) is paused for tool-level HITL
@@ -7693,6 +9629,7 @@ class Workflow:
 
                 previous_step_outputs[step_name] = step_output
                 collected_step_outputs.append(step_output)
+                _check_failed_step(step, step_output, workflow_run_response, collected_step_outputs)
 
                 shared_images.extend(step_output.images or [])
                 shared_videos.extend(step_output.videos or [])
@@ -7716,21 +9653,49 @@ class Workflow:
 
         except RunCancelledException as e:
             logger.info(f"Workflow run {workflow_run_response.run_id} was cancelled")
+            _mark_workflow_run_cancelled(workflow_run_response, e)
+            # Preserve any completed step outputs before cancellation
+            if collected_step_outputs:
+                workflow_run_response.step_results = collected_step_outputs
+                # Stop the timer for the Run duration
+                if workflow_run_response.metrics:
+                    workflow_run_response.metrics.stop_timer()
+
+                workflow_run_response.metrics = self._aggregate_workflow_metrics(
+                    collected_step_outputs,
+                    workflow_run_response.metrics,  # type: ignore[arg-type]
+                )
+        except (asyncio.CancelledError, KeyboardInterrupt) as e:
             workflow_run_response.status = RunStatus.cancelled
-            workflow_run_response.content = str(e)
+            if not workflow_run_response.content:
+                workflow_run_response.content = _normalize_workflow_cancellation_reason(workflow_run_response, e)
+            if collected_step_outputs:
+                workflow_run_response.step_results = collected_step_outputs
+            # Client disconnect: let the finally persist on a detached task, then re-raise.
+            # Ctrl-C returns the partial, persisted inline by the finally.
+            if isinstance(e, asyncio.CancelledError):
+                _system_cancelled = True
+                raise
         except Exception as e:
             logger.exception("Workflow execution failed")
             workflow_run_response.status = RunStatus.error
+            workflow_run_response.step_results = list(collected_step_outputs)
             workflow_run_response.content = f"Workflow execution failed: {e}"
             raise e
         finally:
-            if workflow_run_response.metrics:
-                workflow_run_response.metrics.stop_timer()
+            # On a disconnect an inline await here would be re-cancelled, so persist on a
+            # detached task; normal completion / explicit cancel persist inline.
+            if _system_cancelled:
+                self._persist_cancelled_run_in_background(workflow_run_response, session)
+            else:
+                if workflow_run_response.metrics:
+                    workflow_run_response.metrics.stop_timer()
 
-            self._update_session_metrics(session=session, workflow_run_response=workflow_run_response)
-            session.upsert_run(run=workflow_run_response)
-            await self.asave_session(session=session)
-            cleanup_run(workflow_run_response.run_id)  # type: ignore
+                self._update_session_metrics(session=session, workflow_run_response=workflow_run_response)
+                session.upsert_run(run=workflow_run_response)
+                await self._apersist_session_and_run(session=session, run=workflow_run_response)
+                await acleanup_run(workflow_run_response.run_id)  # type: ignore
+                await acleanup_member_runs(workflow_run_response.run_id)  # type: ignore
 
         if self.telemetry:
             self._log_workflow_telemetry(session_id=session.session_id, run_id=workflow_run_response.run_id)
@@ -7749,6 +9714,7 @@ class Workflow:
         **kwargs: Any,
     ) -> AsyncIterator[WorkflowRunOutputEvent]:
         """Continue executing a workflow from a specific step index with streaming (async version)."""
+        current_step = None
         try:
             # Initialize execution state (restores step outputs and media from previous execution)
             state = ContinueExecutionState(workflow_run_response, execution_input)
@@ -7788,6 +9754,7 @@ class Workflow:
 
             # Continue from the paused step
             for i, step in enumerate(self.steps[start_step_index:], start=start_step_index):  # type: ignore[arg-type, index]
+                current_step = step
                 await araise_if_cancelled(workflow_run_response.run_id)  # type: ignore
                 step_name = getattr(step, "name", f"step_{i + 1}")
                 log_debug(f"Streaming continued step {i + 1}/{self._get_step_count()}: {step_name}")
@@ -7820,6 +9787,7 @@ class Workflow:
                             session_id=workflow_run_response.session_id,
                             step_name=step_name,
                             step_index=i,
+                            step_id=getattr(step, "step_id", None),
                             executor_name=executor_step_req.executor_name,
                             executor_type=executor_step_req.executor_type,
                         ),
@@ -7833,6 +9801,7 @@ class Workflow:
                         stream_executor_events=self.stream_executor_events,
                         step_index=i,
                     ):
+                        await araise_if_cancelled(workflow_run_response.run_id)  # type: ignore
                         if isinstance(event, StepOutput):
                             step_output = event
                         else:
@@ -7840,6 +9809,8 @@ class Workflow:
                                 event, workflow_run_response, step_index=i, step=step
                             )
                             yield self._handle_event(enriched_event, workflow_run_response)  # type: ignore
+
+                    await araise_if_cancelled(workflow_run_response.run_id)  # type: ignore
 
                     if step_output is None:
                         step_output = StepOutput(content="")
@@ -7862,6 +9833,7 @@ class Workflow:
 
                     previous_step_outputs[step_name] = step_output
                     collected_step_outputs.append(step_output)
+                    _check_failed_step(step, step_output, workflow_run_response, collected_step_outputs)
                     shared_images.extend(step_output.images or [])
                     shared_videos.extend(step_output.videos or [])
                     shared_audio.extend(step_output.audio or [])
@@ -7950,6 +9922,7 @@ class Workflow:
                         run_context=run_context,
                         step_index=i,
                         store_executor_outputs=self.store_executor_outputs,
+                        workflow_media_storage=self.media_storage,
                         workflow_session=session,
                         add_workflow_history_to_steps=self.add_workflow_history_to_steps
                         if self.add_workflow_history_to_steps
@@ -7958,6 +9931,8 @@ class Workflow:
                         background_tasks=background_tasks,
                         force_else_branch=True,
                     ):
+                        if not isinstance(event, _EXECUTOR_CANCEL_BYPASS_EVENT_TYPES):
+                            await araise_if_cancelled(workflow_run_response.run_id)  # type: ignore
                         if isinstance(event, StepOutput):
                             condition_step_output = event
                         elif isinstance(event, WorkflowRunOutputEvent):  # type: ignore
@@ -7969,7 +9944,7 @@ class Workflow:
                             enriched_event = self._enrich_event_with_workflow_context(
                                 event, workflow_run_response, step_index=i, step=step
                             )
-                            if self.stream_executor_events:
+                            if self.stream_executor_events or isinstance(event, _EXECUTOR_CANCEL_BYPASS_EVENT_TYPES):
                                 yield self._handle_event(enriched_event, workflow_run_response)  # type: ignore
 
                     if condition_step_output is None:
@@ -8053,6 +10028,7 @@ class Workflow:
                                 run_context=run_context,
                                 step_index=i,
                                 store_executor_outputs=self.store_executor_outputs,
+                                workflow_media_storage=self.media_storage,
                                 workflow_session=session,
                                 add_workflow_history_to_steps=self.add_workflow_history_to_steps
                                 if self.add_workflow_history_to_steps
@@ -8060,6 +10036,8 @@ class Workflow:
                                 num_history_runs=self.num_history_runs,
                                 background_tasks=background_tasks,
                             ):
+                                if not isinstance(event, _EXECUTOR_CANCEL_BYPASS_EVENT_TYPES):
+                                    await araise_if_cancelled(workflow_run_response.run_id)  # type: ignore
                                 if isinstance(event, StepOutput):
                                     router_step_output = event
                                 elif isinstance(event, WorkflowRunOutputEvent):  # type: ignore
@@ -8071,7 +10049,9 @@ class Workflow:
                                     enriched_event = self._enrich_event_with_workflow_context(
                                         event, workflow_run_response, step_index=i, step=step
                                     )
-                                    if self.stream_executor_events:
+                                    if self.stream_executor_events or isinstance(
+                                        event, _EXECUTOR_CANCEL_BYPASS_EVENT_TYPES
+                                    ):
                                         yield self._handle_event(enriched_event, workflow_run_response)  # type: ignore
                         finally:
                             # Restore original selector even if execution fails
@@ -8168,6 +10148,7 @@ class Workflow:
                             session_id=workflow_run_response.session_id,
                             step_name=step_name,
                             step_index=i,
+                            step_id=getattr(step, "step_id", None),
                         ),
                         workflow_run_response,
                     )
@@ -8198,6 +10179,7 @@ class Workflow:
                 step_error_occurred = False
                 step_error_exception = None
                 step_output = None
+                draining_after_cancel = False
                 try:
                     async for event in step.aexecute_stream(  # type: ignore[union-attr]
                         step_input,
@@ -8209,6 +10191,7 @@ class Workflow:
                         run_context=run_context,
                         step_index=i,
                         store_executor_outputs=self.store_executor_outputs,
+                        workflow_media_storage=self.media_storage,
                         workflow_session=session,
                         add_workflow_history_to_steps=self.add_workflow_history_to_steps
                         if self.add_workflow_history_to_steps
@@ -8216,7 +10199,18 @@ class Workflow:
                         num_history_runs=self.num_history_runs,
                         background_tasks=background_tasks,
                     ):
-                        await araise_if_cancelled(workflow_run_response.run_id)  # type: ignore
+                        is_bypass = isinstance(event, _EXECUTOR_CANCEL_BYPASS_EVENT_TYPES)
+                        if not draining_after_cancel and not is_bypass:
+                            try:
+                                await araise_if_cancelled(workflow_run_response.run_id)  # type: ignore
+                            except RunCancelledException:
+                                # Drain the executor generator so its own RunCancelled/RunCompleted
+                                # terminal events (which are in the bypass tuple) can still surface
+                                # in the stream. Cancellation is re-raised after the loop exits.
+                                draining_after_cancel = True
+                                continue
+                        if draining_after_cancel and not is_bypass:
+                            continue
 
                         if isinstance(event, StepOutput):
                             step_output = event
@@ -8241,6 +10235,7 @@ class Workflow:
                                     return
 
                             collected_step_outputs.append(step_output)
+                            _check_failed_step(step, step_output, workflow_run_response, collected_step_outputs)
                             previous_step_outputs[step_name] = step_output
 
                             step_output_event = self._transform_step_output_to_event(
@@ -8286,20 +10281,31 @@ class Workflow:
                             enriched_event = self._enrich_event_with_workflow_context(
                                 event, workflow_run_response, step_index=i, step=step
                             )
-                            if self.stream_executor_events:
+                            if self.stream_executor_events or isinstance(event, _EXECUTOR_CANCEL_BYPASS_EVENT_TYPES):
                                 yield self._handle_event(enriched_event, workflow_run_response)  # type: ignore
+
+                    if draining_after_cancel:
+                        raise RunCancelledException(f"Run {workflow_run_response.run_id} was cancelled")
+                except RunCancelledException:
+                    raise
+                except UnresolvableCallableError:
+                    # A placeholder for an unresolved reference executed: skipping
+                    # would silently complete a run that could not do its work.
+                    raise
                 except Exception as step_error:
                     step_error_occurred = True
                     step_error_exception = step_error
 
                 # Handle step execution error based on on_error policy
                 if step_error_occurred and step_error_exception is not None:
-                    step_on_error = getattr(step, "on_error", "fail") if isinstance(step, Step) else "fail"
+                    step_on_error = _step_on_error(step) if isinstance(step, (Step, Condition)) else "fail"
 
                     if step_on_error == "pause":
                         log_debug(f"Step '{step_name}' failed with on_error='pause' - pausing workflow")
 
-                        error_requirement = cast(Step, step).create_error_requirement(i, step_error_exception)
+                        error_requirement = cast(Union[Step, Condition], step).create_error_requirement(
+                            i, step_error_exception
+                        )
 
                         workflow_run_response.status = RunStatus.paused
                         workflow_run_response.error_requirements = [error_requirement]
@@ -8321,7 +10327,7 @@ class Workflow:
 
                         self._update_session_metrics(session=session, workflow_run_response=workflow_run_response)
                         session.upsert_run(run=workflow_run_response)
-                        await self.asave_session(session=session)
+                        await self._apersist_session_and_run(session=session, run=workflow_run_response)
 
                         return
                     elif step_on_error == "skip":
@@ -8330,8 +10336,10 @@ class Workflow:
                             step_name, getattr(step, "step_id", str(uuid4())), step_error_exception
                         )
                         collected_step_outputs.append(step_output)
+                        _check_failed_step(step, step_output, workflow_run_response, collected_step_outputs)
                         previous_step_outputs[step_name] = step_output
                     else:
+                        _record_failed_step(step, step_error_exception, workflow_run_response, collected_step_outputs)
                         raise step_error_exception
 
                 # Post-execution output review check
@@ -8414,10 +10422,27 @@ class Workflow:
             )
             finalize_workflow_completion(workflow_run_response, state)
 
-        except RunCancelledException as e:
+        except (RunCancelledException, asyncio.CancelledError, KeyboardInterrupt, GeneratorExit) as e:
             logger.info(f"Workflow run {workflow_run_response.run_id} was cancelled")
-            workflow_run_response.status = RunStatus.cancelled
-            workflow_run_response.content = str(e)
+            _mark_workflow_run_cancelled(workflow_run_response, e)
+            # Preserve any completed step outputs before cancellation
+            if collected_step_outputs:
+                workflow_run_response.step_results = collected_step_outputs
+                # Stop the timer for the Run duration
+                if workflow_run_response.metrics:
+                    workflow_run_response.metrics.stop_timer()
+
+                workflow_run_response.metrics = self._aggregate_workflow_metrics(
+                    collected_step_outputs,
+                    workflow_run_response.metrics,  # type: ignore[arg-type]
+                )
+
+            # Client disconnect: persist on a detached task, then re-raise.
+            # GeneratorExit is raised when the SSE StreamingResponse closes the generator on disconnect.
+            # cancel_run() and Ctrl-C fall through to the inline persist below.
+            if isinstance(e, (asyncio.CancelledError, GeneratorExit)):
+                self._persist_cancelled_run_in_background(workflow_run_response, session)
+                raise
 
             cancelled_event = WorkflowCancelledEvent(
                 run_id=workflow_run_response.run_id or "",
@@ -8425,12 +10450,18 @@ class Workflow:
                 workflow_name=self.name,
                 session_id=session.session_id,
                 reason=str(e),
+                content=str(e),
             )
             yield self._handle_event(cancelled_event, workflow_run_response)
         except Exception as e:
             logger.exception("Workflow execution failed")
             workflow_run_response.status = RunStatus.error
+            workflow_run_response.step_results = list(collected_step_outputs)
             workflow_run_response.content = f"Workflow execution failed: {e}"
+            error_events = self._error_events(e, workflow_run_response, step=current_step)
+            await self._apersist_errored_run_stream(session=session, run=workflow_run_response)
+            for error_event in error_events:
+                yield error_event
             raise e
 
         # Yield workflow completed event
@@ -8441,6 +10472,7 @@ class Workflow:
             workflow_id=workflow_run_response.workflow_id,
             session_id=workflow_run_response.session_id,
             step_results=workflow_run_response.step_results,  # type: ignore
+            step_executor_runs=workflow_run_response.step_executor_runs,
             metadata=workflow_run_response.metadata,
         )
         yield self._handle_event(workflow_completed_event, workflow_run_response)
@@ -8450,11 +10482,190 @@ class Workflow:
 
         self._update_session_metrics(session=session, workflow_run_response=workflow_run_response)
         session.upsert_run(run=workflow_run_response)
-        await self.asave_session(session=session)
-        cleanup_run(workflow_run_response.run_id)  # type: ignore
+        await self._apersist_session_and_run(session=session, run=workflow_run_response)
+        await acleanup_run(workflow_run_response.run_id)  # type: ignore
+        await acleanup_member_runs(workflow_run_response.run_id)  # type: ignore
 
         if self.telemetry:
             self._log_workflow_telemetry(session_id=session.session_id, run_id=workflow_run_response.run_id)
+
+    async def _acontinue_run_background_stream_ws(
+        self,
+        session: WorkflowSession,
+        execution_input: WorkflowExecutionInput,
+        workflow_run_response: WorkflowRunOutput,
+        run_context: RunContext,
+        start_step_index: int,
+        stream_events: bool = False,
+        websocket_handler: Optional["WebSocketHandler"] = None,
+        **kwargs: Any,
+    ) -> WorkflowRunOutput:
+        """Continue a paused workflow in background with WebSocket streaming.
+
+        Mirrors _arun_background_stream_ws but for continue execution. The
+        execute-stream generator is transport-free: this producer publishes
+        every event via _apublish_stream_event (event-stream buffering for
+        reconnection + WebSocket delivery via the handler).
+        """
+
+        async def _execute_continue_background():
+            # Execution waits for a concurrency slot (background_run_slot); the
+            # run can be cancelled without consuming a slot while it waits.
+            from agno.os.event_streams import get_event_stream
+
+            _continue_event_stream = get_event_stream()
+            _continue_run_id = workflow_run_response.run_id or ""
+
+            # Re-register (idempotent): a cross-replica continue lands on a
+            # replica whose in-memory stream has never seen this run
+            try:
+                await _continue_event_stream.register_run(_continue_run_id, RunStatus.pending)
+            except Exception:
+                log_warning(f"Failed to register workflow run {_continue_run_id} with event stream")
+
+            slot_cm = background_run_slot(run_id=workflow_run_response.run_id)
+            slot_held = False
+            try:
+                await slot_cm.__aenter__()
+                slot_held = True
+
+                # Transition to RUNNING now that a slot is held (PENDING while queued)
+                workflow_run_response.status = RunStatus.running
+                session.upsert_run(run=workflow_run_response)
+                await self.asave_session(session=session)
+                with contextlib.suppress(Exception):
+                    # Fail-open: coordination writes must not kill the run
+                    await _continue_event_stream.set_run_status(_continue_run_id, RunStatus.running)
+
+                async for _event in self._acontinue_execute_stream(
+                    session=session,
+                    execution_input=execution_input,
+                    workflow_run_response=workflow_run_response,
+                    run_context=run_context,
+                    start_step_index=start_step_index,
+                    stream_events=stream_events,
+                    **kwargs,
+                ):
+                    if isinstance(_event, WorkflowRunOutput):
+                        continue
+                    await self._apublish_stream_event(_event, _continue_run_id, websocket_handler=websocket_handler)
+
+                log_debug(f"Background continue streaming completed with status: {workflow_run_response.status}")
+
+                # If the workflow re-paused, emit a WorkflowPausedEvent carrying the
+                # full paused state.
+                if workflow_run_response.is_paused:
+                    paused_event = WorkflowPausedEvent(
+                        run_id=workflow_run_response.run_id or "",
+                        workflow_id=workflow_run_response.workflow_id,
+                        workflow_name=workflow_run_response.workflow_name,
+                        session_id=workflow_run_response.session_id,
+                        status=workflow_run_response.status.value
+                        if hasattr(workflow_run_response.status, "value")
+                        else workflow_run_response.status,
+                        paused_step_index=workflow_run_response.paused_step_index,
+                        paused_step_name=workflow_run_response.paused_step_name,
+                        pause_kind=workflow_run_response.pause_kind,
+                        step_requirements=workflow_run_response.step_requirements,
+                        step_results=workflow_run_response.step_results,
+                        step_executor_runs=workflow_run_response.step_executor_runs,
+                        content=workflow_run_response.content,
+                        metadata=workflow_run_response.metadata,
+                    )
+                    self._handle_event(paused_event, workflow_run_response)
+                    await self._apublish_stream_event(
+                        paused_event, _continue_run_id, websocket_handler=websocket_handler
+                    )
+
+            except asyncio.CancelledError:
+                # Task-level shutdown (event loop stopping), not
+                # run-cancellation: best-effort persist so pollers are not
+                # left with a run stuck at RUNNING (parity with the primary WS
+                # producer). Setting the status before re-raising makes the
+                # finally's sentinel say CANCELLED - without it, complete_run's
+                # non-terminal coercion turned an interrupted continue into a
+                # FALSE COMPLETED.
+                from agno.run.concurrency import is_worker_managed
+
+                if is_worker_managed(getattr(workflow_run_response, "run_id", None) or ""):
+                    raise  # worker-claimed: the QueueWorker owns this terminal
+                with contextlib.suppress(Exception):
+                    if workflow_run_response.status != RunStatus.paused:
+                        # A leg that already RE-PAUSED parked a valid,
+                        # continuable HITL state - shutdown while draining
+                        # trailing events must not destroy it (the finally
+                        # re-parks the stream sentinel as PAUSED)
+                        workflow_run_response.status = RunStatus.cancelled
+                        session.upsert_run(run=workflow_run_response)
+                        await self.asave_session(session=session)
+                raise
+            except RunCancelledException:
+                # Cancelled while waiting for a slot: the continuation never
+                # re-started, so persist CANCELLED and deregister the run here.
+                # The run itself is a paused one with history, so that is the
+                # stage, not "never started"
+                log_info(
+                    f"Background continue-run stream {workflow_run_response.run_id} cancelled while waiting for a slot"
+                )
+                workflow_run_response.status = RunStatus.cancelled
+                workflow_run_response.cancellation_stage = CancellationStage.paused
+                # The fenced transition, as the initial-run twin and the agent
+                # and team twins use: on databases that persist runs
+                # separately from the session, a whole-session save does not
+                # write the run at all, and this cancel never landed.
+                try:
+                    await apersist_run_transition(
+                        self,
+                        "workflow",
+                        workflow_run_response.session_id or session.session_id,
+                        workflow_run_response,
+                        user_id=workflow_run_response.user_id,
+                    )
+                except Exception:
+                    # A failed persist must not skip the cleanup below
+                    log_error(
+                        f"Failed to persist cancelled state for background continue-run stream "
+                        f"{workflow_run_response.run_id}",
+                        exc_info=True,
+                    )
+                if workflow_run_response.run_id:
+                    await acleanup_run(workflow_run_response.run_id)
+            except Exception as e:
+                logger.exception("Background continue streaming workflow execution failed")
+                workflow_run_response.status = RunStatus.error
+                workflow_run_response.content = f"Background continue streaming execution failed: {str(e)}"
+                # Only the run changed — persist just the run row (O(1))
+                await self.asave_run(
+                    run=workflow_run_response,
+                    session_id=session.session_id,
+                    user_id=session.user_id,
+                )
+            finally:
+                if slot_held:
+                    await slot_cm.__aexit__(None, None, None)
+
+                # Mark the final status (paused, completed, error, cancelled) in
+                # the event stream so reconnecting clients take the correct
+                # replay path (shielded to survive task cancellation).
+                try:
+                    await asyncio.shield(
+                        _continue_event_stream.complete_run(
+                            _continue_run_id, workflow_run_response.status or RunStatus.completed
+                        )
+                    )
+                except (Exception, asyncio.CancelledError):
+                    log_warning(f"Failed to mark workflow run {_continue_run_id} as completed in event stream")
+
+        loop = asyncio.get_running_loop()
+        task = loop.create_task(
+            _execute_continue_background(),
+            name=f"workflow-continue-{workflow_run_response.run_id}",
+        )
+        _workflow_background_tasks.add(task)
+        task.add_done_callback(_workflow_background_tasks.discard)
+
+        # Return SAME object that will be updated by background execution
+        return workflow_run_response
 
     @overload
     def run(
@@ -8527,6 +10738,10 @@ class Workflow:
         """Execute the workflow synchronously with optional streaming"""
         if self._has_async_db():
             raise Exception("`run()` is not supported with an async DB. Please use `arun()`.")
+        # Reported here rather than at the offload: the persist is guarded and would downgrade
+        # a raise from there to a warning.
+        if self.store_media and isinstance(self.media_storage, AsyncMediaStorage):
+            raise ValueError("Cannot use sync run() with an AsyncMediaStorage. Use arun() instead.")
 
         # Set the id for the run and register it immediately for cancellation tracking
         run_id = run_id or str(uuid4())
@@ -8545,7 +10760,12 @@ class Workflow:
         session_id, user_id = self._initialize_session(session_id=session_id, user_id=user_id)
 
         # Read existing session from database
+        from copy import deepcopy
+
         workflow_session = self.read_or_create_session(session_id=session_id, user_id=user_id)
+        # Snapshot BEFORE _update_metadata merges self.metadata into the session dict,
+        # so the session layer keeps the session's own values (self < session < call-site).
+        session_metadata = deepcopy(workflow_session.metadata)
         self._update_metadata(session=workflow_session)
 
         # Initialize session state. Get it from DB if relevant.
@@ -8562,7 +10782,7 @@ class Workflow:
             run_id=run_id,
         )
 
-        log_debug(f"Workflow Run Start: {self.name}", center=True)
+        log_debug(f"Workflow started: {self.id or self.name} run={run_id}")
 
         # Use stream override value when necessary
         if stream is None:
@@ -8573,8 +10793,8 @@ class Workflow:
         if stream is False:
             stream_events = False
 
-        log_debug(f"Stream: {stream}")
-        log_debug(f"Total steps: {self._get_step_count()}")
+        log_debug(f"Stream: {stream}", log_level=2)
+        log_debug(f"Total steps: {self._get_step_count()}", log_level=2)
 
         # Prepare steps
         self._prepare_steps()
@@ -8588,15 +10808,15 @@ class Workflow:
             files=files,  # type: ignore
         )
         log_debug(
-            f"Created pipeline input with session state keys: {list(session_state.keys()) if session_state else 'None'}"
+            f"Created pipeline input with session state keys: {list(session_state.keys()) if session_state else 'None'}",
+            log_level=2,
         )
-
-        self.update_agents_and_teams_session_info()
 
         # Resolve run-level params using shared helper (deep merge, call-site > self.<field> > None)
         resolved = self._resolve_run_params(
             dependencies=dependencies,
             metadata=metadata,
+            session_metadata=session_metadata,
             add_dependencies_to_context=add_dependencies_to_context,
             add_session_state_to_context=add_session_state_to_context,
         )
@@ -8634,6 +10854,7 @@ class Workflow:
             workflow_id=self.id,
             workflow_name=self.name,
             created_at=int(datetime.now().timestamp()),
+            metadata=run_context.metadata,
         )
 
         # Start the run metrics timer
@@ -8830,10 +11051,25 @@ class Workflow:
         self.initialize_workflow()
         session_id, user_id = self._initialize_session(session_id=session_id, user_id=user_id)
 
+        # Pre-read the session so session-stored metadata is visible in the resolved
+        # run params. Only possible with a sync DB: arun() is not async, and with an
+        # async DB the session is read inside _aexecute/_aexecute_stream AFTER params
+        # are resolved, so session metadata cannot reach this run's resolved params.
+        session_metadata: Optional[Dict[str, Any]] = None
+        if self.db is not None and not self._has_async_db():
+            from copy import deepcopy
+
+            workflow_session = self.read_or_create_session(session_id=session_id, user_id=user_id)
+            # Snapshot BEFORE _update_metadata merges self.metadata into the session dict,
+            # so the session layer keeps the session's own values (self < session < call-site).
+            session_metadata = deepcopy(workflow_session.metadata)
+            self._update_metadata(session=workflow_session)
+
         # Resolve run-level params using shared helper (deep merge, call-site > self.<field> > None)
         resolved = self._resolve_run_params(
             dependencies=dependencies,
             metadata=metadata,
+            session_metadata=session_metadata,
             add_dependencies_to_context=add_dependencies_to_context,
             add_session_state_to_context=add_session_state_to_context,
         )
@@ -8850,7 +11086,7 @@ class Workflow:
             metadata=resolved["metadata"],
         )
 
-        log_debug(f"Async Workflow Run Start: {self.name}", center=True)
+        log_debug(f"Workflow started: {self.id or self.name} run={run_id}")
 
         # Use stream override value when necessary
         if stream is None:
@@ -8861,7 +11097,7 @@ class Workflow:
         if stream is False:
             stream_events = False
 
-        log_debug(f"Stream: {stream}")
+        log_debug(f"Stream: {stream}", log_level=2)
 
         # Prepare steps
         self._prepare_steps()
@@ -8875,10 +11111,9 @@ class Workflow:
             files=files,
         )
         log_debug(
-            f"Created async pipeline input with session state keys: {list(session_state.keys()) if session_state else 'None'}"
+            f"Created async pipeline input with session state keys: {list(session_state.keys()) if session_state else 'None'}",
+            log_level=2,
         )
-
-        self.update_agents_and_teams_session_info()
 
         if self.agent is not None:
             return self._aexecute_workflow_agent(  # type: ignore
@@ -8898,6 +11133,7 @@ class Workflow:
             workflow_id=self.id,
             workflow_name=self.name,
             created_at=int(datetime.now().timestamp()),
+            metadata=run_context.metadata,
         )
 
         # Start the run metrics timer
@@ -8943,19 +11179,19 @@ class Workflow:
             for i, step in enumerate(self.steps):  # type: ignore
                 if callable(step) and hasattr(step, "__name__"):
                     step_name = step.__name__
-                    log_debug(f"Step {i + 1}: Wrapping callable function '{step_name}'")
+                    log_debug(f"Step {i + 1}: Wrapping callable function '{step_name}'", log_level=2)
                     prepared_steps.append(Step(name=step_name, description="User-defined callable step", executor=step))  # type: ignore
-                elif isinstance(step, Agent):
+                elif isinstance(step, (Agent, BaseExternalAgent)):
                     step_name = step.name or f"step_{i + 1}"
-                    log_debug(f"Step {i + 1}: Agent '{step_name}'")
+                    log_debug(f"Step {i + 1}: Agent '{step_name}'", log_level=2)
                     prepared_steps.append(Step(name=step_name, description=step.description, agent=step))
                 elif isinstance(step, Team):
                     step_name = step.name or f"step_{i + 1}"
-                    log_debug(f"Step {i + 1}: Team '{step_name}' with {len(step.members)} members")
+                    log_debug(f"Step {i + 1}: Team '{step_name}' with {len(step.members)} members", log_level=2)
                     prepared_steps.append(Step(name=step_name, description=step.description, team=step))
                 elif isinstance(step, Workflow):
                     step_name = step.name or f"step_{i + 1}"
-                    log_debug(f"Step {i + 1}: Nested Workflow '{step_name}'")
+                    log_debug(f"Step {i + 1}: Nested Workflow '{step_name}'", log_level=2)
                     prepared_steps.append(Step(name=step_name, description=step.description, workflow=step))
                 elif isinstance(step, Step) and step.add_workflow_history is True and self.db is None:
                     log_warning(
@@ -8966,13 +11202,14 @@ class Workflow:
                 elif isinstance(step, (Step, Steps, Loop, Parallel, Condition, Router)):
                     step_type = type(step).__name__
                     step_name = getattr(step, "name", f"unnamed_{step_type.lower()}")
-                    log_debug(f"Step {i + 1}: {step_type} '{step_name}'")
+                    log_debug(f"Step {i + 1}: {step_type} '{step_name}'", log_level=2)
                     prepared_steps.append(step)
                 else:
                     raise ValueError(f"Invalid step type: {type(step).__name__}")
 
             self.steps = prepared_steps  # type: ignore
-            log_debug("Step preparation completed")
+            _link_steps_to_db(self.steps, self.db)
+            log_debug("Step preparation completed", log_level=2)
 
     def print_response(
         self,
@@ -9144,7 +11381,7 @@ class Workflow:
                 return step_dict
 
             # Handle Agent and Team objects directly
-            if isinstance(step, Agent):
+            if isinstance(step, (Agent, BaseExternalAgent)):
                 step_dict = {
                     "name": step.name or "unnamed_agent",
                     "description": step.description or "Agent step",
@@ -9271,8 +11508,24 @@ class Workflow:
                     )
         return SessionMetrics()
 
+    def _log_run_outcome(self, run: WorkflowRunOutput) -> None:
+        """Report execution status without implying that a persistence operation succeeded."""
+        # Execution summaries follow the actual terminal status, including paused
+        # and failed runs. Never report success just because a request returned.
+        status = run.status
+        if status in (RunStatus.completed, RunStatus.error, RunStatus.cancelled, RunStatus.paused):
+            duration = run.metrics.duration if run.metrics else None
+            elapsed = f" duration={duration:.2f}s" if duration is not None else ""
+            outcome = "failed" if status == RunStatus.error else status.value.lower()
+            message = f"Workflow {outcome}: {self.id or self.name} run={run.run_id}{elapsed}"
+            log_debug(message)
+
     def _update_session_metrics(self, session: WorkflowSession, workflow_run_response: WorkflowRunOutput):
         """Calculate and update session metrics - convert run Metrics to SessionMetrics."""
+        # Pauses are reported by save_paused_session; the enclosing non-stream
+        # finalizer may aggregate the same paused run again.
+        if workflow_run_response.status != RunStatus.paused:
+            self._log_run_outcome(workflow_run_response)
         # Get existing session metrics
         session_metrics = self._get_session_metrics(session=session)
 
@@ -9309,26 +11562,6 @@ class Workflow:
             raise Exception("Session not found")
 
         return self._get_session_metrics(session=session)
-
-    def update_agents_and_teams_session_info(self):
-        """Update agents and teams with workflow session information"""
-        log_debug("Updating agents and teams with session information")
-        # Initialize steps - only if steps is iterable (not callable)
-        if self.steps and not callable(self.steps):
-            steps_list = self.steps.steps if isinstance(self.steps, Steps) else self.steps
-            for step in steps_list:
-                # TODO: Handle properly steps inside other primitives
-                if isinstance(step, Step):
-                    active_executor = step.active_executor
-
-                    if hasattr(active_executor, "workflow_id"):
-                        active_executor.workflow_id = self.id
-
-                    # If it's a team, update all members
-                    if hasattr(active_executor, "members"):
-                        for member in active_executor.members:  # type: ignore
-                            if hasattr(member, "workflow_id"):
-                                member.workflow_id = self.id
 
     def propagate_run_hooks_in_background(self, run_in_background: bool = True) -> None:
         """
@@ -9399,9 +11632,11 @@ class Workflow:
         if not self.telemetry:
             return
 
-        from agno.api.workflow import WorkflowRunCreate, create_workflow_run
-
+        # Everything telemetry needs, the import included, stays inside the try:
+        # a telemetry failure must never change the outcome of the run.
         try:
+            from agno.api.workflow import WorkflowRunCreate, create_workflow_run
+
             create_workflow_run(
                 workflow=WorkflowRunCreate(session_id=session_id, run_id=run_id, data=self._get_telemetry_data()),
             )
@@ -9415,9 +11650,9 @@ class Workflow:
         if not self.telemetry:
             return
 
-        from agno.api.workflow import WorkflowRunCreate, acreate_workflow_run
-
         try:
+            from agno.api.workflow import WorkflowRunCreate, acreate_workflow_run
+
             await acreate_workflow_run(
                 workflow=WorkflowRunCreate(session_id=session_id, run_id=run_id, data=self._get_telemetry_data())
             )
@@ -9637,7 +11872,7 @@ class Workflow:
         # Create a new Workflow
         try:
             new_workflow = self.__class__(**fields_for_new_workflow)
-            log_debug(f"Created new {self.__class__.__name__}")
+            log_debug(f"Created new {self.__class__.__name__}", log_level=2)
             return new_workflow
         except Exception as e:
             log_error(f"Failed to create deep copy of {self.__class__.__name__}: {str(e)}")
@@ -9699,7 +11934,10 @@ class Workflow:
                 step_kwargs["workflow"] = (
                     step.workflow.deep_copy() if hasattr(step.workflow, "deep_copy") else step.workflow
                 )
-            # Copy Step configuration attributes
+            # Copy Step configuration attributes.
+            # NOTE: step_id is intentionally omitted so each copy gets a fresh uuid. Workflows are
+            # deep-copied per request for isolation, and reusing a step_id across copies would make
+            # concurrent runs collide on step identity in events/telemetry.
             for attr in [
                 "max_retries",
                 "timeout_seconds",
@@ -9707,15 +11945,6 @@ class Workflow:
                 "strict_input_validation",
                 "add_workflow_history",
                 "num_history_runs",
-                "requires_confirmation",
-                "confirmation_message",
-                "on_reject",
-                "requires_user_input",
-                "user_input_message",
-                "user_input_schema",
-                "on_error",
-                "requires_output_review",
-                "output_review_message",
                 "human_review",
             ]:
                 if hasattr(step, attr):
@@ -9726,7 +11955,7 @@ class Workflow:
             return Step(**step_kwargs)
 
         # Handle direct Agent
-        if isinstance(step, Agent):
+        if isinstance(step, (Agent, BaseExternalAgent)):
             return step.deep_copy() if hasattr(step, "deep_copy") else step
 
         # Handle direct Team
@@ -9745,19 +11974,15 @@ class Workflow:
         # Handle Loop steps
         if isinstance(step, Loop):
             copied_loop_steps = [self._deep_copy_single_step(s) for s in step.steps] if step.steps else []
-            loop_kwargs: Dict[str, Any] = dict(
+            return Loop(
                 steps=copied_loop_steps,
                 name=step.name,
                 description=step.description,
                 max_iterations=step.max_iterations,
                 end_condition=step.end_condition,
-                requires_confirmation=step.requires_confirmation,
-                confirmation_message=step.confirmation_message,
-                on_reject=step.on_reject,
+                forward_iteration_output=step.forward_iteration_output,
+                human_review=step.human_review,
             )
-            if getattr(step, "human_review", None) is not None:
-                loop_kwargs["human_review"] = step.human_review
-            return Loop(**loop_kwargs)
 
         # Handle Condition steps
         if isinstance(step, Condition):
@@ -9769,9 +11994,7 @@ class Workflow:
                 name=step.name,
                 description=step.description,
                 else_steps=copied_else_steps,
-                requires_confirmation=step.requires_confirmation,
-                confirmation_message=step.confirmation_message,
-                on_reject=step.on_reject,
+                human_review=step.human_review,
             )
 
         # Handle Router steps
@@ -9782,15 +12005,9 @@ class Workflow:
                 name=step.name,
                 description=step.description,
                 selector=step.selector,
-                requires_confirmation=step.requires_confirmation,
-                confirmation_message=step.confirmation_message,
-                on_reject=step.on_reject,
-                requires_user_input=step.requires_user_input,
-                user_input_message=step.user_input_message,
-                allow_multiple_selections=step.allow_multiple_selections,
-                requires_output_review=step.requires_output_review,
-                output_review_message=step.output_review_message,
-                hitl_max_retries=step.hitl_max_retries,
+                # allow_multiple_selections lives on HumanReview now; passing
+                # human_review preserves it through the copy.
+                human_review=step.human_review,
             )
 
         # Handle Steps container
@@ -9800,9 +12017,7 @@ class Workflow:
                 name=step.name,
                 description=step.description,
                 steps=copied_steps,
-                requires_confirmation=step.requires_confirmation,
-                confirmation_message=step.confirmation_message,
-                on_reject=step.on_reject,
+                human_review=step.human_review,
             )
 
         # For other types, attempt deep copy
@@ -9821,6 +12036,9 @@ def get_workflow_by_id(
     version: Optional[int] = None,
     label: Optional[str] = None,
     registry: Optional["Registry"] = None,
+    user_id: Optional[str] = None,
+    strict: bool = False,
+    published_only: bool = True,
 ) -> Optional["Workflow"]:
     """
     Get a Workflow by id from the database (new entities/configs schema).
@@ -9836,12 +12054,41 @@ def get_workflow_by_id(
         version: Optional integer config version.
         label: Optional version_label.
         registry: Optional Registry for reconstructing unserializable components.
+        user_id: If set, only resolve the workflow when owned by this user, unowned (shared), or published.
+        strict: If True, unresolvable registry references raise
+            ComponentRehydrationError; None strictly means the workflow was not found.
 
     Returns:
         Workflow instance or None.
+
+    Raises:
+        ComponentRehydrationError: If the ID is reserved for OS Manager, or if strict
+            and a registry reference cannot be resolved.
     """
+    from agno.exceptions import ComponentRehydrationError
+
+    if id in RESERVED_MANAGER_IDS:
+        raise ComponentRehydrationError(_reserved_manager_id_message(id))
+
     try:
-        row = db.get_config(component_id=id, version=version, label=label)
+        from agno.utils.component_scope import component_owner_scope
+
+        # Only resolve the workflow if owned by this user, unowned (shared), or published.
+        if user_id is not None and db.get_component(component_id=id, user_id=user_id) is None:
+            return None
+
+        if published_only and version is None and label is None:
+            # Dispatch surfaces resolve only a published version; a draft-only
+            # component is not runnable. Uses the
+            # component row rather than get_current_config so third-party
+            # adapters with only the old surface keep working.
+            component_row = db.get_component(component_id=id)
+            current_version = component_row.get("current_version") if isinstance(component_row, dict) else None
+            if current_version is None:
+                return None
+            row = db.get_config(component_id=id, version=current_version)
+        else:
+            row = db.get_config(component_id=id, version=version, label=label)
         if row is None:
             return None
 
@@ -9851,53 +12098,174 @@ def get_workflow_by_id(
 
         resolved_version = row.get("version")
 
-        # Get links for this workflow version
-        links = db.get_links(component_id=id, version=resolved_version) if resolved_version else []
+        # Links for this workflow version; adapters without link support load unpinned.
+        try:
+            links = db.get_links(component_id=id, version=resolved_version) if resolved_version else []
+        except NotImplementedError:
+            links = []
 
-        workflow = Workflow.from_dict(cfg, db=db, links=links, registry=registry)
+        # Resolve DB-backed step executors under the same owner scope as the workflow.
+        with component_owner_scope(user_id):
+            workflow = Workflow.from_dict(cfg, db=db, links=links, registry=registry, strict=strict)
 
         # Ensure workflow.id is set to the component_id
         workflow.id = id
+        workflow._version = resolved_version
+        workflow._stage = row.get("stage")
+        # Only fall back to the caller-provided db if the config didn't
+        # reconstruct one, matching Workflow.load.
+        if workflow.db is None:
+            if strict:
+                from agno.utils.db_fallback import require_db_fallback_matches
+
+                require_db_fallback_matches(cfg, db, "workflow", id)
+            workflow.db = db
 
         return workflow
 
+    except ComponentRehydrationError:
+        # A rehydration failure is not "workflow not found"; propagate it.
+        raise
     except Exception as e:
         log_error(f"Error loading Workflow {id} from database: {str(e)}")
         return None
 
 
+# Rows fetched per list_components call while collecting the full catalog.
+_COMPONENT_LIST_PAGE = 100
+
+# Ceiling on rows collected per listing. Every listed row costs a get_config
+# read plus a full rehydration, and other users' published components share
+# the catalog, so an unbounded scan could turn one listing into thousands of
+# DB reads.
+_COMPONENT_LIST_CAP = 1000
+
+
+def list_workflow_components(
+    db: "BaseDb",
+    exclude_component_ids: Optional[Set[str]] = None,
+    user_id: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """
+    List the component rows of the stored workflows, without reading their configs.
+
+    Args:
+        db: Database to list workflows from
+        exclude_component_ids: Component IDs to exclude from results.
+        user_id: If set, only list workflows owned by this user, unowned (shared), or published.
+    """
+    exclude_component_ids = set(exclude_component_ids or ()) | RESERVED_MANAGER_IDS
+    try:
+        # The DB default page is one small page and the catalog can exceed it
+        # (other users' published components compete for the same slots), so
+        # page until the filtered total is exhausted or the cap is hit.
+        components: List[Dict[str, Any]] = []
+        seen_component_ids: Set[str] = set()
+        scanned = 0
+        while True:
+            page, total = db.list_components(
+                component_type=ComponentType.WORKFLOW,
+                exclude_component_ids=exclude_component_ids,
+                user_id=user_id,
+                limit=_COMPONENT_LIST_PAGE,
+                offset=scanned,
+            )
+            scanned += len(page)
+            for row in page:
+                # Each page is its own read, so a row created between two of
+                # them shifts the window and hands back something an earlier
+                # page already carried.
+                row_id = row.get("component_id")
+                if row_id is None or row_id in seen_component_ids:
+                    continue
+                seen_component_ids.add(row_id)
+                components.append(row)
+            # A total that is not a count says nothing about what is left, so
+            # this page is all there is to read. BaseDb documents an int, but
+            # the baseline discarded the total entirely and an adapter that
+            # returns None was fine; comparing against it would raise here and
+            # the caller would get an empty listing instead of a short one.
+            if not page or not isinstance(total, int) or scanned >= total:
+                break
+            if scanned >= _COMPONENT_LIST_CAP:
+                log_warning(
+                    f"Workflow listing truncated by safety cap: returning {len(components)} of {total} components"
+                )
+                break
+        return components
+    except Exception as e:
+        log_error(f"Error loading Workflows from database: {str(e)}")
+        return []
+
+
+def get_workflows_from_components(
+    db: "BaseDb",
+    components: List[Dict[str, Any]],
+    registry: Optional["Registry"] = None,
+    user_id: Optional[str] = None,
+) -> List["Workflow"]:
+    """
+    Rebuild workflows from the rows ``list_workflow_components`` returned. Each row costs a
+    config read and a rehydration, and a row that cannot be rebuilt is skipped.
+
+    Args:
+        db: Database to load workflows from
+        components: Component rows to rebuild
+        registry: Optional registry for rehydrating tools
+        user_id: Owner scope the workflows were listed under.
+    """
+    from agno.exceptions import ComponentRehydrationError
+    from agno.utils.component_scope import component_owner_scope
+
+    workflows: List[Workflow] = []
+    for component in components:
+        try:
+            config = db.get_config(component_id=component["component_id"])
+            if config is not None:
+                workflow_config = config.get("config")
+                if workflow_config is not None:
+                    component_id = component["component_id"]
+                    if "id" not in workflow_config:
+                        workflow_config["id"] = component_id
+                    # Resolve DB-backed step executors under the workflow's owner scope.
+                    with component_owner_scope(user_id):
+                        # Lenient on purpose: listings must show degraded components so they stay fixable.
+                        try:
+                            workflow = Workflow.from_dict(workflow_config, db=db, registry=registry, strict=False)
+                        except ComponentRehydrationError as e:
+                            if "db" not in workflow_config:
+                                raise
+                            # Listing does not bind a fallback: show the workflow without its unavailable database.
+                            log_warning(f"Workflow {component_id} is listed without its database: {e}")
+                            listed_config = {k: v for k, v in workflow_config.items() if k != "db"}
+                            workflow = Workflow.from_dict(listed_config, db=db, registry=registry, strict=False)
+                    workflow.id = component_id
+                    workflow._version = component.get("current_version")
+                    workflow._stage = config.get("stage")
+                    workflows.append(workflow)
+        except Exception as e:
+            component_id = component.get("component_id", "unknown")
+            log_error(f"Error loading Workflow {component_id} from database: {str(e)}")
+            continue
+    return workflows
+
+
 def get_workflows(
     db: "BaseDb",
     registry: Optional["Registry"] = None,
+    exclude_component_ids: Optional[Set[str]] = None,
+    user_id: Optional[str] = None,
 ) -> List["Workflow"]:
     """
     Get all workflows from the database.
 
     Sets _version and _stage on each workflow from the component metadata.
-    """
-    workflows: List[Workflow] = []
-    try:
-        components, _ = db.list_components(component_type=ComponentType.WORKFLOW)
-        for component in components:
-            try:
-                config = db.get_config(component_id=component["component_id"])
-                if config is not None:
-                    workflow_config = config.get("config")
-                    if workflow_config is not None:
-                        component_id = component["component_id"]
-                        if "id" not in workflow_config:
-                            workflow_config["id"] = component_id
-                        workflow = Workflow.from_dict(workflow_config, db=db, registry=registry)
-                        workflow.id = component_id
-                        workflow._version = component.get("current_version")
-                        workflow._stage = config.get("stage")
-                        workflows.append(workflow)
-            except Exception as e:
-                component_id = component.get("component_id", "unknown")
-                log_error(f"Error loading Workflow {component_id} from database: {str(e)}")
-                continue
-        return workflows
 
-    except Exception as e:
-        log_error(f"Error loading Workflows from database: {str(e)}")
-        return []
+    Args:
+        db: Database to load workflows from
+        registry: Optional registry for rehydrating tools
+        exclude_component_ids: Component IDs to exclude from results.
+        user_id: If set, only load workflows owned by this user, unowned (shared), or published.
+    """
+    components = list_workflow_components(db=db, exclude_component_ids=exclude_component_ids, user_id=user_id)
+    return get_workflows_from_components(db=db, components=components, registry=registry, user_id=user_id)

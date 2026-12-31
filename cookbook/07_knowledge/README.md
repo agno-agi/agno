@@ -2,6 +2,10 @@
 
 Give agents access to your documents, databases, and APIs through Retrieval-Augmented Generation.
 
+Want to select useful pages from a site? [Build a Knowledge Agent](07_website_ingestion/README.md) with SQLite and LanceDB.
+
+Building a documentation agent? Start with [DocsKnowledge](06_docs_knowledge/README.md) to index an llms.txt site, search sections and read complete pages.
+
 ## Overview
 
 Knowledge is Agno's RAG framework. It handles the full pipeline: reading documents, chunking them, embedding chunks, storing them in a vector database, and retrieving relevant content when agents need it.
@@ -52,7 +56,6 @@ cookbook/07_knowledge/
 |   |-- 01_basic_rag.py            Traditional RAG with context injection
 |   |-- 02_agentic_rag.py          Agent-driven search decisions
 |   |-- 03_loading_content.py      All source types: file, URL, text, topics
-|   +-- 04_choosing_components.md  Decision guide
 |
 |-- 02_building_blocks/        Core components
 |   |-- 01_chunking_strategies.py  Side-by-side comparison

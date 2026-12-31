@@ -11,7 +11,6 @@ Implements the KnowledgeProtocol and provides three tools:
 
 from dataclasses import dataclass, field
 from os import walk as os_walk
-from os.path import isabs as path_isabs
 from pathlib import Path
 from re import IGNORECASE
 from re import compile as re_compile
@@ -19,8 +18,10 @@ from re import error as re_error
 from re import escape as re_escape
 from typing import Any, List, Optional
 
+from agno.exceptions import PathSecurityError
 from agno.knowledge.document import Document
 from agno.utils.log import log_debug, log_warning
+from agno.utils.path_safety import safe_join_relative_path
 
 
 @dataclass
@@ -43,7 +44,7 @@ class FileSystemKnowledge:
 
         # Agent automatically gets grep_file, list_files, get_file tools
         agent = Agent(
-            model=OpenAIChat(id="gpt-4o"),
+            model=OpenAIChat(id="gpt-5.5"),
             knowledge=fs_knowledge,
             search_knowledge=True,
         )
@@ -92,7 +93,7 @@ class FileSystemKnowledge:
         import fnmatch
 
         results: List[Document] = []
-        limit = max_results or self.max_results
+        limit = max_results if max_results is not None else self.max_results
 
         for root, dirs, files in os_walk(self.base_path):
             # Filter out excluded directories
@@ -110,12 +111,12 @@ class FileSystemKnowledge:
 
                 # Match against query pattern (check both filename and relative path)
                 if query and query != "*":
-                    if not (fnmatch.fnmatch(filename, query) or fnmatch.fnmatch(str(rel_path), query)):
+                    if not (fnmatch.fnmatch(filename, query) or fnmatch.fnmatch(rel_path.as_posix(), query)):
                         continue
                 results.append(
                     Document(
-                        name=str(rel_path),
-                        content=str(rel_path),
+                        name=rel_path.as_posix(),
+                        content=rel_path.as_posix(),
                         meta_data={
                             "type": "file_listing",
                             "absolute_path": str(file_path),
@@ -133,11 +134,11 @@ class FileSystemKnowledge:
 
     def _get_file(self, query: str) -> List[Document]:
         """Get the contents of a specific file."""
-        # Handle both relative and absolute paths
-        if path_isabs(query):
-            file_path = Path(query)
-        else:
-            file_path = self.base_path / query
+        # Resolve within base_dir and reject path traversal
+        try:
+            file_path = safe_join_relative_path(self.base_path, query)
+        except PathSecurityError:
+            return []
 
         if not file_path.exists():
             log_warning(f"File not found: {query}")
@@ -147,31 +148,27 @@ class FileSystemKnowledge:
             log_warning(f"Path is not a file: {query}")
             return []
 
-        try:
-            content = file_path.read_text(encoding="utf-8", errors="replace")
-            rel_path = file_path.relative_to(self.base_path) if file_path.is_relative_to(self.base_path) else file_path
+        content = file_path.read_text(encoding="utf-8", errors="replace")
+        rel_path = file_path.relative_to(self.base_path) if file_path.is_relative_to(self.base_path) else file_path
 
-            return [
-                Document(
-                    name=str(rel_path),
-                    content=content,
-                    meta_data={
-                        "type": "file_content",
-                        "absolute_path": str(file_path),
-                        "extension": file_path.suffix,
-                        "size": len(content),
-                        "lines": content.count("\n") + 1,
-                    },
-                )
-            ]
-        except Exception as e:
-            log_warning(f"Error reading file {query}: {str(e)}")
-            return []
+        return [
+            Document(
+                name=rel_path.as_posix(),
+                content=content,
+                meta_data={
+                    "type": "file_content",
+                    "absolute_path": str(file_path),
+                    "extension": file_path.suffix,
+                    "size": len(content),
+                    "lines": content.count("\n") + 1,
+                },
+            )
+        ]
 
     def _grep(self, query: str, max_results: Optional[int] = None) -> List[Document]:
         """Search for a pattern within file contents."""
         results: List[Document] = []
-        limit = max_results or self.max_results
+        limit = max_results if max_results is not None else self.max_results
 
         try:
             pattern = re_compile(query, IGNORECASE)
@@ -221,7 +218,7 @@ class FileSystemKnowledge:
                         rel_path = file_path.relative_to(self.base_path)
                         results.append(
                             Document(
-                                name=str(rel_path),
+                                name=rel_path.as_posix(),
                                 content="\n---\n".join(str(m["context"]) for m in matching_lines),
                                 meta_data={
                                     "type": "grep_result",
@@ -317,6 +314,9 @@ class FileSystemKnowledge:
             Returns:
                 Matching content from files with context around each match.
             """
+            if max_results == 0:
+                return "No results returned because max_results is 0."
+
             docs = self._grep(query, max_results=max_results)
 
             if not docs:
@@ -346,6 +346,9 @@ class FileSystemKnowledge:
             Returns:
                 List of available file paths.
             """
+            if max_results == 0:
+                return "No results returned because max_results is 0."
+
             docs = self._list_files(pattern, max_results=max_results)
 
             if not docs:
@@ -371,7 +374,11 @@ class FileSystemKnowledge:
             Returns:
                 The full file contents.
             """
-            docs = self._get_file(path)
+            try:
+                docs = self._get_file(path)
+            except Exception as e:
+                log_warning(f"Error reading file {path}: {str(e)}")
+                return f"Error reading file {path}: {e}"
 
             if not docs:
                 return f"File not found: {path}"
@@ -400,7 +407,8 @@ class FileSystemKnowledge:
         Returns:
             List of Document objects.
         """
-        return self._grep(query, max_results=max_results or 10)
+        limit = max_results if max_results is not None else 10
+        return self._grep(query, max_results=limit)
 
     async def aretrieve(
         self,

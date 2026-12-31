@@ -8,6 +8,7 @@ Exposes a local directory tree to the calling agent via read-only
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -34,9 +35,18 @@ class FilesystemContextProvider(ContextProvider):
         instructions: str | None = None,
         mode: ContextMode = ContextMode.default,
         model: Model | None = None,
+        query_timeout: float | None = None,
         exclude_patterns: list[str] | None = None,
+        stream_sub_agent_events: bool = True,
     ) -> None:
-        super().__init__(id=id, name=name, mode=mode, model=model)
+        super().__init__(
+            id=id,
+            name=name,
+            mode=mode,
+            model=model,
+            stream_sub_agent_events=stream_sub_agent_events,
+            query_timeout=query_timeout,
+        )
         self.root = Path(root).expanduser().resolve()
         self.instructions_text = instructions if instructions is not None else DEFAULT_FS_INSTRUCTIONS
         self.exclude_patterns = exclude_patterns
@@ -50,7 +60,7 @@ class FilesystemContextProvider(ContextProvider):
         return Status(ok=True, detail=str(self.root))
 
     async def astatus(self) -> Status:
-        return self.status()
+        return await asyncio.to_thread(self.status)
 
     def query(self, question: str, *, run_context: RunContext | None = None) -> Answer:
         kwargs = self._run_kwargs_for_sub_agent(run_context)
@@ -87,6 +97,9 @@ class FilesystemContextProvider(ContextProvider):
     # ------------------------------------------------------------------
     # Sub-agent — built lazily for agent mode and programmatic query()
     # ------------------------------------------------------------------
+
+    async def _aget_query_agent(self, run_context):
+        return self._ensure_agent()
 
     def _ensure_agent(self) -> Agent:
         if self._agent is None:

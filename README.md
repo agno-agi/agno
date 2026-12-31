@@ -9,206 +9,59 @@
 </div>
 
 <p align="center">
-  Agno turns agents into production software.<br/>
-  Build agents in any framework. Run as a service. Ship to real users.
+  The proactive agent platform<br/>
 </p>
 
-<div align="center">
-  <a href="https://docs.agno.com">Docs</a>
-  &nbsp;•&nbsp;
-  <a href="https://github.com/agno-agi/agno/tree/main/cookbook">Cookbook</a>
-  &nbsp;•&nbsp;
-  <a href="https://docs.agno.com/first-agent">Quickstart</a>
-</div>
+## Introduction
 
-## What is Agno
+Agno is a proactive agent platform. Give your agents goals like "fix issues reported in #bugs", "keep our docs in sync" or "turn customer questions into help articles". Agno monitors sources like GitHub and Slack, figures out what needs to be done and puts the right agents to work.
 
-Agno is the runtime for agentic software. Use it to serve agents as production services.
+Agno can accomplish work using coding agents, custom agents, multi-agent teams and workflows. Your platform runs securely in your cloud, with access controlled using roles and service accounts. You own the code, data, and workflows that make your agents useful to your business.
 
-Build agents using the Agno SDK, Claude Agent SDK, LangGraph, DSPy, or your own framework. Run them as production services with sessions, tracing, scheduling, and RBAC. Manage them from a single control plane.
+**Build agents for your company and customers, run them in your cloud, put them to work.**
 
-| Layer | What it does |
-|-------|--------------|
-| **SDK** | Build agents, teams, and workflows with memory, knowledge, guardrails, and 100+ integrations. |
-| **Runtime** | Serve agents in production via a stateless, session-scoped FastAPI backend. |
-| **Control Plane** | Test, monitor, and manage your system from the [AgentOS UI](https://os.agno.com). |
-
-## Quick Start
-
-Wrap a coding agent and serve it as a production API. Same shape across every framework.
-
-### With the Agno SDK
-
-Save as `workbench.py`:
-
-```python
-from agno.agent import Agent
-from agno.db.sqlite import SqliteDb
-from agno.os import AgentOS
-from agno.tools.workspace import Workspace
-
-workbench = Agent(
-    name="Workbench",
-    model="openai:gpt-5.4",
-    tools=[Workspace(".",
-        allowed=["read", "list", "search"],
-        confirm=["write", "edit", "delete", "shell"],
-    )],
-    enable_agentic_memory=True,
-    add_history_to_context=True,
-    num_history_runs=3,
-)
-
-# Serve via AgentOS → streaming, auth, session isolation, API endpoints
-agent_os = AgentOS(agents=[workbench], tracing=True, db=SqliteDb(db_file="agno.db"))
-app = agent_os.get_app()
-```
-
-`Workspace(".")` scopes the agent to the current directory. `read`, `list`, and `search` run freely; `write`, `edit`, `move`, `delete`, and `shell` require human approval.
-
-### With the Claude Agent SDK
-
-```python
-from agno.agents.claude import ClaudeAgent
-from agno.db.sqlite import SqliteDb
-from agno.os import AgentOS
-
-agent = ClaudeAgent(
-    name="Claude Agent",
-    model="claude-opus-4-7",
-    allowed_tools=["Read", "Bash"],
-    permission_mode="acceptEdits",
-)
-
-agent_os = AgentOS(agents=[agent], db=SqliteDb(db_file="agno.db"), tracing=True)
-app = agent_os.get_app()
-```
-
-The same wrapping pattern works for [LangGraph](#) and [DSPy](#).
-
-<details>
-<summary><strong>LangGraph</strong></summary>
-
-```python
-from agno.agents.langgraph import LangGraphAgent
-from agno.db.sqlite import SqliteDb
-from agno.os import AgentOS
-from langchain_openai import ChatOpenAI
-from langgraph.graph import MessagesState, StateGraph
-
-def chatbot(state: MessagesState):
-    return {"messages": [ChatOpenAI(model="gpt-5.4").invoke(state["messages"])]}
-
-graph = StateGraph(MessagesState)
-graph.add_node("chatbot", chatbot)
-graph.set_entry_point("chatbot")
-
-agent = LangGraphAgent(name="LangGraph Chatbot", graph=graph.compile())
-agent_os = AgentOS(agents=[agent], db=SqliteDb(db_file="agno.db"), tracing=True)
-app = agent_os.get_app()
-```
-
-</details>
-
-<details>
-<summary><strong>DSPy</strong></summary>
-
-```python
-import dspy
-from agno.agents.dspy import DSPyAgent
-from agno.db.sqlite import SqliteDb
-from agno.os import AgentOS
-
-dspy.configure(lm=dspy.LM("openai/gpt-5.4"))
-
-agent = DSPyAgent(
-    name="DSPy Assistant",
-    program=dspy.ChainOfThought("question -> answer"),
-)
-
-agent_os = AgentOS(agents=[agent], db=SqliteDb(db_file="agno.db"), tracing=True)
-app = agent_os.get_app()
-```
-
-</details>
-
-### Run it
-
-```bash
-uv pip install -U 'agno[os]' openai
-
-export OPENAI_API_KEY=sk-***
-
-fastapi dev workbench.py
-```
-
-In ~20 lines, you get:
-
-- A FastAPI backend with 50+ endpoints
-- Streaming responses, persistent sessions, per-user isolation
-- Native OpenTelemetry tracing
-- Cron scheduling, human approval flows, and RBAC ready to enable
-
-API at `http://localhost:8000`. OpenAPI spec at `http://localhost:8000/docs`.
-
-## Connect to the AgentOS UI
-
-The [AgentOS UI](https://os.agno.com) is your control plane. Use it to chat with your agents, inspect runs, view traces, manage sessions, and operate the system.
-
-1. Open [os.agno.com](https://os.agno.com) and sign in.
-2. Click **"Connect OS"**
-3. Select **"Local"** to connect to a local AgentOS.
-4. Enter your endpoint URL (default: `http://localhost:8000`).
-5. Name it "Local AgentOS" and click **"Connect"**.
-
-Open Chat, select your agent, and ask:
-
-> Tell me more about the project and the key files
-
-The agent reads your workspace and answers grounded in what it actually finds. Try a follow-up like "create a NOTES.md with three key takeaways". The run pauses for your approval before the file is written, since `write_file` is a confirm-required tool by default.
-
-https://github.com/user-attachments/assets/adb38f55-1d9d-463e-8ca9-966bb6bdc37a
-
-## What AgentOS gives you
-
-- [**Production API**](https://docs.agno.com/runtime/serve-as-api). 50+ endpoints with SSE and websockets to build your product on.
-- [**Storage**](https://docs.agno.com/runtime/storage). Sessions, memory, knowledge, and traces in your own database.
-- [**Context**](https://docs.agno.com/runtime/context). Live context across Slack, Drive, wikis, MCP, and custom sources.
-- [**Human approval**](https://docs.agno.com/runtime/human-approval). Pause runs for user confirmation, admin approval, or external execution.
-- [**Observability**](https://docs.agno.com/runtime/observability). OpenTelemetry tracing, run history, and audit logs out of the box.
-- [**Security & auth**](https://docs.agno.com/runtime/security-and-auth). JWT-based RBAC and multi-user, multi-tenant isolation.
-- [**Interfaces**](https://docs.agno.com/runtime/interfaces). Slack, Telegram, WhatsApp, Discord, AG-UI, A2A, or roll your own.
-- [**Scheduling**](https://docs.agno.com/runtime/scheduling). Cron-based scheduling and background jobs with no external infrastructure.
-- [**Deploy**](https://docs.agno.com/runtime/deploy). Docker, Railway, AWS, GCP. Any container host works.
-
-## What you can build
-
-Three reference agents, all open source, all built on the same primitives:
-
-- [**Coda →**](https://github.com/agno-agi/coda) A Slack-native coding agent that ships PRs from your team chat.
-- [**Dash →**](https://github.com/agno-agi/dash) A self-learning data agent grounded in six layers of context.
-- [**Scout →**](https://github.com/agno-agi/scout) A self-learning context agent that manages enterprise knowledge.
+<img width="3266" height="2584" alt="agentos-home" src="https://github.com/user-attachments/assets/d79d0c02-2b8a-43f1-acb7-989bf5243e61" />
 
 ## Get started
 
-1. [Read the docs](https://docs.agno.com)
-2. [Build your first agent](https://docs.agno.com/first-agent)
-3. Explore the [cookbook](https://github.com/agno-agi/agno/tree/main/cookbook)
+Give this prompt to your coding agent to set up your agent platform locally. We'll use the Render template here. See the [setup guide](https://docs.agno.com/agent-platform/setup) for other cloud providers.
 
-## IDE integration
+```text
+Help me set up my agent platform.
 
-Add Agno docs as a source in your coding tools:
+Clone https://github.com/agno-agi/agentos-render into a folder called agent-platform, cd in, and run the setup-platform skill (in .agents/skills/).
+```
 
-**Cursor:** Settings → Indexing & Docs → Add `https://docs.agno.com/llms-full.txt`
+Your coding agent will configure your local environment, start AgentOS and PostgreSQL, and check that Super Agent can answer a message. Add your model credentials to `.env` when prompted.
 
-Also works with VSCode, Windsurf, and similar tools.
+Connect your platform to [os.agno.com](https://os.agno.com) and [build your first agent](https://docs.agno.com/agent-platform/first-agent).
 
-## Contributing
+## Templates for every cloud
 
-See the [contributing guide](https://github.com/agno-agi/agno/blob/main/CONTRIBUTING.md).
+The Agno Agent Platform runs in your cloud. Choose the starter template for your cloud: [Docker](https://github.com/agno-agi/agentos-docker) · [Railway](https://github.com/agno-agi/agentos-railway) · [AWS](https://github.com/agno-agi/agentos-aws) · [GCP](https://github.com/agno-agi/agentos-gcp) · [Azure](https://github.com/agno-agi/agentos-azure) · [Fly.io](https://github.com/agno-agi/agentos-fly) · [Render](https://github.com/agno-agi/agentos-render) · [Modal](https://github.com/agno-agi/agentos-modal) · [Helm](https://github.com/agno-agi/agentos-helm)
+
+## What's in your agent platform?
+
+| Component | What you can do |
+| --- | --- |
+| [Agno SDK](https://docs.agno.com/features/sdk/overview) | Build agents, teams and workflows in Python. Choose your models, connect tools and give agents access to your knowledge base. |
+| [AgentOS](https://docs.agno.com/features/runtime) | Run agents in your cloud. Embed them in your product through the [API](https://docs.agno.com/features/api), connect Claude and ChatGPT over [MCP](https://docs.agno.com/features/mcp-server) or talk to them in [Slack](https://docs.agno.com/agent-platform/connect-slack). |
+| [Super Agent](https://docs.agno.com/features/super-agent) | Ask Super Agent to build agents and delegate work. Connect Slack to get a message when your team needs to make a decision. |
+| [CompanyOS](https://docs.agno.com/features/company-os/overview) | Set goals, choose where agents look for work and track each task from proposal to review. |
+| [Control Plane](https://docs.agno.com/features/control-plane) | Inspect conversations and traces, review approvals and manage who can run each agent. |
+
+## Community
+
+Follow [Agno on X](https://x.com/AgnoAgi) for releases and demos, or subscribe to [The Agno Loop](https://www.agno.com/the-agno-loop-newsletter).
+
+See the [contributing guide](CONTRIBUTING.md) to contribute.
+
+## License
+
+Agno is distributed under the [Apache 2.0 license](LICENSE).
 
 ## Telemetry
 
-Agno logs which model providers are used to prioritize updates. Disable with `AGNO_TELEMETRY=false`.
+Agno sends a telemetry event per agent so we know which model providers to prioritize. Prompts, messages, and outputs are never sent. Disable by setting `AGNO_TELEMETRY=false`.
 
 <p align="right"><a href="#top">↑ Back to top</a></p>

@@ -93,7 +93,7 @@ class TestGetTopHackerNewsStories:
             {"id": 11111, "title": "Story 3", "by": "user3", "url": "https://example3.com"},
         ]
 
-        def mock_get(url):
+        def mock_get(url, **kwargs):
             response = MagicMock()
             if "topstories" in url:
                 response.json.return_value = mock_story_ids
@@ -122,7 +122,7 @@ class TestGetTopHackerNewsStories:
             2: {"id": 2, "title": "Story 2", "by": "user2"},
         }
 
-        def mock_get(url):
+        def mock_get(url, **kwargs):
             response = MagicMock()
             if "topstories" in url:
                 response.json.return_value = mock_story_ids
@@ -142,7 +142,7 @@ class TestGetTopHackerNewsStories:
         mock_story_ids = [12345]
         mock_story = {"id": 12345, "title": "Test Story", "by": "testuser", "score": 100}
 
-        def mock_get(url):
+        def mock_get(url, **kwargs):
             response = MagicMock()
             if "topstories" in url:
                 response.json.return_value = mock_story_ids
@@ -160,7 +160,7 @@ class TestGetTopHackerNewsStories:
     def test_get_top_stories_empty_response(self, hackernews_tools):
         """Test handling of empty story list."""
 
-        def mock_get(url):
+        def mock_get(url, **kwargs):
             response = MagicMock()
             response.json.return_value = []
             return response
@@ -188,7 +188,7 @@ class TestGetTopHackerNewsStories:
             67890: {"id": 67890, "title": "Story 2", "by": "user2"},
         }
 
-        def mock_get(url):
+        def mock_get(url, **kwargs):
             response = MagicMock()
             if "topstories" in url:
                 response.json.return_value = mock_story_ids
@@ -210,7 +210,7 @@ class TestGetTopHackerNewsStories:
         mock_story_ids = [12345]
         mock_story = {"id": 12345, "title": "Job Posting", "type": "job", "url": "https://example.com"}
 
-        def mock_get(url):
+        def mock_get(url, **kwargs):
             response = MagicMock()
             if "topstories" in url:
                 response.json.return_value = mock_story_ids
@@ -238,7 +238,7 @@ class TestGetTopHackerNewsStories:
             "type": "story",
         }
 
-        def mock_get(url):
+        def mock_get(url, **kwargs):
             response = MagicMock()
             if "topstories" in url:
                 response.json.return_value = mock_story_ids
@@ -276,14 +276,15 @@ class TestGetUserDetails:
             result = hackernews_tools.get_user_details("testuser")
 
         user_details = json.loads(result)
+        assert user_details["id"] == "testuser"
         assert user_details["karma"] == 5000
         assert user_details["about"] == "A test user"
         assert user_details["total_items_submitted"] == 5
 
-    def test_get_user_details_user_id_field(self, hackernews_tools):
-        """Test that user_id is extracted correctly."""
+    def test_get_user_details_id_field(self, hackernews_tools):
+        """The HN user object exposes the username under the 'id' key."""
         mock_user = {
-            "user_id": "testuser123",
+            "id": "testuser123",
             "karma": 1000,
             "about": None,
             "submitted": [],
@@ -384,7 +385,7 @@ class TestEdgeCases:
         """Test requesting zero stories."""
         mock_story_ids = [1, 2, 3]
 
-        def mock_get(url):
+        def mock_get(url, **kwargs):
             response = MagicMock()
             response.json.return_value = mock_story_ids
             return response
@@ -395,6 +396,30 @@ class TestEdgeCases:
         stories = json.loads(result)
         assert len(stories) == 0
 
+    def test_get_top_stories_negative_count(self, hackernews_tools):
+        """A negative count returns no stories, not nearly all of them.
+
+        Regression test: story_ids[:-1] sliced from the end of the
+        top-stories list, so num_stories=-1 fetched 499 of the 500 top
+        stories (one HTTP request each) instead of none.
+        """
+        mock_story_ids = [1, 2, 3]
+        requested_urls = []
+
+        def mock_get(url, **kwargs):
+            requested_urls.append(url)
+            response = MagicMock()
+            response.json.return_value = mock_story_ids
+            return response
+
+        with patch("agno.tools.hackernews.httpx.get", side_effect=mock_get):
+            result = hackernews_tools.get_top_hackernews_stories(num_stories=-1)
+
+        stories = json.loads(result)
+        assert len(stories) == 0
+        # Only the top-stories list itself is fetched, no story details.
+        assert len(requested_urls) == 1
+
     def test_get_top_stories_more_than_available(self, hackernews_tools):
         """Test requesting more stories than available."""
         mock_story_ids = [1, 2]
@@ -403,7 +428,7 @@ class TestEdgeCases:
             2: {"id": 2, "title": "Story 2", "by": "user2"},
         }
 
-        def mock_get(url):
+        def mock_get(url, **kwargs):
             response = MagicMock()
             if "topstories" in url:
                 response.json.return_value = mock_story_ids
@@ -446,7 +471,7 @@ class TestEdgeCases:
             "score": 5000,
         }
 
-        def mock_get(url):
+        def mock_get(url, **kwargs):
             response = MagicMock()
             if "topstories" in url:
                 response.json.return_value = mock_story_ids

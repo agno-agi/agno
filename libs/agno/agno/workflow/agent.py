@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any, Callable, Optional
 from agno.agent import Agent
 from agno.models.base import Model
 from agno.run import RunContext
+from agno.utils.callables import _run_bound
 
 if TYPE_CHECKING:
     from agno.os.managers import WebSocketHandler
@@ -106,6 +107,7 @@ Guidelines:
         from agno.utils.log import log_debug
         from agno.workflow.types import WorkflowExecutionInput
 
+        @_run_bound
         def run_workflow(query: str):
             """
             Execute the complete workflow with the given query.
@@ -125,8 +127,16 @@ Guidelines:
             else:
                 log_debug(f"Reloaded session before tool execution: {len(session_from_db.runs or [])} runs")
 
-            # Create a new run ID for this execution
-            run_id = str(uuid4())
+            # Reuse the caller's run id so the workflow execution IS the run the
+            # client polls, rather than a second one. The background path
+            # pre-persists a PENDING placeholder under this id (see
+            # Workflow._arun_background) so the run is poll- and cancel-visible
+            # before execution starts writing; this run replaces it via
+            # upsert-by-run_id. Id-reuse is what retired the old "0 out of 4
+            # steps done" duplicate and the workflow_agent_run
+            # cross-contamination. Falls back to a fresh id when there is no
+            # run context (e.g. direct library use).
+            run_id = run_context.run_id or str(uuid4())
 
             workflow_run_response = WorkflowRunOutput(
                 run_id=run_id,
@@ -215,6 +225,7 @@ Guidelines:
         from agno.utils.log import log_debug
         from agno.workflow.types import WorkflowExecutionInput
 
+        @_run_bound
         async def run_workflow(query: str):
             """
             Execute the complete workflow with the given query asynchronously.
@@ -240,8 +251,16 @@ Guidelines:
             else:
                 log_debug(f"Reloaded session before async tool execution: {len(session_from_db.runs or [])} runs")
 
-            # Create a new run ID for this execution
-            run_id = str(uuid4())
+            # Reuse the caller's run id so the workflow execution IS the run the
+            # client polls, rather than a second one. The background path
+            # pre-persists a PENDING placeholder under this id (see
+            # Workflow._arun_background) so the run is poll- and cancel-visible
+            # before execution starts writing; this run replaces it via
+            # upsert-by-run_id. Id-reuse is what retired the old "0 out of 4
+            # steps done" duplicate and the workflow_agent_run
+            # cross-contamination. Falls back to a fresh id when there is no
+            # run context (e.g. direct library use).
+            run_id = run_context.run_id or str(uuid4())
 
             workflow_run_response = WorkflowRunOutput(
                 run_id=run_id,

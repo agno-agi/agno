@@ -6,22 +6,40 @@ from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings
 
 
-class AgnoAPISettings(BaseSettings):
-    """App settings for API-based apps that can be set using environment variables.
-
-    Reference: https://pydantic-docs.helpmanual.io/usage/settings/
-    """
+class AgentOSSettings(BaseSettings):
+    """AgentOS settings. Explicit values override environment variables such as DOCS_ENABLED and OS_SECURITY_KEY."""
 
     env: str = "dev"
 
-    # Set to False to disable docs server at /docs and /redoc
+    # Set to False to disable Swagger UI, ReDoc and the OpenAPI schema.
     docs_enabled: bool = True
+
+    # Set to False to stop calculating metrics; the metrics already calculated are still served
+    metrics_calculation_enabled: bool = True
+
+    # Seconds between metrics calculations in the background
+    metrics_calculation_interval_seconds: int = 60
+
+    # Days one OS metrics route may cover; a longer window gets a 422
+    os_metrics_max_window_days: int = Field(
+        default=3660, description="Maximum number of days one OS metrics request may cover"
+    )
 
     # Authentication settings
     os_security_key: Optional[str] = Field(default=None, description="Bearer token for API authentication")
 
     # Authorization flag - when True, JWT middleware handles auth and security key validation is skipped
     authorization_enabled: bool = Field(default=False, description="Whether JWT authorization is enabled")
+
+    # Seconds to cache a successful service-account token verification in-process, to
+    # avoid a database lookup on every request. Revocation takes effect within this
+    # window across worker processes (immediately on the worker that processes the
+    # revoke). PublicSurface always checks the database on each request.
+    service_account_cache_ttl_seconds: int = Field(
+        default=30,
+        description="Service account verification cache TTL in seconds. Set to 0 to disable caching. "
+        "AgentOS always disables this cache when PublicSurface is configured.",
+    )
 
     # Cors origin list to allow requests from.
     # This list is set using the set_cors_origin_list validator
@@ -44,3 +62,7 @@ class AgnoAPISettings(BaseSettings):
         )
 
         return valid_cors
+
+
+# Keep existing imports and settings=AgnoAPISettings(...) working.
+AgnoAPISettings = AgentOSSettings

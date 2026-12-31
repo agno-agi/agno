@@ -1,13 +1,13 @@
 from dataclasses import asdict, dataclass, field, fields
 from enum import Enum
 from time import time
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Union, get_args
 
 from pydantic import BaseModel
 
 from agno.media import Audio, File, Image, Video
 from agno.run.agent import RunEvent, RunOutput, run_output_event_from_dict
-from agno.run.base import BaseRunOutputEvent, RunStatus
+from agno.run.base import BaseRunOutputEvent, CancellationStage, RunErrorCause, RunStatus
 from agno.run.team import TeamRunEvent, TeamRunOutput, team_run_output_event_from_dict
 from agno.utils.log import log_warning
 from agno.utils.media import (
@@ -41,6 +41,7 @@ class WorkflowRunEvent(str, Enum):
 
     workflow_started = "WorkflowStarted"
     workflow_completed = "WorkflowCompleted"
+    workflow_paused = "WorkflowPaused"
     workflow_cancelled = "WorkflowCancelled"
     workflow_error = "WorkflowError"
 
@@ -49,6 +50,7 @@ class WorkflowRunEvent(str, Enum):
 
     step_started = "StepStarted"
     step_completed = "StepCompleted"
+    step_progress = "StepProgress"
     step_paused = "StepPaused"
     step_continued = "StepContinued"
     step_executor_paused = "StepExecutorPaused"
@@ -99,24 +101,64 @@ class BaseWorkflowRunOutputEvent(BaseRunOutputEvent):
     nested_depth: int = 0
 
     def to_dict(self) -> Dict[str, Any]:
-        # Temporarily clear run_output before asdict() to avoid infinite recursion:
-        # WorkflowCompletedEvent.run_output -> WorkflowRunOutput.events -> WorkflowCompletedEvent.run_output -> ...
-        # asdict() recursively traverses all fields before we can filter, so we must clear it first.
-        saved_run_output = getattr(self, "run_output", None)
-        if saved_run_output is not None:
-            object.__setattr__(self, "run_output", None)
+        # Temporarily clear the DEEP fields before asdict(): it traverses
+        # every dataclass field BEFORE the post-hoc filter can drop a key,
+        # and these object graphs can reach back to this very event -
+        # run_output.events contains it, and
+        # step_requirements[].step_input.workflow_session.runs[].events
+        # contains it too (the WS HITL continue leg produces exactly that
+        # shape once the event lands on the live run). asdict() has no cycle
+        # detection, so traversal is fatal; each cleared field is
+        # re-serialized below through its own cycle-safe to_dict.
+        _deep_fields = (
+            "run_output",
+            "step_requirements",
+            "step_results",
+            "step_executor_runs",
+            "step_response",
+            "step_output",
+            "iteration_results",
+        )
+        _saved: Dict[str, Any] = {}
+        for _name in _deep_fields:
+            _value = getattr(self, _name, None)
+            if _value is not None:
+                _saved[_name] = _value
+                object.__setattr__(self, _name, None)
         try:
-            _dict = {k: v for k, v in asdict(self).items() if v is not None and k != "run_output"}
+            _dict = {k: v for k, v in asdict(self).items() if v is not None and k not in ("run_output", "metrics")}
         finally:
-            if saved_run_output is not None:
-                object.__setattr__(self, "run_output", saved_run_output)
+            for _name, _value in _saved.items():
+                object.__setattr__(self, _name, _value)
 
         if hasattr(self, "content") and self.content and isinstance(self.content, BaseModel):
             _dict["content"] = self.content.model_dump(exclude_none=True)
 
+        if hasattr(self, "metrics") and self.metrics is not None:
+            _dict["metrics"] = self.metrics.to_dict()
+
+        if isinstance(self, StepOutputEvent) and self.step_output is not None:
+            _dict["step_output"] = self.step_output.to_dict()
+            # Preserve the structured-content alias exposed by earlier events,
+            # using the same JSON-safe conversion as the nested StepOutput.
+            if "content" in _dict:
+                _dict["content"] = _dict["step_output"]["content"]
+
         # Handle StepOutput fields that contain Message objects
         if hasattr(self, "step_results") and self.step_results is not None:
             _dict["step_results"] = [step.to_dict() if hasattr(step, "to_dict") else step for step in self.step_results]
+
+        # Handle step_executor_runs (RunOutput/TeamRunOutput/WorkflowRunOutput objects)
+        if hasattr(self, "step_executor_runs") and self.step_executor_runs is not None:
+            _dict["step_executor_runs"] = [
+                run.to_dict() if hasattr(run, "to_dict") else run for run in self.step_executor_runs
+            ]
+
+        # Handle step_requirements (StepRequirement objects with their own to_dict)
+        if hasattr(self, "step_requirements") and self.step_requirements is not None:
+            _dict["step_requirements"] = [
+                req.to_dict() if hasattr(req, "to_dict") else req for req in self.step_requirements
+            ]
 
         if hasattr(self, "step_response") and self.step_response is not None:
             _dict["step_response"] = (
@@ -187,10 +229,23 @@ class WorkflowCompletedEvent(BaseWorkflowRunOutputEvent):
 
     # Store actual step execution results as StepOutput objects
     step_results: List[StepOutput] = field(default_factory=list)
+    # Store underlying agent/team runs (parallels WorkflowRunOutput.step_executor_runs)
+    step_executor_runs: Optional[List[Union[RunOutput, TeamRunOutput, "WorkflowRunOutput"]]] = None
     metadata: Optional[Dict[str, Any]] = None
+    metrics: Optional[WorkflowMetrics] = None
 
     # Full workflow run output for nested workflows
     run_output: Optional["WorkflowRunOutput"] = None
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "WorkflowCompletedEvent":
+        metrics_data = data.pop("metrics", None)
+        event = super().from_dict(data)
+        if metrics_data:
+            from agno.workflow.types import WorkflowMetrics
+
+            event.metrics = WorkflowMetrics.from_dict(metrics_data)
+        return event
 
 
 @dataclass
@@ -212,9 +267,42 @@ class WorkflowCancelledEvent(BaseWorkflowRunOutputEvent):
 
     event: str = WorkflowRunEvent.workflow_cancelled.value
     reason: Optional[str] = None
+    content: Optional[str] = None
 
     @property
     def is_cancelled(self):
+        return True
+
+
+@dataclass
+class WorkflowPausedEvent(BaseWorkflowRunOutputEvent):
+    """Event sent when workflow execution pauses (HITL).
+
+    Carries the full paused workflow state so clients can issue a continue
+    without having to merge multiple events. Emitted after the inner
+    step-level pause event (StepPaused / StepExecutorPaused / RouterPaused).
+    """
+
+    event: str = WorkflowRunEvent.workflow_paused.value
+
+    # Pause context (mirrors fields on WorkflowRunOutput)
+    status: Optional[str] = None
+    paused_step_index: Optional[int] = None
+    paused_step_name: Optional[str] = None
+    pause_kind: Optional[Union[PauseKind, str]] = None
+
+    # Active state required to issue a continue
+    step_requirements: Optional[List[StepRequirement]] = None
+    # Match WorkflowRunOutput.step_results — nested lists support parallel/loop iterations.
+    step_results: Optional[List[Union[StepOutput, List[StepOutput]]]] = None
+    step_executor_runs: Optional[List[Union[RunOutput, TeamRunOutput, "WorkflowRunOutput"]]] = None
+
+    # Convenience fields
+    content: Optional[Any] = None
+    metadata: Optional[Dict[str, Any]] = None
+
+    @property
+    def is_paused(self):
         return True
 
 
@@ -225,6 +313,18 @@ class StepStartedEvent(BaseWorkflowRunOutputEvent):
     event: str = WorkflowRunEvent.step_started.value
     step_name: Optional[str] = None
     step_index: Optional[Union[int, tuple]] = None
+
+
+@dataclass
+class StepProgressEvent(BaseWorkflowRunOutputEvent):
+    """Function progress attached to the existing workflow/step and retry attempt."""
+
+    event: str = WorkflowRunEvent.step_progress.value
+    step_name: Optional[str] = None
+    step_index: Optional[Union[int, tuple]] = None
+    attempt: int = 1
+    content: Optional[str] = None
+    data: Optional[Dict[str, Any]] = None
 
 
 @dataclass
@@ -506,6 +606,15 @@ class StepOutputEvent(BaseWorkflowRunOutputEvent):
     # Store actual step execution result as StepOutput object
     step_output: Optional[StepOutput] = None
 
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "StepOutputEvent":
+        from agno.workflow.types import StepOutput
+
+        data = data.copy()
+        if isinstance(data.get("step_output"), dict):
+            data["step_output"] = StepOutput.from_dict(data["step_output"])
+        return super().from_dict(data)
+
     # Properties for backward compatibility
     @property
     def content(self) -> Optional[Union[str, Dict[str, Any], List[Any], BaseModel, Any]]:
@@ -554,10 +663,12 @@ WorkflowRunOutputEvent = Union[
     WorkflowAgentStartedEvent,
     WorkflowAgentCompletedEvent,
     WorkflowCompletedEvent,
+    WorkflowPausedEvent,
     WorkflowErrorEvent,
     WorkflowCancelledEvent,
     StepStartedEvent,
     StepCompletedEvent,
+    StepProgressEvent,
     StepPausedEvent,
     StepContinuedEvent,
     StepExecutorPausedEvent,
@@ -581,16 +692,23 @@ WorkflowRunOutputEvent = Union[
     CustomEvent,
 ]
 
+# Cached union members for isinstance checks: rebuilding
+# tuple(get_args(WorkflowRunOutputEvent)) per streamed chunk is measurable on
+# the hot event-dispatch path.
+WORKFLOW_RUN_OUTPUT_EVENT_TYPES = get_args(WorkflowRunOutputEvent)
+
 # Map event string to dataclass for workflow events
 WORKFLOW_RUN_EVENT_TYPE_REGISTRY = {
     WorkflowRunEvent.workflow_started.value: WorkflowStartedEvent,
     WorkflowRunEvent.workflow_agent_started.value: WorkflowAgentStartedEvent,
     WorkflowRunEvent.workflow_agent_completed.value: WorkflowAgentCompletedEvent,
     WorkflowRunEvent.workflow_completed.value: WorkflowCompletedEvent,
+    WorkflowRunEvent.workflow_paused.value: WorkflowPausedEvent,
     WorkflowRunEvent.workflow_cancelled.value: WorkflowCancelledEvent,
     WorkflowRunEvent.workflow_error.value: WorkflowErrorEvent,
     WorkflowRunEvent.step_started.value: StepStartedEvent,
     WorkflowRunEvent.step_completed.value: StepCompletedEvent,
+    WorkflowRunEvent.step_progress.value: StepProgressEvent,
     WorkflowRunEvent.step_paused.value: StepPausedEvent,
     WorkflowRunEvent.step_continued.value: StepContinuedEvent,
     WorkflowRunEvent.step_executor_paused.value: StepExecutorPausedEvent,
@@ -676,6 +794,17 @@ class WorkflowRunOutput:
     created_at: int = field(default_factory=lambda: int(time()))
 
     status: RunStatus = RunStatus.pending
+    # Queue-attempt generation stamp: set by the queue worker when attempt N
+    # claims this run. Terminal writes carry their attempt and are fenced
+    # against a NEWER stored value, so a presumed-dead attempt's late write
+    # cannot clobber its successor. None outside durable-queue execution.
+    queue_attempt: Optional[int] = None
+    # For a CANCELLED run, where it was when cancelled (see CancellationStage).
+    # None on runs written before the field existed and on shutdown
+    # interrupts: consumers treat None as unknown.
+    cancellation_stage: Optional[CancellationStage] = None
+    # For an ERROR run that AgentOS failed, why (see RunErrorCause). None when the run failed by itself.
+    error_cause: Optional[RunErrorCause] = None
 
     # Unified HITL requirements to continue a paused workflow
     # Handles all HITL types: confirmation, user input, and route selection
@@ -690,6 +819,73 @@ class WorkflowRunOutput:
 
     # Kind of pause currently active: "step" or "executor". None when not paused.
     pause_kind: Optional[Union[PauseKind, str]] = None
+
+    @property
+    def failed_steps(self) -> List[StepOutput]:
+        """Explicit failures in the returned step tree, including tolerated failures.
+
+        Report the failing children instead of repeating their aggregate container.
+        Pauses and missing success flags are not evidence of failure.
+        """
+        failures: List[StepOutput] = []
+
+        def visit(step: StepOutput) -> None:
+            before = len(failures)
+            for child in step.steps or ():
+                visit(child)
+            if len(failures) == before and step.explicit_success is False and step.is_paused is not True:
+                failures.append(step)
+
+        for result in self.step_results or ():
+            if isinstance(result, list):
+                for step in result:
+                    visit(step)
+            else:
+                visit(result)
+        return failures
+
+    def raise_for_status(self, *, check_steps: bool = True, expected_steps: Optional[Sequence[str]] = None) -> None:
+        """Raise RunStatusError unless the workflow completed successfully.
+
+        By default, explicitly failed steps anywhere in the result tree also fail
+        the check. Set check_steps=False to skip only that recursive scan.
+
+        If supplied, expected_steps must match the top-level names in order, with
+        explicit success for each step. A Condition that skips its steps still
+        reports success. Nested groups are never flattened. An
+        empty sequence requires no returned steps, including when results are omitted.
+        Passing a bare string or a sequence containing non-strings raises TypeError.
+        """
+        failures = self.failed_steps if check_steps else []
+        unsuccessful = self.status != RunStatus.completed or bool(failures)
+        detail = None
+        if expected_steps is not None:
+            if (
+                isinstance(expected_steps, (str, bytes, bytearray))
+                or not isinstance(expected_steps, Sequence)
+                or not all(isinstance(name, str) for name in expected_steps)
+            ):
+                raise TypeError("expected_steps must be a sequence of step names")
+
+            expected = list(expected_steps)
+            actual: List[Any] = []
+            unconfirmed = []
+            for result in self.step_results or ():
+                if isinstance(result, list):
+                    actual.append([step.step_name for step in result])
+                else:
+                    actual.append(result.step_name)
+                    if result.explicit_success is not True:
+                        unconfirmed.append(result.step_name)
+            if unsuccessful or actual != expected or unconfirmed:
+                detail = f"Expected top-level steps {expected!r}, got {actual!r}"
+                if unconfirmed:
+                    detail += f". No explicit success for {unconfirmed!r}"
+
+        if unsuccessful or detail:
+            from agno.exceptions import RunStatusError
+
+            raise RunStatusError(self, failures, detail=detail)
 
     @property
     def is_paused(self) -> bool:
@@ -786,6 +982,12 @@ class WorkflowRunOutput:
 
         if self.status is not None:
             _dict["status"] = self.status.value if isinstance(self.status, RunStatus) else self.status
+
+        if self.cancellation_stage is not None:
+            _dict["cancellation_stage"] = getattr(self.cancellation_stage, "value", self.cancellation_stage)
+
+        if self.error_cause is not None:
+            _dict["error_cause"] = getattr(self.error_cause, "value", self.error_cause)
 
         if self.pause_kind is not None:
             # Local import to avoid circular import at module load
@@ -884,8 +1086,10 @@ class WorkflowRunOutput:
         parsed_step_results: List[Union[StepOutput, List[StepOutput]]] = []
         if step_results:
             for step_output_dict in step_results:
-                # Reconstruct StepOutput from dict
-                parsed_step_results.append(StepOutput.from_dict(step_output_dict))
+                if isinstance(step_output_dict, list):
+                    parsed_step_results.append([StepOutput.from_dict(item) for item in step_output_dict])
+                else:
+                    parsed_step_results.append(StepOutput.from_dict(step_output_dict))
 
         # Parse step_executor_runs
         step_executor_runs_data = data.pop("step_executor_runs", [])
@@ -980,6 +1184,18 @@ class WorkflowRunOutput:
         # Filter data to only include fields that are actually defined in the WorkflowRunOutput dataclass
         from dataclasses import fields
 
+        if "cancellation_stage" in data:
+            data["cancellation_stage"] = CancellationStage.coerce(data["cancellation_stage"])
+        if "error_cause" in data:
+            data["error_cause"] = RunErrorCause.coerce(data["error_cause"])
+        # Stored runs carry the status as its string value; readers expect the enum, so a value
+        # that is not one of ours is left as is rather than rejected.
+        if isinstance(data.get("status"), str):
+            try:
+                data["status"] = RunStatus(data["status"])
+            except ValueError:
+                pass
+
         supported_fields = {f.name for f in fields(cls)}
         filtered_data = {k: v for k, v in data.items() if k in supported_fields}
 
@@ -1012,6 +1228,7 @@ class WorkflowRunOutput:
         elif isinstance(self.content, BaseModel):
             return self.content.model_dump_json(exclude_none=True, **kwargs)
         else:
+            kwargs.setdefault("ensure_ascii", False)
             return json.dumps(self.content, **kwargs)
 
     def has_completed(self) -> bool:

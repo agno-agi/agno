@@ -10,7 +10,7 @@ if TYPE_CHECKING:
 
 from agno.agent import Agent
 from agno.os.routers.agents.schema import AgentResponse
-from agno.os.schema import ModelResponse
+from agno.os.schema import ModelResponse, stored_component_fields
 from agno.os.utils import (
     format_team_tools,
 )
@@ -47,6 +47,7 @@ class TeamResponse(BaseModel):
     is_component: bool = False
     current_version: Optional[int] = None
     stage: Optional[str] = None
+    sandboxed: bool = False
 
     @classmethod
     def from_factory(cls, factory: TeamFactory) -> TeamResponse:
@@ -72,7 +73,7 @@ class TeamResponse(BaseModel):
     async def from_team(
         cls,
         team: Team,
-        is_component: bool = False,
+        is_component: Optional[bool] = None,
     ) -> "TeamResponse":
         def filter_meaningful_config(d: Dict[str, Any], defaults: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             """Filter out fields that match their default values, keeping only meaningful user configurations"""
@@ -101,13 +102,10 @@ class TeamResponse(BaseModel):
             # Memory defaults
             "enable_agentic_memory": False,
             "update_memory_on_run": False,
-            # Reasoning defaults
-            "reasoning": False,
-            "reasoning_min_steps": 1,
-            "reasoning_max_steps": 10,
             # Default tools defaults
             "search_knowledge": True,
             "read_chat_history": False,
+            "search_chat_history": False,
             "get_member_information_tool": False,
             # System message defaults
             "system_message_role": "system",
@@ -193,7 +191,6 @@ class TeamResponse(BaseModel):
             memory_info = {
                 "enable_agentic_memory": team.enable_agentic_memory,
                 "update_memory_on_run": team.update_memory_on_run,
-                "enable_user_memories": team.enable_user_memories,  # Soon to be deprecated. Use update_memory_on_run
                 "metadata": team.metadata,
                 "memory_table": team.db.memory_table_name if team.db and team.update_memory_on_run else None,
             }
@@ -206,10 +203,8 @@ class TeamResponse(BaseModel):
                 ).model_dump()
 
         reasoning_info: Dict[str, Any] = {
-            "reasoning": team.reasoning,
+            "reasoning": team.reasoning_model is not None,
             "reasoning_agent_id": team.reasoning_agent.id if team.reasoning_agent else None,
-            "reasoning_min_steps": team.reasoning_min_steps,
-            "reasoning_max_steps": team.reasoning_max_steps,
         }
 
         if team.reasoning_model:
@@ -222,6 +217,7 @@ class TeamResponse(BaseModel):
         default_tools_info = {
             "search_knowledge": team.search_knowledge,
             "read_chat_history": team.read_chat_history,
+            "search_chat_history": team.search_chat_history,
             "get_member_information_tool": team.get_member_information_tool,
         }
 
@@ -290,11 +286,19 @@ class TeamResponse(BaseModel):
         if team.model and team.model.provider is not None:
             _team_model_data["provider"] = team.model.provider
 
+        from agno.agents.base import BaseExternalAgent
+        from agno.registry._reserved import is_framework_owned
+
         members: List[Union[AgentResponse, TeamResponse]] = []
         for member in team.members if isinstance(team.members, list) else []:
             if isinstance(member, Agent):
                 agent_response = await AgentResponse.from_agent(member)
+                if is_framework_owned(member):
+                    # Built-in members can carry the server's source root in their instructions.
+                    agent_response.system_message = None
                 members.append(agent_response)
+            elif isinstance(member, BaseExternalAgent):
+                members.append(AgentResponse.from_harness_agent(member))
             if isinstance(member, Team):
                 team_response = await TeamResponse.from_team(member)
                 members.append(team_response)
@@ -320,7 +324,5 @@ class TeamResponse(BaseModel):
             members=members if members else None,
             metadata=team.metadata,
             input_schema=input_schema_dict,
-            is_component=is_component,
-            current_version=getattr(team, "_version", None),
-            stage=getattr(team, "_stage", None),
+            **stored_component_fields(team, is_component),
         )

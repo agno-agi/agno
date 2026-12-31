@@ -320,19 +320,19 @@ def test_search(mock_pgvector):
     with patch.object(mock_pgvector, "vector_search") as mock_vector_search:
         mock_pgvector.search_type = SearchType.vector
         mock_pgvector.search("test query")
-        mock_vector_search.assert_called_with(query="test query", limit=5, filters=None)
+        mock_vector_search.assert_called_with(query="test query", limit=5, filters=None, user_id=None)
 
     # Test keyword search
     with patch.object(mock_pgvector, "keyword_search") as mock_keyword_search:
         mock_pgvector.search_type = SearchType.keyword
         mock_pgvector.search("test query")
-        mock_keyword_search.assert_called_with(query="test query", limit=5, filters=None)
+        mock_keyword_search.assert_called_with(query="test query", limit=5, filters=None, user_id=None)
 
     # Test hybrid search
     with patch.object(mock_pgvector, "hybrid_search") as mock_hybrid_search:
         mock_pgvector.search_type = SearchType.hybrid
         mock_pgvector.search("test query")
-        mock_hybrid_search.assert_called_with(query="test query", limit=5, filters=None)
+        mock_hybrid_search.assert_called_with(query="test query", limit=5, filters=None, user_id=None)
 
 
 def test_vector_search(mock_pgvector, mock_embedder):
@@ -461,6 +461,67 @@ async def test_async_upsert(mock_pgvector):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("enable_batch", [False, True])
+async def test_async_upsert_429_no_write(mock_pgvector, enable_batch):
+    """On 429 during embedding, async upsert should raise and write nothing (batch and non-batch)."""
+
+    docs = [
+        Document(id="doc_0", content="rate limited doc 0", name="d0"),
+        Document(id="doc_1", content="rate limited doc 1", name="d1"),
+    ]
+
+    async def _raise_429(*args, **kwargs):
+        raise Exception("Error code: 429")
+
+    if enable_batch:
+
+        class RateLimitedEmbedder:
+            enable_batch = True
+
+            async def async_get_embeddings_batch_and_usage(self, texts):
+                raise Exception("Error code: 429")
+
+        mock_pgvector.embedder = RateLimitedEmbedder()
+        embedder_patcher = None
+    else:
+
+        class RateLimitedEmbedder:
+            enable_batch = False
+
+        mock_pgvector.embedder = RateLimitedEmbedder()
+        embedder_patcher = patch("agno.knowledge.document.Document.async_embed", new=_raise_429)
+
+    sess = MagicMock()
+    cm = MagicMock()
+    cm.__enter__.return_value = sess
+    mock_pgvector.Session.return_value = cm
+
+    with patch("agno.vectordb.pgvector.pgvector.postgresql.insert") as mock_insert:
+        if embedder_patcher is not None:
+            with embedder_patcher:
+                with pytest.raises(Exception, match="429"):
+                    await mock_pgvector._async_upsert(
+                        content_hash="h",
+                        documents=docs,
+                        filters=None,
+                        batch_size=100,
+                    )
+        else:
+            with pytest.raises(Exception, match="429"):
+                await mock_pgvector._async_upsert(
+                    content_hash="h",
+                    documents=docs,
+                    filters=None,
+                    batch_size=100,
+                )
+
+        assert not mock_insert.called
+        assert not sess.execute.called
+        assert not sess.commit.called
+        assert sess.rollback.called
+
+
+@pytest.mark.asyncio
 async def test_async_search(mock_pgvector):
     """Test async_search method."""
     expected_results = [Document(id="test", content="Test document")]
@@ -475,7 +536,7 @@ async def test_async_search(mock_pgvector):
 
         # Check results and that search was called via to_thread
         assert results == expected_results
-        mock_to_thread.assert_called_once_with(mock_pgvector.search, "test query", 5, None)
+        mock_to_thread.assert_called_once_with(mock_pgvector.search, "test query", 5, None, None)
 
 
 @pytest.mark.asyncio
@@ -942,3 +1003,432 @@ def test_similarity_threshold_with_search_types(mock_engine, mock_embedder, sear
                 )
                 assert db.similarity_threshold == 0.5
                 assert db.search_type == search_type
+
+
+# ---------------------------------------------------------------------------
+# Prefix-aware text-search query construction
+#
+# `prefix_match=True` previously appended `*` to each query word and fed the
+# result to `websearch_to_tsquery`, which silently drops the `*`. The flag was
+# a no-op. These tests pin the corrected behaviour: prefix-on routes through
+# `to_tsquery` with `:*` per token, prefix-off keeps `websearch_to_tsquery`.
+# ---------------------------------------------------------------------------
+
+
+def _make_db(mock_engine, mock_embedder, *, prefix_match: bool) -> PgVector:
+    with (
+        patch("agno.vectordb.pgvector.pgvector.scoped_session"),
+        patch("agno.vectordb.pgvector.pgvector.Vector"),
+        patch.object(PgVector, "get_table", return_value=MagicMock()),
+    ):
+        return PgVector(
+            table_name=f"test_prefix_{prefix_match}",
+            db_engine=mock_engine,
+            embedder=mock_embedder,
+            prefix_match=prefix_match,
+        )
+
+
+def _ts_query_name(expr) -> str:
+    """Pull the underlying Postgres function name off a SQLAlchemy func expr."""
+    return expr.name  # type: ignore[attr-defined]
+
+
+def _ts_query_bound_value(expr):
+    """Find the named ``query`` bindparam inside a tsquery func expression."""
+    for clause in expr.clauses:
+        if getattr(clause, "key", None) == "query":
+            return clause.value
+    return None
+
+
+def test_build_ts_query_default_uses_websearch(mock_engine, mock_embedder):
+    """With prefix_match=False, queries flow through websearch_to_tsquery untouched."""
+    db = _make_db(mock_engine, mock_embedder, prefix_match=False)
+
+    expr = db._build_ts_query("wildlife on the savanna")
+
+    assert expr is not None
+    assert _ts_query_name(expr) == "websearch_to_tsquery"
+    assert _ts_query_bound_value(expr) == "wildlife on the savanna"
+
+
+def test_build_ts_query_prefix_mode_uses_to_tsquery_with_star(mock_engine, mock_embedder):
+    """With prefix_match=True, each token becomes `tok:*` under to_tsquery."""
+    db = _make_db(mock_engine, mock_embedder, prefix_match=True)
+
+    expr = db._build_ts_query("ani")
+    assert expr is not None
+    assert _ts_query_name(expr) == "to_tsquery"
+    assert _ts_query_bound_value(expr) == "ani:*"
+
+    multi = db._build_ts_query("wildlife san")
+    assert _ts_query_name(multi) == "to_tsquery"
+    assert _ts_query_bound_value(multi) == "wildlife:* & san:*"
+
+
+def test_build_ts_query_prefix_mode_strips_operator_chars(mock_engine, mock_embedder):
+    """Punctuation that `to_tsquery` would reject is tokenized away."""
+    db = _make_db(mock_engine, mock_embedder, prefix_match=True)
+
+    expr = db._build_ts_query("foo & bar | -baz")
+    assert expr is not None
+    # `&`, `|`, `-` are dropped; the three word tokens are AND-ed with :*.
+    assert _ts_query_bound_value(expr) == "foo:* & bar:* & baz:*"
+
+
+def test_build_ts_query_prefix_mode_empty_query_returns_none(mock_engine, mock_embedder):
+    """Prefix mode with no usable tokens returns None — caller treats as no FTS hit."""
+    db = _make_db(mock_engine, mock_embedder, prefix_match=True)
+
+    assert db._build_ts_query("") is None
+    assert db._build_ts_query("   ") is None
+    assert db._build_ts_query("!@#$%") is None
+
+
+def test_build_ts_query_default_passes_empty_query_through(mock_engine, mock_embedder):
+    """With prefix_match=False, empty queries still produce a (no-op) websearch tsquery.
+    Same contract as before this fix — callers downstream already tolerate it.
+    """
+    db = _make_db(mock_engine, mock_embedder, prefix_match=False)
+
+    expr = db._build_ts_query("")
+    assert expr is not None
+    assert _ts_query_name(expr) == "websearch_to_tsquery"
+    assert _ts_query_bound_value(expr) == ""
+
+
+def test_build_ts_query_prefix_mode_single_char(mock_engine, mock_embedder):
+    """Single-character prefix is valid input — produces 'a:*'."""
+    db = _make_db(mock_engine, mock_embedder, prefix_match=True)
+
+    expr = db._build_ts_query("a")
+    assert _ts_query_bound_value(expr) == "a:*"
+
+
+def test_build_ts_query_prefix_mode_unicode_word_chars(mock_engine, mock_embedder):
+    """`\\w` is Unicode-aware — accented characters are preserved, not stripped."""
+    db = _make_db(mock_engine, mock_embedder, prefix_match=True)
+
+    expr = db._build_ts_query("café")
+    assert _ts_query_bound_value(expr) == "café:*"
+
+    expr = db._build_ts_query("naïve")
+    assert _ts_query_bound_value(expr) == "naïve:*"
+
+
+def test_build_ts_query_prefix_mode_digits_and_underscores(mock_engine, mock_embedder):
+    """Digits and underscores count as word characters."""
+    db = _make_db(mock_engine, mock_embedder, prefix_match=True)
+
+    expr = db._build_ts_query("abc_123 v2")
+    assert _ts_query_bound_value(expr) == "abc_123:* & v2:*"
+
+
+def test_build_ts_query_prefix_mode_hyphens_split(mock_engine, mock_embedder):
+    """Hyphens are treated as token separators (per `\\w+`) — `cross-country` → two tokens."""
+    db = _make_db(mock_engine, mock_embedder, prefix_match=True)
+
+    expr = db._build_ts_query("cross-country")
+    assert _ts_query_bound_value(expr) == "cross:* & country:*"
+
+
+def test_build_ts_query_prefix_mode_leading_trailing_whitespace(mock_engine, mock_embedder):
+    """Whitespace around / between tokens is ignored."""
+    db = _make_db(mock_engine, mock_embedder, prefix_match=True)
+
+    expr = db._build_ts_query("   wild   life   ")
+    assert _ts_query_bound_value(expr) == "wild:* & life:*"
+
+
+def test_prefix_match_default_is_false(mock_engine, mock_embedder):
+    """Default behaviour is unchanged — prefix_match defaults to False."""
+    with (
+        patch("agno.vectordb.pgvector.pgvector.scoped_session"),
+        patch("agno.vectordb.pgvector.pgvector.Vector"),
+        patch.object(PgVector, "get_table", return_value=MagicMock()),
+    ):
+        db = PgVector(
+            table_name="test_default",
+            db_engine=mock_engine,
+            embedder=mock_embedder,
+        )
+    assert db.prefix_match is False
+    expr = db._build_ts_query("anything")
+    assert _ts_query_name(expr) == "websearch_to_tsquery"
+
+
+def test_keyword_search_returns_empty_on_no_usable_tokens(mock_engine, mock_embedder):
+    """keyword_search short-circuits to [] when prefix_match strips all tokens."""
+    with (
+        patch("agno.vectordb.pgvector.pgvector.inspect"),
+        patch("agno.vectordb.pgvector.pgvector.scoped_session"),
+        patch("agno.vectordb.pgvector.pgvector.Vector"),
+        patch.object(PgVector, "get_table", return_value=MagicMock()),
+    ):
+        db = PgVector(
+            table_name="test_empty",
+            db_engine=mock_engine,
+            embedder=mock_embedder,
+            prefix_match=True,
+        )
+        db.Session = MagicMock()
+
+        results = db.keyword_search("!@#$")
+        assert results == []
+        # Session was never opened — we short-circuited before any DB work.
+        db.Session.assert_not_called()
+
+
+def test_hybrid_search_empty_token_fallback_uses_tsquery_literal(mock_engine):
+    """When prefix_match strips all tokens, hybrid_search falls back to ``''::tsquery``.
+
+    Verified by compiling the SELECT statement that hybrid_search hands to the
+    session — the literal cast sidesteps any ``to_tsquery`` parser strictness
+    around empty input.
+    """
+    from pgvector.sqlalchemy import Vector as RealVector
+    from sqlalchemy import Column, MetaData, String, Table
+    from sqlalchemy.dialects import postgresql
+
+    # Create a local embedder mock to avoid mutating the session-scoped fixture
+    local_embedder = MagicMock()
+    local_embedder.get_embedding = MagicMock(return_value=[0.1, 0.2, 0.3])
+
+    # Build a real Table so SQLAlchemy can compile the SELECT hybrid_search produces.
+    metadata = MetaData()
+    real_table = Table(
+        "test_hybrid_empty",
+        metadata,
+        Column("id", String, primary_key=True),
+        Column("name", String),
+        Column("meta_data", String),
+        Column("content", String),
+        Column("embedding", RealVector(3)),
+        Column("usage", String),
+    )
+
+    with (
+        patch("agno.vectordb.pgvector.pgvector.inspect"),
+        patch("agno.vectordb.pgvector.pgvector.scoped_session"),
+        patch.object(PgVector, "get_table", return_value=real_table),
+    ):
+        db = PgVector(
+            table_name="test_hybrid_empty",
+            db_engine=mock_engine,
+            embedder=local_embedder,
+            prefix_match=True,
+        )
+
+        captured = {}
+
+        class _SessionCtx:
+            def __enter__(self_inner):
+                return self_inner
+
+            def __exit__(self_inner, *exc):
+                return False
+
+            def begin(self_inner):
+                return self_inner
+
+            def execute(self_inner, stmt):
+                captured["sql"] = str(stmt.compile(dialect=postgresql.dialect()))
+                result = MagicMock()
+                result.fetchall.return_value = []
+                return result
+
+        db.Session = MagicMock(return_value=_SessionCtx())
+        db.hybrid_search("!@#$")
+
+    sql = captured.get("sql", "")
+    assert "''::tsquery" in sql, f"expected empty tsquery literal in SQL, got: {sql}"
+    assert "to_tsquery(" not in sql, f"fallback should not call to_tsquery, got: {sql}"
+
+
+def test_hybrid_search_falls_back_to_vector_on_no_usable_tokens(mock_engine):
+    """hybrid_search still computes embeddings when prefix_match strips all tokens.
+
+    Unlike keyword_search which returns [] immediately, hybrid_search proceeds
+    because the vector similarity branch can return results even without text matches.
+    This test verifies the embedder is called (vector path runs) even when the
+    text search component has no usable tokens.
+    """
+    from pgvector.sqlalchemy import Vector as RealVector
+    from sqlalchemy import Column, MetaData, String, Table
+
+    # Create a local embedder mock to avoid mutating the session-scoped fixture
+    local_embedder = MagicMock()
+    local_embedder.get_embedding = MagicMock(return_value=[0.1, 0.2, 0.3])
+
+    metadata = MetaData()
+    real_table = Table(
+        "test_hybrid_vector_fallback",
+        metadata,
+        Column("id", String, primary_key=True),
+        Column("name", String),
+        Column("meta_data", String),
+        Column("content", String),
+        Column("embedding", RealVector(3)),
+        Column("usage", String),
+    )
+
+    with (
+        patch("agno.vectordb.pgvector.pgvector.inspect"),
+        patch("agno.vectordb.pgvector.pgvector.scoped_session"),
+        patch.object(PgVector, "get_table", return_value=real_table),
+    ):
+        db = PgVector(
+            table_name="test_hybrid_vector_fallback",
+            db_engine=mock_engine,
+            embedder=local_embedder,
+            prefix_match=True,
+        )
+
+        class _SessionCtx:
+            def __enter__(self_inner):
+                return self_inner
+
+            def __exit__(self_inner, *exc):
+                return False
+
+            def begin(self_inner):
+                return self_inner
+
+            def execute(self_inner, stmt):
+                result = MagicMock()
+                result.fetchall.return_value = []
+                return result
+
+        db.Session = MagicMock(return_value=_SessionCtx())
+        results = db.hybrid_search("!@#$")
+
+        # Embedder was called — vector search still runs even with no text tokens
+        local_embedder.get_embedding.assert_called_once_with("!@#$")
+        assert results == []
+
+
+@pytest.mark.parametrize("mode", list(SearchType))
+def test_search_eval_preserves_content_ids_and_reports_store_errors(mode, mock_engine):
+    from types import SimpleNamespace
+
+    from agno.eval import SearchCase, SearchEval
+    from agno.eval.metrics import ErrorRate, HitRate
+    from agno.knowledge.knowledge import Knowledge
+
+    db = PgVector(
+        table_name="guides",
+        db_engine=mock_engine,
+        search_type=mode,
+        vector_index=None,
+        embedder=SimpleNamespace(dimensions=2, get_embedding=lambda q: [1.0, 0.0]),
+    )
+    db.Session = MagicMock()
+    db.exists = MagicMock(return_value=True)
+    session = db.Session.return_value.__enter__.return_value
+    rows = []
+    for key in ("1", "2"):
+        doc = Document(content="text" + key, id=key, content_id="returns", embedding=[1.0, 0.0])
+        record = db._get_document_record(doc, prepared=True)
+        rows.append(SimpleNamespace(**record, distance=0.1, hybrid_score=0.9))
+    session.execute.return_value.fetchall.return_value = rows
+    ev = SearchEval(
+        knowledge=Knowledge(vector_db=db),
+        cases=[SearchCase("returns", ["returns"])],
+        metrics=[HitRate(1, 1), ErrorRate(0)],
+    )
+    result = ev.run()
+    assert "guides.content_id" in str(session.execute.call_args.args[0])
+    assert result.status == "PASS" and result.results[0].ranked == ["returns"]
+    session.execute.side_effect = ConnectionError("offline")
+    assert ev.run().results[0].error == "ConnectionError"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["knowledge", "bound_knowledge", "direct"])
+async def test_search_eval_timeout_keeps_pgvector_worker_until_search_finishes(mock_engine, source):
+    import time
+    from types import SimpleNamespace
+
+    from agno.eval import SearchCase, SearchEval
+    from agno.knowledge.knowledge import Knowledge
+    from agno.vectordb.base import raise_search_errors
+
+    db = PgVector(table_name="guides", db_engine=mock_engine, embedder=SimpleNamespace(dimensions=2))
+    db.exists = MagicMock(return_value=True)
+    events = []
+
+    def search(query, *args):
+        events.append(("start", query, raise_search_errors.get()))
+        if query == "slow":
+            time.sleep(0.25)
+        events.append(("end", query))
+        return [Document(id=query, content="text")]
+
+    db.search = MagicMock(side_effect=search)
+    knowledge = Knowledge(vector_db=db)
+    options = {
+        "knowledge": {"knowledge": knowledge},
+        "bound_knowledge": {"search": knowledge.asearch},
+        "direct": {"search": db.async_search},
+    }
+    ev = SearchEval(
+        **options[source],
+        cases=[SearchCase(q, q) for q in ("slow", "fast")],
+        timeout=0.08,
+        workers=1,
+        queue_timeout=1,
+    )
+    report = await ev.arun()
+    assert "Timeout" in report.results[0].error
+    assert report.results[1].first_rank == 1
+    assert events == [("start", "slow", True), ("end", "slow"), ("start", "fast", True), ("end", "fast")]
+    await db.async_search("ordinary")
+    assert events[-2] == ("start", "ordinary", False)
+
+
+@pytest.mark.asyncio
+async def test_search_eval_child_task_can_use_pgvector_after_run(mock_engine):
+    import asyncio
+    from types import SimpleNamespace
+
+    from agno.eval import SearchCase, SearchEval
+
+    db = PgVector(table_name="guides", db_engine=mock_engine, embedder=SimpleNamespace(dimensions=2))
+    db.search = MagicMock(return_value=[])
+    finished = asyncio.Event()
+    children = []
+
+    async def later():
+        await finished.wait()
+        return await db.async_search("later")
+
+    async def search(query):
+        children.append(asyncio.create_task(later()))
+        return [{"id": query}]
+
+    report = await SearchEval(search=search, cases=[SearchCase("q", "q")]).arun()
+    finished.set()
+    assert await children[0] == []
+    assert report.results[0].first_rank == 1
+    db.search.assert_called_once()
+
+
+@pytest.mark.parametrize("method", ["vector_search", "keyword_search", "hybrid_search"])
+def test_direct_searches_skip_content_id_on_legacy_tables(method, mock_engine):
+    from types import SimpleNamespace
+
+    db = PgVector(
+        table_name="legacy",
+        db_engine=mock_engine,
+        vector_index=None,
+        embedder=SimpleNamespace(dimensions=2, get_embedding=lambda q: [1.0, 0.0]),
+    )
+    db.Session = MagicMock()
+    session = db.Session.return_value.__enter__.return_value
+    session.execute.return_value.fetchall.return_value = []
+    legacy_columns = [{"name": name} for name in ("id", "name", "meta_data", "content", "embedding", "usage")]
+    with patch("agno.vectordb.pgvector.pgvector.inspect") as inspect:
+        inspect.return_value.get_columns.return_value = legacy_columns
+        getattr(db, method)("returns")
+    assert "content_id" not in str(session.execute.call_args.args[0])

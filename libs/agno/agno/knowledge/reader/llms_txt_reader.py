@@ -16,12 +16,34 @@ from agno.knowledge.chunking.fixed import FixedSizeChunking
 from agno.knowledge.chunking.strategy import ChunkingStrategy, ChunkingStrategyType
 from agno.knowledge.document.base import Document
 from agno.knowledge.reader.base import Reader
+from agno.knowledge.reader.utils.url_validation import (
+    is_host_allowed,
+    make_async_redirect_guard,
+    make_redirect_guard,
+    validate_allowed_hosts,
+)
 from agno.knowledge.types import ContentType
 from agno.utils.http import async_fetch_with_retry, fetch_with_retry
 from agno.utils.log import log_debug, log_error, log_warning
 
 _LINK_PATTERN = re.compile(r"-\s+\[([^\]]+)\]\(([^)]+)\)(?::\s*(.+))?")
+_LIST_MARKER = re.compile(r"^(?:[-*+]|\d+[.)])(?=\s|\[|$)")
+_LEADING_URL = re.compile(r"<?https?://[^\s<>]+>?", re.IGNORECASE)
+_INLINE_LINK = re.compile(r"\[[^\[\]]+\]\([^\s)]+\)")
 _SECTION_PATTERN = re.compile(r"^##\s+(.+)$", re.MULTILINE)
+
+
+def _unresolved_link(line: str) -> bool:
+    """Recognize unsupported entries without treating prose containing links as navigation."""
+    marker = _LIST_MARKER.match(line)
+    if not marker:
+        return line.startswith("[") and "](" in line
+    item = line[marker.end() :].strip().lstrip("*_~")
+    # A list item led by a raw or formatted URL is an unsupported entry even with a trailing description.
+    if not item or item.startswith("[") or _LEADING_URL.match(item.lstrip("`")):
+        return True
+    # A valid link in the description must not hide a broken entry before it.
+    return "](" in _INLINE_LINK.sub(" ", item)
 
 
 @dataclass
@@ -47,6 +69,7 @@ class LLMsTxtReader(Reader):
         timeout: int = 60,
         proxy: Optional[str] = None,
         skip_optional: bool = False,
+        allowed_hosts: Optional[List[str]] = None,
         **kwargs,
     ):
         if chunking_strategy is None:
@@ -57,6 +80,7 @@ class LLMsTxtReader(Reader):
         self.timeout = timeout
         self.proxy = proxy
         self.skip_optional = skip_optional
+        self.allowed_hosts: Optional[List[str]] = validate_allowed_hosts(allowed_hosts)
 
     @classmethod
     def get_supported_chunking_strategies(cls) -> List[ChunkingStrategyType]:
@@ -83,7 +107,7 @@ class LLMsTxtReader(Reader):
             for tag in soup.find_all(["script", "style", "nav", "header", "footer", "aside"]):
                 tag.decompose()
 
-            main = soup.find("main") or soup.find("article") or soup.find(attrs={"role": "main"})
+            main = soup.find("main") or soup.find("article") or soup.find(True, attrs={"role": "main"})
             if main:
                 return main.get_text(separator="\n", strip=True)
 
@@ -140,14 +164,31 @@ class LLMsTxtReader(Reader):
 
         return documents
 
+    def _select_entries_to_fetch(self, entries: List[LLMsTxtEntry]) -> List[LLMsTxtEntry]:
+        """Apply the URL limit to distinct pages, preserving the first entry's metadata."""
+        unique_entries: Dict[str, LLMsTxtEntry] = {}
+        for entry in entries:
+            unique_entries.setdefault(entry.url, entry)
+        if len(unique_entries) > self.max_urls:
+            log_warning(f"Limiting to {self.max_urls} URLs (found {len(unique_entries)} unique URLs)")
+        return list(unique_entries.values())[: self.max_urls]
+
     # Public methods
 
     def parse_llms_txt(self, content: str, base_url: str) -> Tuple[str, List[LLMsTxtEntry]]:
+        overview, entries, _ = self._parse_index(content, base_url)
+        return overview, entries
+
+    def _parse_index(
+        self, content: str, base_url: str, *, line_offset: int = 0
+    ) -> Tuple[str, List[LLMsTxtEntry], List[str]]:
+        """Report unsupported entries by line number only, since raw entries can carry tokens."""
         entries: List[LLMsTxtEntry] = []
+        issues: List[str] = []
         current_section = ""
         overview_lines: List[str] = []
 
-        for line in content.split("\n"):
+        for number, line in enumerate(content.split("\n"), start=1 + line_offset):
             section_match = _SECTION_PATTERN.match(line)
             if section_match:
                 current_section = section_match.group(1).strip()
@@ -156,38 +197,82 @@ class LLMsTxtReader(Reader):
             elif self.skip_optional and current_section.lower() == "optional":
                 pass
             else:
-                link_match = _LINK_PATTERN.match(line.strip())
-                if link_match:
-                    url = link_match.group(2).strip()
-                    if not url.startswith(("http://", "https://")):
-                        url = urljoin(base_url, url)
-                    entries.append(
-                        LLMsTxtEntry(
-                            title=link_match.group(1).strip(),
-                            url=url,
-                            description=(link_match.group(3) or "").strip(),
-                            section=current_section,
-                        )
+                line = line.strip()
+                link_match = _LINK_PATTERN.match(line)
+                if not link_match:
+                    if _unresolved_link(line):
+                        issues.append(f"line {number}: unsupported entry")
+                    continue
+                url = link_match.group(2).strip()
+                if not url or url.startswith("#"):
+                    issues.append(f"line {number}: link without a page URL")
+                    continue
+                if not url.startswith(("http://", "https://")):
+                    url = urljoin(base_url, url)
+                entries.append(
+                    LLMsTxtEntry(
+                        title=link_match.group(1).strip(),
+                        url=url,
+                        description=(link_match.group(3) or "").strip(),
+                        section=current_section,
                     )
+                )
 
         overview = "\n".join(overview_lines).strip()
-        return overview, entries
+        return overview, entries, issues
 
     def fetch_url(self, url: str) -> Optional[str]:
+        if not is_host_allowed(url, self.allowed_hosts):
+            log_debug(f"Host not in allowed_hosts: {url}")
+            return None
         try:
-            response = fetch_with_retry(
-                url, max_retries=1, proxy=self.proxy, timeout=self.timeout, follow_redirects=True
-            )
+            guard = make_redirect_guard(self.allowed_hosts)
+            if guard is None:
+                response = fetch_with_retry(
+                    url,
+                    max_retries=1,
+                    proxy=self.proxy,
+                    timeout=self.timeout,
+                    follow_redirects=True,
+                )
+            else:
+                # Per-redirect host check: follow redirects but validate each hop's
+                # target against the allowlist via the request event hook.
+                client_kwargs: dict = {"timeout": self.timeout, "event_hooks": {"request": [guard]}}
+                if self.proxy:
+                    client_kwargs["proxy"] = self.proxy
+                with httpx.Client(**client_kwargs) as client:
+                    response = client.get(url, follow_redirects=True)
+                response.raise_for_status()
             return self._process_response(response.headers.get("content-type", ""), response.text)
         except Exception as e:
             log_warning(f"Failed to fetch {url}: {e}")
             return None
 
     async def async_fetch_url(self, client: httpx.AsyncClient, url: str) -> Optional[str]:
+        if not is_host_allowed(url, self.allowed_hosts):
+            log_debug(f"Host not in allowed_hosts: {url}")
+            return None
         try:
-            response = await async_fetch_with_retry(
-                url, client=client, max_retries=1, timeout=self.timeout, follow_redirects=True
-            )
+            guard = make_async_redirect_guard(self.allowed_hosts)
+            if guard is None:
+                response = await async_fetch_with_retry(
+                    url,
+                    client=client,
+                    max_retries=1,
+                    timeout=self.timeout,
+                    follow_redirects=True,
+                )
+            else:
+                # Build a local client so we can attach the per-redirect host-check hook
+                # without mutating the caller's client (which may be shared across calls).
+                async with httpx.AsyncClient(
+                    proxy=self.proxy,
+                    timeout=self.timeout,
+                    event_hooks={"request": [guard]},
+                ) as local_client:
+                    response = await local_client.get(url, follow_redirects=True)
+                response.raise_for_status()
             return self._process_response(response.headers.get("content-type", ""), response.text)
         except Exception as e:
             log_warning(f"Failed to fetch {url}: {e}")
@@ -203,9 +288,7 @@ class LLMsTxtReader(Reader):
         overview, entries = self.parse_llms_txt(llms_txt_content, url)
         log_debug(f"Found {len(entries)} linked URLs in llms.txt")
 
-        entries_to_fetch = entries[: self.max_urls]
-        if len(entries) > self.max_urls:
-            log_warning(f"Limiting to {self.max_urls} URLs (found {len(entries)})")
+        entries_to_fetch = self._select_entries_to_fetch(entries)
 
         fetched: Dict[str, str] = {}
         for entry in entries_to_fetch:
@@ -227,9 +310,7 @@ class LLMsTxtReader(Reader):
             overview, entries = self.parse_llms_txt(llms_txt_content, url)
             log_debug(f"Found {len(entries)} linked URLs in llms.txt")
 
-            entries_to_fetch = entries[: self.max_urls]
-            if len(entries) > self.max_urls:
-                log_warning(f"Limiting to {self.max_urls} URLs (found {len(entries)})")
+            entries_to_fetch = self._select_entries_to_fetch(entries)
 
             # httpx AsyncClient limits concurrent connections per host (default 20)
             async def _fetch_entry(entry: LLMsTxtEntry) -> Tuple[str, Optional[str]]:
