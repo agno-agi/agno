@@ -283,6 +283,8 @@ def _html(page: Candidate, text: str) -> FetchedPage:
         return FetchedPage(page.url, error="Page requires sign-in")
     # Syntax highlighters split tokens across spans. Preserve whitespace inside code.
     for block in main.find_all("pre"):
+        for br in block.find_all("br"):
+            br.replace_with("\n")
         block.replace_with("```\n" + block.get_text().rstrip() + "\n```")
     for heading in main.find_all(["h1", "h2", "h3", "h4", "h5", "h6"]):
         heading.replace_with("#" * int(heading.name[1]) + " " + heading.get_text(" ", strip=True))

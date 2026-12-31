@@ -784,3 +784,18 @@ def test_report_url_reuses_original_fetch_and_citation(kb, site, vector_db, suff
     site[url + suffix] = "<main>New instructions</main>"
     assert kb.ingest(url=url, max_pages=1).updated == [url]
     assert vector_db.upserted_documents[-1].meta_data["url"] == url + suffix
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("break_tag", ["<br>", "<br />", "\n"])
+async def test_html_code_block_preserves_breaks_and_adjacent_spans(monkeypatch, break_tag):
+    from agno.knowledge.reader import _website_ingest as website
+
+    html = f"<main><pre><code><span>x</span> = 1{break_tag}print(x)</code></pre></main>"
+
+    async def fetch(url, **kwargs):
+        return url, html.encode()
+
+    monkeypatch.setattr(website, "afetch_public_page", fetch)
+    (page,) = await website._extract([website.Candidate(SITE + "/guide")])
+    assert "x = 1\nprint(x)" in page.content
