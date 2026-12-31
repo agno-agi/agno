@@ -137,7 +137,7 @@ def _fetch(agent: "Agent", session: AgentSession, skip_role: Optional[str]) -> _
         return session.get_messages(
             last_n_runs=last_n_runs,
             limit=limit,
-            skip_roles=[skip_role] if skip_role else None,
+            skip_roles=_conversation.history_skip_roles(skip_role),
             agent_id=agent.id if agent.team_id is not None else None,
         )
 
@@ -2020,13 +2020,16 @@ def get_messages_for_parser_model_stream(
     ]
 
 
-def get_messages_for_output_model(agent: Agent, messages: List[Message]) -> List[Message]:
+def get_messages_for_output_model(agent: Agent, run_messages: RunMessages) -> List[Message]:
     """Get the messages for the output model."""
+    # The run keeps this list, so the output model's answer is the one stored in the session
+    messages = run_messages.messages
 
     if agent.output_model_prompt is not None:
         system_message_exists = False
         for message in messages:
-            if message.role == "system":
+            # Only the agent's own system message is replaced, never a message the caller added
+            if message is run_messages.system_message:
                 system_message_exists = True
                 message.content = agent.output_model_prompt
                 break
@@ -2034,7 +2037,8 @@ def get_messages_for_output_model(agent: Agent, messages: List[Message]) -> List
             messages.insert(0, Message(role="system", content=agent.output_model_prompt))
 
     # Remove the last assistant message from the messages list
-    messages.pop(-1)
+    if messages and messages[-1].role == "assistant":
+        messages.pop(-1)
 
     return messages
 

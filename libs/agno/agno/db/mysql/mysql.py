@@ -15,6 +15,7 @@ from agno.db.mysql.schemas import get_table_schema_definition
 from agno.db.mysql.utils import (
     METRICS_IN_LIST_LIMIT,
     METRICS_STALE_KEYS_LIMIT,
+    _session_data_with_name,
     apply_sorting,
     build_component_metrics_legacy_runs_query,
     build_component_metrics_run,
@@ -1311,11 +1312,10 @@ class MySQLDb(BaseDb):
             runs_table = self._get_table(table_type="runs")
 
             with self.Session() as sess, sess.begin():
-                # MySQL JSON_SET syntax
                 stmt = (
                     update(table)
                     .where(table.c.session_id == session_id)
-                    .values(session_data=func.json_set(table.c.session_data, "$.session_name", session_name))
+                    .values(session_data=_session_data_with_name(table.c.session_data, session_name))
                 )
                 if session_type is not None:
                     stmt = stmt.where(table.c.session_type == session_type.value)

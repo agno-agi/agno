@@ -392,7 +392,7 @@ def parse_response_with_output_model(
     if team.output_model is None:
         return
 
-    messages_for_output_model = _get_messages_for_output_model(team, run_messages.messages)
+    messages_for_output_model = _get_messages_for_output_model(team, run_messages)
     output_model_response: ModelResponse = team.output_model.response(messages=messages_for_output_model)
 
     # Accumulate output model metrics
@@ -434,7 +434,7 @@ def generate_response_with_output_model_stream(
             store_events=team.store_events,
         )
 
-    messages_for_output_model = _get_messages_for_output_model(team, run_messages.messages)
+    messages_for_output_model = _get_messages_for_output_model(team, run_messages)
     model_response = ModelResponse(content="")
 
     for model_response_event in team.output_model.response_stream(
@@ -477,7 +477,7 @@ async def agenerate_response_with_output_model(
     if team.output_model is None:
         return
 
-    messages_for_output_model = _get_messages_for_output_model(team, run_messages.messages)
+    messages_for_output_model = _get_messages_for_output_model(team, run_messages)
     output_model_response: ModelResponse = await team.output_model.aresponse(messages=messages_for_output_model)
 
     # Accumulate output model metrics
@@ -519,7 +519,7 @@ async def agenerate_response_with_output_model_stream(
             store_events=team.store_events,
         )
 
-    messages_for_output_model = _get_messages_for_output_model(team, run_messages.messages)
+    messages_for_output_model = _get_messages_for_output_model(team, run_messages)
     model_response = ModelResponse(content="")
 
     async for model_response_event in team.output_model.aresponse_stream(

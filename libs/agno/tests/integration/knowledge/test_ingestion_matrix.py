@@ -121,7 +121,7 @@ def collection(request, tmp_path):
 
 @pytest.mark.parametrize("provider", ["ollama", "cohere", "mistral", "openai_like", "azure_openai"])
 def test_repeat_sync_ingestion_with_real_clients(provider, endpoint, pages, collection):
-    module = pytest.importorskip("agno.knowledge.embedder." + provider)
+    module = pytest.importorskip("agno.knowledge.embedder." + provider, exc_type=ImportError)
     if provider == "ollama":
         embedder = module.OllamaEmbedder(host=endpoint, dimensions=3)
     elif provider == "cohere":
@@ -274,7 +274,7 @@ async def test_supplied_clients_never_fall_back_to_provider_defaults(
 ):
     from unittest.mock import AsyncMock, Mock
 
-    cls = getattr(pytest.importorskip("agno.knowledge.embedder." + module), provider)
+    cls = getattr(pytest.importorskip("agno.knowledge.embedder." + module, exc_type=ImportError), provider)
     embedder = cls(dimensions=3, async_client=object())
     kb = collection(embedder)
     first, second, third = pages
