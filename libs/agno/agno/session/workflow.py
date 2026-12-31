@@ -287,7 +287,7 @@ class WorkflowSession:
                     if _should_skip_message(message, skip_roles, skip_history_messages):
                         continue
 
-                    if message.role == "system":
+                    if message.role in ["system", "developer"]:
                         # Only add the system message once
                         if system_message is None:
                             system_message = message
@@ -321,7 +321,7 @@ class WorkflowSession:
                     if _should_skip_message(message, skip_roles, skip_history_messages):
                         continue
 
-                    if message.role == "system":
+                    if message.role in ["system", "developer"]:
                         # Only add the system message once
                         if system_message is None:
                             system_message = message
@@ -401,7 +401,7 @@ class WorkflowSession:
                     if _should_skip_message(message, skip_roles, skip_history_messages):
                         continue
 
-                    if message.role == "system":
+                    if message.role in ["system", "developer"]:
                         # Only add the system message once
                         if system_message is None:
                             system_message = message
@@ -433,7 +433,7 @@ class WorkflowSession:
                     if _should_skip_message(message, skip_roles, skip_history_messages):
                         continue
 
-                    if message.role == "system":
+                    if message.role in ["system", "developer"]:
                         # Only add the system message once
                         if system_message is None:
                             system_message = message
