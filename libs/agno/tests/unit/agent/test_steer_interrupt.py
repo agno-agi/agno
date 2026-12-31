@@ -347,6 +347,35 @@ async def test_a_steer_sent_before_the_approval_does_not_stop_the_approved_tool(
     assert manager.get_pending_steers(RUN_ID) == []
 
 
+@pytest.mark.parametrize("component_type", ["agent", "team"])
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.asyncio
+async def test_a_steer_sent_during_a_protected_approved_tool_keeps_the_next_from_starting(
+    component_type: str, stream: bool
+):
+    # The protected tool is let finish. The approved tool after it returns without ever waiting, so it
+    # has to be stopped before it begins: once it runs, what it does is done.
+    signals = _Signals()
+    model = _Model(signals, tools=[("approved_payment", {}), ("approved_next", {})])
+    component = _component(signals, model, component_type)
+    task = await _approve_and_continue(component, stream)
+
+    await asyncio.wait_for(signals.waiting.wait(), 5)
+    steer = await Agent.asteer_run(RUN_ID, STEER, interrupt=True)
+    await asyncio.sleep(0.05)
+    assert not task.done()
+    signals.release.set()
+    run = await asyncio.wait_for(task, 5)
+
+    assert signals.started == ["approved_payment"]
+    results = _tool_results(run)
+    assert results["approved_payment"].content == "payment done"
+    assert INTERRUPTED in results["approved_next"].content
+    assert {t.tool_name: t.interrupted for t in run.tools} == {"approved_payment": None, "approved_next": True}
+    assert run.status == RunStatus.completed and run.content == "answer to the steer"
+    assert [m.id for m in run.messages].count(steer.id) == 1
+
+
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.asyncio
 async def test_an_approved_tool_that_is_not_interruptible_runs_to_its_end(stream: bool):

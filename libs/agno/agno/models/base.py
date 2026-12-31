@@ -2569,8 +2569,12 @@ class Model(ABC):
         the model wrote its calls, say) is stopped as any other, before a call of it starts: a tool
         that must not be stopped halfway is let finish, not begun for a request the person replaced.
         """
+        # Looked for before any call of the batch begins. A steer that waits already, sent during a
+        # batch that ran to its end say, would otherwise reach this batch through its watcher only
+        # once the calls had started, and a call that never waits finishes before it is stopped.
+        steered_ahead = await interrupt.acheck()
         runs_to_its_end = any(getattr(fc.function, "interruptible", True) is False for fc in function_calls)
-        if runs_to_its_end and not await interrupt.acheck():
+        if runs_to_its_end and not steered_ahead:
             with uninterrupted():
                 async for event in self.arun_function_calls(
                     function_calls=function_calls, function_call_results=function_call_results, **kwargs
