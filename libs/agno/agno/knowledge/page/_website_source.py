@@ -225,6 +225,8 @@ class WebsitePageSource(PageSource):
         # Skipping a published page would let the coordinator delete its last good copy.
         optional = page.path not in self.published and page.path != "/index.md" and page.url != self.url
         moved_to = None
+        # A forbidden export or an HTML response allows fallback without proving removal.
+        markdown_unconfirmed = False
         for index, target in enumerate(targets):
             expect_markdown = target in page.markdown_urls
             try:
@@ -243,6 +245,7 @@ class WebsitePageSource(PageSource):
                 raise
             except httpx.HTTPStatusError as exc:
                 if exc.response.status_code == 403 and expect_markdown and page.rendered_url:
+                    markdown_unconfirmed = True
                     continue
                 if exc.response.status_code not in (404, 410) or (target == targets[-1] and not moved_to):
                     raise
@@ -250,6 +253,7 @@ class WebsitePageSource(PageSource):
             text = raw.decode()
             # A missing Markdown export can return an HTML shell with status 200.
             if expect_markdown and (mime in ("text/html", "application/xhtml+xml") or site._looks_like_html(text)):
+                markdown_unconfirmed = True
                 if optional and target == targets[-1] and "<form" in text.lower():
                     if site._markdown_has_sign_in_form(text):
                         raise PageMoved("sign-in required")
@@ -258,7 +262,9 @@ class WebsitePageSource(PageSource):
         else:
             if moved_to:
                 previous = self.published.get(page.path)
-                if previous:
+                if previous and markdown_unconfirmed:
+                    self.retained_paths.add(page.path)
+                elif previous:
                     self._verify_removal(previous, checked=targets)
                 if page.path not in self.retained_paths:
                     self.replacement_paths.add(self._destinations[moved_to])
