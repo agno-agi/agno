@@ -811,6 +811,10 @@ class OpenAIResponses(Model):
                 )
                 replayed_reasoning = True
 
+            # An empty system or developer message is left out: the API rejects one without content
+            if message.role in ["system", "developer"] and not (message.content or message.images or message.files):
+                continue
+
             if message.role in ["user", "system", "developer"]:
                 message_dict: Dict[str, Any] = {
                     # A role_map set by the caller may not name every role

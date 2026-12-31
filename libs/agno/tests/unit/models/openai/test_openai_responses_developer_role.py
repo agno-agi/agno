@@ -134,3 +134,11 @@ def test_role_map_that_names_only_some_roles_formats_commentary_sent_with_tool_c
     )
 
     assert formatted[1] == {"role": "assistant", "content": "Looking it up.", "phase": "commentary"}
+
+
+def test_developer_message_without_content_is_left_out():
+    model = OpenAIResponses(id="gpt-5.6-luna", store=False)
+
+    formatted = model._format_messages([Message(role="developer"), Message(role="user", content="Hello")])
+
+    assert formatted == [{"role": "user", "content": "Hello"}]
