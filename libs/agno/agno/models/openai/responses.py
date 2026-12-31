@@ -146,7 +146,7 @@ class OpenAIResponses(Model):
         # JSON mode needs the word "json" in the input, and it is the system message that carries it.
         if isinstance(response_format, dict) and response_format.get("type") == "json_object":
             return None
-        return messages[0] if len(messages) > 1 and messages[0].role == "system" else None
+        return messages[0] if len(messages) > 1 and messages[0].role in ("system", "developer") else None
 
     def _chained_instructions(
         self,

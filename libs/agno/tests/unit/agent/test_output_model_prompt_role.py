@@ -70,7 +70,6 @@ async def test_output_model_gets_the_prompt_in_place_of_the_instructions(kind, s
     else:
         await runner.arun("Hello")
 
-    assert output_requests[0]["input"] == [
-        {"role": "developer", "content": "Rewrite in French"},
-        {"role": "user", "content": "Hello"},
-    ]
+    # The model chains responses, so the leading message is sent as the request's instructions
+    assert output_requests[0]["instructions"] == "Rewrite in French"
+    assert output_requests[0]["input"] == [{"role": "user", "content": "Hello"}]

@@ -47,15 +47,8 @@ def response_client():
     return requests, httpx.MockTransport(handle)
 
 
-@pytest.mark.parametrize("mode", ["sync", "async", "sync_stream", "async_stream"])
-async def test_developer_message_reaches_the_request(response_client, mode):
+async def _request(response_client, mode, messages):
     requests, transport = response_client
-    messages = [
-        Message(role="developer", content="Reply in one word."),
-        Message(role="system", content="Use British spelling."),
-        Message(role="user", content="Hello"),
-    ]
-
     with OpenAI(api_key="test", http_client=httpx.Client(transport=transport)) as client:
         async with AsyncOpenAI(api_key="test", http_client=httpx.AsyncClient(transport=transport)) as async_client:
             model = OpenAIResponses(id="gpt-5.6-luna", client=client, async_client=async_client)
@@ -68,12 +61,37 @@ async def test_developer_message_reaches_the_request(response_client, mode):
                 list(model.invoke_stream(messages, assistant))
             else:
                 [chunk async for chunk in model.ainvoke_stream(messages, assistant)]
+    return requests[0]
 
-    assert requests[0]["input"] == [
+
+@pytest.mark.parametrize("mode", ["sync", "async", "sync_stream", "async_stream"])
+async def test_developer_message_reaches_the_request(response_client, mode):
+    messages = [
+        Message(role="system", content="Use British spelling."),
+        Message(role="developer", content="Reply in one word."),
+        Message(role="user", content="Hello"),
+    ]
+
+    request = await _request(response_client, mode, messages)
+
+    assert request["instructions"] == "Use British spelling."
+    assert request["input"] == [
         {"role": "developer", "content": "Reply in one word."},
-        {"role": "developer", "content": "Use British spelling."},
         {"role": "user", "content": "Hello"},
     ]
+
+
+@pytest.mark.parametrize("mode", ["sync", "async", "sync_stream", "async_stream"])
+async def test_leading_developer_message_is_sent_as_instructions_when_chaining(response_client, mode):
+    messages = [
+        Message(role="developer", content="Reply in one word."),
+        Message(role="user", content="Hello"),
+    ]
+
+    request = await _request(response_client, mode, messages)
+
+    assert request["instructions"] == "Reply in one word."
+    assert request["input"] == [{"role": "user", "content": "Hello"}]
 
 
 def test_developer_message_is_sent_with_a_role_map_that_does_not_name_it():
@@ -81,10 +99,15 @@ def test_developer_message_is_sent_with_a_role_map_that_does_not_name_it():
     model = OpenAIResponses(id="gpt-5.6-luna", role_map=role_map)
 
     formatted = model._format_messages(
-        [Message(role="developer", content="Reply in one word."), Message(role="system", content="Be brief.")]
+        [
+            Message(role="user", content="Hello"),
+            Message(role="developer", content="Reply in one word."),
+            Message(role="system", content="Be brief."),
+        ]
     )
 
     assert formatted == [
+        {"role": "user", "content": "Hello"},
         {"role": "developer", "content": "Reply in one word."},
         {"role": "system", "content": "Be brief."},
     ]
@@ -95,16 +118,16 @@ def test_role_map_that_names_only_some_roles_formats_every_message():
 
     formatted = model._format_messages(
         [
-            Message(role="system", content="Be brief."),
             Message(role="user", content="Hello"),
+            Message(role="system", content="Be brief."),
             Message(role="assistant", content="Hi"),
             Message(role="user", content="Again"),
         ]
     )
 
     assert formatted == [
-        {"role": "developer", "content": "Be brief."},
         {"role": "user", "content": "Hello"},
+        {"role": "developer", "content": "Be brief."},
         {"role": "assistant", "content": "Hi"},
         {"role": "user", "content": "Again"},
     ]
