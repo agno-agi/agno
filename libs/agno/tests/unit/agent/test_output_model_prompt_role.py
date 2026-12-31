@@ -41,6 +41,7 @@ def _model(requests):
     transport = _transport(requests)
     return OpenAIResponses(
         id="gpt-5.6-luna",
+        store=False,
         client=OpenAI(api_key="test", http_client=httpx.Client(transport=transport)),
         async_client=AsyncOpenAI(api_key="test", http_client=httpx.AsyncClient(transport=transport)),
     )
@@ -70,6 +71,7 @@ async def test_output_model_gets_the_prompt_in_place_of_the_instructions(kind, s
     else:
         await runner.arun("Hello")
 
-    # The model chains responses, so the leading message is sent as the request's instructions
-    assert output_requests[0]["instructions"] == "Rewrite in French"
-    assert output_requests[0]["input"] == [{"role": "user", "content": "Hello"}]
+    assert output_requests[0]["input"] == [
+        {"role": "developer", "content": "Rewrite in French"},
+        {"role": "user", "content": "Hello"},
+    ]
