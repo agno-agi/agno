@@ -335,7 +335,7 @@ def test_declarations_bootstrap_and_restart(tmp_path, mode, enabled):
 def test_unavailable_bootstrap_has_no_partial_goal(tmp_path):
     db = SqliteDb(db_file=str(tmp_path / "missing.db"))
     os = AgentOS(db=db, company=CompanyConfig(), telemetry=False)
-    with pytest.raises(ValueError, match="configure CompanyConfig"):
+    with pytest.raises(ValueError, match="configure Goals"):
         rehydrate_goal(db, Goal(name="Docs", routines=[declaration()]), os.registry, agent_os=os)
     assert db.get_goals()[1] == 0
     db.close()

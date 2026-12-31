@@ -7,7 +7,13 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, get_args
 
 from agno.company.declarations import Routine, RoutineSkill
-from agno.company.execution import _call, _ExecutorAuthorization, _registered_component, _validate_executor_tools
+from agno.company.execution import (
+    _call,
+    _ExecutorAuthorization,
+    _registered_component,
+    _unserved_executor_reason,
+    _validate_executor_tools,
+)
 from agno.company.intake import _object, _reports_findings, intake_report, legacy_read_skip, scans_sources
 from agno.company.scheduler import CompanyScheduleExecutor
 from agno.db.schemas.scheduler import COMPANY_AUTOMATION_SCHEDULE_ID, RUN_ENDPOINT_RE
@@ -410,7 +416,7 @@ def _routine_executor_endpoint(executor_type: str, executor_id: str, registry: A
         component = getattr(agent_os, "_mini_agent", None)
         if component is None:
             reason = getattr(agent_os, "_mini_agent_unavailable_reason", None)
-            raise ValueError(reason or "Mini Agent unavailable: configure CompanyConfig on the owning AgentOS")
+            raise ValueError(reason or "Mini Agent unavailable: configure Goals on the owning AgentOS")
     elif executor_id in RESERVED_MANAGER_IDS:
         # Super Agent and Platform Builder can edit the platform; Routines run unattended on untrusted Sources.
         raise ValueError(
@@ -420,6 +426,9 @@ def _routine_executor_endpoint(executor_type: str, executor_id: str, registry: A
         component = _registered_component(registry, executor_type, executor_id)
         if component is None:
             raise ValueError("Routine executor is missing from the registry")
+        reason = _unserved_executor_reason(agent_os, executor_type, executor_id)
+        if reason:
+            raise ValueError(reason)
     _validate_executor_tools(component)
     endpoint = f"/{executor_type}s/{executor_id}/runs"
     if RUN_ENDPOINT_RE.fullmatch(endpoint) is None:
@@ -513,12 +522,12 @@ def _may_suggest(registry: Any, policy: Any, suggested: Any) -> bool:
         return False
 
 
-def _policy_executors(registry: Any, policy: Any) -> List[str]:
+def _policy_executors(registry: Any, policy: Any, *, agent_os: Any = None) -> List[str]:
     """The run endpoints of a policy's default and listed executors, after the executor checks."""
     endpoints = []
     for executor_id in dict.fromkeys([policy.default_executor, *(policy.executors or [])]):
         kind = _executor_kind(registry, executor_id)
-        _automatic_executor(registry, kind, executor_id)
+        _automatic_executor(registry, kind, executor_id, agent_os=agent_os)
         endpoints.append(f"/{kind}s/{executor_id}/runs")
     return endpoints
 
@@ -539,7 +548,7 @@ def _declared_schedule_fields(
     if routine.auto_accept:
         policy = routine.auto_accept
         _require_sent_executor_type(registry, policy)
-        _policy_executors(registry, policy)
+        _policy_executors(registry, policy, agent_os=agent_os)
         if agent_os is not None and any(name not in _acceptance_checks(agent_os) for name in policy.required_checks):
             raise ValueError("Unknown automatic acceptance check")
         fields["payload"]["metadata"]["auto_accept"] = policy.model_dump()
@@ -600,7 +609,7 @@ async def _authorize_auto_accept(request, policy, agent_os=None):
             parsed = AutoAccept.model_validate(policy)
             if parsed.limits is not None and parsed.limits.expires_at <= int(time.time()):
                 raise ValueError("Automatic acceptance expiry must be in the future")
-            endpoints = _policy_executors(getattr(agent_os, "registry", None), parsed)
+            endpoints = _policy_executors(getattr(agent_os, "registry", None), parsed, agent_os=agent_os)
             if agent_os is not None:
                 if any(name not in _acceptance_checks(agent_os) for name in parsed.required_checks):
                     raise ValueError("Unknown automatic acceptance check")
@@ -934,10 +943,10 @@ async def _executor_registered(task, manager):
     return True
 
 
-def _automatic_executor(registry, executor_type, executor_id):
+def _automatic_executor(registry, executor_type, executor_id, *, agent_os=None):
     from agno.company.execution import _executor
 
-    component = _executor(registry, executor_type, executor_id)
+    component = _executor(registry, executor_type, executor_id, agent_os=agent_os)
     if getattr(component, "db", None) is None:
         raise ValueError("Automatic Task executor requires a database for durable runs")
     return component
@@ -969,7 +978,7 @@ def _check_automation_deadline():
         raise TimeoutError("Company automation tick exhausted its claim budget")
 
 
-async def _ensure_automation_schedule(db, *, enabled=True, cron_expr=_AUTOMATION_CRON):
+async def _ensure_automation_schedule(db, *, enabled=True, cron_expr=_AUTOMATION_CRON, preserve_cron=False):
     """Reconcile the runtime-owned schedule with the deployment configuration."""
     import time
 
@@ -1006,7 +1015,9 @@ async def _ensure_automation_schedule(db, *, enabled=True, cron_expr=_AUTOMATION
         or existing["method"] != "GET"
     ):
         raise ValueError("Company automation schedule identity is already in use")
-    if existing["cron_expr"] != cron_expr:
+    # Keep the configured cadence across implicit startup and temporary removal.
+    # Only a framework pause carries company_off. An operator pause stays in effect.
+    if enabled and not preserve_cron and existing["cron_expr"] != cron_expr:
         next_run_at = next_run_for(cron_expr, existing.get("timezone") or "UTC")
         existing = await _call(
             db, "update_schedule", _AUTOMATION_SCHEDULE_ID, cron_expr=cron_expr, next_run_at=next_run_at
@@ -1202,6 +1213,10 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
                     payload.get(AUTHORIZATION_KEY) or {}
                 ).get("routine_binding", {}).get("account"):
                     raise PermissionError(f"Routine {schedule.name!r} has no authorized service account binding")
+            if schedule.managed_by == "company":
+                reason = _unserved_executor_reason(self.agent_os, schedule.target_type, schedule.target_id)
+                if reason:
+                    raise ValueError(reason)
             return await super()._call_endpoint(schedule)
         if schedule.managed_by != "company" or schedule.endpoint != "/company/attention" or schedule.method != "GET":
             raise ValueError("Company automation schedule was repointed")
@@ -1439,7 +1454,7 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
             ):
                 raise _AutomationSkip("Proposal is outside the authorized Sources")
         try:
-            _automatic_executor(os.registry, *executor)
+            _automatic_executor(os.registry, *executor, agent_os=os)
         except ValueError as exc:
             if chosen_by != "proposal":
                 raise
@@ -1653,7 +1668,7 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
             raise PermissionError("Task acceptance has no saved caller authority")
         if task.get("executor_type") == "engineering":
             raise _AutomationSkip("Engineering executors cannot be started yet")
-        _executor(os.registry, task.get("executor_type"), task.get("executor_id"))
+        _executor(os.registry, task.get("executor_type"), task.get("executor_id"), agent_os=os)
         scheduler = getattr(os, "_scheduler_account", None)
         if scheduler:
             family = task["executor_type"] + "s"

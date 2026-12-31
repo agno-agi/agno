@@ -64,6 +64,51 @@ async def test_scheduler_true_provisions_a_revocable_role_for_dispatch(tmp_path)
 
 
 @pytest.mark.asyncio
+async def test_default_scheduler_role_runs_an_eval_suite_schedule(tmp_path):
+    from agno.eval import Case, EvalSuite
+    from agno.scorer import CodeScorer
+
+    db = SqliteDb(db_file=str(tmp_path / "suites.db"))
+    runner = Role("runner", scopes=["agents:read", "agents:run", "evals:read", "evals:write", "schedules:write"])
+    authz = Authorization(roles=[runner], verification_keys=[SECRET], algorithm="HS256")
+    owner = "operator@example.com"
+    authz.assign(owner, "runner")
+    agent = Agent(id="research", model=_FixtureModel())
+    os = AgentOS(
+        id=OS_ID,
+        agents=[agent],
+        evals=[
+            EvalSuite(
+                id="smoke",
+                name="smoke",
+                cases=(Case(name="tick", input="tick", agent=agent, scorer=CodeScorer(lambda run, expected: True)),),
+            )
+        ],
+        db=db,
+        authorization=authz,
+        scheduler=True,
+        scheduler_base_url="http://test",
+        telemetry=False,
+    )
+    app = os.get_app()
+    async with (
+        app.router.lifespan_context(app),
+        AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client,
+    ):
+        created = await client.post(
+            "/schedules",
+            headers=_auth(owner),
+            json={"name": "smoke", "cron": "0 0 1 1 *", "endpoint": "/eval-suites/smoke/runs"},
+        )
+        assert created.status_code == 201, created.text
+        executor = app.state.scheduler_executor
+        executor._client = client
+        executor.poll_interval = 0.05
+        run = await executor.execute(db.get_schedule(created.json()["id"]), db, release_schedule=False)
+        assert (run["status"], run["user_id"]) == ("success", owner), run
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("kind,component_id", [("agent", "research"), ("team", "support"), ("workflow", "report")])
 @pytest.mark.parametrize("user_isolation", [False, True])
 async def test_routine_polls_only_its_service_accounts_runs(tmp_path, kind, component_id, user_isolation):

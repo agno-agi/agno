@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any, List, Optional, Tuple, Union
 if TYPE_CHECKING:
     from agno.compaction import Compaction
     from agno.fs import FileSystem
+    from agno.models.decision import DecisionModel
     from agno.offload import ResultStore
 
 from agno.registry._reserved import MANAGER_TEAM_ID
@@ -74,8 +75,8 @@ class OSManager:
     and delegated work. Ordinary agents retain their existing tool permissions.
     Direct Python calls and bound interfaces are trusted application entry points.
 
-    With Company on, Super Agent reads and writes the company file tree: the wiki, each Goal's
-    pages and each Task's files, which are stored in the Company database.
+    AgentOS enables Goals by default on supported databases. Super Agent can use the shared
+    wiki, Goal pages and Task files. Pass goals=False to AgentOS to disable these capabilities.
 
     Args:
         name: The manager team's display name.
@@ -125,6 +126,10 @@ class OSManager:
         proactive: Post the company's waiting decisions in a Slack channel without being asked. Off by
             default. True posts to the channel in AGENTOS_PROACTIVE_CHANNEL; pass a Proactive to
             name the channel or the schedule. A model runs only when an item is new.
+        decision_model: A decision model asked, before Super Agent runs, whether an untagged reply
+            in a Slack thread it follows needs an answer. Super Agent runs as usual, and can still stay
+            silent itself, unless the model is confident no reply is needed, and whenever the model
+            fails, times out or refuses. Used with Slack(reply_to_thread_after_mention=True).
     """
 
     name: str = MANAGER_TEAM_NAME
@@ -144,6 +149,7 @@ class OSManager:
     member_tool_call_limit: Optional[int] = 96
     report_finished_work: bool = True
     proactive: Union[bool, Proactive, None] = False
+    decision_model: Optional["DecisionModel"] = None
 
     def __post_init__(self) -> None:
         if not self.name or not self.name.strip():
@@ -161,6 +167,12 @@ class OSManager:
             self.proactive = None
         elif not isinstance(self.proactive, Proactive):
             raise TypeError("OSManager.proactive must be True, False or a Proactive")
+
+        if self.decision_model is not None:
+            from agno.models.decision import DecisionModel
+
+            if not isinstance(self.decision_model, DecisionModel):
+                raise TypeError("OSManager.decision_model must be a DecisionModel")
 
         for name in ("tool_call_limit", "member_tool_call_limit"):
             value = getattr(self, name)

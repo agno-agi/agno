@@ -232,7 +232,10 @@ def test_start_does_not_end_the_coordinator_turn(tmp_path):
     assert not start_tool.stop_after_tool_call and not start_tool.show_result
     assert not functions["add_company_task"].stop_after_tool_call
 
-    without_company = AgentOS(db=db, manager=OSManager(model=model, access_docs=False), telemetry=False)
+    default = AgentOS(db=db, manager=OSManager(model=model, access_docs=False), telemetry=False)
+    assert any(isinstance(tool, CompanyTaskTools) for tool in default.manager.tools)
+
+    without_company = AgentOS(db=db, manager=OSManager(model=model, access_docs=False), goals=False, telemetry=False)
     assert not any(isinstance(tool, CompanyTaskTools) for tool in without_company.manager.tools)
 
 

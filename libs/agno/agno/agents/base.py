@@ -474,12 +474,17 @@ class BaseExternalAgent:
 
     @classmethod
     def from_dict(
-        cls, data: Dict[str, Any], registry: Optional["Registry"] = None, strict: bool = False
+        cls,
+        data: Dict[str, Any],
+        registry: Optional["Registry"] = None,
+        strict: bool = False,
+        *,
+        db: Optional["BaseDb"] = None,
     ) -> "BaseExternalAgent":
         """Rebuild an adapter from a stored config; on the base class the config's sdk picks the adapter."""
         from agno.agents import _storage
 
-        return _storage.from_dict(cls, data=data, registry=registry, strict=strict)
+        return _storage.from_dict(cls, data=data, registry=registry, strict=strict, db=db)
 
     def save(
         self,

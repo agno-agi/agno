@@ -18,6 +18,7 @@ from agno.run import RunContext
 from agno.run.authorization import AUTHORIZATION_KEY, RunAuthorization
 from agno.tools.company import CompanyTools
 from tests.integration.db.test_company_playbook_parity import db as company_db
+from tests.unit.os.test_company_one_filesystem import postgres_url as postgres_url
 
 db = company_db
 
@@ -407,3 +408,139 @@ async def test_automatic_dispatch_context_overrides_human_grants(db, use_async):
             await invoke(tools, "create_company_goal", use_async, name="Denied", _agno_run_context=context())
     finally:
         _automatic_task.reset(token)
+
+
+@pytest.fixture(params=["sqlite", "postgres"])
+def manager_db(request, tmp_path):
+    # The shared file table lives in fs, outside the per-test schema of the other fixtures.
+    if request.param == "postgres":
+        from agno.db.postgres import PostgresDb
+
+        database = PostgresDb(db_url=request.getfixturevalue("postgres_url"))
+    else:
+        from agno.db.sqlite import SqliteDb
+
+        database = SqliteDb(db_file=str(tmp_path / "manager.db"))
+    yield database
+    database.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_async", [False, True])
+async def test_manager_creates_and_recalls_goal_after_restart(manager_db, use_async):
+    from fastapi.testclient import TestClient
+
+    from agno.os import OSManager
+    from tests.unit.os.test_mini_agent_tasks import ScriptedModel
+
+    def build(tool, arguments):
+        model = ScriptedModel([(tool, arguments)])
+        return AgentOS(db=manager_db, manager=OSManager(model=model, access_docs=False), telemetry=False)
+
+    async def chat(agent_os, message, session):
+        if use_async:
+            return await agent_os.manager.arun(message, session_id=session, user_id="ana")
+        return await asyncio.to_thread(agent_os.manager.run, message, session_id=session, user_id="ana")
+
+    first = build("create_company_goal", {"name": "Improve docs"})
+    with TestClient(first.get_app()) as client:
+        result = await chat(first, "Create a Goal to improve docs", "create")
+        assert "Improve docs" in result.content
+        (goal,) = client.get("/company/goals").json()["data"]
+        assert goal["name"] == "Improve docs"
+    restarted = build("list_company_goals", {})
+    with TestClient(restarted.get_app()) as client:
+        recalled = await chat(restarted, "List my Goals", "recall")
+        assert goal["id"] in recalled.content
+        assert [row["id"] for row in client.get("/company/goals").json()["data"]] == [goal["id"]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_async", [False, True])
+async def test_manager_file_survives_restart_without_server_lifespan(manager_db, use_async):
+    from agno.company.files import CompanyFiles
+    from agno.os import OSManager
+    from tests.unit.os.test_mini_agent_tasks import ScriptedModel
+
+    model = ScriptedModel([("create_company_goal", {"name": "Docs"})])
+    manager = OSManager(model=model, access_docs=False)
+    first = AgentOS(db=manager_db, manager=manager, telemetry=False)
+
+    async def chat(message, session):
+        if use_async:
+            return await first.manager.arun(message, session_id=session, user_id="ana")
+        return await asyncio.to_thread(first.manager.run, message, session_id=session, user_id="ana")
+
+    await chat("Create a Goal", "create")
+    (goal,) = manager_db.get_goals()[0]
+    assert manager_db.get_company() is None
+    path = f"goals/{goal['id']}/status.md"
+    model.script = [("write_company_file", {"path": path, "content": "Reviewed", "expected_version": 0})]
+    await chat("Write the status", "write")
+    assert manager_db.get_company() is not None
+
+    # A new handle must recognize the files without relying on the original Python objects.
+    reopened = type(manager_db)(db_url=manager_db.db_engine.url.render_as_string(hide_password=False))
+    try:
+        restarted = AgentOS(db=reopened, manager=manager, telemetry=False)
+        assert restarted.goals is not None
+        assert CompanyFiles(reopened).read(path)["content"] == "Reviewed"
+    finally:
+        reopened.close()
+
+
+@pytest.mark.asyncio
+async def test_implicit_goals_preserve_existing_resources_across_sql_adapters(db):
+    from agno.company.execution import _call
+    from agno.db.schemas.scheduler import PROACTIVE_SCHEDULE_ID, Schedule
+
+    details = await _call(db, "initialize_company", "Acme", "Books")
+    assert await _call(db, "initialize_company", update_existing=False) == details
+    routine = Schedule(
+        id="review",
+        name="Review",
+        managed_by="company",
+        cron="0 9 * * 1",
+        endpoint="/agents/reader/runs",
+        next_run_at=1,
+    )
+    ordinary = Schedule(id="health", name="Health", cron="0 9 * * 1", endpoint="/health", next_run_at=2)
+    await _call(db, "create_schedule", routine.to_dict())
+    await _call(db, "create_schedule", ordinary.to_dict())
+    proactive = Schedule(
+        id=PROACTIVE_SCHEDULE_ID, name="Proactive", cron="0 9 * * 1", endpoint="/teams/superagent/runs", next_run_at=1
+    )
+    await _call(db, "create_schedule", proactive.to_dict())
+    excluded = dict(exclude_managed_by="company", exclude_schedule_id=PROACTIVE_SCHEDULE_ID)
+    claimed = await _call(db, "claim_due_schedule", "disabled", **excluded)
+    assert claimed["id"] == ordinary.id
+    assert await _call(db, "claim_due_schedule", "disabled", **excluded) is None
+    claimed_ids = {(await _call(db, "claim_due_schedule", "enabled"))["id"] for _ in range(2)}
+    assert claimed_ids == {routine.id, PROACTIVE_SCHEDULE_ID}
+
+
+@pytest.mark.asyncio
+async def test_claim_skips_only_company_routines_with_unserved_endpoints(db):
+    from agno.company.execution import _call
+    from agno.db.schemas.scheduler import Schedule
+
+    endpoint = "/agents/writer/runs"
+
+    def schedule(name, due, route, owner="company"):
+        return Schedule(
+            id=name, name=name, managed_by=owner, cron="0 9 * * 1", endpoint=route, next_run_at=due
+        ).to_dict()
+
+    await _call(db, "create_schedule", schedule("private", 1, endpoint))
+    await _call(db, "create_schedule", schedule("ordinary", 2, endpoint, None))
+    await _call(db, "create_schedule", schedule("served", 3, "/teams/writer/runs"))
+
+    async def claim():
+        return await _call(
+            db, "claim_due_schedule", "limited", allowed_endpoints_by_owner={"company": ["/teams/writer/runs"]}
+        )
+
+    assert (await claim())["id"] == "ordinary"
+    assert (await claim())["id"] == "served"
+    assert await claim() is None
+    assert (await _call(db, "claim_due_schedule", "serving"))["id"] == "private"

@@ -27,12 +27,14 @@ from agno.os.interfaces.slack.executor import aclose_runs
 from agno.os.interfaces.slack.handlers import (
     handle_app_home_opened,
     handle_assistant_thread_started,
+    handle_dismiss,
     handle_message,
     handle_session_stopped,
     handle_view_choice,
 )
 from agno.os.interfaces.slack.ids import (
     ACTION_CHECK_STATUS,
+    ACTION_DISMISS,
     ACTION_ROW_APPROVE,
     ACTION_ROW_REJECT,
     ACTION_SUBMIT,
@@ -130,6 +132,7 @@ def _build_bolt_app(ctx: SlackContext) -> AsyncApp:
     app.action(ACTION_ROW_REJECT)(_listener(hitl.handle_row_reject))
     app.action(ACTION_CHECK_STATUS)(_listener(hitl.handle_check_status))
     app.action(ACTION_SUBMIT)(_listener(hitl.handle_submit))
+    app.action(ACTION_DISMISS)(_listener(handle_dismiss))
     app.action(re.compile(rf"^{ACTION_VIEW_CHOICE_PREFIX}[0-{VIEW_CHOICE_LIMIT - 1}]$"))(_listener(handle_view_choice))
 
     return app

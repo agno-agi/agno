@@ -163,7 +163,7 @@ class _Scene:
         @tool
         def first() -> str:
             """The batch that is running when the steer arrives."""
-            # Every fallback model that gets this far runs the batch. The steer is sent once.
+            # A model that takes over from one that failed may run the batch again. The steer is sent once.
             if not (failing_fallback and self.steers):
                 self.steers.append(Agent.steer_run(RUN_ID, STEER))
             return "first done"
@@ -209,7 +209,8 @@ class _Scene:
 
     def assert_steered(self) -> None:
         # The call after the first batch sees the steer as a user message, right after the tool result.
-        assert self.model.calls[1][-2:] == [("tool", "first done"), ("user", STEER)]
+        after_batch = next(call for call in self.model.calls if ("tool", "first done") in call)
+        assert after_batch[-2:] == [("tool", "first done"), ("user", STEER)]
         stored = self.stored()
         assert stored.status == RunStatus.completed
         assert [m.id for m in stored.messages].count(self.steer.id) == 1
@@ -277,20 +278,38 @@ async def test_a_fallback_model_takes_the_steer_in(component_type: str, checkpoi
 async def test_a_steer_outlives_the_fallback_model_that_took_it_in(
     component_type: str, checkpoint: Optional[str], mode: str
 ):
-    # The first fallback takes the steer in after its batch and then fails: its messages are dropped.
-    # The next fallback starts over, and has to find the steer again.
+    # The first fallback takes the steer in after its batch and then fails. The next fallback continues
+    # from the turns it completed: it reads the steer where it was taken in, and does not run the batch again.
     scene = _Scene(component_type, checkpoint, on_fallback=True, failing_fallback=True)
 
     await _run_in(scene, mode)
 
     scene.assert_steered()
+    assert [m.content for m in scene.stored().messages if m.role == "tool"] == ["first done", "second done"]
+
+
+@pytest.mark.parametrize("component_type", ["agent", "team"])
+@pytest.mark.parametrize("mode", ["run", "arun", "stream", "astream"])
+@pytest.mark.asyncio
+async def test_a_steer_a_fallback_model_took_in_is_acknowledged_when_the_run_pauses(
+    component_type: str, mode: str, manager
+):
+    # A paused run keeps the steers it has not taken in. The one its fallback model took in is not among them.
+    scene = _Scene(component_type, plan=[[("first", {})], [("send_email", {})]], on_fallback=True)
+
+    await _run_in(scene, mode)
+
+    stored = scene.stored()
+    assert stored.status == RunStatus.paused
+    assert [m.id for m in stored.messages].count(scene.steer.id) == 1
+    assert manager.get_pending_steers(RUN_ID) == []
 
 
 @pytest.mark.parametrize("component_type", ["agent", "team"])
 @pytest.mark.parametrize("is_async", [False, True])
 @pytest.mark.asyncio
-async def test_a_steer_two_fallback_models_took_in_is_reported_once(component_type: str, is_async: bool):
-    # The first fallback takes the steer in and fails; the second takes the same steer in again.
+async def test_a_steer_a_failed_fallback_model_took_in_is_reported_once(component_type: str, is_async: bool):
+    # The first fallback takes the steer in and fails; the second finds it in the messages, still unacknowledged.
     scene = _Scene(component_type, on_fallback=True, failing_fallback=True)
     kwargs: Dict[str, Any] = dict(run_id=RUN_ID, session_id=SESSION_ID, stream=True, stream_events=True)
 

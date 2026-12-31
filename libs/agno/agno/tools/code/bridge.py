@@ -42,7 +42,7 @@ from agno.run import RunContext
 from agno.tools.code.kernel import KernelSession
 from agno.tools.code.naming import derive_handle_name, safe_param_name
 from agno.tools.function import Function, FunctionCall, ToolResult
-from agno.tools.toolkit import Toolkit
+from agno.tools.toolkit import Toolkit, _is_connectable
 from agno.utils.log import log_debug, log_warning
 
 # How long a synchronous close waits for an async close() running on another
@@ -314,20 +314,6 @@ def _pause_refusal(function: Function) -> Optional[str]:
             "Ask for it as a regular tool call instead."
         )
     return None
-
-
-def _is_connectable(tool: Any) -> bool:
-    """Whether this bridge owns the toolkit's connection lifecycle.
-
-    MCPTools is recognised by class name across the MRO, the way agno
-    recognises it everywhere else: it never sets ``_requires_connect``, and
-    importing it here would pull the mcp package into every import of CodeMode.
-    """
-    if not hasattr(tool, "connect"):
-        return False
-    if getattr(tool, "requires_connect", False):
-        return True
-    return hasattr(type(tool), "__mro__") and any(cls.__name__ == "MCPTools" for cls in type(tool).__mro__)
 
 
 class ToolBridge:

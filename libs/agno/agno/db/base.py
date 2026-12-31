@@ -1099,6 +1099,8 @@ class BaseDb(ABC):
         eval_type: Optional[List[EvalType]] = None,
         deserialize: Optional[bool] = True,
         user_id: Optional[str] = None,
+        status: Optional[str] = None,
+        suite_id: Optional[str] = None,
     ) -> Union[List[EvalRunRecord], Tuple[List[Dict[str, Any]], int]]:
         raise NotImplementedError
 
@@ -1109,6 +1111,9 @@ class BaseDb(ABC):
         raise NotImplementedError
 
     def update_eval_run_user_id(self, eval_run_id: str, user_id: str) -> None:
+        raise NotImplementedError
+
+    def update_eval_run_data(self, eval_run_id: str, eval_data: Dict[str, Any]) -> None:
         raise NotImplementedError
 
     # --- Traces ---
@@ -2106,8 +2111,10 @@ class BaseDb(ABC):
         """Read the singleton company in this database scope."""
         raise NotImplementedError("Company details not supported by the configured database")
 
-    def initialize_company(self, name: str = "Company", description: Optional[str] = None) -> Dict[str, Any]:
-        """Seed or refresh unedited company details, retaining human edits."""
+    def initialize_company(
+        self, name: str = "Company", description: Optional[str] = None, *, update_existing: bool = True
+    ) -> Dict[str, Any]:
+        """Seed company details. Only refresh unedited rows when update_existing is set."""
         raise NotImplementedError("Company details not supported by the configured database")
 
     def update_company(self, expected_updated_at: int, **fields: Any) -> Optional[Dict[str, Any]]:
@@ -2478,8 +2485,16 @@ class BaseDb(ABC):
         """
         raise NotImplementedError
 
-    def claim_due_schedule(self, worker_id: str, lock_grace_seconds: int = 300) -> Optional[Dict[str, Any]]:
-        """Atomically claim a due schedule for execution."""
+    def claim_due_schedule(
+        self,
+        worker_id: str,
+        lock_grace_seconds: int = 300,
+        *,
+        exclude_managed_by: Optional[str] = None,
+        exclude_schedule_id: Optional[str] = None,
+        allowed_endpoints_by_owner: Optional[Dict[str, List[str]]] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Atomically claim due work, respecting excluded owners, IDs and endpoint allowlists for specified owners."""
         raise NotImplementedError
 
     def release_schedule(
@@ -3656,6 +3671,8 @@ class AsyncBaseDb(ABC):
         eval_type: Optional[List[EvalType]] = None,
         deserialize: Optional[bool] = True,
         user_id: Optional[str] = None,
+        status: Optional[str] = None,
+        suite_id: Optional[str] = None,
     ) -> Union[List[EvalRunRecord], Tuple[List[Dict[str, Any]], int]]:
         raise NotImplementedError
 
@@ -3666,6 +3683,9 @@ class AsyncBaseDb(ABC):
         raise NotImplementedError
 
     async def update_eval_run_user_id(self, eval_run_id: str, user_id: str) -> None:
+        raise NotImplementedError
+
+    async def update_eval_run_data(self, eval_run_id: str, eval_data: Dict[str, Any]) -> None:
         raise NotImplementedError
 
     # --- Traces ---
@@ -4422,8 +4442,10 @@ class AsyncBaseDb(ABC):
         """Read the singleton company in this database scope."""
         raise NotImplementedError("Company details not supported by the configured database")
 
-    async def initialize_company(self, name: str = "Company", description: Optional[str] = None) -> Dict[str, Any]:
-        """Seed or refresh unedited company details, retaining human edits."""
+    async def initialize_company(
+        self, name: str = "Company", description: Optional[str] = None, *, update_existing: bool = True
+    ) -> Dict[str, Any]:
+        """Seed company details. Only refresh unedited rows when update_existing is set."""
         raise NotImplementedError("Company details not supported by the configured database")
 
     async def update_company(self, expected_updated_at: int, **fields: Any) -> Optional[Dict[str, Any]]:
@@ -4781,8 +4803,16 @@ class AsyncBaseDb(ABC):
         """Async variant of BaseDb.stamp_schedule_provenance."""
         raise NotImplementedError
 
-    async def claim_due_schedule(self, worker_id: str, lock_grace_seconds: int = 300) -> Optional[Dict[str, Any]]:
-        """Atomically claim a due schedule for execution."""
+    async def claim_due_schedule(
+        self,
+        worker_id: str,
+        lock_grace_seconds: int = 300,
+        *,
+        exclude_managed_by: Optional[str] = None,
+        exclude_schedule_id: Optional[str] = None,
+        allowed_endpoints_by_owner: Optional[Dict[str, List[str]]] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Atomically claim due work, respecting excluded owners, IDs and endpoint allowlists for specified owners."""
         raise NotImplementedError
 
     async def release_schedule(

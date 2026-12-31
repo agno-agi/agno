@@ -1,7 +1,7 @@
 """Schedule poller -- periodically claims and executes due schedules."""
 
 import asyncio
-from typing import Any, Dict, Optional, Set, Union
+from typing import Any, Callable, Dict, List, Optional, Set, Union
 from uuid import uuid4
 
 from agno.db.schemas.scheduler import Schedule
@@ -27,6 +27,9 @@ class SchedulePoller:
         worker_id: Optional[str] = None,
         max_concurrent: int = 10,
         stop_timeout: int = _DEFAULT_STOP_TIMEOUT,
+        exclude_managed_by: Optional[str] = None,
+        exclude_schedule_id: Optional[str] = None,
+        allowed_endpoints_by_owner: Optional[Callable[[], Dict[str, List[str]]]] = None,
     ) -> None:
         self.db = db
         self.executor = executor
@@ -34,6 +37,9 @@ class SchedulePoller:
         self.worker_id = worker_id or f"worker-{uuid4().hex[:8]}"
         self.max_concurrent = max_concurrent
         self.stop_timeout = stop_timeout
+        self.exclude_managed_by = exclude_managed_by
+        self.exclude_schedule_id = exclude_schedule_id
+        self.allowed_endpoints_by_owner = allowed_endpoints_by_owner
         self._task: Optional[asyncio.Task] = None  # type: ignore[type-arg]
         self._running = False
         self._in_flight: Set[asyncio.Task] = set()  # type: ignore[type-arg]
@@ -92,6 +98,14 @@ class SchedulePoller:
 
     async def _poll_once(self) -> None:
         """Claim all due schedules in a tight loop and fire them off."""
+        # Filter in the claim so an overdue excluded schedule cannot starve the next one.
+        claim_options: Dict[str, Any] = {}
+        if self.exclude_managed_by is not None:
+            claim_options["exclude_managed_by"] = self.exclude_managed_by
+        if self.exclude_schedule_id is not None:
+            claim_options["exclude_schedule_id"] = self.exclude_schedule_id
+        if self.allowed_endpoints_by_owner and (endpoints := await asyncio.to_thread(self.allowed_endpoints_by_owner)):
+            claim_options["allowed_endpoints_by_owner"] = endpoints
         while self._running:
             # Enforce concurrency limit
             self._in_flight -= {t for t in self._in_flight if t.done()}
@@ -101,9 +115,9 @@ class SchedulePoller:
 
             try:
                 if asyncio.iscoroutinefunction(getattr(self.db, "claim_due_schedule", None)):
-                    schedule = await self.db.claim_due_schedule(self.worker_id)
+                    schedule = await self.db.claim_due_schedule(self.worker_id, **claim_options)
                 else:
-                    schedule = self.db.claim_due_schedule(self.worker_id)
+                    schedule = self.db.claim_due_schedule(self.worker_id, **claim_options)
 
                 if schedule is None:
                     break
@@ -139,6 +153,16 @@ class SchedulePoller:
 
             sched = Schedule.from_dict(schedule) if isinstance(schedule, dict) else schedule
 
+            if sched.id == self.exclude_schedule_id or (
+                self.exclude_managed_by is not None and sched.managed_by == self.exclude_managed_by
+            ):
+                log_warning(f"Schedule {schedule_id} belongs to a disabled feature, skipping trigger")
+                return
+            if self.allowed_endpoints_by_owner and sched.managed_by is not None:
+                allowed = (await asyncio.to_thread(self.allowed_endpoints_by_owner)).get(sched.managed_by)
+                if allowed is not None and sched.endpoint not in allowed:
+                    log_warning(f"Schedule {schedule_id} has no local executor, skipping trigger")
+                    return
             if not sched.enabled:
                 log_warning(f"Schedule {schedule_id} is disabled, skipping trigger")
                 return

@@ -5,6 +5,7 @@ from functools import partial
 from typing import Any
 
 from agno.db.schemas.authz import AUTHZ_TABLE_SCHEMAS
+from agno.db.schemas.service_account_tokens import DECLARED_ACCOUNT_COLUMNS
 from agno.db.schemas.mcp_oauth import MCP_OAUTH_TABLE_SCHEMAS
 
 try:
@@ -374,7 +375,8 @@ LEARNINGS_TABLE_SCHEMA = {
 
 FINDINGS_TABLE_SCHEMA = {
     "id": {"type": String, "primary_key": True},
-    "goal_id": {"type": String, "nullable": True},
+    # Goal cards count unacknowledged Findings, including those already delivered to Slack.
+    "goal_id": {"type": String, "nullable": True, "index": True, "index_where": "acknowledged_at IS NULL"},
     "routine_id": {"type": String, "nullable": True},
     "schedule_run_id": {"type": String, "nullable": True, "index": True},
     "agent_id": {"type": String, "nullable": True},
@@ -612,8 +614,8 @@ def _get_sandbox_bindings_table_schema(
 JOBS_TABLE_SCHEMA = {
     # id == run_id, so poll/resume endpoints key identically
     "id": {"type": String, "primary_key": True, "nullable": False},
-    "component_type": {"type": String, "nullable": False},  # agent | team | workflow
-    "job_type": {"type": String, "nullable": False},  # "run" today; future: other AgentOS job types
+    "component_type": {"type": String, "nullable": False},  # agent | team | workflow | eval_suite
+    "job_type": {"type": String, "nullable": False},  # "run" or "eval_suite"; future: other AgentOS job types
     # Claim affinity: NULL = any worker; set = only workers whose
     # QueueConfig.deployment_id matches (filtered in the claim predicate)
     "deployment_id": {"type": String, "nullable": True},
@@ -707,6 +709,7 @@ AUTH_TOKEN_TABLE_SCHEMA = {
 }
 
 SERVICE_ACCOUNT_TABLE_SCHEMA = {
+    **DECLARED_ACCOUNT_COLUMNS,
     "id": {"type": String, "primary_key": True, "nullable": False},
     "name": {"type": String, "nullable": False},
     # Ownership: the user this account belongs to (created_by is audit: who minted it).

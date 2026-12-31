@@ -1,5 +1,27 @@
 # Test log
 
+## Goals in AgentOS, 2026-12-19
+
+### basic_manager.py
+
+**Status:** PASS
+
+**Description:** `cookbook/05_agent_os/29_manager/basic_manager.py`. Imported the example with a temporary working directory and checked the generated API and manager tools.
+
+**Result:** The manager exposed Goals and shared its model with Mini Agent. Scheduling stayed off. No model calls were made.
+
+---
+
+### manager_proactive.py
+
+**Status:** PASS
+
+**Description:** `cookbook/05_agent_os/29_manager/manager_proactive.py`. Imported the example with placeholder credentials and added its proposed Task to temporary SQLite.
+
+**Result:** The manager exposed Goals and configured the scheduler. No server started and no Slack messages were sent. No model calls were made.
+
+---
+
 ## Notes are a declared FileSystem, 2026-12-03
 
 ### manager_with_resources.py

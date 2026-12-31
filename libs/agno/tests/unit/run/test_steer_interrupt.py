@@ -244,6 +244,33 @@ async def test_run_interrupt_skips_a_steer_that_is_already_in_the_messages(manag
 
 
 @pytest.mark.asyncio
+async def test_a_fallback_call_is_stopped_by_a_steer_an_earlier_call_saw_and_did_not_take_in(
+    manager: InMemoryRunSteeringManager,
+):
+    # A call that a steer stopped, and that failed before it took the steer in, leaves it waiting.
+    # The fallback call that follows goes by its own messages, not by what was seen before it.
+    from agno.models.fallback import _FallbackAttempt
+
+    manager.add_steer(RUN_ID, RunSteer(content="stop", id="seen", interrupt=True))
+    messages = [Message(role="user", content="go")]
+    interrupt = RunInterrupt(RUN_ID, messages)
+    assert await interrupt.acheck() is True
+    interrupt.reset()
+    assert await interrupt.acheck() is False
+
+    attempt = _FallbackAttempt({"messages": messages, "interrupt": interrupt})
+    of_attempt = attempt.kwargs["interrupt"]
+    assert of_attempt is not interrupt and of_attempt.messages is attempt.messages
+    assert of_attempt.interrupted is True
+    assert await of_attempt.acheck() is True
+
+    # Once the steer is in the turns that are kept, the call after it is not stopped by it again.
+    messages.append(Message(role="user", content="stop", id="seen"))
+    after = _FallbackAttempt({"messages": messages, "interrupt": interrupt}).kwargs["interrupt"]
+    assert await after.acheck() is False
+
+
+@pytest.mark.asyncio
 async def test_run_interrupt_never_fires_without_a_run_id_or_on_a_manager_fault(monkeypatch):
     assert await _never_returns(RunInterrupt(None).wait())
     assert await RunInterrupt(None).acheck() is False
