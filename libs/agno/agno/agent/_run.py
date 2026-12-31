@@ -3393,6 +3393,24 @@ def _sync_requirements_with_tools(run_response: RunOutput, updated_tools: List[A
                 req.tool_execution = updated_tools_map[req.tool_execution.tool_call_id]
 
 
+def _restore_approval_fields(run_response: RunOutput, session: Any, run_id: str) -> None:
+    """The approval a paused call needs is the stored run's own: a caller's run object cannot drop it."""
+    stored_run = next((run for run in getattr(session, "runs", None) or [] if run.run_id == run_id), None)
+    if stored_run is None or stored_run is run_response:
+        return
+    stored = {
+        tool.tool_call_id: tool
+        for tool in getattr(stored_run, "tools", None) or []
+        if tool.result is None and tool.is_paused
+    }
+    held = [req.tool_execution for req in run_response.requirements or [] if req.tool_execution is not None]
+    for tool in [*(run_response.tools or []), *held]:
+        original = stored.get(tool.tool_call_id)
+        if original is not None:
+            tool.approval_type = original.approval_type
+            tool.approval_id = original.approval_id
+
+
 def _apply_requirement_tools(run_response: RunOutput, requirements: List[Any]) -> None:
     """Set the continue requirements on the run and merge their tool executions into run_response.tools.
 
@@ -3712,6 +3730,7 @@ def continue_run_dispatch(
             from agno.run.approval import apply_approval_rejections
 
             # A call whose approval was rejected is refused on the caller's run object too
+            _restore_approval_fields(run_response, agent_session, approval_run_id)
             apply_approval_rejections(agent.db, approval_run_id, run_response)
     elif run_id is not None:
         # The run is continued from a run_id.
@@ -5133,6 +5152,7 @@ async def _acontinue_run(
                         from agno.run.approval import aapply_approval_rejections
 
                         # A call whose approval was rejected is refused on the caller's run object too
+                        _restore_approval_fields(run_response, agent_session, approval_run_id)
                         await aapply_approval_rejections(agent.db, approval_run_id, run_response)
                 elif run_id is not None:
                     # The run is continued from a run_id.
@@ -5707,6 +5727,7 @@ async def _acontinue_run_stream(
                         from agno.run.approval import aapply_approval_rejections
 
                         # A call whose approval was rejected is refused on the caller's run object too
+                        _restore_approval_fields(run_response, agent_session, approval_run_id)
                         await aapply_approval_rejections(agent.db, approval_run_id, run_response)
 
                 elif run_id is not None:

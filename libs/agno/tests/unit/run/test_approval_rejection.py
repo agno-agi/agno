@@ -242,18 +242,20 @@ def test_agent_callers_rejection_stands_when_the_record_is_approved(db, how, mod
     assert RAN == []
 
 
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("how", ["requirements", "run_object"])
 @pytest.mark.parametrize("tool_fn", TOOLS)
-def test_agent_rejection_holds_when_the_client_drops_the_approval_fields(db, tool_fn):
+def test_agent_rejection_holds_when_the_client_drops_the_approval_fields(db, tool_fn, how, mode):
     # A client sends back its own copy of the tool call; the approval it needs is the run's, not the client's
     agent = _build("agent", tool_fn, db)
     run = agent.run("Pay INV-1.")
     _resolve(db, run.run_id, "rejected")
-    _answer(run)
-    for req in run.requirements or []:
-        req.tool_execution.approval_type = None
-        req.tool_execution.approval_id = None
+    kwargs = _continue_kwargs(run, how)
+    for call in [req.tool_execution for req in run.requirements or []] + list(run.tools or []):
+        call.approval_type = None
+        call.approval_id = None
 
-    agent.continue_run(run_id=run.run_id, session_id=run.session_id, requirements=run.requirements)
+    _continue(agent, mode, **kwargs)
 
     assert RAN == []
 
