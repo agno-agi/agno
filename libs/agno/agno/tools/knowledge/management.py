@@ -3,15 +3,15 @@
 import json
 import os
 import time
-from copy import deepcopy
+from copy import copy, deepcopy
 from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Sequence, Union
 
 from agno.agents.base import run_coroutine_sync
 from agno.knowledge.content import Content, FileData
 from agno.knowledge.knowledge import Knowledge
-from agno.knowledge.utils import get_agno_metadata, strip_agno_metadata
+from agno.knowledge.utils import _is_managed_page, get_agno_metadata, strip_agno_metadata
 from agno.run import RunContext
-from agno.run.authorization import requires_permission
+from agno.run.authorization import current_authorization, requires_permission
 from agno.tools import Toolkit
 from agno.utils.string import generate_id
 
@@ -37,12 +37,19 @@ def _knowledge_id(kb: Knowledge) -> str:
     )
 
 
+def _status_message(row: Content) -> Optional[str]:
+    # Generic readers and database drivers can store their raw exceptions.
+    if row.status in ("failed", "partial"):
+        return "Ingestion failed. Check the server logs."
+    return row.status_message
+
+
 def _info(row: Content) -> Dict[str, Any]:
     return dict(
         id=row.id,
         name=row.name,
         status=row.status,
-        status_message=row.status_message,
+        status_message=_status_message(row),
         url=get_agno_metadata(row.metadata, "source_url"),
         refresh_url=get_agno_metadata(row.metadata, "fetch_url"),
         last_error=get_agno_metadata(row.metadata, "last_error"),
@@ -55,6 +62,40 @@ def _result(**values: Any) -> str:
 
 def _error(message: str) -> str:
     return _result(ok=False, error=message)
+
+
+class _ToolInputError(ValueError):
+    """A validation message safe to return to the model."""
+
+
+async def _can_remove(kb: Knowledge, ident: str, owner: Optional[str]) -> bool:
+    # Deletion also updates parent metadata and cascades to child vectors.
+    # Validate the complete affected set before the first destructive call.
+    pending = [(ident, True)]
+    seen = set()
+    while pending:
+        key, cascade = pending.pop()
+        if key in seen:
+            continue
+        seen.add(key)
+        row = await kb._acatalog_row(key, user_id=owner)
+        if (
+            not row
+            or row.user_id != owner
+            or (row.linked_to or "") != (kb.name or "")
+            or kb._other_website_collection(row)
+            or _is_managed_page(row.type, row.metadata)
+        ):
+            return False
+        if not cascade:
+            continue
+        children = get_agno_metadata(row.metadata, "children")
+        if isinstance(children, list):
+            pending.extend((child, True) for child in children if isinstance(child, str))
+        parent = get_agno_metadata(row.metadata, "parent_id")
+        if isinstance(parent, str):
+            pending.insert(0, (parent, False))
+    return True
 
 
 class KnowledgeManagementTools(Toolkit):
@@ -118,6 +159,11 @@ class KnowledgeManagementTools(Toolkit):
             **kwargs,
         )
 
+        # Apply the Toolkit filters to direct calls and advertised capabilities too.
+        for name in names:
+            if name not in self.functions:
+                self._enabled[name] = False
+
     def __deepcopy__(self, memo: Dict[int, Any]) -> "KnowledgeManagementTools":
         """Copy bound functions while retaining clients and the live inventory."""
         copied = type(self).__new__(type(self))
@@ -164,10 +210,10 @@ class KnowledgeManagementTools(Toolkit):
         if knowledge_id is None and len(bases) == 1:
             knowledge_id = next(iter(bases))
         if not knowledge_id or knowledge_id not in bases:
-            raise ValueError("Choose a knowledge_id from list_knowledge_bases")
+            raise _ToolInputError("Choose a knowledge_id from list_knowledge_bases")
         kb = bases[knowledge_id]
         if operation not in self._capabilities(kb):
-            raise ValueError("Operation unavailable on this knowledge base")
+            raise _ToolInputError("Operation unavailable on this knowledge base")
         return kb
 
     async def _operation(
@@ -187,8 +233,28 @@ class KnowledgeManagementTools(Toolkit):
         refreshed = await kb.arefresh(content_ids=targets, user_id=owner)
         return _result(ok=not refreshed.failed, **refreshed.model_dump())
 
+    def _sync(self, operation: str, ctx: RunContext, knowledge_id: Optional[str], **args: Any) -> str:
+        try:
+            kb = self._resolve(knowledge_id, operation)
+            kb._check_sync_catalog("a" + operation)
+        except ValueError as exc:
+            return _error(str(exc))
+        return run_coroutine_sync(self._call(operation, ctx, knowledge_id, **args))
+
     async def _call(self, operation: str, ctx: RunContext, knowledge_id: Optional[str], **args: Any) -> str:
         try:
+            # Ordinary AgentOS runs can carry caller authority without enabling
+            # the manager-only tool gate. These operations still require scopes.
+            authority = current_authorization()
+            if authority is not None and not authority.enforce_tools:
+                action = "read"
+                if operation.startswith(("ingest_", "refresh_")):
+                    action = "write"
+                elif operation == "remove_content":
+                    action = "delete"
+                await authority.arequire("knowledge", action)
+            if not self._enabled.get(operation):
+                return _error("Operation unavailable")
             owner = ctx.user_id if self.scope == "user" else None
             if self.scope == "user" and not owner:
                 return _error("User scope requires user_id")
@@ -210,7 +276,10 @@ class KnowledgeManagementTools(Toolkit):
             if not 1 <= limit <= 100:
                 return _error("Limit must be between 1 and 100")
             if operation == "get_knowledge_status":
-                return _result(**(await kb.aget_status(user_id=owner)).model_dump())
+                status = await kb.aget_status(user_id=owner)
+                if status.last_error and kb.page_store is None:
+                    status.last_error = "See list_content for failed pages."
+                return _result(**status.model_dump())
             if operation == "list_content":
                 if kb.page_store is not None:
                     return _result(**(await kb.alist_pages(limit=limit, cursor=args["cursor"])).model_dump())
@@ -225,14 +294,25 @@ class KnowledgeManagementTools(Toolkit):
                 return _result(**(await kb.aread_page(**args)).model_dump())
             if operation == "search_knowledge_base":
                 if kb.page_store is not None:
-                    return _result(**(await kb.asearch_pages(args["query"], limit=limit)).model_dump())
-                docs = await kb.asearch(args["query"], max_results=limit, user_id=owner)
-                # Some vector adapters return shared and private documents together.
+                    return _result(**(await kb.asearch_pages(args["query"], limit=min(limit, 20))).model_dump())
+                from agno.vectordb.base import suppress_reranker
+
                 owned = {r.id for r in await kb._owned_contents(owner) if r.id}
+                if not owned:
+                    return _result(results=[])
+                # Adapters may return shared and private candidates together. Do not
+                # send other owners' text to an external reranker, even temporarily.
+                search = copy(kb)
+                search.reranker = None
+                with suppress_reranker():
+                    candidates = await search.asearch(args["query"], max_results=min(100, limit * 5), user_id=owner)
+                docs = await kb._arerank_documents(
+                    args["query"], [d for d in candidates if d.content_id in owned], limit
+                )
                 return _result(
                     results=[
                         dict(content_id=d.content_id, text=d.content[:4000], url=d.meta_data.get("url"))
-                        for d in docs
+                        for d in docs[:limit]
                         if d.content_id in owned
                     ]
                 )
@@ -251,6 +331,15 @@ class KnowledgeManagementTools(Toolkit):
                 return _error("Select between 1 and 100 exact content IDs or page paths")
             if operation in ("ingest_url", "ingest_pages", "refresh_knowledge", "refresh_content"):
                 if operation in ("ingest_url", "ingest_pages"):
+                    from agno.knowledge.reader._website_ingest import _validate
+                    from agno.knowledge.reader.utils.url_validation import validate_allowed_hosts
+
+                    hosts = validate_allowed_hosts(kb.allowed_hosts)
+                    try:
+                        for url in args["urls"] if operation == "ingest_pages" else [args["url"]]:
+                            _validate(url, hosts)
+                    except ValueError:
+                        return _error("Provide public page URLs on allowed hosts without credentials or query strings")
                     # Reserve the budget before awaiting I/O. Parallel calls share one run context.
                     budgets = vars(ctx).setdefault("_knowledge_ingestion_budgets", {})
                     key = (ctx.run_id, _knowledge_id(kb))
@@ -262,12 +351,7 @@ class KnowledgeManagementTools(Toolkit):
             if operation == "remove_content":
                 ident = args["content_id"]
                 row = await kb._acatalog_row(ident, user_id=owner)
-                if (
-                    not row
-                    or row.user_id != owner
-                    or (row.linked_to or "") != (kb.name or "")
-                    or kb._other_website_collection(row)
-                ):
+                if not row or not await _can_remove(kb, ident, owner):
                     return _error("Content not found or not owned, not removed")
                 if await kb.aremove_content_by_id(ident, user_id=owner) is False:
                     return _error("Content not removed (delete refused or vector store failed)")
@@ -276,16 +360,17 @@ class KnowledgeManagementTools(Toolkit):
                 content = Content(
                     name=args["name"],
                     file_data=FileData(content=args["text"], type="Text"),
-                    metadata=strip_agno_metadata(args["metadata"]),
+                    # Metadata participates in both the content and vector hashes.
+                    metadata={**(strip_agno_metadata(args["metadata"]) or {}), "_agno_knowledge_id": _knowledge_id(kb)},
                     user_id=owner,
                 )
                 await kb.ainsert(name=args["name"], text_content=args["text"], metadata=content.metadata, user_id=owner)
             elif operation == "ingest_path":
                 if not os.path.exists(args["path"]):
                     return _error(f"path does not exist: {args['path']}")
-                content = Content(path=args["path"], user_id=owner)
+                content = Content(path=args["path"], metadata={"_agno_knowledge_id": _knowledge_id(kb)}, user_id=owner)
                 started = time.monotonic()
-                await kb.ainsert(path=args["path"], user_id=owner)
+                await kb.ainsert(path=args["path"], metadata=content.metadata, user_id=owner)
             else:
                 return _error("Unsupported operation")
             ident = generate_id(kb._build_content_hash(content))
@@ -293,14 +378,16 @@ class KnowledgeManagementTools(Toolkit):
             if stored is None or stored.user_id != owner:
                 return _error("No matching row was stored")
             if operation == "ingest_text":
-                return _result(ok=stored.status == "completed", id=ident, name=stored.name, error=stored.status_message)
+                return _result(
+                    ok=stored.status == "completed", id=ident, name=stored.name, error=_status_message(stored)
+                )
             meta = stored.metadata
             return _result(
                 ok=stored.status == "completed",
                 site_id=ident,
                 name=stored.name,
                 status=stored.status,
-                status_message=stored.status_message,
+                status_message=_status_message(stored),
                 pages=get_agno_metadata(meta, "page_count"),
                 **(
                     {"page_rows": len(get_agno_metadata(meta, "children"))}
@@ -312,7 +399,7 @@ class KnowledgeManagementTools(Toolkit):
             )
         except PermissionError:
             raise
-        except ValueError as exc:
+        except _ToolInputError as exc:
             return _error(str(exc))
         except Exception as exc:
             return _error(f"{operation} failed ({type(exc).__name__})")
@@ -338,7 +425,7 @@ class KnowledgeManagementTools(Toolkit):
     @requires_permission("knowledge", "read")
     def get_knowledge_status(self, run_context: RunContext, knowledge_id: Optional[str] = None) -> str:
         """Inspect counts, errors and the most recent full synchronization."""
-        return run_coroutine_sync(self.aget_knowledge_status(run_context, knowledge_id=knowledge_id))
+        return self._sync("get_knowledge_status", run_context, knowledge_id)
 
     @requires_permission("knowledge", "read")
     async def aget_knowledge_status(self, run_context: RunContext, knowledge_id: Optional[str] = None) -> str:
@@ -359,9 +446,7 @@ class KnowledgeManagementTools(Toolkit):
         knowledge_id: Optional[str] = None,
     ) -> str:
         """List indexed pages and failures. Use page for ordinary content and cursor for managed pages."""
-        return run_coroutine_sync(
-            self.alist_content(run_context, page=page, limit=limit, cursor=cursor, knowledge_id=knowledge_id)
-        )
+        return self._sync("list_content", run_context, knowledge_id, page=page, limit=limit, cursor=cursor)
 
     @requires_permission("knowledge", "read")
     async def alist_content(
@@ -380,9 +465,7 @@ class KnowledgeManagementTools(Toolkit):
         self, run_context: RunContext, query: str, limit: int = 5, knowledge_id: Optional[str] = None
     ) -> str:
         """Search this collection for evidence and citations."""
-        return run_coroutine_sync(
-            self.asearch_knowledge_base(run_context, query=query, limit=limit, knowledge_id=knowledge_id)
-        )
+        return self._sync("search_knowledge_base", run_context, knowledge_id, query=query, limit=limit)
 
     @requires_permission("knowledge", "read")
     async def asearch_knowledge_base(
@@ -401,9 +484,7 @@ class KnowledgeManagementTools(Toolkit):
         knowledge_id: Optional[str] = None,
     ) -> str:
         """Read a managed page by exact path, optionally pinning a revision."""
-        return run_coroutine_sync(
-            self.aread_page(run_context, path=path, revision=revision, offset=offset, knowledge_id=knowledge_id)
-        )
+        return self._sync("read_page", run_context, knowledge_id, path=path, revision=revision, offset=offset)
 
     @requires_permission("knowledge", "read")
     async def aread_page(
@@ -422,9 +503,7 @@ class KnowledgeManagementTools(Toolkit):
         self, run_context: RunContext, url: str, query: str = "", limit: int = 25, knowledge_id: Optional[str] = None
     ) -> str:
         """Find relevant website URLs and their indexed state without writing anything."""
-        return run_coroutine_sync(
-            self.adiscover_pages(run_context, url=url, query=query, limit=limit, knowledge_id=knowledge_id)
-        )
+        return self._sync("discover_pages", run_context, knowledge_id, url=url, query=query, limit=limit)
 
     @requires_permission("knowledge", "read")
     async def adiscover_pages(
@@ -443,10 +522,8 @@ class KnowledgeManagementTools(Toolkit):
         knowledge_id: Optional[str] = None,
     ) -> str:
         """Ingest up to max_pages from a public site or section. Use one for only the supplied URL."""
-        return run_coroutine_sync(
-            self.aingest_url(
-                run_context, url=url, max_pages=max_pages, instructions=instructions, knowledge_id=knowledge_id
-            )
+        return self._sync(
+            "ingest_url", run_context, knowledge_id, url=url, max_pages=max_pages, instructions=instructions
         )
 
     @requires_permission("knowledge", "write")
@@ -466,7 +543,7 @@ class KnowledgeManagementTools(Toolkit):
     @requires_permission("knowledge", "write")
     def ingest_pages(self, run_context: RunContext, urls: List[str], knowledge_id: Optional[str] = None) -> str:
         """Add the exact public URLs selected from discovery in one operation."""
-        return run_coroutine_sync(self.aingest_pages(run_context, urls=urls, knowledge_id=knowledge_id))
+        return self._sync("ingest_pages", run_context, knowledge_id, urls=urls)
 
     @requires_permission("knowledge", "write")
     async def aingest_pages(self, run_context: RunContext, urls: List[str], knowledge_id: Optional[str] = None) -> str:
@@ -476,7 +553,7 @@ class KnowledgeManagementTools(Toolkit):
     @requires_permission("knowledge", "write")
     def refresh_knowledge(self, run_context: RunContext, knowledge_id: Optional[str] = None) -> str:
         """Refresh all indexed website pages. Managed collections synchronize the configured source and can prune obsolete pages."""
-        return run_coroutine_sync(self.arefresh_knowledge(run_context, knowledge_id=knowledge_id))
+        return self._sync("refresh_knowledge", run_context, knowledge_id)
 
     @requires_permission("knowledge", "write")
     async def arefresh_knowledge(self, run_context: RunContext, knowledge_id: Optional[str] = None) -> str:
@@ -492,9 +569,7 @@ class KnowledgeManagementTools(Toolkit):
         self, run_context: RunContext, content_ids: List[str], knowledge_id: Optional[str] = None
     ) -> str:
         """Refresh only these ordinary content IDs or exact managed page paths. Never prune."""
-        return run_coroutine_sync(
-            self.arefresh_content(run_context, content_ids=content_ids, knowledge_id=knowledge_id)
-        )
+        return self._sync("refresh_content", run_context, knowledge_id, content_ids=content_ids)
 
     @requires_permission("knowledge", "write")
     async def arefresh_content(
@@ -506,7 +581,7 @@ class KnowledgeManagementTools(Toolkit):
     @requires_permission("knowledge", "delete")
     def remove_content(self, run_context: RunContext, content_id: str, knowledge_id: Optional[str] = None) -> str:
         """Delete one ordinary content row after explicit confirmation. A folder or site also removes its children."""
-        return run_coroutine_sync(self.aremove_content(run_context, content_id=content_id, knowledge_id=knowledge_id))
+        return self._sync("remove_content", run_context, knowledge_id, content_id=content_id)
 
     @requires_permission("knowledge", "delete")
     async def aremove_content(
@@ -525,9 +600,7 @@ class KnowledgeManagementTools(Toolkit):
         knowledge_id: Optional[str] = None,
     ) -> str:
         """Insert a named text document."""
-        return run_coroutine_sync(
-            self.aingest_text(run_context, name=name, text=text, metadata=metadata, knowledge_id=knowledge_id)
-        )
+        return self._sync("ingest_text", run_context, knowledge_id, name=name, text=text, metadata=metadata)
 
     @requires_permission("knowledge", "write")
     async def aingest_text(
@@ -544,7 +617,7 @@ class KnowledgeManagementTools(Toolkit):
     @requires_permission("knowledge", "write")
     def ingest_path(self, run_context: RunContext, path: str, knowledge_id: Optional[str] = None) -> str:
         """Insert a local file or folder readable by the server."""
-        return run_coroutine_sync(self.aingest_path(run_context, path=path, knowledge_id=knowledge_id))
+        return self._sync("ingest_path", run_context, knowledge_id, path=path)
 
     @requires_permission("knowledge", "write")
     async def aingest_path(self, run_context: RunContext, path: str, knowledge_id: Optional[str] = None) -> str:

@@ -337,6 +337,75 @@ async def test_private_text_is_never_listed_searched_or_removed_by_shared_tools(
     assert json.loads(await private.aremove_content(_ctx(), ident))["ok"]
 
 
+def test_text_and_folder_ids_are_scoped_to_the_collection():
+    kb, _ = _make_kb()
+    other = Knowledge(db=kb.db, name="other", vector_db=kb.vector_db)
+    first, second = _make_toolkit(kb), _make_toolkit(other)
+    folder = _make_folder()
+    for toolkit in (first, second):
+        assert json.loads(toolkit.ingest_text(_ctx(), "same", "body"))["ok"]
+        assert json.loads(toolkit.ingest_path(_ctx(), folder))["ok"]
+    left, right = [{row.id for row in base.get_content()[0]} for base in (kb, other)]
+    assert len(left) == len(right) == 4
+    assert left.isdisjoint(right)
+
+
+def test_removal_refuses_foreign_children_before_mutation():
+    kb, _ = _make_kb()
+    tools = _make_toolkit(kb)
+    root = json.loads(tools.ingest_text(_ctx(), "root", "body"))["id"]
+    private = json.loads(_make_toolkit(kb, scope="user").ingest_text(_ctx(), "secret", "private"))["id"]
+    row = kb.db.get_knowledge_content(root)
+    row.metadata = {"_agno": {"children": [private]}}
+    kb.db.upsert_knowledge_content(row)
+    assert not json.loads(tools.remove_content(_ctx(), root))["ok"]
+    assert kb.get_content_by_id(private) and kb.get_content_by_id(root)
+    assert not kb.vector_db.deleted_content_ids
+
+
+@pytest.mark.asyncio
+async def test_search_excludes_private_rows_before_reranking():
+    kb, _ = _make_kb()
+    tools = _make_toolkit(kb)
+    shared = json.loads(await tools.aingest_text(_ctx(), "doc", "body"))["id"]
+    private = json.loads(await _make_toolkit(kb, scope="user").aingest_text(_ctx(), "secret", "private"))["id"]
+    docs = [Document(content="secret", content_id=private), Document(content="body", content_id=shared)]
+    kb.vector_db.async_search = AsyncMock(return_value=docs)
+    kb.reranker = MagicMock()
+    kb.reranker.arerank = AsyncMock(return_value=docs[1:])
+    result = json.loads(await tools.asearch_knowledge_base(_ctx(), "query", limit=1))
+    assert result["results"][0]["content_id"] == shared
+    assert kb.reranker.arerank.await_args.kwargs["documents"] == docs[1:]
+
+
+@pytest.mark.asyncio
+async def test_tool_sync_bridge_rejects_thread_local_catalog():
+    kb = Knowledge(db=SqliteDb(db_url="sqlite:///:memory:"), name="local", vector_db=StubVectorDb())
+    tools = _make_toolkit(kb)
+    assert json.loads(await tools.aingest_text(_ctx(), "doc", "body"))["ok"]
+    assert "in-memory SQLite" in tools.list_content(_ctx())
+    assert json.loads(await tools.alist_content(_ctx()))["total_rows"] == 1
+
+
+def test_filtered_capabilities_are_not_advertised_or_callable():
+    kb, _ = _make_kb()
+    tools = _make_toolkit(kb, exclude_tools=["ingest_text"])
+    assert "ingest_text" not in json.loads(tools.list_knowledge_bases(_ctx()))["knowledge_bases"][0]["capabilities"]
+    assert not json.loads(tools.ingest_text(_ctx(), "doc", "body"))["ok"]
+
+
+def test_bad_url_does_not_consume_the_run_budget():
+    from agno.knowledge import IngestionReport
+
+    kb, _ = _make_kb()
+    kb.allowed_hosts = ["docs.example.com"]
+    tools, ctx = _make_toolkit(kb, max_pages=1), _ctx()
+    with patch.object(kb, "aingest", return_value=IngestionReport()) as ingest:
+        assert not json.loads(tools.ingest_url(ctx, "https://other.example.com"))["ok"]
+        assert json.loads(tools.ingest_pages(ctx, [PAGE_A]))["ok"]
+        ingest.assert_awaited_once()
+
+
 def test_pagination_and_collection_isolation():
     kb, _ = _make_kb()
     tools = _make_toolkit(kb)
@@ -371,9 +440,10 @@ def test_remove_content_unknown_id_returns_error_envelope():
         ("ingest_text", "ainsert", ["name", "body"]),
     ],
 )
-def test_errors_do_not_leak_provider_details(operation, method, args):
+@pytest.mark.parametrize("error", [RuntimeError, ValueError])
+def test_errors_do_not_leak_provider_details(operation, method, args, error):
     kb, _ = _make_kb()
-    with patch.object(kb, method, side_effect=RuntimeError("private provider details")):
+    with patch.object(kb, method, side_effect=error("private provider details")):
         result = getattr(_make_toolkit(kb), operation)(_ctx(), *args)
     assert not json.loads(result)["ok"] and "private provider details" not in result
 
@@ -580,6 +650,7 @@ def test_ingest_text_reports_failed_row():
     assert report["ok"] is False, "a FAILED row must not be reported as ok"
     rows = _rows(db_file)
     assert rows and rows[0][1] == "doomed"
+    assert "embed down" not in str(report) + toolkit.list_content(_ctx()) + toolkit.get_knowledge_status(_ctx())
 
 
 def test_remove_content_reports_refused_delete():
@@ -926,7 +997,8 @@ class TestRefreshByPathRoute:
 
 
 @pytest.mark.asyncio
-async def test_managed_and_ordinary_capabilities_do_not_cross():
+@pytest.mark.parametrize("enforce_tools", [True, False])
+async def test_managed_and_ordinary_capabilities_do_not_cross(enforce_tools):
     from agno.db.postgres import PostgresDb
     from agno.knowledge import DocsKnowledge, WebsiteKnowledge
     from agno.knowledge.page import SyncReport
@@ -951,7 +1023,9 @@ async def test_managed_and_ordinary_capabilities_do_not_cross():
         assert json.loads(await mixed.arefresh_content(ctx, ["/a.md"], docs_id))["ok"]
         refresh.assert_awaited_once_with(paths=["/a.md"])
     ctx.authorization = RunAuthorization(
-        ScopeAuthorizationProvider(), AuthorizationContext(principal_id="alice", scopes=["knowledge:read"])
+        ScopeAuthorizationProvider(),
+        AuthorizationContext(principal_id="alice", scopes=["knowledge:read"]),
+        enforce_tools=enforce_tools,
     )
     assert json.loads(mixed.list_knowledge_bases(ctx))["ok"]
     with pytest.raises(PermissionError):
