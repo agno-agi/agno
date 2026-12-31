@@ -31,6 +31,7 @@ from agno.agent._tools import result_store_kwargs
 from agno.exceptions import (
     InputCheckError,
     OutputCheckError,
+    OutputSchemaParseError,
     RunCancelledException,
     RunNotContinuableError,
     RunNotFoundError,
@@ -156,6 +157,83 @@ if TYPE_CHECKING:
     from agno.run.requirement import RunRequirement
     from agno.team._run_options import ResolvedRunOptions
     from agno.team.team import Team
+
+
+def _remember_continued_member_schema(team: "Team", member: Any) -> None:
+    """Re-establish the delegated member's schema for a member-HITL continuation.
+
+    ``respond_directly`` sets ``team._member_response_model`` during the original delegation;
+    continue dispatches reset it, so routing a continued member restores the same value when the
+    continued member owns an output schema.
+    """
+    if team.respond_directly and getattr(member, "output_schema", None) is not None:
+        team._member_response_model = member.output_schema
+
+
+def _team_output_schema_name(output_schema: Any) -> str:
+    """Name of the configured output schema, for error messages."""
+    if isinstance(output_schema, dict):
+        return "dict"
+    return getattr(output_schema, "__name__", None) or "the requested output_schema"
+
+
+def _is_delegate_tool(tool: ToolExecution) -> bool:
+    """Whether a tool is the team's own delegation tool.
+
+    With ``respond_directly`` the delegation tool is marked ``stop_after_tool_call`` but its result
+    *is* the member's answer, so it must still satisfy the member/team schema.
+    """
+    tool_name = (getattr(tool, "tool_name", None) or "").lower()
+    return tool_name in ("delegate_task_to_member", "delegate_task_to_members")
+
+
+def _ensure_structured_output(team: "Team", run_response: TeamRunOutput, run_context: RunContext) -> None:
+    """Raise ``OutputSchemaParseError`` when the final answer did not satisfy the configured schema.
+
+    Mirrors the agent behaviour: a team run configured with ``output_schema`` (or, with
+    ``respond_directly``, a member schema recorded in ``team._member_response_model``) owns a
+    schema-shaped final answer. Leaving the raw model text in a ``completed`` run hides the
+    failure from callers. Raising lets the run's error handling set ``RunStatus.error``, persist
+    the run, emit an error event and retry when ``retries`` is configured.
+
+    Only the final answer is checked here. Runs owned by ``parser_model``/``output_model`` are
+    parsed by those models, paused runs return control to the caller, and a run terminated by a
+    ``stop_after_tool_call`` user tool keeps its tool result.
+    """
+    output_schema = run_context.output_schema
+    tools = run_response.tools or []
+    if output_schema is not None:
+        schema: Any = output_schema
+    elif team._member_response_model is not None and any(_is_delegate_tool(tool) for tool in tools):
+        # Each delegation sets team._member_response_model (to the delegated member's schema, or
+        # None) and fresh runs reset it; require a delegation tool in this run as a safeguard.
+        schema = team._member_response_model
+    else:
+        schema = None
+    if schema is None or team.parser_model is not None or team.output_model is not None:
+        return
+    # output_schema honours team.parse_response; member schemas have always been parsed regardless.
+    if output_schema is not None and not team.parse_response:
+        return
+    if run_response.status == RunStatus.paused or run_response.is_paused:
+        return
+    if any(
+        getattr(tool, "is_paused", False)
+        or (getattr(tool, "stop_after_tool_call", False) and not _is_delegate_tool(tool))
+        for tool in tools
+    ):
+        return
+    content = run_response.content
+    if isinstance(schema, dict):
+        matched = isinstance(content, dict)
+    else:
+        matched = isinstance(schema, type) and isinstance(content, schema)
+    if not matched:
+        raise OutputSchemaParseError(
+            f"Failed to parse the model response into output_schema {_team_output_schema_name(schema)}; "
+            f"the final content is {type(content).__name__}",
+            output_schema=schema,
+        )
 
 
 def cancel_run(run_id: str) -> bool:
@@ -470,6 +548,7 @@ def _run_tasks(
 
         # Convert response to structured format
         _convert_response_to_structured_format(team, run_response=run_response, run_context=run_context)
+        _ensure_structured_output(team, run_response, run_context)
 
         # Execute post-hooks
         if team.post_hooks is not None:
@@ -926,6 +1005,7 @@ def _run_tasks_stream(
 
         # Convert response to structured format
         _convert_response_to_structured_format(team, run_response=run_response, run_context=run_context)
+        _ensure_structured_output(team, run_response, run_context)
 
         # Yield RunContentCompletedEvent
         if stream_events:
@@ -1170,6 +1250,7 @@ def _run(
         num_attempts = team.retries + 1
         context_resolution = ContextResolution() if team.context is not None else None
         for attempt in range(num_attempts):
+            team._member_response_model = None
             if attempt > 0:
                 log_debug(f"Retrying Team run {run_response.run_id}. Attempt {attempt + 1} of {num_attempts}...")
 
@@ -1326,6 +1407,7 @@ def _run(
 
                 # 9. Convert response to structured format
                 _convert_response_to_structured_format(team, run_response=run_response, run_context=run_context)
+                _ensure_structured_output(team, run_response, run_context)
 
                 # 10. Execute post-hooks after output is generated but before response is returned
                 if team.post_hooks is not None:
@@ -1537,6 +1619,7 @@ def _run_stream(
         num_attempts = team.retries + 1
         context_resolution = ContextResolution() if team.context is not None else None
         for attempt in range(num_attempts):
+            team._member_response_model = None
             if attempt > 0:
                 log_debug(f"Retrying Team run {run_response.run_id}. Attempt {attempt + 1} of {num_attempts}...")
 
@@ -1738,6 +1821,7 @@ def _run_stream(
                     stream_events=stream_events,
                     run_context=run_context,
                 )
+                _ensure_structured_output(team, run_response, run_context)
 
                 # Yield RunContentCompletedEvent
                 if stream_events:
@@ -1981,6 +2065,8 @@ def run_dispatch(
 
     # Initialize Team
     team.initialize_team(debug_mode=debug_mode)
+    # Start each run without a member schema; only a delegation in this run may set one.
+    team._member_response_model = None
 
     if (add_history_to_context or team.add_history_to_context) and not team.db and not team.parent_team_id:
         log_warning(
@@ -2396,6 +2482,7 @@ async def _arun_tasks(
 
         # Convert response to structured format
         _convert_response_to_structured_format(team, run_response=run_response, run_context=run_context)
+        _ensure_structured_output(team, run_response, run_context)
 
         # Execute post-hooks
         if team.post_hooks is not None:
@@ -2888,6 +2975,7 @@ async def _arun_tasks_stream(
 
         # Convert response to structured format
         _convert_response_to_structured_format(team, run_response=run_response, run_context=run_context)
+        _ensure_structured_output(team, run_response, run_context)
 
         # Yield RunContentCompletedEvent
         if stream_events:
@@ -3179,6 +3267,7 @@ async def _arun(
         num_attempts = team.retries + 1
         context_resolution = ContextResolution() if team.context is not None else None
         for attempt in range(num_attempts):
+            team._member_response_model = None
             if attempt > 0:
                 log_debug(f"Retrying Team run {run_response.run_id}. Attempt {attempt + 1} of {num_attempts}...")
 
@@ -3350,6 +3439,7 @@ async def _arun(
 
                 # 9. Convert response to structured format
                 _convert_response_to_structured_format(team, run_response=run_response, run_context=run_context)
+                _ensure_structured_output(team, run_response, run_context)
 
                 # 10. Execute post-hooks after output is generated but before response is returned
                 if team.post_hooks is not None:
@@ -3760,6 +3850,7 @@ async def _arun_stream(
         num_attempts = team.retries + 1
         context_resolution = ContextResolution() if team.context is not None else None
         for attempt in range(num_attempts):
+            team._member_response_model = None
             if attempt > 0:
                 log_debug(f"Retrying Team run {run_response.run_id}. Attempt {attempt + 1} of {num_attempts}...")
 
@@ -3968,6 +4059,8 @@ async def _arun_stream(
                     run_context=run_context,
                 ):
                     yield event
+
+                _ensure_structured_output(team, run_response, run_context)
 
                 # Yield RunContentCompletedEvent
                 if stream_events:
@@ -4235,6 +4328,8 @@ def arun_dispatch(  # type: ignore
 
     # Initialize Team
     team.initialize_team(debug_mode=debug_mode)
+    # Start each run without a member schema; only a delegation in this run may set one.
+    team._member_response_model = None
 
     # Resolve run options centrally. No session pre-read happens here: the session
     # is read inside _arun/_arun_stream AFTER options are resolved, so session-stored
@@ -6727,6 +6822,7 @@ def _route_requirements_to_members(
 
     for member, member_run_output, reqs in groups:
         member_id = get_member_id(member) or ""
+        _remember_continued_member_schema(team, member)
         member_run_id = reqs[0].member_run_id if reqs else None
 
         member_run_id = getattr(member_run_output, "run_id", None) if member_run_output is not None else member_run_id
@@ -6811,6 +6907,7 @@ def _route_requirements_to_members_stream(
 
     for member, member_run_output, reqs in groups:
         member_id = get_member_id(member) or ""
+        _remember_continued_member_schema(team, member)
         member_run_id = reqs[0].member_run_id if reqs else None
 
         member_run_id = getattr(member_run_output, "run_id", None) if member_run_output is not None else member_run_id
@@ -6914,6 +7011,7 @@ async def _aroute_requirements_to_members(
         reqs: List["RunRequirement"],
     ) -> Optional[str]:
         member_id = get_member_id(member) or ""
+        _remember_continued_member_schema(team, member)
         member_run_id = reqs[0].member_run_id if reqs else None
 
         member_run_id = getattr(member_run_output, "run_id", None) if member_run_output is not None else member_run_id
@@ -7011,6 +7109,7 @@ async def _aroute_requirements_to_members_stream(
 
     for member, member_run_output, reqs in groups:
         member_id = get_member_id(member) or ""
+        _remember_continued_member_schema(team, member)
         member_run_id = reqs[0].member_run_id if reqs else None
 
         member_run_id = getattr(member_run_output, "run_id", None) if member_run_output is not None else member_run_id
@@ -7144,6 +7243,7 @@ def _prepare_member_hitl_continuation(
     # Reset run state for continuation
     run_response.status = RunStatus.running
     run_response.content = None
+    run_response.content_type = "str"
 
 
 async def _ahandle_model_response_for_continue(
@@ -7212,6 +7312,7 @@ async def _ahandle_model_response_for_continue(
         )
 
     _convert_response_to_structured_format(team, run_response=run_response, run_context=run_context)
+    _ensure_structured_output(team, run_response, run_context)
     store_media_util(run_response, model_response)
 
     return None  # Continue with post-hooks
@@ -7782,6 +7883,8 @@ def continue_run_dispatch(
 
     # Initialize the Team
     team.initialize_team(debug_mode=debug_mode)
+    # Start each continue without a member schema; member routing or a new delegation may set one.
+    team._member_response_model = None
 
     # Read existing session from storage
     from copy import deepcopy
@@ -7924,6 +8027,7 @@ def continue_run_dispatch(
         # Reset run state for a fresh model loop on the forked run.
         run_response.status = RunStatus.running
         run_response.content = None
+        run_response.content_type = "str"
 
         response_format = get_response_format(team, run_context=run_context) if team.parser_model is None else None
         team.model = cast(Model, team.model)
@@ -8209,6 +8313,7 @@ def continue_run_dispatch(
         # Reset content before re-running the model; _update_run_response appends
         # to existing content, so stale content from the paused run must be cleared.
         run_response.content = None
+        run_response.content_type = "str"
 
         log_debug(f"Team Continue Run Start: {run_response.run_id}", center=True)
 
@@ -8447,6 +8552,7 @@ def _continue_run_dispatch_stream_with_member_events(
 
         run_response.status = RunStatus.running
         run_response.content = None
+        run_response.content_type = "str"
 
         log_debug(f"Team Continue Run Start: {run_response.run_id}", center=True)
 
@@ -8574,9 +8680,12 @@ def _continue_run(
 
     team.model = cast(Model, team.model)
 
+    # The member schema established by member-HITL routing applies to every attempt of this continue.
+    continued_member_schema = team._member_response_model
     try:
         num_attempts = team.retries + 1
         for attempt in range(num_attempts):
+            team._member_response_model = continued_member_schema
             try:
                 if rerun_pre_hooks and team.pre_hooks is not None and run_response.input is not None:
                     pre_hook_iterator = _execute_pre_hooks(
@@ -8643,6 +8752,7 @@ def _continue_run(
 
                 # Convert to structured format
                 _convert_response_to_structured_format(team, run_response=run_response, run_context=run_context)
+                _ensure_structured_output(team, run_response, run_context)
 
                 # Always add media to run_response for caller availability
                 store_media_util(run_response, model_response)
@@ -8780,9 +8890,12 @@ def _continue_run_stream(
     run_response.metrics = run_response.metrics or RunMetrics()
     run_response.metrics.resume_timer(run_response.created_at)
 
+    # The member schema established by member-HITL routing applies to every attempt of this continue.
+    continued_member_schema = team._member_response_model
     try:
         num_attempts = team.retries + 1
         for attempt in range(num_attempts):
+            team._member_response_model = continued_member_schema
             try:
                 # Yield RunContinued event
                 if stream_events:
@@ -8896,6 +9009,7 @@ def _continue_run_stream(
                     stream_events=stream_events,
                     run_context=run_context,
                 )
+                _ensure_structured_output(team, run_response, run_context)
 
                 # Content completed event
                 if stream_events:
@@ -9603,6 +9717,8 @@ def acontinue_run_dispatch(  # type: ignore
 
     # Initialize the Team
     team.initialize_team(debug_mode=debug_mode)
+    # Start each continue without a member schema; member routing or a new delegation may set one.
+    team._member_response_model = None
 
     # Pre-read the session so session-stored metadata is visible to
     # resolve_run_options via session_metadata. Only possible with a sync DB:
@@ -9785,6 +9901,7 @@ async def _acontinue_run(
     # with nothing to route. Without the banked results every dispatch branch is
     # skipped and the run would complete without the leader ever being called.
     routed_member_results: List[str] = []
+    routed_member_schema: Any = None
 
     # Decided once: an earlier attempt of this continue leaves the run reading as stopped.
     rerun_pre_hooks: Optional[bool] = None
@@ -9793,6 +9910,7 @@ async def _acontinue_run(
         num_attempts = team.retries + 1
         context_resolution = ContextResolution() if team.context is not None else None
         for attempt in range(num_attempts):
+            team._member_response_model = routed_member_schema
             try:
                 # Bind run_messages early — cancellation can fire before run_messages
                 # is built, and the cancellation handler reads it.
@@ -9879,6 +9997,7 @@ async def _acontinue_run(
                     # Reset content so update_run_response doesn't append to
                     # stale content from the source run.
                     run_response.content = None
+                    run_response.content_type = "str"
                 # Normalize and apply requirements
                 elif requirements:
                     if not requirements_applied:
@@ -10017,6 +10136,7 @@ async def _acontinue_run(
                     # them instead of completing a leaderless run.
                     member_results = routed_member_results + member_results
                     routed_member_results = member_results
+                    routed_member_schema = team._member_response_model
 
                     # Check if still paused
                     if run_response.requirements and any(not req.is_resolved() for req in run_response.requirements):
@@ -10096,6 +10216,7 @@ async def _acontinue_run(
 
                     run_response.status = RunStatus.running
                     run_response.content = None
+                    run_response.content_type = "str"
 
                     # Handle model response using shared helper
                     paused_result = await _ahandle_model_response_for_continue(
@@ -10322,6 +10443,7 @@ async def _acontinue_run_stream(
     # run that skipped it.
     requirements_applied = False
     routed_member_results: List[str] = []
+    routed_member_schema: Any = None
 
     # Decided once: an earlier attempt of this continue leaves the run reading as stopped.
     rerun_pre_hooks: Optional[bool] = None
@@ -10330,6 +10452,7 @@ async def _acontinue_run_stream(
         num_attempts = team.retries + 1
         context_resolution = ContextResolution() if team.context is not None else None
         for attempt in range(num_attempts):
+            team._member_response_model = routed_member_schema
             try:
                 # Bind run_messages early — cancellation can fire before run_messages
                 # is built, and the cancellation handler reads it.
@@ -10416,6 +10539,7 @@ async def _acontinue_run_stream(
                     # Reset content so update_run_response doesn't append to
                     # stale content from the source run.
                     run_response.content = None
+                    run_response.content_type = "str"
                 # Normalize and apply requirements
                 elif requirements:
                     if not requirements_applied:
@@ -10552,6 +10676,7 @@ async def _acontinue_run_stream(
                     run_response.requirements = team_level_reqs + newly_propagated
                     # Routing succeeded; bank the accumulated results for a retry.
                     routed_member_results = member_results
+                    routed_member_schema = team._member_response_model
 
                     if run_response.requirements and any(not req.is_resolved() for req in run_response.requirements):
                         from agno.team import _hooks
@@ -10622,6 +10747,7 @@ async def _acontinue_run_stream(
 
                     run_response.status = RunStatus.running
                     run_response.content = None
+                    run_response.content_type = "str"
 
                     # Yield RunContinued event
                     if stream_events:
@@ -10862,6 +10988,7 @@ async def _acontinue_run_stream(
                     ):
                         yield event
 
+                _ensure_structured_output(team, run_response, run_context)
                 # Content completed
                 if stream_events:
                     yield handle_event(

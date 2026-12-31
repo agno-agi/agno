@@ -545,9 +545,10 @@ def _get_delegate_task_function(
             if not member_agent.output_schema and team_output_schema:
                 member_agent.output_schema = team_output_schema
 
-            # If the member will produce structured output, we need to parse the response
-            if member_agent.output_schema is not None:
-                team._member_response_model = member_agent.output_schema
+            # The delegated member decides the schema for the response it returns, including
+            # None (a schemaless member). Assign unconditionally so a schema from a previous
+            # run or another member cannot leak into this delegation.
+            team._member_response_model = member_agent.output_schema
 
         # 3. Handle enable_agentic_knowledge_filters on the member agent. Only a native member has
         # this setting; a harness member (Claude Code, Codex) has no knowledge base.
@@ -746,6 +747,10 @@ def _get_delegate_task_function(
             str: The result of the delegated task.
         """
 
+        # A delegation without a member returns a plain string, not a schema value.
+        if team.respond_directly:
+            team._member_response_model = None
+
         # Find the member agent using the helper function
         result = _find_member_by_id(team, member_id, run_context=run_context)
         if result is None:
@@ -932,6 +937,10 @@ def _get_delegate_task_function(
         _current_task = asyncio.current_task()
         if _current_task is not None and run_response is not None and run_response.run_id:
             register_member_drain_task(run_response.run_id, _current_task)
+
+        # A delegation without a member returns a plain string, not a schema value.
+        if team.respond_directly:
+            team._member_response_model = None
 
         # Find the member agent using the helper function
         result = _find_member_by_id(team, member_id, run_context=run_context)
