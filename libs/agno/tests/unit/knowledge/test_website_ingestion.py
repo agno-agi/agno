@@ -50,6 +50,32 @@ def site(monkeypatch):
     return data
 
 
+def test_refresh_endpoint_enforces_current_hosts_and_reuses_collection_fetcher(kb, site):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from agno.knowledge.fetcher.base import FetchedPage
+    from agno.os.routers.knowledge import get_knowledge_router
+
+    url = SITE + "/app"
+    page = FetchedPage(url, "Full rendered instructions", extractor="parallel")
+    kb.fetcher = SimpleNamespace(afetch_many=AsyncMock(return_value=[page]))
+    assert kb.ingest(urls=[url]).indexed == [url]
+    row = kb.get_content()[0][0]
+    app = FastAPI()
+    app.include_router(get_knowledge_router([kb]))
+    client = TestClient(app)
+    endpoint = f"/knowledge/content/{row.id}/refresh"
+    kb.fetcher.afetch_many.reset_mock()
+    kb.allowed_hosts = ["other.example.com"]
+    response = client.post(endpoint)
+    assert response.status_code == 400 and "allowed host" in response.json()["detail"]
+    kb.fetcher.afetch_many.assert_not_awaited()
+    kb.allowed_hosts = ["docs.example.com"]
+    assert client.post(endpoint).status_code == 202
+    kb.fetcher.afetch_many.assert_awaited_once_with([url], allowed_hosts=["docs.example.com"])
+
+
 def test_refresh_after_narrowing_hosts_retains_blocked_copies(kb, site):
     allowed = SITE + "/teams/overview.md"
     blocked = "https://other.example.com/docs.md"
