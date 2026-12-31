@@ -834,12 +834,28 @@ class Knowledge(RemoteKnowledge):
     # PUBLIC API - INSERT METHODS
     # ==========================================
 
+    def _check_sync_catalog(self, async_method: str) -> None:
+        # Inside a running loop the sync bridge switches threads. SQLite's
+        # thread-local in-memory pool would silently write a different catalog.
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            pass
+        else:
+            engine = getattr(self.content_db, "db_engine", None)
+            if engine is not None:
+                from sqlalchemy.pool import SingletonThreadPool
+
+                if isinstance(getattr(engine, "pool", None), SingletonThreadPool):
+                    raise ValueError(f"Use await knowledge.{async_method}() with in-memory SQLite inside an event loop")
+
     def discover(
         self, *, url: str, query: str = "", limit: int = 25, user_id: Optional[str] = None
     ) -> List[DiscoveredPage]:
         """Rank website candidates without selecting, embedding or writing them."""
         from agno.agents.base import run_coroutine_sync
 
+        self._check_sync_catalog("adiscover")
         return run_coroutine_sync(self.adiscover(url=url, query=query, limit=limit, user_id=user_id))
 
     async def adiscover(
@@ -869,7 +885,11 @@ class Knowledge(RemoteKnowledge):
             and row.type != "source"
             and (
                 self.page_store is not None
-                or ((row.linked_to or "") == (self.name or "") and not self._other_website_collection(row))
+                or (
+                    (row.linked_to or "") == (self.name or "")
+                    and not self._other_website_collection(row)
+                    and not _is_managed_page(row.type, row.metadata)
+                )
             )
         ]
 
@@ -877,6 +897,7 @@ class Knowledge(RemoteKnowledge):
         """Inspect shared or user-owned catalog health."""
         from agno.agents.base import run_coroutine_sync
 
+        self._check_sync_catalog("aget_status")
         return run_coroutine_sync(self.aget_status(user_id=user_id))
 
     async def aget_status(self, *, user_id: Optional[str] = None) -> KnowledgeStatus:
@@ -903,7 +924,7 @@ class Knowledge(RemoteKnowledge):
                 if source:
                     status.last_sync = get_agno_metadata(source.metadata, "sync")
                     status.sync_status = source.status
-                    if source.status != "processing":
+                    if source.status in ("failed", "completed", "partial"):
                         status.last_refreshed_at = source.updated_at
                     status.last_error = source.status_message or status.last_error
         elif rows:
@@ -928,6 +949,7 @@ class Knowledge(RemoteKnowledge):
         from agno.agents.base import run_coroutine_sync
         from agno.knowledge.ingestion import _refresh
 
+        self._check_sync_catalog("arefresh")
         return run_coroutine_sync(_refresh(self, content_ids, user_id, on_progress, sync=True))
 
     async def arefresh(
@@ -978,20 +1000,7 @@ class Knowledge(RemoteKnowledge):
         from agno.agents.base import run_coroutine_sync
         from agno.knowledge.ingestion import _ingest
 
-        # Inside a running loop the sync bridge switches threads. SQLite's
-        # thread-local in-memory pool would silently write a different catalog.
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            pass
-        else:
-            engine = getattr(self.content_db, "db_engine", None)
-            if engine is not None:
-                from sqlalchemy.pool import SingletonThreadPool
-
-                if isinstance(getattr(engine, "pool", None), SingletonThreadPool):
-                    raise ValueError("Use await knowledge.aingest() with in-memory SQLite inside an event loop")
-
+        self._check_sync_catalog("aingest")
         return run_coroutine_sync(
             _ingest(
                 self,

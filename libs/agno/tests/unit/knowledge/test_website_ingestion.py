@@ -50,6 +50,33 @@ def site(monkeypatch):
     return data
 
 
+def test_refresh_after_narrowing_hosts_retains_blocked_copies(kb, site):
+    allowed = SITE + "/teams/overview.md"
+    blocked = "https://other.example.com/docs.md"
+    site[blocked] = "# Other docs\n\nRead these instructions."
+    assert len(kb.ingest(urls=[allowed, blocked]).indexed) == 2
+    kb.allowed_hosts = ["docs.example.com"]
+    site[allowed] += " Updated"
+    del site[blocked]
+    report = kb.refresh()
+    assert report.updated == [allowed]
+    assert "allowed host" in report.failed[blocked]
+    assert kb.get_status().content_count == 2
+
+
+def test_refresh_stops_across_batches_after_provider_failure(kb, site):
+    from agno.exceptions import EmbeddingError
+
+    urls = [f"{SITE}/guide/{i}.md" for i in range(101)]
+    site.update(dict.fromkeys(urls, "# Guide\n\nRead the guide."))
+    kb.ingest(urls=urls[:100], max_pages=100)
+    kb.ingest(urls=urls[100:])
+    with patch("agno.knowledge._ingest_storage.store_page", side_effect=EmbeddingError("unauthorized")) as store:
+        report = kb.refresh()
+    assert store.call_count == 1
+    assert set(report.failed) == set(urls)
+
+
 def test_ranking_distinct_topics_and_long_tail():
     pages = [Candidate(f"{SITE}/reference/types/{i}") for i in range(4100)]
     pages.extend(Candidate(f"{SITE}/{p}") for p in ["privacy", "v1/setup", "quickstart", "teams/overview"])
@@ -401,6 +428,9 @@ async def test_in_memory_sqlite_in_notebook_requires_async_api(vector_db, site):
     url = SITE + "/teams/overview.md"
     with pytest.raises(ValueError, match="await knowledge.aingest"):
         kb.ingest(url=url, max_pages=1)
+    for method, kwargs in [(kb.discover, {"url": url}), (kb.refresh, {}), (kb.get_status, {})]:
+        with pytest.raises(ValueError, match="in-memory SQLite"):
+            method(**kwargs)
     assert not vector_db.writes
     assert (await kb.aingest(url=url, max_pages=1)).indexed == [url]
     assert kb.get_content()[1] == 1

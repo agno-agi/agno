@@ -3931,6 +3931,31 @@ def test_docs_named_storage_reopens_explicit_index(docs_site):
     assert not neighbor.list_pages().pages
 
 
+def test_targeted_first_refresh_claims_catalog_without_a_full_sync(docs_site):
+    from agno.knowledge import DocsKnowledge
+
+    template, _ = docs_site
+    options = dict(db=template.content_db, id="manual", url=template.url, embedder=RecordingEmbedder())
+    first = DocsKnowledge(**options, files_table="first_files")
+    other = DocsKnowledge(**options, files_table="other_files")
+    other.setup()
+    assert first.refresh(paths=["/agent.md"]).updated == 1
+    with pytest.raises(ValueError, match="another filesystem"):
+        other.refresh()
+    status = first.get_status()
+    assert status.last_sync is status.sync_status is status.last_refreshed_at is None
+    assert first.refresh().updated == 1
+
+
+def test_targeted_website_refresh_skips_removal_probes(website_site, monkeypatch):
+    from agno.knowledge.page._website_source import WebsitePageSource
+
+    website, _ = website_site
+    assert website.refresh().updated == 3
+    monkeypatch.setattr(WebsitePageSource, "_verify_removals", lambda *_: pytest.fail("unexpected removal probe"))
+    assert website.refresh(paths=["/pricing.md"]).deleted == 0
+
+
 @pytest.mark.parametrize("separate_vectors", [False, True])
 def test_docs_catalog_rejects_same_namespace_in_other_files_table(docs_site, separate_vectors):
     from agno.knowledge import DocsKnowledge

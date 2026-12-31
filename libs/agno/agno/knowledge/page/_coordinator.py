@@ -734,9 +734,15 @@ class PageCoordinator:
         row.updated_at = int(time.time())
         self.db._upsert_knowledge_content_on(conn, self.catalog, row)
 
-    def _source_attempt(self, conn: Any, source: PageSource, status: str, report: Optional[SyncReport] = None) -> None:
+    def _source_attempt(
+        self, conn: Any, source: PageSource, status: Optional[str], report: Optional[SyncReport] = None
+    ) -> None:
         ident = self.source_id
         old = conn.execute(select(self.catalog).where(self.catalog.c.id == ident)).mappings().first()
+        # A targeted first publication needs a namespace claim, but must
+        # never overwrite an existing full synchronization attempt.
+        if status is None and old:
+            return
         row = (
             KnowledgeRow.model_validate(dict(old))
             if old
@@ -1616,8 +1622,11 @@ class PageCoordinator:
                                 markdown_urls=tuple(metadata.get("markdown_urls", ())),
                                 rendered_url=metadata.get("rendered_url"),
                             )
+                    source.verify_removals = not targeted
                     if not targeted:
                         self._source_attempt(conn, source, "processing")
+                    elif bound is None:
+                        self._source_attempt(conn, source, None)
                 log_debug(f"Discovering pages: namespace={self.namespace}")
                 pages = source.discover()
                 discovered_count = len(pages)

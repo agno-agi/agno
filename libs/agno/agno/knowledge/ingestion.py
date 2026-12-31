@@ -12,7 +12,7 @@ from time import monotonic
 from typing import TYPE_CHECKING, Callable, Literal, Optional, Union
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, Field, StrictInt
+from pydantic import BaseModel, Field, PrivateAttr, StrictInt
 
 if TYPE_CHECKING:
     from agno.knowledge.fetcher.base import PageFetcher
@@ -33,6 +33,7 @@ class IngestionReport(BaseModel):
     failed: dict[str, str] = Field(default_factory=dict)
     warnings: list[str] = Field(default_factory=list)
     seconds: float = 0
+    _provider_error: Optional[str] = PrivateAttr(default=None)
 
 
 @dataclass
@@ -262,11 +263,10 @@ async def _ingest(
         selected = [page for page in unique.values() if page.url not in report.failed]
         progress(f"Selected {len(report.selected)} pages ({report.selection})")
         fetched = await _extract(selected, allowed_hosts=allowed_hosts, page_fetcher=page_fetcher)
-        provider_error = None
         for position, (page, result) in enumerate(zip(selected, fetched), 1):
             title = result.title or page.title
-            if provider_error and not result.error:
-                report.failed[page.url] = provider_error
+            if report._provider_error and not result.error:
+                report.failed[page.url] = report._provider_error
                 continue
             if result.ok and result.content:
                 try:
@@ -288,8 +288,8 @@ async def _ingest(
                 except EmbeddingError as exc:
                     error = exc.safe_message
                     if exc.reason in ("authentication", "rate_limit"):
-                        provider_error = f"Embedding stopped. {exc.recovery_hint}"
-                        report.warnings.append(provider_error)
+                        report._provider_error = f"Embedding stopped. {exc.recovery_hint}"
+                        report.warnings.append(report._provider_error)
                 except Exception as exc:
                     error = f"Indexing failed ({type(exc).__name__})"
             else:
@@ -378,6 +378,10 @@ async def _refresh(
     if content_ids is not None and (not isinstance(content_ids, list) or not content_ids):
         raise ValueError("Provide a non-empty list of content IDs")
     from agno.knowledge._ingest_storage import PageStorageError, refresh_url
+    from agno.knowledge.reader._website_ingest import _validate
+    from agno.knowledge.reader.utils.url_validation import validate_allowed_hosts
+
+    hosts = validate_allowed_hosts(knowledge.allowed_hosts)
 
     rows = {
         row.id: row
@@ -392,8 +396,9 @@ async def _refresh(
     for ident in ids:
         row = rows[ident]
         try:
-            urls.append(refresh_url(row, custom_fetcher=knowledge.fetcher is not None))
-        except PageStorageError as exc:
+            target = refresh_url(row, custom_fetcher=knowledge.fetcher is not None)
+            urls.append(_validate(target, hosts))
+        except (PageStorageError, ValueError) as exc:
             report.failed[get_agno_metadata(row.metadata, "source_url") or ident] = str(exc)
     for start in range(0, len(urls), 100):
         part = await _ingest(
@@ -418,4 +423,7 @@ async def _refresh(
         report.skipped.extend(part.skipped)
         report.failed.update(part.failed)
         report.warnings.extend(part.warnings)
+        if part._provider_error:
+            report.failed.update(dict.fromkeys(urls[start + 100 :], part._provider_error))
+            break
     return report
