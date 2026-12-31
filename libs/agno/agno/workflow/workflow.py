@@ -10612,8 +10612,15 @@ class Workflow:
                         # trailing events must not destroy it (the finally
                         # re-parks the stream sentinel as PAUSED)
                         workflow_run_response.status = RunStatus.cancelled
-                        session.upsert_run(run=workflow_run_response)
-                        await self.asave_session(session=session)
+                        if not slot_held:
+                            workflow_run_response.cancellation_stage = CancellationStage.paused
+                        await apersist_run_transition(
+                            self,
+                            "workflow",
+                            workflow_run_response.session_id or session.session_id,
+                            workflow_run_response,
+                            user_id=workflow_run_response.user_id,
+                        )
                 raise
             except RunCancelledException:
                 # Cancelled while waiting for a slot: the continuation never
