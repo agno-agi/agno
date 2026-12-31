@@ -4559,3 +4559,62 @@ def test_website_new_pair_cannot_prune_a_published_markdown_page_on_sign_in(webs
     report = website.refresh()
     assert report.status == "partial" and not report.deleted
     assert website.read_tool().invoke(path="/start.md").structured_content == original
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("listed", [True, False])
+async def test_website_rendered_redirect_checks_historical_markdown(website_site, listed):
+    website, site = website_site
+    assert website.refresh().updated == 3
+    site["/llms.txt"] = "- [Start](/start.md)"
+    site["/pricing.md"] = 404
+    site["/pricing"] = "Updated rendered prices."
+    assert website.refresh().updated == 1
+    original = website.read_page("/pricing")
+
+    website = type(website)(db=website.db, url=website.url, embedder=RecordingEmbedder())
+    assert (await website.arefresh()).status == "unchanged"
+    site["/pricing.md"] = "# Pricing\n\nRestored Markdown."
+    site["/pricing"] = (301, "/plans")
+    site["/plans"] = "Current plans."
+    pricing = "<url><loc>/pricing</loc></url>" if listed else ""
+    site["/sitemap.xml"] = f"<urlset>{pricing}<url><loc>/plans</loc></url></urlset>"
+
+    report = await website.arefresh()
+    assert report.status == "completed" and not report.deleted
+    assert website.refresh().status == "unchanged"
+    assert website.read_page("/pricing", revision=original.revision) == original
+    site["/pricing.md"] = 410
+    assert website.refresh().deleted == 1
+    assert website.read_tool().invoke(path="/pricing").is_error
+
+
+@pytest.mark.parametrize(
+    "redirect,live,listed",
+    [("/pricing.md", "/pricing", False), ("/pricing", "/pricing.md", False), ("/pricing", "/pricing.md", True)],
+)
+def test_website_retained_page_does_not_require_skipped_replacement(website_site, redirect, live, listed):
+    website, site = website_site
+    assert website.refresh().updated == 3
+    original = website.read_page("/pricing")
+    del site["/llms.txt"], site["/start.md"]
+    pricing = "<url><loc>/pricing</loc></url>" if listed else ""
+    site["/sitemap.xml"] = f"<urlset>{pricing}<url><loc>/plans</loc></url></urlset>"
+    site[redirect] = (301, "/plans")
+    site[live] = "Still available."
+    site["/plans"] = '<html><main><form><input type="password"></form></main></html>'
+
+    report = website.refresh()
+    assert report.status == "completed" and report.deleted == 1
+    assert set(report.skipped_paths) == ({"/plans.md", "/pricing.md"} if listed else {"/plans.md"})
+    assert website.read_tool().invoke(path="/start.md").is_error
+    assert website.refresh().status == "unchanged"
+    assert website.read_page("/pricing") == original
+
+    # Once the live copy disappears, publication of the replacement is required.
+    site[live] = 404
+    report = website.refresh()
+    assert "unpublished_replacement" in report.errors and not report.deleted
+    assert website.read_page("/pricing") == original
+    site["/plans"] = "Subscription plans."
+    assert website.refresh().deleted == 1
