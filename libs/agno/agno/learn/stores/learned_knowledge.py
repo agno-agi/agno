@@ -35,6 +35,7 @@ from agno.learn.config import LearnedKnowledgeConfig, LearningMode
 from agno.learn.schemas import LearnedKnowledge
 from agno.learn.stores.protocol import LearningStore
 from agno.learn.utils import to_dict_safe
+from agno.utils.callables import _run_bound
 from agno.utils.log import (
     log_debug,
     log_warning,
@@ -229,7 +230,11 @@ class LearnedKnowledgeStore(LearningStore):
         )
 
     def build_context(self, data: Any) -> str:
-        """Build context for the agent.
+        """Build the DATA context for the agent.
+
+        Data only (the relevant learnings) - the mode-specific how-to-use
+        guidance lives in instructions(); the automatic path concatenates the
+        two at the injection site.
 
         Args:
             data: List of learning objects from recall() (may be None).
@@ -237,14 +242,19 @@ class LearnedKnowledgeStore(LearningStore):
         Returns:
             Context string to inject into the agent's system prompt.
         """
-        mode = self.config.mode
+        return self._build_always_mode_context(data=data)
 
+    def instructions(self) -> str:
+        """Agent-facing guidance for this store, mode-aware.
+
+        Guidance only - the recalled learnings live in build_context().
+        """
+        mode = self.config.mode
         if mode == LearningMode.PROPOSE:
-            return self._build_propose_mode_context(data=data)
-        elif mode == LearningMode.AGENTIC:
-            return self._build_agentic_mode_context(data=data)
-        else:
-            return self._build_background_mode_context(data=data)
+            return self._build_propose_mode_context(data=None)
+        if mode == LearningMode.AGENTIC:
+            return self._build_agentic_mode_context(data=None)
+        return ""
 
     def _build_agentic_mode_context(self, data: Any) -> str:
         """Build context for AGENTIC mode."""
@@ -373,7 +383,7 @@ class LearnedKnowledgeStore(LearningStore):
 
         return instructions
 
-    def _build_background_mode_context(self, data: Any) -> str:
+    def _build_always_mode_context(self, data: Any) -> str:
         """Build context for ALWAYS mode (just show relevant learnings)."""
         if not data:
             return ""
@@ -383,16 +393,16 @@ class LearnedKnowledgeStore(LearningStore):
             return ""
 
         formatted = self._format_learnings_for_context(learnings=learnings)
-        return dedent(f"""\
-            <relevant_learnings>
-            Prior insights that may help with this task:
-
-            {formatted}
-
-            Apply these naturally if they're relevant to the current request.
-            Your current analysis and the user's specific context take precedence.
-            </relevant_learnings>\
-        """)
+        # Assembled by concatenation, not dedent: the interpolated learnings are
+        # flush-left and multi-line, which would defeat dedent's common prefix.
+        return (
+            "<relevant_learnings>\n"
+            "Prior insights that may help with this task:\n\n"
+            f"{formatted}\n\n"
+            "Apply these naturally if they're relevant to the current request.\n"
+            "Your current analysis and the user's specific context take precedence.\n"
+            "</relevant_learnings>"
+        )
 
     def _format_learnings_for_context(self, learnings: List[Any]) -> str:
         """Format learnings for inclusion in context."""
@@ -600,7 +610,7 @@ class LearnedKnowledgeStore(LearningStore):
                 return f"Learning saved: {title} (namespace: {namespace})"
             return "Failed to save learning"
 
-        return save_learning
+        return _run_bound(save_learning, user_id, agent_id, team_id)
 
     def _create_async_save_learning_tool(
         self,
@@ -645,7 +655,7 @@ class LearnedKnowledgeStore(LearningStore):
                 return f"Learning saved: {title} (namespace: {namespace})"
             return "Failed to save learning"
 
-        return save_learning
+        return _run_bound(save_learning, user_id, agent_id, team_id)
 
     # =========================================================================
     # Tool: search_learnings
@@ -689,7 +699,7 @@ class LearnedKnowledgeStore(LearningStore):
             formatted = self._format_learnings_list(learnings=results)
             return f"Found {len(results)} relevant learning(s):\n\n{formatted}"
 
-        return search_learnings
+        return _run_bound(search_learnings, user_id)
 
     def _create_async_search_learnings_tool(
         self,
@@ -729,7 +739,7 @@ class LearnedKnowledgeStore(LearningStore):
             formatted = self._format_learnings_list(learnings=results)
             return f"Found {len(results)} relevant learning(s):\n\n{formatted}"
 
-        return search_learnings
+        return _run_bound(search_learnings, user_id)
 
     # =========================================================================
     # Search Operations
@@ -1125,12 +1135,13 @@ class LearnedKnowledgeStore(LearningStore):
             response = model_copy.response(
                 messages=extraction_messages,
                 tools=functions,
+                tool_call_limit=self.config.max_updates_per_run,
             )
 
-            if run_metrics is not None and response.response_usage is not None:
-                from agno.metrics import ModelType, accumulate_model_metrics
+            # Accumulate learning model metrics, for every model call of the tool loop
+            from agno.metrics import ModelType, accumulate_tool_loop_metrics
 
-                accumulate_model_metrics(response, model_copy, ModelType.LEARNING_MODEL, run_metrics)
+            accumulate_tool_loop_metrics(extraction_messages[2:], model_copy, ModelType.LEARNING_MODEL, run_metrics)
 
             if response.tool_executions:
                 self.learning_saved = True
@@ -1176,12 +1187,13 @@ class LearnedKnowledgeStore(LearningStore):
             response = await model_copy.aresponse(
                 messages=extraction_messages,
                 tools=functions,
+                tool_call_limit=self.config.max_updates_per_run,
             )
 
-            if run_metrics is not None and response.response_usage is not None:
-                from agno.metrics import ModelType, accumulate_model_metrics
+            # Accumulate learning model metrics, for every model call of the tool loop
+            from agno.metrics import ModelType, accumulate_tool_loop_metrics
 
-                accumulate_model_metrics(response, model_copy, ModelType.LEARNING_MODEL, run_metrics)
+            accumulate_tool_loop_metrics(extraction_messages[2:], model_copy, ModelType.LEARNING_MODEL, run_metrics)
 
             if response.tool_executions:
                 self.learning_saved = True

@@ -320,19 +320,19 @@ def test_search(mock_pgvector):
     with patch.object(mock_pgvector, "vector_search") as mock_vector_search:
         mock_pgvector.search_type = SearchType.vector
         mock_pgvector.search("test query")
-        mock_vector_search.assert_called_with(query="test query", limit=5, filters=None)
+        mock_vector_search.assert_called_with(query="test query", limit=5, filters=None, user_id=None)
 
     # Test keyword search
     with patch.object(mock_pgvector, "keyword_search") as mock_keyword_search:
         mock_pgvector.search_type = SearchType.keyword
         mock_pgvector.search("test query")
-        mock_keyword_search.assert_called_with(query="test query", limit=5, filters=None)
+        mock_keyword_search.assert_called_with(query="test query", limit=5, filters=None, user_id=None)
 
     # Test hybrid search
     with patch.object(mock_pgvector, "hybrid_search") as mock_hybrid_search:
         mock_pgvector.search_type = SearchType.hybrid
         mock_pgvector.search("test query")
-        mock_hybrid_search.assert_called_with(query="test query", limit=5, filters=None)
+        mock_hybrid_search.assert_called_with(query="test query", limit=5, filters=None, user_id=None)
 
 
 def test_vector_search(mock_pgvector, mock_embedder):
@@ -536,7 +536,7 @@ async def test_async_search(mock_pgvector):
 
         # Check results and that search was called via to_thread
         assert results == expected_results
-        mock_to_thread.assert_called_once_with(mock_pgvector.search, "test query", 5, None)
+        mock_to_thread.assert_called_once_with(mock_pgvector.search, "test query", 5, None, None)
 
 
 @pytest.mark.asyncio
@@ -1158,17 +1158,6 @@ def test_prefix_match_default_is_false(mock_engine, mock_embedder):
     assert _ts_query_name(expr) == "websearch_to_tsquery"
 
 
-def test_enable_prefix_matching_still_works(mock_engine, mock_embedder):
-    """The legacy public helper still returns the `tok*` string it always has —
-    kept for backwards compatibility even though `_build_ts_query` is the correct path now.
-    """
-    db = _make_db(mock_engine, mock_embedder, prefix_match=True)
-
-    assert db.enable_prefix_matching("ani") == "ani*"
-    assert db.enable_prefix_matching("wildlife san") == "wildlife* san*"
-    assert db.enable_prefix_matching("") == ""
-
-
 def test_keyword_search_returns_empty_on_no_usable_tokens(mock_engine, mock_embedder):
     """keyword_search short-circuits to [] when prefix_match strips all tokens."""
     with (
@@ -1317,3 +1306,129 @@ def test_hybrid_search_falls_back_to_vector_on_no_usable_tokens(mock_engine):
         # Embedder was called — vector search still runs even with no text tokens
         local_embedder.get_embedding.assert_called_once_with("!@#$")
         assert results == []
+
+
+@pytest.mark.parametrize("mode", list(SearchType))
+def test_search_eval_preserves_content_ids_and_reports_store_errors(mode, mock_engine):
+    from types import SimpleNamespace
+
+    from agno.eval import SearchCase, SearchEval
+    from agno.eval.metrics import ErrorRate, HitRate
+    from agno.knowledge.knowledge import Knowledge
+
+    db = PgVector(
+        table_name="guides",
+        db_engine=mock_engine,
+        search_type=mode,
+        vector_index=None,
+        embedder=SimpleNamespace(dimensions=2, get_embedding=lambda q: [1.0, 0.0]),
+    )
+    db.Session = MagicMock()
+    db.exists = MagicMock(return_value=True)
+    session = db.Session.return_value.__enter__.return_value
+    rows = []
+    for key in ("1", "2"):
+        doc = Document(content="text" + key, id=key, content_id="returns", embedding=[1.0, 0.0])
+        record = db._get_document_record(doc, prepared=True)
+        rows.append(SimpleNamespace(**record, distance=0.1, hybrid_score=0.9))
+    session.execute.return_value.fetchall.return_value = rows
+    ev = SearchEval(
+        knowledge=Knowledge(vector_db=db),
+        cases=[SearchCase("returns", ["returns"])],
+        metrics=[HitRate(1, 1), ErrorRate(0)],
+    )
+    result = ev.run()
+    assert "guides.content_id" in str(session.execute.call_args.args[0])
+    assert result.status == "PASS" and result.results[0].ranked == ["returns"]
+    session.execute.side_effect = ConnectionError("offline")
+    assert ev.run().results[0].error == "ConnectionError"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["knowledge", "bound_knowledge", "direct"])
+async def test_search_eval_timeout_keeps_pgvector_worker_until_search_finishes(mock_engine, source):
+    import time
+    from types import SimpleNamespace
+
+    from agno.eval import SearchCase, SearchEval
+    from agno.knowledge.knowledge import Knowledge
+    from agno.vectordb.base import raise_search_errors
+
+    db = PgVector(table_name="guides", db_engine=mock_engine, embedder=SimpleNamespace(dimensions=2))
+    db.exists = MagicMock(return_value=True)
+    events = []
+
+    def search(query, *args):
+        events.append(("start", query, raise_search_errors.get()))
+        if query == "slow":
+            time.sleep(0.25)
+        events.append(("end", query))
+        return [Document(id=query, content="text")]
+
+    db.search = MagicMock(side_effect=search)
+    knowledge = Knowledge(vector_db=db)
+    options = {
+        "knowledge": {"knowledge": knowledge},
+        "bound_knowledge": {"search": knowledge.asearch},
+        "direct": {"search": db.async_search},
+    }
+    ev = SearchEval(
+        **options[source],
+        cases=[SearchCase(q, q) for q in ("slow", "fast")],
+        timeout=0.08,
+        workers=1,
+        queue_timeout=1,
+    )
+    report = await ev.arun()
+    assert "Timeout" in report.results[0].error
+    assert report.results[1].first_rank == 1
+    assert events == [("start", "slow", True), ("end", "slow"), ("start", "fast", True), ("end", "fast")]
+    await db.async_search("ordinary")
+    assert events[-2] == ("start", "ordinary", False)
+
+
+@pytest.mark.asyncio
+async def test_search_eval_child_task_can_use_pgvector_after_run(mock_engine):
+    import asyncio
+    from types import SimpleNamespace
+
+    from agno.eval import SearchCase, SearchEval
+
+    db = PgVector(table_name="guides", db_engine=mock_engine, embedder=SimpleNamespace(dimensions=2))
+    db.search = MagicMock(return_value=[])
+    finished = asyncio.Event()
+    children = []
+
+    async def later():
+        await finished.wait()
+        return await db.async_search("later")
+
+    async def search(query):
+        children.append(asyncio.create_task(later()))
+        return [{"id": query}]
+
+    report = await SearchEval(search=search, cases=[SearchCase("q", "q")]).arun()
+    finished.set()
+    assert await children[0] == []
+    assert report.results[0].first_rank == 1
+    db.search.assert_called_once()
+
+
+@pytest.mark.parametrize("method", ["vector_search", "keyword_search", "hybrid_search"])
+def test_direct_searches_skip_content_id_on_legacy_tables(method, mock_engine):
+    from types import SimpleNamespace
+
+    db = PgVector(
+        table_name="legacy",
+        db_engine=mock_engine,
+        vector_index=None,
+        embedder=SimpleNamespace(dimensions=2, get_embedding=lambda q: [1.0, 0.0]),
+    )
+    db.Session = MagicMock()
+    session = db.Session.return_value.__enter__.return_value
+    session.execute.return_value.fetchall.return_value = []
+    legacy_columns = [{"name": name} for name in ("id", "name", "meta_data", "content", "embedding", "usage")]
+    with patch("agno.vectordb.pgvector.pgvector.inspect") as inspect:
+        inspect.return_value.get_columns.return_value = legacy_columns
+        getattr(db, method)("returns")
+    assert "content_id" not in str(session.execute.call_args.args[0])

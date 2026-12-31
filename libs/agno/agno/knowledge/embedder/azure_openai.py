@@ -4,8 +4,12 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from typing_extensions import Literal
 
-from agno.knowledge.embedder.base import Embedder
-from agno.utils.log import log_warning, logger
+from agno.knowledge.embedder.base import (
+    Embedder,
+    first_embedding,
+    raise_embedding_error,
+)
+from agno.knowledge.embedder.openai import _acreate_embedding, _aembed_batches
 
 try:
     from openai import AsyncAzureOpenAI as AsyncAzureOpenAIClient
@@ -31,6 +35,7 @@ class AzureOpenAIEmbedder(Embedder):
     organization: Optional[str] = None
     request_params: Optional[Dict[str, Any]] = None
     client_params: Optional[Dict[str, Any]] = None
+    _client_fields = ("openai_client", "async_client")
     openai_client: Optional[AzureOpenAIClient] = None
     async_client: Optional[AsyncAzureOpenAIClient] = None
 
@@ -93,6 +98,7 @@ class AzureOpenAIEmbedder(Embedder):
             _client_params.update(self.client_params)
 
         self.async_client = AsyncAzureOpenAIClient(**_client_params)
+        self._default_async_client = self.async_client
         return self.async_client
 
     def _response(self, text: str) -> CreateEmbeddingResponse:
@@ -111,19 +117,23 @@ class AzureOpenAIEmbedder(Embedder):
         return self.client.embeddings.create(**_request_params)
 
     def get_embedding(self, text: str) -> List[float]:
-        response: CreateEmbeddingResponse = self._response(text=text)
         try:
-            return response.data[0].embedding
+            response: CreateEmbeddingResponse = self._response(text=text)
+            entry = first_embedding(response.data, "AzureOpenAI")
+            return entry.embedding if entry else []
         except Exception as e:
-            log_warning(f"Failed to get embedding: {str(e)}")
-            return []
+            raise_embedding_error(e, model_id=self.id, provider="AzureOpenAI")
 
     def get_embedding_and_usage(self, text: str) -> Tuple[List[float], Optional[Dict]]:
-        response: CreateEmbeddingResponse = self._response(text=text)
+        try:
+            response: CreateEmbeddingResponse = self._response(text=text)
 
-        embedding = response.data[0].embedding
-        usage = response.usage
-        return embedding, usage.model_dump()
+            entry = first_embedding(response.data, "AzureOpenAI")
+            embedding = entry.embedding if entry else []
+            usage = response.usage
+            return embedding, usage.model_dump() if usage else None
+        except Exception as e:
+            raise_embedding_error(e, model_id=self.id, provider="AzureOpenAI")
 
     async def _aresponse(self, text: str) -> CreateEmbeddingResponse:
         """Async version of _response method."""
@@ -139,75 +149,30 @@ class AzureOpenAIEmbedder(Embedder):
         if self.request_params:
             _request_params.update(self.request_params)
 
-        return await self.aclient.embeddings.create(**_request_params)
+        return await _acreate_embedding(self, _request_params)
 
     async def async_get_embedding(self, text: str) -> List[float]:
         """Async version of get_embedding using the native Azure OpenAI async client."""
-        response: CreateEmbeddingResponse = await self._aresponse(text=text)
         try:
-            return response.data[0].embedding
+            response: CreateEmbeddingResponse = await self._aresponse(text=text)
+            entry = first_embedding(response.data, "AzureOpenAI")
+            return entry.embedding if entry else []
         except Exception as e:
-            log_warning(f"Failed to get embedding: {str(e)}")
-            return []
+            raise_embedding_error(e, model_id=self.id, provider="AzureOpenAI")
 
     async def async_get_embedding_and_usage(self, text: str) -> Tuple[List[float], Optional[Dict]]:
         """Async version of get_embedding_and_usage using the native Azure OpenAI async client."""
-        response: CreateEmbeddingResponse = await self._aresponse(text=text)
+        try:
+            response: CreateEmbeddingResponse = await self._aresponse(text=text)
 
-        embedding = response.data[0].embedding
-        usage = response.usage
-        return embedding, usage.model_dump()
+            entry = first_embedding(response.data, "AzureOpenAI")
+            embedding = entry.embedding if entry else []
+            usage = response.usage
+            return embedding, usage.model_dump() if usage else None
+        except Exception as e:
+            raise_embedding_error(e, model_id=self.id, provider="AzureOpenAI")
 
     async def async_get_embeddings_batch_and_usage(
         self, texts: List[str]
     ) -> Tuple[List[List[float]], List[Optional[Dict]]]:
-        """
-        Get embeddings and usage for multiple texts in batches.
-
-        Args:
-            texts: List of text strings to embed
-
-        Returns:
-            Tuple of (List of embedding vectors, List of usage dictionaries)
-        """
-        all_embeddings = []
-        all_usage = []
-        logger.info(f"Getting embeddings and usage for {len(texts)} texts in batches of {self.batch_size}")
-
-        for i in range(0, len(texts), self.batch_size):
-            batch_texts = texts[i : i + self.batch_size]
-
-            req: Dict[str, Any] = {
-                "input": batch_texts,
-                "model": self.id,
-                "encoding_format": self.encoding_format,
-            }
-            if self.user is not None:
-                req["user"] = self.user
-            if self.dimensions is not None:
-                req["dimensions"] = self.dimensions
-            if self.request_params:
-                req.update(self.request_params)
-
-            try:
-                response: CreateEmbeddingResponse = await self.aclient.embeddings.create(**req)
-                batch_embeddings = [data.embedding for data in response.data]
-                all_embeddings.extend(batch_embeddings)
-
-                # For each embedding in the batch, add the same usage information
-                usage_dict = response.usage.model_dump() if response.usage else None
-                all_usage.extend([usage_dict] * len(batch_embeddings))
-            except Exception as e:
-                log_warning(f"Error in async batch embedding: {str(e)}")
-                # Fallback to individual calls for this batch
-                for text in batch_texts:
-                    try:
-                        embedding, usage = await self.async_get_embedding_and_usage(text)
-                        all_embeddings.append(embedding)
-                        all_usage.append(usage)
-                    except Exception as e2:
-                        log_warning(f"Error in individual async embedding fallback: {e2}")
-                        all_embeddings.append([])
-                        all_usage.append(None)
-
-        return all_embeddings, all_usage
+        return await _aembed_batches(self, texts, "AzureOpenAI", self.dimensions)

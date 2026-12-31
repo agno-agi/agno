@@ -1,17 +1,18 @@
+from copy import copy
 from dataclasses import asdict, dataclass, field
 from enum import Enum
 from time import time
-from typing import Any, Dict, List, Optional, Sequence, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Union, get_args
 
 from pydantic import BaseModel
 
 from agno.media import Audio, File, Image, Video
+from agno.metrics import RunMetrics
 from agno.models.message import Citations, Message
-from agno.models.metrics import RunMetrics
 from agno.models.response import ToolExecution
 from agno.reasoning.step import ReasoningStep
 from agno.run.agent import RunEvent, RunOutput, RunOutputEvent, run_output_event_from_dict
-from agno.run.base import BaseRunOutputEvent, MessageReferences, RunStatus
+from agno.run.base import BaseRunOutputEvent, CancellationStage, MessageReferences, RunErrorCause, RunStatus
 from agno.run.requirement import RunRequirement
 from agno.utils.log import log_error
 from agno.utils.media import (
@@ -21,6 +22,9 @@ from agno.utils.media import (
     reconstruct_response_audio,
     reconstruct_videos,
 )
+
+if TYPE_CHECKING:
+    from agno.compaction.types import CompactionRecord
 
 
 @dataclass
@@ -170,6 +174,9 @@ class TeamRunEvent(str, Enum):
 
     compression_started = "TeamCompressionStarted"
     compression_completed = "TeamCompressionCompleted"
+
+    compaction_started = "TeamCompactionStarted"
+    compaction_completed = "TeamCompactionCompleted"
 
     followups_started = "TeamFollowupsStarted"
     followups_completed = "TeamFollowupsCompleted"
@@ -511,6 +518,24 @@ class CompressionCompletedEvent(BaseTeamRunEvent):
 
 
 @dataclass
+class CompactionStartedEvent(BaseTeamRunEvent):
+    """Event sent when conversation compaction is about to start"""
+
+    event: str = TeamRunEvent.compaction_started.value
+
+
+@dataclass
+class CompactionCompletedEvent(BaseTeamRunEvent):
+    """Event sent when conversation compaction has completed"""
+
+    event: str = TeamRunEvent.compaction_completed.value
+    messages_compacted: Optional[int] = None
+    tokens_before: Optional[int] = None
+    tokens_after: Optional[int] = None
+    archived: Optional[bool] = None
+
+
+@dataclass
 class FollowupsStartedEvent(BaseTeamRunEvent):
     event: str = TeamRunEvent.followups_started.value
 
@@ -670,6 +695,8 @@ TeamRunOutputEvent = Union[
     ModelRequestCompletedEvent,
     CompressionStartedEvent,
     CompressionCompletedEvent,
+    CompactionStartedEvent,
+    CompactionCompletedEvent,
     FollowupsStartedEvent,
     FollowupsCompletedEvent,
     TaskIterationStartedEvent,
@@ -679,6 +706,11 @@ TeamRunOutputEvent = Union[
     TaskUpdatedEvent,
     CustomEvent,
 ]
+
+# Cached union members for isinstance checks: rebuilding
+# tuple(get_args(TeamRunOutputEvent)) per streamed chunk is measurable on the
+# hot event-dispatch path.
+TEAM_RUN_OUTPUT_EVENT_TYPES = get_args(TeamRunOutputEvent)
 
 # Map event string to dataclass for team events
 TEAM_RUN_EVENT_TYPE_REGISTRY = {
@@ -714,6 +746,8 @@ TEAM_RUN_EVENT_TYPE_REGISTRY = {
     TeamRunEvent.model_request_completed.value: ModelRequestCompletedEvent,
     TeamRunEvent.compression_started.value: CompressionStartedEvent,
     TeamRunEvent.compression_completed.value: CompressionCompletedEvent,
+    TeamRunEvent.compaction_started.value: CompactionStartedEvent,
+    TeamRunEvent.compaction_completed.value: CompactionCompletedEvent,
     TeamRunEvent.followups_started.value: FollowupsStartedEvent,
     TeamRunEvent.followups_completed.value: FollowupsCompletedEvent,
     TeamRunEvent.task_iteration_started.value: TaskIterationStartedEvent,
@@ -755,6 +789,8 @@ class TeamRunOutput:
 
     messages: Optional[List[Message]] = None
     metrics: Optional[RunMetrics] = None
+    # What compaction did to the team leader's context in this run, when it ran.
+    compaction: Optional["CompactionRecord"] = None
     model: Optional[str] = None
     model_provider: Optional[str] = None
 
@@ -786,6 +822,17 @@ class TeamRunOutput:
     events: Optional[List[Union[RunOutputEvent, TeamRunOutputEvent]]] = None
 
     status: RunStatus = RunStatus.running
+    # Queue-attempt generation stamp: set by the queue worker when attempt N
+    # claims this run. Terminal writes carry their attempt and are fenced
+    # against a NEWER stored value, so a presumed-dead attempt's late write
+    # cannot clobber its successor. None outside durable-queue execution.
+    queue_attempt: Optional[int] = None
+    # For a CANCELLED run, where it was when cancelled (see CancellationStage).
+    # None on runs written before the field existed and on shutdown
+    # interrupts: consumers treat None as unknown.
+    cancellation_stage: Optional[CancellationStage] = None
+    # For an ERROR run that AgentOS failed, why (see RunErrorCause). None when the run failed by itself.
+    error_cause: Optional[RunErrorCause] = None
 
     # User control flow (HITL) requirements to continue a run when paused, in order of arrival
     requirements: Optional[list[RunRequirement]] = None
@@ -818,6 +865,13 @@ class TeamRunOutput:
             return []
         return [requirement for requirement in self.requirements if not requirement.is_resolved()]
 
+    def raise_for_status(self) -> None:
+        """Raise RunStatusError unless this run completed successfully. Inspect the exception's status for pauses or cancellation."""
+        if self.status != RunStatus.completed:
+            from agno.exceptions import RunStatusError
+
+            raise RunStatusError(self)
+
     @property
     def is_paused(self):
         return self.status == RunStatus.paused
@@ -826,41 +880,60 @@ class TeamRunOutput:
     def is_cancelled(self):
         return self.status == RunStatus.cancelled
 
+    # Fields hand-serialized in to_dict below; nulled on a shallow copy before
+    # asdict so their (deep, expensive) recursive serialization never runs.
+    # member_responses and input are the heaviest: they nest full member run
+    # outputs that asdict used to serialize once only to be overwritten.
+    _HAND_SERIALIZED_FIELDS = (
+        "messages",
+        "metrics",
+        "compaction",
+        "status",
+        "tools",
+        "metadata",
+        "images",
+        "videos",
+        "audio",
+        "files",
+        "response_audio",
+        "citations",
+        "events",
+        "additional_input",
+        "reasoning_steps",
+        "reasoning_messages",
+        "references",
+        "requirements",
+        "followups",
+        "member_responses",
+        "input",
+    )
+
     def to_dict(self) -> Dict[str, Any]:
-        _dict = {
-            k: v
-            for k, v in asdict(self).items()
-            if v is not None
-            and k
-            not in [
-                "messages",
-                "metrics",
-                "status",
-                "tools",
-                "metadata",
-                "images",
-                "videos",
-                "audio",
-                "files",
-                "response_audio",
-                "citations",
-                "events",
-                "additional_input",
-                "reasoning_steps",
-                "reasoning_messages",
-                "references",
-                "requirements",
-                "followups",
-            ]
-        }
+        light_copy = copy(self)
+        for field_name in self._HAND_SERIALIZED_FIELDS:
+            setattr(light_copy, field_name, None)
+        if light_copy.content and isinstance(light_copy.content, BaseModel):
+            # Re-serialized below via model_dump under the same truthiness
+            # condition; asdict would deep-copy it here for nothing
+            light_copy.content = None
+        _dict = {k: v for k, v in asdict(light_copy).items() if v is not None}
         if self.events is not None:
             _dict["events"] = [e.to_dict() for e in self.events]
 
         if self.metrics is not None:
             _dict["metrics"] = self.metrics.to_dict() if isinstance(self.metrics, RunMetrics) else self.metrics
 
+        if self.compaction is not None:
+            _dict["compaction"] = self.compaction.to_dict() if hasattr(self.compaction, "to_dict") else self.compaction
+
         if self.status is not None:
             _dict["status"] = self.status.value if isinstance(self.status, RunStatus) else self.status
+
+        if self.cancellation_stage is not None:
+            _dict["cancellation_stage"] = getattr(self.cancellation_stage, "value", self.cancellation_stage)
+
+        if self.error_cause is not None:
+            _dict["error_cause"] = getattr(self.error_cause, "value", self.error_cause)
 
         if self.messages is not None:
             _dict["messages"] = [m.to_dict() for m in self.messages]
@@ -901,7 +974,9 @@ class TeamRunOutput:
             else:
                 _dict["response_audio"] = self.response_audio
 
-        if self.member_responses:
+        # An empty list still serializes as [] (the field defaults to [], and
+        # consumers of the serialized form have always seen the key present)
+        if self.member_responses is not None:
             _dict["member_responses"] = [
                 response.to_dict() if hasattr(response, "to_dict") else response for response in self.member_responses
             ]
@@ -1009,8 +1084,13 @@ class TeamRunOutput:
             input_obj = TeamRunInput.from_dict(input_data)
 
         metrics = data.pop("metrics", None)
-        if metrics:
-            metrics = RunMetrics.from_dict(metrics)
+        metrics = RunMetrics.from_dict(metrics) if metrics else None
+
+        compaction = data.pop("compaction", None)
+        if compaction and isinstance(compaction, dict):
+            from agno.compaction.types import CompactionRecord
+
+            compaction = CompactionRecord.from_dict(compaction)
 
         citations = data.pop("citations", None)
         citations = Citations.model_validate(citations) if citations else None
@@ -1018,12 +1098,25 @@ class TeamRunOutput:
         # Filter data to only include fields that are actually defined in the TeamRunOutput dataclass
         from dataclasses import fields
 
+        if "cancellation_stage" in data:
+            data["cancellation_stage"] = CancellationStage.coerce(data["cancellation_stage"])
+        if "error_cause" in data:
+            data["error_cause"] = RunErrorCause.coerce(data["error_cause"])
+        # Stored runs carry the status as its string value; readers expect the enum, so a value
+        # that is not one of ours is left as is rather than rejected.
+        if isinstance(data.get("status"), str):
+            try:
+                data["status"] = RunStatus(data["status"])
+            except ValueError:
+                pass
+
         supported_fields = {f.name for f in fields(cls)}
         filtered_data = {k: v for k, v in data.items() if k in supported_fields}
 
         return cls(
             messages=messages,
             metrics=metrics,
+            compaction=compaction or None,
             member_responses=parsed_member_responses,
             additional_input=additional_input,
             reasoning_steps=reasoning_steps,

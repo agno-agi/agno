@@ -23,6 +23,7 @@ class FixedSizeChunking(ChunkingStrategy):
         chunk_number = 1
         chunk_meta_data = document.meta_data
         start = 0
+        prev_end = 0
         while start < content_length:
             end = min(start + self.chunk_size, content_length)
 
@@ -34,6 +35,11 @@ class FixedSizeChunking(ChunkingStrategy):
             # If the entire chunk is a word, then just split it at chunk_size
             if end == start:
                 end = start + self.chunk_size
+
+            # Skip a window that snaps back inside the previous chunk and adds no new text
+            if end <= prev_end:
+                start = prev_end
+                continue
 
             chunk = content[start:end]
             meta_data = chunk_meta_data.copy()
@@ -49,11 +55,11 @@ class FixedSizeChunking(ChunkingStrategy):
                 )
             )
             chunk_number += 1
+            prev_end = end
             # Stop once a chunk reaches the end of the content
             if end >= content_length:
                 break
-            # Ensure start always advances by at least 1 to prevent infinite loops
-            # when overlap is large relative to chunk_size
-            new_start = max(start + 1, end - self.overlap)
-            start = new_start
+            # Advance to end when overlap would not move start past the current position
+            new_start = end - self.overlap
+            start = new_start if new_start > start else end
         return chunked_documents

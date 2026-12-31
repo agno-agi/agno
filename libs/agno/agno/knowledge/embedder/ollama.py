@@ -1,8 +1,8 @@
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
-from agno.knowledge.embedder.base import Embedder
-from agno.utils.log import log_error, log_warning, logger
+from agno.knowledge.embedder.base import Embedder, raise_embedding_error
+from agno.utils.log import log_error, logger
 
 try:
     import importlib.metadata as metadata
@@ -42,6 +42,7 @@ class OllamaEmbedder(Embedder):
     timeout: Optional[Any] = None
     options: Optional[Any] = None
     client_kwargs: Optional[Dict[str, Any]] = None
+    _client_fields = ("ollama_client", "async_client")
     ollama_client: Optional[OllamaClient] = None
     async_client: Optional[AsyncOllamaClient] = None
 
@@ -63,6 +64,7 @@ class OllamaEmbedder(Embedder):
         if self.client_kwargs:
             _ollama_params.update(self.client_kwargs)
         self.ollama_client = OllamaClient(**_ollama_params)
+        self._default_client = self.ollama_client
         return self.ollama_client
 
     @property
@@ -78,6 +80,7 @@ class OllamaEmbedder(Embedder):
         if self.client_kwargs:
             _ollama_params.update(self.client_kwargs)
         self.async_client = AsyncOllamaClient(**_ollama_params)
+        self._default_async_client = self.async_client
         return self.async_client
 
     def _response(self, text: str) -> Dict[str, Any]:
@@ -107,8 +110,7 @@ class OllamaEmbedder(Embedder):
                 return []
             return embedding
         except Exception as e:
-            log_warning(f"Failed to get embedding: {str(e)}")
-            return []
+            raise_embedding_error(e, model_id=self.id, provider="Ollama")
 
     def get_embedding_and_usage(self, text: str) -> Tuple[List[float], Optional[Dict]]:
         embedding = self.get_embedding(text=text)
@@ -144,8 +146,7 @@ class OllamaEmbedder(Embedder):
                 return []
             return embedding
         except Exception as e:
-            log_warning(f"Error getting embedding: {str(e)}")
-            return []
+            raise_embedding_error(e, model_id=self.id, provider="Ollama")
 
     async def async_get_embedding_and_usage(self, text: str) -> Tuple[List[float], Optional[Dict]]:
         """Async version of get_embedding_and_usage."""

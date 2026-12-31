@@ -41,6 +41,8 @@ How to Get These Credentials:
 
 Note: The first time you run the application, it will open a browser window for OAuth authentication.
 A token.json file will be created to store the authentication credentials for future use.
+On headless servers pass auth=AuthConfig(interactive=False) (or set GOOGLE_OAUTH_NONINTERACTIVE=1):
+expired credentials then raise a clear error instead of blocking on a browser that never opens.
 
 Service Account Authentication (Alternative):
 ---------------------------------------------
@@ -102,6 +104,10 @@ def validate_email(email: str) -> bool:
 GMAIL_QUERY_INSTRUCTIONS = textwrap.dedent("""\
     You have access to Gmail tools for reading, composing, and organizing emails.
 
+    ## Pagination
+    List methods return `nextPageToken` in the response when more results exist.
+    Pass this value as the `page_token` parameter to fetch the next page.
+
     ## Gmail Query Syntax
     Use these operators in search and context query parameters:
     - `from:user@example.com` / `to:user@example.com` — filter by sender/recipient
@@ -146,6 +152,7 @@ class GmailTools(GoogleToolkit):
         include_html: bool = False,
         max_body_length: Optional[int] = None,
         attachment_dir: Optional[str] = None,
+        max_results: int = 20,
         # Reading
         get_latest_emails: bool = True,
         get_emails_from_user: bool = True,
@@ -204,9 +211,11 @@ class GmailTools(GoogleToolkit):
             max_body_length (Optional[int]): Truncate message bodies to this length. Defaults to None (no truncation).
             attachment_dir (Optional[str]): Directory to save downloaded attachments. Defaults to a temp directory.
             max_batch_size (int): Max items per Gmail API batch request. Maximum 100 (Gmail API limit). Defaults to 10.
+            max_results (int): Maximum results per API request to prevent context overflow. Defaults to 20.
             instructions (Optional[str]): Custom instructions for the toolkit. If None, uses DEFAULT_INSTRUCTIONS.
             add_instructions (bool): Whether to inject toolkit instructions into the agent system prompt. Defaults to True.
         """
+        self.max_results = max_results
         # Build instructions dynamically based on enabled tools
         has_compose = create_draft_email or send_email or send_email_reply or send_draft or update_draft
         if instructions is None:
@@ -386,66 +395,102 @@ class GmailTools(GoogleToolkit):
         return "\n\n".join(formatted_emails)
 
     @authenticate
-    def get_latest_emails(self, count: int = 10) -> str:
+    def get_latest_emails(self, count: int = 10, page_token: Optional[str] = None) -> str:
         """
         Get the latest X emails from the user's inbox.
 
         Args:
             count (int): Number of latest emails to retrieve
+            page_token (Optional[str]): Token from a previous response to fetch the next page.
 
         Returns:
-            str: Formatted string containing email details
+            str: JSON with emails array and nextPageToken if more results exist.
         """
         try:
-            results = self.service.users().messages().list(userId="me", maxResults=count).execute()  # type: ignore
+            effective_count = min(count, self.max_results)
+            list_kwargs: Dict[str, Any] = {"userId": "me", "maxResults": effective_count}
+            if page_token:
+                list_kwargs["pageToken"] = page_token
+            results = self.service.users().messages().list(**list_kwargs).execute()  # type: ignore
             emails = self._get_message_details(results.get("messages", []))
-            return self._format_emails(emails)
+            response: Dict[str, Any] = {"emails": emails, "count": len(emails)}
+            if count > effective_count:
+                response["requested"] = count
+            if results.get("resultSizeEstimate"):
+                response["totalEstimate"] = results["resultSizeEstimate"]
+            if results.get("nextPageToken"):
+                response["nextPageToken"] = results["nextPageToken"]
+            return json.dumps(response)
         except HttpError as error:
-            return f"Error retrieving latest emails: {error}"
+            return json.dumps({"error": f"Error retrieving latest emails: {error}"})
         except Exception as error:
-            return f"Unexpected error retrieving latest emails: {type(error).__name__}: {error}"
+            return json.dumps({"error": f"Unexpected error: {type(error).__name__}: {error}"})
 
     @authenticate
-    def get_emails_from_user(self, user: str = "", count: int = 10) -> str:
+    def get_emails_from_user(self, user: str = "", count: int = 10, page_token: Optional[str] = None) -> str:
         """
         Get X number of emails from a specific user (name or email).
 
         Args:
             user (str): Name or email address of the sender
             count (int): Maximum number of emails to retrieve
+            page_token (Optional[str]): Token from a previous response to fetch the next page.
 
         Returns:
-            str: Formatted string containing email details
+            str: JSON with emails array and nextPageToken if more results exist.
         """
         try:
+            effective_count = min(count, self.max_results)
             query = f"from:{user}" if "@" in user else f"from:{user}*"
-            results = self.service.users().messages().list(userId="me", q=query, maxResults=count).execute()  # type: ignore
+            list_kwargs: Dict[str, Any] = {"userId": "me", "q": query, "maxResults": effective_count}
+            if page_token:
+                list_kwargs["pageToken"] = page_token
+            results = self.service.users().messages().list(**list_kwargs).execute()  # type: ignore
             emails = self._get_message_details(results.get("messages", []))
-            return self._format_emails(emails)
+            response: Dict[str, Any] = {"emails": emails, "count": len(emails)}
+            if count > effective_count:
+                response["requested"] = count
+            if results.get("resultSizeEstimate"):
+                response["totalEstimate"] = results["resultSizeEstimate"]
+            if results.get("nextPageToken"):
+                response["nextPageToken"] = results["nextPageToken"]
+            return json.dumps(response)
         except HttpError as error:
-            return f"Error retrieving emails from {user}: {error}"
+            return json.dumps({"error": f"Error retrieving emails from {user}: {error}"})
         except Exception as error:
-            return f"Unexpected error retrieving emails from {user}: {type(error).__name__}: {error}"
+            return json.dumps({"error": f"Unexpected error: {type(error).__name__}: {error}"})
 
     @authenticate
-    def get_unread_emails(self, count: int = 10) -> str:
+    def get_unread_emails(self, count: int = 10, page_token: Optional[str] = None) -> str:
         """
         Get the X number of latest unread emails from the user's inbox.
 
         Args:
             count (int): Maximum number of unread emails to retrieve
+            page_token (Optional[str]): Token from a previous response to fetch the next page.
 
         Returns:
-            str: Formatted string containing email details
+            str: JSON with emails array and nextPageToken if more results exist.
         """
         try:
-            results = self.service.users().messages().list(userId="me", q="is:unread", maxResults=count).execute()  # type: ignore
+            effective_count = min(count, self.max_results)
+            list_kwargs: Dict[str, Any] = {"userId": "me", "q": "is:unread", "maxResults": effective_count}
+            if page_token:
+                list_kwargs["pageToken"] = page_token
+            results = self.service.users().messages().list(**list_kwargs).execute()  # type: ignore
             emails = self._get_message_details(results.get("messages", []))
-            return self._format_emails(emails)
+            response: Dict[str, Any] = {"emails": emails, "count": len(emails)}
+            if count > effective_count:
+                response["requested"] = count
+            if results.get("resultSizeEstimate"):
+                response["totalEstimate"] = results["resultSizeEstimate"]
+            if results.get("nextPageToken"):
+                response["nextPageToken"] = results["nextPageToken"]
+            return json.dumps(response)
         except HttpError as error:
-            return f"Error retrieving unread emails: {error}"
+            return json.dumps({"error": f"Error retrieving unread emails: {error}"})
         except Exception as error:
-            return f"Unexpected error retrieving unread emails: {type(error).__name__}: {error}"
+            return json.dumps({"error": f"Unexpected error: {type(error).__name__}: {error}"})
 
     @authenticate
     def get_emails_by_thread(self, thread_id: str = "") -> str:
@@ -469,45 +514,69 @@ class GmailTools(GoogleToolkit):
             return f"Unexpected error retrieving emails from thread {thread_id}: {type(error).__name__}: {error}"
 
     @authenticate
-    def get_starred_emails(self, count: int = 10) -> str:
+    def get_starred_emails(self, count: int = 10, page_token: Optional[str] = None) -> str:
         """
         Get X number of starred emails from the user's inbox.
 
         Args:
             count (int): Maximum number of starred emails to retrieve
+            page_token (Optional[str]): Token from a previous response to fetch the next page.
 
         Returns:
-            str: Formatted string containing email details
+            str: JSON with emails array and nextPageToken if more results exist.
         """
         try:
-            results = self.service.users().messages().list(userId="me", q="is:starred", maxResults=count).execute()  # type: ignore
+            effective_count = min(count, self.max_results)
+            list_kwargs: Dict[str, Any] = {"userId": "me", "q": "is:starred", "maxResults": effective_count}
+            if page_token:
+                list_kwargs["pageToken"] = page_token
+            results = self.service.users().messages().list(**list_kwargs).execute()  # type: ignore
             emails = self._get_message_details(results.get("messages", []))
-            return self._format_emails(emails)
+            response: Dict[str, Any] = {"emails": emails, "count": len(emails)}
+            if count > effective_count:
+                response["requested"] = count
+            if results.get("resultSizeEstimate"):
+                response["totalEstimate"] = results["resultSizeEstimate"]
+            if results.get("nextPageToken"):
+                response["nextPageToken"] = results["nextPageToken"]
+            return json.dumps(response)
         except HttpError as error:
-            return f"Error retrieving starred emails: {error}"
+            return json.dumps({"error": f"Error retrieving starred emails: {error}"})
         except Exception as error:
-            return f"Unexpected error retrieving starred emails: {type(error).__name__}: {error}"
+            return json.dumps({"error": f"Unexpected error: {type(error).__name__}: {error}"})
 
     @authenticate
-    def get_emails_by_context(self, context: str = "", count: int = 10) -> str:
+    def get_emails_by_context(self, context: str = "", count: int = 10, page_token: Optional[str] = None) -> str:
         """
         Get X number of emails matching a specific context or search term.
 
         Args:
             context (str): Search term or context to match in emails
             count (int): Maximum number of emails to retrieve
+            page_token (Optional[str]): Token from a previous response to fetch the next page.
 
         Returns:
-            str: Formatted string containing email details
+            str: JSON with emails array and nextPageToken if more results exist.
         """
         try:
-            results = self.service.users().messages().list(userId="me", q=context, maxResults=count).execute()  # type: ignore
+            effective_count = min(count, self.max_results)
+            list_kwargs: Dict[str, Any] = {"userId": "me", "q": context, "maxResults": effective_count}
+            if page_token:
+                list_kwargs["pageToken"] = page_token
+            results = self.service.users().messages().list(**list_kwargs).execute()  # type: ignore
             emails = self._get_message_details(results.get("messages", []))
-            return self._format_emails(emails)
+            response: Dict[str, Any] = {"emails": emails, "count": len(emails)}
+            if count > effective_count:
+                response["requested"] = count
+            if results.get("resultSizeEstimate"):
+                response["totalEstimate"] = results["resultSizeEstimate"]
+            if results.get("nextPageToken"):
+                response["nextPageToken"] = results["nextPageToken"]
+            return json.dumps(response)
         except HttpError as error:
-            return f"Error retrieving emails by context '{context}': {error}"
+            return json.dumps({"error": f"Error retrieving emails by context '{context}': {error}"})
         except Exception as error:
-            return f"Unexpected error retrieving emails by context '{context}': {type(error).__name__}: {error}"
+            return json.dumps({"error": f"Unexpected error: {type(error).__name__}: {error}"})
 
     @authenticate
     def get_emails_by_date(
@@ -515,6 +584,7 @@ class GmailTools(GoogleToolkit):
         start_date: str = "",
         range_in_days: Optional[int] = None,
         num_emails: Optional[int] = 10,
+        page_token: Optional[str] = None,
     ) -> str:
         """Get emails from a date or date range.
 
@@ -522,9 +592,10 @@ class GmailTools(GoogleToolkit):
             start_date (str): Start date in YYYY/MM/DD format (e.g. "2026/03/01").
             range_in_days (Optional[int]): Number of days to include in the range (default: None, meaning all emails after start_date).
             num_emails (Optional[int]): Maximum number of emails to retrieve (default: 10).
+            page_token (Optional[str]): Token from a previous response to fetch the next page.
 
         Returns:
-            str: Formatted string containing email details.
+            str: JSON with emails array and nextPageToken if more results exist.
         """
         try:
             start_date_dt = datetime.strptime(start_date, "%Y/%m/%d")
@@ -534,13 +605,25 @@ class GmailTools(GoogleToolkit):
             else:
                 query = f"after:{start_date}"
 
-            results = self.service.users().messages().list(userId="me", q=query, maxResults=num_emails).execute()  # type: ignore
+            effective_count = min(num_emails or 10, self.max_results)
+            list_kwargs: Dict[str, Any] = {"userId": "me", "q": query, "maxResults": effective_count}
+            if page_token:
+                list_kwargs["pageToken"] = page_token
+            results = self.service.users().messages().list(**list_kwargs).execute()  # type: ignore
             emails = self._get_message_details(results.get("messages", []))
-            return self._format_emails(emails)
+            response: Dict[str, Any] = {"emails": emails, "count": len(emails)}
+            requested = num_emails or 10
+            if requested > effective_count:
+                response["requested"] = requested
+            if results.get("resultSizeEstimate"):
+                response["totalEstimate"] = results["resultSizeEstimate"]
+            if results.get("nextPageToken"):
+                response["nextPageToken"] = results["nextPageToken"]
+            return json.dumps(response)
         except HttpError as error:
-            return f"Error retrieving emails by date: {error}"
+            return json.dumps({"error": f"Error retrieving emails by date: {error}"})
         except Exception as error:
-            return f"Unexpected error retrieving emails by date: {type(error).__name__}: {error}"
+            return json.dumps({"error": f"Unexpected error: {type(error).__name__}: {error}"})
 
     @authenticate
     def create_draft_email(
@@ -732,7 +815,7 @@ class GmailTools(GoogleToolkit):
             return f"Error sending reply: {type(error).__name__}: {error}"
 
     @authenticate
-    def search_emails(self, query: str = "", count: int = 10) -> str:
+    def search_emails(self, query: str = "", count: int = 10, page_token: Optional[str] = None) -> str:
         """
         Get X number of emails based on a given natural text query.
         Searches in to, from, cc, subject and email body contents.
@@ -740,18 +823,30 @@ class GmailTools(GoogleToolkit):
         Args:
             query (str): Natural language query to search for
             count (int): Number of emails to retrieve
+            page_token (Optional[str]): Token from a previous response to fetch the next page.
 
         Returns:
-            str: Formatted string containing email details
+            str: JSON with emails array and nextPageToken if more results exist.
         """
         try:
-            results = self.service.users().messages().list(userId="me", q=query, maxResults=count).execute()  # type: ignore
+            effective_count = min(count, self.max_results)
+            list_kwargs: Dict[str, Any] = {"userId": "me", "q": query, "maxResults": effective_count}
+            if page_token:
+                list_kwargs["pageToken"] = page_token
+            results = self.service.users().messages().list(**list_kwargs).execute()  # type: ignore
             emails = self._get_message_details(results.get("messages", []))
-            return self._format_emails(emails)
+            response: Dict[str, Any] = {"emails": emails, "count": len(emails)}
+            if count > effective_count:
+                response["requested"] = count
+            if results.get("resultSizeEstimate"):
+                response["totalEstimate"] = results["resultSizeEstimate"]
+            if results.get("nextPageToken"):
+                response["nextPageToken"] = results["nextPageToken"]
+            return json.dumps(response)
         except HttpError as error:
-            return f"Error retrieving emails with query '{query}': {error}"
+            return json.dumps({"error": f"Error retrieving emails with query '{query}': {error}"})
         except Exception as error:
-            return f"Unexpected error retrieving emails with query '{query}': {type(error).__name__}: {error}"
+            return json.dumps({"error": f"Unexpected error: {type(error).__name__}: {error}"})
 
     @authenticate
     def mark_email_as_read(self, message_id: str = "") -> str:
@@ -1151,19 +1246,17 @@ class GmailTools(GoogleToolkit):
         return details
 
     def _get_message_body(self, msg_data: dict) -> str:
-        """Extract message body from message data"""
-        body = ""
-        attachments = []
+        """Extract MIME body text while retaining the list tools' attachment summary."""
         try:
-            if "parts" in msg_data["payload"]:
-                for part in msg_data["payload"]["parts"]:
-                    if part["mimeType"] == "text/plain":
-                        if "data" in part["body"]:
-                            body = base64.urlsafe_b64decode(part["body"]["data"]).decode()
-                    elif "filename" in part:
-                        attachments.append(part["filename"])
-            elif "body" in msg_data["payload"] and "data" in msg_data["payload"]["body"]:
-                body = base64.urlsafe_b64decode(msg_data["payload"]["body"]["data"]).decode()
+            payload = msg_data["payload"]
+            body, parsed_attachments = self._extract_body(payload)
+            attachments = [attachment["filename"] for attachment in parsed_attachments]
+            # List tools also report filenames when a payload has no downloadable attachment ID.
+            attachments.extend(
+                part["filename"]
+                for part in payload.get("parts", [])
+                if part.get("filename") and not part.get("body", {}).get("attachmentId")
+            )
         except Exception:
             return "Unable to decode message body"
 
@@ -1269,73 +1362,52 @@ class GmailTools(GoogleToolkit):
     def _extract_body(self, payload: Dict) -> Tuple[str, List[Dict]]:
         """Extract text body and attachment metadata from a Gmail message payload.
 
-        Handles multipart MIME, prefers text/plain over text/html, strips HTML tags
+        Handles multipart MIME, prefers text/plain for alternatives, strips HTML tags
         unless include_html is set, and truncates to max_body_length.
 
         Returns:
             Tuple of (body_text, list_of_attachment_dicts).
         """
-        mime_type = payload.get("mimeType", "")
-
-        if "parts" not in payload:
-            data = payload.get("body", {}).get("data")
-            if not data:
-                return "", []
-            text = self._decode_body_data(data)
-            if "html" in mime_type and not self.include_html:
-                text = re.sub(r"<[^>]+>", "", text)
-                text = "\n".join(s for s in (line.strip() for line in text.splitlines()) if s)
-            if self.max_body_length and len(text) > self.max_body_length:
-                text = text[: self.max_body_length] + "... [truncated]"
-            return text, []
-
-        plain_parts: List[str] = []
-        html_parts: List[str] = []
         attachments: List[Dict] = []
 
-        for part in payload["parts"]:
-            part_mime = part.get("mimeType", "")
+        def extract_part(part: Dict) -> Tuple[str, str]:
+            mime_type = part.get("mimeType", "text/plain")
+            if "parts" in part:
+                bodies = [extract_part(child) for child in part["parts"]]
+                bodies = [(text, mime) for text, mime in bodies if text]
+                if not bodies:
+                    return "", ""
 
-            if part_mime.startswith("multipart/"):
-                sub_body, sub_att = self._extract_body(part)
-                if sub_body:
-                    plain_parts.append(sub_body)
-                attachments.extend(sub_att)
-                continue
+                # Alternatives represent the same content; mixed parts are separate content.
+                if part.get("mimeType", "multipart/alternative") == "multipart/alternative":
+                    plain_bodies = [(text, mime) for text, mime in bodies if mime == "text/plain"]
+                    bodies = plain_bodies or bodies
+                body_mime = "text/plain" if all(mime == "text/plain" for _, mime in bodies) else "text/html"
+                return "\n".join(text for text, _ in bodies), body_mime
 
             part_body = part.get("body", {})
             if part_body.get("attachmentId"):
                 attachments.append(
                     {
                         "filename": part.get("filename", "unknown"),
-                        "mimeType": part_mime,
+                        "mimeType": part.get("mimeType", ""),
                         "size": part_body.get("size", 0),
                         "attachmentId": part_body["attachmentId"],
                     }
                 )
-                continue
+                return "", ""
 
             data = part_body.get("data")
-            if not data:
-                continue
+            if not data or mime_type not in ("text/plain", "text/html"):
+                return "", ""
 
-            if part_mime == "text/plain":
-                plain_parts.append(self._decode_body_data(data))
-            elif part_mime == "text/html":
-                html_parts.append(self._decode_body_data(data))
+            text = self._decode_body_data(data)
+            if mime_type == "text/html" and not self.include_html:
+                text = re.sub(r"<[^>]+>", "", text)
+                text = "\n".join(s for s in (line.strip() for line in text.splitlines()) if s)
+            return text, mime_type
 
-        if plain_parts:
-            body = "\n".join(plain_parts)
-        elif html_parts:
-            html = "\n".join(html_parts)
-            if self.include_html:
-                body = html
-            else:
-                body = re.sub(r"<[^>]+>", "", html)
-                body = "\n".join(s for s in (line.strip() for line in body.splitlines()) if s)
-        else:
-            body = ""
-
+        body, _ = extract_part(payload)
         if self.max_body_length and len(body) > self.max_body_length:
             body = body[: self.max_body_length] + "... [truncated]"
         return body, attachments
@@ -1400,27 +1472,34 @@ class GmailTools(GoogleToolkit):
             return json.dumps({"error": f"Unexpected error: {type(e).__name__}: {e}"})
 
     @authenticate
-    def search_threads(self, query: str = "", count: int = 10) -> str:
+    def search_threads(self, query: str = "", count: int = 10, page_token: Optional[str] = None) -> str:
         """Search Gmail threads using Gmail query syntax. Returns thread IDs and snippets, not full message content.
 
         Args:
             query: Gmail search query string. Supports all Gmail operators like from:, to:, subject:, is:unread, etc.
             count: Maximum number of threads to return (default 10, max 500).
+            page_token: Token from a previous response to fetch the next page.
 
         Returns:
-            JSON string with list of matching threads with their IDs and snippets.
+            JSON string with list of matching threads and nextPageToken if more results exist.
         """
         try:
             service = self.service
-            max_results = min(count, 500)
-            results = service.users().threads().list(userId="me", q=query, maxResults=max_results).execute()  # type: ignore
+            effective_count = min(count, self.max_results, 500)
+            list_kwargs: Dict[str, Any] = {"userId": "me", "q": query, "maxResults": effective_count}
+            if page_token:
+                list_kwargs["pageToken"] = page_token
+            results = service.users().threads().list(**list_kwargs).execute()  # type: ignore
             threads = results.get("threads", [])
-            return json.dumps(
-                {
-                    "threads": threads,
-                    "resultSizeEstimate": results.get("resultSizeEstimate", len(threads)),
-                }
-            )
+            response: Dict[str, Any] = {
+                "threads": threads,
+                "totalEstimate": results.get("resultSizeEstimate", len(threads)),
+            }
+            if count > effective_count:
+                response["requested"] = count
+            if results.get("nextPageToken"):
+                response["nextPageToken"] = results["nextPageToken"]
+            return json.dumps(response)
         except HttpError as e:
             log_error(f"Thread search failed: {str(e)}")
             return json.dumps({"error": f"Gmail API error: {e}"})
@@ -1516,21 +1595,33 @@ class GmailTools(GoogleToolkit):
             return json.dumps({"error": f"Unexpected error: {type(e).__name__}: {e}"})
 
     @authenticate
-    def list_drafts(self, count: int = 10) -> str:
+    def list_drafts(self, count: int = 10, page_token: Optional[str] = None) -> str:
         """List draft emails in the mailbox.
 
         Args:
             count: Maximum number of drafts to return (default 10, max 500).
+            page_token: Token from a previous response to fetch the next page.
 
         Returns:
-            JSON string with list of draft IDs and estimated total count.
+            JSON string with list of draft IDs and nextPageToken if more results exist.
         """
         try:
             service = self.service
-            max_results = min(count, 500)
-            results = service.users().drafts().list(userId="me", maxResults=max_results).execute()  # type: ignore
+            effective_count = min(count, self.max_results, 500)
+            list_kwargs: Dict[str, Any] = {"userId": "me", "maxResults": effective_count}
+            if page_token:
+                list_kwargs["pageToken"] = page_token
+            results = service.users().drafts().list(**list_kwargs).execute()  # type: ignore
             drafts = results.get("drafts", [])
-            return json.dumps({"drafts": drafts, "resultSizeEstimate": results.get("resultSizeEstimate", len(drafts))})
+            response: Dict[str, Any] = {
+                "drafts": drafts,
+                "totalEstimate": results.get("resultSizeEstimate", len(drafts)),
+            }
+            if count > effective_count:
+                response["requested"] = count
+            if results.get("nextPageToken"):
+                response["nextPageToken"] = results["nextPageToken"]
+            return json.dumps(response)
         except HttpError as e:
             log_error(f"Failed to list drafts: {str(e)}")
             return json.dumps({"error": f"Gmail API error: {e}"})

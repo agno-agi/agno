@@ -12,6 +12,17 @@ except ImportError:
     raise ImportError("`requests` and `pytz` not installed. Please install using `pip install requests pytz`")
 
 
+def _parse_iso_datetime(value: str) -> datetime:
+    """Parse an ISO 8601 string, accepting a trailing Z or z on Python < 3.11."""
+    if value[-1:] not in ("Z", "z"):
+        return datetime.fromisoformat(value)
+    parsed = datetime.fromisoformat(value[:-1] + "+00:00")
+    # A date-only value drops the offset, so reject it as fromisoformat does on 3.11+
+    if parsed.tzinfo is None:
+        raise ValueError(f"Invalid isoformat string: {value!r}")
+    return parsed
+
+
 class CalComTools(Toolkit):
     def __init__(
         self,
@@ -71,7 +82,6 @@ class CalComTools(Toolkit):
 
         Args:
             utc_time: UTC time string
-            user_timezone: User's timezone (e.g., 'Asia/Kolkata')
 
         Returns:
             str: Formatted time in user's timezone
@@ -106,8 +116,6 @@ class CalComTools(Toolkit):
         Args:
             start_date: Start date in YYYY-MM-DD format
             end_date: End date in YYYY-MM-DD format
-            user_timezone: User's timezone
-            event_type_id: Optional specific event type ID
 
         Returns:
             str: Available slots or error message
@@ -152,7 +160,7 @@ class CalComTools(Toolkit):
         """
         try:
             url = "https://api.cal.com/v2/bookings"
-            start_time = datetime.fromisoformat(start_time).astimezone(pytz.utc).isoformat(timespec="seconds")
+            start_time = _parse_iso_datetime(start_time).astimezone(pytz.utc).isoformat(timespec="seconds")
             payload: Dict[str, Any] = {
                 "start": start_time,
                 "eventTypeId": self.event_type_id,
@@ -214,14 +222,13 @@ class CalComTools(Toolkit):
             booking_uid: Booking UID to reschedule
             new_start_time: New start time in YYYY-MM-DDTHH:MM:SSZ format
             reason: Reason for rescheduling
-            user_timezone: User's timezone
 
         Returns:
             str: Rescheduling confirmation or error message
         """
         try:
             url = f"https://api.cal.com/v2/bookings/{booking_uid}/reschedule"
-            new_start_time = datetime.fromisoformat(new_start_time).astimezone(pytz.utc).isoformat(timespec="seconds")
+            new_start_time = _parse_iso_datetime(new_start_time).astimezone(pytz.utc).isoformat(timespec="seconds")
             payload = {"start": new_start_time, "reschedulingReason": reason}
 
             response = requests.post(url, json=payload, headers=self._get_headers(), timeout=self.timeout)
