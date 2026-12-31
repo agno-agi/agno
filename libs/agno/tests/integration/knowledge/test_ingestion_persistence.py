@@ -47,7 +47,7 @@ class ToolModel(Model):
             return ModelResponse(role="assistant", content=messages[-1].content)
         message = messages[-1].content
         if message in (AGENTS, TOOLS):
-            function = {"name": "ingest_url", "arguments": json.dumps({"url": message})}
+            function = {"name": "ingest_url", "arguments": json.dumps({"url": message, "max_pages": 1})}
         else:
             function = {"name": "search_knowledge_base", "arguments": '{"query":"agents and tools"}'}
         return ModelResponse(role="assistant", tool_calls=[{"id": "search", "type": "function", "function": function}])
@@ -481,3 +481,39 @@ async def test_sdk_upgrade_preserves_uploads_and_folder_refresh(tmp_path, owner)
 
 if __name__ == "__main__":
     _run(*sys.argv[1:])
+
+
+def test_super_agent_ingests_in_the_background_and_product_agent_searches(tmp_path, monkeypatch):
+    import time
+
+    pytest.importorskip("lancedb")
+    pytest.importorskip("bs4")
+    monkeypatch.chdir(tmp_path)
+    db, vector = _storage("")
+    knowledge = Knowledge(db=db, name="Docs", vector_db=vector, allowed_hosts=["docs.example.com"])
+    model = ToolModel(id="local", name="local", provider="test")
+    agent = Agent(id="docs", db=db, knowledge=knowledge, model=model, telemetry=False)
+    server = AgentOS(
+        db=db,
+        agents=[agent],
+        knowledge=[knowledge],
+        manager=OSManager(model=model, manage_knowledge=True, access_docs=False, report_finished_work=False),
+        telemetry=False,
+    )
+
+    async def fetch(url, **kwargs):
+        if url == TOOLS:
+            return url, b"<html><main><h1>Tools</h1><p>Register tools with the agent.</p></main></html>"
+        raise ValueError("Unavailable")
+
+    with (
+        patch("agno.knowledge.reader._website_ingest.afetch_public_page", fetch),
+        TestClient(server.get_app()) as client,
+    ):
+        receipt = json.loads(_request(client, TOOLS))
+        assert receipt["started"] and receipt["component_id"] == "manage-knowledge", receipt
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and not knowledge.get_status().content_count:
+            time.sleep(0.05)
+        assert knowledge.get_status().failed_count == 0
+        assert "Register tools" in _request(client)

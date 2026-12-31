@@ -1025,6 +1025,14 @@ class AgentOS:
             if self.registry is None:
                 self.registry = Registry()
             self._manager = _build_manager(self, manager_config)
+            if manager_config.manage_knowledge:
+                from agno.os.manager.knowledge import knowledge_workflow
+
+                operation = knowledge_workflow(self)
+                if any(w.id == operation.id for w in [*(self.workflows or []), *self.registry.workflows]):
+                    raise ValueError("manage-knowledge workflow ID already in use")
+                self.registry.exclude_components([operation])
+                self.workflows = [*(self.workflows or []), operation]
             self.agents = list(self.agents or [])
             self.teams = [*(self.teams or []), self._manager.team]
 
@@ -2070,6 +2078,8 @@ class AgentOS:
             }
             for workflow in self._workflows:
                 workflow_id = getattr(workflow, "id", None)
+                if self.registry.is_component_excluded(workflow):
+                    continue
                 if workflow_id is None:
                     continue
                 existing_workflow = existing_workflows.get(workflow_id)
@@ -3707,6 +3717,10 @@ class AgentOS:
         # Validate that all knowledge instances have unique names
         # Duplicate names cause content isolation issues since linked_to uses the name
         self._validate_knowledge_instance_names()
+        if self._manager is not None and self._manager.config.manage_knowledge:
+            from agno.os.manager.knowledge import bind_knowledge
+
+            bind_knowledge(self)
 
     def _validate_knowledge_instance_names(self) -> None:
         """Validate that all knowledge instances have unique names.

@@ -25,6 +25,7 @@ from agno.os.manager.prompts import (
     FOCUSED_EXECUTION_INSTRUCTIONS,
     GITHUB_INSTRUCTIONS,
     LINKED_WORK_INSTRUCTIONS,
+    MANAGE_KNOWLEDGE,
     MANAGER_INSTRUCTIONS,
     MEMORY_INSTRUCTIONS,
     NO_PRIVATE_PLACE_INSTRUCTIONS,
@@ -503,7 +504,9 @@ def _notes_instructions(notes: Any, writes: bool, company: bool, remembers_peopl
     return said
 
 
-def _remember_instructions(notes: Any, writes_notes: bool, company: bool, remembers_people: bool) -> str:
+def _remember_instructions(
+    notes: Any, writes_notes: bool, company: bool, remembers_people: bool, manage_knowledge: bool = False
+) -> str:
     """Where each kind of thing goes when the person asks to have it remembered."""
     personal_notes = notes is not None and writes_notes and not _notes_are_shared(notes)
     if remembers_people:
@@ -514,7 +517,13 @@ def _remember_instructions(notes: Any, writes_notes: bool, company: bool, rememb
         other = REMEMBER_NOTE
     else:
         other = REMEMBER_NO_NOTE_WITH_WIKI if company else REMEMBER_NO_NOTE
-    lines = [REMEMBER_INSTRUCTIONS, person, *([REMEMBER_RULE] if company else []), other, REMEMBER_KNOWLEDGE]
+    lines = [
+        REMEMBER_INSTRUCTIONS,
+        person,
+        *([REMEMBER_RULE] if company else []),
+        other,
+        MANAGE_KNOWLEDGE if manage_knowledge else REMEMBER_KNOWLEDGE,
+    ]
     return "\n".join(lines) + "\n"
 
 
@@ -748,7 +757,9 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
             _notes_instructions(config.notes, writes_notes, company_db is not None, remembers_people)
         )
     memory_instructions.append(
-        _remember_instructions(config.notes, writes_notes, company_db is not None, remembers_people)
+        _remember_instructions(
+            config.notes, writes_notes, company_db is not None, remembers_people, config.manage_knowledge
+        )
     )
     memory_instructions.append(EARLIER_TURNS_INSTRUCTIONS.format(window=_earlier_turns_window(config.num_history_runs)))
     instructions.append("".join(memory_instructions))
@@ -771,7 +782,6 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
         db=db,
         offload_tool_results=config.offload_tool_results,
         learning=config.learning,
-        knowledge=config.knowledge,
         tools=tools,
         members=[builder],
         instructions=_ManagerInstructions(instructions, runner, company_db, template=config.instructions or None),

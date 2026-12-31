@@ -92,7 +92,7 @@ class OSManager:
             notes. Super Agent's tools for it are named with the prefix ``notes_``, and follow
             the FileSystem's ``read_only``, ``allow_delete`` and ``include_tools``.
         learning: Learning machine for remembering users across sessions.
-        knowledge: Knowledge base the manager can search.
+        manage_knowledge: Enable shared knowledge inspection, background ingestion and refresh, and confirmed deletion.
         root: Directory or WorkspaceContextProvider for the manager to read.
             Default file exclusions apply. Extra exclusions are allowed; custom
             exemptions and allow_paths are not. Omit to disable source access.
@@ -137,7 +137,7 @@ class OSManager:
     tools: List[Any] = field(default_factory=list)
     notes: Optional["FileSystem"] = None
     learning: Optional[Any] = None
-    knowledge: Optional[Any] = None
+    manage_knowledge: bool = False
     root: Optional[Union[str, Path, Any]] = None
     access_docs: bool = True
     offload_tool_results: Optional[Union[bool, "ResultStore"]] = True
@@ -152,6 +152,8 @@ class OSManager:
     decision_model: Optional["DecisionModel"] = None
 
     def __post_init__(self) -> None:
+        if type(self.manage_knowledge) is not bool:
+            raise TypeError("OSManager.manage_knowledge must be a bool. Register knowledge on AgentOS.")
         if not self.name or not self.name.strip():
             raise ValueError("OSManager.name must not be empty")
         if self.num_history_runs < 0:

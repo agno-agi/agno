@@ -1,0 +1,221 @@
+"""Super Agent manages the shared collections of the running AgentOS."""
+
+import asyncio
+import json
+from typing import Any, AsyncGenerator, AsyncIterator, Dict, List, Literal, Optional, Union
+from weakref import ref
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from agno.knowledge._page_knowledge import _PageKnowledge
+from agno.knowledge.ingestion import IngestionReport
+from agno.knowledge.knowledge import Knowledge
+from agno.knowledge.page import SyncReport
+from agno.os.manager.background_runs import BackgroundRunTools
+from agno.run import RunContext
+from agno.run.authorization import current_authorization
+from agno.tools.knowledge.management import KnowledgeManagementTools, _knowledge_id
+from agno.utils.live_sequence import LiveSequence
+from agno.workflow import HumanReview, OnError, Step, StepInput, StepOutput, Workflow
+from agno.workflow.types import StepProgress
+
+_WORKFLOW_ID = "manage-knowledge"
+
+
+class _Request(BaseModel):
+    """A bounded request. Resolve all storage, source and embedding settings on the worker."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    knowledge_id: str = Field(min_length=1, max_length=128)
+    operation: Literal["ingest_url", "ingest_pages", "refresh_content", "refresh_knowledge"]
+    url: Optional[str] = Field(default=None, max_length=2048)
+    urls: Optional[List[str]] = Field(default=None, min_length=1, max_length=25)
+    content_ids: Optional[List[str]] = Field(default=None, min_length=1, max_length=100)
+    instructions: Optional[str] = Field(default=None, max_length=2000)
+    max_pages: int = Field(default=25, ge=1, le=25)
+
+    @model_validator(mode="after")
+    def check_targets(self) -> "_Request":
+        for name, operation in (("url", "ingest_url"), ("urls", "ingest_pages"), ("content_ids", "refresh_content")):
+            if (getattr(self, name) is not None) != (self.operation == operation):
+                raise ValueError("Supply only the targets required by this operation")
+        if self.instructions is not None and self.operation != "ingest_url":
+            raise ValueError("Instructions require URL selection")
+        if len(self.urls or []) > self.max_pages or any(
+            not item or len(item) > 2048 for item in self.urls or self.content_ids or []
+        ):
+            raise ValueError("Invalid knowledge targets")
+        return self
+
+
+def _inventory(os: Any) -> List[Knowledge]:
+    return [kb for kb in os.knowledge_instances if isinstance(kb, Knowledge) and getattr(kb.db, "id", None)]
+
+
+class _ManagerKnowledgeTools(KnowledgeManagementTools):
+    def __init__(self, os: Any, runner: BackgroundRunTools):
+        self._server = ref(os)
+        self._runner = ref(runner)
+        super().__init__(knowledge=LiveSequence(lambda: _inventory(os)))
+
+    async def _operation(
+        self, ctx: RunContext, kb: Knowledge, owner: Optional[str], operation: str, options: Dict[str, Any]
+    ) -> str:
+        runner = self._runner()
+        server = self._server()
+        if runner is None or server is None:
+            raise ValueError("AgentOS is no longer running")
+        request = _Request.model_validate(
+            dict(
+                knowledge_id=_knowledge_id(kb),
+                operation=operation,
+                **{k: v for k, v in options.items() if k != "model"},
+            )
+        )
+        if request.url or request.urls:
+            from agno.knowledge.reader._website_ingest import _validate
+
+            for url in request.urls or [request.url or ""]:
+                _validate(url, kb.allowed_hosts)
+        return await runner.astart_background_run(
+            "workflow",
+            _WORKFLOW_ID,
+            request.model_dump_json(exclude_none=True),
+            _agno_run_context=ctx,
+            _agno_team=server.manager,
+        )
+
+
+def bind_knowledge(os: Any) -> None:
+    """Refresh the tool surface after initial discovery and whenever AgentOS resyncs."""
+    team = os.manager
+    tools = [tool for tool in team.tools or [] if not isinstance(tool, _ManagerKnowledgeTools)]
+    if _inventory(os):
+        runner = next(tool for tool in tools if isinstance(tool, BackgroundRunTools))
+        tools.append(_ManagerKnowledgeTools(os, runner))
+    team.tools = tools
+
+
+def _validate_discovery(discovered: int, published: int) -> None:
+    if published and discovered * 2 < published:
+        raise ValueError(
+            "Discovery returned less than half the published pages. Review the source before synchronizing."
+        )
+
+
+async def _ordinary(kb: Knowledge, request: _Request) -> AsyncGenerator[Union[StepProgress, IngestionReport], None]:
+    """Coalesce progress when a slow client cannot keep up with a large refresh."""
+    changes = asyncio.Event()
+    latest = ""
+
+    def progress(message: str) -> None:
+        nonlocal latest
+        latest = message
+        changes.set()
+
+    async def run() -> IngestionReport:
+        if request.operation.startswith("ingest"):
+            return await kb.aingest(
+                url=request.url,
+                urls=request.urls,
+                max_pages=request.max_pages,
+                instructions=request.instructions,
+                on_progress=progress,
+            )
+        report = await kb.arefresh(content_ids=request.content_ids, on_progress=progress)
+        if not isinstance(report, IngestionReport):
+            raise ValueError("Expected a website ingestion report")
+        return report
+
+    task = asyncio.create_task(run())
+    task.add_done_callback(lambda _: changes.set())
+    try:
+        while not task.done():
+            await changes.wait()
+            changes.clear()
+            if latest and not task.done():
+                yield StepProgress(content=latest)
+        yield await task
+    finally:
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+def _output(request: _Request, report: Union[SyncReport, IngestionReport]) -> StepOutput:
+    if isinstance(report, SyncReport):
+        data = report.model_dump()
+        ok = report.status != "partial"
+    else:
+        ok = not report.failed
+        data = dict(
+            discovered=report.discovered,
+            selection=report.selection,
+            seconds=report.seconds,
+            warnings=report.warnings[:10],
+            failed_count=len(report.failed),
+            failed=dict(list(report.failed.items())[:25]),
+        )
+        for field in ("indexed", "updated", "skipped"):
+            urls = getattr(report, field)
+            data[field] = urls[:25]
+            data[field + "_count"] = len(urls)
+    data.update(knowledge_id=request.knowledge_id, operation=request.operation, ok=ok)
+    # The workflow runner persists the error string as the terminal result
+    # on failure. Keep the failed paths available to check_background_run.
+    summary = json.dumps(data)
+    return StepOutput(content=summary, success=ok, error=None if ok else summary)
+
+
+def knowledge_workflow(os: Any) -> Workflow:
+    """Use the ordinary workflow run route, queue, cancellation and completion reports."""
+
+    async def execute(step_input: StepInput) -> AsyncIterator[Union[StepProgress, StepOutput]]:
+        # Workflows can also be run directly. Check the live caller even outside a manager turn.
+        from agno.os.auth import _authorization_enforced
+
+        authority = current_authorization()
+        if authority is not None:
+            await authority.arequire("knowledge", "write")
+        elif os.authorization or (os._manager_app is not None and _authorization_enforced(os._manager_app)):
+            raise PermissionError("Knowledge management requires an authorized caller")
+        request = _Request.model_validate(step_input.input)
+        tools = next((t for t in os.manager.tools if isinstance(t, _ManagerKnowledgeTools)), None)
+        if tools is None:
+            raise ValueError("No knowledge bases available")
+        kb = tools._resolve(request.knowledge_id, request.operation)
+        if isinstance(kb, _PageKnowledge):
+            events = kb.astream_refresh(paths=request.content_ids, validate_discovery=_validate_discovery)
+            try:
+                async for event in events:
+                    if isinstance(event, SyncReport):
+                        yield _output(request, event)
+                        return
+                    yield StepProgress(
+                        content=f"{event.stage}: {event.processed}/{event.discovered}", data=event.model_dump()
+                    )
+            finally:
+                await events.aclose()
+        else:
+            stream = _ordinary(kb, request)
+            try:
+                async for update in stream:
+                    if isinstance(update, IngestionReport):
+                        yield _output(request, update)
+                        return
+                    yield update
+            finally:
+                await stream.aclose()
+        raise RuntimeError("Knowledge operation ended without a report")
+
+    return Workflow(
+        id=_WORKFLOW_ID,
+        name="Manage Knowledge",
+        db=os.db,
+        description="Run shared knowledge operations. Use Super Agent's ingestion and refresh tools to submit work.",
+        input_schema=_Request,
+        stream_events=True,
+        steps=[
+            Step(name=_WORKFLOW_ID, executor=execute, max_retries=0, human_review=HumanReview(on_error=OnError.fail))
+        ],
+    )

@@ -4716,3 +4716,50 @@ def test_managed_status_follows_namespace_across_name_changes(corpus):
     )
     other.setup()
     assert other.get_status().content_count == 0
+
+
+@pytest.mark.asyncio
+async def test_manager_exact_refresh_on_a_combined_docs_and_website_os(docs_site, website_site):
+    import json
+
+    from agno.os import AgentOS, OSManager
+    from agno.run import RunContext
+    from agno.tools.knowledge import KnowledgeManagementTools
+
+    docs, guide = docs_site
+    website, site = website_site
+    assert docs.refresh().indexed == 2
+    assert website.refresh().indexed == 3
+    os = AgentOS(
+        db=docs.db,
+        knowledge=[docs, website],
+        manager=OSManager(
+            model="openai:gpt-5.6-luna", manage_knowledge=True, access_docs=False, report_finished_work=False
+        ),
+        telemetry=False,
+    )
+    tools = next(t for t in os.manager.tools if isinstance(t, KnowledgeManagementTools))
+    ctx = RunContext(run_id="test", session_id="test")
+    targets = json.loads(await tools.alist_knowledge_bases(ctx))["knowledge_bases"]
+    assert len(targets) == 2
+    assert "ingest_url" not in tools.functions
+    assert not json.loads(await tools.arefresh_knowledge(ctx))["ok"]
+    ids = {t["type"]: t["id"] for t in targets}
+    old_docs = docs.read_page("/agent.md")
+    old_pricing = website.read_page("/pricing")
+    guide[docs.url + "/agent.md"] += "# New guide\n\nLearn to write tools."
+    site["/pricing.md"] = "# Pricing\n\nThe service costs ten credits."
+    workflow = os._workflows[0]
+    for kind, path in (("DocsKnowledge", "/agent.md"), ("WebsiteKnowledge", "/pricing")):
+        result = await workflow.arun(
+            input={"operation": "refresh_content", "knowledge_id": ids[kind], "content_ids": [path]}
+        )
+        report = json.loads(result.content)
+        assert report["ok"] and report["changed"] == 1 and report["deleted"] == 0
+        if kind == "DocsKnowledge":
+            assert docs.read_page("/agent.md").revision != old_docs.revision
+            assert website.read_page("/pricing") == old_pricing
+        else:
+            assert website.read_page("/pricing").revision != old_pricing.revision
+    status = json.loads(await tools.aget_knowledge_status(ctx, ids["DocsKnowledge"]))
+    assert status["content_count"] == 2 and status["last_sync"]["indexed"] == 2
