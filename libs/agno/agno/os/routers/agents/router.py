@@ -1259,7 +1259,7 @@ def get_agent_router(
             200: {"description": "Queued run updated"},
             400: {"description": "Invalid input", "model": BadRequestResponse},
             404: {"description": "Queued run not found", "model": NotFoundResponse},
-            409: {"description": "Run has already started or settled"},
+            409: {"description": "Run has already started or settled, or was sent to a run as a steer"},
             501: {"description": "The queue store cannot edit a queued run"},
         },
         dependencies=[Depends(require_resource_access("agents", "run", "agent_id"))],
@@ -1423,6 +1423,11 @@ def get_agent_router(
             "With `interrupt=true` the run does not wait for the tool batch: it stops the model call or "
             "the tool calls it is in, gives each stopped call a result that says so, and takes the message in. "
             "A tool declared with `interruptible=False` is never stopped.\n\n"
+            "To interrupt a steer that still waits, send the same `input` again with the returned "
+            "`steer_id` and `interrupt=true`. The run takes the message in once.\n\n"
+            "With `queued_run_id` the message is the input of a run that waits in the queue behind this one. "
+            "That run is not removed: when this run took the message in, the queued run is cancelled without "
+            "executing once its turn comes, and when it did not, the queued run executes as usual.\n\n"
             "**Note:** A run checks one last time when its model is about to stop. A message that arrives "
             "after that is not taken in and is dropped when the run completes: the run then ends without a "
             "`RunSteered` event for it, and the message should be sent as a new run."
@@ -1434,7 +1439,13 @@ def get_agent_router(
                 "model": BadRequestResponse,
             },
             404: {"description": "Agent or run not found", "model": NotFoundResponse},
-            409: {"description": "The run is not executing, or not in a process this one can steer"},
+            409: {
+                "description": (
+                    "The run is not executing, not in a process this one can steer, or the queued run no "
+                    "longer waits behind it. A queued run stays in the queue and runs as its own run."
+                )
+            },
+            422: {"description": "Invalid combination of input, steer_id and queued_run_id, or non-text queued input"},
             501: {"description": "This agent does not support steer_run"},
             503: {"description": "The steer could not be held"},
         },
@@ -1444,7 +1455,24 @@ def get_agent_router(
         request: Request,
         agent_id: str,
         run_id: str,
-        input: str = Form(..., description="The message to send to the run."),
+        input: Optional[str] = Form(
+            default=None, description="The message to send to the run. Send this or `queued_run_id`."
+        ),
+        steer_id: Optional[str] = Form(
+            default=None,
+            description=(
+                "An id for `input`. Reuse it to replace a steer that still waits. "
+                "It cannot be the id of a run in the queue: send that run with `queued_run_id`."
+            ),
+        ),
+        queued_run_id: Optional[str] = Form(
+            default=None,
+            description=(
+                "A run that waits in the queue behind this one in the same session. Its input is sent as "
+                "the message and the `steer_id` is its run id. It stays in the queue: it is skipped when "
+                "the run took the message in, and runs as its own run when it did not."
+            ),
+        ),
         interrupt: bool = Form(
             default=False,
             description=(
@@ -1469,6 +1497,8 @@ def get_agent_router(
                 run_id=run_id,
                 session_id=session_id,
                 input=input,
+                steer_id=steer_id,
+                queued_run_id=queued_run_id,
                 interrupt=interrupt,
                 is_factory=True,
             )
@@ -1503,6 +1533,8 @@ def get_agent_router(
             run_id=run_id,
             session_id=session_id,
             input=input,
+            steer_id=steer_id,
+            queued_run_id=queued_run_id,
             interrupt=interrupt,
         )
 

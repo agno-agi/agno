@@ -6,6 +6,7 @@
 - `edit_queued_run.py`: edit or delete a message that is still waiting in the queue.
 - `resume_from_checkpoint.py`: a crashed run picks up from its last checkpoint on the next attempt.
 - `durable_queue_eval_suite.py`: run an eval suite in the background through the durable queue.
+- `steer_queued_run.py`: send a queued message to the run that is executing, after its current step or at once.
 - `redis_event_stream.py`: share queued-run events across replicas.
 
 Run `durable_queue.py` with PostgreSQL available and `OPENAI_API_KEY` set. Set

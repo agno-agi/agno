@@ -43,6 +43,16 @@ class QueueWriteOutcome(str, Enum):
 # cancel reaches paused tickets too (paused -> cancelled).
 JOB_STATUSES = ("queued", "running", "completed", "failed", "cancelled", "paused")
 
+# Payload key of a waiting ticket whose input was sent to a running run as a steer:
+# {"run_id": the run it was sent to, "interrupt": whether that run was asked to stop for it}.
+STEERED_INTO_PAYLOAD_KEY = "steered_into"
+
+
+def steered_elsewhere(payload: Optional[Dict[str, Any]], steered_into: Dict[str, Any]) -> bool:
+    """Whether a ticket's payload records that it was sent as a steer to a run other than the one ``steered_into`` names."""
+    earlier = (payload or {}).get(STEERED_INTO_PAYLOAD_KEY)
+    return isinstance(earlier, dict) and earlier.get("run_id") != steered_into.get("run_id")
+
 
 @dataclass
 class QueuedJob:
@@ -139,10 +149,16 @@ class QueuedJob:
 
 
 def job_is_editable(job: Dict[str, Any]) -> bool:
-    """True while a run ticket's input can still be replaced: queued, never claimed, never continued."""
+    """True while a run ticket's input can still be replaced: queued, never claimed, never continued.
+
+    Not once the ticket was sent to a run as a steer: that run holds the input it had then, and the
+    worker settles the ticket as delivered when the run took it in, whatever the ticket says by then.
+    """
+    payload = job.get("payload") or {}
     return (
         job.get("job_type", "run") == "run"
         and job.get("status") == "queued"
         and not job.get("attempt")
-        and not (job.get("payload") or {}).get("continue")
+        and not payload.get("continue")
+        and STEERED_INTO_PAYLOAD_KEY not in payload
     )
