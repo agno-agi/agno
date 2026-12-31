@@ -1514,6 +1514,10 @@ class PageCoordinator:
             not isinstance(paths, list) or not paths or not all(isinstance(p, str) and p for p in paths)
         ):
             raise ValueError("Provide a non-empty list of exact page paths")
+        # Match read_page and list_pages, including /, extensionless paths and
+        # literal Markdown filenames stored with a second .md suffix.
+        if paths is not None:
+            paths = list(dict.fromkeys(page_path(path) for path in paths))
         targeted = paths is not None
         if on_progress is not None and not callable(on_progress):
             raise ValueError("on_progress must be a synchronous callable")

@@ -866,6 +866,7 @@ class Knowledge(RemoteKnowledge):
             self._content_row_to_content(row)
             for row in rows
             if row.user_id == user_id
+            and row.type != "source"
             and (
                 self.page_store is not None
                 or ((row.linked_to or "") == (self.name or "") and not self._other_website_collection(row))
