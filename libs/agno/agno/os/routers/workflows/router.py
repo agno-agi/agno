@@ -2721,10 +2721,9 @@ def get_workflow_router(
         queue_worker = getattr(request.app.state, "queue_worker", None)
         if queue_worker is not None:
             await queue_worker.acancel_queued(run_id)
-        if isinstance(workflow, Workflow):
-            await workflow.acancel_run(run_id=run_id, session_id=session_id)
-        else:
-            await workflow.acancel_run(run_id=run_id)
+        from agno.run.cancel import acall_cancel_run
+
+        await acall_cancel_run(workflow, run_id, session_id)
         return JSONResponse(content={}, status_code=200)
 
     @router.post(

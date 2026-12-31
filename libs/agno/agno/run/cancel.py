@@ -92,6 +92,21 @@ class cancel_method:
         return functools.partial(self.func, obj)
 
 
+async def acall_cancel_run(component: Any, run_id: str, session_id: Optional[str]) -> Any:
+    """Call component.acancel_run, passing session_id only if its signature takes it.
+
+    Subclasses may still override acancel_run with the older run_id-only signature.
+    """
+    cancel = component.acancel_run
+    try:
+        takes_session = "session_id" in inspect.signature(cancel).parameters
+    except (TypeError, ValueError):
+        takes_session = False
+    if takes_session:
+        return await cancel(run_id=run_id, session_id=session_id)
+    return await cancel(run_id=run_id)
+
+
 def _is_own_paused_run(stored: Any, component_type: str, component_id: Optional[str]) -> bool:
     from agno.run.base import RunStatus
 

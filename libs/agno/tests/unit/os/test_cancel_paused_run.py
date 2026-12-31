@@ -216,3 +216,24 @@ def test_cancel_run_on_the_class_only_stores_the_cancel(component_class, tmp_pat
     # No instance means no db: the cancel is stored for a running run, and the saved run is left as it is
     component_class.cancel_run(run.run_id)
     assert db.get_run(run.run_id).status == RunStatus.paused
+
+
+class AgentWithOwnCancel(Agent):
+    """Overrides acancel_run with the older run_id-only signature."""
+
+    cancelled: list = []
+
+    async def acancel_run(self, run_id: str) -> bool:  # type: ignore[override]
+        AgentWithOwnCancel.cancelled.append(run_id)
+        return True
+
+
+@pytest.mark.parametrize("params", [{}, {"session_id": "s1"}])
+def test_a_rest_cancel_still_calls_a_subclass_override_with_run_id_only(params, tmp_path):
+    db = SqliteDb(db_file=str(tmp_path / "runs.db"))
+    agent = AgentWithOwnCancel(id="ops", model=CallsDeleteFile(), tools=[delete_file], db=db, telemetry=False)
+    AgentWithOwnCancel.cancelled = []
+    with TestClient(AgentOS(agents=[agent], telemetry=False).get_app()) as client:
+        cancelled = client.post("/agents/ops/runs/run-1/cancel", params=params)
+        assert cancelled.status_code == 200, cancelled.text
+    assert AgentWithOwnCancel.cancelled == ["run-1"]
