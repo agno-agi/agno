@@ -3,11 +3,15 @@
 import asyncio
 import functools
 import inspect
+from contextvars import ContextVar
 from typing import Any, Callable, Dict, Optional, Set
 
 from agno.run.cancellation_management.base import BaseRunCancellationManager
 from agno.run.cancellation_management.in_memory_cancellation_manager import InMemoryRunCancellationManager
 from agno.utils.log import log_debug, logger
+
+# The session a REST cancel named, read by the paused-run write even through an override's super() call
+_cancel_session_id: ContextVar[Optional[str]] = ContextVar("_cancel_session_id", default=None)
 
 # Global cancellation manager instance
 _cancellation_manager: BaseRunCancellationManager = InMemoryRunCancellationManager()
@@ -93,18 +97,16 @@ class cancel_method:
 
 
 async def acall_cancel_run(component: Any, run_id: str, session_id: Optional[str]) -> Any:
-    """Call component.acancel_run, passing session_id only if its signature takes it.
+    """Call component.acancel_run(run_id), saving a paused run as cancelled only in session_id when given.
 
-    Subclasses may still override acancel_run with the older run_id-only signature.
+    Called with run_id alone, as subclasses may override acancel_run with that older signature; the session reaches
+    the paused-run write through a context variable, so an override that calls super() keeps the check.
     """
-    cancel = component.acancel_run
+    token = _cancel_session_id.set(session_id)
     try:
-        takes_session = "session_id" in inspect.signature(cancel).parameters
-    except (TypeError, ValueError):
-        takes_session = False
-    if takes_session:
-        return await cancel(run_id=run_id, session_id=session_id)
-    return await cancel(run_id=run_id)
+        return await component.acancel_run(run_id=run_id)
+    finally:
+        _cancel_session_id.reset(token)
 
 
 def _is_own_paused_run(stored: Any, component_type: str, component_id: Optional[str]) -> bool:
@@ -151,6 +153,7 @@ def cancel_paused_run(
     stored = db.get_run(run_id)
     if not _is_own_paused_run(stored, component_type, component_id):
         return False
+    session_id = session_id if session_id is not None else _cancel_session_id.get()
     if session_id is not None and stored.session_id != session_id:
         return False
     args = _cancel_paused_args(db, run_id, stored)
@@ -168,6 +171,7 @@ async def acancel_paused_run(
     stored = await db_call(db, "get_run", run_id)
     if not _is_own_paused_run(stored, component_type, component_id):
         return False
+    session_id = session_id if session_id is not None else _cancel_session_id.get()
     if session_id is not None and stored.session_id != session_id:
         return False
     args = _cancel_paused_args(db, run_id, stored)

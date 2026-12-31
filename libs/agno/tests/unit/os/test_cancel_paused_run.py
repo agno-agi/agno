@@ -237,3 +237,24 @@ def test_a_rest_cancel_still_calls_a_subclass_override_with_run_id_only(params, 
         cancelled = client.post("/agents/ops/runs/run-1/cancel", params=params)
         assert cancelled.status_code == 200, cancelled.text
     assert AgentWithOwnCancel.cancelled == ["run-1"]
+
+
+class AgentCancelThatCallsSuper(Agent):
+    """Overrides acancel_run with the older run_id-only signature and delegates to super()."""
+
+    async def acancel_run(self, run_id: str) -> bool:  # type: ignore[override]
+        return await super().acancel_run(run_id)
+
+
+def test_a_rest_cancel_keeps_the_session_check_through_an_override_that_calls_super(tmp_path):
+    db = SqliteDb(db_file=str(tmp_path / "runs.db"))
+    agent = AgentCancelThatCallsSuper(id="ops", model=CallsDeleteFile(), tools=[delete_file], db=db, telemetry=False)
+    with TestClient(AgentOS(agents=[agent], telemetry=False).get_app()) as client:
+        created = client.post("/agents/ops/runs", data={"message": "go", "session_id": "s1", "stream": "false"})
+        run_id = created.json()["run_id"]
+
+        assert client.post(f"/agents/ops/runs/{run_id}/cancel", params={"session_id": "other"}).status_code == 200
+        assert db.get_run(run_id).status == RunStatus.paused
+
+        assert client.post(f"/agents/ops/runs/{run_id}/cancel", params={"session_id": "s1"}).status_code == 200
+        assert db.get_run(run_id).status == RunStatus.cancelled
