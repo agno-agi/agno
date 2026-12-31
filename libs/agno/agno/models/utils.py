@@ -80,6 +80,7 @@ _PROVIDERS: Dict[str, Tuple[str, str, str, str]] = {
     "sarvam": ("agno.models.sarvam", "Sarvam", "Sarvam", "sarvam"),
     "siliconflow": ("agno.models.siliconflow", "Siliconflow", "Siliconflow", "siliconflow"),
     "synthorai": ("agno.models.synthorai", "Synthorai", "Synthorai", "synthorai"),
+    "supertoken": ("agno.models.supertoken", "SuperToken", "SuperToken", "supertoken"),
     "together": ("agno.models.together", "Together", "Together", "together"),
     "typesafe": ("agno.models.typesafe", "Jev", "Jev", "typesafe"),
     "tokenlab": ("agno.models.tokenlab", "TokenLab", "TokenLab", "tokenlab"),
