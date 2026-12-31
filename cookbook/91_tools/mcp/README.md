@@ -79,6 +79,18 @@ python cookbook/91_tools/mcp/qdrant.py --collection YOUR_SAMPLE_COLLECTION
 
 Replace the placeholder with your collection name. Check the cited notes or the explanation of missing evidence. Only `qdrant-find` is available to the agent. Keep ingestion separate from this search.
 
+## Parse a PDF with Unstructured Transform
+
+[unstructured_transform.py](unstructured_transform.py) sends a PDF to the hosted Transform service and uses Claude to request the processing steps. Choose a non-sensitive sample you can share with both providers. The providers may charge for requests. Install Node.js, set `ANTHROPIC_API_KEY` and set `TRANSFORM_SAMPLE_PDF` to the sample path. Authenticate in the browser on the first connection.
+
+```bash
+uv pip install -e "libs/agno[mcp]" anthropic httpx
+npx -y mcp-remote https://mcp.transform.unstructured.io
+python cookbook/91_tools/mcp/unstructured_transform.py
+```
+
+Stop the authentication command after it connects. The agent requests a signed upload URL, uploads the file, starts processing and polls for the result. Look for a download URL and keep it private.
+
 ## Other servers
 
 For the four scripts with commands below, run `uv pip install "agno[mcp]" openai` and add `yfinance` for the profile comparison. Set `OPENAI_API_KEY` before making model calls. Use only data you can share with the provider and model. External calls may incur charges. The Node.js examples use offline package resolution through `npx`.

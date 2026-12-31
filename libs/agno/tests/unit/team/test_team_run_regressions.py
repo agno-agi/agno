@@ -344,6 +344,8 @@ def team_with_async_postgres_db() -> Team:
 
 
 def _assert_raises_without_unawaited_warning(callable_to_test):
+    # Collect cycles left by earlier tests before recording warnings from this call.
+    gc.collect()
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always", RuntimeWarning)
         with pytest.raises(ValueError, match="Cannot use sync .* with an async database"):

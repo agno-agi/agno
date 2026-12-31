@@ -92,6 +92,13 @@ def is_lock_not_available(error: Exception) -> bool:
     return getattr(cause, "sqlstate", getattr(cause, "pgcode", None)) == "55P03"
 
 
+def _session_data_with_name(session_data: Any, name: Optional[str]) -> Any:
+    """Initialize both SQL NULL and JSON null before setting the name in the same update."""
+    data = cast(session_data, postgresql.JSONB)
+    target = func.coalesce(func.nullif(data, literal_column("'null'::jsonb")), func.jsonb_build_object())
+    return cast(func.jsonb_set(target, text("'{session_name}'"), func.to_jsonb(name)), postgresql.JSON)
+
+
 def apply_sorting(stmt, table: Table, sort_by: Optional[str] = None, sort_order: Optional[str] = None):
     """Apply sorting to the given SQLAlchemy statement.
 

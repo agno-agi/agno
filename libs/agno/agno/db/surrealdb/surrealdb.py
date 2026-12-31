@@ -877,19 +877,22 @@ class SurrealDb(BaseDb):
         table = self._get_table("sessions")
         vars: Dict[str, Any] = {"record": RecordID(table, session_id), "name": session_name}
 
+        # Keep the top-level name used by filters in sync with the nested name read by Agno.
+        assignments = "session_name = $name, session_data = object::extend(session_data ?? {}, {session_name: $name})"
+
         # SurrealDB doesn't store session_type as a field — type is inferred from
         # agent/team/workflow RecordID references. Only filter by user_id here.
         if user_id is not None:
             vars["user_id"] = user_id
             result = self.client.query(
-                f"UPDATE {table} SET session_name = $name WHERE id = $record AND user_id = $user_id",
+                f"UPDATE {table} SET {assignments} WHERE id = $record AND user_id = $user_id",
                 vars,
             )
             session_raw = (
                 result[0] if isinstance(result, list) and len(result) > 0 and isinstance(result[0], dict) else None
             )
         else:
-            session_raw = self._query_one("UPDATE ONLY $record SET session_name = $name", vars, dict)
+            session_raw = self._query_one(f"UPDATE ONLY $record SET {assignments}", vars, dict)
 
         if session_raw is None:
             return None

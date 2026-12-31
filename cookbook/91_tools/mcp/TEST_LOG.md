@@ -1,5 +1,17 @@
 # Test Log
 
+## 31 December 2026 · Offline checks
+
+### unstructured_transform.py
+
+**Status:** PASS
+
+**Description:** Passed a temporary PDF fixture to upload_file with a simulated HTTP client.
+
+**Result:** The client received the fixture bytes and the tool returned HTTP 200. No file was sent to a service.
+
+---
+
 ## 28 December 2026 · Service previews and discovery
 
 **PASS** [Magic Hour](magic_hour.py) passed 13 offline cases in development and demo Python. An in-memory FastMCP server and scripted model replies checked tool selection, missing credentials, service failure, skipped calls, a pending project and a signed URL. Preview with keys opened no connection. The creation and wait runs each exposed only the selected tool and returned its original text. There was no media generation or download.
@@ -267,11 +279,19 @@ the agent produced a grounded one-sentence answer about the repository.
 
 ---
 
+### unstructured_transform.py
+
+**Status:** PASS
+
+**Description:** End-to-end run against the hosted Unstructured Transform MCP server (`https://mcp.transform.unstructured.io`) via `mcp-remote`. Sample input: 1-page PDF at `$TMPDIR/sample.pdf` (1923 bytes). Agent orchestrated the full five-step flow autonomously: `request_file_upload_url` -> `upload_file` (local `@tool` PUT via `httpx`) -> `transform_files` with `chunk_by_title` -> polling `check_transform_status` until COMPLETED -> `get_transform_results` with `output_format=json`.
+
+**Result:** COMPLETED. Agent response time 73.9s (dominated by server-side partition + chunk; balance is model tool-call orchestration). Returned 2 elements (`CompositeElement` + `Table`, TATR extraction) totaling 1216 characters. `upload_file` invoked exactly once, on the source PDF, returning `HTTP 200`. Signed download URL for the Element JSON returned for out-of-band GET (agent reported the URL to the user rather than calling `upload_file` on it, per the tool docstring).
+
 ### Pending
 
 **Status:** NOT RUN
 
-**Description:** Tests for this cookbook directory have not been executed yet in this workspace.
+**Description:** Tests for the other cookbook files in this directory have not been executed yet in this workspace.
 
 **Result:** Add individual run results after executing examples.
 

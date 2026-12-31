@@ -1,6 +1,6 @@
 [project]
 name = "agno"
-version = "3.3.6"
+version = "3.3.7"
 description = "The programming language for agentic software."
 requires-python = ">=3.9,<4"
 readme = "README.md"
@@ -193,7 +193,8 @@ superserve = ["superserve"]
 tavily = ["tavily-python>=0.7.9"]
 telegram = ["pyTelegramBotAPI>=4.32.0", "aiohttp"]
 todoist = ["todoist-api-python"]
-trafilatura = ["trafilatura"]
+# Trafilatura 2.0 imports justext.core.define_stoplist, removed in jusText 5.
+trafilatura = ["trafilatura", "justext<5"]
 twelvelabs = ["twelvelabs>=1.2.8"]
 valyu = ["valyu"]
 wavespeed = ["wavespeed"]
@@ -239,7 +240,7 @@ weaviate = ["weaviate-client"]
 
 # Dependencies for Knowledge
 chonkie = [
-    "chonkie[semantic,code]>=1.6.7",
+    "chonkie[semantic,code]>=1.6.7,<2",  # 2.0.0rc0 drops SemanticChunker and chonkie.tokenizer, which agno's chunkers import, and uv falls back to pre-releases. Drop when agno moves to the chonkie 2 API
     "tree-sitter-language-pack<1.16",  # 1.16.1 process() returns a dict; chonkie reads .chunks. Drop when xberg-io/tree-sitter-language-pack#183 or chonkie fixes that
 ]
 csv = ["aiofiles"]
@@ -459,6 +460,9 @@ tests = [
     "agno[dev]",
     "agno[models]",
     "agno[tools]",
+    # Newer Crawl4AI releases pull in unclecode-litellm, which overwrites
+    # files in the same litellm package that the model tests import.
+    "crawl4ai<=0.8.5",
     "agno[storage]",
     "agno[vectordbs]",
     # The full set: CI exercises docling, OCR and unstructured too.

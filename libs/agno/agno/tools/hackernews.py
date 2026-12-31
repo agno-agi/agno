@@ -51,9 +51,11 @@ class HackerNewsTools(Toolkit):
             response.raise_for_status()
             story_ids = response.json()
 
-            # Fetch story details
+            # Fetch story details. A negative count would slice from the
+            # end of the list, fetching nearly every top story instead of
+            # none, so clamp it to zero like an explicit 0.
             stories = []
-            for story_id in story_ids[:num_stories]:
+            for story_id in story_ids[: max(0, num_stories)]:
                 story_response = httpx.get(
                     f"https://hacker-news.firebaseio.com/v0/item/{story_id}.json",
                     timeout=self.timeout,

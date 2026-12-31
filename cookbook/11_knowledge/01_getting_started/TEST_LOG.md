@@ -1,5 +1,17 @@
 # Getting started checks
 
+## 31 December 2026 · Offline checks
+
+### website_per_page.py
+
+**Status:** PASS
+
+**Description:** Ran the reader with SQLite, a stand-in Qdrant module and simulated ingestion and response calls.
+
+**Result:** The collection accepted the db argument. The script called ingestion once and requested one response.
+
+---
+
 ## 28 December 2026 · Named lessons
 
 ### basic_rag.py, agentic_rag.py, gemini_knowledge.py

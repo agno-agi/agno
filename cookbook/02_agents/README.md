@@ -31,7 +31,7 @@ Each section lists its own dependencies and commands. Start with the question cl
 | [Try reasoning](12_reasoning/) | Compare reasoning models and tools |
 | [Manage execution](13_advanced/) | Cache, compress, cancel or run work in the background |
 | [Supply dependencies](14_dependencies/) | Share application data with tools and prompts |
-| [Handle a provider failure](15_fallback_models/) | Select a backup for a retryable error |
+| [Handle a provider failure](15_fallback_models/) | Select a backup for a retryable error and [reuse it across runs](15_fallback_models/sticky_fallback.py) |
 | [Recover after an interruption](16_checkpointing/) | Resume a run from a saved tool batch |
 | [Regenerate a response](17_regenerate/) | Produce another draft from the same question |
 | [Rewind a run](18_time_travel/) | Continue from a message or fork the run |

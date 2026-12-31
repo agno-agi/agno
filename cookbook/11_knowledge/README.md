@@ -44,6 +44,7 @@ sample text to OpenAI for embeddings and answers, which can incur charges.
 | [Advanced](04_advanced/README.md) | Customize retrieval or compare [per-user isolation](04_advanced/per_user_isolation/README.md) across databases. |
 | [Integrations](05_integrations/README.md) | Try a reader, cloud source, vector database or third-party retrieval service. |
 | [DocsKnowledge](06_docs_knowledge/README.md) | Index a documentation site, search sections and read complete pages. |
+| [Website ingestion](07_website_ingestion/README.md) | Select pages, refresh a local index and serve a Knowledge Agent with SQLite and LanceDB. |
 | [Archive](09_archive/README.md) | Browse earlier examples for individual providers and techniques. |
 
 Use development credentials and check the chosen example's setup before

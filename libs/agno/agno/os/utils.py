@@ -1205,9 +1205,9 @@ def get_knowledge_instance(
         raise HTTPException(
             status_code=503,
             detail=(
-                "No knowledge base is available on this AgentOS. A Knowledge is served over "
-                "/knowledge only once it has a contents_db: pass Knowledge(..., contents_db=<db>) "
-                "to AgentOS(knowledge=[...]), or to an agent or team."
+                "No knowledge base is available on this AgentOS. To serve a knowledge base "
+                "at /knowledge, pass Knowledge(db=db, vector_db=vector_db) to AgentOS(knowledge=[...]) "
+                "or to an agent or team."
             ),
         )
 

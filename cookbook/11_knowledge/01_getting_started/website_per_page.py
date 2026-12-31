@@ -13,7 +13,7 @@ async def main() -> None:
     # Keep both stores across runs so the reader can refresh changed pages.
     knowledge = Knowledge(
         name="Agno Docs",
-        content_db=SqliteDb(db_file="tmp/agno_docs_contents.db"),
+        db=SqliteDb(db_file="tmp/agno_docs_contents.db"),
         vector_db=Qdrant(collection="website-pages", url="http://localhost:6333"),
     )
     await knowledge.ainsert(

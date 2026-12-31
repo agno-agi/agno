@@ -10,6 +10,10 @@ Both the synchronous and asynchronous calls return a sunny forecast for London a
 
 To let an agent choose when to call a function, try [reading Hacker News](building_tools/python_function_as_tool.py). For a local server example, see [read a file with MCP](mcp/filesystem.py).
 
+## Report progress from a tool
+
+Run [tool_progress.py](building_tools/tool_progress.py) to follow three simulated image resizes from the first update through completion. [MCP tasks](mcp/tasks/) use the same events for background reports.
+
 ## Find an example
 
 Each guide lists its own dependencies, credentials and optional flags. Use a test account with limited permissions. Check what the script sends to the model or provider before running it. Live requests can incur charges.
