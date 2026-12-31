@@ -7,7 +7,7 @@ store and the checks are the ones a deployment runs. Only Slack's Web API is a f
 import itertools
 import time
 from typing import Any, Dict, List, Optional, Tuple
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import jwt
 import pytest
@@ -113,10 +113,13 @@ class _System:
         authorization: bool = True,
         user_directory: Any = None,
         super_agent: bool = False,
+        audit: bool = False,
         **slack: Any,
     ):
         self.db = SqliteDb(db_file=str(tmp_path / "os.db"))
-        self.authz = Authorization(verification_keys=[SECRET], algorithm="HS256", audience=OS_ID, roles=roles)
+        self.authz = Authorization(
+            verification_keys=[SECRET], algorithm="HS256", audience=OS_ID, roles=roles, audit=audit
+        )
         self.directory = user_directory if isinstance(user_directory, UserDirectory) else None
         helper = Agent(id="helper", name="Helper", model=_FixtureModel(), db=self.db)
         self.os = AgentOS(
@@ -174,6 +177,13 @@ class _System:
         """An admin gives a user a role through the API, as the UI does."""
         response = self.web.post(f"/authz/subjects/{user_id}/roles", json={"role": role}, headers=ADMIN)
         assert response.status_code == 200, response.text
+
+    def slack_decisions(self) -> List[Tuple[str, str, str]]:
+        """The Slack rows of the decision log, read through the API as the UI does."""
+        rows = self.web.get("/authz/decisions", headers=ADMIN).json()["data"]
+        return sorted(
+            (row["action"], row["actor"], row["target"]) for row in rows if row["target"].startswith("SLACK ")
+        )
 
 
 RAN = ([ANSWER], [])
@@ -270,6 +280,53 @@ async def test_disabling_the_user_stops_their_next_message(tmp_path, super_agent
     assert await system.send(ALICE) == DISABLED
     system.web.patch("/users/alice@example.com", json={"disabled": False}, headers=ADMIN).raise_for_status()
     assert await system.send(ALICE) == RAN
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("super_agent", [False, True])
+async def test_each_decision_is_written_to_the_decision_log(tmp_path, super_agent):
+    system = _System(
+        tmp_path,
+        roles=[member_role(), platform_role()],
+        user_directory=UserDirectory(default_role="platform"),
+        super_agent=super_agent,
+        audit=True,
+    )
+    assert await system.send(ALICE) == RAN
+    system.web.patch("/users/alice@example.com", json={"disabled": True}, headers=ADMIN).raise_for_status()
+    assert await system.send(ALICE) == DISABLED
+    # One allowed and one refused row, for the run route the message stands for
+    target = f"SLACK /{system.ctx.resource}/{system.ctx.entity_id}/runs"
+    assert system.slack_decisions() == [
+        ("access.allowed", "alice@example.com", target),
+        ("access.denied", "alice@example.com", target),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("super_agent", [False, True])
+@pytest.mark.parametrize("failing", ["provider", "role-store"])
+async def test_a_permission_check_that_raises_refuses_the_message(tmp_path, super_agent, failing):
+    system = _System(
+        tmp_path,
+        roles=[member_role(), platform_role()],
+        super_agent=super_agent,
+        default_role="platform",
+        audit=True,
+    )
+    # The role check, or the read of the sender's roles for Slack's default role, raises
+    target = system.app.state.authorization_provider if failing == "provider" else system.app.state.role_store
+    method = "aauthorize_route" if failing == "provider" else "aroles_of"
+    record = AsyncMock()
+    with (
+        patch.object(target, method, new=AsyncMock(side_effect=RuntimeError("roles down"))),
+        patch.object(security, "arecord_slack_decision", new=record),
+    ):
+        answers, private = await system.send(ALICE)
+    # A provider that raised is a denial, as over HTTP, and its error is not shown
+    assert (answers, private) == ([], [security._PERMISSIONS_UNAVAILABLE_MESSAGE])
+    assert record.await_args.args[1] == "alice@example.com"
+    assert record.await_args.kwargs["allowed"] is False and record.await_args.kwargs["reason"] == "provider_error"
 
 
 # ----------------------------------------------------------------- how the settings combine
@@ -425,6 +482,64 @@ async def test_a_sender_slack_cannot_identify_is_not_run(tmp_path):
     system.users_info.side_effect = RuntimeError("missing_scope")
     assert await system.send(ALICE) == ([], [security._SLACK_UNAVAILABLE_MESSAGE])
     assert not system.has_user("alice@example.com") and not system.has_user("U_ALICE")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "refused, sender, principal, reason",
+    [
+        ("slack-unreachable", ALICE, "U_ALICE", "provider_error"),
+        ("directory-unavailable", ALICE, "alice@example.com", "provider_error"),
+        ("outsider", GUEST, "guest@partner.com", "outsider_not_enabled"),
+    ],
+)
+async def test_a_sender_refused_before_their_role_is_read_is_recorded_with_why(
+    tmp_path, refused, sender, principal, reason
+):
+    system = _System(tmp_path, roles=[member_role()], user_directory=UserDirectory(default_role="member"))
+    if refused == "slack-unreachable":
+        system.users_info.side_effect = RuntimeError("missing_scope")
+    if refused == "directory-unavailable":
+        system.directory.aget = AsyncMock(side_effect=RuntimeError("db down"))
+    record = AsyncMock()
+    with patch.object(security, "arecord_slack_decision", new=record):
+        answers, _ = await system.send(sender)
+    assert answers == []
+    # A sender Slack cannot identify is recorded by their Slack member ID
+    assert record.await_args.args[1] == principal
+    assert record.await_args.kwargs == {"allowed": False, "reason": reason}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "settings, sender, decision",
+    [
+        (
+            {"authorize_senders": False, "users": {"U_ALICE": "alice"}},
+            BOB,
+            ("access.denied", "U_BOB", "user_not_linked"),
+        ),
+        ({"authorize_senders": False}, ALICE, ("access.allowed", "alice@example.com", "no_scopes_required")),
+        (
+            {"authorize_senders": False, "super_agent": True},
+            ALICE,
+            ("access.allowed", "alice@example.com", "no_scopes_required"),
+        ),
+    ],
+    ids=["not-linked", "unchecked", "super-agent-without-roles"],
+)
+async def test_a_message_no_role_decides_is_recorded(tmp_path, settings, sender, decision):
+    system = _System(tmp_path, roles=[member_role()], audit=True, **settings)
+    sink = system.app.state.authz_audit
+    with patch.object(sink, "arecord", wraps=sink.arecord) as arecord:
+        await system.send(sender)
+    action, actor, reason = decision
+    # A sender with no principal is recorded by their Slack member ID; a run no role decides is allowed
+    assert system.slack_decisions() == [(action, actor, f"SLACK /{system.ctx.resource}/{system.ctx.entity_id}/runs")]
+    # The scope is the HTTP route's, none for a run nothing checks; the reason reaches the sink, not the log
+    required = [] if reason == "no_scopes_required" else [f"{system.ctx.resource}:run"]
+    metadata = [call.args[0].metadata for call in arecord.await_args_list]
+    assert [(m["required"], m.get("reason")) for m in metadata] == [(required, reason)]
 
 
 @pytest.mark.asyncio

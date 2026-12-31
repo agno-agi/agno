@@ -1,5 +1,41 @@
 # Test Log
 
+### tool_progress.py
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/91_tools/tool_progress.py` with `gpt-5.6-luna`. The agent called `resize_images` for 3 images, and the tool reported its progress once per image with `report_tool_progress`. Run on 2026-12-29.
+
+**Result:** The stream printed "Resizing image 1 of 3", "2 of 3" and "3 of 3" as `ToolCallUpdated` events before `ToolCallCompleted` ("Resized 3 images to 200x200 thumbnails."). The run's tool call kept the last progress: status `working`, message "Resizing image 3 of 3", data `{"done": 2, "total": 3}`.
+
+---
+
+### direct_invocation.py
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/91_tools/direct_invocation.py` without a model or provider key.
+
+**Result:** Both calls to the decorated function printed the London forecast. Both toolkit implementations returned the same temperature dictionary.
+
+---
+
+### nano_banana_tools.py (Nano Banana 3 default, reference images)
+
+**Status:** PASS
+
+**Description:** Ran all four agents against the live Gemini API with the new
+`gemini-nano-banana-3` default. Example 4 attaches a public photo to the run;
+the tool receives it through the injected `images` parameter and sends it to
+Gemini alongside the prompt.
+
+**Result:** Text-to-image generation saved `generated_image.png`. The
+reference-image run saved `banana_scene.png`, which keeps the source photo's
+composition and restyles it as requested, confirming the image reached the
+model.
+
+---
+
 ### sixtydb_tools.py
 
 **Status:** PASS (local HTTP and cookbook checks); live agent run pending

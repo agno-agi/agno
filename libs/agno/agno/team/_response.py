@@ -39,6 +39,7 @@ from agno.run.team import (
 )
 from agno.session import TeamSession
 from agno.tools.function import Function
+from agno.utils.agent import tool_call_limit_left
 from agno.utils.events import (
     create_team_compression_completed_event,
     create_team_compression_started_event,
@@ -391,7 +392,7 @@ def parse_response_with_output_model(
     if team.output_model is None:
         return
 
-    messages_for_output_model = _get_messages_for_output_model(team, run_messages.messages)
+    messages_for_output_model = _get_messages_for_output_model(team, run_messages)
     output_model_response: ModelResponse = team.output_model.response(messages=messages_for_output_model)
 
     # Accumulate output model metrics
@@ -433,7 +434,7 @@ def generate_response_with_output_model_stream(
             store_events=team.store_events,
         )
 
-    messages_for_output_model = _get_messages_for_output_model(team, run_messages.messages)
+    messages_for_output_model = _get_messages_for_output_model(team, run_messages)
     model_response = ModelResponse(content="")
 
     for model_response_event in team.output_model.response_stream(
@@ -476,7 +477,7 @@ async def agenerate_response_with_output_model(
     if team.output_model is None:
         return
 
-    messages_for_output_model = _get_messages_for_output_model(team, run_messages.messages)
+    messages_for_output_model = _get_messages_for_output_model(team, run_messages)
     output_model_response: ModelResponse = await team.output_model.aresponse(messages=messages_for_output_model)
 
     # Accumulate output model metrics
@@ -518,7 +519,7 @@ async def agenerate_response_with_output_model_stream(
             store_events=team.store_events,
         )
 
-    messages_for_output_model = _get_messages_for_output_model(team, run_messages.messages)
+    messages_for_output_model = _get_messages_for_output_model(team, run_messages)
     model_response = ModelResponse(content="")
 
     async for model_response_event in team.output_model.aresponse_stream(
@@ -977,8 +978,13 @@ def _handle_model_response_stream(
     stream_events: bool = False,
     session_state: Optional[Dict[str, Any]] = None,
     run_context: Optional[RunContext] = None,
+    continued: bool = False,
 ) -> Iterator[Union[TeamRunOutputEvent, RunOutputEvent]]:
     team.model = cast(Model, team.model)
+    # A continued run has already spent part of its limit.
+    tool_call_limit = team.tool_call_limit
+    if continued:
+        tool_call_limit = tool_call_limit_left(tool_call_limit, run_messages.messages, run_response)
 
     reasoning_state = {
         "reasoning_started": False,
@@ -1010,7 +1016,7 @@ def _handle_model_response_stream(
         response_format=response_format,
         tools=tools,
         tool_choice=team.tool_choice,
-        tool_call_limit=team.tool_call_limit,
+        tool_call_limit=tool_call_limit,
         stream_model_response=stream_model_response,
         run_response=run_response,
         send_media_to_model=team.send_media_to_model,
@@ -1143,8 +1149,13 @@ async def _ahandle_model_response_stream(
     stream_events: bool = False,
     session_state: Optional[Dict[str, Any]] = None,
     run_context: Optional[RunContext] = None,
+    continued: bool = False,
 ) -> AsyncIterator[Union[TeamRunOutputEvent, RunOutputEvent]]:
     team.model = cast(Model, team.model)
+    # A continued run has already spent part of its limit.
+    tool_call_limit = team.tool_call_limit
+    if continued:
+        tool_call_limit = tool_call_limit_left(tool_call_limit, run_messages.messages, run_response)
 
     reasoning_state = {
         "reasoning_started": False,
@@ -1176,7 +1187,7 @@ async def _ahandle_model_response_stream(
         response_format=response_format,
         tools=tools,
         tool_choice=team.tool_choice,
-        tool_call_limit=team.tool_call_limit,
+        tool_call_limit=tool_call_limit,
         stream_model_response=stream_model_response,
         send_media_to_model=team.send_media_to_model,
         run_response=run_response,

@@ -8,7 +8,12 @@ from uuid import NAMESPACE_URL, uuid5
 
 from agno.company.declarations import Goal, Source
 from agno.company.execution import _call
-from agno.company.routines import _approve_source_destinations, _declared_schedule_fields, _require_migrated_routine
+from agno.company.routines import (
+    _approve_source_destinations,
+    _declared_schedule_fields,
+    _link_created_routine,
+    _require_migrated_routine,
+)
 from agno.db.schemas.goals import declaration_value
 from agno.db.schemas.scheduler import Schedule
 from agno.db.utils import is_unique_violation
@@ -300,7 +305,7 @@ async def arehydrate_goal(
                 if candidates
                 else await _call(schedule_db, "get_schedule_by_name", name, user_id=row["user_id"])
             )
-        # Restore keeps the stored Routine, so rotate its account even while the Goal is archived.
+        # Restore brings back the stored Routine, so rotate its account even while the Goal is archived.
         # Archived Goals never seed new Routines or claim a name belonging to another Goal.
         if archived and (
             existing is None
@@ -341,19 +346,26 @@ async def arehydrate_goal(
             and schedule.id not in ((row.get("metadata") or {}).get("routine_ids") or [])
             and (schedule.payload or {}).get("metadata", {}).get("deleted_at") is None
         ):
-            row = await _call(db, "add_goal_routine", goal_id, schedule.id)
+            row = await _link_created_routine(db, schedule_db, goal_id, schedule.id)
         if trusted and goal.sync_on_deploy and not archived:
             explicit = routine.model_fields_set & {"cron", "timezone", "instructions", "template"}
-            if routine.template is not None:
+            if routine.template is not None or "skills" in routine.model_fields_set:
                 explicit.add("instructions")
+            if routine.skills:
+                explicit.add("template")
             if "executor_id" in routine.model_fields_set:
                 explicit.add("executor")
             # Split declarations can agree on a default while only one explicitly supplies it.
-            explicit.update(routine_sync.matched.get(schedule.id, {}).get("explicit", ()))
+            prior = routine_sync.matched.get(schedule.id, {})
+            explicit.update(prior.get("explicit", ()))
+            instructions_only = prior.get("instructions_only", routine.instructions)
+            if not routine.model_fields_set.isdisjoint({"skills", "template"}):
+                instructions_only = None
             routine_sync.matched[schedule.id] = {
                 **fields,
                 "cron_expr": fields["cron"],
                 "account": routine.service_account,
+                "instructions_only": instructions_only,
                 "explicit": explicit,
                 "first_opt_in": routine.name in routine_sync.initial_names,
             }

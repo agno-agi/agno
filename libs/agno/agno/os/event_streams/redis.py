@@ -351,7 +351,9 @@ class RedisEventStream(BaseEventStream):
             # timestamps accumulate for the process lifetime
             self._last_ttl_refresh.pop(run_id, None)
 
-    async def reopen_run(self, run_id: str, include_error: bool = False, floor: Optional[int] = None) -> bool:
+    async def reopen_run(
+        self, run_id: str, include_error: bool = False, floor: Optional[int] = None, generation: Optional[int] = None
+    ) -> bool:
         """Atomically reopen a PAUSED run for a continuation leg.
 
         WATCH/MULTI CAS on the status key: the flip to PENDING only lands if
@@ -381,11 +383,16 @@ class RedisEventStream(BaseEventStream):
         for _ in range(10):
             try:
                 async with self._redis.pipeline(transaction=True) as pipe:
-                    await pipe.watch(status_key)
+                    await pipe.watch(status_key, self._gen_key(run_id))
                     current = _to_str(await pipe.get(status_key))
                     if current is not None and current not in reopenable:
                         await pipe.unwatch()
                         return False
+                    if generation is not None:
+                        recorded = _to_str(await pipe.get(self._gen_key(run_id)))
+                        if recorded is not None and int(recorded) > generation:
+                            await pipe.unwatch()
+                            return False
                     seed_target: Optional[int] = None
                     if floor is not None:
                         # Seed the counter to at least floor+1 (the durable

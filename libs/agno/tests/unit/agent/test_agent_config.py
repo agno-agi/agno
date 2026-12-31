@@ -1112,12 +1112,29 @@ class TestStrictToolResolution:
 
 
 class TestLookupLoaderDbFallback:
-    def test_get_agent_by_id_falls_back_to_caller_db(self, tmp_path):
-        """An unresolvable serialized db must not leave the loaded agent with
-        db=None; the caller's db is the fallback, matching Agent.load."""
+    def test_listing_resolves_catalog_id_and_keeps_missing_references_visible(self, tmp_path):
+        from agno.agent.agent import get_agents
+        from agno.db.base import ComponentType
+        from agno.db.sqlite import SqliteDb
+
+        db = SqliteDb(id="catalog", db_file=str(tmp_path / "catalog.db"))
+        for db_id in ("catalog", "missing"):
+            db.create_component_with_config(
+                component_id=db_id,
+                component_type=ComponentType.AGENT,
+                name=db_id,
+                config={"name": db_id, "db": {"id": db_id}},
+                stage="published",
+            )
+        listed = {agent.id: agent.db for agent in get_agents(db=db)}
+        assert listed == {"catalog": db, "missing": None}
+
+    def test_get_agent_by_id_refuses_unresolved_reference(self, tmp_path):
+        """A missing database must not redirect writes to the catalog."""
         from agno.agent.agent import get_agent_by_id
         from agno.db.base import ComponentType
         from agno.db.sqlite import SqliteDb
+        from agno.exceptions import ComponentRehydrationError
 
         db = SqliteDb(db_file=str(tmp_path / "fallback.db"))
         db.upsert_component(component_id="db-agent", component_type=ComponentType.AGENT, name="A")
@@ -1127,10 +1144,8 @@ class TestLookupLoaderDbFallback:
             stage="published",
         )
 
-        agent = get_agent_by_id(db=db, id="db-agent")
-
-        assert agent is not None
-        assert agent.db is db
+        with pytest.raises(ComponentRehydrationError, match="private-db"):
+            get_agent_by_id(db=db, id="db-agent")
 
 
 class TestAmbiguousKnowledge:

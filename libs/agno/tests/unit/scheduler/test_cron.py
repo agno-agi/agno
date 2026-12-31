@@ -138,6 +138,9 @@ def test_company_checks_in_scheduler_and_db_only_check_provenance():
         ("db/sqlite/async_sqlite.py", "disable_schedules_for_target"),
         ("db/postgres/postgres.py", "_disable_schedules_for_target_in_session"),
         ("db/postgres/async_postgres.py", "disable_schedules_for_target"),
+        # Archiving a Goal selects its Company routines to archive them with it.
+        ("db/sql/goal_routines.py", "archive_goal_schedules"),
+        ("db/sql/goal_routines.py", "archive_external_goal_schedules"),
         # The v3.3.0 migration selects Company routines to rename the Goal keys in their payloads.
         ("db/migrations/versions/v3_3_0.py", "_rename_routines"),
     }

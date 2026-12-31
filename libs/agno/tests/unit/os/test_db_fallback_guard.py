@@ -2,8 +2,8 @@
 
 A stored component can declare a db the loader cannot reconstruct (the
 connection field is never serialized, and the registry may not hold it).
-Lenient loads fall back to the caller's db so the component stays readable
-and repairable. A strict load - the dispatch path - must refuse instead:
+Catalog reads remain available for repair. Loading an unresolved PostgreSQL
+reference must refuse even in lenient mode:
 running would durably write sessions and memory to a store other than the
 one configured, and the caller cannot see that from the response.
 """
@@ -86,10 +86,9 @@ class TestStrictLoadRefusesDbRedirection:
 
 
 class TestLenientAndMatchingFallbacksSurvive:
-    def test_lenient_load_still_falls_back(self, redirected_components):
-        agent = Agent.load(id="redirected-agent", db=redirected_components, strict=False)
-        assert agent is not None
-        assert agent.db is redirected_components
+    def test_lenient_load_cannot_redirect_a_postgres_reference(self, redirected_components):
+        with pytest.raises(ComponentRehydrationError, match="declares db 'runtime-b'"):
+            Agent.load(id="redirected-agent", db=redirected_components, strict=False)
 
     def test_matching_identity_still_falls_back_under_strict(self, catalog_db):
         """A declared db that IS the caller's db (mysql/mongo-style: identity

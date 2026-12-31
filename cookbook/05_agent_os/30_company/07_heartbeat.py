@@ -57,12 +57,18 @@ if __name__ == "__main__":
                 "data"
             ][0]
             manager = CompanyManager(db)
+            assert source["last_read_at"] is None
             # Offline stand-in for the reader's decision after inspecting the Source.
             index = manager.browse_source(source["id"], "first-scan")
             selected_path = index["data"][0]["path"]
             evidence = [
                 manager.browse_source(source["id"], "first-scan", path=selected_path)
             ]
+            refreshed = client.get(
+                "/company/sources", params={"goal_id": goal_id}
+            ).json()["data"][0]
+            assert refreshed["last_read_at"] >= source["created_at"]
+            assert refreshed["updated_at"] == source["updated_at"]
             proposal = dict(
                 title="Document the new API",
                 brief="Explain the released API with an example.",
@@ -74,8 +80,10 @@ if __name__ == "__main__":
             manager.transition_project(
                 project_id=project["id"], target="active", reason="Human accepted scope"
             )
+            routine = client.get("/company/routines").json()["data"][0]
             first = manager.intake(
                 source_id=source["id"],
+                routine_id=routine["id"],
                 run_id="first-scan",
                 proposal=proposal,
                 project_id=project["id"],
@@ -89,12 +97,23 @@ if __name__ == "__main__":
             }
             again = manager.intake(
                 source_id=source["id"],
+                routine_id=routine["id"],
                 run_id="repeat-scan",
                 proposal=proposal,
                 project_id=project["id"],
             )
             assert first["id"] == again["id"]
             assert first["status"] == "backlog"
+            # The Routine detail sheet can load both lists across all runs.
+            params = {"routine_id": routine["id"]}
+            tasks = (
+                client.get("/company/tasks", params=params).raise_for_status().json()
+            )
+            findings = (
+                client.get("/company/findings", params=params).raise_for_status().json()
+            )
+            assert [task["id"] for task in tasks["data"]] == [first["id"]]
+            assert findings["data"] == []
             manager.transition_task(
                 task_id=first["id"],
                 target="cancelled",
@@ -123,7 +142,6 @@ if __name__ == "__main__":
             assert "old-terminal" in manager.refresh(goal_id)["archived_tasks"]
             assert manager.get_task("old-terminal") is None
             assert manager.restore_task("old-terminal")["status"] == "done"
-            routine = client.get("/company/routines").json()["data"][0]
             assert routine["managed_by"] == "company"
             assert routine["payload"]["metadata"]["auto_accept"] is False
             assert routine["id"] in records[0]["metadata"]["routine_ids"]

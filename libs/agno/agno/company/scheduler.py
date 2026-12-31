@@ -22,6 +22,7 @@ class CompanyScheduleExecutor(ScheduleExecutor):
         return {}
 
     async def _call_endpoint(self, schedule: Schedule) -> Dict[str, Any]:
+        from agno.company.manager import GOAL_ARCHIVED_REASON
         from agno.company.routines import _require_active_routine_goal
 
         if schedule.managed_by == "company":
@@ -44,7 +45,7 @@ class CompanyScheduleExecutor(ScheduleExecutor):
                     "update_schedule",
                     schedule.id,
                     enabled=False,
-                    disabled_reason="company_goal_archived",
+                    disabled_reason=GOAL_ARCHIVED_REASON,
                     **_preserve_updated_at(self.schedule_db, "update_schedule", schedule),
                 )
                 raise

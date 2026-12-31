@@ -6,8 +6,8 @@ is in there as the result of the delegation call. A member's own runs are not co
 
 The threshold, the cut, the summary, the stored record and the search tool are the ones an Agent
 uses, from ``agno.compaction``. This module holds what differs for a Team: how the leader's history
-is read, which stored messages are the leader's, the message a Team adds to a run without storing
-it, and how a manual compaction is run and its usage saved.
+is read, which stored messages are the leader's,
+and how a manual compaction is run and its usage saved.
 
 A member Agent with a ``compaction`` of its own is compacted here too, by that setting. A Team gives
 a member its history as input, so the member's own run never reads a history to fold: the Team
@@ -37,6 +37,7 @@ from agno.utils.log import log_warning
 from agno.utils.message import copy_history_message
 
 if TYPE_CHECKING:
+    from agno.compaction._conversation import CompactionOwner
     from agno.run.messages import RunMessages
     from agno.team.team import Team
 
@@ -56,9 +57,9 @@ __all__ = [
 ]
 
 
-def _skip_role(team: "Team") -> Optional[str]:
+def _skip_role(owner: "CompactionOwner") -> Optional[str]:
     """The system role, when it is not a conversation role: history never replays it."""
-    return team.system_message_role if team.system_message_role not in ["user", "assistant", "tool"] else None
+    return owner.system_message_role if owner.system_message_role not in ["user", "assistant", "tool"] else None
 
 
 def _fetch(team: "Team", session: TeamSession) -> _conversation.Fetch:
@@ -69,7 +70,7 @@ def _fetch(team: "Team", session: TeamSession) -> _conversation.Fetch:
         return session.get_messages(
             last_n_runs=last_n_runs,
             limit=limit,
-            skip_roles=[skip_role] if skip_role else None,
+            skip_roles=_conversation.history_skip_roles(skip_role),
             team_id=team.id if team.parent_team_id is not None else None,
         )
 
@@ -145,38 +146,6 @@ def search_tools(team: "Team", session: TeamSession, run_response: TeamRunOutput
     )
 
 
-def _is_unstored_input(message: Message) -> bool:
-    """A message the Team added to this run and does not store, such as the work a conversation started.
-
-    It is state for this turn only. Folded, it would be summarized and stored with the
-    conversation, and the model would lose the current copy.
-    """
-    return message.role == "user" and not message.add_to_agent_memory and not message.from_history
-
-
-def _take_out_unstored_input(messages: Optional[List[Message]]) -> List[Tuple[Message, Optional[str]]]:
-    """Remove the unstored input from the live list. Returns each with the id of the message after it."""
-    taken: List[Tuple[Message, Optional[str]]] = []
-    if not messages:
-        return taken
-    for index in range(len(messages) - 1, -1, -1):
-        if _is_unstored_input(messages[index]):
-            following = messages[index + 1].id if index + 1 < len(messages) else None
-            taken.append((messages.pop(index), following))
-    taken.reverse()
-    return taken
-
-
-def _put_back_unstored_input(messages: Optional[List[Message]], taken: List[Tuple[Message, Optional[str]]]) -> None:
-    """Put each message back in front of the one it came before. That one is in the newest exchange,
-    which a fold never removes."""
-    if messages is None:
-        return
-    for message, following in taken:
-        index = next((i for i, m in enumerate(messages) if following is not None and m.id == following), None)
-        messages.insert(len(messages) if index is None else index, message)
-
-
 def _recovers_from_overflow(team: "Team") -> bool:
     """Whether a request the provider rejected as too long is folded and sent again."""
     compaction = _conversation.compaction_of(team)
@@ -204,14 +173,9 @@ def recompact_after_overflow(
     """Fold the leader's live messages after the provider rejected a request as too long. True if it shrank."""
     if not _recovers_from_overflow(team):
         return False
-    messages = getattr(run_messages, "messages", None)
-    taken = _take_out_unstored_input(messages)
-    try:
-        return _conversation.recompact_after_overflow(
-            team, session, run_messages, run_response, tools, own_message_ids=partial(_own_message_ids, team, session)
-        )
-    finally:
-        _put_back_unstored_input(messages, taken)
+    return _conversation.recompact_after_overflow(
+        team, session, run_messages, run_response, tools, own_message_ids=partial(_own_message_ids, team, session)
+    )
 
 
 async def arecompact_after_overflow(
@@ -224,14 +188,9 @@ async def arecompact_after_overflow(
     """Async variant of :func:`recompact_after_overflow`."""
     if not _recovers_from_overflow(team):
         return False
-    messages = getattr(run_messages, "messages", None)
-    taken = _take_out_unstored_input(messages)
-    try:
-        return await _conversation.arecompact_after_overflow(
-            team, session, run_messages, run_response, tools, own_message_ids=partial(_own_message_ids, team, session)
-        )
-    finally:
-        _put_back_unstored_input(messages, taken)
+    return await _conversation.arecompact_after_overflow(
+        team, session, run_messages, run_response, tools, own_message_ids=partial(_own_message_ids, team, session)
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -256,13 +215,14 @@ def _member_history_parts(
     team: "Team", session: TeamSession, member: Agent
 ) -> Tuple[List[Message], Optional[CompactionRecord], Optional[Counter[str]]]:
     """A member's stored history as copies, the member's fold in force, and the replay window."""
-    skip_role = _skip_role(team)
+    # The member's runs hold the member's own system message, so its role is the one skipped
+    skip_role = _skip_role(member)
 
     def fetch(last_n_runs: Optional[int], limit: Optional[int]) -> List[Message]:
         return session.get_messages(
             last_n_runs=last_n_runs,
             limit=limit,
-            skip_roles=[skip_role] if skip_role else None,
+            skip_roles=_conversation.history_skip_roles(skip_role),
             member_ids=[member.id],  # type: ignore[list-item]
         )
 

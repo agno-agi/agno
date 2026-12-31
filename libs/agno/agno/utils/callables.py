@@ -17,12 +17,26 @@ from typing import (
     Literal,
     Optional,
     Tuple,
+    TypeVar,
 )
 
 if TYPE_CHECKING:
     from agno.run import RunContext
 
 from agno.utils.log import log_debug, log_warning
+
+T = TypeVar("T")
+
+
+def _run_bound(entrypoint: T, *bindings: Any) -> T:
+    """Mark a fresh closure whose captured run state survives a Function copy.
+
+    Use as a decorator for run-only tools. Factories that also build standalone
+    tools pass the optional values they capture so an unbound tool stays reusable.
+    """
+    if not bindings or any(value is not None for value in bindings):
+        setattr(entrypoint, "_agno_run_bound", True)
+    return entrypoint
 
 
 def _get_or_create_cache(entity: Any, attr: str) -> Dict[str, Any]:
@@ -57,10 +71,34 @@ def is_callable_factory(value: Any, excluded_types: Tuple[type, ...] = ()) -> bo
     return True
 
 
+def _factory_kwargs(factory: Callable, entity: Any, run_context: "RunContext", extra: Dict[str, Any]) -> Dict[str, Any]:
+    sig = inspect.signature(factory)
+    kwargs: Dict[str, Any] = {}
+
+    if "agent" in sig.parameters:
+        kwargs["agent"] = entity
+    if "team" in sig.parameters:
+        kwargs["team"] = entity
+    if "run_context" in sig.parameters:
+        kwargs["run_context"] = run_context
+    if "session_state" in sig.parameters:
+        kwargs["session_state"] = run_context.session_state if run_context.session_state is not None else {}
+
+    for key, value in extra.items():
+        if key in sig.parameters:
+            kwargs[key] = value
+    return kwargs
+
+
+class AsyncFactoryError(RuntimeError):
+    """A synchronous run encountered an async factory or an awaitable result."""
+
+
 def invoke_callable_factory(
     factory: Callable,
     entity: Any,
     run_context: "RunContext",
+    **extra: Any,
 ) -> Any:
     """Invoke a callable factory with signature-based parameter injection (sync).
 
@@ -72,30 +110,19 @@ def invoke_callable_factory(
     Raises RuntimeError if the factory is async (use ainvoke_callable_factory instead).
     """
     if asyncio.iscoroutinefunction(factory):
-        raise RuntimeError(
-            f"Async callable factory {factory!r} cannot be used in sync mode. Use arun() or aprint_response() instead."
+        raise AsyncFactoryError(
+            "An async callable factory cannot be used in sync mode. Use arun() or aprint_response() instead."
         )
 
-    sig = inspect.signature(factory)
-    kwargs: Dict[str, Any] = {}
-
-    if "agent" in sig.parameters:
-        kwargs["agent"] = entity
-    if "team" in sig.parameters:
-        kwargs["team"] = entity
-    if "run_context" in sig.parameters:
-        kwargs["run_context"] = run_context
-    if "session_state" in sig.parameters:
-        kwargs["session_state"] = run_context.session_state if run_context.session_state is not None else {}
-
+    kwargs = _factory_kwargs(factory, entity, run_context, extra)
     result = factory(**kwargs)
 
-    if asyncio.isfuture(result) or asyncio.iscoroutine(result):
+    if inspect.isawaitable(result):
         # Cleanup the coroutine to prevent warnings
         if asyncio.iscoroutine(result):
             result.close()
-        raise RuntimeError(
-            f"Callable factory {factory!r} returned an awaitable in sync mode. Use arun() or aprint_response() instead."
+        raise AsyncFactoryError(
+            "A callable factory returned an awaitable in sync mode. Use arun() or aprint_response() instead."
         )
 
     return result
@@ -105,26 +132,16 @@ async def ainvoke_callable_factory(
     factory: Callable,
     entity: Any,
     run_context: "RunContext",
+    **extra: Any,
 ) -> Any:
     """Invoke a callable factory with signature-based parameter injection (async).
 
     Supports both sync and async factories. Async results are awaited automatically.
     """
-    sig = inspect.signature(factory)
-    kwargs: Dict[str, Any] = {}
-
-    if "agent" in sig.parameters:
-        kwargs["agent"] = entity
-    if "team" in sig.parameters:
-        kwargs["team"] = entity
-    if "run_context" in sig.parameters:
-        kwargs["run_context"] = run_context
-    if "session_state" in sig.parameters:
-        kwargs["session_state"] = run_context.session_state if run_context.session_state is not None else {}
-
+    kwargs = _factory_kwargs(factory, entity, run_context, extra)
     result = factory(**kwargs)
 
-    if asyncio.iscoroutine(result):
+    if inspect.isawaitable(result):
         result = await result
 
     return result

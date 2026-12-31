@@ -45,6 +45,7 @@ from urllib.parse import unquote
 from fastapi import HTTPException, Query, Request
 
 from agno.db.base import AsyncBaseDb, BaseDb
+from agno.db.schemas.scheduler import INTERNAL_SCHEDULER_USER_ID
 from agno.db.schemas.service_accounts import SERVICE_ACCOUNT_PRINCIPAL_PREFIX
 from agno.os.scopes import AgentOSScope
 from agno.os.utils import get_db
@@ -138,6 +139,13 @@ def get_scoped_user_id(request: Request) -> Optional[str]:
     debugging token mints one with the admin scope.
     """
     user_id = getattr(request.state, "user_id", None)
+    # The scheduler sends the run owner's ID in a header. When a service account owns
+    # the run, use its ID to filter session reads even if user isolation is off.
+    if user_id == INTERNAL_SCHEDULER_USER_ID:
+        user_id = _schedule_owner_from_header(request)
+        if user_id is None or user_id.startswith(SERVICE_ACCOUNT_PRINCIPAL_PREFIX):
+            return user_id
+
     scopes: List[str] = getattr(request.state, "scopes", [])
     admin_scope_raw = getattr(request.state, "admin_scope", None)
     # Ignore non-string values (e.g. MagicMock auto-attrs in tests).
@@ -173,13 +181,6 @@ def get_scoped_user_id(request: Request) -> Optional[str]:
         # An agno auth middleware ran (nothing else sets ``user_isolation_enabled``)
         # and produced no identity — fail closed instead of falling through to unscoped.
         raise HTTPException(status_code=403, detail=MISSING_USER_IDENTITY)
-
-    # The sentinel identifies the caller, not an owner: scope to the schedule owner the
-    # executor forwarded. An unowned (system) schedule forwards none and stays unscoped.
-    from agno.os.auth import INTERNAL_SCHEDULER_USER_ID
-
-    if user_id == INTERNAL_SCHEDULER_USER_ID:
-        return _schedule_owner_from_header(request)
 
     return user_id
 
@@ -243,7 +244,6 @@ def _schedule_owner_from_header(request: Request) -> Optional[str]:
     no usable identity is refused rather than treated as unowned.
     """
     from agno.db.schemas.scheduler import SCHEDULE_OWNER_HEADER
-    from agno.os.auth import INTERNAL_SCHEDULER_USER_ID
 
     raw = request.headers.get(SCHEDULE_OWNER_HEADER)
     if raw is None:

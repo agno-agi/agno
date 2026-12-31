@@ -13,9 +13,12 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from pydantic.json_schema import SkipJsonSchema
 
 from agno.company.declarations import AutoAccept, Goal, Routine, Source
+from agno.company.execution import _unserved_executor_reason
 from agno.company.manager import AsyncCompanyManager, CompanyManager
 from agno.company.routines import (
+    _FINDINGS_ONLY_NOTE,
     _approve_source_destinations,
+    _findings_only_config,
     _require_migrated_routine,
     _routine_executor_endpoint,
     _routine_message,
@@ -71,6 +74,7 @@ class SourceResponse(BaseModel):
     config: Optional[Dict[str, Any]] = None
     user_id: Optional[str] = None
     created_at: int
+    last_read_at: Optional[int] = Field(default=None, description="Unix seconds of the latest successful Source read.")
     updated_at: Optional[int] = None
     deleted_at: Optional[int] = None
 
@@ -142,9 +146,10 @@ class RoutineResponse(ScheduleResponse):
         )
     )
     last_run: Optional[RoutineLastRun] = None
+    executor_unavailable_reason: Optional[str] = None
     service_account: Optional[str] = None
     service_account_source: Optional[Literal["deployment", "api"]] = None
-    service_account_status: Optional[Literal["active", "revoked", "expired", "unavailable"]] = None
+    service_account_status: Optional[Literal["active", "disabled", "revoked", "expired", "unavailable"]] = None
     service_account_needs_adoption: bool = False
     deleted_at: Optional[int] = None
     auto_accept_note: Optional[str] = Field(
@@ -363,6 +368,14 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
         # Every field with the value in force, so a policy stored in the earlier shape states what it does.
         return {**policy.model_dump(), "executor_type": kind, "executor_id": policy.default_executor}
 
+    def executor_issue(row):
+        return _unserved_executor_reason(agent_os, row.get("target_type"), row.get("target_id"))
+
+    def require_served(row):
+        reason = executor_issue(row)
+        if reason:
+            raise HTTPException(409, reason)
+
     async def routine_responses(rows):
         from agno.company.routine_binding import bound_account, stored_binding
         from agno.db.schemas.scheduler import Schedule
@@ -405,6 +418,7 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
                     **row,
                     "schedule_type": schedule_type(row),
                     "last_run": latest.get(row["id"]),
+                    "executor_unavailable_reason": executor_issue(row),
                     "deleted_at": row["payload"]["metadata"].get("deleted_at"),
                     "routine_name": row["name"].removeprefix(goal_id + ".") if goal_id else row["name"],
                     "goal_id": goal_id,
@@ -515,20 +529,13 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
         # Automatic acceptance runs on the saved grant, so only the user who granted it may start it
         # manually, whether or not user isolation is on. The grant records the raw caller, so compare that.
         grant = row["payload"].get("_agno_company_acceptance") or {}
-        # A policy declared in code has no author. It acts only where authorization is off, and there
-        # whoever may run the Routine may trigger it. The same holds for a request that carries no
-        # identity where the deployment neither checks permissions nor knows who is calling: there
-        # is nothing to compare with the grant's. A service account is always identified.
-        from agno.company.routines import _DECLARED
+        # Where authorization is off the caller only declares who they are (a query parameter, or
+        # nothing at all for an administrator of the control plane), so the grant's user guards
+        # nothing: whoever may run the Routine may trigger it. That also covers a policy declared
+        # in code, which has no author and acts only there.
         from agno.os.auth import _authorization_enforced
 
-        anonymous = (
-            not _authorization_enforced(request.app)
-            and not getattr(request.app.state, "user_isolation_enabled", False)
-            and getattr(request.state, "user_id", None) is None
-            and getattr(request.state, "service_account_name", None) is None
-        )
-        unchecked = not agent_os.authorization and (grant == _DECLARED or anonymous)
+        unchecked = not agent_os.authorization and not _authorization_enforced(request.app)
         if row["payload"]["metadata"].get("auto_accept") and not unchecked and not caller_is_admin(request):
             grantor = grant.get("user_id")
             if getattr(request.state, "user_id", None) != grantor:
@@ -536,6 +543,7 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
         await active_goal(row)
         if not row["enabled"]:
             raise HTTPException(409, "Routine is paused")
+        require_served(row)
         return await call(handlers["trigger_schedule"], routine_id, request)
 
     # Super Agent's chat tools run a Routine through this, as the chatting person.
@@ -544,14 +552,19 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
     @router.post("/routines", status_code=201, response_model=RoutineResponse)
     async def create_routine(body: RoutineCreate, request: Request, _: bool = Depends(auth)):
         await goal(body.goal_id)
-        from agno.company.routines import _authorize_auto_accept, _auto_accept_note, _require_sent_executor_type
+        from agno.company.routines import (
+            _authorize_auto_accept,
+            _auto_accept_note,
+            _link_created_routine,
+            _require_sent_executor_type,
+        )
 
         fields = await call(_schedule_fields, body.goal_id, body, agent_os.registry, agent_os=agent_os)
-        # A person who creates a Routine and says nothing of auto_accept gets the default policy,
-        # authorized as theirs. A caller who may not authorize it creates the Routine as before, with
-        # auto-accept off. A policy the request names is authorized or refused.
+        # Only default to a personal grant when the Routine can propose work.
+        # A policy the request names is authorized or refused.
         defaulted = "auto_accept" not in body.model_fields_set
-        chosen = AutoAccept() if defaulted else body.auto_accept
+        findings_only = _findings_only_config(fields["payload"]["metadata"])
+        chosen = AutoAccept() if defaulted and not findings_only else body.auto_accept
         refused: Optional[str] = None
         if chosen:
             try:
@@ -569,15 +582,19 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
             fields["payload"]["metadata"]["initial_enabled"] = False
         schedule = await call(ScheduleCreate, **fields)
         row = await call(handlers["create_schedule"], schedule, request)
-        await call(db.add_goal_routine, body.goal_id, row["id"])
+        await call(_link_created_routine, db, schedule_db, body.goal_id, row["id"])
         if body.enabled:
             row = await call(handlers["enable_schedule"], row["id"], request)
         else:
             # Finish creation without activation so duplicate requests cannot recover this as pending.
             row = await call(handlers["disable_schedule"], row["id"], request)
         created = await routine_response(row)
-        created["auto_accept_note"] = _auto_accept_note(
-            chosen, refused, _TURN_OFF_HOW.format(id=row["id"]), _TURN_ON_HOW.format(id=row["id"])
+        created["auto_accept_note"] = (
+            _FINDINGS_ONLY_NOTE
+            if findings_only and not chosen
+            else _auto_accept_note(
+                chosen, refused, _TURN_OFF_HOW.format(id=row["id"]), _TURN_ON_HOW.format(id=row["id"])
+            )
         )
         return created
 
@@ -586,6 +603,8 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
         row = await routine(routine_id, request)
         await active_goal(row)
         updates: Dict[str, Any] = body.model_dump(exclude_unset=True)
+        if "executor_type" not in updates and "executor_id" not in updates:
+            require_served(row)
         if any(value is None for key, value in updates.items() if key not in {"cron_expr", "service_account"}):
             raise HTTPException(422, "Routine fields cannot be null")
         if "cron_expr" in updates:
@@ -668,11 +687,18 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
             updates["payload"] = {**payload, "metadata": metadata}
 
         if "instructions" in updates:
-            if not updates["instructions"].strip():
-                raise HTTPException(422, "Routine instructions must be nonempty")
+            payload = updates.get("payload", row["payload"])
+            metadata = payload["metadata"]
+            skills = metadata.get("skills", [])
+            instructions = updates.pop("instructions")
+            if not instructions.strip():
+                if not skills:
+                    raise HTTPException(422, "Routine instructions must be nonempty")
+                instructions = None
             updates["payload"] = {
-                **updates.get("payload", row["payload"]),
-                "message": _routine_message(row["payload"]["metadata"]["goal_id"], updates.pop("instructions")),
+                **payload,
+                "metadata": {**metadata, "instructions": instructions or ""} if skills else metadata,
+                "message": await call(_routine_message, goal_id, instructions, skills, metadata.get("template")),
             }
         update = await call(ScheduleUpdate, **updates)
         update._routine_before = routine_write_condition(row)
@@ -695,6 +721,7 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
         row = await routine(routine_id, request)
         goal_id = row["payload"]["metadata"]["goal_id"]
         stored_goal = await active_goal(row)
+        require_served(row)
         # A disabled on-demand routine still resumes: that is its only checked way back to usable.
         if is_on_demand(row["cron_expr"]) and row["enabled"]:
             raise HTTPException(409, "On-demand Routine is already enabled")
@@ -807,6 +834,8 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
         metadata = dict(row["payload"]["metadata"])
         if metadata.pop("deleted_at", None) is None:
             raise HTTPException(409, "Routine is not archived")
+        # Restoring it here also settles a Routine its Goal archived.
+        metadata.pop("archived_by", None)
         changed = await call(
             schedule_db.update_schedule,
             routine_id,
@@ -835,6 +864,7 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
     @router.post("/setup", status_code=201)
     async def setup(body: Setup, request: Request, response: Response, _: bool = Depends(auth)):
         from agno.company.bootstrap import arehydrate_goal
+        from agno.company.findings import _arequire_reporting
         from agno.os.routers.run_permissions import _require_endpoint_permission
         from agno.run.authorization import current_authorization
 
@@ -846,6 +876,8 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
             if authority is not None:
                 await authority.arequire("schedules", "write")
                 await authority.arequire("routines", "write")
+                if any("report-finding" in routine.skills for routine in body.routines):
+                    await call(_arequire_reporting, authority)
             for declaration in body.routines:
                 fields = await call(
                     _schedule_fields, "company-setup", declaration, agent_os.registry, agent_os=agent_os
@@ -868,9 +900,7 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
             schedule_db=schedule_db,
             agent_os=agent_os,
         )
-        # Each Routine this request created that says nothing of auto_accept gets the default policy
-        # through the Routine update route, as the person who sent the request. A Routine stored
-        # before this request keeps its setting.
+        # Apply defaults only to new Routines. A Routine stored before this request keeps its setting.
         from agno.company.routines import _auto_accept_note
 
         wanted = {
@@ -884,6 +914,9 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
             if stored is None or stored["name"] not in wanted:
                 continue
             declaration = wanted[stored["name"]]
+            if _findings_only_config(stored["payload"]["metadata"]):
+                notes[declaration.name] = _FINDINGS_ONLY_NOTE
+                continue
             policy: Any = AutoAccept()
             refused: Optional[str] = None
             try:

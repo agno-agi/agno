@@ -44,6 +44,7 @@ from agno.run.agent import (
     ToolCallCompletedEvent,
     ToolCallErrorEvent,
     ToolCallStartedEvent,
+    ToolCallUpdatedEvent,
 )
 from agno.run.requirement import RunRequirement
 from agno.run.team import CompactionCompletedEvent as TeamCompactionCompletedEvent
@@ -163,6 +164,7 @@ def create_run_completed_event(from_run_response: RunOutput) -> RunCompletedEven
         metadata=from_run_response.metadata,  # type: ignore
         metrics=from_run_response.metrics,  # type: ignore
         session_state=from_run_response.session_state,  # type: ignore
+        decisions=from_run_response.decisions,
     )
 
 
@@ -600,6 +602,16 @@ def create_team_tool_call_started_event(
         session_id=from_run_response.session_id,
         team_id=from_run_response.team_id,  # type: ignore
         team_name=from_run_response.team_name,  # type: ignore
+        run_id=from_run_response.run_id,
+        tool=tool,
+    )
+
+
+def create_tool_call_updated_event(from_run_response: RunOutput, tool: ToolExecution) -> ToolCallUpdatedEvent:
+    return ToolCallUpdatedEvent(
+        session_id=from_run_response.session_id,
+        agent_id=from_run_response.agent_id,  # type: ignore
+        agent_name=from_run_response.agent_name,  # type: ignore
         run_id=from_run_response.run_id,
         tool=tool,
     )

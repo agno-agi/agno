@@ -5053,3 +5053,34 @@ class TestStudioToolsDispatchGuard:
         assert kwargs["_agno_team"] is stub
         assert kwargs["_agno_agent"] is None
         assert "_agno_run_context" in kwargs
+
+
+def test_edit_keeps_runtime_database_reference(studio, db, registry):
+    from agno.agent import Agent
+    from agno.db.postgres import PostgresDb
+
+    runtime = PostgresDb(id="runtime", db_url="postgresql://u:secret@localhost/db", session_table="specific")
+    registry.add_db(runtime)
+    Agent(name="Manual", id="manual", db=runtime, model=registry.models[0]).save(db=db)
+    _data(studio.edit_agent("manual", instructions="New instructions"))
+    stored = db.get_latest_config("manual")["config"]
+    assert stored["db"]["id"] == "runtime"
+    assert stored["db"]["session_table"] == "specific"
+    assert "secret" not in str(stored)
+
+
+def test_studio_read_filters_legacy_metadata(studio, db, monkeypatch):
+    from agno.db.base import ComponentType
+
+    db.create_component_with_config(
+        component_id="legacy",
+        component_type=ComponentType.AGENT,
+        name="Legacy",
+        config={"name": "Legacy"},
+        stage="published",
+    )
+    row = db.get_config("legacy")
+    row["config"]["metadata"] = {"db": {"id": "prod", "db_url": "postgresql://u:secret@localhost/db"}}
+    monkeypatch.setattr(db, "get_config", lambda *args, **kwargs: row)
+    result = _data(studio.get_component("legacy", version=1))
+    assert result["metadata"] == {"db": {"id": "prod"}}

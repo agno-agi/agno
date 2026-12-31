@@ -19,7 +19,7 @@ they are. No part of the tree reads or writes them.
 from contextlib import contextmanager
 from dataclasses import replace
 from functools import lru_cache
-from typing import Any, Dict, Iterator, List, Optional, Sequence, Set, Tuple
+from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, Sequence, Set, Tuple
 from weakref import WeakKeyDictionary, WeakSet
 
 from agno.exceptions import MigrationRequiredError
@@ -31,6 +31,9 @@ from agno.fs.base import BaseFS, partition_kwargs
 from agno.fs.errors import FileSystemError, InvalidPathError, QuotaExceededError
 from agno.fs.types import FileData, FileMeta, NamespaceUsage, SearchMatch
 from agno.utils.log import log_warning
+
+if TYPE_CHECKING:
+    from agno.company.config import GoalsConfig
 
 COMPANY_NAMESPACE = "company"
 # The size limit of the whole store when CompanyConfig sets none.
@@ -164,10 +167,30 @@ def _store_backend(base: Any) -> Any:
             super()._ensure_table()
             _require_files_moved(self)
 
+        company_config: Optional["GoalsConfig"] = None
+        _details_table: Any = None
+
+        async def _prepare_write(self) -> None:
+            if self.company_config is None:
+                return
+            # The async adapter calls this on a per-operation copy before opening its transaction.
+            from agno.company.details import _afile_details_table
+
+            self._details_table = await _afile_details_table(self.db)
+
+        def _write_connection(self) -> Any:
+            # A standalone file write does not establish ownership of the shared namespace.
+            if self.company_config is None:
+                return super()._write_connection()
+
+            from agno.company.details import _company_write_connection
+
+            return _company_write_connection(self.db, self.company_config, self._connection, self._details_table)
+
     return CompanyStore
 
 
-def company_filesystem(db: Any) -> FileSystem:
+def company_filesystem(db: Any, *, config: Optional["GoalsConfig"] = None) -> FileSystem:
     """The Company file system in a database: the whole tree, one store."""
     if not hasattr(db, "db_engine"):
         raise NotImplementedError("Company files require a supported FileSystem database")
@@ -179,6 +202,7 @@ def company_filesystem(db: Any) -> FileSystem:
             backend = _store_backend(AsyncDbFileSystem)(db)
         else:
             backend = _store_backend(DbFileSystem)(db=db)
+        backend.company_config = config
         return FileSystem(
             backend=backend,
             namespace=COMPANY_NAMESPACE,
@@ -187,6 +211,21 @@ def company_filesystem(db: Any) -> FileSystem:
         )
     except (TypeError, ValueError) as exc:
         raise NotImplementedError("Company files require a supported FileSystem database") from exc
+
+
+def _has_unclaimed_company_files(db: Any, store: FileSystem) -> bool:
+    """Check the shared partition without creating a file table or reading its contents.
+
+    Only a synchronous manager database can implicitly enable Goals. An existing Company
+    row identifies this store as already configured. Otherwise a shared namespace of the
+    same name may be an application's notebook.
+    """
+    from agno.fs.db import DbFileSystem
+
+    backend = store.backend
+    return (
+        isinstance(backend, DbFileSystem) and backend._has_shared_files(COMPANY_NAMESPACE) and db.get_company() is None
+    )
 
 
 def reserve_company_namespace(db: Any) -> None:
@@ -198,14 +237,18 @@ def reserve_company_namespace(db: Any) -> None:
         return
 
 
-def company_folder(db: Any, folder: str, max_folder_bytes: Optional[int] = None) -> FileSystem:
+def company_folder(
+    db: Any, folder: str, max_folder_bytes: Optional[int] = None, *, config: Optional["GoalsConfig"] = None
+) -> FileSystem:
     """One folder of the Company file system, as a file system of its own.
 
     Paths are inside the folder: ``status.md`` in the folder ``goals/<goal-id>`` is the stored file
     ``goals/<goal-id>/status.md``. No path reaches a file outside the folder. The size limit of the
     whole store holds, and ``max_folder_bytes`` adds a limit for the files of this folder.
+    Pass ``config`` to supply initial Company details before server startup. Without it,
+    writes leave Company details and namespace ownership unchanged.
     """
-    whole = company_filesystem(db)
+    whole = company_filesystem(db, config=config)
     whole.backend.company_folder = folder  # type: ignore[attr-defined]
     reserve_namespace(whole.backend, COMPANY_NAMESPACE)
     return FileSystem(

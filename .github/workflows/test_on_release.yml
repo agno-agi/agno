@@ -7,6 +7,7 @@ on:
     branches:
       - "*release*" # Run on release-* format
       - "release/*" # Run on release/1.2.3 branch format
+      - "fix/deprecated-openai-test-models" # Temporary: verify the model id swap, remove before merge
   workflow_dispatch: # Allows manual triggering
     inputs:
       branch:
@@ -1543,7 +1544,9 @@ jobs:
         run: |
           source .venv/bin/activate
           python -m pytest -rs ./libs/agno/tests/integration/fs \
-          ./libs/agno/tests/integration/knowledge/test_page_storage.py
+          ./libs/agno/tests/integration/knowledge/test_page_storage.py \
+          ./libs/agno/tests/integration/knowledge/test_ingestion_matrix.py \
+          ./libs/agno/tests/integration/knowledge/test_ingestion_persistence.py
 
   test-dev-setup:
     runs-on: ubuntu-latest

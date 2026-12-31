@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Set, Tupl
 from uuid import UUID
 
 from agno import __version__ as agno_version
-from agno.exceptions import MigrationRequiredError, SchemaMismatchError
+from agno.exceptions import ComponentRehydrationError, MigrationRequiredError, SchemaMismatchError
 from agno.metrics import ModelMetrics, RunMetrics, SessionMetrics
 from agno.models.message import Message
 from agno.run.base import HISTORY_SKIP_STATUSES as _RUN_HISTORY_SKIP_STATUSES
@@ -2970,6 +2970,66 @@ def deserialize_session_json_fields(session: dict) -> dict:
     return session
 
 
+def db_reference(data: Dict[str, Any], *, public: bool = False) -> Dict[str, Any]:
+    """Keep only database identity and routing. Connection settings belong to the host."""
+    keys = TABLE_NAME_KEYS | {"id", "type"}
+    if not public:
+        keys |= {"db_schema"}
+        # Local SQLite files can still be opened by standalone component loads.
+        if data.get("type") in ("sqlite", "async_sqlite"):
+            keys |= {"db_file"}
+            url = data.get("db_url")
+            if isinstance(url, str) and url.startswith(("sqlite:///", "sqlite+aiosqlite:///")) and "?" not in url:
+                keys |= {"db_url"}
+    return {
+        key: value
+        for key, value in with_current_goals_table(data).items()
+        if key in keys and (value is None or (isinstance(value, str) and (key == "db_url" or "://" not in value)))
+    }
+
+
+def component_config_without_credentials(value: Any, *, public: bool = False, application_state: bool = False) -> Any:
+    """Copy component data, including legacy member, step and metadata references.
+
+    A field named db is also legal in JSON Schema and application state. Recognize
+    database descriptors by their routing or connection fields, not the name alone.
+    """
+    if isinstance(value, (list, tuple)):
+        return [
+            component_config_without_credentials(item, public=public, application_state=application_state)
+            for item in value
+        ]
+    if not isinstance(value, dict):
+        return value
+    result = {}
+    for key, item in value.items():
+        if (
+            key == "db"
+            and isinstance(item, dict)
+            and (
+                item.get("type") in ("postgres", "async_postgres", "sqlite", "async_sqlite", "clickhouse")
+                or item.keys() & {"db_url", "db_file", "db_schema", "password", "connection_string", "dsn"}
+                # In session state and dependencies an id alone is the application's own data.
+                or ("id" in item and not application_state)
+            )
+        ):
+            result[key] = db_reference(item, public=public)
+        elif key == "db_url" and not isinstance(item, dict) and not (application_state and isinstance(item, str)):
+            # A SQLAlchemy URL is a tuple. Walking it would expose the password as a list element.
+            continue
+        elif key == "db" and (
+            isinstance(item, tuple) or (isinstance(item, str) and ("://" in item or "password=" in item))
+        ):
+            result[key] = {}
+        else:
+            result[key] = component_config_without_credentials(
+                item,
+                public=public,
+                application_state=application_state or key in ("session_state", "dependencies"),
+            )
+    return result
+
+
 def db_from_dict(db_data: Dict[str, Any]) -> Optional[Union["BaseDb", "AsyncBaseDb"]]:
     """
     Create a database instance from a dictionary.
@@ -2981,49 +3041,31 @@ def db_from_dict(db_data: Dict[str, Any]) -> Optional[Union["BaseDb", "AsyncBase
         Database instance or None if creation fails
     """
     db_type = db_data.get("type")
-    if db_type == "postgres":
-        try:
+    try:
+        if db_type == "postgres":
             from agno.db.postgres import PostgresDb
 
             return PostgresDb.from_dict(db_data)
-        except Exception as e:
-            log_error(f"Error reconstructing PostgresDb from dictionary: {str(e)}")
-            return None
-    elif db_type == "sqlite":
-        try:
+        if db_type == "sqlite":
             from agno.db.sqlite import SqliteDb
 
             return SqliteDb.from_dict(db_data)
-        except Exception as e:
-            log_error(f"Error reconstructing SqliteDb from dictionary: {str(e)}")
-            return None
-    elif db_type == "async_postgres":
-        try:
+        if db_type == "async_postgres":
             from agno.db.postgres import AsyncPostgresDb
 
             return AsyncPostgresDb.from_dict(db_data)
-        except Exception as e:
-            log_error(f"Error reconstructing AsyncPostgresDb from dictionary: {str(e)}")
-            return None
-    elif db_type == "async_sqlite":
-        try:
+        if db_type == "async_sqlite":
             from agno.db.sqlite import AsyncSqliteDb
 
             return AsyncSqliteDb.from_dict(db_data)
-        except Exception as e:
-            log_error(f"Error reconstructing AsyncSqliteDb from dictionary: {str(e)}")
-            return None
-    elif db_type == "clickhouse":
-        try:
+        if db_type == "clickhouse":
             from agno.db.clickhouse import ClickhouseDb
 
             return ClickhouseDb.from_dict(db_data)
-        except Exception as e:
-            log_error(f"Error reconstructing ClickhouseDb from dictionary: {str(e)}")
-            return None
-    else:
-        log_warning(f"Unknown database type: {db_type}")
-        return None
+    except Exception as exc:
+        # SQLAlchemy/driver diagnostics can contain the URL, including query secrets.
+        log_error(f"Error reconstructing database from dictionary ({type(exc).__name__})")
+    return None
 
 
 def _clone_db_with_table_overrides(
@@ -3077,7 +3119,7 @@ def _clone_db_with_table_overrides(
                 **overrides_filtered,
             )
     except Exception as e:
-        log_error(f"Error cloning PostgresDb with table overrides: {str(e)}")
+        log_error(f"Error cloning PostgresDb with table overrides ({type(e).__name__})")
         return None
 
     try:
@@ -3110,7 +3152,7 @@ def _clone_db_with_table_overrides(
                 **overrides_filtered,
             )
     except Exception as e:
-        log_error(f"Error cloning AsyncPostgresDb with table overrides: {str(e)}")
+        log_error(f"Error cloning AsyncPostgresDb with table overrides ({type(e).__name__})")
         return None
 
     try:
@@ -3132,62 +3174,68 @@ def _clone_db_with_table_overrides(
     return None
 
 
+def _adapter_family(db_type: Any) -> Any:
+    return db_type[len("async_") :] if isinstance(db_type, str) and db_type.startswith("async_") else db_type
+
+
 def resolve_db_from_config(
     db_data: Dict[str, Any],
     registry: Optional["Registry"] = None,
+    *,
+    catalog_db: Optional["BaseDb"] = None,
+    strict: bool = False,
 ) -> Optional[Union["BaseDb", "AsyncBaseDb"]]:
-    """Resolve a serialized db config to a synchronous or asynchronous database.
-
-    Prefers a registered db instance (for connection reuse) when the
-    serialized config does not override any table names. If it does, a
-    clone of the registered instance is returned that **shares the same
-    engine/connection pool** but carries the table-name overrides, so
-    component reloads don't proliferate engines.
-
-    Only when there is no registry match (or the registered db type is
-    unknown to the cloner) do we fall through to :func:`db_from_dict`,
-    which builds a fresh instance with its own engine.
-
-    Args:
-        db_data: Serialized db config dict (as produced by
-            ``BaseDb.to_dict``). Expected to carry a ``type`` plus any
-            table-name overrides.
-        registry: Optional ``Registry`` to look up an already-constructed
-            db instance by id.
-
-    Returns:
-        A database instance, or ``None`` if reconstruction fails.
-    """
+    """Resolve by id before opening a legacy connection. Table overrides share the host pool."""
     db_data = with_current_goals_table(db_data)
     db_id = db_data.get("id")
-    if registry is not None and db_id:
-        registry_db = registry.get_db(db_id)
-        if registry_db is not None:
-            registry_dict = registry_db.to_dict()
-            # to_dict leaves out metrics_table when it is the default, but a saved config can still carry the default
-            registry_dict.setdefault("metrics_table", registry_db.metrics_table_name)
-            has_table_overrides = any(
-                key in db_data and db_data[key] != registry_dict.get(key) for key in TABLE_NAME_KEYS
-            )
-            if not has_table_overrides:
-                return registry_db
-            # Stored config customizes table names. Clone the registered
-            # db so we reuse its engine/pool and only swap table names.
-            clone = _clone_db_with_table_overrides(registry_db, db_data)
-            if clone is not None:
-                return clone
-            # The registered db type isn't one the cloner knows how to
-            # rebuild (e.g. JsonDb, RedisDb, FirestoreDb, DynamoDb, ...).
-            # Fall back to the registered instance rather than building
-            # a fresh one via db_from_dict, which only handles postgres
-            # and sqlite and would return None for these backends. This
-            # means table overrides are silently ignored for unsupported
-            # types, but the component still gets a working db — same as
-            # the pre-override behavior for those backends.
-            log_warning(
-                f"Cannot apply table-name overrides to db of type {type(registry_db).__name__}; "
-                "reusing the registered instance with its configured table names."
-            )
-            return registry_db
+    db_type = db_data.get("type")
+    if db_id is not None and (not isinstance(db_id, str) or "://" in db_id):
+        raise ComponentRehydrationError("Expected a database id.")
+    candidates: List[Union["BaseDb", "AsyncBaseDb"]] = []
+    if db_id:
+        if catalog_db is not None and catalog_db.id == db_id:
+            candidates.append(catalog_db)
+        listed = registry.get_db(db_id) if registry is not None else None
+        if listed is not None:
+            candidates.append(listed)
+    registered: Optional[Union["BaseDb", "AsyncBaseDb"]] = candidates[0] if candidates else None
+    if db_type:
+        # Sync and async adapters on one URL share an id. Prefer the declared adapter, else accept its sibling.
+        registered = next((c for c in candidates if c.to_dict().get("type") == db_type), registered)
 
-    return db_from_dict(db_data)
+    if registered is not None:
+        original = registered.to_dict()
+        if (db_type and _adapter_family(db_type) != _adapter_family(original.get("type"))) or (
+            db_data.get("db_schema") and db_data["db_schema"] != original.get("db_schema")
+        ):
+            raise ComponentRehydrationError("The registered database does not match the declared type or schema.")
+        comparison = {"metrics_table": registered.metrics_table_name, **original}
+        if not any(k in db_data and db_data[k] != comparison.get(k) for k in TABLE_NAME_KEYS):
+            return registered
+        # A partial override must preserve every other configured table.
+        clone = _clone_db_with_table_overrides(registered, {**original, **db_data})
+        if clone is not None:
+            return clone
+        if original.get("type") in ("postgres", "async_postgres"):
+            raise ComponentRehydrationError("Cannot apply the declared PostgreSQL table overrides.")
+        log_warning(
+            f"Cannot apply table-name overrides to db of type {type(registered).__name__}; "
+            "reusing the registered instance with its configured table names."
+        )
+        return registered
+
+    # A reference is not a standalone config. In particular, SQLite and ClickHouse
+    # constructors can otherwise silently open their default database.
+    if db_data.get("db_url") or db_data.get("db_file") or (db_type == "clickhouse" and "host" in db_data):
+        restored = db_from_dict(db_data)
+        if restored is not None:
+            return restored
+    if (strict or catalog_db is not None) and (
+        db_type in ("postgres", "async_postgres", "clickhouse", "sqlite", "async_sqlite")
+        or (not db_type and db_id)
+        or not db_data
+    ):
+        raise ComponentRehydrationError(
+            f"Component declares db '{db_id}', which could not be resolved. Register that database by id."
+        )
+    return None

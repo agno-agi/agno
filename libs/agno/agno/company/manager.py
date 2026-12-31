@@ -5,6 +5,7 @@ import time
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple, cast
 from uuid import uuid4
 
+from agno.company.config import GoalsConfig
 from agno.company.summary import _serialized_summary
 from agno.db.base import _UNSET_UPDATED_AT, AsyncBaseDb, BaseDb
 from agno.db.schemas.goals import _UNSET_OBJECTIVE, same_text, validate_goal_fields
@@ -15,7 +16,7 @@ from agno.db.schemas.projects import (
     refuse_default_project,
 )
 from agno.db.utils import is_unique_violation
-from agno.utils.log import log_error
+from agno.utils.log import log_error, log_warning
 
 
 def _validate_agent_source(type: str, executor_type: str, executor_id: Optional[str], run_id: Optional[str]) -> None:
@@ -29,18 +30,9 @@ def _validate_agent_source(type: str, executor_type: str, executor_id: Optional[
         raise ValueError("Adding a Source requires the calling agent or team and run identity")
 
 
-# Why a Routine's schedule is off when its Goal is archived. The scheduler writes the same reason
-# when such a Routine comes due.
+# Why a scheduled Routine is paused after its Goal was archived and restored. The scheduler writes the
+# same reason when it meets a Routine left enabled on an archived Goal by an older deployment.
 GOAL_ARCHIVED_REASON = "company_goal_archived"
-
-
-def _is_goal_routine(schedule: Any, goal_id: str) -> bool:
-    """Whether a schedule is a Routine of this Goal that runs on a cron."""
-    return (
-        schedule.managed_by == "company"
-        and ((schedule.payload or {}).get("metadata") or {}).get("goal_id") == goal_id
-        and schedule.cron != ""
-    )
 
 
 def _routine_provenance(endpoint: str) -> Dict[str, Any]:
@@ -190,6 +182,18 @@ def _marked(project: Dict[str, Any]) -> Dict[str, Any]:
     return {**project, "is_default": is_default_project(project["id"])}
 
 
+def _transition_guards(
+    expected_transitions: Optional[List[Dict[str, Any]]], expected_revision: Optional[str]
+) -> Dict[str, Any]:
+    # Keep ordinary transitions compatible with adapters that predate these optional checks.
+    guards: Dict[str, Any] = {}
+    if expected_transitions is not None:
+        guards["expected_transitions"] = expected_transitions
+    if expected_revision is not None:
+        guards["expected_revision"] = expected_revision
+    return guards
+
+
 def _task_goal(goal_id: Optional[str], project: Dict[str, Any]) -> Optional[str]:
     """The Goal a Task in this Project carries.
 
@@ -271,7 +275,12 @@ class CompanyManager:
         schedule_db: Any = None,
         automation_history_retention_days: int = 30,
         slack: Any = None,
+        *,
+        config: Optional[GoalsConfig] = None,
+        _agent_os: Any = None,
     ):
+        self._config = config if config is not None else getattr(_agent_os, "company", None)
+        self._agent_os = _agent_os
         self.automation_history_retention_days = automation_history_retention_days
         self.db = db
         self.registry = registry
@@ -380,7 +389,7 @@ class CompanyManager:
             schedules.delete(schedule_id, user_id=user_id)
         for source_id in source_ids:
             self.db.delete_source(source_id)
-        self.db.delete_goal(goal_id)
+        self.delete(goal_id)
 
     def get(
         self, goal_id: str, user_id: Optional[str] = None, include_deleted: bool = False
@@ -433,42 +442,40 @@ class CompanyManager:
         return self.db.update_goal(goal_id, user_id=user_id, **expected, **_without_routine_links(fields))
 
     def delete(self, goal_id: str, user_id: Optional[str] = None) -> bool:
-        """Archive a Goal and its children atomically, then pause its Routines; active Tasks raise ValueError."""
-        archived = self.db.delete_goal(goal_id, user_id=user_id)
-        if archived:
-            self._pause_goal_routines(goal_id)
-        return archived
+        """Archive a Goal with its Projects, Tasks and Routines; active Tasks or a running Routine raise ValueError."""
+        scheduler = {"schedule_db": self.schedule_db} if self.schedule_db is not self.db else {}
+        return self.db.delete_goal(goal_id, user_id=user_id, **scheduler)
 
-    def _pause_goal_routines(self, goal_id: str) -> None:
-        """Pause every scheduled Routine of an archived Goal, with the reason the scheduler gives.
+    def restore(self, goal_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        """Restore a Goal and only children archived by it; return None if already active.
 
-        A failure is logged and the Goal stays archived: the scheduler pauses such a Routine itself
-        when it comes due. The pause is not an edit, so the Routine keeps its updated_at.
+        A scheduled Routine that was enabled comes back paused. A person resumes it.
         """
+        goal = self.db.restore_goal(goal_id, user_id=user_id)
+        return self._prune_routine_links(self._restore_goal_routines(goal)) if goal else goal
+
+    def _restore_goal_routines(self, goal: Dict[str, Any]) -> Dict[str, Any]:
+        """Restore and link again the Routines archived with this Goal; one a person archived stays archived.
+
+        A failure is logged and the Goal stays restored: the Routine can still be restored on its own.
+        """
+        from agno.db.schemas.goals import routine_restored_with_goal
         from agno.scheduler import ScheduleManager
         from agno.scheduler.executor import _preserve_updated_at
 
         try:
             schedules = ScheduleManager(self.schedule_db)
-            for schedule in schedules.list_all(enabled=True, raise_on_error=False):
-                if _is_goal_routine(schedule, goal_id):
-                    schedules._call(
-                        "update_schedule",
-                        schedule.id,
-                        enabled=False,
-                        disabled_reason=GOAL_ARCHIVED_REASON,
-                        **_preserve_updated_at(self.schedule_db, "update_schedule", schedule),
-                    )
+            for schedule in schedules.list_all(raise_on_error=False):
+                write = routine_restored_with_goal(schedule.to_dict(), goal["id"])
+                if write is None:
+                    continue
+                # Restoring with the Goal is not an edit, so the Routine keeps its updated_at.
+                preserve = _preserve_updated_at(self.schedule_db, "update_schedule", schedule)
+                if schedules._call("update_schedule", schedule.id, **write, **preserve) is not None:
+                    goal = self.db.add_goal_routine(goal["id"], schedule.id) or goal
         except Exception as exc:
-            log_error(f"Routines of archived Goal {goal_id} were not paused: {type(exc).__name__}: {exc}")
-
-    def restore(self, goal_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
-        """Restore a Goal and only children archived by it; return None if already active.
-
-        Its Routines stay paused. A person resumes each one.
-        """
-        goal = self.db.restore_goal(goal_id, user_id=user_id)
-        return self._prune_routine_links(goal) if goal else goal
+            log_error(f"Routines of restored Goal {goal['id']} were not restored: {type(exc).__name__}: {exc}")
+        return goal
 
     def _prune_routine_links(self, goal: Dict[str, Any]) -> Dict[str, Any]:
         """Drop links to Routines archived or deleted while the Goal was archived.
@@ -776,9 +783,11 @@ class CompanyManager:
         sort_order: Optional[str] = None,
         has_goal: Optional[bool] = None,
         needs_input: Optional[bool] = None,
+        routine_id: Optional[str] = None,
     ) -> Tuple[List[Dict[str, Any]], int]:
         """List across Goals, filtering status and owner before pagination.
 
+        routine_id selects Tasks proposed by the Routine across all its runs.
         has_goal=False lists only records with no Goal, and True only records with one.
         needs_input=True lists only Tasks in review whose run ended with a question for a person.
         """
@@ -798,6 +807,7 @@ class CompanyManager:
             sort_order=sort_order,
             has_goal=has_goal,
             needs_input=needs_input,
+            routine_id=routine_id,
         )
 
     def update_task(
@@ -902,7 +912,7 @@ class CompanyManager:
         """Check that the executor can accept this Task before it enters Ready."""
         from agno.company.execution import _check_run_database, _executor
 
-        component = _executor(self.registry, executor_type, executor_id, accepting=True)
+        component = _executor(self.registry, executor_type, executor_id, accepting=True, agent_os=self._agent_os)
         _check_run_database(task, executor_type, executor_id, component)
 
     def transition_task(
@@ -921,6 +931,7 @@ class CompanyManager:
         expected_job_id: Optional[str] = None,
         start_on_request: bool = False,
         expected_transitions: Optional[List[Dict[str, Any]]] = None,
+        expected_revision: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """Apply an explicit transition; the caller enforces platform authorization."""
         from agno.company.execution import _ExecutorAuthorization
@@ -948,7 +959,7 @@ class CompanyManager:
             expected_status=expected_status,
             expected_job_id=expected_job_id,
             start_on_request=start_on_request,
-            **({"expected_transitions": expected_transitions} if expected_transitions is not None else {}),
+            **_transition_guards(expected_transitions, expected_revision),
         )
 
     def _tasks_in(self, goal_id: str, status: str) -> List[Dict[str, Any]]:
@@ -1047,7 +1058,7 @@ class CompanyManager:
         goal = self.get(goal_id) if goal_id is not None else None
         if goal_id is not None and goal is None:
             raise LookupError("Goal not found")
-        return _wiki(self.db, goal)
+        return _wiki(self.db, goal, config=self._config)
 
     def list_wiki(self, goal_id: Optional[str] = None, limit: int = 20, page: int = 1):
         """List wiki pages with the standard Company pagination."""
@@ -1315,6 +1326,13 @@ class CompanyManager:
         _require_goal_scope(goal)
         return self.db.restore_source(source_id)
 
+    def _record_source_read(self, source: Dict[str, Any]) -> None:
+        """A failed activity write must not discard documents the reader already fetched."""
+        try:
+            self.db.record_source_read(source, int(time.time()))
+        except Exception as exc:
+            log_warning(f"Could not update last_read_at for Source {source['id']} ({type(exc).__name__})")
+
     def read_source(self, source_id: str, run_id: str, links: Optional[List[str]] = None, fresh: bool = False):
         """Read the configured reader and attach this run's immutable evidence."""
         from agno.company.sources import read_source
@@ -1326,7 +1344,10 @@ class CompanyManager:
             _require_routine_goal(source["goal_id"])
         if source is None or self.get(source["goal_id"]) is None:
             raise LookupError("Source not found")
-        return read_source(self._slack_bound(source), run_id, links=links, fresh=fresh, slack=self.slack)
+        source = self._slack_bound(source)
+        documents = read_source(source, run_id, links=links, fresh=fresh, slack=self.slack)
+        self._record_source_read(source)
+        return documents
 
     def browse_source(
         self,
@@ -1350,7 +1371,10 @@ class CompanyManager:
         if source is None or self.get(source["goal_id"]) is None:
             raise SourceNotFound("Source not found")
         source = self._slack_bound(source)
-        return browse_source(source, run_id, path, pattern, offset, limit, content_offset, max_chars, self.slack)
+        page = browse_source(source, run_id, path, pattern, offset, limit, content_offset, max_chars, self.slack)
+        if page.get("source_type") != "website":
+            self._record_source_read(source)
+        return page
 
     def intake(
         self,
@@ -1503,7 +1527,12 @@ class AsyncCompanyManager:
         schedule_db: Any = None,
         automation_history_retention_days: int = 30,
         slack: Any = None,
+        *,
+        config: Optional[GoalsConfig] = None,
+        _agent_os: Any = None,
     ):
+        self._config = config if config is not None else getattr(_agent_os, "company", None)
+        self._agent_os = _agent_os
         self.automation_history_retention_days = automation_history_retention_days
         self.db = db
         self.registry = registry
@@ -1612,7 +1641,7 @@ class AsyncCompanyManager:
             await schedules.adelete(schedule_id, user_id=user_id)
         for source_id in source_ids:
             await self.db.delete_source(source_id)
-        await self.db.delete_goal(goal_id)
+        await self.delete(goal_id)
 
     async def get(
         self, goal_id: str, user_id: Optional[str] = None, include_deleted: bool = False
@@ -1665,42 +1694,40 @@ class AsyncCompanyManager:
         return await self.db.update_goal(goal_id, user_id=user_id, **expected, **_without_routine_links(fields))
 
     async def delete(self, goal_id: str, user_id: Optional[str] = None) -> bool:
-        """Archive a Goal and its children atomically, then pause its Routines; active Tasks raise ValueError."""
-        archived = await self.db.delete_goal(goal_id, user_id=user_id)
-        if archived:
-            await self._pause_goal_routines(goal_id)
-        return archived
+        """Archive a Goal with its Projects, Tasks and Routines; active Tasks or a running Routine raise ValueError."""
+        scheduler = {"schedule_db": self.schedule_db} if self.schedule_db is not self.db else {}
+        return await self.db.delete_goal(goal_id, user_id=user_id, **scheduler)
 
-    async def _pause_goal_routines(self, goal_id: str) -> None:
-        """Pause every scheduled Routine of an archived Goal, with the reason the scheduler gives.
+    async def restore(self, goal_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        """Restore a Goal and only children archived by it; return None if already active.
 
-        A failure is logged and the Goal stays archived: the scheduler pauses such a Routine itself
-        when it comes due. The pause is not an edit, so the Routine keeps its updated_at.
+        A scheduled Routine that was enabled comes back paused. A person resumes it.
         """
+        goal = await self.db.restore_goal(goal_id, user_id=user_id)
+        return await self._prune_routine_links(await self._restore_goal_routines(goal)) if goal else goal
+
+    async def _restore_goal_routines(self, goal: Dict[str, Any]) -> Dict[str, Any]:
+        """Restore and link again the Routines archived with this Goal; one a person archived stays archived.
+
+        A failure is logged and the Goal stays restored: the Routine can still be restored on its own.
+        """
+        from agno.db.schemas.goals import routine_restored_with_goal
         from agno.scheduler import ScheduleManager
         from agno.scheduler.executor import _preserve_updated_at
 
         try:
             schedules = ScheduleManager(self.schedule_db)
-            for schedule in await schedules.alist_all(enabled=True, raise_on_error=False):
-                if _is_goal_routine(schedule, goal_id):
-                    await schedules._acall(
-                        "update_schedule",
-                        schedule.id,
-                        enabled=False,
-                        disabled_reason=GOAL_ARCHIVED_REASON,
-                        **_preserve_updated_at(self.schedule_db, "update_schedule", schedule),
-                    )
+            for schedule in await schedules.alist_all(raise_on_error=False):
+                write = routine_restored_with_goal(schedule.to_dict(), goal["id"])
+                if write is None:
+                    continue
+                # Restoring with the Goal is not an edit, so the Routine keeps its updated_at.
+                preserve = _preserve_updated_at(self.schedule_db, "update_schedule", schedule)
+                if await schedules._acall("update_schedule", schedule.id, **write, **preserve) is not None:
+                    goal = await self.db.add_goal_routine(goal["id"], schedule.id) or goal
         except Exception as exc:
-            log_error(f"Routines of archived Goal {goal_id} were not paused: {type(exc).__name__}: {exc}")
-
-    async def restore(self, goal_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
-        """Restore a Goal and only children archived by it; return None if already active.
-
-        Its Routines stay paused. A person resumes each one.
-        """
-        goal = await self.db.restore_goal(goal_id, user_id=user_id)
-        return await self._prune_routine_links(goal) if goal else goal
+            log_error(f"Routines of restored Goal {goal['id']} were not restored: {type(exc).__name__}: {exc}")
+        return goal
 
     async def _prune_routine_links(self, goal: Dict[str, Any]) -> Dict[str, Any]:
         """Drop links to Routines archived or deleted while the Goal was archived.
@@ -2010,9 +2037,11 @@ class AsyncCompanyManager:
         sort_order: Optional[str] = None,
         has_goal: Optional[bool] = None,
         needs_input: Optional[bool] = None,
+        routine_id: Optional[str] = None,
     ) -> Tuple[List[Dict[str, Any]], int]:
         """List across Goals, filtering status and owner before pagination.
 
+        routine_id selects Tasks proposed by the Routine across all its runs.
         has_goal=False lists only records with no Goal, and True only records with one.
         needs_input=True lists only Tasks in review whose run ended with a question for a person.
         """
@@ -2032,6 +2061,7 @@ class AsyncCompanyManager:
             sort_order=sort_order,
             has_goal=has_goal,
             needs_input=needs_input,
+            routine_id=routine_id,
         )
 
     async def update_task(
@@ -2140,7 +2170,7 @@ class AsyncCompanyManager:
         """Check that the executor can accept this Task before it enters Ready."""
         from agno.company.execution import _check_run_database, _executor
 
-        component = _executor(self.registry, executor_type, executor_id, accepting=True)
+        component = _executor(self.registry, executor_type, executor_id, accepting=True, agent_os=self._agent_os)
         _check_run_database(task, executor_type, executor_id, component)
 
     async def transition_task(
@@ -2159,6 +2189,7 @@ class AsyncCompanyManager:
         expected_job_id: Optional[str] = None,
         start_on_request: bool = False,
         expected_transitions: Optional[List[Dict[str, Any]]] = None,
+        expected_revision: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """Apply an explicit transition; the caller enforces platform authorization."""
         from agno.company.execution import _ExecutorAuthorization
@@ -2186,7 +2217,7 @@ class AsyncCompanyManager:
             expected_status=expected_status,
             expected_job_id=expected_job_id,
             start_on_request=start_on_request,
-            **({"expected_transitions": expected_transitions} if expected_transitions is not None else {}),
+            **_transition_guards(expected_transitions, expected_revision),
         )
 
     async def _tasks_in(self, goal_id: str, status: str) -> List[Dict[str, Any]]:
@@ -2289,7 +2320,7 @@ class AsyncCompanyManager:
         goal = await self.get(goal_id) if goal_id is not None else None
         if goal_id is not None and goal is None:
             raise LookupError("Goal not found")
-        return _wiki(self.db, goal)
+        return _wiki(self.db, goal, config=self._config)
 
     async def list_wiki(self, goal_id: Optional[str] = None, limit: int = 20, page: int = 1):
         """List wiki pages with the standard Company pagination."""
@@ -2563,6 +2594,13 @@ class AsyncCompanyManager:
         _require_goal_scope(goal)
         return await self.db.restore_source(source_id)
 
+    async def _record_source_read(self, source: Dict[str, Any]) -> None:
+        """A failed activity write must not discard documents the reader already fetched."""
+        try:
+            await self.db.record_source_read(source, int(time.time()))
+        except Exception as exc:
+            log_warning(f"Could not update last_read_at for Source {source['id']} ({type(exc).__name__})")
+
     async def read_source(self, source_id: str, run_id: str, links: Optional[List[str]] = None, fresh: bool = False):
         """Read the configured reader and attach this run's immutable evidence."""
         from agno.company.sources import aread_source
@@ -2575,7 +2613,9 @@ class AsyncCompanyManager:
         if source is None or await self.get(source["goal_id"]) is None:
             raise LookupError("Source not found")
         source = await self._slack_bound(source)
-        return await aread_source(source, run_id, links=links, fresh=fresh, slack=self.slack)
+        documents = await aread_source(source, run_id, links=links, fresh=fresh, slack=self.slack)
+        await self._record_source_read(source)
+        return documents
 
     async def browse_source(
         self,
@@ -2599,7 +2639,10 @@ class AsyncCompanyManager:
         if source is None or await self.get(source["goal_id"]) is None:
             raise SourceNotFound("Source not found")
         source = await self._slack_bound(source)
-        return await abrowse_source(source, run_id, path, pattern, offset, limit, content_offset, max_chars, self.slack)
+        page = await abrowse_source(source, run_id, path, pattern, offset, limit, content_offset, max_chars, self.slack)
+        if page.get("source_type") != "website":
+            await self._record_source_read(source)
+        return page
 
     async def intake(
         self,

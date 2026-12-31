@@ -71,3 +71,35 @@ class SourceChanged(ValueError):
 def source_revision(source: Dict[str, Any]) -> str:
     """Sources saved before editing was supported have the original evidence hashes."""
     return ((source.get("config") or {}).get("metadata") or {}).get("revision", "")
+
+
+def source_record(row: Any) -> Dict[str, Any]:
+    """Expose read activity separately from the reader settings and provenance."""
+    source = dict(row)
+    config = dict(source.get("config") or {})
+    metadata = dict(config.pop("metadata", None) or {})
+    source["last_read_at"] = metadata.pop("last_read_at", None)
+    if source["last_read_at"] is not None:
+        # A Source without a config must still round-trip as null after its first read.
+        null_config = metadata.pop("null_config", False)
+        if metadata:
+            config["metadata"] = metadata
+        source["config"] = None if null_config and not config else config
+    return source
+
+
+def source_update_fields(row: Any, fields: Dict[str, Any]) -> Dict[str, Any]:
+    """Validate a partial update and clear read activity when the reader changes."""
+    existing = source_record(row)
+    candidate = {**{key: existing[key] for key in ("type", "reference", "credential_ref", "config")}, **fields}
+    if "config" not in fields and isinstance(candidate.get("config"), dict):
+        candidate["config"] = {key: value for key, value in candidate["config"].items() if key != "metadata"}
+    # Unchanged legacy references need not satisfy a newly introduced URL rule.
+    if "reference" not in fields and candidate["type"] == existing["type"]:
+        candidate.pop("reference", None)
+    validate_source_fields(candidate)
+    if existing["last_read_at"] is not None:
+        if any(value != existing[key] for key, value in fields.items()):
+            return {"config": existing["config"], **fields}
+        return {key: value for key, value in fields.items() if key != "config"}
+    return fields

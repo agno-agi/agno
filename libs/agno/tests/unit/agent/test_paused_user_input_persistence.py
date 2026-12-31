@@ -21,7 +21,7 @@ from __future__ import annotations
 import json
 import tempfile
 from pathlib import Path
-from typing import Any, AsyncIterator, Iterator, List, Optional, Tuple
+from typing import Any, AsyncIterator, Iterator, List, Optional, Tuple, Union
 
 import pytest
 
@@ -168,3 +168,24 @@ async def test_paused_union_annotated_run_persists_and_resumes_async():
 )
 def test_field_type_serializes_for_every_annotation_form(annotation, serialized):
     assert UserInputField(name="quantity", field_type=annotation).to_dict()["field_type"] == serialized
+
+
+@pytest.mark.parametrize(
+    "annotation,loaded",
+    [
+        (int, int),
+        (int | None, int),
+        (Optional[int], int),
+        (Union[int, None], int),
+        (Optional[bool], bool),
+        (float | None, float),
+        (Optional[str], str),
+        # More than one real type, or a type the names do not cover, still reads back as text
+        (Union[int, str], str),
+        (list[str], str),
+    ],
+)
+def test_an_optional_field_reads_back_as_the_type_it_wraps(annotation, loaded):
+    # A paused run reloaded from storage asks for the same type it was declared with
+    field = UserInputField(name="quantity", field_type=annotation)
+    assert UserInputField.from_dict(field.to_dict()).field_type is loaded

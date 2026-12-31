@@ -285,7 +285,7 @@ def test_a_reply_not_yet_acted_on_is_kept_beside_a_later_one(system):  # noqa: F
 
 
 @pytest.mark.parametrize("origin", ["review", "failed"])
-def test_a_return_to_backlog_ends_the_earlier_replies(system, origin):  # noqa: F811
+def test_a_return_to_backlog_keeps_the_replies_no_attempt_acted_on(system, origin):  # noqa: F811
     client, db, agent_os, queue = system
     _, task = records(client)
     if origin == "review":
@@ -301,7 +301,10 @@ def test_a_return_to_backlog_ends_the_earlier_replies(system, origin):  # noqa: 
         client.post(f"/company/tasks/{task['id']}/transitions", json=body, headers=headers()).raise_for_status()
         if body["reason"] == "Use the old draft":
             assert _review_feedback(db.get_task(task["id"])) == "Use the old draft"
-    assert _review_feedback(db.get_task(task["id"])) is None
+    # The acceptance from Backlog is not a reply, and the one given before it still waits for an attempt.
+    saved = db.get_task(task["id"])
+    assert (saved["status"], saved["executor_id"]) == ("ready", "writer")
+    assert _review_feedback(saved) == "Use the old draft"
 
 
 def test_a_task_with_no_executor_goes_to_mini_agent(system):  # noqa: F811
