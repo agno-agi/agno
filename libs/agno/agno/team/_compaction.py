@@ -37,6 +37,7 @@ from agno.utils.log import log_warning
 from agno.utils.message import copy_history_message
 
 if TYPE_CHECKING:
+    from agno.compaction._conversation import CompactionOwner
     from agno.run.messages import RunMessages
     from agno.team.team import Team
 
@@ -56,9 +57,9 @@ __all__ = [
 ]
 
 
-def _skip_role(team: "Team") -> Optional[str]:
+def _skip_role(owner: "CompactionOwner") -> Optional[str]:
     """The system role, when it is not a conversation role: history never replays it."""
-    return team.system_message_role if team.system_message_role not in ["user", "assistant", "tool"] else None
+    return owner.system_message_role if owner.system_message_role not in ["user", "assistant", "tool"] else None
 
 
 def _fetch(team: "Team", session: TeamSession) -> _conversation.Fetch:
@@ -69,7 +70,7 @@ def _fetch(team: "Team", session: TeamSession) -> _conversation.Fetch:
         return session.get_messages(
             last_n_runs=last_n_runs,
             limit=limit,
-            skip_roles=[skip_role] if skip_role else None,
+            skip_roles=_conversation.history_skip_roles(skip_role),
             team_id=team.id if team.parent_team_id is not None else None,
         )
 
@@ -214,13 +215,14 @@ def _member_history_parts(
     team: "Team", session: TeamSession, member: Agent
 ) -> Tuple[List[Message], Optional[CompactionRecord], Optional[Counter[str]]]:
     """A member's stored history as copies, the member's fold in force, and the replay window."""
-    skip_role = _skip_role(team)
+    # The member's runs hold the member's own system message, so its role is the one skipped
+    skip_role = _skip_role(member)
 
     def fetch(last_n_runs: Optional[int], limit: Optional[int]) -> List[Message]:
         return session.get_messages(
             last_n_runs=last_n_runs,
             limit=limit,
-            skip_roles=[skip_role] if skip_role else None,
+            skip_roles=_conversation.history_skip_roles(skip_role),
             member_ids=[member.id],  # type: ignore[list-item]
         )
 

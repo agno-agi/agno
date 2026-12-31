@@ -111,20 +111,21 @@ async def test_storage_and_chaining_on_wire(response_client, mode, store, disabl
 
 
 @pytest.mark.parametrize("mode", ["sync", "async", "sync_stream", "async_stream"])
-async def test_chained_run_sends_its_own_system_message(response_client, mode):
+@pytest.mark.parametrize("role", ["system", "developer"])
+async def test_chained_run_sends_its_own_system_message(response_client, mode, role):
     """Instructions are not carried over previous_response_id, so a rebuilt system message must be sent again."""
     requests, transport = response_client
     with OpenAI(api_key="test", http_client=httpx.Client(transport=transport)) as client:
         async with AsyncOpenAI(api_key="test", http_client=httpx.AsyncClient(transport=transport)) as async_client:
             model = OpenAIResponses(id="gpt-5.6-luna", client=client, async_client=async_client)
             await _invoke(
-                model, mode, [Message(role="system", content="Rule set A"), Message(role="user", content="First")]
+                model, mode, [Message(role=role, content="Rule set A"), Message(role="user", content="First")]
             )
             await _invoke(
                 model,
                 mode,
                 [
-                    Message(role="system", content="Rule set B"),
+                    Message(role=role, content="Rule set B"),
                     Message(role="user", content="First", from_history=True),
                     Message(
                         role="assistant",
