@@ -97,6 +97,42 @@ def _referenced_tool_call_ids(messages: List[Any]) -> set:
     return tool_call_ids
 
 
+def resumable_checkpoint_index(run_output: Any) -> Optional[int]:
+    """The message index a retry can resume this stored run from, or None when it has to start over.
+
+    A run can be resumed when it stopped mid-flight (RUNNING or ERROR) after at least one
+    finished tool batch, was not marked as a failure that would repeat, and is not waiting on
+    a person. The index never keeps a tool call that has no result.
+    """
+    from agno.run.base import RunStatus
+    from agno.utils.message import first_unanswered_tool_call_index
+
+    if run_output is None:
+        return None
+    status = str(getattr(run_output.status, "value", run_output.status) or "").upper()
+    if status not in (RunStatus.running.value, RunStatus.error.value):
+        return None
+    metadata = getattr(run_output, "metadata", None)
+    if isinstance(metadata, dict) and metadata.get("retryable") is False:
+        return None
+    messages = run_output.messages or []
+    index = getattr(run_output, "last_checkpoint_at_message_index", None)
+    if not isinstance(index, int) or isinstance(index, bool) or not 0 < index <= len(messages):
+        return None
+    unanswered = first_unanswered_tool_call_index(messages[:index])
+    if unanswered is not None:
+        index = unanswered
+    kept = messages[:index]
+    if not any(getattr(message, "role", None) == "tool" for message in kept):
+        return None
+    kept_tool_call_ids = _referenced_tool_call_ids(kept)
+    for requirement in getattr(run_output, "requirements", None) or []:
+        tool_call_id = getattr(getattr(requirement, "tool_execution", None), "tool_call_id", None)
+        if tool_call_id in kept_tool_call_ids and not requirement.is_resolved():
+            return None
+    return index
+
+
 def build_run_checkpoint_snapshot(run_output: Any, message_index: int) -> Dict[str, Any]:
     """Return a truncated run snapshot at ``message_index``.
 

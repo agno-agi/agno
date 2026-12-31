@@ -396,6 +396,30 @@ class TestEdgeCases:
         stories = json.loads(result)
         assert len(stories) == 0
 
+    def test_get_top_stories_negative_count(self, hackernews_tools):
+        """A negative count returns no stories, not nearly all of them.
+
+        Regression test: story_ids[:-1] sliced from the end of the
+        top-stories list, so num_stories=-1 fetched 499 of the 500 top
+        stories (one HTTP request each) instead of none.
+        """
+        mock_story_ids = [1, 2, 3]
+        requested_urls = []
+
+        def mock_get(url, **kwargs):
+            requested_urls.append(url)
+            response = MagicMock()
+            response.json.return_value = mock_story_ids
+            return response
+
+        with patch("agno.tools.hackernews.httpx.get", side_effect=mock_get):
+            result = hackernews_tools.get_top_hackernews_stories(num_stories=-1)
+
+        stories = json.loads(result)
+        assert len(stories) == 0
+        # Only the top-stories list itself is fetched, no story details.
+        assert len(requested_urls) == 1
+
     def test_get_top_stories_more_than_available(self, hackernews_tools):
         """Test requesting more stories than available."""
         mock_story_ids = [1, 2]

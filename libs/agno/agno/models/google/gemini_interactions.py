@@ -19,12 +19,13 @@ from pydantic import BaseModel
 
 from agno.exceptions import ModelProviderError
 from agno.media import Audio, Image
+from agno.metrics import MessageMetrics
 from agno.models.base import Model
 from agno.models.google.utils import media_to_content_item
 from agno.models.message import Citations, Message, UrlCitation
-from agno.models.metrics import MessageMetrics
 from agno.models.response import ModelResponse, ModelResponseEvent, ToolExecution
 from agno.run.agent import RunOutput
+from agno.tools._mocks import active_mocks
 from agno.utils.gemini import inject_agno_client_header
 from agno.utils.log import log_debug, log_error, log_info, log_warning
 
@@ -155,7 +156,7 @@ class GeminiInteractions(Model):
         ```
     """
 
-    id: str = "gemini-3-flash-preview"
+    id: str = "gemini-3.7-flash"
     name: str = "GeminiInteractions"
     provider: str = "Google"
 
@@ -202,7 +203,7 @@ class GeminiInteractions(Model):
     # generation_config. The SDK enforces these are mutually exclusive.
     # Examples:
     #   agent="deep-research-preview-04-2026"
-    #   agent="antigravity-preview-05-2026"
+    #   agent="antigravity-preview-09-2026"
     agent: Optional[str] = None
     # Deep Research agent_config knobs (only sent when `agent` is a deep-research id):
     collaborative_planning: Optional[bool] = None  # turn 1 returns a plan; flip to False to execute
@@ -353,6 +354,7 @@ class GeminiInteractions(Model):
 
         The v2.x SDK uses a step_list format:
         - UserInputStep: {"type": "user_input", "content": [{"type": "text", "text": "..."}, ...]}
+        - ModelOutputStep: {"type": "model_output", "content": [{"type": "text", "text": "..."}]}
         - FunctionCallStep: {"type": "function_call", "id": "...", "name": "...", "arguments": {...}}
         - FunctionResultStep: {"type": "function_result", "call_id": "...", "result": "...", "name": "..."}
 
@@ -366,7 +368,7 @@ class GeminiInteractions(Model):
         steps: List[Dict[str, Any]] = []
 
         for message in messages:
-            if message.role == "system":
+            if message.role in ["system", "developer"]:
                 # System messages are passed via system_instruction param, skip here
                 continue
 
@@ -411,8 +413,12 @@ class GeminiInteractions(Model):
                 else:
                     log_warning("Skipping user message with no usable content (all media may have failed to load)")
 
-            # Assistant messages with tool calls become FunctionCallSteps
+            # Assistant text becomes a ModelOutputStep and tool calls become FunctionCallSteps.
+            # Without the text, an unchained request (store=False, or a compacted history) would
+            # show the model the user's turns but none of its own replies.
             elif message.role == "assistant":
+                if message.content and isinstance(message.content, str):
+                    steps.append({"type": "model_output", "content": [{"type": "text", "text": message.content}]})
                 if message.tool_calls:
                     for tool_call in message.tool_calls:
                         func = tool_call.get("function", {})
@@ -464,19 +470,16 @@ class GeminiInteractions(Model):
         else:
             kwargs["model"] = self.id
 
-        # System instruction from the last system message (consistent with gemini.py)
-        system_message = None
-        for msg in messages:
-            if msg.role == "system":
-                if isinstance(msg.content, str):
-                    system_message = msg.content
-
-        if system_message and not use_agent_path:
-            # Agent path (Deep Research, etc.) rejects `system_instruction` and
-            # treats anything in `input` as the research request. Agno's
-            # auto-injected formatting boilerplate is not user research intent,
-            # so it is dropped on the agent path rather than folded in.
-            kwargs["system_instruction"] = system_message
+        # Agent path (Deep Research, etc.) rejects `system_instruction` and
+        # treats anything in `input` as the research request. Agno's
+        # auto-injected formatting boilerplate is not user research intent,
+        # so it is dropped on the agent path rather than folded in.
+        if not use_agent_path:
+            # The API takes one system instruction, so every system and developer message is joined into it in order
+            texts = [msg.get_content_string() for msg in messages if msg.role in ["system", "developer"]]
+            system_message = "\n\n".join(text for text in texts if isinstance(text, str) and text)
+            if system_message:
+                kwargs["system_instruction"] = system_message
 
         # When store=False on the model path, the user has opted out of
         # server-side state - send the full message history and don't chain
@@ -558,6 +561,18 @@ class GeminiInteractions(Model):
         # Tools - already formatted by _format_tools() via the base class before invoke() is called
         # Add built-in tools that are model-specific (not from the agent's tool list)
         all_tools = list(tools) if tools else []
+        # Built-in tools, and the tools of a Google agent such as Deep Research, are run by Google, not the Agent
+        if (
+            use_agent_path
+            or self.search
+            or self.url_context
+            or self.code_execution
+            or self.mcp_servers
+            or self.file_search_store_names
+        ):
+            mocks = active_mocks.get()
+            if mocks is not None:
+                mocks.reject("Provider-hosted tools cannot be intercepted in mocked evaluations")
         if self.search:
             all_tools.append({"type": "google_search"})
         if self.url_context:

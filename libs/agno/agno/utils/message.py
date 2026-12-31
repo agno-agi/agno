@@ -1,10 +1,79 @@
+import json
 from copy import deepcopy
-from typing import Dict, List, Optional, Sequence, Union
+from typing import Any, Dict, List, Optional, Sequence, Union
 
 from pydantic import BaseModel
 
 from agno.models.message import Message
 from agno.utils.log import log_debug
+
+
+def is_message_dict(data: Any) -> bool:
+    """True when a dict validates as a chat Message. Any other dict is a payload of data."""
+    if not isinstance(data, dict):
+        return False
+    try:
+        Message.model_validate(data)
+        return True
+    except Exception:
+        return False
+
+
+def dict_to_json_content(data: Dict[str, Any]) -> str:
+    """Serialize a dict of data to the JSON text a model reads as message content."""
+    return json.dumps(data, indent=2, ensure_ascii=False, default=str)
+
+
+def message_from_dict(data: Dict[str, Any], role: str = "user") -> Message:
+    """Build the input Message for a dict.
+
+    A dict that validates as a Message is used as one. A dict that does not is
+    data, and is sent as JSON content under `role` so it still reaches the model.
+    """
+    try:
+        return Message.model_validate(data)
+    except Exception:
+        return Message(role=role, content=dict_to_json_content(data))
+
+
+def message_input_to_dict(message: Message) -> Dict[str, Any]:
+    """Every field set on a run's input Message, with media content encoded as text."""
+    data = message.model_dump(exclude_none=True)
+    for field in ("images", "audio", "videos", "files", "image_output", "audio_output", "video_output", "file_output"):
+        media = getattr(message, field)
+        if not media:
+            continue
+        # Message.to_dict() is not used: it leaves out citations and extra fields.
+        pairs = zip(media, data[field]) if isinstance(media, (list, tuple)) else [(media, data[field])]
+        for item, dumped in pairs:
+            encoded = item.to_dict()
+            for key in ("content", "filepath"):
+                dumped.pop(key, None)
+                if key in encoded:
+                    dumped[key] = encoded[key]
+    return data
+
+
+def copy_history_message(msg: Message) -> Message:
+    """Copy a history message and tag the copy with from_history=True.
+
+    Messages take a shallow copy: downstream consumers (tool-call filtering,
+    compression, scrubbing, provider formatting) rebind attributes on the
+    copy rather than mutating nested state, so the session's cached messages
+    stay untouched. Deep-copying every message costs ~11us per message per
+    turn, which compounds quadratically over a conversation.
+
+    Two shapes keep the deep copy because their nested state can be written
+    in place downstream: media-carrying messages (the media-offload refresh
+    writes fresh URLs and downloaded bytes into the media objects), and
+    messages whose content is a list of provider blocks (provider request
+    builders may alias the same list).
+    """
+    if msg.images or msg.videos or msg.audio or msg.files or msg.audio_output or isinstance(msg.content, list):
+        copied = deepcopy(msg)
+        copied.from_history = True
+        return copied
+    return msg.model_copy(update={"from_history": True})
 
 
 def safe_truncation_index(messages: Sequence[Message], requested_index: int) -> int:
@@ -26,25 +95,25 @@ def safe_truncation_index(messages: Sequence[Message], requested_index: int) -> 
     if requested_index <= 0 or requested_index >= len(messages):
         return requested_index
 
-    # Map each tool_call_id to the index of the tool-role message that answers it.
-    result_at: Dict[str, int] = {}
-    for idx, message in enumerate(messages):
-        tool_call_id = getattr(message, "tool_call_id", None)
-        if tool_call_id:
-            result_at[tool_call_id] = idx
+    # Drop the first incomplete exchange and everything after it.
+    unanswered = first_unanswered_tool_call_index(messages[:requested_index])
+    return requested_index if unanswered is None else unanswered
 
-    # Find the earliest assistant within messages[:requested_index] whose
-    # tool_calls are not all answered within messages[:requested_index].
-    for idx in range(requested_index):
-        for tool_call in getattr(messages[idx], "tool_calls", None) or []:
+
+def first_unanswered_tool_call_index(messages: Sequence[Message]) -> Optional[int]:
+    """Index of the first message with a tool call that no later message in the list answers, or None."""
+    # An id can be used again within a run: a result answers the nearest earlier open call with its id.
+    open_calls: Dict[str, List[int]] = {}
+    for idx, message in enumerate(messages):
+        result_id = getattr(message, "tool_call_id", None)
+        if result_id and open_calls.get(result_id):
+            open_calls[result_id].pop()
+        for tool_call in getattr(message, "tool_calls", None) or []:
             call_id = tool_call.get("id") if isinstance(tool_call, dict) else getattr(tool_call, "id", None)
-            if not call_id:
-                continue
-            result_index = result_at.get(call_id)
-            if result_index is None or result_index >= requested_index:
-                # Drop this incomplete exchange (and everything after it).
-                return idx
-    return requested_index
+            if call_id:
+                open_calls.setdefault(call_id, []).append(idx)
+    unanswered = [idx for indices in open_calls.values() for idx in indices]
+    return min(unanswered) if unanswered else None
 
 
 def normalize_tool_messages(messages: List[Message]) -> List[Message]:
@@ -348,3 +417,23 @@ def get_conversation_text(messages: Sequence[Message]) -> str:
             if content and content.strip():
                 parts.append(f"Assistant: {content}")
     return "\n".join(parts)
+
+
+def render_instructions(instructions: List[str]) -> str:
+    """Render an instruction list into the body of a system message section.
+
+    A multi-line instruction cannot be a list item: its own column-0 bullets and
+    paragraph breaks would render as siblings of the item wrapping it rather than as
+    its content. Multi-line entries are joined as blocks and only single-line entries
+    are bulleted, so a long authored instruction survives sitting next to short ones.
+    """
+    if len(instructions) == 1:
+        return instructions[0]
+
+    def _is_block(instruction: str) -> bool:
+        # Strip first: a trailing newline does not make a one-line instruction a block.
+        return "\n" in instruction.strip()
+
+    if not any(_is_block(_upi) for _upi in instructions):
+        return "\n".join(f"- {_upi.strip()}" for _upi in instructions)
+    return "\n\n".join(_upi if _is_block(_upi) else f"- {_upi.strip()}" for _upi in instructions)

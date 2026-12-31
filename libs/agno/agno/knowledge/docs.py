@@ -1,0 +1,280 @@
+"""Documentation sites backed by coordinated PostgreSQL page storage."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+from collections.abc import AsyncGenerator, Callable, Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextvars import copy_context
+from functools import cached_property
+from threading import Lock
+from typing import TYPE_CHECKING, Any, Literal, Optional, Union, cast
+from urllib.parse import urlsplit
+
+from agno.knowledge.embedder.base import Embedder
+from agno.knowledge.knowledge import Knowledge
+from agno.knowledge.page import (
+    DocumentationMarkdown,
+    PageFileSystem,
+    PageSearchConfig,
+    PageSyncProgress,
+    SearchResultFormat,
+    SyncReport,
+)
+from agno.knowledge.query_transformer.base import QueryTransformer
+from agno.knowledge.reranker.base import Reranker
+
+if TYPE_CHECKING:
+    from agno.db.postgres import PostgresDb
+    from agno.fs import FileSystem
+    from agno.vectordb.pgvector import PgVector
+
+_Format = Literal["markdown", "fumadocs", "mintlify"]
+_Validation = Callable[[int, int], None]
+_Event = Union[PageSyncProgress, SyncReport]
+_SETUP_TIMEOUT = 60
+# Queue one setup per collection independently of long-running refresh jobs.
+_SETUP_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="knowledge-setup")
+
+
+class DocsKnowledge(Knowledge):
+    """Index an llms.txt documentation site and serve its published Markdown.
+
+    Pass a synchronous PostgresDb and the site root or llms.txt URL.
+    Refresh holds a PostgreSQL session lock across transactions. Use a direct
+    endpoint or create_postgres_engine(..., pooler_mode="session") with a
+    session pool, even when the rest of the app uses transaction pooling.
+    The first read or refresh prepares storage. Call setup() or asetup()
+    to validate it at startup. Reads never fetch the site.
+
+    An explicit id keeps storage stable across renames. Set namespace,
+    files_table and vectors_table independently to reuse storage in db.db_schema.
+    For custom adapters configure the corresponding names on page_store or
+    vector_db instead. An explicit transform replaces format. Custom callables
+    require a manual index_version.
+
+    Set search_result_format once for search_tool(), context() and page results
+    from get_tools(). Pass a different format to any of them to override it.
+
+    Use a trusted site URL. HTTP is supported on loopback and
+    host.docker.internal for development. Other sites require public HTTPS.
+
+    Use refresh() and its async and streaming variants to update the index.
+    They call the inherited sync_pages() with this collection's url, public_url,
+    transform and index_version. Calling sync_pages() directly with other values
+    is rejected for a different URL and re-embeds the site for a different
+    transform or version.
+    """
+
+    def __init__(
+        self,
+        *,
+        url: str,
+        db: PostgresDb,
+        public_url: Optional[str] = None,
+        format: _Format = "markdown",
+        id: Optional[str] = None,
+        name: Optional[str] = None,
+        description: Optional[str] = None,
+        vector_db: Optional[PgVector] = None,
+        page_store: Optional[FileSystem] = None,
+        namespace: Optional[str] = None,
+        files_table: Optional[str] = None,
+        vectors_table: Optional[str] = None,
+        embedder: Optional[Embedder] = None,
+        reranker: Optional[Reranker] = None,
+        query_transformer: Optional[QueryTransformer] = None,
+        max_results: int = 10,
+        page_search: Optional[PageSearchConfig] = None,
+        search_result_format: Optional[SearchResultFormat] = None,
+        transform: Optional[Callable[..., str]] = None,
+        index_version: Optional[str] = None,
+    ):
+        from agno.db.postgres import PostgresDb
+        from agno.fs import FileSystem
+        from agno.fs.db import DbFileSystem
+        from agno.knowledge.page._coordinator import _identifier
+        from agno.knowledge.page._source import configured_url, site_url
+        from agno.vectordb.pgvector import HNSW, PgVector, SearchType
+
+        if not isinstance(db, PostgresDb):
+            raise ValueError("DocsKnowledge requires a synchronous PostgresDb")
+        if page_store is not None and (namespace is not None or files_table is not None):
+            raise ValueError("Configure namespace and files_table on the supplied page_store instead")
+        if vector_db is not None and vectors_table is not None:
+            raise ValueError("Configure vectors_table on the supplied vector_db instead")
+        if namespace is not None and (not isinstance(namespace, str) or not namespace.strip()):
+            raise ValueError("namespace must be a non-empty string")
+        for table in (files_table, vectors_table):
+            if table is not None:
+                _identifier(table)
+        if vector_db is not None and embedder is not None:
+            raise ValueError("Configure the embedder on the supplied vector_db instead of passing both")
+        if id is not None and (not isinstance(id, str) or not id.strip()):
+            raise ValueError("id must be a non-empty string")
+        self.url = site_url(url, resolve_index=True)
+        self._setup_lock = Lock()
+        self._pending_setup: Optional[Future[None]] = None
+        self._page_ready = False
+        self._page_index_url = configured_url(self.url + "/llms.txt")
+        self._local_origin = "http://" + urlsplit(self.url).netloc if self.url.startswith("http://") else None
+        self.public_url = self.url if public_url is None else site_url(public_url)
+        if self._local_origin is None and self.public_url.startswith("http://"):
+            raise ValueError("A public HTTPS source requires an HTTPS public_url")
+
+        if transform is None:
+            transform = DocumentationMarkdown(profile=format)
+        elif not callable(transform) or (format != "markdown" and getattr(transform, "profile", None) != format):
+            raise ValueError("Provide a callable transform without a conflicting format")
+        self.transform = transform
+        self.format = transform.profile if isinstance(transform, DocumentationMarkdown) else format
+        if index_version is None:
+            if type(transform) is not DocumentationMarkdown or transform.component_renderers:
+                raise ValueError("Set index_version explicitly for custom transforms or component renderers")
+            index_version = transform._index_version()
+        if not isinstance(index_version, str) or not index_version.strip():
+            raise ValueError("index_version must be a non-empty string")
+        self.index_version = index_version
+
+        self.id = id or "docs-" + hashlib.sha256(self.index_url.encode()).hexdigest()[:32]
+        key = hashlib.sha256(self.id.encode()).hexdigest()[:32]
+        if page_store is None:
+            page_store = FileSystem(
+                DbFileSystem(
+                    db=db, table_name="agno_docs_files" if files_table is None else files_table, db_schema=db.db_schema
+                ),
+                namespace="docs-" + key if namespace is None else namespace,
+                max_file_bytes=4 * 1024 * 1024,
+                max_namespace_bytes=256 * 1024 * 1024,
+            )
+        if vector_db is None:
+            vector_db = PgVector(
+                db=db,
+                schema=db.db_schema,
+                create_schema=db.create_schema,
+                table_name="docs_" + key if vectors_table is None else vectors_table,
+                search_type=SearchType.hybrid,
+                # Match the page coordinator's vector candidate limit.
+                vector_index=HNSW(ef_search=200),
+                embedder=embedder,
+            )
+        super().__init__(
+            content_db=db,
+            name=name or self.id,
+            description=description,
+            vector_db=vector_db,
+            page_store=page_store,
+            max_results=max_results,
+            reranker=reranker,
+            query_transformer=query_transformer,
+            page_search=page_search,
+            search_result_format=search_result_format,
+        )
+
+    @property
+    def index_url(self) -> str:
+        """The normalized llms.txt URL used for discovery and storage identity."""
+        return self._page_index_url
+
+    def _start_setup(self, *, force: bool) -> Optional[Future[None]]:
+        from agno.utils.bounded import WorkBudget
+
+        # Sync callers and callers on different event loops share one worker.
+        with self._setup_lock:
+            if self._pending_setup is not None and not self._pending_setup.done():
+                return self._pending_setup
+            if self._page_ready and not force:
+                return None
+            budget = WorkBudget(_SETUP_TIMEOUT)
+
+            def prepare() -> None:
+                # A rejected or expired submission hasn't revalidated anything.
+                budget.remaining()
+                self._page_ready = False
+                self._pages().setup(budget=budget)
+
+            self._pending_setup = _SETUP_EXECUTOR.submit(copy_context().run, prepare)
+            return self._pending_setup
+
+    def _ensure_page_setup(self, *, force: bool = False, timeout: float = _SETUP_TIMEOUT) -> None:
+        pending = self._start_setup(force=force)
+        if pending is not None:
+            pending.result(timeout=min(timeout, _SETUP_TIMEOUT))
+
+    async def _aensure_page_setup(self, *, force: bool = False) -> None:
+        pending = self._start_setup(force=force)
+        if pending is not None:
+            # Cancelling one request must not cancel setup for the others.
+            wrapped = asyncio.wrap_future(pending)
+            wrapped.add_done_callback(lambda done: None if done.cancelled() else done.exception())
+            await asyncio.wait_for(asyncio.shield(wrapped), timeout=_SETUP_TIMEOUT)
+
+    def setup(self) -> None:
+        """Prepare storage or revalidate a running instance."""
+        self._ensure_page_setup(force=True)
+
+    async def asetup(self) -> None:
+        """Prepare or revalidate storage on a bounded worker."""
+        await self._aensure_page_setup(force=True)
+
+    def _catalog_filters(self, *, listing: bool = False) -> dict[str, Any]:
+        return {"page_scope": self._pages()._catalog_scope}
+
+    @cached_property
+    def filesystem(self) -> PageFileSystem:
+        """Read-only, revision-aware page commands and chat/MCP tools."""
+        return PageFileSystem(knowledge=self)
+
+    def _refresh_args(self, reindex: bool, validate_discovery: Optional[_Validation]) -> dict[str, Any]:
+        return dict(
+            url=self.index_url,
+            public_url=self.public_url,
+            transform=self.transform,
+            index_version=self.index_version,
+            reindex=reindex,
+            validate_discovery=validate_discovery,
+        )
+
+    def refresh(
+        self,
+        *,
+        reindex: bool = False,
+        validate_discovery: Optional[_Validation] = None,
+        on_progress: Optional[Callable[[PageSyncProgress], None]] = None,
+    ) -> SyncReport:
+        """Reconcile the site using this collection's configured source; prefer this over sync_pages().
+
+        Validation runs under the namespace lock before publication. An
+        incomplete_discovery error logs each offending llms.txt line or link.
+        """
+        return self.sync_pages(**self._refresh_args(reindex, validate_discovery), on_progress=on_progress)
+
+    async def arefresh(
+        self,
+        *,
+        reindex: bool = False,
+        validate_discovery: Optional[_Validation] = None,
+        on_progress: Optional[Callable[[PageSyncProgress], None]] = None,
+    ) -> SyncReport:
+        """Refresh on bounded workers. Both callbacks are synchronous."""
+        return await self.async_sync_pages(**self._refresh_args(reindex, validate_discovery), on_progress=on_progress)
+
+    def stream_refresh(
+        self, *, reindex: bool = False, validate_discovery: Optional[_Validation] = None
+    ) -> Iterator[_Event]:
+        """Yield progress snapshots and a final SyncReport."""
+        yield from self.stream_sync_pages(**self._refresh_args(reindex, validate_discovery))
+
+    async def astream_refresh(
+        self, *, reindex: bool = False, validate_discovery: Optional[_Validation] = None
+    ) -> AsyncGenerator[_Event, None]:
+        """Stream refresh progress. Close the iterator to cancel early."""
+        events = cast(
+            AsyncGenerator[_Event, None], self.astream_sync_pages(**self._refresh_args(reindex, validate_discovery))
+        )
+        try:
+            async for event in events:
+                yield event
+        finally:
+            await events.aclose()

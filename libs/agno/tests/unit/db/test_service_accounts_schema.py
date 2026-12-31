@@ -4,9 +4,18 @@ import pytest
 
 from agno.db.schemas.service_accounts import (
     SERVICE_ACCOUNT_MUTABLE_COLUMNS,
+    ServiceAccountType,
     resolve_service_account_sort_column,
     validate_service_account_update,
 )
+
+
+def test_service_account_types_preserve_managed_by_values():
+    assert {kind.value: kind.managed_by for kind in ServiceAccountType} == {
+        "api": "api",
+        "declared": "deployment",
+        "scheduler": "scheduler",
+    }
 
 
 class TestValidateServiceAccountUpdate:

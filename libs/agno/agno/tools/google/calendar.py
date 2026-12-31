@@ -3,10 +3,11 @@ import json
 import textwrap
 import uuid
 from typing import Any, Dict, List, Optional, Union, cast
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from agno.tools.google.auth import google_authenticate
 from agno.tools.google.base import GoogleToolkit
-from agno.utils.log import log_debug, log_error
+from agno.utils.log import log_debug, log_error, log_warning
 
 try:
     from google.oauth2.credentials import Credentials
@@ -38,6 +39,12 @@ CALENDAR_INSTRUCTIONS = textwrap.dedent("""\
 authenticate = google_authenticate("calendar")
 
 
+def _to_local_date(value: str, tz: datetime.tzinfo) -> datetime.date:
+    """Return the calendar day `value` falls on in `tz`; a value without an offset is already local."""
+    parsed = datetime.datetime.fromisoformat(value)
+    return (parsed.astimezone(tz) if parsed.tzinfo else parsed).date()
+
+
 class GoogleCalendarTools(GoogleToolkit):
     api_name = "calendar"
     api_version = "v3"
@@ -58,6 +65,8 @@ class GoogleCalendarTools(GoogleToolkit):
         oauth_port: int = 8080,
         login_hint: Optional[str] = None,
         calendar_id: str = "primary",
+        max_results: int = 20,
+        expand_recurring: bool = True,
         allow_update: Optional[bool] = None,
         list_events: bool = True,
         get_event: bool = True,
@@ -89,9 +98,14 @@ class GoogleCalendarTools(GoogleToolkit):
             oauth_port: Port for OAuth local redirect server (default: 8080).
             login_hint: Email to pre-select in the OAuth consent screen.
             calendar_id: Calendar to operate on. Defaults to "primary".
+            max_results: Maximum results per API request (default: 20).
+            expand_recurring: If True (default), recurring events are expanded into instances.
+                If False, returns master events with RRULE for bulk operations.
             instructions: Custom instructions for the toolkit. If None, uses default.
             add_instructions: Whether to inject instructions into the agent system prompt.
         """
+        self.max_results = max_results
+        self.expand_recurring = expand_recurring
         if allow_update:
             create_event = True
             update_event = True
@@ -184,16 +198,24 @@ class GoogleCalendarTools(GoogleToolkit):
                 raise ValueError(f"The scope {read_scope} is required for read operations")
 
     @authenticate
-    def list_events(self, limit: int = 10, start_date: Optional[str] = None) -> str:
+    def list_events(
+        self,
+        limit: int = 10,
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+        page_token: Optional[str] = None,
+    ) -> str:
         """
         List upcoming events from the user's Google Calendar.
 
         Args:
             limit (int): Number of events to return (default: 10)
             start_date (Optional[str]): Start date in ISO format (YYYY-MM-DDTHH:MM:SS). Defaults to now.
+            end_date (Optional[str]): End date in ISO format. Only events starting before this are returned.
+            page_token (Optional[str]): Token from a previous response to fetch the next page.
 
         Returns:
-            str: JSON string containing the Google Calendar events or error message
+            str: JSON string containing events and nextPageToken if more results exist.
         """
         if start_date is None:
             start_date = datetime.datetime.now(datetime.timezone.utc).isoformat()
@@ -213,21 +235,35 @@ class GoogleCalendarTools(GoogleToolkit):
 
         try:
             service = cast(Resource, self.service)
-            events_result = (
-                service.events()
-                .list(
-                    calendarId=self.calendar_id,
-                    timeMin=start_date,
-                    maxResults=limit,
-                    singleEvents=True,
-                    orderBy="startTime",
-                )
-                .execute()
-            )
+            effective_limit = min(limit, self.max_results)
+            params: Dict[str, Any] = {
+                "calendarId": self.calendar_id,
+                "timeMin": start_date,
+                "maxResults": effective_limit,
+                "singleEvents": self.expand_recurring,
+            }
+            if self.expand_recurring:
+                params["orderBy"] = "startTime"
+            if end_date:
+                try:
+                    dt = datetime.datetime.fromisoformat(end_date)
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=datetime.timezone.utc)
+                    params["timeMax"] = dt.isoformat()
+                except ValueError:
+                    return json.dumps({"error": f"Invalid end_date format: {end_date}. Use ISO format."})
+            if page_token:
+                params["pageToken"] = page_token
+
+            events_result = service.events().list(**params).execute()
             events = events_result.get("items", [])
-            if not events:
-                return json.dumps({"message": "No upcoming events found."})
-            return json.dumps(events)
+
+            result: Dict[str, Any] = {"events": events}
+            if events_result.get("nextPageToken"):
+                result["nextPageToken"] = events_result["nextPageToken"]
+            if not events and not page_token:
+                result["message"] = "No upcoming events found."
+            return json.dumps(result)
         except HttpError as error:
             log_error(f"An error occurred: {error}")
             return json.dumps({"error": f"An error occurred: {error}"})
@@ -506,6 +542,8 @@ class GoogleCalendarTools(GoogleToolkit):
         """
         Find available time slots within a date range based on your calendar.
         Checks existing events against working hours to find free windows.
+        Dates, working hours and the returned slots are in your Google Calendar timezone, or UTC if that
+        timezone cannot be loaded; the result's "timezone" field names the one used.
 
         Args:
             start_date (str): Start date in ISO format (YYYY-MM-DD)
@@ -516,13 +554,6 @@ class GoogleCalendarTools(GoogleToolkit):
             str: JSON string containing available time slots or error message
         """
         try:
-            start_dt = datetime.datetime.fromisoformat(start_date)
-            end_dt = datetime.datetime.fromisoformat(end_date)
-            if start_dt.tzinfo is None:
-                start_dt = start_dt.replace(tzinfo=datetime.timezone.utc)
-            if end_dt.tzinfo is None:
-                end_dt = end_dt.replace(tzinfo=datetime.timezone.utc)
-
             working_hours_json = self._get_working_hours()
             working_hours_data = json.loads(working_hours_json)
 
@@ -540,7 +571,23 @@ class GoogleCalendarTools(GoogleToolkit):
                 locale = "en"
                 log_debug("Using default working hours: 9:00-17:00")
 
-            events_json = self.fetch_all_events(start_date=start_date, end_date=end_date)
+            user_tz: datetime.tzinfo
+            try:
+                user_tz = ZoneInfo(tz)
+            except (ZoneInfoNotFoundError, ValueError):
+                log_warning(f"Could not load timezone '{tz}' from calendar settings, using UTC")
+                user_tz, tz = datetime.timezone.utc, "UTC"
+
+            start_day = _to_local_date(start_date, user_tz)
+            end_day = _to_local_date(end_date, user_tz)
+            work_start = datetime.time(working_hours_start)
+            work_end = datetime.time(working_hours_end)
+
+            # A bare end date becomes 00:00 and timeMax is exclusive, so query the scanned window instead
+            events_json = self.fetch_all_events(
+                start_date=datetime.datetime.combine(start_day, work_start, tzinfo=user_tz).isoformat(),
+                end_date=datetime.datetime.combine(end_day, work_end, tzinfo=user_tz).isoformat(),
+            )
             events_data = json.loads(events_json)
 
             if isinstance(events_data, dict) and "error" in events_data:
@@ -563,33 +610,35 @@ class GoogleCalendarTools(GoogleToolkit):
                         log_debug(f"Skipping invalid event: {err}")
 
             available_slots = []
-            current = start_dt.replace(hour=working_hours_start, minute=0, second=0, microsecond=0)
-            end_search = end_dt.replace(hour=working_hours_end, minute=0, second=0, microsecond=0)
+            utc = datetime.timezone.utc
 
-            while current <= end_search:
-                if current.weekday() >= 5:
-                    current = (current + datetime.timedelta(days=1)).replace(
-                        hour=working_hours_start, minute=0, second=0, microsecond=0
-                    )
-                    continue
+            day = start_day
+            while day <= end_day:
+                if day.weekday() < 5:
+                    # Step in UTC so a DST change inside the window cannot stretch or shrink a slot
+                    current = datetime.datetime.combine(day, work_start, tzinfo=user_tz).astimezone(utc)
+                    day_end = datetime.datetime.combine(day, work_end, tzinfo=user_tz).astimezone(utc)
 
-                slot_end = current + datetime.timedelta(minutes=duration_minutes)
+                    while current < day_end:
+                        slot_end = current + datetime.timedelta(minutes=duration_minutes)
 
-                is_available = True
-                for busy_start, busy_end in busy_periods:
-                    if not (slot_end <= busy_start or current >= busy_end):
-                        is_available = False
-                        break
+                        is_available = True
+                        for busy_start, busy_end in busy_periods:
+                            if not (slot_end <= busy_start or current >= busy_end):
+                                is_available = False
+                                break
 
-                if is_available and slot_end.hour <= working_hours_end:
-                    available_slots.append({"start": current.isoformat(), "end": slot_end.isoformat()})
+                        if is_available and slot_end <= day_end:
+                            available_slots.append(
+                                {
+                                    "start": current.astimezone(user_tz).isoformat(),
+                                    "end": slot_end.astimezone(user_tz).isoformat(),
+                                }
+                            )
 
-                current += datetime.timedelta(minutes=30)
+                        current += datetime.timedelta(minutes=30)
 
-                if current.hour >= working_hours_end:
-                    current = (current + datetime.timedelta(days=1)).replace(
-                        hour=working_hours_start, minute=0, second=0, microsecond=0
-                    )
+                day += datetime.timedelta(days=1)
 
             result = {
                 "available_slots": available_slots,
@@ -653,15 +702,21 @@ class GoogleCalendarTools(GoogleToolkit):
             return json.dumps({"error": f"An error occurred: {error}"})
 
     @authenticate
-    def list_calendars(self) -> str:
+    def list_calendars(self, page_token: Optional[str] = None) -> str:
         """
         List all available Google Calendars for the authenticated user.
 
+        Args:
+            page_token (Optional[str]): Token from a previous response to fetch the next page.
+
         Returns:
-            str: JSON string containing available calendars with their IDs, names, and access roles
+            str: JSON string containing calendars and nextPageToken if more results exist.
         """
         try:
-            calendar_list = self.service.calendarList().list().execute()  # type: ignore
+            params: Dict[str, Any] = {"maxResults": min(self.max_results, 250)}
+            if page_token:
+                params["pageToken"] = page_token
+            calendar_list = self.service.calendarList().list(**params).execute()  # type: ignore
             calendars = calendar_list.get("items", [])
 
             all_calendars = []
@@ -677,12 +732,13 @@ class GoogleCalendarTools(GoogleToolkit):
                 all_calendars.append(calendar_info)
 
             log_debug(f"Found {len(all_calendars)} calendars for user")
-            return json.dumps(
-                {
-                    "calendars": all_calendars,
-                    "current_default": self.calendar_id,
-                }
-            )
+            result: Dict[str, Any] = {
+                "calendars": all_calendars,
+                "current_default": self.calendar_id,
+            }
+            if calendar_list.get("nextPageToken"):
+                result["nextPageToken"] = calendar_list["nextPageToken"]
+            return json.dumps(result)
 
         except HttpError as error:
             log_error(f"An error occurred while listing calendars: {error}")
@@ -808,6 +864,7 @@ class GoogleCalendarTools(GoogleToolkit):
         start_date: Optional[str] = None,
         end_date: Optional[str] = None,
         max_results: int = 10,
+        page_token: Optional[str] = None,
     ) -> str:
         """
         Search Google Calendar events by text across summary, description, location, and attendees.
@@ -818,20 +875,23 @@ class GoogleCalendarTools(GoogleToolkit):
             start_date (Optional[str]): Start of search window in ISO format
             end_date (Optional[str]): End of search window in ISO format
             max_results (int): Maximum number of events to return (default: 10)
+            page_token (Optional[str]): Token from a previous response to fetch the next page.
 
         Returns:
-            str: JSON string containing matching events or error message
+            str: JSON string containing events and nextPageToken if more results exist.
         """
         try:
             service = cast(Resource, self.service)
+            effective_max = min(max_results, self.max_results, 100)
 
             params: Dict[str, Any] = {
                 "calendarId": self.calendar_id,
                 "q": query,
-                "maxResults": min(max_results, 100),
-                "singleEvents": True,
-                "orderBy": "startTime",
+                "maxResults": effective_max,
+                "singleEvents": self.expand_recurring,
             }
+            if self.expand_recurring:
+                params["orderBy"] = "startTime"
 
             if start_date:
                 try:
@@ -851,14 +911,20 @@ class GoogleCalendarTools(GoogleToolkit):
                 except ValueError:
                     params["timeMax"] = end_date
 
+            if page_token:
+                params["pageToken"] = page_token
+
             events_result = service.events().list(**params).execute()
             events = events_result.get("items", [])
 
-            if not events:
-                return json.dumps({"message": f"No events found matching '{query}'."})
+            result: Dict[str, Any] = {"events": events}
+            if events_result.get("nextPageToken"):
+                result["nextPageToken"] = events_result["nextPageToken"]
+            if not events and not page_token:
+                result["message"] = f"No events found matching '{query}'."
 
             log_debug(f"Found {len(events)} events matching '{query}'")
-            return json.dumps(events)
+            return json.dumps(result)
         except HttpError as error:
             log_error(f"An error occurred while searching events: {error}")
             return json.dumps({"error": f"An error occurred: {error}"})

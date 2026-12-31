@@ -6,9 +6,10 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 pytest.importorskip("google.genai")
+from google.genai.types import HttpOptions, Part
 
 from agno.exceptions import ModelProviderError
-from agno.media import File
+from agno.media import File, Image, Video
 from agno.models.google.gemini import Gemini
 from agno.models.message import Message
 
@@ -40,6 +41,7 @@ def test_gemini_get_client_without_credentials_vertexai():
         _, kwargs = mock_client_cls.call_args
         assert "credentials" not in kwargs
         assert kwargs["vertexai"] is True
+        assert "api_version" not in kwargs["http_options"]
 
 
 def test_gemini_get_client_ai_studio_mode():
@@ -56,6 +58,50 @@ def test_gemini_get_client_ai_studio_mode():
         assert "credentials" not in kwargs
         assert "api_key" in kwargs
         assert kwargs.get("vertexai") is not True
+
+
+@pytest.mark.parametrize(
+    ("client_params", "expected_version"),
+    [
+        (None, "v1beta"),
+        ({"http_options": {"headers": {"custom-header": "value"}}}, "v1beta"),
+        ({"http_options": {"api_version": None}}, "v1beta"),
+        ({"http_options": HttpOptions(headers={"custom-header": "value"})}, "v1beta"),
+        ({"http_options": {"api_version": "v1"}}, "v1"),
+        ({"http_options": HttpOptions(api_version="v1")}, "v1"),
+    ],
+)
+def test_gemini_developer_api_version(client_params, expected_version):
+    model = Gemini(api_key="test-key", client_params=client_params)
+
+    with patch("agno.models.google.gemini.genai.Client") as mock_client_cls:
+        model.get_client()
+
+    options = mock_client_cls.call_args.kwargs["http_options"]
+    assert (options["api_version"] if isinstance(options, dict) else options.api_version) == expected_version
+
+
+def test_gemini_developer_api_respects_environment_version(monkeypatch):
+    monkeypatch.setenv("GOOGLE_GENAI_API_VERSION", "v1")
+    model = Gemini(api_key="test-key")
+
+    with patch("agno.models.google.gemini.genai.Client") as mock_client_cls:
+        model.get_client()
+
+    assert "api_version" not in mock_client_cls.call_args.kwargs["http_options"]
+
+
+def test_gemini_developer_version_does_not_change_shared_vertex_options():
+    options = {"headers": {"custom-header": "value"}}
+
+    with patch("agno.models.google.gemini.genai.Client") as mock_client_cls:
+        Gemini(api_key="test-key", client_params={"http_options": options}).get_client()
+        Gemini(
+            vertexai=True, project_id="test-project", location="test-location", client_params={"http_options": options}
+        ).get_client()
+
+    assert "api_version" not in options
+    assert "api_version" not in mock_client_cls.call_args.kwargs["http_options"]
 
 
 def test_gemini_formats_unexpected_error_message_with_type_when_message_empty():
@@ -269,6 +315,166 @@ class TestFormatMessagesEmptyParts:
         assert len(formatted) == 3
         roles = [msg.role for msg in formatted]
         assert roles == ["user", "model", "user"]
+
+    def test_trailing_model_turn_gets_user_turn(self):
+        """A request ending with a model turn gets a trailing user turn, because Gemini rejects it otherwise."""
+        model = self._make_model()
+        messages = [
+            Message(role="user", content="What is 12 * 8?"),
+            Message(role="assistant", content="<thinking>\n12 * 8 = 96\n</thinking>"),
+        ]
+        formatted, _ = model._format_messages(messages)
+        assert [msg.role for msg in formatted] == ["user", "model", "user"]
+        assert formatted[-1].parts[0].text == "continue"
+
+
+def _tool_call(call_id: str, name: str, arguments: str = "{}") -> dict:
+    return {"id": call_id, "type": "function", "function": {"name": name, "arguments": arguments}}
+
+
+def test_format_messages_keeps_user_text_out_of_function_response_turn():
+    """A user message after a tool result (e.g. stop_after_tool_call) must not be merged into it (#10455)."""
+    model = Gemini(api_key="test-key")
+    messages = [
+        Message(role="user", content="call mark with X"),
+        Message(role="assistant", tool_calls=[_tool_call("call-1", "mark", '{"emoji": "X"}')]),
+        Message(role="tool", content="marked X", tool_call_id="call-1", tool_name="mark"),
+        Message(role="user", content="say hello"),
+    ]
+
+    formatted, _ = model._format_messages(messages)
+
+    assert [content.role for content in formatted] == ["user", "model", "user", "user"]
+    function_response_turn = formatted[2]
+    assert len(function_response_turn.parts) == 1
+    assert function_response_turn.parts[0].function_response is not None
+    assert function_response_turn.parts[0].function_response.name == "mark"
+    assert len(formatted[3].parts) == 1
+    assert formatted[3].parts[0].text == "say hello"
+
+
+def test_format_messages_merges_parallel_function_responses():
+    model = Gemini(api_key="test-key")
+    messages = [
+        Message(role="user", content="weather in Paris and Rome"),
+        Message(
+            role="assistant",
+            tool_calls=[
+                _tool_call("call-1", "get_weather", '{"city": "Paris"}'),
+                _tool_call("call-2", "get_weather", '{"city": "Rome"}'),
+            ],
+        ),
+        Message(role="tool", content="sunny", tool_call_id="call-1", tool_name="get_weather"),
+        Message(role="tool", content="rainy", tool_call_id="call-2", tool_name="get_weather"),
+        Message(role="user", content="thanks"),
+    ]
+
+    formatted, _ = model._format_messages(messages)
+
+    assert [content.role for content in formatted] == ["user", "model", "user", "user"]
+    responses = [part.function_response for part in formatted[2].parts]
+    assert all(response is not None for response in responses)
+    assert [response.response for response in responses] == [{"result": "sunny"}, {"result": "rainy"}]
+    assert formatted[3].parts[0].text == "thanks"
+
+
+def test_format_messages_nests_tool_result_media_in_function_response():
+    model = Gemini(api_key="test-key")
+    messages = [
+        Message(
+            role="tool",
+            content="Document prepared",
+            tool_call_id="call-123",
+            tool_name="read_document_file",
+            images=[Image(content=b"image-bytes", mime_type="image/png")],
+            files=[File(content=b"pdf-bytes", mime_type="application/pdf")],
+        )
+    ]
+
+    formatted, _ = model._format_messages(messages)
+
+    assert len(formatted) == 1
+    assert formatted[0].role == "user"
+    assert len(formatted[0].parts) == 1
+
+    function_response = formatted[0].parts[0].function_response
+    assert function_response is not None
+    assert function_response.name == "read_document_file"
+    assert function_response.response == {"result": "Document prepared"}
+    assert function_response.parts is not None
+    assert [part.inline_data.mime_type for part in function_response.parts if part.inline_data] == [
+        "image/png",
+        "application/pdf",
+    ]
+
+
+def test_format_messages_keeps_unsupported_tool_result_media_as_sibling():
+    model = Gemini(api_key="test-key")
+    messages = [
+        Message(
+            role="tool",
+            content="Video prepared",
+            tool_call_id="call-123",
+            tool_name="render_video",
+            videos=[Video(content=b"video-bytes", mime_type="video/mp4")],
+        )
+    ]
+
+    formatted, _ = model._format_messages(messages)
+
+    assert len(formatted) == 1
+    assert len(formatted[0].parts) == 2
+    assert formatted[0].parts[0].function_response is not None
+    assert formatted[0].parts[0].function_response.parts is None
+    assert formatted[0].parts[1].inline_data is not None
+    assert formatted[0].parts[1].inline_data.mime_type == "video/mp4"
+
+
+def test_format_messages_keeps_tool_result_media_as_sibling_for_legacy_models():
+    model = Gemini(id="gemini-2.5-flash", api_key="test-key")
+    messages = [
+        Message(
+            role="tool",
+            content="Document prepared",
+            tool_call_id="call-123",
+            tool_name="read_document_file",
+            files=[File(content=b"pdf-bytes", mime_type="application/pdf")],
+        )
+    ]
+
+    formatted, _ = model._format_messages(messages)
+
+    assert len(formatted) == 1
+    assert len(formatted[0].parts) == 2
+    assert formatted[0].parts[0].function_response is not None
+    assert formatted[0].parts[0].function_response.parts is None
+    assert formatted[0].parts[1].inline_data is not None
+    assert formatted[0].parts[1].inline_data.mime_type == "application/pdf"
+
+
+def test_format_messages_nests_only_supported_vertex_tool_result_media():
+    model = Gemini(id="gemini-3.5-flash", vertexai=True)
+    messages = [
+        Message(
+            role="tool",
+            content="Media prepared",
+            tool_call_id="call-123",
+            tool_name="render_media",
+            videos=[Video(url="gs://bucket/video.mp4", mime_type="video/mp4")],
+            files=[File(url="gs://bucket/document.pdf", mime_type="application/pdf")],
+        )
+    ]
+
+    formatted, _ = model._format_messages(messages)
+
+    assert len(formatted) == 1
+    assert len(formatted[0].parts) == 2
+    function_response = formatted[0].parts[0].function_response
+    assert function_response is not None
+    assert function_response.parts is not None
+    assert [part.file_data.mime_type for part in function_response.parts if part.file_data] == ["application/pdf"]
+    assert formatted[0].parts[1].file_data is not None
+    assert formatted[0].parts[1].file_data.mime_type == "video/mp4"
 
 
 class TestGeminiTimeout:
@@ -778,3 +984,155 @@ class TestFileSearchToolWiring:
             return  # No tools at all, which is the expected case
         file_search_tools = [t for t in config.tools if getattr(t, "file_search", None) is not None]
         assert len(file_search_tools) == 0
+
+
+def test_generation_config_dict_reaches_request_and_is_not_modified():
+    generation_config = {"temperature": 0.1, "top_k": 5, "max_output_tokens": 256, "seed": 7}
+    model = Gemini(api_key="test-key", generation_config=generation_config)
+
+    config = model.get_request_params()["config"]
+
+    assert config.temperature == 0.1
+    assert config.top_k == 5
+    assert config.max_output_tokens == 256
+    assert config.seed == 7
+    assert generation_config == {"temperature": 0.1, "top_k": 5, "max_output_tokens": 256, "seed": 7}
+
+
+def test_generation_config_object_reaches_request():
+    from google.genai.types import GenerateContentConfig
+
+    model = Gemini(api_key="test-key", generation_config=GenerateContentConfig(temperature=0.3, top_p=0.8))
+
+    config = model.get_request_params()["config"]
+
+    assert config.temperature == 0.3
+    assert config.top_p == 0.8
+
+
+def test_generative_model_kwargs_reach_request():
+    model = Gemini(api_key="test-key", generative_model_kwargs={"temperature": 0.2, "stop_sequences": ["END"]})
+
+    config = model.get_request_params()["config"]
+
+    assert config.temperature == 0.2
+    assert config.stop_sequences == ["END"]
+
+
+def test_explicit_field_still_overrides_generation_config():
+    model = Gemini(api_key="test-key", temperature=0.9, generation_config={"temperature": 0.1, "top_k": 5})
+
+    config = model.get_request_params()["config"]
+
+    assert config.temperature == 0.9
+    assert config.top_k == 5
+
+
+def test_gemini_api_error_message_skips_an_aiohttp_text_method():
+    """The async client's error carries an aiohttp response, whose ``text`` is a coroutine method."""
+
+    class Response:
+        async def text(self):
+            return "unused"
+
+    error = RuntimeError("503 UNAVAILABLE. The model is overloaded.")
+    error.response = Response()  # type: ignore[attr-defined]
+
+    assert Gemini._format_api_error(error) == "503 UNAVAILABLE. The model is overloaded."
+
+
+def test_gemini_api_error_message_uses_a_response_body():
+    error = RuntimeError("400 INVALID_ARGUMENT")
+    error.response = MagicMock(text='{"error": {"message": "Unknown field"}}')  # type: ignore[attr-defined]
+
+    assert Gemini._format_api_error(error) == '{"error": {"message": "Unknown field"}}'
+
+
+def _client_recording_requests():
+    from unittest.mock import AsyncMock
+
+    from google.genai.types import Candidate, Content, GenerateContentResponse
+
+    response = GenerateContentResponse(
+        candidates=[Candidate(content=Content(role="model", parts=[Part.from_text(text="ok")]))]
+    )
+
+    async def stream():
+        yield response
+
+    client = MagicMock()
+    client.models.generate_content.return_value = response
+    client.models.generate_content_stream.return_value = iter([response])
+    client.aio.models.generate_content = AsyncMock(return_value=response)
+    client.aio.models.generate_content_stream = AsyncMock(return_value=stream())
+    return client
+
+
+@pytest.mark.parametrize("mode", ["sync", "async", "sync_stream", "async_stream"])
+async def test_every_system_message_reaches_the_request(mode):
+    model = Gemini(api_key="test-key")
+    client = _client_recording_requests()
+    messages = [
+        Message(role="system", content="Reply in one word."),
+        Message(role="developer", content="Use British spelling."),
+        Message(role="system", content="History system"),
+        Message(role="user", content="Hello"),
+    ]
+
+    with patch.object(model, "get_client", return_value=client):
+        assistant = Message(role="assistant")
+        if mode == "sync":
+            model.invoke(messages, assistant)
+            request = client.models.generate_content
+        elif mode == "async":
+            await model.ainvoke(messages, assistant)
+            request = client.aio.models.generate_content
+        elif mode == "sync_stream":
+            list(model.invoke_stream(messages, assistant))
+            request = client.models.generate_content_stream
+        else:
+            [chunk async for chunk in model.ainvoke_stream(messages, assistant)]
+            request = client.aio.models.generate_content_stream
+
+    config = request.call_args.kwargs["config"]
+    assert config.system_instruction == "Reply in one word.\n\nUse British spelling.\n\nHistory system"
+    assert [content.role for content in request.call_args.kwargs["contents"]] == ["user"]
+
+
+def test_system_message_without_content_is_left_out():
+    model = Gemini(api_key="test-key")
+    messages = [
+        Message(role="system", content="Be helpful"),
+        Message(role="system", content=None),
+        Message(role="user", content="Hello"),
+    ]
+
+    _, system_message = model._format_messages(messages)
+
+    assert system_message == "Be helpful"
+
+
+def test_list_content_of_a_system_message_keeps_every_part():
+    model = Gemini(api_key="test-key")
+    part = Part.from_text(text="Always answer in French.")
+
+    for content, expected in (
+        ([{"type": "text", "text": "Be helpful."}, {"text": "Be brief."}], "Be helpful.\n\nBe brief."),
+        (["Be helpful.", "Be brief."], "Be helpful.\n\nBe brief."),
+        ([part], [part]),
+    ):
+        _, system_message = model._format_messages([Message(role="system", content=content)])
+        assert system_message == expected
+
+    _, system_message = model._format_messages(
+        [
+            Message(role="system", content="Reply in one word."),
+            Message(role="developer", content=[{"text": "Be helpful."}, part]),
+            Message(role="system", content="History system"),
+        ]
+    )
+    assert system_message == ["Reply in one word.", "Be helpful.", part, "History system"]
+
+    # The request config accepts text and parts side by side
+    config = model.get_request_params(system_message)["config"]
+    assert len(config.system_instruction) == 4

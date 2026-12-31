@@ -1,6 +1,6 @@
 # Test Log: postgres
 
-> Tests not yet run. Run each file and update this log.
+> Pending examples have not been run.
 
 ### postgres_for_agent.py
 
@@ -26,3 +26,15 @@
 
 ---
 
+
+### shared_engine.py
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/06_storage/postgres/shared_engine.py` with a
+local `postgres://` URL and a query parameter.
+
+**Result:** The filesystem and PostgreSQL adapter shared one engine without
+opening a database connection.
+
+---
