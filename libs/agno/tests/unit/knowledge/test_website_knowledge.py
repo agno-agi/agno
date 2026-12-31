@@ -171,8 +171,12 @@ def test_beyond_selective_budget_and_long_page(serve):
 )
 def test_invalid_page_never_published(serve, body):
     source, _ = serve({"/llms.txt": "- [A](/a.md)", "/a.md": body})
+    page = source.discover()["/a.md.md"]
+    with pytest.raises(PageMoved if "<form" in body else SyncFailed):
+        source.fetch_page(page, 2000)
+    source.published[page.path] = page
     with pytest.raises(SyncFailed):
-        source.fetch_page(source.discover()["/a.md.md"], 2000)
+        source.fetch_page(page, 2000)
 
 
 def test_limits_and_unsafe_redirect(serve, monkeypatch):
@@ -182,6 +186,9 @@ def test_limits_and_unsafe_redirect(serve, monkeypatch):
     )
     pages = source.discover()
     assert not source.complete and len(pages) == 2
+    with pytest.raises(PageMoved):
+        source.fetch_page(pages["/a.md.md"], 2000)
+    source.published = pages
     with pytest.raises(public_fetch.PublicRedirectError):
         source.fetch_page(pages["/a.md.md"], 2000)
 
@@ -398,7 +405,8 @@ def test_section_landing_keeps_exact_fallback_and_verifies_before_pruning(serve,
     source, seen = serve(routes, ROOT + "/guide")
     source.published = published
     assert "/index.md" not in source.discover()
-    assert not source.complete and (landing, False) in seen
+    assert source.complete and (landing, False) in seen
+    assert source.retained_paths == {"/index.md"}
 
 
 @pytest.mark.parametrize("available", ["/llms.mdx/teams/overview", "/teams/overview.md", "/teams/overview"])
@@ -456,7 +464,7 @@ def test_generic_content_type_only_for_textual_markdown(serve, name, raw, accept
     if accepted:
         assert source.fetch_page(page, 1000)[1] == raw.decode()
     else:
-        with pytest.raises(SyncFailed):
+        with pytest.raises(SyncFailed if name.endswith(".md") else PageMoved):
             source.fetch_page(page, 1000)
 
 
@@ -480,17 +488,17 @@ def transport(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "status,target,complete",
+    "status,target,replaced",
     [
         (301, "/plans", True),
         (308, "/plans", True),
         (302, "/plans", False),
         (301, "/login", False),
-        (301, "/", True),
+        (301, "/", False),
         (301, "https://external.example/plans", False),
     ],
 )
-def test_omitted_page_must_permanently_redirect_to_a_known_replacement(transport, status, target, complete):
+def test_omitted_page_must_permanently_redirect_to_a_known_replacement(transport, status, target, replaced):
     routes, seen = transport
     routes["/llms.txt"] = (200, "text/plain", "- [Pricing](/pricing)")
     previous = WebsitePageSource(ROOT + "/", ROOT, WorkBudget(5)).discover()
@@ -499,8 +507,9 @@ def test_omitted_page_must_permanently_redirect_to_a_known_replacement(transport
     source = WebsitePageSource(ROOT + "/", ROOT, WorkBudget(5))
     source.published = previous
     assert "/plans.md" in source.discover()
-    assert source.complete is complete and "/pricing" in seen
-    assert source.retained_paths == ({"/pricing.md"} if target == "/" else set())
+    assert source.complete and "/pricing" in seen
+    assert source.retained_paths == (set() if replaced else {"/pricing.md"})
+    assert source.replacement_paths == ({"/plans.md"} if replaced else set())
     assert "/plans" not in seen and "/login" not in seen
 
 
@@ -640,6 +649,9 @@ def test_only_permanent_redirects_to_known_fallbacks_are_accepted(transport, sta
     source = WebsitePageSource(ROOT + "/", ROOT, WorkBudget(5))
     page = source.discover()["/guide.md"]
     if status == 302 or target == "/login":
+        with pytest.raises(PageMoved):
+            source.fetch_page(page, 2000)
+        source.published[page.path] = page
         with pytest.raises(public_fetch.PublicRedirectError):
             source.fetch_page(page, 2000)
         assert target not in seen
@@ -656,3 +668,11 @@ def test_fumadocs_redirect_to_derived_markdown(transport):
     source = WebsitePageSource(ROOT + "/", ROOT, WorkBudget(5))
     page, _ = source.fetch_page(source.discover()["/team.md"], 2000)
     assert page.url == page.citation_url == ROOT + "/team.md"
+
+
+@pytest.mark.parametrize("status", [429, 503])
+def test_new_page_server_failures_are_not_skipped(serve, monkeypatch, status):
+    monkeypatch.setattr(site.PageSource, "fetch_attempts", 1)
+    source, _ = serve({"/llms.txt": "- [Guide](/guide)", "/guide": status})
+    with pytest.raises(httpx.HTTPStatusError):
+        source.fetch_page(source.discover()["/guide.md"], 2000)

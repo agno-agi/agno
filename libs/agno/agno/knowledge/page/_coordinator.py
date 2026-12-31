@@ -1658,12 +1658,8 @@ class PageCoordinator:
                                 )
                             )
                         except PageMoved as moved:
-                            # An alias of another page or an off-site link: not a page of this
-                            # source, so it is skipped rather than failed and never stored.
                             skipped_paths.append(page.path)
-                            log_info(
-                                f"Page skipped: {page.path} redirects to {moved.target} (not a page of this source)"
-                            )
+                            log_info(f"Page skipped: {page.path} ({moved.target})")
                         except Exception as exc:
                             log_warning(f"Page sync failed for {page.path} ({_failure(exc)})")
                             if conn.invalidated or conn.closed or self._pending_publication is not None:

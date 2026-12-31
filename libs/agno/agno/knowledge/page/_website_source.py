@@ -89,7 +89,11 @@ class WebsitePageSource(PageSource):
             self._incomplete(issue)
         pages: dict[str, SourcePage] = {}
         self.exports: dict[str, str] = {}
-        # A missing index can leave only one URL of a previously discovered pair.
+        # An HTML-only site can later start advertising Markdown instead.
+        self._historical_citations: set[str] = set()
+        by_rendered = {
+            canonical_page_url(page.rendered_url): page for page in self.published.values() if page.rendered_url
+        }
         paired = {
             url: page
             for page in self.published.values()
@@ -104,9 +108,12 @@ class WebsitePageSource(PageSource):
                 rendered = self._target(candidate.fallback_url) if candidate.fallback_url else None
                 if not markdown:
                     rendered = source
-                previous = paired.get(source)
-                if previous and not rendered:
-                    path, rendered = previous.path, previous.rendered_url
+                elif not rendered:
+                    previous = paired.get(source) or by_rendered.get(site._rendered_url(source))
+                    if previous:
+                        path, rendered = previous.path, previous.rendered_url
+                        if rendered:
+                            self._historical_citations.add(rendered)
                 primary = markdown[0] if markdown else source
                 if path in pages:
                     raise ValueError("Ambiguous page path")
@@ -136,7 +143,7 @@ class WebsitePageSource(PageSource):
             for page in pages.values()
             if page.path not in self.exports
             for url in (*page.markdown_urls, page.rendered_url)
-            if url
+            if url and url not in self._historical_citations
         }
         # The root is probed by default. A catch-all redirect there is not evidence of a move.
         self._destinations.pop(canonical_page_url(self.base), None)
@@ -215,29 +222,37 @@ class WebsitePageSource(PageSource):
 
     def _fetch_individual(self, page: SourcePage, max_bytes: int) -> tuple[SourcePage, str]:
         targets = self._targets(page)
+        # Skipping a published page would let the coordinator delete its last good copy.
+        optional = page.path not in self.published and page.path != "/index.md" and page.url != self.url
         moved_to = None
         for index, target in enumerate(targets):
             expect_markdown = target in page.markdown_urls
             try:
                 final, raw, mime = self._download(target, markdown=expect_markdown or index == 0, max_bytes=max_bytes)
             except site.PublicRedirectError as exc:
-                if not exc.permanent or not exc.target:
-                    raise
-                destination = canonical_page_url(exc.target)
-                if any(canonical_page_url(url) == destination for url in targets[index + 1 :]):
-                    continue
-                if self._destinations.get(destination) in (None, page.path):
-                    raise
-                # A Markdown export can move while the rendered page remains live.
-                moved_to = destination
-                continue
+                if exc.permanent and exc.target:
+                    destination = canonical_page_url(exc.target)
+                    if any(canonical_page_url(url) == destination for url in targets[index + 1 :]):
+                        continue
+                    if self._destinations.get(destination) not in (None, page.path):
+                        # A Markdown export can move while the rendered page remains live.
+                        moved_to = destination
+                        continue
+                if optional:
+                    raise PageMoved(exc.target or "another page") from exc
+                raise
             except httpx.HTTPStatusError as exc:
+                if exc.response.status_code == 403 and expect_markdown and page.rendered_url:
+                    continue
                 if exc.response.status_code not in (404, 410) or (target == targets[-1] and not moved_to):
                     raise
                 continue
             text = raw.decode()
             # A missing Markdown export can return an HTML shell with status 200.
             if expect_markdown and (mime in ("text/html", "application/xhtml+xml") or site._looks_like_html(text)):
+                if optional and target == targets[-1] and "<form" in text.lower():
+                    if site._markdown_has_sign_in_form(text):
+                        raise PageMoved("sign-in required")
                 continue
             break
         else:
@@ -252,8 +267,6 @@ class WebsitePageSource(PageSource):
             and canonical_page_url(final) in self._destinations
         ):
             raise PageMoved(final)
-        if page.markdown_urls and not page.rendered_url:
-            page = replace(page, citation_url=self._citation(final))
         if "\x00" in text:
             raise SyncFailed()
         title = None
@@ -261,13 +274,19 @@ class WebsitePageSource(PageSource):
             mime in ("", "application/octet-stream") and final.endswith(".md")
         )
         if mime and not markdown and mime not in ("text/html", "application/xhtml+xml"):
+            if optional:
+                raise PageMoved("unsupported content type")
             raise SyncFailed()
         if markdown and not site._looks_like_html(text):
             if "<form" in text.lower() and site._markdown_has_sign_in_form(text):
+                if optional:
+                    raise PageMoved("sign-in required")
                 raise SyncFailed()
         else:
             result = site._html(Candidate(page.url), text)
             if not result.ok:
+                if optional and result.error:
+                    raise PageMoved(result.error)
                 raise SyncFailed()
             title, text = result.title, result.content or ""
         first = text.lstrip().partition("\n")[0]
@@ -275,13 +294,35 @@ class WebsitePageSource(PageSource):
             title = clean_heading(first[2:], page_title=True)
         if not text.strip():
             raise SyncFailed()
-        return replace(page, url=final, title=(title or page.title or to_site_path(page.path))[:256]), text
+        title = (title or page.title or to_site_path(page.path))[:256]
+        return replace(page, url=final, title=title, citation_url=self._page_citation(page, final)), text
+
+    def _page_citation(self, page: SourcePage, final: str) -> str:
+        rendered = page.rendered_url
+        if not rendered:
+            return self._citation(final)
+        # A missing sitemap alone does not prove the previous citation is dead.
+        if rendered in self._historical_citations and final in page.markdown_urls:
+            try:
+                self._download(rendered)
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code in (404, 410):
+                    return self._citation(final)
+            except (httpx.HTTPError, site.PublicFetchError, asyncio.TimeoutError, TimeoutError):
+                pass
+        return page.citation_url
 
     def _verify_removals(self, pages: dict[str, SourcePage]) -> None:
-        """Check all omitted pages before allowing the coordinator to prune any of them."""
-        sources = {url for page in pages.values() if page.path not in self.exports for url in self._targets(page)}
+        """Retain an uncertain omission without blocking independently confirmed removals."""
+        sources = {
+            url: page.path for page in pages.values() if page.path not in self.exports for url in self._targets(page)
+        }
         for path, previous in self.published.items():
-            if path in pages or path in self.retained_paths or previous.url in sources:
+            if path in pages or path in self.retained_paths:
+                continue
+            if previous.url in sources:
+                # A standalone Markdown page can acquire a rendered path. Require publication there first.
+                self.replacement_paths.add(sources[previous.url])
                 continue
             targets = dict.fromkeys((*self._targets(previous), previous.url))
             targets.pop(self.base + "/llms-full.txt", None)
@@ -295,14 +336,11 @@ class WebsitePageSource(PageSource):
                     # Pruning only runs after the replacement itself has been published.
                     if exc.permanent and exc.target:
                         destination = canonical_page_url(exc.target)
-                        if destination in (self._origin, canonical_page_url(self.base)):
-                            self.retained_paths.add(path)
-                            break
                         replacement = self._destinations.get(destination)
                         if replacement and replacement != path:
                             self.replacement_paths.add(replacement)
                             continue
-                except Exception:
+                except (httpx.HTTPError, site.PublicFetchError, asyncio.TimeoutError, TimeoutError):
                     pass
-                self._incomplete(f"Could not confirm removal of {path}")
-                return
+                self.retained_paths.add(path)
+                break

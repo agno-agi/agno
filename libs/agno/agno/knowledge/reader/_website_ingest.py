@@ -325,6 +325,12 @@ async def _discover(
                 if optional:
                     unavailable.add(requested)
                     continue
+            if managed and requested in navigation and requested != url:
+                # Keep the original for publication checks. Only crawl validated permanent destinations.
+                if exc.permanent and exc.target:
+                    current = requested
+                    add(exc.target)
+                continue
             # The same redirect often applies to every index on the host.
             if str(exc) not in report.warnings:
                 report.warnings.append(str(exc))
