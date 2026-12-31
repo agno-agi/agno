@@ -418,7 +418,7 @@ class RedisDb(VectorDb):
             log_error(f"Error checking if content hash exists: {str(e)}")
             return False
 
-    def _parse_redis_hash(self, doc: Document, user_id: Optional[str] = None):
+    def _parse_redis_hash(self, doc: Document, user_id: Optional[str] = None, filters: Optional[Dict[str, Any]] = None):
         """
         Create object serializable into Redis HASH structure
         """
@@ -437,8 +437,8 @@ class RedisDb(VectorDb):
         if hasattr(doc, "content_id") and doc.content_id:
             doc_dict["content_id"] = doc.content_id
 
-        if "meta_data" in doc_dict:
-            meta_data = doc_dict.pop("meta_data", {})
+        meta_data = {**(doc_dict.pop("meta_data", None) or {}), **(filters or {})}
+        if meta_data:
             # Drop keys the adapter owns so caller meta_data can't overwrite the id,
             # embedding or owner and thereby escape its per-user key.
             reserved = {k: v for k, v in meta_data.items() if k in RESERVED_HASH_FIELDS}
@@ -471,7 +471,7 @@ class RedisDb(VectorDb):
             # Store content hash for tracking
             parsed_documents = []
             for doc in documents:
-                parsed_doc = self._parse_redis_hash(doc, user_id=user_id)
+                parsed_doc = self._parse_redis_hash(doc, user_id=user_id, filters=filters)
                 parsed_doc["content_hash"] = content_hash
                 parsed_documents.append(parsed_doc)
 
@@ -498,7 +498,7 @@ class RedisDb(VectorDb):
             async_index = await self._get_async_index()
             parsed_documents = []
             for doc in documents:
-                parsed_doc = self._parse_redis_hash(doc, user_id=user_id)
+                parsed_doc = self._parse_redis_hash(doc, user_id=user_id, filters=filters)
                 parsed_doc["content_hash"] = content_hash
                 parsed_documents.append(parsed_doc)
             await async_index.load(parsed_documents, id_field="id")

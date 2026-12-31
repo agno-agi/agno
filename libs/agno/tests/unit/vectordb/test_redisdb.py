@@ -350,3 +350,14 @@ def test_update_metadata_skips_write_when_only_reserved_fields_given(redis_db):
     db.update_metadata("content-xyz", {"user_id": "bob"})
 
     assert not redis_client.hset.called
+
+
+def test_insert_stores_filters_as_metadata(redis_db):
+    doc = Document(content="Doc A", meta_data={"source": "web"})
+    db, index = redis_db
+    db.insert("hash", [doc], filters={"team": "a"})
+
+    stored = index.load.call_args.args[0][0]
+    assert stored["source"] == "web"
+    assert stored["team"] == "a"
+    assert doc.meta_data == {"source": "web"}

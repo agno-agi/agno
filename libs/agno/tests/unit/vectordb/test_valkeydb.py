@@ -334,3 +334,18 @@ def test_scoped_doc_id_folds_the_owner_behind_a_digest(valkey_db):
     assert db._scoped_doc_id("doc-1", "alice") != db._scoped_doc_id("doc-1", "bob")
     # Joined raw, ("doc_1", "alice") and ("doc", "1_alice") would collide on one key
     assert db._scoped_doc_id("doc_1", "alice") != db._scoped_doc_id("doc", "1_alice")
+
+
+def test_parse_hash_stores_filters_as_metadata(import_valkeydb):
+    ValkeyDb, _ = import_valkeydb
+    embedder = MagicMock()
+    embedder.dimensions = 3
+    db = ValkeyDb(index_name="test", embedder=embedder)
+    doc = Document(content="Doc A", meta_data={"source": "web"}, embedding=[0.1, 0.2, 0.3])
+
+    parsed = db._parse_hash(doc, filters={"team": "a", "user_id": "other"})
+
+    assert parsed["source"] == "web"
+    assert parsed["team"] == "a"
+    assert parsed["user_id"] != "other"
+    assert doc.meta_data == {"source": "web"}
