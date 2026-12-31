@@ -4696,3 +4696,23 @@ async def test_exact_paths_never_prune_or_overwrite_full_sync_status(corpus):
     assert report.changed == 1 and report.indexed == report.deleted == 0
     assert {p.path for p in knowledge.list_pages().pages} == {"/agent.md", "/other.md"}
     assert knowledge.get_status().last_sync["indexed"] == 2
+
+
+def test_managed_status_follows_namespace_across_name_changes(corpus):
+    knowledge, _, _ = corpus
+    knowledge.sync_pages(url="https://docs.example.com/llms.txt")
+    reopened = Knowledge(
+        name="Renamed", db=knowledge.db, page_store=knowledge.page_store, vector_db=knowledge.vector_db
+    )
+    reopened.setup()
+    assert len(reopened.list_pages().pages) == 1
+    assert reopened.get_status().content_count == 1
+
+    other = Knowledge(
+        name=knowledge.name,
+        db=knowledge.db,
+        page_store=FileSystem(knowledge.db, namespace="other-" + uuid4().hex[:8]),
+        vector_db=knowledge.vector_db,
+    )
+    other.setup()
+    assert other.get_status().content_count == 0

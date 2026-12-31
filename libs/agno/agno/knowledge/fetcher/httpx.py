@@ -55,6 +55,10 @@ def _pdf_page_text(url: str, raw: bytes) -> FetchedPage:
     return FetchedPage(url=url, content=text, extractor="httpx")
 
 
+def _is_html(content_type: str, body: str) -> bool:
+    return content_type == "text/html" or body.lstrip()[:15].lower().startswith(("<!doctype", "<html"))
+
+
 def _page_from_response(url: str, response: httpx.Response) -> FetchedPage:
     content_type = response.headers.get("content-type", "").split(";")[0].strip().lower()
     if content_type == "application/pdf" or response.content[:5] == b"%PDF-":
@@ -65,7 +69,7 @@ def _page_from_response(url: str, response: httpx.Response) -> FetchedPage:
         body = response.text
         if content_type in _TEXT_CONTENT_TYPES:
             page = FetchedPage(url=url, content=body, extractor="httpx")
-        elif content_type == "text/html" or body.lstrip()[:15].lower().startswith(("<!doctype", "<html")):
+        elif _is_html(content_type, body):
             page = FetchedPage(
                 url=url, content=extract_page_text(body), title=extract_page_title(body), extractor="httpx"
             )

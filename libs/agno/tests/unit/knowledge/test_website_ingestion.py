@@ -734,6 +734,8 @@ def test_failed_custom_fetch_keeps_provider_requirement(kb, site):
     url = SITE + "/teams/overview.md"
     fetcher = SimpleNamespace(afetch_many=AsyncMock(side_effect=TimeoutError))
     assert url in kb.ingest(url=url, max_pages=1, page_fetcher=fetcher).failed
+    assert "page_fetcher" in kb.ingest(url=url, max_pages=1).failed[url]
+    assert "page_fetcher" in kb.refresh().failed[url]
     row = kb.get_content()[0][0]
     app = FastAPI()
     app.include_router(get_knowledge_router([kb]))
@@ -1045,3 +1047,65 @@ def test_refresh_preserves_other_provider_batches_on_timeout(kb, site):
     assert report.skipped
     assert set(report.skipped) | set(report.failed) == set(urls)
     assert kb.get_status().failed_count == len(report.failed)
+
+
+@pytest.mark.asyncio
+async def test_concurrent_gcs_json_inserts_keep_all_catalog_rows(vector_db):
+    import time
+
+    pytest.importorskip("google.cloud.storage")
+    from agno.db.gcs_json import GcsJsonDb
+
+    with patch("agno.db.gcs_json.gcs_json_db.gcs.Client"):
+        db = GcsJsonDb(bucket_name="test")
+    blob = db.bucket.blob.return_value
+    blob.download_as_bytes.return_value = b"[]"
+
+    def upload(data, **kwargs):
+        time.sleep(0.005)  # Let other inserts run during the simulated network write.
+        blob.download_as_bytes.return_value = data.encode()
+
+    blob.upload_from_string.side_effect = upload
+    kb = Knowledge(db=db, vector_db=vector_db)
+    names = {f"doc-{i}" for i in range(10)}
+    await asyncio.gather(*(kb.ainsert(name=name, text_content=name) for name in names))
+    rows, _ = await kb.aget_content()
+    assert {row.name for row in rows} == names
+
+
+def test_collection_pages_follow_current_fetcher(kb, site):
+    from agno.knowledge.fetcher.base import FetchedPage
+    from agno.knowledge.fetcher.httpx import HttpxPageFetcher
+
+    url = SITE + "/teams/overview.md"
+    kb.fetcher = HttpxPageFetcher()
+    assert kb.ingest(urls=[url]).indexed == [url]
+    kb.fetcher = SimpleNamespace(afetch_many=AsyncMock(return_value=[FetchedPage(url, "Rendered", extractor="custom")]))
+    assert kb.refresh().updated == [url]
+    kb.fetcher = None
+    assert kb.refresh().updated == [url]
+    assert kb.get_status().content_count == 1
+
+
+def test_http_refresh_rejects_json_error_response(kb, site, vector_db):
+    from agno.knowledge.fetcher.httpx import HttpxPageFetcher
+
+    url = SITE + "/guide"
+    site[url] = "<main>Useful instructions</main>"
+    kb.fetcher = HttpxPageFetcher()
+    assert kb.ingest(urls=[url]).indexed == [url]
+    error = url, b'{"error":"temporarily unavailable"}', "application/json; charset=utf-8"
+    with patch("agno.knowledge.reader.utils.public_fetch._fetch", return_value=error):
+        assert "not-html" in kb.refresh().failed[url]
+    assert len(vector_db.writes) == 1
+    assert kb.refresh().skipped == [url]
+
+
+def test_explicit_rendered_url_recovers_a_missing_markdown_export(kb, site):
+    url = SITE + "/teams/overview"
+    assert url in kb.ingest(url=SITE, instructions="teams", max_pages=2).indexed
+    del site[url + ".md"]
+    site[url] = "<main>Rendered revision</main>"
+    assert url in kb.ingest(url=url, max_pages=1).failed
+    assert kb.ingest(urls=[url], max_pages=1).updated == [url]
+    assert url in kb.refresh().skipped

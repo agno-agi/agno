@@ -1,6 +1,7 @@
 import json
 import time
 from datetime import date, datetime, timedelta, timezone
+from threading import Lock
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Literal, Optional, Sequence, Set, Tuple, Union
 from uuid import uuid4
@@ -135,6 +136,9 @@ class GcsJsonDb(BaseDb):
             spans_table=spans_table,
         )
 
+        # Concurrent catalog writers replace the same blob. Serialize the
+        # entire read-modify-write operation without blocking the event loop.
+        self._knowledge_lock = Lock()
         self.bucket_name = bucket_name
         self.prefix = prefix or "agno/"
         if self.prefix and not self.prefix.endswith("/"):
@@ -2075,13 +2079,14 @@ class GcsJsonDb(BaseDb):
             user_id (Optional[str]): The ID of the user. If provided, only rows owned by that user are deleted.
         """
         try:
-            knowledge_items = self._read_json_file(self.knowledge_table_name)
-            knowledge_items = [
-                item
-                for item in knowledge_items
-                if not (item.get("id") == id and (user_id is None or item.get("user_id") == user_id))
-            ]
-            self._write_json_file(self.knowledge_table_name, knowledge_items)
+            with self._knowledge_lock:
+                knowledge_items = self._read_json_file(self.knowledge_table_name)
+                knowledge_items = [
+                    item
+                    for item in knowledge_items
+                    if not (item.get("id") == id and (user_id is None or item.get("user_id") == user_id))
+                ]
+                self._write_json_file(self.knowledge_table_name, knowledge_items)
         except Exception as e:
             log_warning(f"Error deleting knowledge content: {str(e)}")
             raise e
@@ -2159,25 +2164,26 @@ class GcsJsonDb(BaseDb):
     def upsert_knowledge_content(self, knowledge_row: KnowledgeRow):
         """Upsert knowledge content in the GCS JSON file."""
         try:
-            knowledge_items = self._read_json_file(self.knowledge_table_name, create_table_if_not_found=True)
-            knowledge_dict = knowledge_row.model_dump()
+            with self._knowledge_lock:
+                knowledge_items = self._read_json_file(self.knowledge_table_name, create_table_if_not_found=True)
+                knowledge_dict = knowledge_row.model_dump()
 
-            # Find existing item to update
-            item_updated = False
-            for i, existing_item in enumerate(knowledge_items):
-                if existing_item.get("id") == knowledge_row.id:
-                    # A scoped write must not overwrite an item it does not own
-                    if knowledge_row.user_id is not None and existing_item.get("user_id") != knowledge_row.user_id:
-                        raise ValueError(f"Knowledge content {knowledge_row.id} not found")
-                    knowledge_items[i] = knowledge_dict
-                    item_updated = True
-                    break
+                # Find existing item to update
+                item_updated = False
+                for i, existing_item in enumerate(knowledge_items):
+                    if existing_item.get("id") == knowledge_row.id:
+                        # A scoped write must not overwrite an item it does not own
+                        if knowledge_row.user_id is not None and existing_item.get("user_id") != knowledge_row.user_id:
+                            raise ValueError(f"Knowledge content {knowledge_row.id} not found")
+                        knowledge_items[i] = knowledge_dict
+                        item_updated = True
+                        break
 
-            if not item_updated:
-                knowledge_items.append(knowledge_dict)
+                if not item_updated:
+                    knowledge_items.append(knowledge_dict)
 
-            self._write_json_file(self.knowledge_table_name, knowledge_items)
-            return knowledge_row
+                self._write_json_file(self.knowledge_table_name, knowledge_items)
+                return knowledge_row
 
         except Exception as e:
             log_warning(f"Error upserting knowledge row: {str(e)}")

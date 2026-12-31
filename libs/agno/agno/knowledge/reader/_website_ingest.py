@@ -442,12 +442,15 @@ async def _fetch(page: Candidate, *, use_httpx: bool = False) -> FetchedPage:
         if use_httpx:
             # Preserve the fetcher's PDF and charset support on the bounded
             # transport. HTML still goes through the website sign-in checks.
-            if content_type.partition(";")[0].strip().lower() == "application/pdf" or raw.startswith(b"%PDF-"):
-                from agno.knowledge.fetcher.httpx import _pdf_page_text
+            from agno.knowledge.fetcher.httpx import _TEXT_CONTENT_TYPES, _is_html, _pdf_page_text
 
+            mime = content_type.partition(";")[0].strip().lower()
+            if mime == "application/pdf" or raw.startswith(b"%PDF-"):
                 return await asyncio.to_thread(_pdf_page_text, page.url, raw)
             response = httpx.Response(200, content=raw, headers={"content-type": content_type})
             text = raw.decode(response.encoding or "utf-8")
+            if mime not in _TEXT_CONTENT_TYPES and not _is_html(mime, text):
+                return FetchedPage(page.url, error=f"not-html ({mime or 'unknown content type'})")
         else:
             text = raw.decode()
         if "\x00" in text:

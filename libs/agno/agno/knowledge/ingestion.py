@@ -264,7 +264,7 @@ async def _ingest(
         for page in selected:
             try:
                 await resolve_page(
-                    knowledge, page, user_id, single_page=(urls is not None or max_pages == 1) and page_fetcher is None
+                    knowledge, page, user_id, single_page=url is not None and max_pages == 1 and page_fetcher is None
                 )
             except PageStorageError as exc:
                 report.failed[page.url] = str(exc)
@@ -416,7 +416,7 @@ async def _refresh(
     for ident in ids:
         row = rows[ident]
         try:
-            target = refresh_url(row, fetcher=knowledge.fetcher)
+            target = refresh_url(row)
             urls.append(_validate(target, hosts))
         except (PageStorageError, ValueError) as exc:
             report.failed[get_agno_metadata(row.metadata, "source_url") or ident] = str(exc)

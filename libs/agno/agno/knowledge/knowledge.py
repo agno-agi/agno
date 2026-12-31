@@ -884,9 +884,11 @@ class Knowledge(RemoteKnowledge):
         if self.db is None:
             raise ValueError("Knowledge management requires a database")
         await self._aensure_page_setup()
-        filters = self._catalog_filters(listing=True)
-        if self.page_store is None:
-            filters["linked_to"] = self.name or ""
+        filters: Dict[str, Any] = (
+            {"page_scope": self._pages()._catalog_scope}
+            if self.page_store is not None
+            else {"linked_to": self.name or ""}
+        )
         if isinstance(self.db, AsyncBaseDb):
             rows, _ = await self.db.get_knowledge_contents(user_id=user_id, **filters)
         else:
