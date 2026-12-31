@@ -146,3 +146,37 @@ class TestContinueCancelledWaitingForASlotIsPaused:
         reloaded, _, _ = await wf._aload_or_create_session(session_id="s1", user_id=None, session_state=None)
         stored = reloaded.get_run(out.run_id)
         assert stored is not None and stored.cancellation_stage is CancellationStage.paused
+
+    @pytest.mark.asyncio
+    async def test_ws_continue_task_cancel_while_queued_persists_cancelled(self, monkeypatch):
+        import asyncio
+        from contextlib import asynccontextmanager
+        from unittest.mock import AsyncMock
+
+        import agno.workflow.workflow as wf_module
+
+        waiting = asyncio.get_running_loop().create_future()
+
+        @asynccontextmanager
+        async def occupied_slot(run_id=None):
+            waiting.set_result(asyncio.current_task())
+            await asyncio.Event().wait()
+            yield
+
+        monkeypatch.setattr(wf_module, "background_run_slot", occupied_slot)
+        wf = _make(_ok)
+        out = _paused(wf)
+        req = out.step_requirements[0]
+        req.confirm()
+        continued = await wf.acontinue_run(
+            out, step_requirements=[req], session_id="s1", background=True, stream=True, websocket=AsyncMock()
+        )
+        task = await asyncio.wait_for(waiting, timeout=5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert continued.status == RunStatus.cancelled
+        stored = await wf.aget_run(out.run_id, session_id="s1")
+        assert stored is not None and stored.status == RunStatus.cancelled
+        assert stored.cancellation_stage == CancellationStage.paused
