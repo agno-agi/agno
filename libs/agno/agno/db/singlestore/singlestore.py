@@ -1359,10 +1359,15 @@ class SingleStoreDb(BaseDb):
             runs_table = self._get_table(table_type="runs")
 
             with self.Session() as sess, sess.begin():
+                data = table.c.session_data
+                target = case(
+                    (or_(data.is_(None), func.JSON_GET_TYPE(data) == "null"), "{}"),
+                    else_=data,
+                )
                 stmt = (
                     update(table)
                     .where(table.c.session_id == session_id)
-                    .values(session_data=func.JSON_SET_STRING(table.c.session_data, "session_name", session_name))
+                    .values(session_data=func.JSON_SET_STRING(target, "session_name", session_name))
                 )
                 if session_type is not None:
                     stmt = stmt.where(table.c.session_type == session_type.value)
