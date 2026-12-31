@@ -15,7 +15,13 @@ from agno.knowledge.document import Document
 from agno.knowledge.embedder import Embedder
 from agno.knowledge.reranker.base import Reranker
 from agno.utils.log import log_debug, log_error, log_info, log_warning, logger
-from agno.vectordb.base import VectorDb, embed_before_replace, is_rate_limit_error, raise_search_errors
+from agno.vectordb.base import (
+    VectorDb,
+    embed_before_replace,
+    exact_owner_search,
+    is_rate_limit_error,
+    raise_search_errors,
+)
 from agno.vectordb.distance import Distance
 from agno.vectordb.search import SearchType
 
@@ -610,6 +616,8 @@ class LanceDb(VectorDb):
         ``None`` means no clause; otherwise the owner's rows plus shared (``NULL``) rows.
         Internal quotes are doubled to escape the literal.
         """
+        if exact_owner_search.get() and self._require_owner_column(user_id):
+            return self._owner_where_clause(user_id)
         if user_id is None:
             return None
         escaped = user_id.replace("'", "''")

@@ -394,7 +394,7 @@ def test_manager_copy_shares_live_storage(kb):
     assert copied.async_functions["ingest_url"].entrypoint.__self__ is copied
     copied.scope = "user"
     ctx = RunContext(run_id="r", session_id="s", user_id="alice")
-    with patch.object(kb, "aingest", return_value=IngestionReport()) as insert:
+    with patch.object(kb, "ingest", return_value=IngestionReport()) as insert:
         copied.functions["ingest_url"].entrypoint(ctx, SITE)
     assert insert.call_args.kwargs["user_id"] == "alice"
 
@@ -1119,3 +1119,25 @@ def test_explicit_rendered_url_recovers_a_missing_markdown_export(kb, site):
     assert url in kb.ingest(url=url, max_pages=1).failed
     assert kb.ingest(urls=[url], max_pages=1).updated == [url]
     assert url in kb.refresh().skipped
+
+
+def test_legacy_sitemap_requires_explicit_migration(kb, site):
+    from agno.knowledge.document import Document
+    from agno.knowledge.reader.sitemap_reader import SitemapReader
+
+    pages = [f"{SITE}/teams/overview", f"{SITE}/teams/quickstart"]
+    site.update({url: "<main>Updated instructions for people.</main>" for url in pages})
+    docs = [Document(content="old page", meta_data={"url": url, "source": "sitemap"}) for url in pages]
+    with patch.object(SitemapReader, "read", return_value=docs):
+        kb.insert(url=SITE, reader=SitemapReader())
+    rows, total = kb.get_content()
+    assert total == 3
+    tools = KnowledgeManagementTools(kb)
+    ctx = RunContext(run_id="r", session_id="s")
+    for row in rows:
+        assert "original reader" in tools.refresh_content(ctx, [row.id])
+    assert "original reader" in tools.refresh_knowledge(ctx)
+    assert "original reader" in tools.ingest_url(ctx, SITE)
+    assert "original reader" in tools.ingest_pages(ctx, pages)
+    assert kb.get_content()[1] == total
+    assert kb.ingest(urls=pages, user_id="alice").indexed == pages

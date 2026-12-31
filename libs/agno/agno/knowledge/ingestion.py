@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, Field, PrivateAttr, StrictInt
 
 if TYPE_CHECKING:
+    from agno.knowledge.content import Content
     from agno.knowledge.fetcher.base import PageFetcher
     from agno.knowledge.knowledge import Knowledge
     from agno.models.base import Model
@@ -166,6 +167,42 @@ Developer goal: {instructions or "Help a new user understand and start using thi
     return [ranked[i] for i in ids[:limit]]
 
 
+class _UnknownContent(ValueError):
+    """A target outside the caller's refreshable content."""
+
+
+_LEGACY_SITE = (
+    "This site was imported by a sitemap reader. Refresh it with the original reader, "
+    "or ingest into a new collection and verify it before retiring the old site."
+)
+
+
+def _legacy_sites(contents: list[Content]) -> dict[str, str]:
+    """Map earlier site and page IDs to their URLs. Never detach a child from its original site."""
+    from agno.knowledge.reader.utils.urls import canonical_page_url
+    from agno.knowledge.utils import get_agno_metadata
+
+    # Older sitemap imports can have a generic URL source and no reader ID.
+    # Only include their children when the parent is also a legacy import.
+    roots = {
+        row.id
+        for row in contents
+        if row.id
+        and get_agno_metadata(row.metadata, "children") is not None
+        and get_agno_metadata(row.metadata, "source_type") == "url"
+        and get_agno_metadata(row.metadata, "reader_id") in (None, "sitemap")
+    }
+    sites = {}
+    for row in contents:
+        source = get_agno_metadata(row.metadata, "source_type")
+        url = get_agno_metadata(row.metadata, "source_url")
+        if not row.id or not isinstance(url, str):
+            continue
+        if source in ("sitemap", "page") or row.id in roots or get_agno_metadata(row.metadata, "parent_id") in roots:
+            sites[row.id] = canonical_page_url(url)
+    return sites
+
+
 async def _ingest(
     knowledge: Knowledge,
     *,
@@ -180,6 +217,7 @@ async def _ingest(
     on_progress: Optional[Callable[[str], None]],
     sync: bool = False,
     refreshing: bool = False,
+    legacy_urls: Optional[set[str]] = None,
 ) -> IngestionReport:
     if knowledge.page_store is not None:
         raise ValueError("Managed pages must be changed through sync_pages or DocsKnowledge.refresh")
@@ -218,6 +256,15 @@ async def _ingest(
 
     start = monotonic()
     report = IngestionReport()
+    if legacy_urls is None:
+        legacy_urls = set(_legacy_sites(await knowledge._owned_contents(user_id)).values())
+    if url and legacy_urls:
+        from agno.knowledge.reader._website_ingest import _validate
+
+        seed = canonical_page_url(_validate(url, allowed_hosts))
+        if seed in legacy_urls:
+            report.failed[seed] = _LEGACY_SITE
+            return report
 
     def progress(message: str) -> None:
         if on_progress:
@@ -262,6 +309,9 @@ async def _ingest(
         # Two index entries may resolve to the same previously paired page.
         unique: dict[str, Candidate] = {}
         for page in selected:
+            if page.url in legacy_urls or (page.fetch_url and canonical_page_url(page.fetch_url) in legacy_urls):
+                report.failed[page.url] = _LEGACY_SITE
+                continue
             try:
                 await resolve_page(
                     knowledge, page, user_id, single_page=url is not None and max_pages == 1 and not override
@@ -403,15 +453,21 @@ async def _refresh(
 
     hosts = validate_allowed_hosts(knowledge.allowed_hosts)
 
+    contents = await knowledge._owned_contents(user_id)
+    legacy = _legacy_sites(contents)
     rows = {
-        row.id: row
-        for row in await knowledge._owned_contents(user_id)
-        if row.id and get_agno_metadata(row.metadata, "source_type") == "website_ingest"
+        row.id: row for row in contents if row.id and get_agno_metadata(row.metadata, "source_type") == "website_ingest"
     }
     ids = list(rows) if content_ids is None else list(dict.fromkeys(content_ids))
-    if any(i not in rows for i in ids):
-        raise ValueError("Unknown or non-website content ID")
+    if any(i not in rows and i not in legacy for i in ids):
+        raise _UnknownContent("Unknown or non-website content ID. Use list_content to select indexed website pages.")
     report = IngestionReport(selection="explicit")
+    if content_ids is not None and any(i in legacy for i in ids):
+        report.failed = {legacy[i]: _LEGACY_SITE for i in ids if i in legacy}
+        return report
+    if content_ids is None:
+        report.failed.update(dict.fromkeys(legacy.values(), _LEGACY_SITE))
+    legacy_urls = set(legacy.values())
     urls = []
     for ident in ids:
         row = rows[ident]
@@ -434,6 +490,7 @@ async def _refresh(
             on_progress=on_progress,
             sync=sync,
             refreshing=True,
+            legacy_urls=legacy_urls,
         )
         report.discovered += part.discovered
         report.seconds += part.seconds

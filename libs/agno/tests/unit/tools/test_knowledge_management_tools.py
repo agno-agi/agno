@@ -161,7 +161,7 @@ def test_registration_defaults():
         "list_knowledge_bases",
         "get_knowledge_status",
         "list_content",
-        "search_knowledge_base",
+        "search_knowledge_content",
         "discover_pages",
         "ingest_url",
         "ingest_pages",
@@ -221,7 +221,7 @@ def test_ingest_flags_false_drop_the_write_tools():
         "list_knowledge_bases",
         "get_knowledge_status",
         "list_content",
-        "search_knowledge_base",
+        "search_knowledge_content",
         "refresh_knowledge",
         "refresh_content",
         "remove_content",
@@ -230,7 +230,7 @@ def test_ingest_flags_false_drop_the_write_tools():
         "list_knowledge_bases",
         "get_knowledge_status",
         "list_content",
-        "search_knowledge_base",
+        "search_knowledge_content",
         "refresh_knowledge",
         "refresh_content",
         "remove_content",
@@ -329,8 +329,8 @@ async def test_private_text_is_never_listed_searched_or_removed_by_shared_tools(
     shared = _make_toolkit(kb)
     ident = json.loads(private.ingest_text(_ctx(), "secret", "private text"))["id"]
     kb.asearch = AsyncMock(return_value=[Document(content="secret", content_id=ident)])
-    assert "secret" not in await shared.asearch_knowledge_base(_ctx(), "query")
-    assert "secret" in private.search_knowledge_base(_ctx(), "query")
+    assert "secret" not in await shared.asearch_knowledge_content(_ctx(), "query")
+    assert "secret" in await private.asearch_knowledge_content(_ctx(), "query")
     for tools, ctx in [(shared, _ctx()), (private, _ctx("bob"))]:
         assert json.loads(await tools.alist_content(ctx))["total_rows"] == 0
         assert not json.loads(tools.remove_content(ctx, ident))["ok"]
@@ -373,7 +373,7 @@ async def test_search_excludes_private_rows_before_reranking():
     kb.vector_db.async_search = AsyncMock(return_value=docs)
     kb.reranker = MagicMock()
     kb.reranker.arerank = AsyncMock(return_value=docs[1:])
-    result = json.loads(await tools.asearch_knowledge_base(_ctx(), "query", limit=1))
+    result = json.loads(await tools.asearch_knowledge_content(_ctx(), "query", limit=1))
     assert result["results"][0]["content_id"] == shared
     assert kb.reranker.arerank.await_args.kwargs["documents"] == docs[1:]
 
@@ -400,7 +400,7 @@ async def test_search_respects_limit_after_filtering_without_a_reranker():
     tools = _make_toolkit(kb)
     ident = json.loads(await tools.aingest_text(_ctx(), "doc", "body"))["id"]
     kb.asearch = AsyncMock(return_value=[Document(content=str(i), content_id=ident) for i in range(5)])
-    result = json.loads(await tools.asearch_knowledge_base(_ctx(), "query", limit=2))
+    result = json.loads(await tools.asearch_knowledge_content(_ctx(), "query", limit=2))
     assert [item["text"] for item in result["results"]] == ["0", "1"]
 
 
@@ -410,10 +410,10 @@ def test_bad_url_does_not_consume_the_run_budget():
     kb, _ = _make_kb()
     kb.allowed_hosts = ["docs.example.com"]
     tools, ctx = _make_toolkit(kb, max_pages=1), _ctx()
-    with patch.object(kb, "aingest", return_value=IngestionReport()) as ingest:
+    with patch.object(kb, "ingest", return_value=IngestionReport()) as ingest:
         assert not json.loads(tools.ingest_url(ctx, "https://other.example.com"))["ok"]
         assert json.loads(tools.ingest_pages(ctx, [PAGE_A]))["ok"]
-        ingest.assert_awaited_once()
+        ingest.assert_called_once()
 
 
 def test_pagination_and_collection_isolation():
@@ -445,9 +445,9 @@ def test_remove_content_unknown_id_returns_error_envelope():
 @pytest.mark.parametrize(
     "operation,method,args",
     [
-        ("ingest_url", "aingest", [SITE_URL]),
+        ("ingest_url", "ingest", [SITE_URL]),
         ("list_content", "_owned_contents", []),
-        ("ingest_text", "ainsert", ["name", "body"]),
+        ("ingest_text", "insert", ["name", "body"]),
     ],
 )
 @pytest.mark.parametrize("error", [RuntimeError, ValueError])
@@ -846,14 +846,14 @@ def test_stale_parent_cannot_delete_reassigned_file():
 def test_folder_failure_details_are_not_sent_to_the_model():
     kb, _ = _make_kb()
     tools = _make_toolkit(kb)
-    original = kb._aload_from_path
+    original = kb._load_from_path
 
-    async def fail_one(content, *args, **kwargs):
+    def fail_one(content, *args, **kwargs):
         if content.path.endswith("a.txt"):
             raise RuntimeError("private driver detail")
-        return await original(content, *args, **kwargs)
+        return original(content, *args, **kwargs)
 
-    with patch.object(kb, "_aload_from_path", side_effect=fail_one):
+    with patch.object(kb, "_load_from_path", side_effect=fail_one):
         report = json.loads(tools.ingest_path(_ctx(), _make_folder()))
     assert not report["ok"] and report["pages"] == 1 and len(report["failed"]) == 1
     assert "private driver detail" not in str(report) + tools.list_content(_ctx())
@@ -987,10 +987,10 @@ def test_ingest_path_error_returns_envelope():
     def boom(**kwargs):
         raise RuntimeError("disk exploded")
 
-    kb.ainsert = boom  # type: ignore[method-assign]
+    kb.insert = boom  # type: ignore[method-assign]
     real_dir = tempfile.mkdtemp()
     result = json.loads(toolkit.ingest_path(_ctx(), real_dir))
-    assert result == {"ok": False, "error": "ingest_path failed (RuntimeError)"}
+    assert result == {"ok": False, "error": "ingest_path failed (RuntimeError). Check the server logs."}
 
 
 def test_list_content_groups_folder_like_site():
@@ -1074,7 +1074,7 @@ async def test_managed_and_ordinary_capabilities_do_not_cross(enforce_tools):
     docs = DocsKnowledge(db=db, name="Docs", url="https://docs.example.com")
     website = WebsiteKnowledge(db=db, name="Website", url="https://example.com")
     managed = KnowledgeManagementTools([docs, website])
-    assert "read_page" in managed.functions
+    assert "read_knowledge_page" in managed.functions
     assert {"ingest_url", "remove_content"}.isdisjoint(managed.functions)
     ordinary, _ = _make_kb()
     mixed = KnowledgeManagementTools([docs, website, ordinary])
@@ -1082,7 +1082,7 @@ async def test_managed_and_ordinary_capabilities_do_not_cross(enforce_tools):
     targets = json.loads(mixed.list_knowledge_bases(ctx))["knowledge_bases"]
     docs_id = targets[0]["id"]
     assert not json.loads(mixed.ingest_url(ctx, SITE_URL, knowledge_id=docs_id))["ok"]
-    assert not json.loads(mixed.read_page(ctx, "/a", knowledge_id=targets[2]["id"]))["ok"]
+    assert not json.loads(mixed.read_knowledge_page(ctx, "/a", knowledge_id=targets[2]["id"]))["ok"]
     with patch.object(docs, "arefresh", return_value=SyncReport(status="completed")) as refresh:
         assert json.loads(await mixed.arefresh_content(ctx, ["/a.md"], docs_id))["ok"]
         refresh.assert_awaited_once_with(paths=["/a.md"])
@@ -1096,3 +1096,96 @@ async def test_managed_and_ordinary_capabilities_do_not_cross(enforce_tools):
         await mixed.arefresh_knowledge(ctx, docs_id)
     with pytest.raises(PermissionError):
         mixed.remove_content(ctx, "row", targets[2]["id"])
+
+
+@pytest.mark.parametrize("owner", [None, "alice"])
+def test_existing_text_and_folder_keep_original_ids(owner):
+    kb, _ = _make_kb()
+    folder = _make_folder()
+    kb.insert(name="intro", text_content="original", user_id=owner)
+    kb.insert(path=folder, user_id=owner)
+    original = {row.name: row.id for row in kb.get_content(user_id=owner)[0]}
+    tools = _make_toolkit(kb, scope="user" if owner else "shared")
+    assert json.loads(tools.ingest_text(_ctx(), "intro", "changed"))["id"] == original["intro"]
+    assert json.loads(tools.ingest_path(_ctx(), folder))["site_id"] == original[os.path.basename(folder)]
+    assert {r.id for r in kb.get_content(user_id=owner)[0]} == set(original.values())
+    other = _make_toolkit(Knowledge(name="other", db=kb.db, vector_db=kb.vector_db), scope=tools.scope)
+    assert json.loads(other.ingest_text(_ctx(), "intro", "changed"))["id"] != original["intro"]
+    assert json.loads(other.ingest_path(_ctx(), folder))["site_id"] != original[os.path.basename(folder)]
+
+
+def test_sync_tools_use_sync_storage_and_search():
+    kb, _ = _make_kb()
+    tools = _make_toolkit(kb)
+    kb.vector_db.async_insert = AsyncMock(side_effect=AssertionError("async insert"))
+    kb.vector_db.async_search = AsyncMock(side_effect=AssertionError("async search"))
+    for name in ("first", "second"):
+        ident = json.loads(tools.ingest_text(_ctx(), name, "text"))["id"]
+        kb.vector_db.search = MagicMock(return_value=[Document(content=name, content_id=ident)])
+        result = json.loads(tools.search_knowledge_content(_ctx(), name))
+        assert result["results"][0]["text"] == name
+    kb.vector_db.async_insert.assert_not_called()
+    kb.vector_db.async_search.assert_not_called()
+
+
+def test_search_outage_and_unverifiable_results_are_not_empty_successes(caplog):
+    kb, _ = _make_kb()
+    tools = _make_toolkit(kb)
+    ident = json.loads(tools.ingest_text(_ctx(), "intro", "text"))["id"]
+    kb.vector_db.search = MagicMock(side_effect=RuntimeError("private provider detail"))
+    result = tools.search_knowledge_content(_ctx(), "query")
+    assert not json.loads(result)["ok"] and "private provider detail" not in result
+    assert "search_knowledge_content failed" in caplog.text
+    kb.vector_db.search = MagicMock(return_value=[Document(content="secret")])
+    result = tools.search_knowledge_content(_ctx(), "query")
+    assert not json.loads(result)["ok"] and "secret" not in result
+    kb.vector_db.search.return_value.append(Document(content="visible", content_id=ident))
+    result = tools.search_knowledge_content(_ctx(), "query")
+    assert json.loads(result)["incomplete"] and "visible" in result and "secret" not in result
+    assert "list_content" in tools.refresh_content(_ctx(), ["missing"])
+
+
+def test_no_management_access_to_unscoped_vectors():
+    from agno.vectordb.lightrag import LightRag
+
+    kb, _ = _make_kb()
+    kb.vector_db = LightRag()
+    with pytest.raises(ValueError, match="LightRAG"):
+        _make_toolkit(kb, scope="user")
+    assert "search_knowledge_content" not in _make_toolkit(kb).functions
+
+
+def test_budget_charges_only_selected_pages_and_clamps_the_next_request():
+    from agno.knowledge import IngestionReport
+
+    kb, _ = _make_kb()
+    tools, ctx = _make_toolkit(kb, max_pages=2), _ctx()
+    kb.ingest = MagicMock(
+        side_effect=[
+            RuntimeError("discovery unavailable"),
+            IngestionReport(),
+            IngestionReport(selected=[PAGE_A], failed={PAGE_A: "fetch failed"}),
+            IngestionReport(selected=[PAGE_B], indexed=[PAGE_B]),
+        ]
+    )
+    assert not json.loads(tools.ingest_url(ctx, SITE_URL))["ok"]
+    assert json.loads(tools.ingest_url(ctx, SITE_URL))["ok"]
+    assert not json.loads(tools.ingest_url(ctx, SITE_URL))["ok"]
+    assert json.loads(tools.ingest_url(ctx, SITE_URL))["ok"]
+    assert kb.ingest.call_args.kwargs["max_pages"] == 1
+    assert "budget" in tools.ingest_pages(ctx, [PAGE_A])
+
+
+def test_refresh_report_samples_each_outcome():
+    from agno.knowledge import IngestionReport
+
+    kb, _ = _make_kb()
+    urls = [f"{SITE_URL}/{index}" for index in range(2000)]
+    kb.refresh = MagicMock(
+        return_value=IngestionReport(
+            sources=urls, selected=urls, skipped=urls[:-50], failed=dict.fromkeys(urls[-50:], "failed")
+        )
+    )
+    result = json.loads(_make_toolkit(kb).refresh_knowledge(_ctx()))
+    assert not result["ok"] and result["failed_count"] == 50 and result["skipped_count"] == 1950
+    assert all(len(result[key]) == 25 for key in ("sources", "selected", "skipped", "failed"))
