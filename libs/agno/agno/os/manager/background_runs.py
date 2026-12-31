@@ -1115,6 +1115,10 @@ class BackgroundRunTools(StudioRunnerTools):
                 "session_id": row.get("session_id"),
                 "status": status,
             }
+            if kind == "workflow" and status in ("PENDING", "RUNNING"):
+                progress = _run_data(row).get("knowledge_progress")
+                if progress:
+                    payload["progress"] = progress
         else:
             run_output = deserialize_run(row.get("run_type"), row["run_data"])
             payload = json.loads(self._run_payload(f"{kind}_id", component_id, run_output))

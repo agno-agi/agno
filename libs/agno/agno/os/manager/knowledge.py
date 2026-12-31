@@ -5,17 +5,20 @@ import json
 from typing import Any, AsyncGenerator, AsyncIterator, Dict, List, Literal, Optional, Union
 from weakref import ref
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from agno.knowledge._page_knowledge import _PageKnowledge
 from agno.knowledge.ingestion import IngestionReport
 from agno.knowledge.knowledge import Knowledge
-from agno.knowledge.page import SyncReport
+from agno.knowledge.page import PageSyncProgress, SyncReport
 from agno.os.manager.background_runs import BackgroundRunTools
 from agno.run import RunContext
 from agno.run.authorization import current_authorization
+from agno.run.cancel import araise_if_cancelled
+from agno.run.concurrency import get_worker_ownership
 from agno.tools.knowledge.management import KnowledgeManagementTools, _error, _knowledge_id
 from agno.utils.live_sequence import LiveSequence
+from agno.utils.log import log_warning
 from agno.utils.string import generate_id
 from agno.workflow import HumanReview, OnError, Step, StepInput, StepOutput, Workflow
 from agno.workflow.types import StepProgress
@@ -100,14 +103,22 @@ class _ManagerKnowledgeTools(KnowledgeManagementTools):
         server = self._server()
         if runner is None or server is None:
             raise ValueError("AgentOS is no longer running")
-        request = _Request.model_validate(
-            dict(
-                knowledge_id=_knowledge_id(kb),
-                expected_target=_target(kb),
-                operation=operation,
-                **{k: v for k, v in options.items() if k != "model"},
+        size = len(options["urls"]) if operation == "ingest_pages" else options.get("max_pages", 0)
+        try:
+            request = _Request.model_validate(
+                dict(
+                    knowledge_id=_knowledge_id(kb),
+                    expected_target=_target(kb),
+                    operation=operation,
+                    **{k: v for k, v in options.items() if k != "model"},
+                )
             )
-        )
+        except ValidationError as exc:
+            if size:
+                self._adjust_ingestion_budget(ctx, kb, -size)
+            error = exc.errors()[0]
+            field = error["loc"][0] if error["loc"] else "targets"
+            return _error(f"Invalid {field}: {error['msg']}")
         receipt = await runner.astart_background_run(
             "workflow",
             _WORKFLOW_ID,
@@ -116,8 +127,7 @@ class _ManagerKnowledgeTools(KnowledgeManagementTools):
             _agno_team=server.manager,
         )
         result = json.loads(receipt)
-        if operation.startswith("ingest") and "error" in result and not result.get("started"):
-            size = len(request.urls) if request.urls else request.max_pages
+        if size and "error" in result and not result.get("started"):
             self._adjust_ingestion_budget(ctx, kb, -size)
         return receipt
 
@@ -146,17 +156,55 @@ def _validate_discovery(discovered: int, published: int) -> None:
         )
 
 
-async def _ordinary(kb: Knowledge, request: _Request) -> AsyncGenerator[Union[StepProgress, IngestionReport], None]:
-    """Coalesce progress when a slow client cannot keep up with a large refresh."""
-    changes = asyncio.Event()
-    latest = ""
+async def _save_progress(db: Any, ctx: RunContext, message: str) -> None:
+    """Update just the live run. A late snapshot must never replace a result or a newer attempt."""
+    update = getattr(db, "update_run_if_matches", None)
+    if update is None:
+        return
+    expected: Dict[str, Any] = {"status": "RUNNING"}
+    owner = get_worker_ownership(ctx.run_id)
+    if owner is not None:
+        if hasattr(db, "update_run_in_session"):
+            expected["queue_attempt"] = owner.attempt
+        else:
+            # SQLite keeps the submitted row pending until the worker saves its result.
+            expected["status"] = "PENDING"
+    try:
+        await asyncio.to_thread(
+            update,
+            run_id=ctx.run_id,
+            session_id=ctx.session_id,
+            user_id=ctx.user_id,
+            expected=expected,
+            fields={"knowledge_progress": message[:512]},
+        )
+    except Exception as exc:
+        log_warning(f"Could not save knowledge progress for {ctx.run_id} ({type(exc).__name__})")
 
-    def progress(message: str) -> None:
+
+async def _run_operation(
+    kb: Knowledge, request: _Request, ctx: RunContext, db: Any
+) -> AsyncGenerator[Union[StepProgress, IngestionReport, SyncReport], None]:
+    """Sample progress and check cancellation even during a silent fetch or discovery."""
+    latest: Optional[StepProgress] = None
+
+    def progress(message: Union[str, PageSyncProgress]) -> None:
         nonlocal latest
-        latest = message
-        changes.set()
+        if isinstance(message, str):
+            latest = StepProgress(content=message)
+        else:
+            latest = StepProgress(
+                content=f"{message.stage}: {message.processed}/{message.discovered}", data=message.model_dump()
+            )
 
-    async def run() -> IngestionReport:
+    async def run() -> Union[IngestionReport, SyncReport]:
+        if isinstance(kb, _PageKnowledge):
+            # Only a full refresh can prune. Exact repairs can tolerate a partial index.
+            return await kb.arefresh(
+                paths=request.content_ids,
+                validate_discovery=_validate_discovery if request.content_ids is None else None,
+                on_progress=progress,
+            )
         if request.operation.startswith("ingest"):
             return await kb.aingest(
                 url=request.url,
@@ -165,19 +213,19 @@ async def _ordinary(kb: Knowledge, request: _Request) -> AsyncGenerator[Union[St
                 instructions=request.instructions,
                 on_progress=progress,
             )
-        report = await kb.arefresh(content_ids=request.content_ids, on_progress=progress)
-        if not isinstance(report, IngestionReport):
-            raise ValueError("Expected a website ingestion report")
-        return report
+        return await kb.arefresh(content_ids=request.content_ids, on_progress=progress)
 
     task = asyncio.create_task(run())
-    task.add_done_callback(lambda _: changes.set())
+    sent = None
     try:
         while not task.done():
-            await changes.wait()
-            changes.clear()
-            if latest and not task.done():
-                yield StepProgress(content=latest)
+            await asyncio.wait({task}, timeout=0.25)
+            await araise_if_cancelled(ctx.run_id)
+            if latest is not None and latest is not sent:
+                sent = latest
+                if not task.done() and sent.content:
+                    await _save_progress(db, ctx, sent.content)
+                yield sent
         yield await task
     finally:
         if not task.done():
@@ -213,12 +261,16 @@ def _output(request: _Request, report: Union[SyncReport, IngestionReport]) -> St
 def knowledge_workflow(os: Any) -> Workflow:
     """Use the ordinary workflow run route, queue, cancellation and completion reports."""
 
-    async def execute(step_input: StepInput) -> AsyncIterator[Union[StepProgress, StepOutput]]:
+    async def execute(
+        step_input: StepInput, run_context: Optional[RunContext] = None
+    ) -> AsyncIterator[Union[StepProgress, StepOutput]]:
         # Workflows can also be run directly. Check the live caller even outside a manager turn.
         from agno.os.auth import _authorization_enforced
 
         if not os._manager.config.manage_knowledge:
             raise PermissionError("Knowledge management is disabled")
+        if run_context is None:
+            raise ValueError("Knowledge management requires a workflow run context")
         authority = current_authorization()
         if authority is not None:
             await authority.arequire("knowledge", "write")
@@ -231,34 +283,15 @@ def knowledge_workflow(os: Any) -> Workflow:
         kb = tools._resolve(request.knowledge_id, request.operation)
         if request.expected_target is not None and request.expected_target != _target(kb):
             raise ValueError("Knowledge source changed after submission. Check the current collection and retry.")
-        if isinstance(kb, _PageKnowledge):
-            # Only full refresh can prune. An exact repair is still safe
-            # when an unrelated portion of the index is temporarily missing.
-            events = kb.astream_refresh(
-                paths=request.content_ids,
-                validate_discovery=_validate_discovery if request.content_ids is None else None,
-            )
-            try:
-                async for event in events:
-                    if isinstance(event, SyncReport):
-                        yield _output(request, event)
-                        return
-                    yield StepProgress(
-                        content=f"{event.stage}: {event.processed}/{event.discovered}", data=event.model_dump()
-                    )
-            finally:
-                await events.aclose()
-        else:
-            stream = _ordinary(kb, request)
-            try:
-                async for update in stream:
-                    if isinstance(update, IngestionReport):
-                        yield _output(request, update)
-                        return
+        stream = _run_operation(kb, request, run_context, os.db)
+        try:
+            async for update in stream:
+                if isinstance(update, StepProgress):
                     yield update
-            finally:
-                await stream.aclose()
-        raise RuntimeError("Knowledge operation ended without a report")
+                else:
+                    yield _output(request, update)
+        finally:
+            await stream.aclose()
 
     return Workflow(
         id=_WORKFLOW_ID,

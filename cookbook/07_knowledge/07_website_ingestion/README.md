@@ -44,15 +44,32 @@ curl -s http://localhost:7777/teams/superagent/runs \
   -F 'stream=false'
 ```
 
-Ask “Which documentation pages are indexed?” Then try “Refresh the page about human approval.” Super Agent starts a background workflow and returns a run ID. You can continue chatting. Ask it to check the result and report any failed pages.
+Ask “Which documentation pages are indexed?” Then try “Refresh the page about human approval.” Super Agent starts a background workflow and returns a run ID. You can continue chatting. Ask “How far along is it?” to see the latest progress on SQLite or PostgreSQL, or “Stop the refresh” to cancel. Pages already saved stay indexed. Ask for the final result to see any failed pages.
 
 ## Manage multiple knowledge bases
 
 Run `uvicorn 08_multiple_knowledge_bases:app --port 7777` in place of the single-collection server. Ask “Which knowledge bases are available?” Then ask “Load three pages from https://www.agno.com into Website. Leave Product Docs alone.” Super Agent can manage both collections. The Knowledge Agent continues to search Product Docs alone.
 
+Each conversation can have one knowledge job running at a time across all collections. Wait for it to finish or stop it before starting another in the same conversation.
+
 `OSManager(manage_knowledge=True)` enables management for all eligible local collections discovered by AgentOS. It defaults to False. The tools operate on shared content. Deletion requires confirmation. File and text uploads are disabled. With authorization enabled, grant operators `knowledge:read`, `knowledge:write` and `workflows:manage-knowledge:run` as needed, plus `knowledge:delete` only for operators allowed to delete. The workflow uses AgentOS background execution. Configure a durable queue for deployments that need persisted jobs.
 
 Keep the same collection names and catalog configuration on the server and workers. If a deployment changes a managed site's URL or namespace before a Super Agent refresh starts, the worker refuses the old request. List the collections again before retrying. Turning off `manage_knowledge` and calling `resync(app)` withdraws the tools and prevents queued work from starting. Stop an already running job separately.
+
+## Migrate from `OSManager(knowledge=...)`
+
+For read-only search over a shared collection with a catalog and vector database, give Super Agent just the search tool. Leave `manage_knowledge` off.
+
+```python
+from agno.os import OSManager
+from agno.tools.knowledge import KnowledgeManagementTools
+from knowledge import knowledge
+
+search = KnowledgeManagementTools(knowledge=knowledge, include_tools=["search_knowledge_base"])
+manager = OSManager(model="openai:gpt-5.6-luna", tools=[search])
+```
+
+To let Super Agent manage shared collections, register them on `AgentOS` and use `OSManager(manage_knowledge=True)` as in [server.py](server.py). Management includes search, so omit the separate search tool.
 
 ## Try one example at a time
 

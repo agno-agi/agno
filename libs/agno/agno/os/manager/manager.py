@@ -140,7 +140,7 @@ class _ManagerInstructions:
     """Super Agent's instructions for one run: the fixed text, the company details, the company's
     rules and the components the caller can run."""
 
-    def __init__(self, base: List[str], runner: Any, company_db: Any = None, template: Optional[str] = None):
+    def __init__(self, base: List[str], runner: Any, config: OSManager, company_db: Any = None):
         from agno.company.details import _company_instructions
         from agno.os.manager.company_rules import CompanyRules
 
@@ -151,7 +151,8 @@ class _ManagerInstructions:
         # the model as written, because the team itself substitutes nothing. The company's rules,
         # its name and description and the components' descriptions are text people stored, and a
         # brace or a dollar sign in them is not a variable.
-        self.template = template
+        self.config = config
+        self.template = config.instructions or None
         self.company: Any = _company_instructions(company_db, base) if company_db is not None else None
         # The text of wiki/rules.md, read for each run. It is in the instructions, so a run that is
         # continued after a confirmation still holds it.
@@ -187,6 +188,9 @@ class _ManagerInstructions:
         for part in parts:
             if any(part is other for other in left_out):
                 continue
+            # The operator can enable or disable management and resync the same team.
+            if self.config.manage_knowledge and part.startswith(MEMORY_INSTRUCTIONS):
+                part = part.replace(REMEMBER_KNOWLEDGE, MANAGE_KNOWLEDGE)
             listed = any(part is other for other in _BEFORE_EACH_MESSAGE)
             if listed and in_list:
                 said[-1] += part
@@ -504,9 +508,7 @@ def _notes_instructions(notes: Any, writes: bool, company: bool, remembers_peopl
     return said
 
 
-def _remember_instructions(
-    notes: Any, writes_notes: bool, company: bool, remembers_people: bool, manage_knowledge: bool = False
-) -> str:
+def _remember_instructions(notes: Any, writes_notes: bool, company: bool, remembers_people: bool) -> str:
     """Where each kind of thing goes when the person asks to have it remembered."""
     personal_notes = notes is not None and writes_notes and not _notes_are_shared(notes)
     if remembers_people:
@@ -522,7 +524,7 @@ def _remember_instructions(
         person,
         *([REMEMBER_RULE] if company else []),
         other,
-        MANAGE_KNOWLEDGE if manage_knowledge else REMEMBER_KNOWLEDGE,
+        REMEMBER_KNOWLEDGE,
     ]
     return "\n".join(lines) + "\n"
 
@@ -757,9 +759,7 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
             _notes_instructions(config.notes, writes_notes, company_db is not None, remembers_people)
         )
     memory_instructions.append(
-        _remember_instructions(
-            config.notes, writes_notes, company_db is not None, remembers_people, config.manage_knowledge
-        )
+        _remember_instructions(config.notes, writes_notes, company_db is not None, remembers_people)
     )
     memory_instructions.append(EARLIER_TURNS_INSTRUCTIONS.format(window=_earlier_turns_window(config.num_history_runs)))
     instructions.append("".join(memory_instructions))
@@ -784,7 +784,7 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
         learning=config.learning,
         tools=tools,
         members=[builder],
-        instructions=_ManagerInstructions(instructions, runner, company_db, template=config.instructions or None),
+        instructions=_ManagerInstructions(instructions, runner, config, company_db),
         # Nothing in the system message or the person's message is a template. The one template,
         # OSManager(instructions=...), is filled in where the instructions are built.
         resolve_in_context=False,

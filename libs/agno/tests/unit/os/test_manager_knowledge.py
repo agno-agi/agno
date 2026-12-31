@@ -1,5 +1,6 @@
 """Knowledge management on the real AgentOS background route, without model or network calls."""
 
+import asyncio
 import json
 from unittest.mock import AsyncMock, MagicMock
 
@@ -29,6 +30,34 @@ def _manager(enabled=True):
 
 def _tools(server, cls=KnowledgeManagementTools):
     return next(t for t in server.manager.tools if isinstance(t, cls))
+
+
+def test_removed_knowledge_keyword_explains_search_and_management(tmp_path):
+    db = SqliteDb(db_file=str(tmp_path / "local.db"))
+    kb = Knowledge(db=db, name="Docs", vector_db=MagicMock())
+    with pytest.raises(TypeError, match="search_knowledge_base.*manage_knowledge=True"):
+        OSManager(knowledge=kb)
+    search = KnowledgeManagementTools(knowledge=kb, include_tools=["search_knowledge_base"])
+    config = _manager(False)
+    config.tools = [search]
+    server = AgentOS(db=db, manager=config, telemetry=False)
+    assert set(_tools(server).functions) == set(search.async_functions) == {"search_knowledge_base"}
+    assert not server._workflows
+
+
+def test_resync_updates_knowledge_instructions(tmp_path):
+    from agno.os.manager.prompts import MANAGE_KNOWLEDGE, REMEMBER_KNOWLEDGE
+
+    db = SqliteDb(db_file=str(tmp_path / "local.db"))
+    config = _manager(False)
+    server = AgentOS(db=db, knowledge=[Knowledge(db=db, name="Docs")], manager=config, telemetry=False)
+    app = server.get_app()
+    for enabled in (True, False):
+        config.manage_knowledge = enabled
+        server.resync(app)
+        prompt = "\n".join(server.manager.instructions())
+        assert (MANAGE_KNOWLEDGE in prompt) == enabled
+        assert (REMEMBER_KNOWLEDGE in prompt) != enabled
 
 
 def test_opt_in_and_inventory_resync(tmp_path):
@@ -150,6 +179,9 @@ async def test_refused_background_submission_does_not_spend_budget(tmp_path):
     )
     ctx = RunContext(run_id="r", session_id="s")
     url = "https://docs.example.org/tools"
+    error = json.loads(await tools.aingest_url(ctx, url, instructions="x" * 2001))["error"]
+    assert "instructions" in error and "2000" in error
+    runner.astart_background_run.assert_not_awaited()
     assert "already running" in await tools.aingest_url(ctx, url)
     assert json.loads(await tools.aingest_url(ctx, url)).get("started")
     assert "budget" in await tools.aingest_pages(ctx, [url])
@@ -255,9 +287,7 @@ async def test_background_route_and_worker(tmp_path, op):
 
 @pytest.mark.asyncio
 async def test_closing_progress_stops_ingestion():
-    import asyncio
-
-    from agno.os.manager.knowledge import _ordinary
+    from agno.os.manager.knowledge import _run_operation
 
     cancelled = asyncio.Event()
 
@@ -271,7 +301,61 @@ async def test_closing_progress_stops_ingestion():
     kb = MagicMock()
     kb.aingest = ingest
     request = _Request(knowledge_id="docs", operation="ingest_pages", urls=["https://docs.example.com/page"])
-    stream = _ordinary(kb, request)
+    stream = _run_operation(kb, request, RunContext(run_id="test", session_id="s"), None)
     assert (await stream.__anext__()).content == "Fetching pages"
     await stream.aclose()
     assert cancelled.is_set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("queued", [False, True])
+async def test_check_progress_and_stop_during_a_silent_fetch(tmp_path, monkeypatch, queued):
+    db = SqliteDb(db_file=str(tmp_path / "local.db"))
+    kb = Knowledge(db=db, name="Docs", vector_db=MagicMock())
+    started, stopped = [], []
+
+    async def fetch(url, **kwargs):
+        started.append(url)
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.append(url)
+
+    monkeypatch.setattr("agno.knowledge.reader._website_ingest.afetch_public_page", fetch)
+    server = AgentOS(db=db, knowledge=[kb], manager=_manager(), telemetry=False)
+    app = server.get_app()
+    server._manager_app = app
+    runner = _tools(server, BackgroundRunTools)
+    ctx = RunContext(run_id="test", user_id="alice", session_id="s", session_state={})
+    if queued:
+        worker = QueueWorker(
+            InMemoryQueueStore(),
+            lambda *a, **kw: server._workflows[0],
+            QueueConfig(durable=True),
+            authorization_app=app,
+        )
+        app.state.queue_worker = worker
+    urls = [f"https://docs.example.org/page-{i}" for i in range(12)]
+    receipt = json.loads(await _tools(server).aingest_pages(ctx, urls))
+    run_id = receipt["run_id"]
+    if queued:
+        job = await worker.store.claim_job(worker.worker_id, worker.config.lock_grace_seconds)
+        execution = asyncio.create_task(worker._execute_claimed(job))
+    try:
+        for _ in range(60):
+            check = json.loads(await runner.acheck_background_run(run_id, _agno_run_context=ctx))
+            if check.get("progress"):
+                break
+            await asyncio.sleep(0.05)
+        assert check.get("progress") == "Selected 12 pages (explicit)", check
+        assert 0 < len(started) < len(urls)
+        in_flight = set(started)
+    finally:
+        result = json.loads(await runner.astop_background_run(run_id, _agno_run_context=ctx))
+        if queued:
+            await asyncio.wait_for(execution, 5)
+    assert set(stopped) == set(started) == in_flight
+    assert kb.get_status().content_count == 0
+    assert result["status"] == "CANCELLED", result
+    assert "progress" not in json.loads(await runner.acheck_background_run(run_id, _agno_run_context=ctx))
+    db.close()

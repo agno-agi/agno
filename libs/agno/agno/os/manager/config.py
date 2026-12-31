@@ -1,6 +1,6 @@
 """Configuration for OS Manager."""
 
-from dataclasses import dataclass, field
+from dataclasses import InitVar, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, List, Optional, Tuple, Union
 
@@ -150,10 +150,16 @@ class OSManager:
     report_finished_work: bool = True
     proactive: Union[bool, Proactive, None] = False
     decision_model: Optional["DecisionModel"] = None
+    # Accept the old keyword only to explain how to migrate without granting write access.
+    knowledge: InitVar[Optional[Any]] = None
 
-    def __post_init__(self) -> None:
-        if type(self.manage_knowledge) is not bool:
-            raise TypeError("OSManager.manage_knowledge must be a bool. Register knowledge on AgentOS.")
+    def __post_init__(self, knowledge: Optional[Any] = None) -> None:
+        if knowledge is not None or type(self.manage_knowledge) is not bool:
+            raise TypeError(
+                "OSManager(knowledge=...) was removed. For shared search only, use "
+                "OSManager(tools=[KnowledgeManagementTools(knowledge=kb, include_tools=['search_knowledge_base'])]). "
+                "For management, use AgentOS(knowledge=[kb], manager=OSManager(manage_knowledge=True))."
+            )
         if not self.name or not self.name.strip():
             raise ValueError("OSManager.name must not be empty")
         if self.num_history_runs < 0:

@@ -393,7 +393,8 @@ MANAGE_KNOWLEDGE = """  - Manage shared knowledge only when asked. List availabl
   For a topic, inspect coverage and discover candidate pages, then select missing URLs within the requested limit.
   Submit a single ingest_pages call. For an exact refresh use refresh_content. Use refresh_knowledge for a full refresh.
   A managed full refresh may prune obsolete pages. Never use the workflow directly to bypass a knowledge tool.
-  Ingestion and refresh start background runs. Report the receipt and continue the conversation. Check the final
+  Ingestion and refresh start background runs. Only one knowledge job can run at a time in this conversation,
+  across all collections. Report the receipt and use check_background_run for progress. Check the final
   result before claiming success. Report partial failures and verify coverage with search when asked.
   If the tools are unavailable or the format is unsupported, explain what an operator needs to configure or upload."""
 REMEMBER_KNOWLEDGE = (
