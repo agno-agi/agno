@@ -383,7 +383,7 @@ async def test_tool_sync_bridge_rejects_thread_local_catalog():
     kb = Knowledge(db=SqliteDb(db_url="sqlite:///:memory:"), name="local", vector_db=StubVectorDb())
     tools = _make_toolkit(kb)
     assert json.loads(await tools.aingest_text(_ctx(), "doc", "body"))["ok"]
-    assert "in-memory SQLite" in tools.list_content(_ctx())
+    assert "tools.alist_content() with in-memory SQLite" in tools.list_content(_ctx())
     assert json.loads(await tools.alist_content(_ctx()))["total_rows"] == 1
 
 
@@ -392,6 +392,16 @@ def test_filtered_capabilities_are_not_advertised_or_callable():
     tools = _make_toolkit(kb, exclude_tools=["ingest_text"])
     assert "ingest_text" not in json.loads(tools.list_knowledge_bases(_ctx()))["knowledge_bases"][0]["capabilities"]
     assert not json.loads(tools.ingest_text(_ctx(), "doc", "body"))["ok"]
+
+
+@pytest.mark.asyncio
+async def test_search_respects_limit_after_filtering_without_a_reranker():
+    kb, _ = _make_kb()
+    tools = _make_toolkit(kb)
+    ident = json.loads(await tools.aingest_text(_ctx(), "doc", "body"))["id"]
+    kb.asearch = AsyncMock(return_value=[Document(content=str(i), content_id=ident) for i in range(5)])
+    result = json.loads(await tools.asearch_knowledge_base(_ctx(), "query", limit=2))
+    assert [item["text"] for item in result["results"]] == ["0", "1"]
 
 
 def test_bad_url_does_not_consume_the_run_budget():

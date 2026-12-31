@@ -229,16 +229,19 @@ class KnowledgeManagementTools(Toolkit):
             if not isinstance(kb, _PageKnowledge):
                 raise ValueError("Missing managed source")
             sync = await kb.arefresh(paths=targets)
-            return _result(ok=not sync.errors, **sync.model_dump())
+            return _result(ok=sync.status != "partial" and not sync.errors, **sync.model_dump())
         refreshed = await kb.arefresh(content_ids=targets, user_id=owner)
         return _result(ok=not refreshed.failed, **refreshed.model_dump())
 
     def _sync(self, operation: str, ctx: RunContext, knowledge_id: Optional[str], **args: Any) -> str:
         try:
             kb = self._resolve(knowledge_id, operation)
-            kb._check_sync_catalog("a" + operation)
         except ValueError as exc:
             return _error(str(exc))
+        try:
+            kb._check_sync_catalog("a" + operation)
+        except ValueError:
+            return _error(f"Use await tools.a{operation}() with in-memory SQLite inside an event loop")
         return run_coroutine_sync(self._call(operation, ctx, knowledge_id, **args))
 
     async def _call(self, operation: str, ctx: RunContext, knowledge_id: Optional[str], **args: Any) -> str:
@@ -306,9 +309,10 @@ class KnowledgeManagementTools(Toolkit):
                 search.reranker = None
                 with suppress_reranker():
                     candidates = await search.asearch(args["query"], max_results=min(100, limit * 5), user_id=owner)
-                docs = await kb._arerank_documents(
-                    args["query"], [d for d in candidates if d.content_id in owned], limit
-                )
+                visible = [d for d in candidates if d.content_id in owned]
+                if not visible:
+                    return _result(results=[])
+                docs = await kb._arerank_documents(args["query"], visible, limit)
                 return _result(
                     results=[
                         dict(content_id=d.content_id, text=d.content[:4000], url=d.meta_data.get("url"))
